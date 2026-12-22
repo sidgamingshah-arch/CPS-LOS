@@ -13,6 +13,7 @@ import org.springframework.http.MediaType;
 import org.springframework.http.server.reactive.ServerHttpRequest;
 import org.springframework.stereotype.Component;
 import org.springframework.web.server.ServerWebExchange;
+import com.helix.auth.ApiClientScopes;
 import com.helix.auth.SessionToken;
 import reactor.core.publisher.Mono;
 
@@ -76,6 +77,16 @@ public class AuthGlobalFilter implements GlobalFilter, Ordered {
             java.util.regex.Pattern.compile("[A-Za-z0-9._~/-]+");
     /** The same character class: an open path is never escaped, parameterised or back-slashed. */
     private static final java.util.regex.Pattern SAFE_RAW_PATH = PORTAL_RAW_PATH;
+    /** Theme R: the header carrying a verified person token's step-up time (epoch ms) to the services. */
+    public static final String STEP_UP_HEADER = "X-Helix-Step-Up-At";
+    /**
+     * The caller origin the gateway reports to the services — on every routed request ({@link #filter}) and on its
+     * own calls to config-service (client token, logout); never accepted from a caller.
+     */
+    public static final String CLIENT_ADDRESS_HEADER = "X-Helix-Client-Address";
+    public static final String CLIENT_AGENT_HEADER = "X-Helix-Client-Agent";
+    /** Theme R: the exchange attribute naming an API client's rate tier ({@link RateLimitFilter}). */
+    public static final String RATE_TIER_ATTR = "helix.rateTier";
     /** Login: the one write that is open, because it is how a caller gets a token. */
     static final String LOGIN_PATH = "/config/api/auth/login";
     /** The gateway's own mode endpoint ({@link GatewayAuthController}). */
@@ -148,7 +159,24 @@ public class AuthGlobalFilter implements GlobalFilter, Ordered {
     }
 
     @Override
-    public Mono<Void> filter(ServerWebExchange exchange, GatewayFilterChain chain) {
+    public Mono<Void> filter(ServerWebExchange incoming, GatewayFilterChain chain) {
+        // Theme R: the step-up time a service reads is set ONLY here, from a verified token; a client's is dropped.
+        // Headers only the gateway itself may set: the step-up time and the caller origin (a caller's value would
+        // forge the sign-in audit's source address / agent and dodge the per-address throttle). The origin is then
+        // set on EVERY forwarded request, the open login included (it returns before any token handling): the
+        // address of the connection this gateway accepted (exactly as POST /auth/token reports it) and the caller's
+        // own User-Agent. Without it config-service sees only this gateway's hop — one throttle bucket for every
+        // caller, or a loopback hop that is never throttled (review e-security #0, 2026-12-22).
+        ServerHttpRequest original = incoming.getRequest();
+        String callerAddress = GatewayTokenController.address(original);
+        String callerAgent = original.getHeaders().getFirst(org.springframework.http.HttpHeaders.USER_AGENT);
+        ServerWebExchange exchange = incoming.mutate().request(r -> r.headers(h -> {
+            h.remove(STEP_UP_HEADER);
+            h.remove(CLIENT_ADDRESS_HEADER);
+            h.remove(CLIENT_AGENT_HEADER);
+            h.set(CLIENT_ADDRESS_HEADER, callerAddress);
+            h.set(CLIENT_AGENT_HEADER, callerAgent == null ? "" : callerAgent);
+        })).build();
         ServerHttpRequest req = exchange.getRequest();
         // Review SEC-07: config-service's signed-out list is the gateway's own SERVICE-only dependency. The route
         // block matches the literal path only; a doubled slash (/config/api//auth/revocations) or a ;param
@@ -157,6 +185,10 @@ public class AuthGlobalFilter implements GlobalFilter, Ordered {
         if (isRevocationListPath(req.getURI().getPath())) {
             return respond(exchange, HttpStatus.FORBIDDEN, "Forbidden",
                     "The signed-out sessions list is the gateway's own dependency; no client reaches it");
+        }
+        if (isClientTokenGrantPath(req.getURI().getPath())) {
+            return respond(exchange, HttpStatus.FORBIDDEN, "Forbidden",
+                    "The client-credentials grant is served by the gateway at POST /auth/token; no client reaches config-service's side of it");
         }
         if (resourceServerMode) {
             // Forward the token (if any) untouched and ALWAYS strip a client X-Actor: the resource
@@ -205,6 +237,13 @@ public class AuthGlobalFilter implements GlobalFilter, Ordered {
             return forward(exchange, chain, claims.get());
         }
 
+        // Theme R: an API client's principal acts only with its own token, so its scopes always apply — never by
+        // asserting the name in a header, in any posture.
+        String claimed = req.getHeaders().getFirst("X-Actor");
+        if (ApiClientScopes.isClientPrincipal(claimed)) {
+            return reject(exchange, "An API client must present its own bearer token (POST /auth/token); its name is "
+                    + "never accepted from a header");
+        }
         // No bearer token: refused under ENFORCED whatever the method; PERMISSIVE keeps the demo contract.
         if (enforced) {
             return reject(exchange, "Authentication required: present a bearer token");
@@ -218,13 +257,68 @@ public class AuthGlobalFilter implements GlobalFilter, Ordered {
             return reject(exchange, "Token revoked: the session was signed out");
         }
         String subject = claims.subject();
+        boolean apiClientName = ApiClientScopes.isClientPrincipal(subject);
+        if (claims.isClient() != apiClientName) {
+            // A client token always names an apiclient.* subject, and only a client token may.
+            return reject(exchange, "Token refused: its principal kind and its subject do not agree");
+        }
+        if (claims.isClient()) {
+            if (!revocations.knowsSubject(subject)) {
+                // Fail closed: a client this gateway has never seen on config-service's list is not trusted yet.
+                return revocations.refreshNow().flatMap(ok -> revocations.knowsSubject(subject)
+                        ? forwardClient(exchange, chain, claims)
+                        : reject(exchange, "API client '" + subject + "' is not on the gateway's list of registered "
+                                + "clients yet (config-service unreadable, or the secret was issued seconds ago); retry shortly"));
+            }
+            return forwardClient(exchange, chain, claims);
+        }
+        Long stepUp = claims.extra().stepUpAtMillis();
         // Inject the verified actor; strip any client-supplied X-Actor first.
+        ServerWebExchange mutated = exchange.mutate()
+                .request(r -> r.headers(h -> {
+                    h.remove("X-Actor");
+                    h.set("X-Actor", subject);
+                    if (stepUp != null) h.set(STEP_UP_HEADER, String.valueOf(stepUp));
+                }))
+                .build();
+        return chain.filter(mutated);
+    }
+
+    /**
+     * Theme R: an API client's request. Refused (401) when the client is barred (revoked, expired, retired, or a
+     * token from before a secret rotation); refused (403) on a path that is not its own normal form, on any
+     * internal-only path ({@link ApiClientScopes#INTERNAL_ONLY}), and on any method + path none of its scopes admit.
+     * Otherwise forwarded as the client's SERVICE principal with its rate tier noted for the rate limiter.
+     */
+    private Mono<Void> forwardClient(ServerWebExchange exchange, GatewayFilterChain chain, SessionToken.Claims claims) {
+        String subject = claims.subject();
+        String barred = revocations.barredReason(subject, claims.issuedAtMillis());
+        if (barred != null) return reject(exchange, "API client token refused: " + barred);
+        ServerHttpRequest req = exchange.getRequest();
+        String raw = req.getURI().getRawPath(), path = req.getURI().getPath();
+        String method = req.getMethod() == null ? "" : req.getMethod().name();
+        if (raw == null || !raw.equals(path) || !ApiClientScopes.isSafePath(raw)) {
+            return respond(exchange, HttpStatus.FORBIDDEN, "Forbidden", "SCOPE_REFUSED: an API client's path must be "
+                    + "plain (no escapes, ';' parameters, empty or dot segments)");
+        }
+        String internal = ApiClientScopes.internalFor(method, raw);
+        if (internal != null) {
+            return respond(exchange, HttpStatus.FORBIDDEN, "Forbidden", "SCOPE_REFUSED: " + method + " " + raw
+                    + " is internal to the platform (" + internal + "); no API client reaches it whatever its scopes");
+        }
+        String admitted = ApiClientScopes.admitting(claims.extra().scopes(), method, raw);
+        if (admitted == null) {
+            return respond(exchange, HttpStatus.FORBIDDEN, "Forbidden", "SCOPE_REFUSED: " + method + " " + raw
+                    + " is outside this API client's scopes");
+        }
+        String tier = claims.extra().tier();
         ServerWebExchange mutated = exchange.mutate()
                 .request(r -> r.headers(h -> {
                     h.remove("X-Actor");
                     h.set("X-Actor", subject);
                 }))
                 .build();
+        if (tier != null) mutated.getAttributes().put(RATE_TIER_ATTR, tier);
         return chain.filter(mutated);
     }
 
@@ -279,6 +373,20 @@ public class AuthGlobalFilter implements GlobalFilter, Ordered {
         String n = norm.toString();
         return n.equals("/config/api/auth/revocations") || n.startsWith("/config/api/auth/revocations/")
                 || n.contains("/api/auth/revocations") && n.startsWith("/config/");
+    }
+
+    /** Theme R: config-service's side of the client-credentials grant, normalised like {@link #isRevocationListPath}. */
+    static boolean isClientTokenGrantPath(String decodedPath) {
+        if (decodedPath == null) return false;
+        StringBuilder norm = new StringBuilder();
+        for (String seg : decodedPath.split("/")) {
+            int semi = seg.indexOf(';');
+            String s = (semi >= 0 ? seg.substring(0, semi) : seg).trim();
+            if (s.isEmpty() || s.equals(".")) continue;
+            norm.append('/').append(s.toLowerCase(java.util.Locale.ROOT));
+        }
+        String n = norm.toString();
+        return n.startsWith("/config/") && n.contains("/api/auth/client-token");
     }
 
     /** True when any segment of the (decoded) path is {@code .} or {@code ..}, ignoring {@code ;} parameters. */

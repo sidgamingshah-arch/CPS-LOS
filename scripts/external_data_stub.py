@@ -11,7 +11,9 @@ baseUrl http://127.0.0.1:<port>/alpha and path /v1/mca is reached at POST /alpha
 /beta/v1/mca is a different provider with its own mode and counters.
 
     POST /<prefix>/v1/<domain>    helix.external-data.request/1 -> helix.external-data.response/1 (domain one of
-                                  mca, cibil, crilc, gstn, aa, litigation, rating, news), answered per the prefix's mode:
+                                  mca, cibil, crilc, gstn, aa, litigation, rating, news, and the Theme U configured
+                                  domains screening_rt, bh_cr_registry, bh_credit_bureau, bh_ekyc), answered per the
+                                  prefix's mode:
                                     ok          FOUND with the domain's sample data (default)
                                     no_record   NO_RECORD (a stated absence)
                                     adverse     FOUND, with adverse facts (overdue / SMA-2 / a downgrade / pending suits)
@@ -21,10 +23,16 @@ baseUrl http://127.0.0.1:<port>/alpha and path /v1/mca is reached at POST /alpha
                                     invalid     200 with a body that is not JSON
                                     badcontract 200 JSON speaking another contract
                                     eicar       FOUND, with the EICAR anti-virus test string in a text field
+                                    match       FOUND; screening_rt returns one potential match (else as ok)
                                   Every answer carries providerReference "<DOMAIN>-<subject>-v<version>" (version 1
-                                  unless set), so re-asking the same version is the same record (an idempotent replay).
-    POST /__mode                  {prefix, mode?, version?, delay?}  set a prefix's mode / record version / an
-                                  answer delay in seconds (any mode; 0 clears it) — lets a suite hold calls in flight
+                                  unless set), so re-asking the same version is the same record (an idempotent replay),
+                                  or the prefix's fixed reference when one is set (any length: a vendor's long case id).
+                                  The reference never depends on a request-entered identifier (a CPR): like a real
+                                  bureau, one reference can answer whoever was asked on, and the hub must tell them
+                                  apart (it never reads the reference as the subject).
+    POST /__mode                  {prefix, mode?, version?, delay?, reference?}  set a prefix's mode / record version /
+                                  an answer delay in seconds (any mode; 0 clears it) — lets a suite hold calls in
+                                  flight — / a fixed providerReference ("" clears it)
     GET  /__hits[?prefix=]        every request received: {prefix, domain, path, sha256 of the exact bytes, body}
     POST /__reset                 forget modes and hits
     GET  /health
@@ -46,6 +54,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 RESERVED = set(range(8080, 8094)) | set(range(8101, 8111))
 DOMAINS = ("mca", "cibil", "crilc", "gstn", "aa", "litigation", "rating", "news")
+# Theme U: domains added as CONFIGURATION (EXTERNAL_DATA_DOMAIN records), answered with illustrative sample data in
+# the shape each seeded record's fact paths name. A suite registering its own domain code may add it here at run time
+# (`external_data_stub.EXTRA[code] = lambda subject, mode: {...}`).
+THEME_U = ("screening_rt", "bh_cr_registry", "bh_credit_bureau", "bh_ekyc")
+EXTRA = {}
 EICAR = "X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*"
 
 
@@ -73,7 +86,7 @@ def _read_body(handler):
 
 
 def _subject_key(subject):
-    for k in ("cin", "registrationNo", "pan", "gstin", "consentHandle", "cpsReference", "legalName"):
+    for k in ("cin", "registrationNo", "pan", "gstin", "consentHandle", "cpsReference", "legalName", "crNumber", "cpr"):
         v = subject.get(k)
         if v:
             return "".join(ch for ch in str(v) if ch.isalnum())[:24].upper()
@@ -171,6 +184,25 @@ def sample(domain, subject, mode):
                           {"headline": f"Regulator seeks disclosures from {name}", "publisher": "Sample Daily",
                            "publishedOn": (today - timedelta(days=9)).isoformat(), "url": "https://news.example.invalid/2",
                            "sentiment": -0.6 if adverse else -0.35, "category": "ADVERSE"}]}
+    if domain == "screening_rt":
+        # "ok" screens clean (no matches); "adverse" / "match" return one potential match.
+        hit = mode in ("adverse", "match")
+        return {"screenedName": name, "lists": ["UN", "OFAC", "EU", "LOCAL"],
+                "matches": [{"list": "OFAC", "name": name.upper() + " TRADING", "score": 0.91, "risk": "HIGH",
+                             "fields": ["name", "country"]}] if hit else []}
+    if domain == "bh_cr_registry":
+        return {"registration": {"crNumber": subject.get("crNumber") or "12345-1", "legalName": name,
+                                 "status": "STRUCK_OFF" if adverse else "ACTIVE", "registeredOn": "2014-03-02",
+                                 "expiresOn": (today + timedelta(days=200)).isoformat()},
+                "capital": {"paidUp": 2500000, "currency": "BHD"}}
+    if domain == "bh_credit_bureau":
+        return {"report": {"score": 512 if adverse else 701, "band": "D" if adverse else "B", "enquiriesLast12m": 5 if adverse else 1,
+                           "overdueAmount": 42000 if adverse else 0, "currency": "BHD", "defaultsLast24m": 1 if adverse else 0}}
+    if domain == "bh_ekyc":
+        return {"verification": {"result": "NO_MATCH" if adverse else "MATCH", "cprStatus": "VALID",
+                                 "cardExpiresOn": (today + timedelta(days=700)).isoformat()}}
+    if domain in EXTRA:
+        return EXTRA[domain](subject, mode)
     return {}
 
 
@@ -182,6 +214,7 @@ class Stub:
         self.modes = {}
         self.versions = {}
         self.delays = {}
+        self.references = {}
         self.records = []
         stub = self
 
@@ -222,12 +255,14 @@ class Stub:
                             stub.versions[req["prefix"]] = int(req["version"])
                         if "delay" in req:
                             stub.delays[req["prefix"]] = float(req["delay"])
+                        if "reference" in req:
+                            stub._set_reference(req["prefix"], req["reference"])
                     return self._send(200, {"ok": True})
                 if self.path.startswith("/__reset"):
                     stub.reset()
                     return self._send(200, {"ok": True})
                 parts = [p for p in self.path.split("?", 1)[0].split("/") if p]
-                if len(parts) < 3 or parts[-2] != "v1" or parts[-1] not in DOMAINS:
+                if len(parts) < 3 or parts[-2] != "v1" or parts[-1] not in DOMAINS + THEME_U + tuple(EXTRA):
                     return self._send(404, {"message": "no such provider path: " + self.path})
                 prefix = "/".join(parts[:-2])
                 domain = parts[-1]
@@ -241,6 +276,7 @@ class Stub:
                     mode = stub.modes.get(prefix, "ok")
                     version = stub.versions.get(prefix, 1)
                     delay = stub.delays.get(prefix, 0.0)
+                    reference = stub.references.get(prefix)
                 if delay > 0:
                     time.sleep(delay)
                 if mode == "down":
@@ -255,7 +291,7 @@ class Stub:
                 key = _subject_key(subject)
                 out = {"contract": "helix.external-data.response/1" if mode != "badcontract" else "vendor.native/7",
                        "domain": domain.upper(), "requestId": req.get("requestId"),
-                       "providerReference": f"{domain.upper()}-{key}-v{version}",
+                       "providerReference": reference or f"{domain.upper()}-{key}-v{version}",
                        "asOf": date.today().isoformat(), "status": "NO_RECORD" if mode == "no_record" else "FOUND"}
                 if mode != "no_record":
                     out["data"] = sample(domain, subject, mode)
@@ -277,7 +313,7 @@ class Stub:
     def base(self):
         return f"http://{self.host}:{self.port}"
 
-    def set(self, prefix, mode=None, version=None, delay=None):
+    def set(self, prefix, mode=None, version=None, delay=None, reference=None):
         with self.lock:
             if mode is not None:
                 self.modes[prefix] = mode
@@ -285,6 +321,15 @@ class Stub:
                 self.versions[prefix] = int(version)
             if delay is not None:
                 self.delays[prefix] = float(delay)
+            if reference is not None:
+                self._set_reference(prefix, reference)
+
+    def _set_reference(self, prefix, reference):
+        """A fixed providerReference for every answer of the prefix ("" clears it; the caller holds the lock)."""
+        if reference:
+            self.references[prefix] = str(reference)
+        else:
+            self.references.pop(prefix, None)
 
     def hits(self, prefix=None, domain=None):
         with self.lock:
@@ -296,6 +341,7 @@ class Stub:
             self.modes.clear()
             self.versions.clear()
             self.delays.clear()
+            self.references.clear()
             self.records.clear()
 
     def stop(self):

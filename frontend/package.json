@@ -20,9 +20,11 @@
     "lint:selftest": "node scripts/ui-contract-lint.selftest.mjs",
     "screens:selftest": "node scripts/screen-loaders-selftest.mjs",
     "session:selftest": "node scripts/session-selftest.mjs",
+    "export:selftest": "node scripts/table-export-selftest.mjs",
     "e2e:stackfree:query": "node e2e/stackfree_query.mjs",
     "e2e:stackfree:dialogs": "node e2e/stackfree_dialogs.mjs",
-    "e2e:stackfree:chunks": "node e2e/stackfree_chunks.mjs"
+    "e2e:stackfree:chunks": "node e2e/stackfree_chunks.mjs",
+    "e2e:stackfree:stepup": "node e2e/stackfree_step_up.mjs"
   },
   "dependencies": {
     "@radix-ui/react-dialog": "1.3.4",

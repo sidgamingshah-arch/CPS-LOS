@@ -112,7 +112,7 @@ export const WORKBENCHES: readonly Workbench[] = [
   // ---- Book & Research
   {
     key: "wb-portfolio", label: "Portfolio Analytics & MIS", rail: "Portfolio", tier: "Book & Research",
-    tabs: [T("dashboard"), T("exposures"), T("mis"), T("ratingtransitions"), T("rarocrollup"), T("tatreports"), T("reportbuilder"), T("exports")],
+    tabs: [T("dashboard"), T("exposures"), T("mis"), T("ratingtransitions"), T("rarocrollup"), T("tatreports"), T("reportbuilder"), T("exports"), T("portfoliodashboard")],
   },
   { key: "wb-knowledge", label: "Knowledge & Precedents", rail: "Knowledge", tier: "Book & Research", tabs: [T("policylibrary"), T("decisionmemory")] },
   // ---- Administration
@@ -123,9 +123,9 @@ export const WORKBENCHES: readonly Workbench[] = [
       T("borrowerprofilepolicy"), T("masters"), T("branding"),
     ],
   },
-  { key: "wb-ai", label: "AI Governance & Telemetry", rail: "AI Controls", tier: "Administration", tabs: [T("governance"), T("llmconfig"), T("llmusage")] },
+  { key: "wb-ai", label: "AI Governance & Telemetry", rail: "AI Controls", tier: "Administration", tabs: [T("governance"), T("llmconfig"), T("llmusage"), T("autodecisionmonitor")] },
   { key: "wb-integrations", label: "Integrations & Outbox", rail: "Interfaces", tier: "Administration", tabs: [T("integrationhub"), T("dataconnectors"), T("notifications"), T("apiusage")] },
-  { key: "wb-audit", label: "Audit & Data Protection", rail: "Audit & Privacy", tier: "Administration", tabs: [T("audit"), T("dataprotection")] },
+  { key: "wb-audit", label: "Audit & Data Protection", rail: "Audit & Privacy", tier: "Administration", tabs: [T("audit"), T("dataprotection"), T("accessreport")] },
 ];
 
 /**

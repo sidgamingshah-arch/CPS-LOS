@@ -33,6 +33,12 @@ public class GatewayLimitsProperties {
         private double refillPerSecond = 1000;
         /** Per-route override, keyed by the route id ({@code config-service}, {@code decision-service}, …). */
         private Map<String, Bucket> routes = new LinkedHashMap<>();
+        /**
+         * Theme R: per API-client rate tier (the {@code rateTier} of its API_CLIENT record, carried in its token),
+         * keyed RESTRICTED / STANDARD / ELEVATED. A tier's bucket replaces the route's for that client's requests; a
+         * tier with no entry here uses the route's.
+         */
+        private Map<String, Bucket> tiers = new LinkedHashMap<>();
 
         public boolean isEnabled() { return enabled; }
         public void setEnabled(boolean enabled) { this.enabled = enabled; }
@@ -42,6 +48,18 @@ public class GatewayLimitsProperties {
         public void setRefillPerSecond(double refillPerSecond) { this.refillPerSecond = refillPerSecond; }
         public Map<String, Bucket> getRoutes() { return routes; }
         public void setRoutes(Map<String, Bucket> routes) { this.routes = routes; }
+        public Map<String, Bucket> getTiers() { return tiers; }
+        public void setTiers(Map<String, Bucket> tiers) { this.tiers = tiers; }
+
+        /** A tier's bucket, each unset value falling back to the route's. */
+        Bucket forTier(String tier, String routeId) {
+            Bucket route = forRoute(routeId);
+            Bucket t = tiers.get(tier);
+            Bucket out = new Bucket();
+            out.setCapacity(t != null && t.getCapacity() != null ? t.getCapacity() : route.getCapacity());
+            out.setRefillPerSecond(t != null && t.getRefillPerSecond() != null ? t.getRefillPerSecond() : route.getRefillPerSecond());
+            return out;
+        }
 
         Bucket forRoute(String routeId) {
             Bucket b = routeId == null ? null : routes.get(routeId);

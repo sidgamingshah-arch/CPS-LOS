@@ -996,6 +996,12 @@ public class MasterSeeder implements CommandLineRunner {
      * {@code REPORT_INTEL_POLICY} holds the third-party report variance thresholds (illustrative).
      */
     private void seedExternalDataHub() {
+        // Theme U: the governed domain list. The eight D3 domains first, each byte-identical to the former code enum.
+        for (com.helix.common.ingest.ExternalData.Domain d : com.helix.common.ingest.ExternalData.Domain.values()) {
+            seedShipped(com.helix.common.ingest.ExternalData.DOMAIN_MASTER, d.name(), null,
+                    com.helix.common.ingest.ExternalDataDomains.builtInPayload(d));
+        }
+        seedThemeUDomains();
         Map<String, Integer> refresh = new java.util.LinkedHashMap<>();
         refresh.put("MCA", 90);
         refresh.put("CIBIL", 30);
@@ -1032,6 +1038,106 @@ public class MasterSeeder implements CommandLineRunner {
         seedShipped("REPORT_INTEL_POLICY", "DEFAULT", null, map(
                 "valuationVariancePct", 15.0, "collateralVariancePct", 10.0, "stockVariancePct", 10.0,
                 "revenueVariancePct", 20.0, "projectCostVariancePct", 10.0, "illustrative", true));
+    }
+
+    /**
+     * Theme U. Domains added AS CONFIGURATION (no connector code written for them): a real-time sanctions screening
+     * source (lands through the existing screening connector) and the CBB / Bahrain jurisdiction pack's three sources —
+     * the commercial registration (CR) register, the credit bureau and the CPR identity (eKYC) check, scoped to BH-CBB,
+     * each landing through the governed FACTS mapping. Every domain ships with ONE contract-stub provider that is NOT
+     * approved and NOT connected, and a routing record naming it: nothing here can be called until the bank enters its
+     * licensed provider and a second person approves it (and its host is on the DATA egress allow-list). The identifier
+     * shapes, facts and refresh policies are ILLUSTRATIVE (docs/JURISDICTION-PACK-BH-CBB.md lists what a bank supplies).
+     */
+    private void seedThemeUDomains() {
+        String dm = com.helix.common.ingest.ExternalData.DOMAIN_MASTER;
+        Map<String, Object> crId = map("key", "crNumber", "label", "Bahrain commercial registration (CR) number",
+                "pattern", "^[0-9]{1,6}(-[0-9]{1,3})?$", "source", "COUNTERPARTY", "field", "registrationNo");
+        Map<String, Object> cprId = map("key", "cpr", "label", "Bahrain CPR (personal number)",
+                "pattern", "^[0-9]{9}$", "source", "REQUEST");
+        seedShipped(dm, "SCREENING_RT", null, themeUDomain("Real-time sanctions and watch-list screening",
+                "SANCTIONS_SCREENING", "SCREENING", List.of("legalName"), List.of(), null, null,
+                "Real-time screening request: the answer's hits land OPEN through the existing screening connector."));
+        seedShipped(dm, "BH_CR_REGISTRY", null, themeUDomain("Bahrain commercial registration (CR) register",
+                "CORPORATE_REGISTRY", "FACTS", List.of("crNumber"), List.of(crId), List.of(
+                        fact("legalName", "registration.legalName", "TEXT", true, "Registered name"),
+                        fact("crStatus", "registration.status", "TEXT", true, "CR status"),
+                        fact("registeredOn", "registration.registeredOn", "DATE", false, "Registered on"),
+                        fact("expiresOn", "registration.expiresOn", "DATE", false, "CR expiry"),
+                        fact("paidUpCapital", "capital.paidUp", "NUMBER", false, "Paid-up capital"),
+                        fact("capitalCurrency", "capital.currency", "TEXT", false, "Capital currency")),
+                List.of("BH-CBB"), "CBB / Bahrain pack (illustrative): the CR register as configuration."));
+        seedShipped(dm, "BH_CREDIT_BUREAU", null, themeUDomain("Bahrain credit bureau report",
+                "CREDIT_BUREAU", "FACTS", List.of("crNumber", "cpr"), List.of(crId, cprId), List.of(
+                        fact("score", "report.score", "NUMBER", true, "Bureau score"),
+                        fact("scoreBand", "report.band", "TEXT", false, "Score band"),
+                        fact("enquiriesLast12m", "report.enquiriesLast12m", "NUMBER", false, "Enquiries, last 12 months"),
+                        fact("overdueAmount", "report.overdueAmount", "NUMBER", false, "Overdue amount"),
+                        fact("overdueCurrency", "report.currency", "TEXT", false, "Overdue currency"),
+                        fact("defaultsLast24m", "report.defaultsLast24m", "NUMBER", false, "Defaults, last 24 months")),
+                List.of("BH-CBB"), "CBB / Bahrain pack (illustrative): the credit bureau as configuration; a BUREAU scorecard input."));
+        seedShipped(dm, "BH_EKYC", null, themeUDomain("Bahrain CPR identity check (eKYC)",
+                "IDENTITY_REGISTRY", "FACTS", List.of("cpr"), List.of(cprId), List.of(
+                        fact("matchResult", "verification.result", "TEXT", true, "Identity match"),
+                        fact("cprStatus", "verification.cprStatus", "TEXT", false, "CPR status"),
+                        fact("cardExpiresOn", "verification.cardExpiresOn", "DATE", false, "ID card expiry")),
+                List.of("BH-CBB"), "CBB / Bahrain pack (illustrative): a CPR eKYC check as configuration (minimal personal data)."));
+        Map<String, Object[]> stubs = new java.util.LinkedHashMap<>();
+        stubs.put("SCREENING_RT", new Object[]{"USD", 1});
+        stubs.put("BH_CR_REGISTRY", new Object[]{"BHD", 90});
+        stubs.put("BH_CREDIT_BUREAU", new Object[]{"BHD", 30});
+        stubs.put("BH_EKYC", new Object[]{"BHD", 30});
+        for (Map.Entry<String, Object[]> e : stubs.entrySet()) {
+            String code = "STUB_" + e.getKey();
+            Map<String, Object> p = new java.util.LinkedHashMap<>();
+            p.put("providerName", "Contract stub — " + e.getKey() + " (not a licensed provider)");
+            p.put("domain", e.getKey());
+            p.put("baseUrl", "");
+            p.put("host", "");
+            p.put("path", "/v1/" + e.getKey().toLowerCase(java.util.Locale.ROOT));
+            p.put("licenceReference", "");
+            p.put("coverage", "");
+            p.put("quota", map("calls", 100, "period", "MONTH"));
+            p.put("unitCost", 0.0);
+            p.put("currency", e.getValue()[0]);
+            p.put("refreshDays", e.getValue()[1]);
+            p.put("approved", false);
+            p.put("timeoutMs", 5000);
+            p.put("contractVersion", "1");
+            p.put("illustrative", true);
+            p.put("note", "Shipped placeholder (Theme U). Not connected and not approved: enter the bank's licensed "
+                    + "provider and have a second person approve it.");
+            seedShipped(com.helix.common.ingest.ExternalData.PROVIDER_MASTER, code, null, p);
+            seedShipped(com.helix.common.ingest.ExternalData.ROUTING_MASTER, e.getKey(), null,
+                    map("order", new java.util.ArrayList<>(List.of(code)), "illustrative", true));
+        }
+    }
+
+    private static Map<String, Object> themeUDomain(String label, String source, String connector, List<String> identifiers,
+                                                    List<Map<String, Object>> types, List<Map<String, Object>> facts,
+                                                    List<String> jurisdictions, String note) {
+        Map<String, Object> p = new java.util.LinkedHashMap<>();
+        p.put("label", label);
+        p.put("sourceSystem", source);
+        p.put("owner", "COUNTERPARTY");
+        p.put("landingConnector", connector);
+        p.put("identifiers", new java.util.ArrayList<>(identifiers));
+        if (!types.isEmpty()) p.put("identifierTypes", new java.util.ArrayList<>(types));
+        p.put("evidence", com.helix.common.ingest.ExternalDataDomains.evidenceRule());
+        p.put("freshness", map("servedFromRecord", !"SCREENING".equals(connector)));
+        if (facts != null) p.put("facts", new java.util.ArrayList<>(facts));
+        if (jurisdictions != null) p.put("jurisdictions", new java.util.ArrayList<>(jurisdictions));
+        p.put("illustrative", true);
+        p.put("note", note);
+        String why = com.helix.common.ingest.ExternalDataDomains.validate("SHIPPED_CHECK", p);
+        if (why != null) {
+            throw new IllegalStateException("shipped Theme U domain '" + label + "' fails its own payload gate: " + why);
+        }
+        return p;
+    }
+
+    private static Map<String, Object> fact(String key, String path, String type, boolean required, String label) {
+        return map("key", key, "path", path, "type", type, "required", required, "label", label);
     }
 
     private void seedLlmConfig() {

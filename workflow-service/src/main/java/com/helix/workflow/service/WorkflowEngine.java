@@ -717,6 +717,8 @@ public class WorkflowEngine {
             requireRole(actorType, actor, ProtectedAction.WORKFLOW_ADVANCE, stage.getStageKey());
             return null;
         } catch (ApiException denied) {
+            // Theme R: a person who must re-authenticate is not admitted by the routed-owner door instead.
+            if (denied instanceof com.helix.common.security.StepUpGuard.StepUpRequired) throw denied;
             if (isRoutedOwner(actorType, actor, stage)) {
                 return stage.getQueueKey();
             }
@@ -907,6 +909,10 @@ public class WorkflowEngine {
             return;
         }
         DirectoryPin.Pin pin = DirectoryPin.forActor(actor);
+        // Theme R: a LOGIN_POLICY step-up on this action, first, as ActorDirectory.require asks it — replayed from the
+        // pin (asked before the transaction opened) or, unpinned, asked of the directory now. Its refusal is typed
+        // (StepUpRequired), so no caller retries it through another door.
+        if (pin == null || !pin.replayStepUp(action)) directory.requireStepUp(actor, action);
         if (pin != null && pin.roles() != null) {
             // Answered from what was read BEFORE the transaction opened (#302), the one re-read for a principal
             // the snapshot held no record for included: the same check ActorDirectory.require makes.
@@ -929,6 +935,7 @@ public class WorkflowEngine {
         try {
             directory.require(actor, action);
         } catch (ApiException denied) {
+            if (denied instanceof com.helix.common.security.StepUpGuard.StepUpRequired) throw denied;
             java.util.Set<String> held = directory.rolesFor(actor);
             if (held == null || !held.isEmpty()) {
                 throw denied;

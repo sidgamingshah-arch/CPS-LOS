@@ -50,6 +50,8 @@ public class RevocationCache {
     private final Duration maxStaleness;
     private final Duration callTimeout;
     private final Map<String, Long> revoked = new ConcurrentHashMap<>();
+    /** Theme R: subject → the earliest iat (epoch ms) still accepted; Long.MAX_VALUE = every token refused. */
+    private volatile Map<String, Long> barredSubjects = Map.of();
     private volatile Instant lastSuccess;
     private volatile String lastError = "not refreshed yet";
     private final AtomicReference<Mono<Boolean>> inFlight = new AtomicReference<>();
@@ -129,6 +131,16 @@ public class RevocationCache {
         long now = System.currentTimeMillis();
         revoked.entrySet().removeIf(e -> !next.containsKey(e.getKey()) && e.getValue() <= now);
         revoked.putAll(next);
+        // Theme R: API clients whose tokens are refused (revoked / expired / retired) or minted before a rotation.
+        Map<String, Long> barred = new LinkedHashMap<>();
+        if (body.get("barredSubjects") instanceof List<?> bl) {
+            for (Object o : bl) {
+                if (o instanceof Map<?, ?> r && r.get("subject") instanceof String sub && r.get("notBeforeMillis") instanceof Number n) {
+                    barred.put(sub.toLowerCase(java.util.Locale.ROOT), n.longValue());
+                }
+            }
+        }
+        barredSubjects = java.util.Collections.unmodifiableMap(barred);
         lastSuccess = Instant.now();
         lastError = null;
     }
@@ -142,8 +154,15 @@ public class RevocationCache {
 
     /** Asks config-service to record this token as signed out (it verifies the token itself). Never errors. */
     public Mono<Recorded> record(String token) {
+        return record(token, null, null);
+    }
+
+    /** As {@link #record(String)}, passing the caller's address and user agent for the sign-in event (Theme R). */
+    public Mono<Recorded> record(String token, String callerAddress, String userAgent) {
         return client.post().uri(LIST_PATH)
                 .header("X-Actor", serviceActor)
+                .header("X-Helix-Client-Address", callerAddress == null ? "" : callerAddress)
+                .header("X-Helix-Client-Agent", userAgent == null ? "" : userAgent)
                 .bodyValue(Map.of("token", token))
                 .exchangeToMono(resp -> resp.releaseBody().thenReturn(new Recorded(resp.statusCode().value(), null)))
                 .timeout(callTimeout)
@@ -160,6 +179,23 @@ public class RevocationCache {
         return exp != null && exp > System.currentTimeMillis();
     }
 
+    /**
+     * Theme R: why a token of this subject issued at {@code issuedAtMillis} is refused, or null. A subject listed
+     * with {@code Long.MAX_VALUE} is refused outright (revoked, expired or retired client); otherwise a token minted
+     * before the listed time is (a rotated secret).
+     */
+    public String barredReason(String subject, long issuedAtMillis) {
+        Long nb = subject == null ? null : barredSubjects.get(subject.toLowerCase(java.util.Locale.ROOT));
+        if (nb == null) return null;
+        if (nb == Long.MAX_VALUE) return "the API client is revoked, expired or no longer registered";
+        return issuedAtMillis < nb ? "the token was issued under a secret that has since been replaced" : null;
+    }
+
+    /** Theme R: an API client subject the list knows about (any registered client with a credential row). */
+    public boolean knowsSubject(String subject) {
+        return subject != null && barredSubjects.containsKey(subject.toLowerCase(java.util.Locale.ROOT));
+    }
+
     public boolean isStale() {
         Instant s = lastSuccess;
         return s == null || s.plus(maxStaleness).isBefore(Instant.now());
@@ -173,6 +209,7 @@ public class RevocationCache {
         v.put("lastRefreshAt", lastSuccess == null ? null : lastSuccess.toString());
         v.put("lastError", lastError);
         v.put("count", revoked.size());
+        v.put("barredClients", barredSubjects.values().stream().filter(x -> x == Long.MAX_VALUE).count());
         v.put("refreshSeconds", refreshEvery.toSeconds());
         v.put("maxStalenessSeconds", maxStaleness.toSeconds());
         return v;

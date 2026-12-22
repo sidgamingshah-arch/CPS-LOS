@@ -172,6 +172,21 @@ public class PortfolioService {
         return saved;
     }
 
+    /**
+     * Theme M (portfolio dashboard): the ECL an exposure would carry under the given governed PROVISIONING pack — the
+     * same computation {@link #summary} totals. Computed, never saved, and NOT transactional: the caller fetches the
+     * pack once per jurisdiction ({@link #provisioningPack}) outside any transaction, so no connection is held across
+     * the config-service call.
+     */
+    public EclResult eclPreview(ExposureRecord e, RulePackDto pack) {
+        return eclEngine.compute(e, pack);
+    }
+
+    /** Theme M: the jurisdiction's governed PROVISIONING pack (or its conservative built-in fallback). */
+    public RulePackDto provisioningPack(String jurisdiction) {
+        return upstream.pack(jurisdiction, "PROVISIONING", fallbackProvisioning(jurisdiction));
+    }
+
     @Transactional(readOnly = true)
     public EclResult latestEcl(String reference) {
         return eclResults.findFirstByApplicationReferenceOrderByCreatedAtDesc(reference)

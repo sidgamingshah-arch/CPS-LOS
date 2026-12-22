@@ -621,6 +621,14 @@ public class ConfigService {
         boolean activating = c == Control.POLICY ? pack.getModelRiskSignedOffBy() != null
                 : pack.getPolicySignedOffBy() != null;
         if (activating) staleReason(pack).ifPresent(m -> out.add(new Refusal(409, m)));
+        if (autoPreviewRequired(pack) && c == Control.MODEL_RISK
+                && !ActorIdentity.same(pack.getPreviewAckBy(), actor)) {
+            out.add(new Refusal(409, "Model-risk sign-off of an AUTO_DECISION_POLICY that decides cases (mode above "
+                    + "SHADOW) needs the automated-decision impact preview recorded by the signer: '" + actor
+                    + "' has not recorded it (read GET /decision/api/auto-decision/preview?packCode=" + pack.getCode()
+                    + "&version=" + pack.getVersion() + ", then POST /config/api/rulepacks/" + pack.getId()
+                    + "/preview-ack). The preview is read-only."));
+        }
         if (pdMap && c == Control.MODEL_RISK && !ActorIdentity.same(pack.getPreviewAckBy(), actor)) {
             out.add(new Refusal(409, "Model-risk sign-off of a RATING_PD_MAP needs the Calibration Impact Preview "
                     + "recorded by the signer: '" + actor + "' has not recorded it (read GET "
@@ -793,9 +801,15 @@ public class ConfigService {
             out.add(new Refusal(400, "X-Actor (a named human) is required to record the impact preview"));
             return out;
         }
-        if (!PdCalibrationValidator.isPdMap(pack.getType())) {
+        if (com.helix.common.autodecision.AutoDecisionPolicyValidator.isAutoDecisionPolicy(pack.getType())) {
+            if (!autoPreviewRequired(pack) && !pack.isActive()) {
+                out.add(new Refusal(409, "Pack " + pack.getCode() + " v" + pack.getVersion() + " is an "
+                        + "AUTO_DECISION_POLICY that decides nothing (mode OFF or SHADOW) — the impact preview is "
+                        + "required only before a version that decides cases can activate"));
+            }
+        } else if (!PdCalibrationValidator.isPdMap(pack.getType())) {
             out.add(new Refusal(409, "Pack " + pack.getCode() + " v" + pack.getVersion() + " is a " + pack.getType()
-                    + ", not a RATING_PD_MAP — the Calibration Impact Preview applies to PD calibrations only"));
+                    + ", not a RATING_PD_MAP or an AUTO_DECISION_POLICY — the impact preview applies to those only"));
         }
         if (pack.isActive()) {
             out.add(new Refusal(409, "Pack " + pack.getCode() + " v" + pack.getVersion() + " is already active — "
@@ -828,12 +842,33 @@ public class ConfigService {
         detail.put("previewSha256", previewSha256);
         detail.put("packCode", pack.getCode());
         detail.put("version", pack.getVersion());
-        detail.put("source", "risk-service");
+        detail.put("source", previewSource(pack));
         if (previous != null && !ActorIdentity.same(previous, actor)) detail.put("replacesAcknowledgementBy", previous);
         audit.human(actor, "RULEPACK_PREVIEW_ACKNOWLEDGED", "RulePack", String.valueOf(id),
-                "%s recorded viewing the Calibration Impact Preview for %s v%d".formatted(actor, pack.getCode(),
+                "%s recorded viewing the %s for %s v%d".formatted(actor, previewName(pack), pack.getCode(),
                         pack.getVersion()), detail);
         return rulePacks.save(pack);
+    }
+
+    /**
+     * H.6: an inactive AUTO_DECISION_POLICY whose mode decides cases (above SHADOW) needs the model-risk
+     * signer's acknowledgement of the automated-decision impact preview before it can activate.
+     */
+    public static boolean autoPreviewRequired(RulePack pack) {
+        return pack != null && !pack.isActive()
+                && com.helix.common.autodecision.AutoDecisionPolicyValidator.isAutoDecisionPolicy(pack.getType())
+                && com.helix.common.autodecision.AutoDecisionPolicyValidator.decidesAnything(pack.getPayload());
+    }
+
+    /** Which service answers this pack's impact preview. */
+    public static String previewSource(RulePack pack) {
+        return com.helix.common.autodecision.AutoDecisionPolicyValidator.isAutoDecisionPolicy(pack.getType())
+                ? "decision-service" : "risk-service";
+    }
+
+    static String previewName(RulePack pack) {
+        return com.helix.common.autodecision.AutoDecisionPolicyValidator.isAutoDecisionPolicy(pack.getType())
+                ? "automated-decision impact preview" : "Calibration Impact Preview";
     }
 
     // ================================================================== readiness (read-only)
@@ -870,7 +905,8 @@ public class ConfigService {
                 pack.getVersion(), pack.isActive(), pack.isFullySignedOff(), pack.getBasedOnVersion(), head,
                 stale.isPresent(), stale.isEmpty() ? null : (pack.getBasedOnVersion() == null ? "VERSION_ORDER_LEGACY" : "RECORDED"),
                 stale.orElse(null), pack.isImported(), PdCalibrationValidator.calibrationOf(pack), validator.ladder(),
-                problems, pdMap && !pack.isActive(), pack.getPreviewAckBy(), pack.getPreviewAckAt(),
+                problems, (pdMap && !pack.isActive()) || autoPreviewRequired(pack), pack.getPreviewAckBy(),
+                pack.getPreviewAckAt(),
                 pack.getPreviewSha256(), who,
                 pack.isImported() ? "For an imported calibration the source revision is re-verified at sign-off "
                         + "(Auto-scoring must be reachable then)." : null,

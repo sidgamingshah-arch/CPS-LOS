@@ -45,6 +45,8 @@ public final class ExternalData {
     /** The governed masters (config-service, maker-checker). */
     public static final String PROVIDER_MASTER = "EXTERNAL_DATA_PROVIDER";
     public static final String ROUTING_MASTER = "EXTERNAL_DATA_ROUTING";
+    /** Theme U: the governed domain list ({@link ExternalDataDomains}). */
+    public static final String DOMAIN_MASTER = ExternalDataDomains.MASTER;
 
     /** Which service keeps a domain's landed records. */
     public enum Owner { COUNTERPARTY, ORIGINATION }
@@ -134,10 +136,15 @@ public final class ExternalData {
 
     /** The idempotency key of one provider answer: namespaced by domain and provider, then its own reference. */
     public static String idempotencyKey(Domain domain, String providerCode, String providerReference, String sha256) {
+        return idempotencyKey(domain.name(), providerCode, providerReference, sha256);
+    }
+
+    /** The same key for a governed domain code (Theme U: the domain list is the {@code EXTERNAL_DATA_DOMAIN} master). */
+    public static String idempotencyKey(String domainCode, String providerCode, String providerReference, String sha256) {
         String ref = providerReference == null || providerReference.isBlank()
                 ? "sha256:" + (sha256 == null ? "unknown" : sha256.substring(0, Math.min(32, sha256.length())))
                 : providerReference.trim();
-        String key = "XDATA/" + domain.name() + "/" + providerCode + "/" + ref;
+        String key = "XDATA/" + domainCode + "/" + providerCode + "/" + ref;
         return key.length() <= 200 ? key : key.substring(0, 200);
     }
 

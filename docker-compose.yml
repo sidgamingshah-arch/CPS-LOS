@@ -57,6 +57,8 @@ services:
       # risk-service's read-only Calibration Impact Preview, recorded before a model-risk sign-off of a
       # RATING_PD_MAP. Lazy client, no `depends_on` (risk-service reads THIS service).
       RISK_SERVICE_URL: http://risk-service:8084
+      # decision-service's read-only automated-decision impact preview (H.6). Lazy client, no `depends_on`.
+      DECISION_SERVICE_URL: http://decision-service:8085
       # The Auto-scoring module (PD calibration import) — the `autoscoring` service below. No
       # `depends_on`: with the module down the import answers 502 by design and names the
       # hand-authored RATING_PD_MAP path; the jurisdiction's active pack stays in force.

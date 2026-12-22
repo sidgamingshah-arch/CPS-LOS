@@ -6,7 +6,9 @@ import com.helix.common.audit.AuditService;
 import com.helix.common.dms.DocumentText;
 import com.helix.common.dms.StoredDocument;
 import com.helix.common.rbac.ActorDirectory;
+import com.helix.common.rbac.InProcessRoles;
 import com.helix.common.rbac.ProtectedAction;
+import com.helix.common.security.StepUpGuard;
 import com.helix.common.web.ApiException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -62,13 +64,17 @@ public class DocumentIntegrityService {
     private final ValidityCheck validity;
     private final AuditService audit;
     private final ObjectProvider<ActorDirectory> directory;
+    /** config-service's in-process roles + LOGIN_POLICY: its step-up read where there is no directory. */
+    private final ObjectProvider<InProcessRoles> inProcess;
     private final TransactionTemplate tx;
     private final com.helix.common.dms.StoredDocumentRepository stored;
 
     public DocumentIntegrityService(DocumentIntegrityReportRepository reports, DocumentIntegrityFindingRepository findings,
                                     MalwareScanService scanner, CertificateCheck certificates, ValidityCheck validity,
                                     AuditService audit, ObjectProvider<ActorDirectory> directory,
+                                    ObjectProvider<InProcessRoles> inProcess,
                                     PlatformTransactionManager txm, com.helix.common.dms.StoredDocumentRepository stored) {
+        this.inProcess = inProcess;
         this.tx = new TransactionTemplate(txm);
         this.stored = stored;
         this.reports = reports;
@@ -506,7 +512,14 @@ public class DocumentIntegrityService {
                     + "') cannot disposition an integrity finding: a named person does");
         }
         ActorDirectory dir = directory == null ? null : directory.getIfAvailable();
-        if (dir == null) return;   // config-service carries no directory: the name rule above is the gate there
+        if (dir == null) {
+            // config-service carries no directory: the name rule above is its person gate, and the governed
+            // LOGIN_POLICY is read in process, so a listed disposition needs the same recent re-authentication there
+            // as on every other service (Theme R; the name rule already turned a service principal away).
+            InProcessRoles roles = inProcess == null ? null : inProcess.getIfAvailable();
+            if (roles != null) StepUpGuard.enforce(roles.stepUpPolicy(), ProtectedAction.DOCUMENT_INTEGRITY_DISPOSITION);
+            return;
+        }
         PrincipalKind k = dir.principalKind(actor);
         if (k != null && !k.isHuman()) {
             throw ApiException.forbiddenAutonomy("A " + k + " principal ('" + actor

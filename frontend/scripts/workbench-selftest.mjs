@@ -85,12 +85,12 @@ const WANT = [
   ["wb-decision", "Decision & Committee", "Deal Stages", ["cockpit", "committee", "coi", "notings"]],
   ["wb-release", "Docs, CAD & Release", "Deal Stages", ["docgen", "docversions", "execution", "cad", "perfection", "disbursement", "drawingpower"]],
   ["wb-monitoring", "Covenants & Monitoring", "Deal Stages", ["covenants", "monitoring", "exceptions", "srm", "monitoringartifacts", "escrow"]],
-  ["wb-portfolio", "Portfolio Analytics & MIS", "Book & Research", ["dashboard", "exposures", "mis", "ratingtransitions", "rarocrollup", "tatreports", "reportbuilder", "exports"]],
+  ["wb-portfolio", "Portfolio Analytics & MIS", "Book & Research", ["dashboard", "exposures", "mis", "ratingtransitions", "rarocrollup", "tatreports", "reportbuilder", "exports", "portfoliodashboard"]],
   ["wb-knowledge", "Knowledge & Precedents", "Book & Research", ["policylibrary", "decisionmemory"]],
   ["wb-policy", "Credit Policy & Rules Studio", "Administration", ["rulepacks", "calibrationpreview", "modelbuilder", "formulabuilder", "approvalrules", "memotemplates", "borrowerprofilepolicy", "masters", "branding"]],
-  ["wb-ai", "AI Governance & Telemetry", "Administration", ["governance", "llmconfig", "llmusage"]],
+  ["wb-ai", "AI Governance & Telemetry", "Administration", ["governance", "llmconfig", "llmusage", "autodecisionmonitor"]],
   ["wb-integrations", "Integrations & Outbox", "Administration", ["integrationhub", "dataconnectors", "notifications", "apiusage"]],
-  ["wb-audit", "Audit & Data Protection", "Administration", ["audit", "dataprotection"]],
+  ["wb-audit", "Audit & Data Protection", "Administration", ["audit", "dataprotection", "accessreport"]],
 ];
 t("sixteen workbenches, in order", eq(W.WORKBENCHES.map((w) => w.key), WANT.map((w) => w[0])), W.WORKBENCHES.map((w) => w.key).join(", "));
 for (const [key, label, tier, tabs] of WANT) {
@@ -116,15 +116,25 @@ for (const w of W.WORKBENCHES) for (const x of w.tabs) homes.set(x.key, [...(hom
 const NAV = REG.filter((s) => s.nav);
 const placed = NAV.filter((s) => s.key !== "copilot");
 t(`${placed.length} nav screens (all but Credit Intel), each a tab of exactly one workbench`,
-  placed.length === 83 && placed.every((s) => homes.get(s.key)?.length === 1),
+  placed.length === 86 && placed.every((s) => homes.get(s.key)?.length === 1),
   placed.filter((s) => homes.get(s.key)?.length !== 1).map((s) => `${s.key}:${homes.get(s.key)?.length ?? 0}`).join(", "));
-t("83 tabs in all, no key twice", [...homes.values()].reduce((a, h) => a + h.length, 0) === 83 && [...homes.values()].every((h) => h.length === 1));
+t("86 tabs in all, no key twice", [...homes.values()].reduce((a, h) => a + h.length, 0) === 86 && [...homes.values()].every((h) => h.length === 1));
 t("every tab is a nav registry key", [...homes.keys()].every((k) => META[k]?.nav), [...homes.keys()].filter((k) => !META[k]?.nav).join(", "));
 t("no retired stage hub is a tab or a registry key (a #/stage-… link only redirects)",
   Object.keys(S.RETIRED_HUBS).length === 5 && Object.keys(S.RETIRED_HUBS).every((k) => !homes.has(k) && !META[k]));
 t("Credit Intel, the portal and NotFound are in no workbench (OUTSIDE_WORKBENCHES)",
   ["copilot", "portal", "notfound"].every((k) => !homes.has(k) && W.OUTSIDE_WORKBENCHES.has(k)));
 t("no workbench is empty", W.WORKBENCHES.every((w) => w.tabs.length > 0));
+{
+  // One name, one screen: the label is the page title, the browser tab, the crumb, the palette row and the tab.
+  const byLabel = new Map();
+  for (const s of REG) byLabel.set(s.label, [...(byLabel.get(s.label) ?? []), s.key]);
+  const dup = [...byLabel].filter(([, k]) => k.length > 1).map(([l, k]) => `${l}: ${k.join(" / ")}`);
+  t("every registry label names one screen (no two screens share a page title / tab name)", dup.length === 0, dup.join("; "));
+  t("Theme M's dashboard is the Asset Quality Dashboard, apart from the Overview's Portfolio Dashboard (both wb-portfolio tabs)",
+    META.portfoliodashboard?.label === "Asset Quality Dashboard" && META.dashboard?.label === "Portfolio Dashboard"
+    && eq(["dashboard", "portfoliodashboard"].map((k) => W.workbenchOf(k)?.key), ["wb-portfolio", "wb-portfolio"]));
+}
 
 /* ================================================================== 3. helpers */
 console.log("== 3. helpers ==");
@@ -137,7 +147,7 @@ t("isWorkbenchKey: wb-risk yes; wb-nope, risklab, '', null no",
   W.isWorkbenchKey("wb-risk") && !W.isWorkbenchKey("wb-nope") && !W.isWorkbenchKey("risklab") && !W.isWorkbenchKey("") && !W.isWorkbenchKey(null));
 t("workbenchMeta(wb-nope) / (risklab) → undefined", W.workbenchMeta("wb-nope") === undefined && W.workbenchMeta("risklab") === undefined);
 t("workbenchTabs / defaultTab accept a key or the workbench itself",
-  eq(keys(W.workbenchTabs("wb-ai", ALL)), ["governance", "llmconfig", "llmusage"]) && eq(keys(W.workbenchTabs(W.workbenchMeta("wb-ai"), ALL)), ["governance", "llmconfig", "llmusage"])
+  eq(keys(W.workbenchTabs("wb-ai", ALL)), ["governance", "llmconfig", "llmusage", "autodecisionmonitor"]) && eq(keys(W.workbenchTabs(W.workbenchMeta("wb-ai"), ALL)), ["governance", "llmconfig", "llmusage", "autodecisionmonitor"])
   && W.defaultTab("wb-ai", ALL) === "governance" && W.defaultTab(W.workbenchMeta("wb-ai"), ALL) === "governance");
 t("workbenchTabs / defaultTab of an unknown workbench → [] / undefined", eq(W.workbenchTabs("wb-nope", ALL), []) && W.defaultTab("wb-nope", ALL) === undefined);
 
@@ -162,7 +172,7 @@ t("Treasury ops: the country FI review sits in Counterparty & Group 360 (its sco
   keys(W.workbenchTabs("wb-counterparty", treasury)).includes("icrcountry") && !keys(W.workbenchTabs("wb-counterparty", rm)).includes("icrcountry"));
 t("Compliance, AI Governance & Telemetry: AI Governance only (an item), the LLM screens are absent",
   eq(keys(W.workbenchTabs("wb-ai", compliance)), ["governance"]));
-t("Compliance, Audit & Data Protection: both (items)", eq(keys(W.workbenchTabs("wb-audit", compliance)), ["audit", "dataprotection"]));
+t("Compliance, Audit & Data Protection: all three (items)", eq(keys(W.workbenchTabs("wb-audit", compliance)), ["audit", "dataprotection", "accessreport"]));
 let widens = [];
 for (const [who, can] of [["rm", rm], ["portfolio", portfolio], ["compliance", compliance], ["treasury", treasury]]) {
   for (const g of W.workbenchesByTier(can)) for (const w of g.items) {
@@ -179,6 +189,33 @@ t("four role-scoped readers: a workbench is listed iff one of its tabs opens; ev
 t("see-all (demo.user): all sixteen listed with every tab",
   W.workbenchesByTier(demo).flatMap((g) => g.items).length === 16 && W.WORKBENCHES.every((w) => W.workbenchTabs(w, demo).length === w.tabs.length));
 t("without canOpen workbenchesByTier lists all sixteen by tier", W.workbenchesByTier().flatMap((g) => g.items).length === 16 && W.workbenchesByTier().length === 5);
+{
+  // The Asset Quality Dashboard's only read (portfolio GET /api/portfolio/dashboard) needs
+  // ProtectedAction.REPORT_DATASET_BANKWIDE: it opens for exactly the role-scoped roles that hold it as shipped, so no
+  // persona meets a tab that can only answer 403. The roles are read from the server's own catalogue.
+  let pa = null;
+  try { pa = fs.readFileSync(path.resolve(HERE, "..", "..", "helix-common/src/main/java/com/helix/common/rbac/ProtectedAction.java"), "utf8"); } catch { /* absent */ }
+  const decl = pa ? /REPORT_DATASET_BANKWIDE\(\s*"report-dataset-bankwide",\s*Set\.of\(([^)]*)\)/.exec(pa)?.[1] ?? "" : "";
+  const bankwide = [...decl.matchAll(/"([A-Z_]+)"/g)].map((m) => m[1]);
+  t("ProtectedAction.REPORT_DATASET_BANKWIDE's roles were read from the server's catalogue",
+    bankwide.length >= 5 && bankwide.includes("PORTFOLIO") && bankwide.includes("COMPLIANCE"), bankwide.join(", "));
+  const scoped = Object.keys(RS.FALLBACK).filter((r) => !RS.FALLBACK[r].seeAll && !RS.SEE_ALL_ROLES.has(r)).sort();
+  const opens = scoped.filter((r) => canOpenFor(`probe.${r.toLowerCase()}`, [r])("portfoliodashboard"));
+  t("Asset Quality Dashboard: opens for exactly the role-scoped roles holding REPORT_DATASET_BANKWIDE",
+    bankwide.length > 0 && eq(opens, scoped.filter((r) => bankwide.includes(r))), `opens ${opens.join(", ")} · holders ${scoped.filter((r) => bankwide.includes(r)).join(", ")}`);
+  t("...not for CAD / loan / treasury ops, the LIE or collections (none holds the action)",
+    ["CAD_OPS", "LOAN_OPS", "TREASURY_OPS", "LIE", "COLLECTIONS_OPS", "COLLECTIONS_HEAD"].every((r) => !bankwide.includes(r) && !canOpenFor("x", [r])("portfoliodashboard"))
+    && !treasury("portfoliodashboard"));
+  t("...no role-scoped entry's GROUP grants it (an item only), so a group widening cannot reopen it",
+    scoped.every((r) => !(RS.FALLBACK[r].groups ?? []).includes(META.portfoliodashboard.scopeGroup)));
+  t("...a multi-role identity reaches it through any held role that holds the action (collections head + credit officer)",
+    canOpenFor("collections.head", ["COLLECTIONS_HEAD", "COLLECTIONS_OPS", "CREDIT_OFFICER"])("portfoliodashboard"));
+  t("...portfolio and compliance keep it; see-all (demo.user, the CRO) sees it as every screen",
+    portfolio("portfoliodashboard") && compliance("portfoliodashboard") && demo("portfoliodashboard") && canOpenFor("cro", ["CRO"])("portfoliodashboard"));
+  t("...Portfolio Analytics & MIS for treasury ops: every tab but the Asset Quality Dashboard",
+    eq(keys(W.workbenchTabs("wb-portfolio", treasury)), W.workbenchMeta("wb-portfolio").tabs.map((x) => x.key).filter((k) => k !== "portfoliodashboard")),
+    keys(W.workbenchTabs("wb-portfolio", treasury)).join(", "));
+}
 const aiOff = canOpenFor("demo.user", [], { aiOff: ["companyintel"] });
 t("a tab the reader cannot open is ABSENT (filtered out), never returned disabled",
   !keys(W.workbenchTabs("wb-counterparty", aiOff)).includes("companyintel") && W.workbenchTabs("wb-counterparty", aiOff).every((x) => !("disabled" in x)));
@@ -235,7 +272,7 @@ const P = W.paletteEntries(REG);
 const byKind = (k) => P.filter((e) => e.kind === k);
 t("Case: no rows — the stage hubs are retired, no registry entry is in the Case group", byKind("case").length === 0 && !REG.some((s) => s.group === "Case"));
 t("Workbenches: all sixteen, their keys the alias", eq(byKind("workbench").map((e) => e.key), W.WORKBENCHES.map((w) => w.key)) && byKind("workbench").every((e) => W.isWorkbenchKey(e.key)));
-t("Screens: the 83 tabs, workbench by workbench, each at its canonical screen key",
+t("Screens: the 86 tabs, workbench by workbench, each at its canonical screen key",
   eq(byKind("screen").map((e) => e.key), W.WORKBENCHES.flatMap((w) => keys(w.tabs))));
 t("Assistant: Credit Intel alone", eq(byKind("assistant").map((e) => [e.key, e.label, e.section]), [["copilot", "Credit Intel", "Assistant"]]));
 const navKeysListed = P.filter((e) => e.kind !== "workbench").map((e) => e.key);

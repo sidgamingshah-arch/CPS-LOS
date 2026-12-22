@@ -54,13 +54,27 @@ public final class DirectoryPin {
      * @param allowed       {@link ActorDirectory#allowedRolesFor} for the actions the engine gates on
      * @param makersRef     the deal whose spread makers were read ahead (null: none)
      * @param makers        {@link SpreadMakerClient#makersOf} for {@code makersRef}
+     * @param stepUp        {@link ActorDirectory#requireStepUp} for the actions the engine gates on, as it answered
+     *                      (Theme R; empty for a principal that is not a person)
      */
     record Pin(String actor, PrincipalKind kind, Answer<PrincipalKind> principalKind, Answer<Set<String>> roles,
                Map<ProtectedAction, Set<String>> allowed, String makersRef,
-               Answer<Optional<SpreadMakerClient.SpreadMakers>> makers) {
+               Answer<Optional<SpreadMakerClient.SpreadMakers>> makers,
+               Map<ProtectedAction, Answer<Boolean>> stepUp) {
 
         Pin withMakers(String ref, Answer<Optional<SpreadMakerClient.SpreadMakers>> m) {
-            return new Pin(actor, kind, principalKind, roles, allowed, ref, m);
+            return new Pin(actor, kind, principalKind, roles, allowed, ref, m, stepUp);
+        }
+
+        /**
+         * Replays the step-up answer read before the transaction for {@code action} (a 403 {@code STEP_UP_REQUIRED}
+         * is thrown again here); false when none was pinned for it, so the caller asks the live directory.
+         */
+        boolean replayStepUp(ProtectedAction action) {
+            Answer<Boolean> a = stepUp == null ? null : stepUp.get(action);
+            if (a == null) return false;
+            a.get();
+            return true;
         }
 
         /** Whether WORKFLOW_ADVANCE would refuse this principal on the pinned answers (its routed-owner door). */
@@ -87,7 +101,7 @@ public final class DirectoryPin {
         if (outer != null) return outer;                       // a nested write: the scope's pin stands
         PrincipalKind kind = actorTypes.kindOf(actor);
         if (directory == null || actor == null || actor.isBlank() || PrincipalKind.byName(actor) != null) {
-            return new Pin(actor, kind, null, null, Map.of(), null, null);
+            return new Pin(actor, kind, null, null, Map.of(), null, null, Map.of());
         }
         Answer<PrincipalKind> raw = Answer.of(() -> directory.principalKind(actor));
         Answer<Set<String>> roles = Answer.of(() -> directory.rolesFor(actor));
@@ -103,7 +117,18 @@ public final class DirectoryPin {
             Answer<Set<String>> perm = Answer.of(() -> directory.allowedRolesFor(a));
             if (perm.error() == null && perm.value() != null) allowed.put(a, perm.value());
         }
-        return new Pin(actor, kind, raw, roles, allowed, null, null);
+        // Theme R: the LOGIN_POLICY step-up for each gated action, asked now (the policy is an HTTP read with a TTL
+        // cache) and replayed by requireRole inside the transaction. Only a person is asked.
+        Map<ProtectedAction, Answer<Boolean>> stepUp = new EnumMap<>(ProtectedAction.class);
+        if (kind == PrincipalKind.HUMAN) {
+            for (ProtectedAction a : GATED) {
+                stepUp.put(a, Answer.of(() -> {
+                    directory.requireStepUp(actor, a);
+                    return Boolean.TRUE;
+                }));
+            }
+        }
+        return new Pin(actor, kind, raw, roles, allowed, null, null, stepUp);
     }
 
     /**

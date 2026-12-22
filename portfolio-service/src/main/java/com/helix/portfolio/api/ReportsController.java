@@ -46,14 +46,20 @@ public class ReportsController {
     private final ReportDefinitionClient definitions;
     /** Optional — when absent we skip the role check (matches limit/risk service behaviour). */
     private final ActorDirectory roles;
+    private final com.helix.common.audit.AuditService audit;
+    private final int maxRows;
 
     public ReportsController(ReportEngine engine, DatasetRegistry registry,
                              ReportDefinitionClient definitions,
-                             @Autowired(required = false) ActorDirectory roles) {
+                             @Autowired(required = false) ActorDirectory roles,
+                             com.helix.common.audit.AuditService audit,
+                             @org.springframework.beans.factory.annotation.Value("${helix.reports.max-rows:5000}") int maxRows) {
         this.engine = engine;
         this.registry = registry;
         this.definitions = definitions;
         this.roles = roles;
+        this.audit = audit;
+        this.maxRows = maxRows;
     }
 
     @GetMapping("/datasets")
@@ -71,9 +77,13 @@ public class ReportsController {
                 entry.put("dimension", f.dimension());
                 entry.put("measure", f.measure());
                 if (!f.enumValues().isEmpty()) entry.put("enumValues", f.enumValues());
+                if (f.currencyField() != null) entry.put("currencyField", f.currencyField());
                 fields.add(entry);
             }
             ds.put("fields", fields);
+            // Theme M: a scoped dataset narrows its rows to the reader's scope and names the owners' reads.
+            ds.put("scoped", d.scope() != null);
+            if (!d.sources().isEmpty()) ds.put("sources", d.sources());
             ds.put("aggregations", AGGREGATIONS);
             ds.put("stringOps", STRING_OPS);
             ds.put("numberOps", NUMBER_OPS);
@@ -200,6 +210,71 @@ public class ReportsController {
         out.put("resultColumns", resultColumns);
         out.put("actor", actor);
         return out;
+    }
+
+    /**
+     * Theme M: a dataset's rows as JSON — the Power BI read ({@code powerbi.reader}, REPORT_DATASET_EXPORT) and the
+     * same read for a person holding REPORT_RUN. Read-only and deterministic: the rows are the dataset's own
+     * projection, narrowed to the reader's scope (resolved FIRST, so a refused reader reads nothing). An unscoped
+     * (legacy) dataset is served only to a BANKWIDE reader, since its rows cannot be narrowed. A source that cannot be
+     * read is a 502, never an empty list.
+     */
+    @GetMapping("/datasets/{key}/rows")
+    public Map<String, Object> rows(@PathVariable("key") String key,
+                                    @RequestHeader(value = "X-Actor", required = false) String actor) {
+        if (actor == null || actor.isBlank()) throw ApiException.badRequest("X-Actor is required to read a dataset");
+        if (roles == null) throw ApiException.forbiddenAutonomy("Dataset reads are refused: no role directory");
+        java.util.Set<String> held = roles.rolesFor(actor);
+        boolean viaExport = held != null && intersects(held, roles.allowedRolesFor(ProtectedAction.REPORT_DATASET_EXPORT));
+        boolean viaRun = held != null && intersects(held, roles.allowedRolesFor(ProtectedAction.REPORT_RUN));
+        if (!viaExport && !viaRun) {
+            throw ApiException.forbiddenAutonomy(actor + " may not read dataset rows: it needs "
+                    + ProtectedAction.REPORT_DATASET_EXPORT.key() + " or " + ProtectedAction.REPORT_RUN.key());
+        }
+        // Theme R: this read is the export act for an export holder and a report run for a REPORT_RUN holder, so a
+        // LOGIN_POLICY step-up on EITHER action it admits the reader through applies here as on /run (persons only:
+        // the Power BI reader, declared SERVICE, is never asked). The scope's own action is checked by the resolver.
+        if (viaExport) roles.requireStepUp(actor, ProtectedAction.REPORT_DATASET_EXPORT);
+        if (viaRun) roles.requireStepUp(actor, ProtectedAction.REPORT_RUN);
+        DatasetSpec ds = registry.require(key);
+        com.helix.portfolio.reports.ReadContext ctx = engine.context(actor);
+        com.helix.portfolio.reports.ReportScope scope = ctx.scope();
+        if (ds.scope() == null && !scope.bankwide()) {
+            throw ApiException.forbiddenAutonomy(ds.key() + " is not scoped to a book, so only a bank-wide reader "
+                    + "may read its rows (" + ProtectedAction.REPORT_DATASET_BANKWIDE.key() + ")");
+        }
+        List<Map<String, Object>> rows = ds.read(ctx);
+        if (rows.size() > maxRows) {
+            throw ApiException.badRequest(ds.key() + " has " + rows.size() + " rows but the row cap is " + maxRows);
+        }
+        List<Map<String, Object>> fields = new ArrayList<>();
+        for (FieldSpec f : ds.fields().values()) {
+            Map<String, Object> entry = new LinkedHashMap<>();
+            entry.put("name", f.name());
+            entry.put("type", f.type().name());
+            if (f.currencyField() != null) entry.put("currencyField", f.currencyField());
+            fields.add(entry);
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("dataset", ds.key());
+        out.put("label", ds.label());
+        out.put("scope", scope.kind());
+        out.put("sources", ds.sources());
+        out.put("fields", fields);
+        out.put("rowCount", rows.size());
+        out.put("rows", rows);
+        out.put("warnings", ctx.warnings());
+        out.put("provenance", "DETERMINISTIC");
+        audit.engine("REPORT_DATASET_READ", "Report", ds.key(),
+                actor + " read " + rows.size() + " " + ds.key() + " row(s) as JSON (" + scope.kind() + ")",
+                Map.of("dataset", ds.key(), "actor", actor, "rows", rows.size(), "scope", scope.kind()));
+        return out;
+    }
+
+    private static boolean intersects(java.util.Set<String> a, java.util.Set<String> b) {
+        if (a == null || b == null) return false;
+        for (String x : a) if (b.contains(x)) return true;
+        return false;
     }
 
     private void requireActor(String actor) {

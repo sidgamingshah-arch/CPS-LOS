@@ -109,8 +109,8 @@
     ],
     [
       "role-scope.ts",
-      "CREDIT_COMMITTEE: { groups: [GROUP_ASSESS], items: [\"deals\"], landing: \"home\" },",
-      "the Deal Pipeline joins the credit committee's scope (owner default, reversible)"
+      "CREDIT_COMMITTEE: { groups: [GROUP_ASSESS], items: [\"deals\", \"portfoliodashboard\"], landing: \"home\" },",
+      "the Deal Pipeline joins the credit committee's scope (owner default, reversible), beside the Asset Quality Dashboard it may read (Theme M)"
     ],
     [
       "role-scope.ts",

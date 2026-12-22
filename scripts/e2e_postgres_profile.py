@@ -637,6 +637,9 @@ try:
             "effectiveFrom": "2026-01-01", "rationale": f"G1 auto-decision race ({label})"}, actor="policy.author.g1")
         s1, _ = call(U("config"), "POST", f"/api/rulepacks/{(dr or {}).get('id')}/signoff?control=policy",
                      actor="policy.betty")
+        if payload.get("mode") not in ("OFF", "SHADOW"):
+            # H.6: the model-risk signer records the automated-decision impact preview first.
+            call(U("config"), "POST", f"/api/rulepacks/{(dr or {}).get('id')}/preview-ack", actor="modelrisk.carol")
         s2, pk = call(U("config"), "POST", f"/api/rulepacks/{(dr or {}).get('id')}/signoff?control=model-risk",
                       actor="modelrisk.carol")
         return st, s1, s2, pk

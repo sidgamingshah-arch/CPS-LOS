@@ -135,6 +135,26 @@ public class AuditService {
         return repository.save(event);
     }
 
+    /** Theme R: audit events per actor in this service since {@code since} (counts, actor type, the latest). */
+    @Transactional(readOnly = true)
+    public java.util.Map<String, Object> actsByActor(java.time.Instant since) {
+        java.util.List<java.util.Map<String, Object>> rows = new java.util.ArrayList<>();
+        for (Object[] r : repository.actsByActorSince(since)) {
+            java.util.Map<String, Object> m = new java.util.LinkedHashMap<>();
+            m.put("actor", r[0]);
+            m.put("actorType", r[1]);
+            m.put("acts", ((Number) r[2]).longValue());
+            m.put("lastActAt", r[3] == null ? null : r[3].toString());
+            rows.add(m);
+        }
+        rows.sort(java.util.Comparator.comparing(m -> String.valueOf(m.get("actor"))));
+        java.util.Map<String, Object> out = new java.util.LinkedHashMap<>();
+        out.put("service", serviceName);
+        out.put("since", since.toString());
+        out.put("actors", rows);
+        return out;
+    }
+
     @Transactional(readOnly = true)
     public List<AuditEvent> forSubject(String subjectType, String subjectId) {
         return repository.findBySubjectTypeAndSubjectIdOrderByOccurredAtDesc(subjectType, subjectId);
@@ -155,6 +175,16 @@ public class AuditService {
      * (ISO-8601 instant or {@code yyyy-MM-dd}). Filtering is over a bounded recent window.
      */
     @Transactional(readOnly = true)
+    /** Theme M: the latest (≤ 1000) events of one exact type, newest first. */
+    public List<AuditEvent> latestOfType(String eventType) {
+        return repository.findTop1000ByEventTypeOrderByOccurredAtDesc(eventType);
+    }
+
+    /** Theme M: how many events of one exact type this service holds. */
+    public long countOfType(String eventType) {
+        return repository.countByEventType(eventType);
+    }
+
     public List<AuditEvent> search(String actor, String eventType, String actorType,
                                    String subjectType, String subjectId, String q,
                                    String from, String to, Integer limit) {

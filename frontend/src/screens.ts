@@ -317,6 +317,12 @@ export const SCREENS: ScreenMeta[] = [
   S("exports", "Downstream Exports", "Reports & Operations", GROUP_PORTFOLIO, "book",
     "Canonical outbound feeds to ERM, Finance/GL, CPR and CRILC as idempotent batches.",
     "Canonical outbound feeds to ERM, Finance/GL, CPR and CRILC. Each as-of day is one idempotent batch; re-running returns the existing batch."),
+  // Its only read (portfolio GET /api/portfolio/dashboard) needs report-dataset-bankwide, so no role's GROUP grants it:
+  // the scope group is one no role-scoped FALLBACK entry holds, and role-scope.ts FALLBACK grants it as an ITEM to the
+  // UI roles holding ProtectedAction.REPORT_DATASET_BANKWIDE (the dataprotection pattern). A see-all identity sees it.
+  S("portfoliodashboard", "Asset Quality Dashboard", "Reports & Operations", GROUP_CONFIG, "book",
+    "DPD buckets, related-party exposure, average yield, top ECL and top defaulters, in one currency with its basis.",
+    "Asset quality dashboard (Theme M): DPD buckets by the governed PROVISIONING pack's IRAC / SMA classes, related-party exposure, the EAD-weighted average yield as priced, the top-N ECL and the ECL stage-3 defaulters. Money is stated in one currency with its basis; a figure that cannot be stated reads Not stated. Deterministic and read-only; Excel and Print / PDF export what is shown. Bank-wide only: it opens for the roles that may read every counterparty's book."),
 
   // ---- Administration ----
   S("rulepacks", "Jurisdictions & Rule Packs", "Administration", GROUP_CONFIG, "config",
@@ -352,6 +358,9 @@ export const SCREENS: ScreenMeta[] = [
   S("llmusage", "LLM Usage", "Administration", GROUP_CONFIG, "config",
     "AI telemetry per capability: outcomes, latency, tokens, governed cost, confidence and human edit / rejection rates.",
     "AI telemetry (Theme C4) for a chosen period: per capability and service, calls and outcomes (answered / abstained / withheld / egress refused / failed), latency p50 / p95, tokens in / out, cost from the governed LLM_PRICE master (Not stated when no price is governed), confidence, the human edit / rejection rates read from the gates, and the hallucination proxy; drill down to the calls. Read-only."),
+  S("autodecisionmonitor", "Automated Decision Monitoring", "Administration", GROUP_CONFIG, "config",
+    "The automated decision lane's kill switch, QA queue, outcome rates and drift.",
+    "Automated decision lane (BDB H.5): the kill switch (one CRO / Head of Credit suspends ALL, a policy or a scheme at once; resuming is maker-checker), the QA queue of sampled automated decisions (a credit officer confirms or flags with a reason), volumes and decline / refer / QA flag rates per scheme and month with numerator and denominator (Not stated with no denominator), override / appeal / early-delinquency rates where recorded, and drift against the pack's thresholds. Deterministic: a dual-signed rule pack, never AI."),
   S("integrationhub", "Integration Hub", "Administration", GROUP_CONFIG, "config",
     "Inbound connectors, outbound feeds and the append-only audit event stream.",
     "Integration Hub: inbound connectors (canonical ingestion), outbound feeds (symmetric export) and the append-only audit event stream. Read-only."),
@@ -373,6 +382,9 @@ export const SCREENS: ScreenMeta[] = [
   S("audit", "Audit Trail", "Administration", GROUP_CONFIG, "config",
     "The immutable, examiner-ready trail of every act, stamped AI, HUMAN or SYSTEM.",
     "Immutable, examiner-ready trail. Every write carries the verified actor and an actor type of AI, HUMAN or SYSTEM."),
+  S("accessreport", "User Access & Activity", "Administration", GROUP_CONFIG, "config",
+    "Who holds which roles, last sign-in, sign-in lockouts and acts by person; registered API clients.",
+    "User access and activity (Theme R): every principal the role directory, the sign-in users or a service's audit trail knows, with its roles, kind (person / service / AI agent), last sign-in, failed sign-ins and acts per service in the window — a service that cannot be read is Not stated, never zero. Sign-in lockouts are lifted by an access administrator with a reason, never on their own account. Sign-in events record source address and browser, never a password or token. API clients are service principals and can never act as a person. Nothing here changes a figure of record."),
 
   // ---- non-nav routes ----
   S("portal", "Counterparty portal", "Overview", GROUP_OVERVIEW, "none",

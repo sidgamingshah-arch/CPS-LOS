@@ -59,6 +59,10 @@ public class MasterController {
     private com.helix.config.service.NotificationGovernanceValidator notificationGovernance;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.helix.config.service.DecisioningMasterValidator decisioning;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.helix.config.service.ReportScheduleValidator reportSchedules;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.helix.config.security.SecurityMasterValidator security;
 
     public MasterController(MasterDataService masters, TemplateFormulaValidator formulas,
                             ModelDefinitionValidator models, CpConfigValidator cpConfig,
@@ -127,6 +131,11 @@ public class MasterController {
         if (branding != null) branding.validate(masterType, recordKey, payload);
         // Theme K / H: the reason-code lists, ELIGIBILITY_POLICY criteria and AUTO_DECISION_SUSPENSION records.
         if (decisioning != null) decisioning.validate(masterType, recordKey, payload);
+        // Theme M: REPORT_SCHEDULE (an ACTIVE REPORT_DEFINITION, a DAILY / WEEKLY / MONTHLY cadence, recipient ROLES only).
+        if (reportSchedules != null) reportSchedules.validate(masterType, recordKey, payload);
+        // Theme R: LOGIN_POLICY (lockout threshold / window, the session cap, client token life, step-up) and
+        // API_CLIENT (a client's owner, route scopes, rate tier and expiry; never a secret).
+        if (security != null) security.validate(masterType, recordKey, payload);
     }
 
     @GetMapping("/{type}")
@@ -217,6 +226,11 @@ public class MasterController {
     @PostMapping("/records/{id}/reject")
     public MasterRecord reject(@PathVariable Long id, @RequestParam(required = false) String comment,
                                @RequestHeader("X-Actor") String actor) {
+        // BDB H.5: a kill-switch resumption is decided only through decision-service (its person / role / audit checks).
+        if (com.helix.common.autodecision.AutoDecisionPolicyValidator.CONTROL_TYPE.equals(masters.get(id).getMasterType())) {
+            throw com.helix.common.web.ApiException.badRequest("AUTO_DECISION_CONTROL is decided only through"
+                    + " decision-service /api/auto-decision/control (a person holding CRO or CREDIT_HEAD); nothing changed");
+        }
         return masters.reject(id, actor, comment);
     }
 }

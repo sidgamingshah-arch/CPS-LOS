@@ -197,6 +197,14 @@ public class RiskService {
         this.taskClient = taskClient;
     }
 
+    /** Theme U: the BUREAU scorecard inputs (facts of record through the hub). */
+    private BureauScorecardInputs bureauInputs;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setBureauInputs(BureauScorecardInputs bureauInputs) {
+        this.bureauInputs = bureauInputs;
+    }
+
     // ------------------------------------------------------------------- rating
 
     @Transactional
@@ -210,7 +218,13 @@ public class RiskService {
         // Scorecard weights/bands/cut-points are pack-driven (versioned, dual-signed);
         // ConfigClient + RatingEngine degrade to the identical built-in constants.
         RulePackDto scorecardPack = config.activePack(in.jurisdiction(), "SCORECARD");
-        RatingEngine.Computation c = ratingEngine.rate(in, pdPack, lgdPack, scorecardPack);
+        // Theme U: a scorecard that declares BUREAU factors reads bureau FACTS OF RECORD (strict; INPUTS_MISSING 409,
+        // nothing saved, when one cannot be read). Every shipped scorecard declares none: nothing is read, nothing moves.
+        List<String> bureauFactors = ratingEngine.bureauFactorKeys(scorecardPack, in.jurisdiction());
+        BureauScorecardInputs.Resolved bureau = bureauFactors.isEmpty() ? null
+                : bureauInputs.resolve(in.counterpartyRef(), in.jurisdiction(), bureauFactors);
+        RatingEngine.Computation c = ratingEngine.rate(in, pdPack, lgdPack, scorecardPack,
+                bureau == null ? Map.of() : bureau.values());
 
         // Default: the deterministic scorecard is authoritative (behaviour-preserving).
         double score = c.score();
@@ -237,6 +251,7 @@ public class RiskService {
                     "confirmedBy", moi.getConfirmedBy() == null ? "" : moi.getConfirmedBy()));
         }
         breakdown.put("gradeSource", gradeSource);           // provenance: SCORECARD | MODEL_OF_RECORD
+        if (bureau != null) breakdown.put("bureauInputs", bureau.pin());   // Theme U: the bureau snapshot, pinned
 
         // ---- calibration pins (risk V109.15): the packs ACTUALLY used above, never re-read ----
         // The scorecard pin names the pack only when it scored the deal; RatingEngine's built-in

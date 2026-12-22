@@ -82,6 +82,10 @@ public class AutoDecisionService {
     private final RestClient counterparty;
     private final RestClient portfolio;
 
+    /** BDB H.5: the kill switch, read at every evaluation (the one suspension register). */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private AutoDecisionControlService control;
+
     /** PostgreSQL: the second evaluation of a deal waits for the first (a no-op on SQLite). */
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.helix.common.db.KeyedLock keyedLock;
@@ -152,6 +156,18 @@ public class AutoDecisionService {
      * Never throws for a policy / evidence problem: those are REFER. Only a decision write that fails throws.
      */
     public Step evaluate(RouteFacts f, String routedBy) {
+        return evaluate(f, routedBy, false);
+    }
+
+    /**
+     * {@link #evaluate(RouteFacts, String)} on a route of a deal whose automated decline a person has taken over
+     * ({@code takenOver}: an override or an appeal superseded it — BDB H.4). People decide such a deal from then on, so
+     * a deciding mode is not evaluated again: REFER with nothing written, exactly as on the reversal's own route (the
+     * same facts under the same pack would otherwise hand back the superseded decline, and new facts would decline a
+     * case people are reviewing). OFF stays silent and SHADOW, which decides nothing, records as on any route — both
+     * byte-identical to a deal that was never taken over.
+     */
+    public Step evaluate(RouteFacts f, String routedBy, boolean takenOver) {
         Map<String, Object> pack = activePack(f.inputs().jurisdiction());
         if (pack == null) return Step.REFER;   // no pack, or unreadable (logged): route as before
         @SuppressWarnings("unchecked")
@@ -159,6 +175,7 @@ public class AutoDecisionService {
         String mode = payload == null || payload.get("mode") == null ? "OFF"
                 : String.valueOf(payload.get("mode")).trim().toUpperCase(Locale.ROOT);
         if ("OFF".equals(mode)) return Step.REFER;   // shipped default: silent, byte-identical
+        if (takenOver && !"SHADOW".equals(mode)) return Step.REFER;   // BDB H.4: people decide it now
 
         String code = String.valueOf(pack.get("code"));
         int version = ((Number) pack.get("version")).intValue();
@@ -193,6 +210,7 @@ public class AutoDecisionService {
             refer(f.reference(), pack, mode, r, pins, extra);
             return Step.REFER;
         }
+        // decline() answers null (nothing decided) for a superseded decline it would otherwise repeat: REFER.
         return new Step(decline(f, pack, mode, r, pins, routedBy), null);
     }
 
@@ -326,7 +344,19 @@ public class AutoDecisionService {
                     f.reference(), code, version, rowKey(r, mode, "AUTO_DECLINE")).orElse(null);
             if (prior != null && prior.getDecisionId() != null) {
                 CreditDecision existing = decisions.findById(prior.getDecisionId()).orElse(null);
-                if (existing != null) return existing;   // idempotent: the same facts under the same pack
+                if (existing != null) {
+                    // BDB H.4: a decline a later row supersedes (an override / appeal took it over) is never handed
+                    // back as the route's answer: nothing is decided, and the deal goes to people. Defence in depth —
+                    // a route of a taken-over deal does not reach here (DecisionService passes takenOver).
+                    CreditDecision later = decisions.findFirstByApplicationReferenceAndSupersedesDecisionIdOrderByIdAsc(
+                            f.reference(), existing.getId()).orElse(null);
+                    if (later != null) {
+                        log.warn("automated decline #{} of {} is superseded by decision #{}: not returned again — the"
+                                + " route goes to people", existing.getId(), f.reference(), later.getId());
+                        return null;
+                    }
+                    return existing;   // idempotent: the same facts under the same pack
+                }
             }
             CreditDecision d = new CreditDecision();
             d.setApplicationReference(f.reference());
@@ -788,27 +818,15 @@ public class AutoDecisionService {
     }
 
     /**
-     * An ACTIVE AUTO_DECISION_SUSPENSION naming this pack (and this scheme, or no scheme) with suspended:true.
-     * The master unreadable is treated as SUSPENDED (fail safe: nothing is decided without knowing).
+     * BDB H.5: whether the kill switch (AUTO_DECISION_CONTROL — the ONE suspension register; it absorbed
+     * AUTO_DECISION_SUSPENSION) covers this pack / scheme. Unreadable = SUSPENDED (fail closed): nothing is decided
+     * without knowing.
      */
-    @SuppressWarnings("unchecked")
     private String suspended(String packCode, String scheme) {
-        try {
-            List<Map<String, Object>> recs = config.get().uri("/api/masters/{t}", AutoDecisionPolicyValidator.SUSPENSION_TYPE)
-                    .retrieve().body(List.class);
-            if (recs == null) return null;
-            for (Map<String, Object> r : recs) {
-                Map<String, Object> p = r.get("payload") instanceof Map<?, ?> m ? (Map<String, Object>) m : Map.of();
-                if (!Boolean.TRUE.equals(p.get("suspended"))) continue;
-                if (!packCode.equals(String.valueOf(p.get("packCode")))) continue;
-                Object sc = p.get("schemeCode");
-                if (sc != null && !String.valueOf(sc).isBlank() && !String.valueOf(sc).equals(scheme)) continue;
-                return "policy " + packCode + (sc == null ? "" : " scheme " + sc) + " suspended: " + p.get("reason");
-            }
-            return null;
-        } catch (RuntimeException e) {
-            return "the suspension register cannot be read (" + UpstreamErrors.reason("config-service", e) + ")";
+        if (control == null) {
+            return "the kill switch (AUTO_DECISION_CONTROL) is not available in this service, so nothing is decided automatically";
         }
+        return control.suspension(packCode, scheme);
     }
 
     private static String str(Object o) {

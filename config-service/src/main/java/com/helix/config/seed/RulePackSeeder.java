@@ -18,7 +18,8 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Seeds two go-live regimes (PRD assumptions box): IN-RBI and AE-CBUAE.
+ * Seeds two go-live regimes (PRD assumptions box): IN-RBI and AE-CBUAE, plus the illustrative BH-CBB pack
+ * (Theme U), delivered unsigned and inactive.
  * Demonstrates the core thesis — a new regime is an overlay (different rule-pack
  * data), never a code change. Seeded packs are pre-signed by both control functions.
  */
@@ -89,6 +90,7 @@ public class RulePackSeeder implements CommandLineRunner {
         bootstrapLine.clear();
         seedRbi();
         seedCbuae();
+        seedCbb();
     }
 
     // ------------------------------------------------------------------ IN-RBI
@@ -152,6 +154,74 @@ public class RulePackSeeder implements CommandLineRunner {
                 autoDecisionPolicy("AED", 2_000_000d));
     }
 
+    // ----------------------------------------------------------------- BH-CBB
+
+    /** The Bahrain regime's code: country BH, regulator the Central Bank of Bahrain. */
+    static final String BH = "BH-CBB";
+
+    /**
+     * Theme U — the CBB / Bahrain pack. Every pack is started from the CBUAE one (IFRS 9, Basel III SA, a GCC-sized
+     * DoA ladder) with its amounts restated in BHD, and every value is ILLUSTRATIVE until the bank's CBB Rulebook
+     * reading supplies the real ones. Nothing here is active on delivery: each pack lands as an UNSIGNED, INACTIVE
+     * v1 on its empty line and starts to apply only when a policy signer and a model-risk signer sign it (the
+     * RATING_PD_MAP after its Calibration Impact Preview). Until then every BH-CBB read is the consumer's own
+     * conservative fallback, exactly as for any jurisdiction with no pack. No existing jurisdiction is touched.
+     * The payloads carry no extra marker key (the grade and LGD maps are closed shapes): "illustrative" is in every
+     * pack code, on the seeding audit event and in docs/JURISDICTION-PACK-BH-CBB.md.
+     */
+    private void seedCbb() {
+        seedProfile(BH, this::bhProfile);
+        unsignedPack("cbb_sa_basel3_illustrative", "CAPITAL_SA", BH, capitalSa(0.0, 1.0));
+        unsignedPack("cbb_ecra_illustrative", "ECRA_MAPPING", BH, ecraMapping());
+        unsignedPack("cbb_rating_pd_illustrative", "RATING_PD_MAP", BH, ratingPdMap());
+        unsignedPack("cbb_scorecard_illustrative", "SCORECARD", BH, scorecard());
+        unsignedPack("cbb_lgd_illustrative", "LGD_MAP", BH, lgdMap());
+        unsignedPack("cbb_ifrs_9_sicr_illustrative", "PROVISIONING", BH, provisioningAe());
+        // BHD tiers (about a tenth of the AED ladder at the shipped rates), declared currency and committee quorums.
+        unsignedPack("cbb_doa_matrix_illustrative", "DOA_MATRIX", BH,
+                governedDoaMatrix(doaMatrix(2_000_000d, 10_000_000d, 50_000_000d), "BHD"));
+        unsignedPack("cbb_group_grade_illustrative", "GROUP_GRADE", BH, groupGrade());
+        unsignedPack("cbb_aml_tiers_illustrative", "CDD_TIERS", BH, cddTiers());
+        Map<String, Object> exposure = new LinkedHashMap<>(exposureLimits(0.25, 0.25, "BH"));
+        exposure.put("currency", "BHD");
+        exposure.put("capital_base", 1_000_000_000d);
+        exposure.put("portfolio_base", 10_000_000_000d);
+        unsignedPack("cbb_large_exposure_illustrative", "EXPOSURE_LIMITS", BH, exposure);
+        unsignedPack("cbb_concentration_limits_illustrative", "CONCENTRATION_LIMITS", BH,
+                concentrationLimits(0.25, 0.25, 0.18));
+        unsignedPack("cbb_pricing_illustrative", "PRICING", BH, pricing(0.135, 0.055, 0.011));
+        unsignedPack("workflow_mid_corp_cbb_illustrative", "WORKFLOW_DEFINITION", BH,
+                workflowMidCorporate("MID_CORPORATE", false));
+        unsignedPack("cbb_assessment_methods_illustrative", "ASSESSMENT_METHOD", BH,
+                assessmentMethods("BHD", 2_000_000d, 800_000d));
+        unsignedPack("cbb_auto_decision_sme_illustrative", "AUTO_DECISION_POLICY", BH,
+                autoDecisionPolicy("BHD", 200_000d));
+    }
+
+    /** The BH-CBB jurisdiction profile as shipped (illustrative); called only when the row is absent. */
+    private void bhProfile() {
+        JurisdictionProfile bh = new JurisdictionProfile();
+        bh.setCode(BH);
+        bh.setName("Bahrain — Central Bank of Bahrain (Basel III, illustrative pack)");
+        bh.setEffectiveFrom(LocalDate.of(2026, 1, 1));
+        bh.setCapitalApproach("SA");
+        bh.setCapitalRuleset("cbb_sa_basel3_illustrative");
+        bh.setEcraMapping("cbb_ecra_illustrative");
+        bh.setOdrAdjustment(null);
+        bh.setDueDiligenceRequired(false);
+        bh.setSaccrEnabled(true);
+        bh.setCvaApproach("SA-CVA");
+        bh.setProvisioningFrameworks(List.of("ifrs_9"));
+        bh.setReportedProvisionPolicy("ecl");
+        bh.setSicrRules("cbb_ifrs_9_sicr_illustrative");
+        bh.setExposureLimits("cbb_large_exposure_illustrative");
+        bh.setKycCddRules("cbb_aml_tiers_illustrative");
+        bh.setReportingPack("cbb_returns_illustrative");
+        bh.setDataResidency("in-region-only");
+        profiles.save(bh);
+        auditProfile(bh);
+    }
+
     /**
      * BDB H.2 — one ILLUSTRATIVE SME scheme, mode OFF. Evidence includes a confirmed spread (no
      * bureau-only decisions); decline rules name governed DECLINE_REASON codes; approveWhen is
@@ -178,6 +248,11 @@ public class RulePackSeeder implements CommandLineRunner {
         Map<String, Object> p = new java.util.LinkedHashMap<>();
         p.put("mode", "OFF");
         p.put("qaSampleRate", 0.10);
+        // BDB H.5: the outcomes QA samples (only automated declines exist this week) and the drift thresholds the
+        // monitoring sweep alerts on. ILLUSTRATIVE, like the rest of this pack: the bank sets its own.
+        p.put("qaSampleOutcomes", List.of("AUTO_DECLINE"));
+        p.put("driftThresholds", map("windowDays", 30, "minVolume", 20, "expectedDeclineRate", 0.20,
+                "maxDeclineRateDeviation", 0.15, "maxQaFlagRate", 0.10, "minQaReviews", 5));
         p.put("appealWindowDays", 15);
         p.put("illustrative", true);
         p.put("schemes", List.of(scheme));
@@ -892,6 +967,40 @@ public class RulePackSeeder implements CommandLineRunner {
                             "awaitingDualSignOff", true));
         } catch (RuntimeException e) {
             log.error("Could not seed shipped draft {} ({}/{}) — leaving it absent", code, jurisdiction, type, e);
+        }
+    }
+
+    /**
+     * Theme U — ships a pack on an EMPTY line as an UNSIGNED, INACTIVE v1 (absent-only by code). Unlike
+     * {@link #pack}, an empty line does not make it a pre-signed bootstrap: a regime delivered as illustrative
+     * content is not in force until two named humans sign it. A line that already holds a pack is left alone (the
+     * bank's own authoring), and a restart never activates anything.
+     */
+    private void unsignedPack(String code, String type, String jurisdiction, Map<String, Object> payload) {
+        try {
+            List<RulePack> line = rulePacks.findByJurisdictionAndTypeOrderByVersionDesc(jurisdiction, type);
+            if (!line.isEmpty()) {
+                return;   // delivered already, or the bank's own line — never touched
+            }
+            RulePack p = new RulePack();
+            p.setCode(code);
+            p.setType(type);
+            p.setJurisdiction(jurisdiction);
+            p.setVersion(1);
+            p.setEffectiveFrom(LocalDate.of(2026, 1, 1));
+            p.setActive(false);
+            p.setPayload(payload);
+            p.setCreatedBy("seed");
+            p.setBasedOnVersion(0);
+            RulePack saved = rulePacks.save(p);
+            audit.engine("RULEPACK_SEEDED", "RulePack", String.valueOf(saved.getId()),
+                    "Seeded illustrative pack %s (%s/%s) v1 as an UNSIGNED DRAFT — not in force until signed"
+                            .formatted(code, jurisdiction, type),
+                    Map.of("code", code, "type", type, "jurisdiction", jurisdiction, "version", 1,
+                            "active", false, "basedOnVersion", 0, "illustrative", true,
+                            "awaitingDualSignOff", true));
+        } catch (RuntimeException e) {
+            log.error("Could not seed illustrative pack {} ({}/{}) — leaving it absent", code, jurisdiction, type, e);
         }
     }
 

@@ -325,6 +325,52 @@ domain STATED / NOT_STATED, both services), `/counterparties/{id}/history`; orig
 `/origination/api/external-data/counterparties/{ref}`, `/freshness`, `/records/{id}`. Screens: **Data connectors**
 (Administration) and the counterparty's **External data** tab.
 
+#### 2d-U. Domains as configuration (Theme U)
+
+The hub's domain list is the maker-checker `EXTERNAL_DATA_DOMAIN` master (config-service; record key = the domain
+code; one payload gate, helix-common `ExternalDataDomains`, at submit and approval and again on every read). The
+eight D3 domains above are seeded as records byte-identical to the former code list (label, source system, owner,
+identifiers, path, served from the record, landing connector = their own code). A new country registry / eKYC /
+bureau / AML source is a **domain record + a provider record + a routing record**, no code:
+
+| Payload key | Meaning |
+|---|---|
+| `label`, `sourceSystem`, `owner` | as for the D3 domains; `owner` is `COUNTERPARTY` for a configured domain |
+| `landingConnector` | a D3 code (only for that same domain), `FACTS` (the governed fact mapping below) or `SCREENING` (lands through the existing screening connector; source `SANCTIONS_SCREENING`) |
+| `identifiers` | any ONE of these subject keys is enough to ask (never `cpsReference`) |
+| `identifierTypes[]` | `{key, label, pattern, source: COUNTERPARTY (with field) \| REQUEST}` — a value without the governed shape is never sent (400 for an entered value, 409 for the master's; the value is not echoed) |
+| `facts[]` (FACTS) | `{key, path, type NUMBER\|TEXT\|DATE\|BOOLEAN, required, label}` — a required fact missing makes the answer unusable (NOT_STATED); an optional one is absent with a warning, never 0 |
+| `evidence` | exactly the D3 rule `{store: DMS, retain: EXACT_BYTES, scan: true}`; no record may weaken it |
+| `freshness` | `{servedFromRecord, maxRefreshDays?}` — a cap on the provider's `refreshDays`; `SCREENING` is never served from a stored record |
+| `jurisdictions[]` | optional scope (e.g. `["BH-CBB"]`); another jurisdiction's counterparty is 409 `EXTERNAL_DATA_DOMAIN_OUT_OF_SCOPE` |
+
+Every D3 rule holds for a configured domain: an approved provider, an approved host on the DATA channel, evidence
+stored before parsing, idempotent landing (`XDATA/<domain>/<provider>/<ref>`), NOT_STATED vs NO_RECORD.
+
+**An identifier entered with the request is not the counterparty's** (week-2 review, counterparty V109.180). When a
+domain asks on a `source: REQUEST` identifier (a CPR a person typed), the call and the record keep the identifier type
+and the value masked to its last characters (`subject_identifier_type`, `subject_masked`; the clear value is never
+stored). Such a record is never served from record to a later request; two requests on different entered subjects are
+not one duplicate; and risk-service refuses it as a scorecard input (409 `BUREAU_SUBJECT_NOT_COUNTERPARTY`, naming the
+domain and the masked identifier) — fetch it on the counterparty's registered identifier instead. A record asked on the
+master's own identifiers leaves both columns NULL and reads as before. A screening answer's landing key longer than the
+connector's column is hashed, never truncated, and a repeat of a superseded answer lands under the CURRENT record's key. An unknown
+domain is 400 `EXTERNAL_DATA_DOMAIN_UNKNOWN`; the registry unreadable is 502. Shipped (illustrative, each with an
+unapproved stub provider): `SCREENING_RT` (global), `BH_CR_REGISTRY`, `BH_CREDIT_BUREAU`, `BH_EKYC` (BH-CBB).
+
+- **Real-time screening** — `POST /counterparty/api/external-data/counterparties/{id}/screening/realtime
+  {domain?, providerCode?, applicationRef?, identifiers?}` (a person holding the fetch role): the answer (`data.screenedName`,
+  `data.matches[] {list, name, score, risk?, fields?}`) is ingested through the EXISTING screening connector (hits OPEN for a
+  named person, `SCREENING_INGESTED`, idempotent). A refusal or an unusable / unavailable answer is `NOT_PERFORMED`, `clear:
+  false`, audited `SCREENING_REALTIME_NOT_PERFORMED` — never a clean result.
+- **Facts of record** — `GET /counterparty/api/external-data/facts?counterpartyRef=&domain=` (the current record, or NOT_STATED).
+- **Bureau scorecard inputs** — a SCORECARD factor with `source: BUREAU` is read by risk-service through the
+  `SCORECARD_BUREAU_INPUT` master (key = the factor key; `{domain, fact}`: an ACTIVE counterparty-owned CREDIT_BUREAU domain,
+  a NUMBER fact). A fact not STATED, NO_RECORD, not FRESH or not a number is 409 `INPUTS_MISSING` naming it (never 0);
+  an outage is 502 `BUREAU_INPUTS_UNAVAILABLE`. The rating pins what it read in `scoreBreakdown.bureauInputs` (value,
+  record id, provider, licence, provider reference, fetched-at, evidence sha256, mapping version). Only a NEW `POST /rate`
+  reads; an existing rating never moves (`e2e_bahrain_pack`). Suites: `e2e_data_sources_config`, `e2e_bahrain_pack`.
+
 ### Wired adapter: Auto-scoring PD calibration → config-service
 
 Auto-scoring (`modules/autoscoring`, :8093) is the bank's own rating-model workbench: it AUTHORS and
@@ -366,6 +412,96 @@ live, and only as a dual-signed RATING_PD_MAP. risk-service stays the only engin
   container, so there the import is always the 502.
 - **Trail.** RULEPACK_DRAFTED / RULEPACK_PREVIEW_ACKNOWLEDGED / RULEPACK_SIGNOFF are HUMAN,
   RULEPACK_ACTIVATED is SYSTEM. Nothing on this path is AI.
+
+### Outbound read: Power BI (and any BI tool) → governed report datasets (`portfolio-service`, Theme M)
+
+A BI tool reads the same governed datasets the Ad-hoc Reports screen runs over, as JSON, through a read-only
+principal: `powerbi.reader` under PERMISSIVE or behind the bank's identity provider (oidc / ldap), a registered API
+client under ENFORCED with Helix's own sign-in. There is **no write path**: nothing a BI tool sends can change a
+record.
+
+- **Principal.** `powerbi.reader`, seeded as an `ACTOR_ROLE` record (config `ReportingSeeder`, maker-checker like any
+  other) with role `REPORT_READER_SERVICE` and **declared `principalKind: SERVICE`** — it is never a person, so every
+  person-only gate (decide, sign-off, approve, run-now) refuses it 403 `forbiddenAutonomy`. The platform's own
+  internal reader is `system.report-reader` (same role, same kind); portfolio-service uses it to read the owners'
+  source APIs. Neither has a login: no password is seeded for them.
+- **Read.** `GET /portfolio/api/reports/datasets` lists every dataset with its fields (type, role, the money
+  field's currency field), whether it is scoped and the owner read(s) it quotes. `GET
+  /portfolio/api/reports/datasets/{key}/rows` returns `{dataset, label, scope, sources, fields, rowCount, rows,
+  warnings, provenance: DETERMINISTIC}` — one JSON object per row, capped at `helix.reports.max-rows`. A missing
+  X-Actor is 400; a reader holding neither `report-dataset-bankwide` nor `report-dataset-own-book` is 403 (an RM
+  gets only their own book — counterparties whose `rmId` they are, read live — and the response says
+  `scope: OWN_BOOK`). Every read is audited `REPORT_DATASET_READ` with the actor and scope.
+- **Datasets (Theme M + H.8).** `PIPELINE`, `TASKS_SLA`, `USERS_SLA`, `COLLATERAL_VALIDITY`, `MER`, `DECISIONS`,
+  `COMPLIANCE_RULE_EVENTS`, `AUTO_DECISIONS`, plus the earlier `EXPOSURE_BOOK` and siblings. Each reads its OWNER's
+  API (origination, workflow, decision, counterparty, the services' audit trails) — never another service's tables —
+  and an owner that cannot be read is a 502 naming it, never zero rows. Each `AUTO_DECISIONS` row states its automated
+  decision's H.4 overrides and appeals: `NOT_APPLICABLE` when the row recorded no automated decision (a REFER, a
+  SHADOW), `none`, or the reversals' statuses oldest first; `overrideCount` / `appealCount` leave out `ROUTE_FAILED`
+  (its route was refused, so the decline stands) and are null when not applicable, never 0. `DECISIONS` carries
+  `supersedesDecisionId` / `autoReversalId` and `superseded` (`YES` for an AUTOMATED decline a later row names, the rule
+  origination's status of record applies), so a BI decline count can leave out a decline that is no longer binding.
+- **Money.** A money field names its currency field. A report that sums money across two currencies returns null
+  ("Not stated") with `currencies: {field: MIXED}` and a warning; put the currency in the dimensions to get one total
+  per currency (`PER_ROW`). The BI tool must not add two currencies either.
+- **Read-only guard.** `ReadOnlyPrincipalGuard` (helix-common, every Helix service) refuses any non-GET / HEAD /
+  OPTIONS request whose X-Actor is a name on `helix.reports.read-only-principals` (default `powerbi.reader,
+  system.report-reader`) or holds `REPORT_READER_SERVICE`: 403 `READ_ONLY_PRINCIPAL`, before the controller runs.
+  The role half needs the service's role directory. config-service has none (it sets no
+  `helix.config-service.base-url`), so only the name list applies there. The built-in modules (`/aicam`,
+  `/finextract`, `/autoscoring`) do not run the guard at all.
+- **Authentication.** Under the gateway's PERMISSIVE posture the X-Actor header is enough (demo / e2e only). Under
+  ENFORCED every request needs a bearer and the gateway overwrites X-Actor with the token's subject. With Helix's own
+  sign-in (`helix.security.mode` `none`) the gateway mints no token for `powerbi.reader`: it has no sign-in, and the
+  client-credentials grant mints only for `apiclient.<id>` principals. **Under ENFORCED the BI connector is then a
+  registered API client** (`docs/API-PLATFORM.md` §6), set up with two governed records and no code or configuration
+  change:
+  1. An `API_CLIENT` record `<id>` (Master Data, proposed by one person holding ACCESS_ADMIN and approved by
+     another): `owner` the person who will hold the secret, `scopes` exactly `GET /portfolio/api/reports/datasets`
+     and `GET /portfolio/api/reports/datasets/*/rows`, `rateTier` `STANDARD`, an `expiresAt` within 366 days and a
+     `purpose`.
+  2. An `ACTOR_ROLE` record keyed `apiclient.<id>` (the same maker-checker): `roles: ["REPORT_READER_SERVICE"]`,
+     `principalKind: SERVICE`. The role grants the rows read (`report-dataset-export`, read `BANKWIDE` through
+     `report-dataset-bankwide`). Without it the rows read is 403. The role also marks the principal read-only on every
+     service with a role directory. That excludes config-service and the built-in modules, where only the GET-only
+     scopes and the name list below apply.
+  3. The owner issues the secret once (`POST /config/api/api-clients/{id}/secret`, shown once, `Cache-Control:
+     no-store`) and puts it in the BI tool's credential store.
+  4. On each refresh the connector posts `grant_type=client_credentials` form-encoded to `POST /auth/token` with HTTP
+     Basic `<id>:<secret>`, then sends `GET /portfolio/api/reports/datasets/{key}/rows` with `Authorization: Bearer
+     <access_token>`. A token lives at most `LOGIN_POLICY.clientTokenSeconds` (900 s as shipped) and never past the
+     client's expiry, so the connector fetches a new one per refresh. In Power Query that is two `Web.Contents`
+     calls: the token POST, then the rows GET.
+
+  What is refused:
+  - **A write.** The gateway refuses it 403 `SCOPE_REFUSED` because the scopes are GET only, so it never reaches a
+    service. If a scope were ever widened to a write, a service with a role directory still refuses it 403
+    `READ_ONLY_PRINCIPAL` through the role. config-service does so only when `apiclient.<id>` is on its name list
+    (below). The built-in modules have no such guard; only the scope protects them.
+  - **Any other read outside the two scopes** (report definitions, audit, an owner's API): 403 `SCOPE_REFUSED`.
+  - **The owners' raw source reads** (`/<svc>/api/report-sources/**`) and every other internal door: 403 at the
+    gateway ("internal to the platform"). A scope that could reach one is refused 400 at registration.
+  - **A person-only gate:** 403, because the client's principal kind is SERVICE.
+  - **A revoked or expired client, or a token from before a secret rotation:** 401.
+
+  For a second line of defence that holds on config-service too, and even while the role directory cannot be read,
+  set `helix.reports.read-only-principals=powerbi.reader,system.report-reader,apiclient.<id>` on every service. The
+  property replaces the default list, so keep the two defaults in it. `e2e_client_credentials` §11 proves
+  this path. Its widened-scope check runs on portfolio-service, which has a role directory.
+
+  **Under `oidc` / `ldap` the API-client steps above do not apply.** `/auth/token` answers 409: the bank's identity
+  provider issues the connector's token, and the gateway forwards it without applying client scopes or the
+  internal-only list. The token's principal (`helix.security.principal-claim`, `preferred_username` by default, else
+  `sub`) must then be read-only: on `helix.reports.read-only-principals`, or holding `REPORT_READER_SERVICE` in the
+  role directory, as the seeded `powerbi.reader` is.
+- **Scheduled sends.** A `REPORT_SCHEDULE` master record (maker-checker; `ReportScheduleValidator`: an ACTIVE
+  `REPORT_DEFINITION`, cadence DAILY / WEEKLY / MONTHLY, 1–20 recipient ROLES each holding `report-run` — the
+  ACTIVE `ACTION_ROLE/report-run` override, else the enum's set, read in-process and failing closed (503) — since the
+  notice sends its readers to the saved report's run, which `report-run` gates; a role outside it is 400; plain-text
+  title) is run by portfolio's `report-schedule-sweep` once per period. It records one `report_schedule_runs` row and ONE lifecycle
+  notice (`REPORT_SCHEDULED_SEND`, worded by the `EMAIL_TEMPLATE` of that name) to the roles — the notice names the
+  report and the period and carries **no rows and no figures**; the reader opens the report in Helix, under their
+  own scope. `GET /portfolio/api/reports/schedule-runs[?schedule=]` lists the runs.
 
 ## Contract-only sources (schemas defined, adapters not yet wired)
 

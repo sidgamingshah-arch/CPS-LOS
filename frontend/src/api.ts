@@ -8,7 +8,10 @@ const GATEWAY: string =
 
 export type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 
-import { SESSION_REFUSED_EVENT, logout as sessionLogout, sessionToken, setSessionToken } from "./session";
+import {
+  SESSION_REFUSED_EVENT, STEP_UP_PATH, isStepUpRequired, logout as sessionLogout, sessionToken, setSessionToken,
+  stepUp as sessionStepUp, type StepUpOutcome,
+} from "./session";
 
 // The bearer is THIS tab's (session.ts, SEC-05): memory + sessionStorage, never the shared, long-lived store.
 export function setAuthToken(token: string | null) { setSessionToken(token); }
@@ -19,11 +22,13 @@ const currentToken = () => sessionToken();
 //    expired session;
 //  - /auth/me + /security/whoami are the boot token-validation probes — their 401 is
 //    handled explicitly by App's boot check (clear session + render Login, no reload),
-//    which keeps the flow single-owner and loop-free.
+//    which keeps the flow single-owner and loop-free;
+//  - the step-up POST (Theme R) answers a wrong password with 401 too: the step-up dialog shows it, the session stays.
 const AUTH_EXEMPT_PATHS = [
   "/config/api/auth/login",
   "/config/api/auth/me",
   "/config/api/security/whoami",
+  STEP_UP_PATH,
 ];
 const isAuthExempt = (path: string) => AUTH_EXEMPT_PATHS.some((p) => path.startsWith(p));
 
@@ -135,13 +140,50 @@ async function readJson<T>(res: Response, onFail?: () => void): Promise<T> {
   return parsed.data as T;
 }
 
-async function call<T>(path: string, method: Method, body?: unknown, actor = ""): Promise<T> {
-  const authToken = currentToken();
+/* ---- step-up (Theme R) ----
+   When the governed LOGIN_POLICY lists an act for a recent re-authentication, the service refuses it 403
+   `STEP_UP_REQUIRED: …`. The shell's step-up dialog (StepUpDialog.tsx, registered here while it is mounted) asks for
+   the password again; on success session.ts has swapped this tab's token for the re-authenticated one and the refused
+   request is sent again ONCE with it. Cancelled, failed or with no dialog mounted, the original refusal is the
+   caller's, unchanged (useAction shows it as before). Only call() / postForm() take part — never the anonymous portal
+   calls, never the auth endpoints themselves. Concurrent refusals share one dialog. */
+export type StepUpHandler = (refusal: string) => Promise<boolean>;
+let stepUpHandler: StepUpHandler | null = null;
+let stepUpPending: Promise<boolean> | null = null;
+/** The last completed step-up: a request refused under `from` while it ran is retried with `to` without asking again. */
+let lastStepUp: { from: string; to: string } | null = null;
+
+/** The step-up dialog registers itself (mounted once by the shell); the returned function unregisters it. */
+export function registerStepUpHandler(h: StepUpHandler): () => void {
+  stepUpHandler = h;
+  return () => { if (stepUpHandler === h) stepUpHandler = null; };
+}
+
+/** True when `e` is a step-up refusal of `path` and this tab now holds a re-authenticated token to retry with. */
+async function steppedUp(path: string, e: any, sentToken: string | null): Promise<boolean> {
+  if (e?.status !== 403 || !isStepUpRequired(e?.message) || isAuthExempt(path) || !sentToken) return false;
+  if (lastStepUp && lastStepUp.from === sentToken && currentToken() === lastStepUp.to) return true;
+  if (!stepUpPending) {
+    const h = stepUpHandler;
+    if (!h) return false;
+    // A dialog that fails is a step-up not given: the caller keeps its refusal.
+    const p = (async () => { try { return await h(String(e.message)); } catch { return false; } })();
+    stepUpPending = p;
+    void p.then(() => { if (stepUpPending === p) stepUpPending = null; });
+  }
+  const ok = await stepUpPending;
+  const now = currentToken();
+  if (!ok || !now || now === sentToken) return false;
+  lastStepUp = { from: sentToken, to: now };
+  return true;
+}
+
+async function callOnce<T>(path: string, method: Method, body: unknown, actor: string, authToken: string | null): Promise<T> {
   const hadToken = !!authToken;
   const headers: Record<string, string> = { "Content-Type": "application/json" };
   // No identity → send NO X-Actor (never fabricate a default principal); a real login sets it.
   if (actor) headers["X-Actor"] = actor;
-  { const t = currentToken(); if (t) headers["Authorization"] = "Bearer " + t; }
+  if (authToken) headers["Authorization"] = "Bearer " + authToken;
   const res = await fetch(GATEWAY + path, {
     method,
     headers,
@@ -150,32 +192,51 @@ async function call<T>(path: string, method: Method, body?: unknown, actor = "")
   return readJson<T>(res, () => { if (res.status === 401 && hadToken && !isAuthExempt(path)) handleUnauthorized(path, authToken); });
 }
 
+async function call<T>(path: string, method: Method, body?: unknown, actor = ""): Promise<T> {
+  const sent = currentToken();
+  try {
+    return await callOnce<T>(path, method, body, actor, sent);
+  } catch (e) {
+    if (!(await steppedUp(path, e, sent))) throw e;
+    // ONCE, with the re-authenticated token: a second refusal is the caller's to show.
+    return callOnce<T>(path, method, body, actor, currentToken());
+  }
+}
+
 // Multipart POST for real file uploads. Deliberately does NOT set Content-Type — the browser sets
 // the multipart boundary itself. Forwards X-Actor + the bearer token exactly like call().
-async function postForm<T>(path: string, form: FormData, actor = ""): Promise<T> {
-  const authToken = currentToken();
+async function postFormOnce<T>(path: string, form: FormData, actor: string, authToken: string | null): Promise<T> {
   const hadToken = !!authToken;
   const headers: Record<string, string> = {};
   if (actor) headers["X-Actor"] = actor;
-  { const t = currentToken(); if (t) headers["Authorization"] = "Bearer " + t; }
+  if (authToken) headers["Authorization"] = "Bearer " + authToken;
   const res = await fetch(GATEWAY + path, { method: "POST", headers, body: form });
   return readJson<T>(res, () => { if (res.status === 401 && hadToken && !isAuthExempt(path)) handleUnauthorized(path, authToken); });
+}
+async function postForm<T>(path: string, form: FormData, actor = ""): Promise<T> {
+  const sent = currentToken();
+  try {
+    return await postFormOnce<T>(path, form, actor, sent);
+  } catch (e) {
+    if (!(await steppedUp(path, e, sent))) throw e;
+    return postFormOnce<T>(path, form, actor, currentToken());
+  }
 }
 
 // ANONYMOUS calls for the external counterparty portal (critic correction 3). The one-time token
 // in the PATH is the only credential: an internal user's Bearer token (this tab's session, possibly
 // a shared browser) and X-Actor must never ride along on a portal request, so these two never
 // read `authToken` or take an actor. A 401 here is a bad/expired token, never a session to tear down.
-async function callAnon<T>(path: string, method: Method, body?: unknown): Promise<T> {
-  const headers: Record<string, string> = { "Content-Type": "application/json" };
+async function callAnon<T>(path: string, method: Method, body?: unknown, extra?: Record<string, string>): Promise<T> {
+  const headers: Record<string, string> = { "Content-Type": "application/json", ...(extra ?? {}) };
   const res = await fetch(GATEWAY + path, {
     method, headers, credentials: "omit",
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   return readJson<T>(res);
 }
-async function postFormAnon<T>(path: string, form: FormData): Promise<T> {
-  const res = await fetch(GATEWAY + path, { method: "POST", body: form, credentials: "omit" });
+async function postFormAnon<T>(path: string, form: FormData, extra?: Record<string, string>): Promise<T> {
+  const res = await fetch(GATEWAY + path, { method: "POST", body: form, credentials: "omit", headers: extra });
   return readJson<T>(res);
 }
 
@@ -192,6 +253,12 @@ export const auth = {
   mode: () => call<{ mode: string; enforced: boolean; securityMode?: string }>("/auth/mode", "GET"),
   /** Sign THIS tab out at the gateway (POST /auth/logout with the bearer) and forget its session, whatever the answer. */
   logout: () => sessionLogout(GATEWAY),
+  /**
+   * Theme R step-up: the password again for this tab's session (POST /config/api/auth/step-up with the bearer). On
+   * success this tab holds the re-authenticated token (session.ts); a refusal is the server's own sentence.
+   */
+  stepUp: (password: string): Promise<StepUpOutcome> =>
+    sessionStepUp(GATEWAY, password, fetch, (status, statusText, text) => errorMessageFrom(status, statusText, text)),
 };
 
 // ---- SSO / real authentication (helix.security.mode: none | oidc | ldap) ----
@@ -757,8 +824,10 @@ export const externalData = {
     call<any>(`/counterparty/api/external-data/counterparties/${id}${asOf ? `?asOf=${asOf}` : ""}`, "GET"),
   history: (id: number, domain?: string) =>
     call<any[]>(`/counterparty/api/external-data/counterparties/${id}/history${domain ? `?domain=${domain}` : ""}`, "GET"),
-  /** Counterparty-owned domains (MCA, CIBIL, CRILC, LITIGATION, RATING, NEWS). */
-  fetch: (id: number, domain: string, body: { force?: boolean; providerCode?: string }, actor: string) =>
+  /** Counterparty-owned domains (MCA, CIBIL, CRILC, LITIGATION, RATING, NEWS, and the configured Theme U domains).
+   *  `identifiers` carries a domain's request-entered identifiers (e.g. a Bahrain CPR), keyed by the governed key. */
+  fetch: (id: number, domain: string, body: { force?: boolean; providerCode?: string; identifiers?: Record<string, string> },
+    actor: string) =>
     call<any>(`/counterparty/api/external-data/counterparties/${id}/${domain}/fetch`, "POST", body, actor),
   /** GSTN / AA land beside the spread, in origination-service (AA needs the customer's consent handle). */
   fetchFinancial: (cpRef: string, domain: string, body: { force?: boolean; consentHandle?: string; applicationRef?: string },
@@ -2136,15 +2205,24 @@ function normCtx(c: any): PortalContext {
 // The token is the ONLY credential: every portal call goes out with neither Authorization nor
 // X-Actor (callAnon), even when an internal session exists in this browser. The `actor` params are
 // kept (and ignored) so existing callers compile unchanged.
+/** Theme R: the portal's check question. `required: false` under the shipped provider `none`. */
+export type PortalCaptcha = { provider: string; required: boolean; challengeId?: string; question?: string; expiresAt?: string };
+function captchaHeader(t?: string): Record<string, string> | undefined {
+  return t ? { "X-Captcha-Token": t } : undefined;
+}
 export const portal = {
+  captcha: (token: string) =>
+    callAnon<PortalCaptcha>(`/counterparty/api/portal/${encodeURIComponent(token)}/captcha`, "GET"),
   context: (token: string) =>
     callAnon<any>(`/counterparty/api/portal/${encodeURIComponent(token)}`, "GET").then(normCtx),
-  respond: (token: string, message: string, _actor?: string) =>
-    callAnon<any>(`/counterparty/api/portal/${encodeURIComponent(token)}/respond`, "POST", { message }).then(normCtx),
-  upload: (token: string, file: File, _actor?: string) => {
+  respond: (token: string, message: string, _actor?: string, captchaToken?: string) =>
+    callAnon<any>(`/counterparty/api/portal/${encodeURIComponent(token)}/respond`, "POST", { message },
+      captchaHeader(captchaToken)).then(normCtx),
+  upload: (token: string, file: File, _actor?: string, captchaToken?: string) => {
     const form = new FormData();
     form.append("file", file, file.name);
-    return postFormAnon<any>(`/counterparty/api/portal/${encodeURIComponent(token)}/documents`, form)
+    return postFormAnon<any>(`/counterparty/api/portal/${encodeURIComponent(token)}/documents`, form,
+      captchaHeader(captchaToken))
       .then((r) => ({ storedDocId: r?.storedDocId, fileName: r?.filename ?? r?.fileName }));
   },
 };
@@ -2319,6 +2397,8 @@ export type ReportColumn = { key: string; label: string; type: string; role: str
 export type ReportResult = {
   datasetKey: string; columns: ReportColumn[]; rows: any[][];
   totals: Record<string, any>; scannedRows: number; returnedRows: number;
+  /** Theme M: each money measure's currency (a code, PER_ROW, MIXED or NOT_STATED), warnings, the reader's scope. */
+  currencies?: Record<string, string>; warnings?: string[]; scope?: string; sources?: string[];
 };
 export type ReportDefinition = {
   title?: string; dataset: string; dimensions?: string[];
@@ -2753,28 +2833,35 @@ export const printing = {
   // Standalone print/PDF HTML for the latest credit proposal on an application.
   proposalHtml: (ref: string, actor: string) =>
     fetchText(`/decision/api/decisions/${encodeURIComponent(ref)}/credit-proposal/print`, actor),
-  // Open a loaded standalone-HTML string in a new window; the page auto-invokes the
-  // browser print dialog so the user can "Save as PDF". Pop-up-blocker aware.
+  // Open a loaded standalone-HTML string in a new tab; the page auto-invokes the
+  // browser print dialog so the user can "Save as PDF".
   //
-  // Security: the HTML is served from a Blob URL opened with `noopener`, so the new window
-  // gets NO `window.opener` handle back to this app (no reverse-tabnabbing). It IS, however,
-  // same-origin with us — a blob URL inherits the origin of the page that created it — so a
-  // script in it could read this app's storage (the signed-in user's token). Two layers keep
-  // that from happening: every producer HTML-escapes the values it weaves in (server
-  // DocGen / credit proposal, client company-rating print), and every print page carries a
-  // Content-Security-Policy that runs only its own nonce'd auto-print script. Never open
-  // HTML here that lacks that policy. The object URL is revoked after a short delay so the
-  // browser has time to load it.
-  openHtmlWindow: (html: string, notify?: (m: string, err?: boolean) => void): boolean => {
+  // Security: the HTML is served from a Blob URL opened with "noopener,noreferrer", so the new tab is
+  // created with NO opener relationship at all: no `window.opener` handle back to this app (no
+  // reverse-tabnabbing) and, just as important, NO copy of this tab's sessionStorage. A tab opened WITH
+  // an opener starts with a copy of the opener's sessionStorage, which holds the bearer (session.ts
+  // TOKEN_KEY, SEC-05: a new tab signs in by itself) — cutting `opener` after the open is too late, the
+  // copy is already made. The tab IS, however, same-origin with us — a blob URL inherits the origin of
+  // the page that created it — so a script in it could read this app's shared storage. Two layers keep
+  // that from happening: every producer HTML-escapes the values it weaves in (server DocGen / credit
+  // proposal, client company-rating print, table-export), and every print page carries a
+  // Content-Security-Policy that runs only its own nonce'd auto-print script. Never open HTML here that
+  // lacks that policy.
+  //
+  // With "noopener" window.open returns null whether or not the tab opened, so null is NOT read as
+  // "pop-ups blocked" (that read toasted a false refusal on every print and revoked the URL before the
+  // tab could load it). A blocked pop-up is reported by the browser's own indicator. The object URL is
+  // revoked after a delay long enough for the tab to load it; only an open that throws is reported.
+  openHtmlWindow: (html: string, notify?: (m: string, err?: boolean) => void): void => {
     const blobUrl = URL.createObjectURL(new Blob([html], { type: "text/html" }));
-    const w = window.open(blobUrl, "_blank", "noopener");
-    if (!w) {
+    try {
+      window.open(blobUrl, "_blank", "noopener,noreferrer");
+    } catch (e: any) {
       URL.revokeObjectURL(blobUrl);
-      notify?.("Enable pop-ups for this site to download the PDF.", true);
-      return false;
+      notify?.(`The print page could not be opened: ${e?.message ?? "the browser refused to open a new tab"}`, true);
+      return;
     }
     setTimeout(() => URL.revokeObjectURL(blobUrl), 60_000);
-    return true;
   },
   // Convenience: fetch + open in one call, surfacing errors through `notify`.
   print: async (
@@ -4418,3 +4505,102 @@ export interface EligibilityVerdict {
   fingerprint: string | null; rules: any[];
 }
 export interface EligibilityRead { history: any[]; verdict: EligibilityVerdict | null; verdictNotStated?: string }
+
+// ---- Theme M (BDB w2 lane c): portfolio dashboard + governed report datasets (read-only) ----
+export type DashboardBucket = {
+  bucket: string; exposures: number; dpdMin: number | null; dpdMax: number | null;
+  eadByCurrency: Record<string, number | null>; ead: number | null;
+};
+export type DashboardEclRow = {
+  applicationReference: string; counterpartyRef?: string; counterpartyName?: string; currency?: string;
+  ead?: number | null; daysPastDue?: number | null; finalGrade?: string | null; stage?: string | null;
+  iracClass?: string | null; reportedProvision?: number | null; provisionInBasis?: number | null;
+};
+export type PortfolioDashboard = {
+  asOf: string; exposures: number; reportingCurrency: string | null; totalsCurrency: string | null;
+  currencyBasis: string | null; fxEvidence: any; countByCurrency: Record<string, number>; warnings: string[];
+  dpdBuckets: DashboardBucket[];
+  relatedParty: { source?: string; status: string; reason?: string; counterparties?: number; exposures?: number;
+    eadByCurrency?: Record<string, number | null>; ead: number | null; rows?: any[] };
+  averageYield: { basis?: string; source?: string; unit?: string; dealsWithRate?: number; dealsWithoutRate?: number;
+    byCurrency?: Record<string, number | null>; averageYield: number | null };
+  topEcl: { measure?: string; ranking?: string; rankingCurrency?: string | null; rows?: DashboardEclRow[];
+    byCurrency?: Record<string, DashboardEclRow[]>; reason?: string };
+  topDefaulters: DashboardEclRow[];
+  /** Every exposure in ECL stage 3 (topDefaulters is only its top N). */
+  defaulters?: number;
+  provenance: string;
+};
+export type DatasetRows = {
+  dataset: string; label: string; scope: string; sources: string[]; fields: any[]; rowCount: number;
+  rows: Record<string, any>[]; warnings: string[]; provenance: string;
+};
+export const reportingM = {
+  dashboard: (actor: string, topN = 10, reportingCurrency?: string) =>
+    call<PortfolioDashboard>(`/portfolio/api/portfolio/dashboard?topN=${topN}${reportingCurrency ? `&reportingCurrency=${encodeURIComponent(reportingCurrency)}` : ""}`, "GET", undefined, actor),
+  datasetRows: (key: string, actor: string) =>
+    call<DatasetRows>(`/portfolio/api/reports/datasets/${encodeURIComponent(key)}/rows`, "GET", undefined, actor),
+  scheduleRuns: (actor: string, schedule?: string) =>
+    call<any[]>(`/portfolio/api/reports/schedule-runs${schedule ? `?schedule=${encodeURIComponent(schedule)}` : ""}`, "GET", undefined, actor),
+};
+
+// ---- BDB H.4 / H.6: override, appeal and applicant-notice release of an AUTOMATED decline; the impact preview.
+export interface AutoGate { allowed: boolean; reason: string | null }
+export interface AutoGates { applicationReference: string; automatedDecisionId: number | null; override: AutoGate; appeal: AutoGate; release: AutoGate }
+export const autoDecisionReversal = {
+  gates: (ref: string, actor: string) =>
+    call<AutoGates>(`/decision/api/decisions/${ref}/auto/gates?actor=${encodeURIComponent(actor)}`, "GET", undefined, actor),
+  reversals: (ref: string) => call<{ reversals: any[]; noticeReleases: any[] }>(`/decision/api/decisions/${ref}/auto/reversals`, "GET"),
+  override: (ref: string, body: { outcome: string; reason: string; reasonCode?: string | null; conditions?: string[] }, actor: string) =>
+    call<any>(`/decision/api/decisions/${ref}/auto/override`, "POST", body, actor),
+  appeal: (ref: string, reason: string, actor: string) =>
+    call<any>(`/decision/api/decisions/${ref}/auto/appeal`, "POST", { reason }, actor),
+  releaseNotice: (ref: string, reason: string, actor: string) =>
+    call<any>(`/decision/api/decisions/${ref}/auto/release-notice`, "POST", { reason }, actor),
+  preview: (packCode: string, version: number, actor: string) =>
+    call<any>(`/decision/api/auto-decision/preview?packCode=${encodeURIComponent(packCode)}&version=${version}`, "GET", undefined, actor),
+};
+
+// ---- BDB H.5: automated-decision monitoring, QA sampling and the kill switch (decision-service; DETERMINISTIC · POLICY) ----
+/** A rate as the server states it: numerator and denominator always; value only when STATED. */
+export type AutoDecisionRate = {
+  numerator: number; denominator: number; basis: string; status: "STATED" | "NOT_STATED"; value: number | null; reason?: string;
+};
+export const autoDecisionMonitor = {
+  /** Volumes, outcome rates per scheme and month, QA, shadow, early delinquency, drift and alerts (read-only). */
+  monitoring: (from?: string, to?: string, scheme?: string) => {
+    const q = new URLSearchParams();
+    if (from) q.set("from", from);
+    if (to) q.set("to", to);
+    if (scheme) q.set("scheme", scheme);
+    const s = q.toString();
+    return call<any>(`/decision/api/auto-decision/monitoring${s ? `?${s}` : ""}`, "GET");
+  },
+  qa: (status?: string) => call<any[]>(`/decision/api/auto-decision/qa${status ? `?status=${encodeURIComponent(status)}` : ""}`, "GET"),
+  confirm: (id: number, reason: string, actor: string) =>
+    call<any>(`/decision/api/auto-decision/qa/${id}/confirm`, "POST", { reason }, actor),
+  flag: (id: number, reason: string, actor: string) =>
+    call<any>(`/decision/api/auto-decision/qa/${id}/flag`, "POST", { reason }, actor),
+  control: () => call<any>("/decision/api/auto-decision/control", "GET"),
+  suspend: (body: { scope: string; packCode?: string; schemeCode?: string; reason: string }, actor: string) =>
+    call<any>("/decision/api/auto-decision/control/suspend", "POST", body, actor),
+  requestResume: (recordKey: string, reason: string, actor: string) =>
+    call<any>("/decision/api/auto-decision/control/resume-requests", "POST", { recordKey, reason }, actor),
+  approveResume: (id: number, comment: string, actor: string) =>
+    call<any>(`/decision/api/auto-decision/control/resume-requests/${id}/approve`, "POST", { comment }, actor),
+  rejectResume: (id: number, reason: string, actor: string) =>
+    call<any>(`/decision/api/auto-decision/control/resume-requests/${id}/reject`, "POST", { reason }, actor),
+};
+
+// ---- Theme R: user access & activity, sign-in lockouts, API clients (config-service) ----
+export const accessSecurity = {
+  report: (sinceDays: number, actor: string) =>
+    call<any>(`/config/api/access-report?sinceDays=${encodeURIComponent(String(sinceDays))}`, "GET", undefined, actor),
+  lockouts: (actor: string) => call<any>("/config/api/auth/lockouts", "GET", undefined, actor),
+  unlock: (username: string, reason: string, actor: string) =>
+    call<any>(`/config/api/auth/lockouts/${encodeURIComponent(username)}/unlock`, "POST", { reason }, actor),
+  loginEvents: (actor: string, limit = 100) =>
+    call<any[]>(`/config/api/auth/login-events?limit=${limit}`, "GET", undefined, actor),
+  apiClients: (actor: string) => call<any>("/config/api/api-clients", "GET", undefined, actor),
+  policy: () => call<any>("/config/api/auth/policy", "GET"),
+};

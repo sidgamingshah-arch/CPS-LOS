@@ -47,6 +47,24 @@ public enum ProtectedAction {
     REPORT_DEFINE("report-define",
             Set.of("CREDIT_OPS", "PORTFOLIO_OPS", "RISK_OFFICER", "MASTER_MAKER")),
     /**
+     * Theme M: read a report-builder dataset BANK-WIDE (every row, every counterparty). Also the gate on the owners'
+     * read-only {@code /api/report-sources/**} reads, which portfolio-service calls as its declared report reader
+     * ({@code REPORT_READER_SERVICE}). A reader without it sees only their own book ({@link #REPORT_DATASET_OWN_BOOK}).
+     */
+    REPORT_DATASET_BANKWIDE("report-dataset-bankwide",
+            Set.of("CREDIT_OPS", "CREDIT_OFFICER", "CREDIT_HEAD", "RM_HEAD", "PORTFOLIO_OPS", "PORTFOLIO",
+                   "RISK_OFFICER", "CREDIT_COMMITTEE", "CRO", "COMPLIANCE", "CREDIT_ADMIN", "REPORT_READER_SERVICE")),
+    /** Theme M: read a report-builder dataset scoped to the reader's own book (counterparties whose RM of record they are). */
+    REPORT_DATASET_OWN_BOOK("report-dataset-own-book", Set.of("RM")),
+    /**
+     * Theme M: read a dataset's rows as JSON ({@code GET /portfolio/api/reports/datasets/{key}/rows}) — the Power BI
+     * service principal's ONLY grant. Read-only: a principal holding {@code REPORT_READER_SERVICE} is refused every
+     * write by helix-common {@code ReadOnlyPrincipalFilter}.
+     */
+    REPORT_DATASET_EXPORT("report-dataset-export",
+            Set.of("REPORT_READER_SERVICE", "CREDIT_OPS", "PORTFOLIO_OPS", "PORTFOLIO", "RISK_OFFICER", "CRO",
+                   "COMPLIANCE", "CREDIT_ADMIN")),
+    /**
      * Move a credit deal through ANY workflow stage (advance / record / convene a gate) — the
      * operational roles whose act ROUTING a deal is. This set is deliberately NOT "whoever owns the
      * stage": a stage that declares a {@code queueKey} additionally admits ITS routed owner (the
@@ -315,7 +333,47 @@ public enum ProtectedAction {
      * (403). HARD gate, a HUMAN principal only. Execution archives or anonymises only what the governed RETENTION_RULE
      * and the absence of a LEGAL_HOLD allow, never an audit trail and never a figure of record.
      */
-    DATA_PROTECTION_APPROVE("data-protection-approve", Set.of("DATA_PROTECTION_OFFICER", "COMPLIANCE", "CRO"));
+    DATA_PROTECTION_APPROVE("data-protection-approve", Set.of("DATA_PROTECTION_OFFICER", "COMPLIANCE", "CRO")),
+    /**
+     * Pull the automated-decision kill switch (BDB H.5, decision-service {@code POST /api/auto-decision/control/suspend}):
+     * suspend every automated decision, one AUTO_DECISION_POLICY pack or one scheme, at once and alone (owner decision 5:
+     * one person, the CRO or the Head of Credit). HARD gate, a HUMAN principal only. Suspending decides nothing: every
+     * deal REFERs to the people the DoA matrix names.
+     */
+    AUTO_DECISION_SUSPEND("auto-decision-suspend", Set.of("CRO", "CREDIT_HEAD")),
+    /**
+     * Request or approve the RESUMPTION of a suspended automated lane (BDB H.5): maker-checker, the requester never the
+     * approver, both persons. HARD gate, a HUMAN principal only.
+     */
+    AUTO_DECISION_RESUME("auto-decision-resume", Set.of("CRO", "CREDIT_HEAD")),
+    /**
+     * Review a QA sample of an automated decision (BDB H.5, decision-service {@code /api/auto-decision/qa/{id}/confirm |
+     * flag}): a credit officer confirms the policy's outcome or flags it with a reason. HARD gate, a HUMAN principal
+     * only, never a signer of the pack that decided. A review moves no decision and no figure.
+     */
+    AUTO_DECISION_QA_REVIEW("auto-decision-qa-review", Set.of("CREDIT_OFFICER", "CREDIT_HEAD")),
+    /**
+     * Lift a built-in sign-in lockout (Theme R, config-service {@code POST /api/auth/lockouts/{username}/unlock}):
+     * an access administrator, a HUMAN principal, never the locked account's own person, with a reason. Resolved
+     * in-process by config-service.
+     */
+    LOGIN_UNLOCK("login-unlock", Set.of("ACCESS_ADMIN")),
+    /**
+     * Read who holds which roles, their sign-ins and their acts (Theme R, config-service {@code /api/access-report},
+     * the sign-in events and lockouts). A read; it moves nothing.
+     */
+    ACCESS_REPORT_READ("access-report-read", Set.of("ACCESS_ADMIN", "COMPLIANCE", "CRO")),
+    /**
+     * Revoke a registered API client at once (Theme R client credentials): every token it holds is refused at the
+     * gateway from its next refresh, and no new secret is issued for that client id. A HUMAN principal; the client's
+     * own named owner may revoke it too.
+     */
+    API_CLIENT_REVOKE("api-client-revoke", Set.of("ACCESS_ADMIN", "CRO")),
+    /**
+     * Export a dataset with its declared identifiers TOKENISED (Theme R, counterparty-service
+     * {@code /api/privacy/test-data/**}): for analytics and test data. A HUMAN principal.
+     */
+    TOKENISED_EXPORT("tokenised-export", Set.of("DATA_PROTECTION_OFFICER", "COMPLIANCE"));
 
     private final String key;
     private final Set<String> allowedRoles;

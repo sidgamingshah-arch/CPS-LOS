@@ -48,6 +48,25 @@ public class ExternalDataController {
         return hub.fetch(id, domain, body, actor);
     }
 
+    public record RealtimeScreeningRequest(String domain, String providerCode, String applicationRef,
+                                           Map<String, String> identifiers) {
+    }
+
+    /** Theme U: a real-time screening request through the hub (a named person; never served from a stored record). */
+    @PostMapping("/counterparties/{id}/screening/realtime")
+    public Map<String, Object> realtimeScreening(@PathVariable Long id,
+                                                 @RequestBody(required = false) RealtimeScreeningRequest body,
+                                                 @RequestHeader(value = "X-Actor", required = false) String actor) {
+        RealtimeScreeningRequest r = body == null ? new RealtimeScreeningRequest(null, null, null, null) : body;
+        return hub.realtimeScreening(id, r.domain(), r.providerCode(), r.applicationRef(), r.identifiers(), actor);
+    }
+
+    /** Theme U: the current landed record of a domain as a fact of record (risk-service's BUREAU scorecard inputs). */
+    @GetMapping("/facts")
+    public Map<String, Object> facts(@RequestParam String counterpartyRef, @RequestParam String domain) {
+        return hub.factsOfRecord(counterpartyRef, domain);
+    }
+
     @PostMapping("/retrieve")
     public Map<String, Object> retrieve(@RequestBody ExternalDataHub.RetrieveRequest body,
                                         @RequestHeader(value = "X-Actor", required = false) String actor,

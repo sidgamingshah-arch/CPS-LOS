@@ -379,7 +379,10 @@ public class ApplicationLifecycleService {
         if (lifecycle && cur.equals(target) && basisId.equals(app.getStatusDecisionId())) {
             return "NO_CHANGE";
         }
-        if (lifecycle && StatusOfRecord.BINDING.contains(cur) && !StatusOfRecord.BINDING.contains(target)) {
+        if (lifecycle && StatusOfRecord.BINDING.contains(cur) && !StatusOfRecord.BINDING.contains(target)
+                && !("DECLINED".equals(cur) && dv.isSuperseded(app.getStatusDecisionId()))) {
+            // BDB H.4: the one exception — the DECLINED status rests on an automated decline a person's override /
+            // appeal superseded, so the human route above it (PENDING_APPROVAL) is the status of record.
             throw illegal(app, target, dv);
         }
         return cur.equals(target) ? "REBASED" : "MOVED";

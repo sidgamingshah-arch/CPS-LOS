@@ -1,0 +1,72 @@
+# The CBB / Bahrain jurisdiction pack (BH-CBB) — illustrative
+
+Theme U. Helix ships a third regime beside IN-RBI and AE-CBUAE: **BH-CBB** (Bahrain, the Central Bank of Bahrain,
+currency **BHD**). Like every regime it is **overlay data, never a code branch**: a jurisdiction profile, one rule
+pack per pack type, three external data domains and a data-protection content file.
+
+**Nothing in it is in force on delivery.** Every number is ILLUSTRATIVE — copied from the CBUAE pack and restated in
+BHD — until the bank's own reading of the CBB Rulebook replaces it. Every pack lands as an **unsigned, inactive v1**;
+it starts to apply only when a policy signer and a *different* model-risk signer sign it (the PD map after its
+Calibration Impact Preview). Until then a BH-CBB read gets the consumer's conservative fallback, exactly as for any
+jurisdiction with no pack. No existing jurisdiction's pack or figure moves (`e2e_bahrain_pack` asserts it).
+
+## What ships
+
+| Piece | Where | State on delivery | What the bank must supply |
+|---|---|---|---|
+| Jurisdiction profile `BH-CBB` | config-service `RulePackSeeder` | present (SA, IFRS 9, SA-CVA, in-region data) | the reporting pack, the capital approach it is licensed for |
+| `CAPITAL_SA` `cbb_sa_basel3_illustrative` | same | v1, inactive, unsigned | CBB CA module risk weights, CCFs, CRM haircuts |
+| `ECRA_MAPPING` `cbb_ecra_illustrative` | same | v1, inactive, unsigned | the recognised ECAIs and their mapping |
+| `RATING_PD_MAP` `cbb_rating_pd_illustrative` | same | v1, inactive, unsigned | the bank's calibrated PD per grade (preview before sign-off) |
+| `SCORECARD` `cbb_scorecard_illustrative` | same | v1, inactive, unsigned | the bank's scorecard; it has **no bureau factor** as shipped |
+| `LGD_MAP` `cbb_lgd_illustrative` | same | v1, inactive, unsigned | LGD per seniority / collateral class |
+| `PROVISIONING` `cbb_ifrs_9_sicr_illustrative` | same | v1, inactive, unsigned | IFRS 9 SICR rules and the CBB's provisioning expectations |
+| `DOA_MATRIX` `cbb_doa_matrix_illustrative` | same | v1, inactive, unsigned | the board-approved authority ladder (BHD 2m / 10m / 50m tiers shown) |
+| `GROUP_GRADE`, `CDD_TIERS` | same | v1, inactive, unsigned | the group-rating method; CBB FC module CDD tiers |
+| `EXPOSURE_LIMITS` `cbb_large_exposure_illustrative` | same | v1, inactive, unsigned | CBB large-exposure limits, capital base and portfolio base (BHD), home country BH |
+| `CONCENTRATION_LIMITS`, `PRICING` | same | v1, inactive, unsigned | the bank's concentration appetite, hurdle RAROC, cost of funds |
+| `WORKFLOW_DEFINITION` `workflow_mid_corp_cbb_illustrative` | same | v1, inactive, unsigned | the bank's stages and SLAs |
+| `ASSESSMENT_METHOD` `cbb_assessment_methods_illustrative` | same | v1, inactive, unsigned | the bank's working-capital and term-lending methods (BHD bands) |
+| `AUTO_DECISION_POLICY` `cbb_auto_decision_sme_illustrative` | same | v1, inactive, unsigned, mode **OFF** | whether any automated lane applies at all |
+| External data domains `BH_CR_REGISTRY`, `BH_CREDIT_BUREAU`, `BH_EKYC` | `EXTERNAL_DATA_DOMAIN` master | ACTIVE records, each with ONE stub provider **not approved, not connected** | the licensed provider, its host on the DATA egress list, the real identifier shapes and fact paths |
+| PDPL retention and purposes | `config/jurisdiction-packs/BH-CBB/data-protection.json` | a content file, **not loaded** | legal / compliance review, then a maker-checker submission of each record |
+
+### Identifier types (CPR and CR)
+
+The Bahrain domains declare their identifiers in their domain record:
+
+- **CR number** (`crNumber`) — read from the counterparty master's registration number, illustrative shape
+  `^[0-9]{1,6}(-[0-9]{1,3})?$` (for example `54321-1`).
+- **CPR** (`cpr`) — the personal number of an individual (a promoter, a guarantor), entered with the request,
+  illustrative shape nine digits. It is not stored on the counterparty master. A value without the shape is
+  refused before anything is sent, and the value is not repeated in the refusal.
+
+### Data protection (PDPL)
+
+Bahrain's Personal Data Protection Law (Law No. 30 of 2018) and the CBB Rulebook's record-keeping rules give the
+retention obligations. Retention rules and processing purposes in Helix are **bank-wide** records keyed by data
+category, so the Bahrain values are shipped as a content file rather than seeded: loading them would replace the
+shipped rules for every jurisdiction. The file states, per data category, how long to keep, when the clock starts,
+the action, and the obligation it rests on (for example, customer identification records kept at least five years
+after the relationship ends). Each basis is an **illustrative reading** the bank's legal function confirms.
+
+## How a bank brings it into force
+
+1. Replace the illustrative values: draft a new version of each pack (`POST /config/api/rulepacks`) with the bank's
+   numbers, or sign the v1 if it already matches.
+2. Put **BHD** on limit-service's governed FX table — a proposal by one person, approved by another
+   (`/limits/api/limits/eod/fx/proposals`). The DoA matrix cannot be signed until BHD is quotable (409).
+3. Sign each pack: the policy control, then the model-risk control, by two different named people. The PD map
+   needs the model-risk signer to record the Calibration Impact Preview first. An AI agent or service cannot sign.
+4. For each Bahrain data source: enter the licensed provider (`EXTERNAL_DATA_PROVIDER`, approved by a second person),
+   its exact host on the DATA egress channel, and the routing order.
+5. Review `data-protection.json`; submit each record through Master Data; a second person approves.
+6. Optional — bureau scores in the scorecard: add a `SCORECARD_BUREAU_INPUT` mapping (factor key → `BH_CREDIT_BUREAU`
+   fact `score`) and a scorecard version with a `{source: BUREAU}` factor. A deal with no landed bureau score then
+   refuses to rate (409 `INPUTS_MISSING`) rather than scoring it as zero; a later bureau answer never changes a
+   rating already made — only a new rating reads it.
+
+## Proof
+
+`scripts/e2e_bahrain_pack.py` (shared stack) walks the pack from delivery to a routed BHD deal and the bureau inputs;
+`scripts/e2e_data_sources_config.py` (private stack) proves a source added purely as configuration end to end.

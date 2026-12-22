@@ -83,5 +83,11 @@ public enum SourceSystem {
      * (roadmap D3, {@link ExternalData.Domain#LITIGATION}). Advisory; a case never changes a KYC, rating or limit
      * state by itself.
      */
-    LITIGATION_REGISTRY
+    LITIGATION_REGISTRY,
+    /**
+     * A national identity register checked electronically (eKYC — e.g. a CPR check in Bahrain), added as configuration
+     * through the {@code EXTERNAL_DATA_DOMAIN} master (Theme U). Advisory: a match result never verifies a KYC by itself;
+     * the named person who verifies KYC reads it.
+     */
+    IDENTITY_REGISTRY
 }

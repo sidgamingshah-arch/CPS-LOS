@@ -69,6 +69,10 @@ helix:
   # routes). Read outside any transaction; unreachable -> 502 for that DOA_MATRIX write only.
   limit-service:
     base-url: ${LIMIT_SERVICE_URL:http://localhost:8088}
+  # decision-service's read-only automated-decision impact preview (H.6), which a model-risk signer of
+  # an AUTO_DECISION_POLICY that decides cases must record before signing. Read outside any transaction.
+  decision-preview:
+    base-url: ${DECISION_SERVICE_URL:http://localhost:8085}
 
 management:
   endpoints:

@@ -10,4 +10,13 @@ public interface InProcessRoles {
 
     /** The actor's roles; empty when the actor holds none. */
     Set<String> rolesFor(String actor);
+
+    /**
+     * The governed LOGIN_POLICY in force, read in-process (Theme R step-up), so a helix-common gate resolved here runs
+     * the same step-up rule as {@code ActorDirectory.requireStepUp}. Null when this service cannot say (no step-up is
+     * applied on that branch).
+     */
+    default com.helix.common.security.LoginPolicy stepUpPolicy() {
+        return null;
+    }
 }

@@ -64,7 +64,9 @@ public class DecisionService {
      * holding the connection: reads and every other service's callbacks proceed while a route waits on its
      * upstream reads or a vote waits on the workflow engine. Fair, and bounded ({@link #ROUTE_LOCK_WAIT_SECONDS}).
      */
-    private final String routeLock = "decision.credit-route";
+    /** The credit-route lock's name (BDB H.5: the kill switch takes the same lock to suspend at once). */
+    public static final String ROUTE_LOCK = "decision.credit-route";
+    private final String routeLock = ROUTE_LOCK;
     /**
      * G1: {@link #routeLock} is a {@link com.helix.common.db.ClusterLock}. On SQLite it is the fair in-JVM lock this
      * service always used; on PostgreSQL it ALSO holds a session advisory lock in the database for the route / decide,
@@ -99,6 +101,10 @@ public class DecisionService {
     /** BDB H.3: the automated decision path (absent in a slice test: every route REFERs). */
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private AutoDecisionService autoDecision;
+
+    /** BDB H.5: QA sampling of automated decisions (optional, like the automated lane itself). */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private AutoDecisionQaService autoDecisionQa;
 
     /** The exposure-norm escalation (B4): limit-service evaluates the norms, a breach lifts the authority. */
     @org.springframework.beans.factory.annotation.Autowired
@@ -181,10 +187,75 @@ public class DecisionService {
             throw ApiException.conflict("ROUTING_BUSY: another credit-decision route has been in progress for over "
                     + ROUTE_LOCK_WAIT_SECONDS + "s; " + reference + " was not routed — route again");
         }
+        CreditDecision routed;
         try {
-            return routeUnlocked(reference, actor);
+            routed = routeUnlocked(reference, actor, null);
         } finally {
             held.close();
+        }
+        // BDB H.5: an automated decision is considered for QA sampling AFTER the credit-route lock is released (its
+        // config / workflow calls must not hold up other routes or the kill switch). Deterministic; a failure is
+        // deferred to the QA sweep and never touches the decision.
+        if (autoDecisionQa != null && routed != null && "AUTOMATED".equals(String.valueOf(routed.getDecisionMode()))) {
+            autoDecisionQa.consider(routed);
+        }
+        return routed;
+    }
+
+    /**
+     * BDB H.4: how an override / appeal of an AUTOMATED decline routes the case to people. The ordinary route runs, with
+     * three differences only: the automated lane is not evaluated (a person reviews it), the automated decline named
+     * here does not close the case for this one route ({@link #refuseRouteAfterDecline}), and the new row names it in
+     * {@code supersedesDecisionId} (the automated row is never edited). {@code beforeWrite} sees the routing — the DoA
+     * evaluated now — after every read and before anything is written or convened; it may refuse (an override's
+     * authority check). A dry run that writes nothing is {@link #evaluateReversalRoute}, which takes no lock.
+     */
+    public record ReversalRoute(Long supersedesDecisionId, Long reversalId,
+                                java.util.function.Consumer<RouteEvaluation> beforeWrite) {
+    }
+
+    /** The DoA evaluated by a reversal's route, before its write. */
+    public record RouteEvaluation(String requiredAuthority, String ruleApplied, boolean committee, int quorum,
+                                  String committeeLabel, String doaPackCode, int doaPackVersion, double routedExposure,
+                                  String matrixCurrency, Map<String, Object> exposureNorms) {
+    }
+
+    /**
+     * BDB H.4: the route of an override / appeal, under the route lock (re-entrant: the reversal service already holds
+     * it across its whole act). See {@link ReversalRoute}.
+     */
+    public CreditDecision routeReversal(String reference, String actor, ReversalRoute reversal) {
+        com.helix.common.db.ClusterLock.Held held;
+        try {
+            held = clusterLock.acquire(routeLock, java.time.Duration.ofSeconds(ROUTE_LOCK_WAIT_SECONDS));
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw ApiException.conflict("ROUTING_BUSY: the route of " + reference + " was interrupted; nothing was routed");
+        }
+        if (held == null) {
+            throw ApiException.conflict("ROUTING_BUSY: another credit-decision route has been in progress for over "
+                    + ROUTE_LOCK_WAIT_SECONDS + "s; " + reference + " was not routed — try again");
+        }
+        try {
+            return routeUnlocked(reference, actor, reversal);
+        } finally {
+            held.close();
+        }
+    }
+
+    /** BDB H.4: the route lock, held by an override / appeal across its whole act (re-entrant with route / decide). */
+    public com.helix.common.db.ClusterLock.Held acquireRouteLock(String reference) {
+        try {
+            com.helix.common.db.ClusterLock.Held held = clusterLock.acquire(routeLock,
+                    java.time.Duration.ofSeconds(ROUTE_LOCK_WAIT_SECONDS));
+            if (held == null) {
+                throw ApiException.conflict("DECISION_BUSY: another credit-decision route or vote has been in progress"
+                        + " for over " + ROUTE_LOCK_WAIT_SECONDS + "s; nothing was recorded on " + reference + " — try again");
+            }
+            return held;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw ApiException.conflict("DECISION_BUSY: interrupted while waiting for the route lock; nothing was recorded");
         }
     }
 
@@ -196,14 +267,164 @@ public class DecisionService {
         }
     }
 
-    private CreditDecision routeUnlocked(String reference, String actor) {
+    /**
+     * BDB H.4: the DoA an override / appeal of the automated decline {@code supersedesDecisionId} would route the case
+     * to NOW — the reversal route's own reads and resolution, every refusal included, WITHOUT the credit-route lock and
+     * writing nothing (no decision row, no committee convened, no automated lane). For the gates' readiness read and the
+     * reversal service's pre-check; the reversal's real route reads and resolves again under the lock and re-checks
+     * there ({@link ReversalRoute#beforeWrite}), so nothing is decided on this answer alone.
+     */
+    public RouteEvaluation evaluateReversalRoute(String reference, Long supersedesDecisionId) {
+        RouteReads reads = readRoute(reference, new ReversalRoute(supersedesDecisionId, null, null));
+        return evaluationOf(reads, resolveRoute(reference, reads));
+    }
+
+    /**
+     * What a route READ before it decides anything: every read and every refusal of {@link #routeUnlocked} up to the
+     * automated lane, in the order they always ran. Forming it writes nothing anywhere.
+     */
+    private record RouteReads(CreditDecision priorRow, PriorSnapshot prior, boolean reversing, CreditInputsDto inputs,
+                              RiskSummaryDto risk, com.fasterxml.jackson.databind.JsonNode spreadVersions,
+                              List<String> deviations, RulePackDto doaPack, RoutedExposure exposure,
+                              Map<String, Object> normsSection, com.helix.common.policy.DealSelector.Facts dealFacts,
+                              Map<String, Object> eligibility) {
+    }
+
+    /** The DoA {@link #resolveRoute} resolved from a {@link RouteReads}, after the automated lane. */
+    private record RouteResolution(DoaRouter.Routing routing, boolean committeeClassEnforced,
+                                   ExposureNormEscalation.Outcome norms) {
+    }
+
+    /** The DoA evaluated by a reversal's route, as its {@link ReversalRoute#beforeWrite} sees it. */
+    private static RouteEvaluation evaluationOf(RouteReads reads, RouteResolution resolved) {
+        DoaRouter.Routing routing = resolved.routing();
+        return new RouteEvaluation(routing.requiredAuthority(), routing.ruleApplied(),
+                routing.committee(), routing.committee() ? Math.max(1, routing.quorum()) : 1,
+                routing.committeeLabel(), reads.doaPack().code(), reads.doaPack().version(), reads.exposure().amount(),
+                reads.exposure().matrixCurrency(), resolved.norms().section());
+    }
+
+    private CreditDecision routeUnlocked(String reference, String actor, ReversalRoute reversal) {
+        RouteReads reads = readRoute(reference, reversal);
+        PriorSnapshot prior = reads.prior();
+        boolean reversing = reads.reversing();
+        CreditInputsDto inputs = reads.inputs();
+        RiskSummaryDto risk = reads.risk();
+        List<String> deviations = reads.deviations();
+        RulePackDto doaPack = reads.doaPack();
+        RoutedExposure exposure = reads.exposure();
+        com.helix.common.policy.DealSelector.Facts dealFacts = reads.dealFacts();
+        // BDB H.3: the automated decision path, under the route lock. OFF (shipped), out of scope, missing
+        // evidence, suspended, unreadable: REFER — the routing below is unchanged. DECLINE_ONLY may decline here.
+        // BDB H.4: an override / appeal routes to people — the automated lane is not evaluated again. Nor does a
+        // DECIDING lane run on any later route of a deal a person has taken over (an override or an appeal superseded
+        // its automated decline): people decide it from then on (AutoDecisionService#evaluate). A local read, before
+        // anything is written; false on every deal no automated decline was ever reversed on, so their routes are
+        // unchanged.
+        boolean takenOver = autoDecision != null && !reversing
+                && decisions.existsByApplicationReferenceAndSupersedesDecisionIdIsNotNull(reference);
+        AutoDecisionService.Step auto = autoDecision == null || reversing ? AutoDecisionService.Step.REFER
+                : autoDecision.evaluate(new AutoDecisionService.RouteFacts(reference, inputs, risk, exposure.amount(),
+                        exposure.matrixCurrency(), new ArrayList<>(dealFacts.facilityTypes()), deviations,
+                        reads.normsSection(), reads.eligibility(), exposure.basis(), reads.spreadVersions()), actor,
+                        takenOver);
+        if (auto.decided() != null) return auto.decided();
+        RouteResolution resolved = resolveRoute(reference, reads);
+        DoaRouter.Routing routing = resolved.routing();
+        boolean committeeClassEnforced = resolved.committeeClassEnforced();
+        ExposureNormEscalation.Outcome norms = resolved.norms();
+        if (reversing && reversal.beforeWrite() != null) {
+            // The DoA evaluated now, after every read and before anything is written or convened.
+            reversal.beforeWrite().accept(evaluationOf(reads, resolved));
+        }
+
+        CreditDecision decision = new CreditDecision();
+        decision.setApplicationReference(reference);
+        decision.setCounterpartyName(inputs.counterpartyName());
+        // `amount` keeps its meaning — the application's requested amount. The exposure the matrix was
+        // evaluated on is `routedExposure`, with its basis beside it.
+        decision.setAmount(inputs.requestedAmount());
+        decision.setRoutedExposure(exposure.amount());
+        decision.setRoutingBasis(exposure.basis());
+        decision.setDoaPackCode(doaPack.code());
+        decision.setDoaPackVersion(doaPack.version());
+        decision.setRuleApplied(routing.ruleApplied());
+        decision.setDecisionMode(routing.committee() ? MODE_COMMITTEE : MODE_SINGLE_SIGNATORY);
+        decision.setCurrency(inputs.currency());
+        decision.setSegment(inputs.segment());
+        decision.setFinalGrade(risk.rating().finalGrade());
+        decision.setRaroc(risk.pricing() == null ? 0.0 : risk.pricing().raroc());
+        decision.setBelowHurdle(risk.pricing() != null && risk.pricing().belowHurdle());
+        decision.setRatingEscalated(risk.rating().escalated());
+        decision.setRequiredAuthority(routing.requiredAuthority());
+        decision.setDeviations(deviations);
+        decision.setRoutedBy(actor);
+        decision.setCommitteeMode(routing.committee());
+        decision.setQuorumRequired(routing.committee() ? Math.max(1, routing.quorum()) : 1);
+        // Named Stage-4 committee tier (additive; from the DOA_MATRIX committee ladder).
+        decision.setCommitteeLabel(routing.committeeLabel());
+        decision.setCommitteeComposition(routing.composition());
+        // Additive, default-OFF COI gate: capture the pack's require_coi_attestation flag at
+        // routing time. Absent key (every existing pack) -> false -> behaviour unchanged.
+        decision.setRequireCoiAttestation(coiRequired(doaPack));
+        decision.setStatus("PENDING_APPROVAL");
+        if (reversing) {
+            decision.setSupersedesDecisionId(reversal.supersedesDecisionId());
+            decision.setAutoReversalId(reversal.reversalId());
+        }
+
+        // COMMITTEE TIERS ARE CONVENED IN THE ENGINE. The quorum ladder is no longer a second
+        // approval state machine in this service: workflow-service's WorkflowEngine arms a
+        // multi-actor approval gate on the lifecycle's approval stage, with this router as the SoD
+        // exclusion. From here the committee IS a stage, so block / unblock / send-back / withdraw
+        // and the SLA sweep apply to it with no committee-specific code.
+        //
+        // This is FAIL-LOUD on purpose (ApprovalGateClient): a committee whose gate could not be
+        // armed must not be left "PENDING_APPROVAL" with nowhere to vote. It is convened BEFORE the
+        // decision row exists and outside any transaction, so a refusal or an outage here leaves no row:
+        // route() either produces a routed deal WITH a live gate or produces nothing. (It used to run inside
+        // the route's transaction, holding the service's one connection across the engine's HTTP writes.)
+        // A single-approver tier opens no gate at all and is byte-identical to before.
+        if (routing.committee()) {
+            // Re-check what the route was formed on BEFORE the engine is touched: convening a deal decided before
+            // sends its lifecycle back and voids the earlier round, which a later ROUTING_MOVED cannot undo.
+            txTemplate.executeWithoutResult(status -> recheckRoutingInputs(reference, prior, exposure));
+            decision.setApprovalGateStageKey(
+                    convene(reference, inputs.jurisdiction(), inputs.segment(),
+                            decision.getQuorumRequired(), actor, actor));
+        }
+        try {
+            CreditDecision routedRow = txTemplate.execute(status -> persistRouted(reference, prior, exposure, decision,
+                    routing, deviations, committeeClassEnforced, inputs, doaPack, norms));
+            if (auto.shadow() != null && autoDecision != null) {
+                autoDecision.recordShadow(reference, auto.shadow(), routedRow == null ? null : routedRow.getId());
+            }
+            return routedRow;
+        } catch (RuntimeException e) {
+            if (decision.getApprovalGateStageKey() != null) {
+                recordUnboundGate(reference, decision.getApprovalGateStageKey(), actor, e);
+            }
+            throw e;
+        }
+    }
+
+    /** {@link #routeUnlocked}'s reads, every refusal in its order; writes nothing (see {@link RouteReads}). */
+    private RouteReads readRoute(String reference, ReversalRoute reversal) {
         // A WITHDRAWN application is never routed (LIFECYCLE-PLAN §4.2) — read outside any transaction, before
         // anything is written; an unreadable origination is a 502 (as the credit-inputs read already is).
         refuseWithdrawnApplication(reference, "routed");
         CreditDecision priorRow = decisions.findFirstByApplicationReferenceOrderByCreatedAtDesc(reference)
                 .orElse(null);
         PriorSnapshot prior = PriorSnapshot.of(priorRow, votes);
-        refuseRouteAfterDecline(reference, priorRow);
+        boolean reversing = reversal != null && priorRow != null && reversal.supersedesDecisionId() != null
+                && reversal.supersedesDecisionId().equals(priorRow.getId())
+                && AutoDecisionService.MODE_AUTOMATED.equals(priorRow.getDecisionMode());
+        if (reversal != null && !reversing) {
+            throw ApiException.conflict("AUTO_DECISION_NOT_LATEST: the decision of record of " + reference + " is no "
+                    + "longer the automated decision #" + reversal.supersedesDecisionId() + " (it is #"
+                    + (priorRow == null ? "none" : priorRow.getId()) + "); nothing was routed");
+        }
+        if (!reversing) refuseRouteAfterDecline(reference, priorRow);
         refuseRerouteOverLiveRound(reference, priorRow);
         CreditInputsDto inputs = upstream.creditInputs(reference);
         // THE SPREAD OF RECORD IS CONFIRMED (checked before anything else is read or saved). Routing used to
@@ -256,13 +477,23 @@ public class DecisionService {
         // BDB H.1: origination's eligibility verdict, read strictly (502 on an outage). No applicable policy
         // (every shipped deployment: the seeded policies are inactive) leaves the route byte-identical.
         Map<String, Object> eligibility = upstream.eligibilityVerdict(reference);
-        // BDB H.3: the automated decision path, under the route lock. OFF (shipped), out of scope, missing
-        // evidence, suspended, unreadable: REFER — the routing below is unchanged. DECLINE_ONLY may decline here.
-        AutoDecisionService.Step auto = autoDecision == null ? AutoDecisionService.Step.REFER
-                : autoDecision.evaluate(new AutoDecisionService.RouteFacts(reference, inputs, risk, exposure.amount(),
-                        exposure.matrixCurrency(), new ArrayList<>(dealFacts.facilityTypes()), deviations, normsSection,
-                        eligibility, exposure.basis(), spreadVersions), actor);
-        if (auto.decided() != null) return auto.decided();
+        return new RouteReads(priorRow, prior, reversing, inputs, risk, spreadVersions, deviations, doaPack,
+                exposure, normsSection, dealFacts, eligibility);
+    }
+
+    /**
+     * The DoA of a route from what it read, after the automated lane REFERred: the eligibility block, the ladder (and
+     * a scoped level), the exposure-norm lift and the committee-class invariant, in the order they always ran. Pure
+     * but for the facts it records on the routing basis it is handed; writes nothing.
+     */
+    private RouteResolution resolveRoute(String reference, RouteReads reads) {
+        Map<String, Object> eligibility = reads.eligibility();
+        RoutedExposure exposure = reads.exposure();
+        RiskSummaryDto risk = reads.risk();
+        List<String> deviations = reads.deviations();
+        RulePackDto doaPack = reads.doaPack();
+        Map<String, Object> normsSection = reads.normsSection();
+        com.helix.common.policy.DealSelector.Facts dealFacts = reads.dealFacts();
         if (Boolean.TRUE.equals(eligibility.get("blocking"))) {
             throw ApiException.conflict("ELIGIBILITY_NOT_MET: cannot route " + reference + " — eligibility policy "
                     + eligibility.get("policyKey") + " v" + eligibility.get("policyVersion") + " says "
@@ -300,71 +531,7 @@ public class DecisionService {
         DoaRouter.Routing routing = router.enforceCommitteeClass(norms.routing(), doaPack.payload());
         boolean committeeClassEnforced = routing.committee() != norms.routing().committee()
                 || routing.quorum() != norms.routing().quorum();
-
-        CreditDecision decision = new CreditDecision();
-        decision.setApplicationReference(reference);
-        decision.setCounterpartyName(inputs.counterpartyName());
-        // `amount` keeps its meaning — the application's requested amount. The exposure the matrix was
-        // evaluated on is `routedExposure`, with its basis beside it.
-        decision.setAmount(inputs.requestedAmount());
-        decision.setRoutedExposure(exposure.amount());
-        decision.setRoutingBasis(exposure.basis());
-        decision.setDoaPackCode(doaPack.code());
-        decision.setDoaPackVersion(doaPack.version());
-        decision.setRuleApplied(routing.ruleApplied());
-        decision.setDecisionMode(routing.committee() ? MODE_COMMITTEE : MODE_SINGLE_SIGNATORY);
-        decision.setCurrency(inputs.currency());
-        decision.setSegment(inputs.segment());
-        decision.setFinalGrade(risk.rating().finalGrade());
-        decision.setRaroc(risk.pricing() == null ? 0.0 : risk.pricing().raroc());
-        decision.setBelowHurdle(risk.pricing() != null && risk.pricing().belowHurdle());
-        decision.setRatingEscalated(risk.rating().escalated());
-        decision.setRequiredAuthority(routing.requiredAuthority());
-        decision.setDeviations(deviations);
-        decision.setRoutedBy(actor);
-        decision.setCommitteeMode(routing.committee());
-        decision.setQuorumRequired(routing.committee() ? Math.max(1, routing.quorum()) : 1);
-        // Named Stage-4 committee tier (additive; from the DOA_MATRIX committee ladder).
-        decision.setCommitteeLabel(routing.committeeLabel());
-        decision.setCommitteeComposition(routing.composition());
-        // Additive, default-OFF COI gate: capture the pack's require_coi_attestation flag at
-        // routing time. Absent key (every existing pack) -> false -> behaviour unchanged.
-        decision.setRequireCoiAttestation(coiRequired(doaPack));
-        decision.setStatus("PENDING_APPROVAL");
-
-        // COMMITTEE TIERS ARE CONVENED IN THE ENGINE. The quorum ladder is no longer a second
-        // approval state machine in this service: workflow-service's WorkflowEngine arms a
-        // multi-actor approval gate on the lifecycle's approval stage, with this router as the SoD
-        // exclusion. From here the committee IS a stage, so block / unblock / send-back / withdraw
-        // and the SLA sweep apply to it with no committee-specific code.
-        //
-        // This is FAIL-LOUD on purpose (ApprovalGateClient): a committee whose gate could not be
-        // armed must not be left "PENDING_APPROVAL" with nowhere to vote. It is convened BEFORE the
-        // decision row exists and outside any transaction, so a refusal or an outage here leaves no row:
-        // route() either produces a routed deal WITH a live gate or produces nothing. (It used to run inside
-        // the route's transaction, holding the service's one connection across the engine's HTTP writes.)
-        // A single-approver tier opens no gate at all and is byte-identical to before.
-        if (routing.committee()) {
-            // Re-check what the route was formed on BEFORE the engine is touched: convening a deal decided before
-            // sends its lifecycle back and voids the earlier round, which a later ROUTING_MOVED cannot undo.
-            txTemplate.executeWithoutResult(status -> recheckRoutingInputs(reference, prior, exposure));
-            decision.setApprovalGateStageKey(
-                    convene(reference, inputs.jurisdiction(), inputs.segment(),
-                            decision.getQuorumRequired(), actor, actor));
-        }
-        try {
-            CreditDecision routedRow = txTemplate.execute(status -> persistRouted(reference, prior, exposure, decision,
-                    routing, deviations, committeeClassEnforced, inputs, doaPack, norms));
-            if (auto.shadow() != null && autoDecision != null) {
-                autoDecision.recordShadow(reference, auto.shadow(), routedRow == null ? null : routedRow.getId());
-            }
-            return routedRow;
-        } catch (RuntimeException e) {
-            if (decision.getApprovalGateStageKey() != null) {
-                recordUnboundGate(reference, decision.getApprovalGateStageKey(), actor, e);
-            }
-            throw e;
-        }
+        return new RouteResolution(routing, committeeClassEnforced, norms);
     }
 
     /**
@@ -427,6 +594,11 @@ public class DecisionService {
         // Only when a scoped DOA level matched (Theme K), so a ladder route's trail detail is unchanged.
         Object scopedLevel = exposure.basis().get("scopedDoaLevel");
         if (scopedLevel != null) routedDetail.put("scopedDoaLevel", scopedLevel);
+        // BDB H.4: only on the route of an override / appeal, so every other route's trail detail is unchanged.
+        if (saved.getSupersedesDecisionId() != null) {
+            routedDetail.put("supersedesDecisionId", saved.getSupersedesDecisionId());
+            routedDetail.put("autoReversalId", saved.getAutoReversalId());
+        }
         audit.engine("APPROVAL_ROUTED", "Application", reference,
                 "Routed to %s%s (%s) on %s %.2f %s%s%s".formatted(routing.requiredAuthority(),
                         routing.committeeLabel() == null ? "" : " · " + routing.committeeLabel(),
@@ -1871,6 +2043,19 @@ public class DecisionService {
      * ActorDirectory / FacilityAmendmentService posture; an actor absent from a HEALTHY
      * directory resolves to no roles and is denied.
      */
+    /**
+     * BDB H.4: the role by which {@code actor} holds at least {@code requiredAuthority} (decide's own rank rule), for an
+     * override checked BEFORE anything is written. Unlike decide, a directory that cannot answer is refused (502): an
+     * override reverses a signed policy's decision and is never admitted on an unverified authority.
+     */
+    public String qualifyingAuthority(String actor, String requiredAuthority) {
+        if (actor != null && !actor.isBlank() && roles.rolesFor(actor) == null) {
+            throw new ApiException(org.springframework.http.HttpStatus.BAD_GATEWAY, "The actor directory cannot be"
+                    + " read, so the authority of '" + actor + "' cannot be verified; nothing was recorded");
+        }
+        return requireAuthorityRank(actor, requiredAuthority);
+    }
+
     private String requireAuthorityRank(String actor, String requiredAuthority) {
         if (actor == null || actor.isBlank()) {
             throw ApiException.forbiddenAutonomy("A named human actor is required to decide");

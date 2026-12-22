@@ -1,6 +1,7 @@
 package com.helix.decision.client;
 
 import com.helix.common.http.HelixRestClients;
+import com.helix.common.security.StepUpGuard;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.helix.common.web.ApiException;
 import com.helix.common.web.UpstreamErrors;
@@ -94,6 +95,7 @@ public class ApprovalGateClient {
         body.put("segment", segment);
         call(() -> workflow.post().uri("/api/workflow/instances")
                 .header("X-Actor", actorOrSystem(actor))
+                .headers(StepUpGuard::propagate)   // Theme R: the engine re-checks a step-up on the person's act
                 .body(body).retrieve().toBodilessEntity(),
                 "materialise the lifecycle for " + reference);
     }
@@ -108,6 +110,7 @@ public class ApprovalGateClient {
         body.put("note", note);
         return call(() -> workflow.post().uri("/api/workflow/instances/{r}/approval-gates", reference)
                 .header("X-Actor", actorOrSystem(actor))
+                .headers(StepUpGuard::propagate)   // Theme R: the engine re-checks a step-up on the person's act
                 .body(body).retrieve().body(GateView.class),
                 "open the approval gate on " + stageKey + " for " + reference);
     }
@@ -127,6 +130,7 @@ public class ApprovalGateClient {
         return call(() -> workflow.post()
                 .uri("/api/workflow/instances/{r}/approval-gates/{k}/record", reference, stageKey)
                 .header("X-Actor", actorOrSystem(actor))
+                .headers(StepUpGuard::propagate)   // Theme R: the engine re-checks a step-up on the person's act
                 .body(body).retrieve().body(GateView.class),
                 "record an approval on " + stageKey + " for " + reference);
     }
@@ -166,6 +170,7 @@ public class ApprovalGateClient {
         body.put("note", note);
         call(() -> workflow.post().uri("/api/workflow/instances/{r}/send-back", reference)
                 .header("X-Actor", actorOrSystem(actor))
+                .headers(StepUpGuard::propagate)   // Theme R: the engine re-checks a step-up on the person's act
                 .body(body).retrieve().toBodilessEntity(),
                 "send " + reference + " back to " + stageKey);
     }

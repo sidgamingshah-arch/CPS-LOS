@@ -127,6 +127,21 @@ public class LifecycleNotifier {
     }
 
     /**
+     * BDB H.4: after an override / appeal of an AUTOMATED decline committed — workflow evidence only
+     * ({@code AUTO_DECISION_REVERSED}), so the engine reopens the lifecycle before the human route is recorded.
+     */
+    public String onReversal(Long reversalId, String applicationRef) {
+        if (reversalId == null || applicationRef == null || applicationRef.isBlank()) return null;
+        return emit(applicationRef, null, null, "AUTO_DECISION_REVERSED", "reversal:" + reversalId);
+    }
+
+    /** After a reversal's route was refused: the workflow returns to DECLINED (its re-fetch checks ROUTE_FAILED). */
+    public String onReversalFailed(Long reversalId, String applicationRef) {
+        if (reversalId == null || applicationRef == null || applicationRef.isBlank()) return null;
+        return emit(applicationRef, null, null, "AUTO_DECISION_REVERSAL_FAILED", "reversal:" + reversalId);
+    }
+
+    /**
      * After a CAD completion ({@code CAD_COMPLETED}) or limit release ({@code CAD_LIMIT_RELEASED}) committed:
      * workflow evidence only — the status graph has no documentation state.
      */

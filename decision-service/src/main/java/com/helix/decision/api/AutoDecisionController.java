@@ -20,9 +20,26 @@ import java.util.Map;
 public class AutoDecisionController {
 
     private final AutoDecisionService auto;
+    private final com.helix.decision.service.AutoDecisionPreviewService preview;
 
-    public AutoDecisionController(AutoDecisionService auto) {
+    public AutoDecisionController(AutoDecisionService auto, com.helix.decision.service.AutoDecisionPreviewService preview) {
         this.auto = auto;
+        this.preview = preview;
+    }
+
+    /**
+     * BDB H.6: the impact preview of a candidate AUTO_DECISION_POLICY version over the decision memory's past cases
+     * (bank-wide). READ-ONLY. The model-risk signer records it ({@code POST /config/api/rulepacks/{id}/preview-ack})
+     * before any version that decides anything can activate. The run is bounded by a time budget; a run it cut short
+     * answers {@code truncated: true} with {@code casesEvaluated} / {@code casesNotEvaluated}, and config-service
+     * refuses to record that one. The gateway serves this path on its long decision-service route.
+     */
+    @org.springframework.web.bind.annotation.GetMapping("/auto-decision/preview")
+    public Map<String, Object> preview(@org.springframework.web.bind.annotation.RequestParam String packCode,
+                                       @org.springframework.web.bind.annotation.RequestParam Integer version,
+                                       @org.springframework.web.bind.annotation.RequestHeader(value = "X-Actor",
+                                               required = false) String actor) {
+        return preview.preview(packCode, version, actor);
     }
 
     @GetMapping("/decisions/{reference}/auto-decisions")

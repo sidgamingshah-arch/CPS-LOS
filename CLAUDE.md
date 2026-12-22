@@ -442,6 +442,19 @@ aggregations, the CAP workflow, and emits the canonical outbound feeds to ERM / 
   `FinancialDataConnectors`. A domain with no usable answer is NOT_STATED (never an empty clean list); NO_RECORD is a stated
   absence. Nothing writes the counterparty master or a figure of record. No real provider is reachable here — the
   suites use `scripts/external_data_stub.py` on an OS-assigned port (`e2e_connector_hub`).
+- **The hub's domains are a governed master, not code** (Theme U, helix-common `ingest/ExternalDataDomains`). Every
+  domain is an `EXTERNAL_DATA_DOMAIN` record (maker-checker; one gate at submit, approval and on every read; the eight D3
+  domains seeded byte-identical). A new source is a domain + provider + routing record: `landingConnector` FACTS
+  (declared, typed facts — a required one missing is NOT_STATED, an optional one absent never 0) or SCREENING (lands
+  through the existing screening connector; a failure is NOT_PERFORMED, never clear; a landing key too long for its
+  column is hashed, never truncated). Identifier shapes are on the record (`identifierTypes`; refused before sending,
+  the value never echoed); scope by `payload.jurisdictions` (409 OUT_OF_SCOPE). Unknown domain 400, registry down 502.
+  **An identifier entered with the request is not the counterparty's** (counterparty V109.180): the call and record keep
+  its type and a masked value (`subject_identifier_type`, `subject_masked`, never the clear value), it is never served
+  from record, and risk refuses it as a scorecard input (409 `BUREAU_SUBJECT_NOT_COUNTERPARTY`). A scorecard factor
+  `source: BUREAU` reads a bureau fact of record through `SCORECARD_BUREAU_INPUT` (INPUTS_MISSING 409 when not STATED /
+  NO_RECORD / STALE; pinned in `scoreBreakdown.bureauInputs`; only a NEW rate reads). BH-CBB (Bahrain, BHD) ships
+  illustrative, unsigned and inactive (`docs/JURISDICTION-PACK-BH-CBB.md`). `e2e_data_sources_config`, `e2e_bahrain_pack`.
 - **A third-party report finding is a quote on a page, and only a person other than the analyst confirms it** (E2,
   origination `reports/`). The deterministic `ReportTextParser` always runs; a model (`report-extract`, pages fenced with
   `PromptFence.document`) only LOCATES findings — one is kept only if its quote is on the cited page and the parser reads
@@ -628,6 +641,50 @@ aggregations, the CAP workflow, and emits the canonical outbound feeds to ERM / 
   decision `decisionMode AUTOMATED`, `decidedBy policy:<code>@<v>`, `authorisedBy` the two signers, delivered through
   the lifecycle outbox, principal `system.auto-decision` (declared SERVICE). Never add a decide-as-system endpoint; the
   UI shows `DETERMINISTIC · POLICY`, never an AI badge. `e2e_auto_decisioning`.
+- **An automated decline is reversed only by people, append-only** (H.4, decision V99.8.150).
+  - **Override** `POST /decision/api/decisions/{ref}/auto/override`: a person with authority at least the tier the case
+    routes to NOW (a lock-free dry route, `DecisionService.evaluateReversalRoute`, re-checked under the lock), within the
+    pack's `overrideWindowDays`, never the RM of record, never a signer of the pinned OR the in-force pack. It decides
+    through the ordinary route + decide path; the new row carries `supersedesDecisionId` / `autoReversalId`.
+  - **Appeal** `…/auto/appeal`: the RM of record (read live) within `appealWindowDays`, one open appeal, routed to people.
+  - **Workflow first.** The human route goes ahead only once workflow has applied the reopen (`AUTO_DECISION_REVERSED`
+    evidence EVIDENCED / ALREADY_EVIDENCED / NOT_CONFIGURED); otherwise the reversal is ROUTE_FAILED and the caller gets
+    `WORKFLOW_NOT_REOPENED` (502, or 409 when workflow refused). An OPEN reversal no decision names after
+    `ABANDONED_AFTER` (15 min) is recovered as ROUTE_FAILED under the route lock by the next override / appeal / release.
+  - **Taken over means people.** A re-route of a deal with any superseding row never runs the automated lane in a
+    deciding mode (REFER, nothing written); SHADOW still records. Origination treats a superseded AUTOMATED decline as
+    non-binding.
+  - **Applicant notice.** The applicant leg of an AUTOMATED decline is HELD (route flag `holdApplicantWhenAutomated`,
+    default true) until a named non-signer releases it (`…/auto/release-notice`, retryable while PENDING / FAILED /
+    NOT_SENT). `AutomatedDeclineNoticeGate` keeps holding while the decline is superseded or a reversal is OPEN / ROUTED,
+    whatever the flag. The text is the DECLINE_REASON `customerText`. `e2e_auto_decision_override`.
+- **An AUTO_DECISION_POLICY that decides anything activates only after its preview** (H.6).
+  `GET /decision/api/auto-decision/preview?packCode=&version=` (on the gateway's decision-service-long route) runs the pack
+  over the bank-wide decision memory: an agreement matrix and the approved deals it would decline, with later
+  performance. It writes nothing and makes no model call. On the DECISION_OF_RECORD basis, pricing facts are NOT_STATED
+  (a stored 0 / false is not a price), so a pricing rule REFERs. The run has a time budget
+  (`helix.decision.auto-preview.time-budget-seconds`, 45) and a 500-case cap, both stated on the answer, and lists
+  upstream outages (a failed service is not read again). The model-risk sign-off of an inactive version above SHADOW is
+  409 until that signer recorded it (`preview-ack`); an ack of a TRUNCATED preview (`PREVIEW_TRUNCATED`) or one whose
+  run hit an outage that affects the rule facts (`PREVIEW_INCOMPLETE`; a later-performance outage alone does not) is
+  refused. A suite that activates such a pack records the ack first.
+  `e2e_auto_decision_preview`.
+- **The automated lane has a kill switch, a QA sample and a drift alert, all deterministic** (H.5, config V2.160,
+  decision V99.8.160).
+  - **Switch.** `AUTO_DECISION_CONTROL` (scope ALL / PACK / SCHEME; it absorbed `AUTO_DECISION_SUSPENSION`, now refused)
+    is written ONLY through decision-service `/api/auto-decision/control`; the generic master submit / bulk / approve /
+    reject of either type is 400, config's store is SERVICE-only. One person holding `auto-decision-suspend` (CRO,
+    CREDIT_HEAD) suspends at once under the credit-route lock; resuming is maker-checker (`auto-decision-resume`,
+    requester ≠ approver). Unreadable = suspended (REFER). The `/control/_test` fault switch exists only with
+    `helix.auto-decision.control.test-fault-enabled` (run-all.sh only).
+  - **QA.** A decision is sampled when SHA-256(`helix.auto-decision.qa|<id>`) < the PINNED pack's `qaSampleRate` and its
+    outcome is in `qaSampleOutcomes`: one `AUTO_DECISION_QA` WorkItem (the governed pool's slaHours), opened under
+    `KeyedLock("auto-decision-qa-review", id)`. Confirm / flag (`auto-decision-qa-review`, a reason, never a signer of the
+    pack) closes it via `closeMirrorAfterCommit`.
+  - **Monitoring / drift.** `GET /decision/api/auto-decision/monitoring` states every rate with numerator + denominator
+    (NOT_STATED with none); REFERs the switch or an unreadable reason-code register caused are counted apart
+    (`referredByRegister`), never as policy behaviour. Drift reads only the pack's `driftThresholds` and alerts once per
+    metric per day (`auto-decision-drift` sweep). `e2e_auto_decision_monitoring`.
 - **A lifecycle act notifies through its notice row, never inline** (Theme J, helix-common `notify/LifecycleNoticeService`,
   every service's `lifecycle_notices`).
   - **Recording.** The act calls `record(Notice)` in its own transaction: one row, idempotent on `event|subject|dedupe`, no HTTP.
@@ -653,6 +710,24 @@ aggregations, the CAP workflow, and emits the canonical outbound feeds to ERM / 
   - **API usage:** read through `GET /<svc>/api/platform/api-usage` and the aggregate `GET /decision/api/platform/usage`, which needs `api-usage-read`. A service that cannot be read is NOT_STATED.
   - **Adding a filter:** a new gateway filter never edits `AuthGlobalFilter`.
   - **Adding an outbound metrics path:** add it to `airgap_check.py`.
+- **Report datasets read owners, within the reader's scope, in one currency** (Theme M, portfolio `reports/`).
+  - A governed dataset is a `DatasetSpec.scoped(...)` whose reader quotes an owner's API through `ReportSourceClient`
+    (as `system.report-reader`; an outage is 502, never zero rows) — never another service's tables.
+  - `report-dataset-bankwide` reads every row, `report-dataset-own-book` (RM) the counterparties whose `rmId` is the
+    reader (read live) and their deals; neither is 403.
+  - A money field is `FieldSpec.money(name, currencyField)`: an aggregate over two currencies, an unstated one or no
+    stated amount is null with `currencies` MIXED / NOT_STATED and a warning.
+  - `powerbi.reader` / `system.report-reader` (declared SERVICE) are refused every write by helix-common
+    `ReadOnlyPrincipalGuard` (403 `READ_ONLY_PRINCIPAL`); `helix.reports.read-only-principals` REPLACES its default
+    list, so keep `powerbi.reader,system.report-reader` in it.
+  - A `REPORT_SCHEDULE` (maker-checker; every recipient role must hold `report-run`, read in-process, 503 fail closed;
+    an inactive schedule can always be switched off) is sent once per period by `report-schedule-sweep` as ONE notice
+    with no rows or figures. `e2e_reporting_exports`.
+- **Every DataTable exports Excel and Print / PDF from the CSV's values** (`frontend/src/table-export.ts`): the visible
+  exportable columns, `term()` headers, PII masked as shown, the on-screen sort and filter. The `.xlsx` is a
+  hand-written stored ZIP of inline strings (never a formula or macro); the print page escapes every value, its first
+  head element is the nonce CSP, and `openHtmlWindow` opens it `noopener,noreferrer` (no sessionStorage clone of the
+  bearer). Never add a spreadsheet library.
 - **Branding is a governed master, never a code branch** (Theme N).
   - **The record:** `BRANDING/DEFAULT`, maker-checker, checked by `BrandingValidator` at submit, at approval and on every read. The palette is restricted to the brandable tokens. The provenance lanes `ai` / `human` / `det` are refused, and WCAG AA is enforced on the listed pairs. The logo is a stored PNG / JPEG data URI of at most 8 KB; no remote reference anywhere.
   - **Pre-login:** the sign-in page reads branding from the open `security/mode` answer. The key is present only when a validated record is ACTIVE.
@@ -667,6 +742,31 @@ aggregations, the CAP workflow, and emits the canonical outbound feeds to ERM / 
   path spelling); the gateway's `RevocationCache` refreshes it (`helix.auth.revocation.*`) and under ENFORCED a
   list older than `max-staleness-seconds` is 503 `REVOCATION_LIST_STALE` — PERMISSIVE unchanged. Never add a second
   token codec (`e2e_auth_session`).
+- **Sign-in is governed, audited and capped; an API client is a SERVICE principal on the same codec** (Theme R,
+  config-service `security/`, helix-common `security/LoginPolicy`, config V2.190).
+  - `LOGIN_POLICY/DEFAULT` (governance control, ACCESS_ADMIN maker ≠ checker; `SecurityMasterValidator` at submit, bulk
+    and approve) holds the lockout, the per-address throttle, the session cap (hard ceiling 12 h), the client token life
+    and step-up (OFF as shipped). Every sign-in act is a `login_events` row with source address and user agent, never a
+    password, token or secret; every refusal is ONE sentence.
+  - The gateway alone sets `X-Helix-Client-Address` (the accepted socket peer) / `X-Helix-Client-Agent` /
+    `X-Helix-Step-Up-At`, on EVERY request, and strips a caller's copy.
+  - An API client (`API_CLIENT` master: owner, scopes in `ApiClientScopes` grammar, tier, expiry) gets its secret once
+    (hash only kept). `POST /auth/token` mints through `SessionToken` with `knd=SERVICE`, subject `apiclient.<id>`. The
+    gateway admits only its scopes and refuses a revoked / expired client and any token older than the current secret
+    or registration; an owner change retires the old secret for good.
+  - `ApiClientScopes.INTERNAL_ONLY` closes every service-only door and the batches the platform runs on its own
+    schedule. A NEW internal / service-only door goes on it; a NEW batch with NO in-process schedule must NOT (under
+    ENFORCED a scheduler's narrowly scoped client is its only automated trigger).
+  - **Step-up** for a listed action is enforced by `ActorDirectory.requireStepUp` (called by `require` /
+    `requireRecognised`; in config-service through `InProcessRoles.stepUpPolicy`); principals that are services by name
+    or DECLARED SERVICE / AI_AGENT are never asked. A gate that resolves roles another way must call it, or the action
+    belongs in `LoginPolicy.NOT_STEP_UP_ENFORCED` with its reason. The UI answers STEP_UP_REQUIRED with a
+    re-authentication dialog. `e2e_login_hardening`, `e2e_client_credentials`.
+- **Protected exports, tokenisation and the portal CAPTCHA are opt-in and keyed** (Theme R). A password-protected PDF
+  (`/api/documents/{id}/protected-export`) answers its password once in the body, never in a URL or log, under per-document,
+  per-person and per-instance caps (`helix.dms.protected-export.*`). A tokenised export declares every field (tokenise /
+  exact / keep / drop) in code and needs `HELIX_TOKENISATION_KEY` (no default). The portal CAPTCHA is a `CaptchaVerifier`
+  (`none` as shipped; no third-party script). `e2e_security_extras`.
 - **Every outbound HTTP client has a connect and a read timeout** (ENG-03). Build `RestClient` / `WebClient` /
   `HttpClient` only through helix-common `HelixRestClients` (named client, `helix.http.*` defaults, per-client
   `helix.http.clients.<name>.*`); a large body goes on the per-read transport (`urlConnection()`). A non-positive

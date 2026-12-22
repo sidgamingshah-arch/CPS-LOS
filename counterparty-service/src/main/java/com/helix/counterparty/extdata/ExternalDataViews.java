@@ -1,7 +1,7 @@
 package com.helix.counterparty.extdata;
 
 import com.helix.common.ingest.ExternalData;
-import com.helix.common.ingest.ExternalData.Domain;
+import com.helix.common.ingest.ExternalDataDomains;
 import com.helix.common.llm.LlmEgressPolicy;
 import com.helix.common.web.ApiException;
 import com.helix.counterparty.entity.Counterparty;
@@ -48,21 +48,21 @@ public class ExternalDataViews {
         this.origination = origination;
     }
 
+    /** Every governed domain (Theme U: the EXTERNAL_DATA_DOMAIN master, read strictly — 502 on an outage). */
     public List<Map<String, Object>> domains() {
         List<Map<String, Object>> out = new ArrayList<>();
-        for (Domain d : Domain.values()) {
-            out.add(ExternalData.Fields.compact("domain", d.name(), "label", d.label(), "source", d.source().name(),
-                    "owner", d.owner().name(), "identifiers", d.identifiers(), "defaultPath", d.defaultPath()));
-        }
+        for (ExternalDataDomains.Spec d : registry.domains()) out.add(d.view());
         return out;
     }
 
     /** Every governed provider, with its egress decision, what blocks a call, and this period's usage. */
     public List<Map<String, Object>> providers() {
-        Map<Domain, List<String>> routing = registry.routing();
+        Map<String, List<String>> routing = registry.routing();
+        Map<String, ExternalDataDomains.Spec> specs = registry.domainsByCode();
         LocalDate today = LocalDate.now(ZoneOffset.UTC);
         List<Map<String, Object>> out = new ArrayList<>();
         for (ExternalDataRegistry.Provider p : registry.providers()) {
+            ExternalDataDomains.Spec spec = specs.get(p.domain());
             Map<String, Object> m = p.view();
             List<String> blockers = new ArrayList<>();
             if (!p.approved()) blockers.add("not approved");
@@ -70,9 +70,9 @@ public class ExternalDataViews {
             if (p.licenceExpired(today)) blockers.add("licence expired on " + p.licenceValidUntil());
             Map<String, Object> eg = new LinkedHashMap<>();
             if (p.connected()) {
-                String urlHost = ExternalDataHub.hostOf(p.endpoint());
+                String urlHost = ExternalDataHub.hostOf(p.endpoint(spec));
                 if (urlHost == null || !urlHost.equals(p.host())) blockers.add("endpoint host differs from the approved host");
-                LlmEgressPolicy.Decision d = egress.check(LlmEgressPolicy.Channel.DATA, p.endpoint());
+                LlmEgressPolicy.Decision d = egress.check(LlmEgressPolicy.Channel.DATA, p.endpoint(spec));
                 eg.put("allowed", d.allowed());
                 eg.put("source", d.source());
                 eg.put("host", d.host());
@@ -99,17 +99,17 @@ public class ExternalDataViews {
 
     /** The governed fallback order per domain; a domain without one reads NOT_GOVERNED. */
     public List<Map<String, Object>> routing() {
-        Map<Domain, List<String>> routing = registry.routing();
+        Map<String, List<String>> routing = registry.routing();
         Map<String, ExternalDataRegistry.Provider> byCode = new LinkedHashMap<>();
         for (ExternalDataRegistry.Provider p : registry.providers()) byCode.put(p.code(), p);
         LocalDate today = LocalDate.now(ZoneOffset.UTC);
         List<Map<String, Object>> out = new ArrayList<>();
-        for (Domain d : Domain.values()) {
+        for (ExternalDataDomains.Spec d : registry.domains()) {
             Map<String, Object> m = new LinkedHashMap<>();
-            m.put("domain", d.name());
+            m.put("domain", d.code());
             m.put("label", d.label());
             m.put("owner", d.owner().name());
-            List<String> order = routing.get(d);
+            List<String> order = routing.get(d.code());
             if (order == null || order.isEmpty()) {
                 m.put("state", "NOT_GOVERNED");
                 m.put("order", List.of());
@@ -121,7 +121,7 @@ public class ExternalDataViews {
                     i++;
                     ExternalDataRegistry.Provider p = byCode.get(code);
                     boolean callable = p != null && p.approved() && p.connected() && !p.licenceExpired(today)
-                            && egress.check(LlmEgressPolicy.Channel.DATA, p.endpoint()).allowed();
+                            && egress.check(LlmEgressPolicy.Channel.DATA, p.endpoint(d)).allowed();
                     steps.add(ExternalData.Fields.compact("position", i, "providerCode", code,
                             "providerName", p == null ? null : p.name(), "listed", p != null,
                             "approved", p != null && p.approved(), "callable", callable));
@@ -160,7 +160,7 @@ public class ExternalDataViews {
             Map<String, Object> u = new LinkedHashMap<>(usageOf(p));
             u.put("providerCode", p.code());
             u.put("providerName", p.name());
-            u.put("domain", p.domain().name());
+            u.put("domain", p.domain());
             u.put("unitCost", p.unitCost());
             u.put("currency", p.currency());
             rows.add(u);
@@ -205,7 +205,7 @@ public class ExternalDataViews {
 
     public Map<String, Object> record(Long id) {
         ExternalDataRecord r = records.findById(id).orElseThrow(() -> ApiException.notFound("No external data record " + id));
-        return hub.recordView(r, refreshOf(r.getProviderCode(), r.getRefreshDays()), null);
+        return hub.recordView(r, capped(domainSpecs(), r.getDomain(), refreshOf(r.getProviderCode(), r.getRefreshDays())), null);
     }
 
     /** Refresh monitoring: every CURRENT record (both services) with its freshness against the refresh policy. */
@@ -219,10 +219,11 @@ public class ExternalDataViews {
             registryNote = "the registry could not be read, so each record is judged by the refresh policy it landed under: "
                     + e.getMessage();
         }
+        Map<String, ExternalDataDomains.Spec> specs = domainSpecs();
         List<Map<String, Object>> rows = new ArrayList<>();
         int stale = 0;
         for (ExternalDataRecord r : records.findByRecordStateOrderByIdDesc(ExternalDataHub.CURRENT)) {
-            Integer days = refresh.getOrDefault(r.getProviderCode(), r.getRefreshDays());
+            Integer days = capped(specs, r.getDomain(), refresh.getOrDefault(r.getProviderCode(), r.getRefreshDays()));
             ExternalData.Freshness f = ExternalData.freshness(r.getFetchedAt(), days, asOf);
             if ("STALE".equals(f.status())) stale++;
             rows.add(ExternalData.Fields.compact("service", "counterparty-service", "recordId", r.getId(),
@@ -278,14 +279,41 @@ public class ExternalDataViews {
                 }
             }
         }
+        List<ExternalDataDomains.Spec> governed;
+        try {
+            governed = registry.domains();
+        } catch (ApiException e) {
+            // A read-only panel stays readable through a config-service outage (as it did in D3): the eight D3 domains
+            // as shipped, with the reason stated. Fetching stays strict.
+            governed = new ArrayList<>();
+            for (ExternalData.Domain bd : ExternalData.Domain.values()) {
+                governed.add(ExternalDataDomains.parse(bd.name(), ExternalDataDomains.builtInPayload(bd), 0, null, null));
+            }
+            registryNote = registryNote == null ? e.getMessage() : registryNote;
+        }
         List<Map<String, Object>> domains = new ArrayList<>();
-        for (Domain d : Domain.values()) {
+        for (ExternalDataDomains.Spec d : governed) {
+            // Theme U: a jurisdiction-scoped domain (a country's registry, bureau, eKYC) is shown only for its own
+            // jurisdiction's counterparties; an unscoped domain for every counterparty, as before.
+            if (!d.serves(cp.getJurisdiction())) continue;
             Map<String, Object> m = new LinkedHashMap<>();
-            m.put("domain", d.name());
+            m.put("domain", d.code());
             m.put("label", d.label());
             m.put("owner", d.owner().name());
+            // F5: the identifiers a person ENTERS with the request (e.g. a Bahrain CPR), so the panel can ask for them —
+            // key and label only, never the pattern. Absent for a domain that takes none (the eight D3 domains).
+            List<Map<String, Object>> entered = new ArrayList<>();
+            for (ExternalDataDomains.IdentifierType t : d.identifierTypes()) {
+                if ("REQUEST".equals(t.source())) entered.add(ExternalData.Fields.compact("key", t.key(), "label", t.label()));
+            }
+            if (!entered.isEmpty()) {
+                m.put("requestIdentifiers", entered);
+                // true when the domain's every identifier is request-entered: without one nothing can be asked
+                m.put("requestIdentifierRequired", d.identifiers().stream().allMatch(k -> d.identifierType(k) != null
+                        && "REQUEST".equals(d.identifierType(k).source())));
+            }
             if (d.owner() == ExternalData.Owner.ORIGINATION) {
-                Map<String, Object> od = origDomains.get(d.name());
+                Map<String, Object> od = origDomains.get(d.code());
                 if (od != null) {
                     m.putAll(od);
                     m.put("owner", d.owner().name());
@@ -299,8 +327,8 @@ public class ExternalDataViews {
                 continue;
             }
             ExternalDataRecord cur = records.findByCounterpartyRefAndDomainAndRecordStateOrderByIdDesc(cp.getReference(),
-                    d.name(), ExternalDataHub.CURRENT).stream().findFirst().orElse(null);
-            calls.findFirstByCounterpartyRefAndDomainOrderByIdDesc(cp.getReference(), d.name()).ifPresent(c ->
+                    d.code(), ExternalDataHub.CURRENT).stream().findFirst().orElse(null);
+            calls.findFirstByCounterpartyRefAndDomainOrderByIdDesc(cp.getReference(), d.code()).ifPresent(c ->
                     m.put("lastAttempt", ExternalData.Fields.compact("outcome", c.getOutcome(), "providerCode", c.getProviderCode(),
                             "at", c.getStartedAt() == null ? null : c.getStartedAt().toString(), "message", c.getMessage())));
             if (cur == null) {
@@ -310,7 +338,8 @@ public class ExternalDataViews {
                         : "not fetched from any provider");
             } else {
                 m.put("state", "STATED");
-                m.put("record", hub.recordView(cur, refresh.getOrDefault(cur.getProviderCode(), cur.getRefreshDays()), asOf));
+                m.put("record", hub.recordView(cur, d.effectiveRefreshDays(refresh.getOrDefault(cur.getProviderCode(),
+                        cur.getRefreshDays())), asOf));
             }
             domains.add(m);
         }
@@ -328,13 +357,35 @@ public class ExternalDataViews {
 
     public List<Map<String, Object>> history(Long id, String domain) {
         Counterparty cp = counterparties.findById(id).orElseThrow(() -> ApiException.notFound("No counterparty " + id));
-        Domain d = Domain.parse(domain);
+        String d = domain == null || domain.isBlank() ? null : domain.trim().toUpperCase(java.util.Locale.ROOT);
+        Map<String, ExternalDataDomains.Spec> specs = domainSpecs();
         List<Map<String, Object>> out = new ArrayList<>();
         for (ExternalDataRecord r : records.findByCounterpartyRefOrderByIdDesc(cp.getReference())) {
-            if (d != null && !d.name().equals(r.getDomain())) continue;
-            out.add(hub.recordView(r, r.getRefreshDays(), null));
+            if (d != null && !d.equals(r.getDomain())) continue;
+            out.add(hub.recordView(r, capped(specs, r.getDomain(), r.getRefreshDays()), null));
         }
         return out;
+    }
+
+    /**
+     * F3: the governed domains, read FAIL-SOFT for a read-only view (as the panel reads them): an outage leaves every
+     * record judged by its provider's refresh policy alone.
+     */
+    private Map<String, ExternalDataDomains.Spec> domainSpecs() {
+        try {
+            return registry.domainsByCode();
+        } catch (ApiException e) {
+            return Map.of();
+        }
+    }
+
+    /**
+     * F3: a provider's refresh policy capped by its domain's {@code freshness.maxRefreshDays}, as the served-from-record
+     * and facts-of-record reads cap it. A domain no longer governed (or unreadable) keeps the provider's value.
+     */
+    private static Integer capped(Map<String, ExternalDataDomains.Spec> specs, String domain, Integer providerDays) {
+        ExternalDataDomains.Spec spec = domain == null ? null : specs.get(domain);
+        return spec == null ? providerDays : spec.effectiveRefreshDays(providerDays);
     }
 
     private Map<String, Integer> refreshPolicies() {

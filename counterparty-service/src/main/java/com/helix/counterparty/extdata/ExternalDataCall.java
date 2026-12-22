@@ -108,6 +108,17 @@ public class ExternalDataCall {
     @Column(length = 120)
     private String requestedBy;
 
+    /**
+     * Theme U (F4): the identifier type(s) this attempt asked ON when they were ENTERED WITH THE REQUEST, else null.
+     * Column {@code subject_identifier_type} (counterparty V109.180).
+     */
+    @Column(length = 120)
+    private String subjectIdentifierType;
+
+    /** The request-entered value(s), MASKED (e.g. {@code ******789}); the clear value is never stored. */
+    @Column(length = 120)
+    private String subjectMasked;
+
     @Column(length = 60)
     private String callerService;
 
