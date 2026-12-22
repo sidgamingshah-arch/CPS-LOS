@@ -18,7 +18,7 @@ is unchanged byte for byte: the browser suite proves the markup is identical, an
 | Shell + account menu | frontend `App.tsx` | The shell strings go through `term()`. The account menu gains a Language group (`nativeLabel`, `aria-pressed`, `useAction`) and an "Illustrative translation" note. No new screen. |
 | Master Data screens | `pages/Masters.tsx`, `config-forms.tsx` | `LANGUAGE` and `UI_TRANSLATION` rows (after BRANDING) and schemas (`entries` is `json` / `mapValue: "str"`); `loadI18n(true)` after an approval; the `language` field on APPLICANT_CHANNEL_PREFERENCE. |
 | Bidi (only under RTL) | `ui.tsx` | Field: text controls get `dir=auto`; number / date / email / tel get `dir=ltr`; a control's own `dir` is kept. DataTable: text cells `dir=auto`; right-aligned cells `dir=ltr`, aligned to the page's end like their header. Figures go in `<bdi dir="ltr">` (`ltrFigure`): ValueView numbers, and Stat / KeyValue values only when the value is a figure. |
-| Direction glyphs | `ui.tsx` `Fwd`, App crumb, GovFlow / GovSplit, case-frame links; `styles.css` | ONE class, `dir-glyph`, mirrored under `[dir="rtl"]`, rendered ONLY under RTL (`dirGlyph(cls)`; `Fwd` is the bare `→` in the default language), so the default markup is the shipped one. It is never on a figure, logo, chart or status icon. The stepper mirrors through logical CSS. |
+| Direction glyphs | `ui.tsx` `Fwd`, App crumb, GovFlow / GovSplit, case-frame links; `styles.css` | ONE class, `dir-glyph`, mirrored under `[dir="rtl"]`, rendered ONLY under RTL (`dirGlyph(cls)`; `Fwd` is the bare `→` in the default language), so the default markup is the shipped one. Only `ui.tsx` writes the class (`i18n:selftest` fails any other source file that does). It is never on a figure, logo, chart or status icon. The stepper mirrors through logical CSS. |
 | CSS | `studio.css`, `case-frame.css` (all of them); `styles.css` (the shell and primitive rules) | Logical properties throughout. `:lang(ar)` resets letter-spacing and `text-transform` (an element marked `lang="en"` keeps its own). `scripts/rtl-css-check.mjs` (`npm run rtl:selftest`) runs strict on studio / case-frame and against a shrink-only baseline on styles.css (54 entries), with fixtures. It reads sided properties and values, four-value shorthands whose right and left differ, and `to left` / `to right` gradients in a mask or background. |
 | Exports (only under RTL) | `table-export.ts`, `ui.tsx` | The print page gets `<html lang dir="rtl">`, each figure cell's value in `<bdi dir="ltr">` and each text cell `dir="auto"` (as on screen); the xlsx gets `rightToLeft="1"`, and the CSV gets a UTF-8 BOM. |
 | Font | `frontend/src/assets/fonts/` | IBM Plex Sans Arabic 400–700, Arabic subset, with its OFL text (fontsource 5.2.8). `@font-face` is in studio.css. `fonts-manifest.json` lists all 18 woff2 files with family, weight, subset, licence, source, version and sha256. DM Sans and Manrope are back-filled with version NOT STATED. |
@@ -56,6 +56,15 @@ Week-3 review fixes (branch `w3fx-c`, §5b):
 | `37116a2` | the right-to-left print page isolates figures left to right |
 | `b779609` | rtl-css-check reads four-value shorthands and horizontal gradients |
 | `c3c74e3` | docs: the week-4 list; the rtl print page and the wider CSS check |
+| `4b8ef91` | the handoff update for that round |
+
+Second review round (branch `w3fx-c`, §5c):
+
+| Commit | Subject |
+|---|---|
+| `219786f` | the direction-glyph class only through `dirGlyph()` / `<Fwd />`, under rtl (UI-CONTRACT §10A.3, `i18n:selftest`) |
+| `a5dda36` | e2e_arabic_rtl rejects the race test's refused records |
+| `1fddc55` | e2e_arabic_rtl always leaves the probe language retired |
 | the last `w3fx-c` commit | this handoff update |
 
 ## 3. Migrations (both lines)
@@ -81,6 +90,12 @@ page, `rtl:selftest` 12 fixture checks + the sheets, `export:selftest` 27 and un
 27/0 against `harness-i18n.shipped.json`; `e2e_airgap_check` 55/0. The live suites (`e2e_arabic_rtl` with
 `HELIX_I18N_UI=1`, so `arabic_rtl_ui --stack` with its 53 checks, and the suites listed in §5b) are for the integrator's
 run.
+
+**After the second review round (`w3fx-c`, no stack started):** `mvn -DskipTests -Dmaven.compiler.release=21 clean
+package` EXIT 0; `check_migration_parity` OK (no migration added); `py_compile` of `e2e_arabic_rtl`; `i18n:selftest`
+207/0 (and 1 FAIL with a planted literal `dir-glyph` file); the suite's two new cleanup paths were exercised offline
+against an in-memory master engine (an abort in 3b leaves nothing live; a refused retirement or a lost reject fails
+the new checks). `e2e_arabic_rtl` itself is for the integrator's live run.
 
 The full regression ran on the build before the review fixes. Those fixes touched only `LanguageSeeder` (the
 roll-out audit flag), one placeholder match in `LifecycleNoticeService`, and frontend alignment and isolation. Every
@@ -117,6 +132,16 @@ adversarial verifier. It confirmed 6 findings and refuted 1.
 | The rtl print page printed `-1234.5` as `1234.5-` | `37116a2`: figures in `<bdi dir="ltr">`, text cells `dir="auto"`, only under RTL; `i18n:selftest` checks it. |
 | studio.css / case-frame.css kept four-value and gradient physical declarations the check could not see | `b779609`: converted (the phone stage-bar fade mirrored under `[dir="rtl"]`), the check reads both kinds, one fixture each; the ten styles.css ones join the baseline. |
 | ARABIC-RTL.md had no week-4 list | `c3c74e3`: §5 names the baseline, the four unconverted sheets and the fonts not in `sbom/`. |
+
+## 5c. Week-3 review, second round (`w3fx-c`)
+
+The verifier of the first fix round raised three more; all fixed.
+
+| Finding | Action |
+|---|---|
+| UI-CONTRACT §10A.3 still said a direction glyph "carries" `dir-glyph`, so a screen could write it literally and change the default language's DOM, which the browser suite (it sees only the harness scene) would miss | `219786f`: §10A.3 reworded: the class comes only from `dirGlyph(cls)` / `<Fwd />`, only under RTL; `i18n:selftest` now fails a source file outside `ui.tsx` that writes it (a planted file fails it). |
+| The G1 race test left its three refused UI_TRANSLATION records PENDING, so an approval after the winner's retirement could activate a probe | `a5dda36`: `e2e_arabic_rtl` rejects every record whose approval was not 200 before it retires the winners, and asserts none is left pending. |
+| Section 3b left the probe language `zz` ACTIVE if a step aborted before its retirement | `1fddc55`: the steps after authoring `zz` run in `try / finally`; the `finally` retires whatever is still live (the probe translation, the reason code, then `zz`; a retirement whose approval is refused is rejected) and asserts nothing is left live. |
 
 Not changed: `NomenclatureValidator` has the same submit-only shape for its own uniqueness rule; it predates Theme O and
 is outside this lane.
@@ -178,7 +203,8 @@ edited, per the brief.
 >     never add a second lookup.
 >   - **Right to left only.** Bidi (Field `dir`, DataTable cell `dir`, `ltrFigure` on figures) applies only under RTL.
 >     Layout uses logical CSS (`npm run rtl:selftest`; a physical side needs `/* rtl-ok: <why> */` in a strict sheet
->     or the shrink-only baseline). A direction glyph carries the ONE class `dir-glyph`.
+>     or the shrink-only baseline). A direction glyph takes the ONE class `dir-glyph` only under RTL, through
+>     `dirGlyph(cls)` / `<Fwd />`; never write it literally (`npm run i18n:selftest`).
 >   - **Fonts.** A new font goes in `src/assets/fonts/fonts-manifest.json` with its sha256 and licence
 >     (`airgap_check.py` FONTS).
 >   - **Preference.** The person's language is `GET/PUT /config/api/preferences/me`: a person, `KeyedLock`
