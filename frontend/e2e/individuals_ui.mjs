@@ -36,13 +36,30 @@ const NEEDED = [
   { kind: "NATIONALITY", fields: ["nationality"], pattern: "^[A-Z]{2}$", keepLast: 0 },
 ];
 
+// the shipped built-in policy (frontend/src/pii.ts BUILT_IN_PII_POLICY, helix-common PiiMaskingPolicy.defaults): with
+// no record on the stack the suite proposes exactly this and restores to it, so the record left behind masks what a
+// stack with no record already masks
+const BUILT_IN = {
+  identifiers: [
+    { kind: "PAN", label: "Permanent Account Number", fields: ["pan", "panNumber", "pan_no", "panNo"], pattern: "^[A-Z]{5}[0-9]{4}[A-Z]$", keepLast: 4 },
+    { kind: "AADHAAR", label: "Aadhaar number", fields: ["aadhaar", "aadhaarNumber", "aadhaarNo", "uid"], pattern: "^[0-9]{4}\\s?[0-9]{4}\\s?[0-9]{4}$", keepLast: 4 },
+    { kind: "PASSPORT", label: "Passport number", fields: ["passport", "passportNumber", "passportNo"], pattern: "^[A-Z][0-9]{7}$", keepLast: 3 },
+    { kind: "EMIRATES_ID", label: "Emirates ID", fields: ["emiratesId", "emiratesIdNumber"], pattern: "^784-?[0-9]{4}-?[0-9]{7}-?[0-9]$", keepLast: 4 },
+    { kind: "DIN", label: "Director Identification Number", fields: ["din"], pattern: "^[0-9]{8}$", keepLast: 4 },
+    { kind: "CPR", label: "Bahrain CPR (personal number)", fields: ["cpr", "cprNumber"], pattern: "^[0-9]{9}$", keepLast: 3 },
+    { kind: "DATE_OF_BIRTH", label: "Date of birth", fields: ["dateOfBirth"], keepLast: 0 },
+    { kind: "NATIONALITY", label: "Nationality", fields: ["nationality"], pattern: "^[A-Z]{2}$", keepLast: 0 },
+  ],
+  unmaskedRoles: ["COMPLIANCE", "DATA_PROTECTION_OFFICER", "CAD_OPS", "CREDIT_OPS"],
+  maskChar: "•",
+};
 const before = await gw("GET", "/config/api/masters/PII_MASKING_POLICY/DEFAULT");
 const prior = before.status === 200 ? before.data?.payload : null;
 let proposed = false;
 const { browser } = await launch();
 try {
   if (!prior || !(prior.identifiers ?? []).some((r) => r.kind === "NATIONALITY")) {
-    const next = structuredClone(prior ?? { identifiers: [], unmaskedRoles: ["COMPLIANCE", "DATA_PROTECTION_OFFICER", "CAD_OPS", "CREDIT_OPS"] });
+    const next = structuredClone(prior ?? BUILT_IN);
     for (const n of NEEDED) if (!next.identifiers.some((r) => r.kind === n.kind)) next.identifiers.push(n);
     await approve("PII_MASKING_POLICY", "DEFAULT", next);
     proposed = true;
@@ -125,7 +142,9 @@ try {
   check("the suite ran to completion", false, e?.message ?? e);
 } finally {
   if (proposed) {
-    await approve("PII_MASKING_POLICY", "DEFAULT", prior ?? { identifiers: [], unmaskedRoles: [] })
+    // with no prior record the restore is the built-in policy (an empty identifiers list is refused), so nothing of
+    // this suite's stays in force beyond what a stack with no record already masks
+    await approve("PII_MASKING_POLICY", "DEFAULT", prior ?? BUILT_IN)
       .then(() => console.log("  restored the previous PII_MASKING_POLICY payload"))
       .catch((e) => console.log(`  WARN restore: ${e.message}`));
   }

@@ -321,14 +321,26 @@ public class IndividualService {
         if (base.getIdIndex() == null) {
             throw ApiException.conflict("INDIVIDUAL_ANONYMISED: " + ref + " has been anonymised and cannot be corrected");
         }
-        Identity id = identity(req, policy, base);
-        String index = id.matchIndex();
+        Identity locked = identity(req, policy, base);
+        String lockedIndex = locked.matchIndex();
         Individual saved = tx.execute(s -> {
             List<KeyedLock.Key> keys = new ArrayList<>();
-            keys.add(new KeyedLock.Key(IDENTITY, id.lockKey(index)));
+            keys.add(new KeyedLock.Key(IDENTITY, locked.lockKey(lockedIndex)));
             keys.add(new KeyedLock.Key(IDV, base.getReference()));
             keyedLock.lockAll(keys);
             Individual p = people.findById(base.getId()).orElseThrow(() -> ApiException.notFound("No person " + ref));
+            // The fields the request omits are taken from the row re-read UNDER the lock, never from the copy read before
+            // it: a concurrent correction of another field is kept, not reverted (review F3). When that concurrent
+            // correction moved the identity itself, the identity lock taken above no longer names it: refuse, retry.
+            if (p.getIdIndex() == null) {
+                throw ApiException.conflict("INDIVIDUAL_ANONYMISED: " + ref + " has been anonymised and cannot be corrected");
+            }
+            Identity id = identity(req, policy, p);
+            String index = id.matchIndex();
+            if (!id.lockKey(index).equals(locked.lockKey(lockedIndex))) {
+                throw ApiException.conflict("INDIVIDUAL_CHANGED: " + ref + " was corrected by someone else while this "
+                        + "correction was prepared; read it again and retry. Nothing was changed");
+            }
             people.findByIdTypeAndIssuingCountryAndIdIndex(id.type().code(), id.country(), index)
                     .filter(other -> !other.getId().equals(p.getId())).ifPresent(other -> {
                         throw ApiException.conflict("INDIVIDUAL_ALREADY_REGISTERED: this " + id.type().label()
@@ -555,10 +567,11 @@ public class IndividualService {
                                 + "; nothing was linked");
                     }
                     String a = app;
-                    if (book.deals().stream().noneMatch(d -> a.equalsIgnoreCase(d.reference()))) {
-                        throw ApiException.conflict("INDIVIDUAL_APPLICATION_NOT_OF_COUNTERPARTY: " + app + " is not a deal "
-                                + "of " + cp.getReference() + "; nothing was linked");
-                    }
+                    // the book's own spelling of the reference is what is stored, locked and indexed: a second link
+                    // typed in another letter case is the SAME application (review F4)
+                    app = book.deals().stream().map(DealClient.DealView::reference).filter(a::equalsIgnoreCase).findFirst()
+                            .orElseThrow(() -> ApiException.conflict("INDIVIDUAL_APPLICATION_NOT_OF_COUNTERPARTY: " + a
+                                    + " is not a deal of " + cp.getReference() + "; nothing was linked"));
                 }
             }
             default -> {
@@ -566,12 +579,13 @@ public class IndividualService {
         }
         String scope = app == null ? IndividualRole.ALL : app;
         String d = designation;
+        String appRef = app;
         IndividualRole saved = tx.execute(s -> {
             keyedLock.lock(ROLE, p.getId() + "|" + cp.getId() + "|" + role + "|" + scope);
             if (!roles.findByIndividualIdAndCounterpartyIdAndRoleAndApplicationScopeAndEndedAtIsNull(p.getId(), cp.getId(),
                     role, scope).isEmpty()) {
                 throw ApiException.conflict("INDIVIDUAL_ROLE_ALREADY_ACTIVE: " + p.getReference() + " already holds an active "
-                        + role + " role on " + cp.getReference() + (app == null ? "" : " for " + app)
+                        + role + " role on " + cp.getReference() + (appRef == null ? "" : " for " + appRef)
                         + "; end it first, nothing was linked");
             }
             IndividualRole r = new IndividualRole();
@@ -582,16 +596,16 @@ public class IndividualService {
             r.setRole(role);
             r.setDesignation(d);
             r.setUboNodeKey(nodeKey);
-            r.setApplicationRef(app);
+            r.setApplicationRef(appRef);
             r.setApplicationScope(scope);
             r.setCreatedBy(who);
             r.setCreatedAt(Instant.now());
             IndividualRole out = roles.save(r);
             audit.human(who, "INDIVIDUAL_ROLE_LINKED", "Individual", p.getReference(),
                     p.getReference() + " linked to " + cp.getReference() + " as " + role
-                            + (d == null ? "" : " (" + d + ")") + (app == null ? "" : " for " + app),
+                            + (d == null ? "" : " (" + d + ")") + (appRef == null ? "" : " for " + appRef),
                     detail("roleId", out.getId(), "counterpartyRef", cp.getReference(), "role", role,
-                            "designation", d, "uboNodeKey", nodeKey, "applicationRef", app));
+                            "designation", d, "uboNodeKey", nodeKey, "applicationRef", appRef));
             return out;
         });
         return tx.execute(s -> roleView(saved, null));

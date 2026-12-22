@@ -332,16 +332,18 @@ def run(stub, state_):
     check("a document stored for another subject -> 409", st == 409 and "OTHER_SUBJECT" in msg(b), f"{st} {msg(b)[:200]}")
     st, b = manual(ref_a, doc["id"], actor="credit.officer")
     check("recording a check needs individual-maintain (403)", st == 403, f"{st}")
-    c1 = must(*manual(ref_a, doc["id"]), "record manual check")
+    # the recorder holds individual-idv-verify too, so the 403 below can only come from segregation of duties
+    c1 = must(*manual(ref_a, doc["id"], actor="compliance.officer"), "record manual check")
     check("the manual check is PENDING_REVIEW, the state PENDING", c1.get("status") == "PENDING_REVIEW" and state(ref_a) == "PENDING",
           json.dumps(c1)[:300])
-    st, b = decide(ref_a, c1["id"], actor="analyst.user")
-    check("the recorder verifying -> 403", st == 403, f"{st} {msg(b)[:200]}")
+    st, b = decide(ref_a, c1["id"], actor="compliance.officer")
+    check("the recorder verifying (who holds the verify role) -> 403 naming segregation of duties",
+          st == 403 and "recorded or requested" in msg(b), f"{st} {msg(b)[:200]}")
     st, b = decide(ref_a, c1["id"], actor="system.decision-service")
     check("a non-person verifying -> 403", st == 403, f"{st}")
     st, b = decide(ref_a, c1["id"], actor="credit.officer")
     check("a role without individual-idv-verify -> 403", st == 403, f"{st}")
-    v1 = must(*decide(ref_a, c1["id"]), "verify manual")
+    v1 = must(*decide(ref_a, c1["id"], actor="credit.ops"), "verify manual")
     exp_until = min(TODAY + datetime.timedelta(days=365), datetime.date.fromisoformat(p1["idExpiry"])).isoformat()
     check("another person's verify -> VERIFIED, valid until min(today + 365, the ID expiry)",
           v1.get("status") == "VERIFIED" and (v1.get("validUntil") or "")[:10] == exp_until and state(ref_a) == "VERIFIED",
@@ -371,7 +373,7 @@ def run(stub, state_):
     p3 = person("Mariam Haddad", cpr())
     ref_c = register(p3)["reference"]
     must(*link(cp_bh, ref_c, "GUARANTOR"), "link C")
-    st, oc = online(ref_c, cp_bh)
+    st, oc = online(ref_c, cp_bh, actor="compliance.officer")
     check("a MATCH -> PENDING_REVIEW pinning the hub record, call and evidence",
           st == 200 and oc.get("status") == "PENDING_REVIEW" and oc.get("method") == "ONLINE" and oc.get("hubRecordId")
           and oc.get("callUid") and oc.get("evidenceSha256") and oc.get("matchResult") == "MATCH", f"{st} {json.dumps(oc)[:400]}")
@@ -379,9 +381,10 @@ def run(stub, state_):
     sent = (hit.get("body") or {}).get("subject") or {}
     check("...the stub was asked on the clear CPR (it leaves the service only as the eKYC request's identifier)",
           sent.get("cpr") == p3["nationalId"], json.dumps(sent)[:200])
-    st, b = decide(ref_c, oc.get("id"), actor="analyst.user")
-    check("...the requester's verify -> 403", st == 403, f"{st}")
-    vo = must(*decide(ref_c, oc.get("id"), reason="Registry match reviewed"), "verify online")
+    st, b = decide(ref_c, oc.get("id"), actor="compliance.officer")
+    check("...the requester's verify (who holds the verify role) -> 403 naming segregation of duties",
+          st == 403 and "recorded or requested" in msg(b), f"{st} {msg(b)[:200]}")
+    vo = must(*decide(ref_c, oc.get("id"), actor="credit.ops", reason="Registry match reviewed"), "verify online")
     check("...another person's -> VERIFIED", vo.get("status") == "VERIFIED" and state(ref_c) == "VERIFIED", json.dumps(vo)[:200])
 
     tail = str(random.randint(100, 999))
@@ -481,8 +484,16 @@ def run(stub, state_):
     pg = person("Guarantor Young", pan(), id_type="PAN", country="IN", nationality="IN", dob="1980-01-10",
                 expiry="2040-01-01")
     rg = register(pg)["reference"]
+    check("...the shortfall row names the role it is short of (no person yet)",
+          all((r.get("subject") or {}).get("role") == "GUARANTOR" and (r.get("subject") or {}).get("individualRef") is None
+              for r in g_rules), json.dumps(g_rules)[:300])
     must(*link(cp_el, rg, "GUARANTOR", applicationRef=ref_el), "link guarantor to the deal")
+    st, b = link(cp_el, rg, "GUARANTOR", applicationRef=ref_el.lower())
+    check("the same guarantor on the same deal spelt in another case -> 409 (stored in the book's own spelling)",
+          st == 409, f"{st} {msg(b)[:200]}")
     e1 = evaluate(ref_el)
+    check("linking a person whose facts are not yet stated still moves the fingerprint (the person set is an input)",
+          e1.get("fingerprint") and e1.get("fingerprint") != e0.get("fingerprint"), f"{e0.get('fingerprint')} {e1.get('fingerprint')}")
     gr = [r for r in (e1.get("results") or {}).get("rules") or [] if r.get("id") == "G_IDV"]
     check("an unverified guarantor: INCOMPLETE, its idvVerified NOT_EVALUATED, the rule naming the person by reference",
           e1.get("outcome") == "INCOMPLETE" and gr and gr[0].get("status") == "NOT_EVALUATED"

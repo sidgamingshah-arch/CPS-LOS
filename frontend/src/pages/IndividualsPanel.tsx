@@ -14,6 +14,7 @@
 import { useState } from "react";
 import { documents, individuals, integrity, masters, fmt } from "../api";
 import { useApp } from "../app-context";
+import { sameActor } from "../authz";
 import {
   Button, Card, CodeSelect, DataTable, DatePicker, DeterministicBadge, Field, Fold, GateButton, HumanBadge, KeyValue, MultiFileInput, Notice,
   RefusalNotice, Select, StatusChip, useAction, useAsync, type Col, type Tone,
@@ -26,7 +27,7 @@ const ROLE_OPTIONS = [
   { code: "KEY_PERSON", label: "Key person" },
   { code: "UBO", label: "Beneficial owner (UBO)" },
 ];
-const DUPLICATE = /INDIVIDUAL_ALREADY_REGISTERED[^I]*(IND-[A-Z0-9]{8})/;
+const DUPLICATE = /INDIVIDUAL_ALREADY_REGISTERED.*?\b(IND-[A-Z0-9]{8})\b/;
 
 /** The ID&V words are their own vocabulary (not the generic status table): toned here, with the label as sent. */
 function idvTone(s?: string | null): Tone {
@@ -154,7 +155,11 @@ function IdvHistory({ cpId, person, policy, onChange }: { cpId: number; person: 
   const kinds: any[] = (Array.isArray(policy?.documentKinds) ? policy.documentKinds : []).map((k: any) => ({ code: k.code, label: k.label ?? k.code }));
   const online = (policy?.onlineChecks ?? []).some((o: any) => o.idType === person.idType);
   const checks: any[] = hist.data?.checks ?? [];
-  const latestPending = checks.find((c) => c.status === "PENDING_REVIEW");
+  // The server decides only the person's LATEST check that was performed (a NOT_PERFORMED attempt is not one), while it
+  // is PENDING REVIEW and the identity is unchanged since: the gates follow the same rule, so they never offer a click
+  // the server must refuse.
+  const latest = checks.find((c) => c.status !== "NOT_PERFORMED");
+  const latestPending = latest?.status === "PENDING_REVIEW" ? latest : undefined;
   const reload = () => { hist.reload(); onChange(); };
 
   const recordManual = () => run(async () => {
@@ -175,7 +180,8 @@ function IdvHistory({ cpId, person, policy, onChange }: { cpId: number; person: 
     success: verdict === "verify" ? "Identity verified" : "Check rejected", conflict: (m: string) => m, reload,
   });
   const sodReason = (c: any) => !mayVerify ? "A person holding individual-idv-verify (compliance, credit ops) decides a check"
-    : c.recordedBy === actor || c.requestedBy === actor ? "Segregation of duties: you recorded or requested this check" : null;
+    : sameActor(actor, c.recordedBy) || sameActor(actor, c.requestedBy) ? "Segregation of duties: you recorded or requested this check"
+    : c.identityUnchanged === false ? "The person's identity was corrected after this check: record a new one" : null;
 
   const cols: Col<any>[] = [
     { key: "id", header: "Check", render: (c) => <span className="ref">#{c.id}</span> },

@@ -60,6 +60,12 @@ public class CounterpartyPersonalData implements PersonalDataCatalog {
         String noLiveLink = "NOT EXISTS (SELECT 1 FROM individual_roles r JOIN counterparties c ON c.id = r.counterparty_id"
                 + " WHERE r.individual_id = %s AND (c.lifecycle_status IS NULL OR c.lifecycle_status NOT IN ('CLOSED',"
                 + " 'DROPPED', 'DISCARDED')))";
+        // The KYC obligation runs from the END of the person's last relationship, not from their registration: the clock is
+        // the latest of the row's own time, every linked counterparty's last activity and every role's end (review F1).
+        String lastRelationship = "(SELECT max(t) FROM (SELECT %s AS t FROM %s"
+                + " UNION ALL SELECT coalesce(c.last_activity_at, c.updated_at, c.created_at) FROM individual_roles r"
+                + " JOIN counterparties c ON c.id = r.counterparty_id WHERE r.individual_id = %s"
+                + " UNION ALL SELECT r.ended_at FROM individual_roles r WHERE r.individual_id = %s) u)";
         Map<String, String> indAnon = new LinkedHashMap<>();
         indAnon.put("full_name", "[ANONYMISED]");
         indAnon.put("national_id", "[ANONYMISED]");
@@ -76,7 +82,8 @@ public class CounterpartyPersonalData implements PersonalDataCatalog {
                 "Individuals: business owners, guarantors and key persons", "individuals", "id", null,
                 List.of("reference", "full_name", "id_type", "issuing_country", "national_id_masked", "nationality",
                         "date_of_birth", "id_expiry"),
-                indAnon, "coalesce(updated_at, created_at)", noLiveLink.formatted("individuals.id"), "reference",
+                indAnon, lastRelationship.formatted("coalesce(i2.updated_at, i2.created_at)", "individuals i2 WHERE i2.id = individuals.id",
+                        "individuals.id", "individuals.id"), noLiveLink.formatted("individuals.id"), "reference",
                 indMatch, false,
                 "The people linked to counterparties as UBOs, guarantors or key persons (name, national ID, nationality, "
                         + "date of birth, ID expiry — encrypted at rest); the reference and roles stay");
@@ -93,7 +100,9 @@ public class CounterpartyPersonalData implements PersonalDataCatalog {
                 "Identity verification (ID&V) checks of individuals", "individual_idv_checks", "id", null,
                 List.of("individual_ref", "method", "status", "document_kind", "domain", "subject_masked", "match_result",
                         "facts", "recorded_at", "decided_by", "decided_at", "valid_until"),
-                idvAnon, "coalesce(decided_at, recorded_at)", noLiveLink.formatted("individual_idv_checks.individual_id"),
+                idvAnon, lastRelationship.formatted("coalesce(k2.decided_at, k2.recorded_at)",
+                        "individual_idv_checks k2 WHERE k2.id = individual_idv_checks.id", "individual_idv_checks.individual_id",
+                        "individual_idv_checks.individual_id"), noLiveLink.formatted("individual_idv_checks.individual_id"),
                 "individual_ref", idvMatch, false,
                 "Each person's manual and online ID&V checks (the registry's stated facts, the masked subject); the "
                         + "status, method and evidence hashes stay");

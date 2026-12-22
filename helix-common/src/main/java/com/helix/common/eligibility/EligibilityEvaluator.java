@@ -36,8 +36,8 @@ public final class EligibilityEvaluator {
 
     /**
      * One rule's result. {@code subject} is set only on a PERSON rule's result: {@code {individualRef, role}} — the
-     * person by reference, never a name, number or date of birth (null for a rule about the deal, and for a person
-     * rule's shortfall row, which is about the role rather than one person).
+     * person by reference, never a name, number or date of birth (null for a rule about the deal; a person rule's
+     * shortfall row, which is about the role rather than one person, carries {@code {individualRef: null, role}}).
      */
     public record RuleResult(String id, String label, String severity, String fact, String status,
                              Object actual, String detail, String reasonCode, Map<String, Object> subject) {
@@ -177,6 +177,13 @@ public final class EligibilityEvaluator {
         }
         int min = EligibilityPolicySchema.minPersonsOf(r);
         String who = "ANY_PERSON".equals(applies) ? "linked person" : applies;
+        // WHO holds the role is an input too: linking or ending a person whose fact is absent changes the results, so it
+        // must change the fingerprint, or an override recorded against another set of people would stay current
+        // (review F2). Only a policy with person rules gains the key.
+        personInputs.put("persons." + applies, String.join(",", inRole.keySet()));
+        Map<String, Object> roleOnly = new LinkedHashMap<>();
+        roleOnly.put("individualRef", null);
+        roleOnly.put("role", applies);
         for (Person person : inRole.values()) {
             Map<String, Object> pf = person.facts() == null ? Map.of() : person.facts();
             PolicyCondition.Outcome oc = PolicyCondition.evaluate(r, pf);
@@ -190,10 +197,11 @@ public final class EligibilityEvaluator {
         if (inRole.size() < min) {
             String detail = inRole.isEmpty() ? "no " + who + " is linked"
                     : inRole.size() + " " + who + "(s) linked; the rule needs at least " + min;
-            results.add(new RuleResult(id, label, sev, fact, PolicyCondition.Status.NOT_EVALUATED.name(), null, detail, rc));
+            results.add(new RuleResult(id, label, sev, fact, PolicyCondition.Status.NOT_EVALUATED.name(), null, detail, rc,
+                    roleOnly));
         } else if (inRole.isEmpty()) {
             results.add(new RuleResult(id, label, sev, fact, PolicyCondition.Status.PASS.name(), null,
-                    "no " + who + " is linked, and the rule requires none (minPersons 0)", rc));
+                    "no " + who + " is linked, and the rule requires none (minPersons 0)", rc, roleOnly));
         }
     }
 
