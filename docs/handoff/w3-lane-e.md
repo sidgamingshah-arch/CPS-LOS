@@ -135,6 +135,24 @@ The verifier of section 5b's fixes found them RESOLVED and raised four new findi
 | e-r2-2 | low | A verdict whose gate read failed (and `stageInFlowReason`) quoted the shared client's "the action was NOT recorded" clause, also after an act the engine had recorded. | The fix is at the root: `ApprovalGateClient`'s two reads (`gate`, `history`) fail with the read's own message and no write clause; every write keeps its message byte-identical. The e2e stops the workflow engine in its last section and asserts the 502 and the `stageInFlowReason` name the failed read. | `583ea88` |
 | e-r2-4 | low | The hand-off said a STALE round is not re-reviewed (week 4), but the code voids a STALE round on a send-back and convenes round 2. | The integrator's decision: keep the code, correct the docs (section 6, question 1a) and add the e2e. The texts that stated the old rule state this one too: the STALE reason, the `SHARIA_ALREADY_CONVENED` refusal, the convene javadoc, and the card's Convene reason for a STALE review (it said "one round per deal"). The e2e: STALE, convene 409 naming STALE, a send-back to before the stage, NOT_CONVENED with `voidedRound` on the old price, round 2 convened by another person on the re-accepted price, its votes alone counted, APPROVED, routed on round 2. | `3db0944` |
 
+### 5d. The third round (fixed on `w3fx-e`)
+
+The verifier of section 5c's fixes found them RESOLVED and raised one defect and three nits. Every earlier fix is kept.
+
+| Id | Severity | Finding | Fix | Commit |
+|---|---|---|---|---|
+| e-r3-1 | medium | e-r2-1 matched a projection to its engine vote in any round, so an approval given on round N (price P1) whose write landed on the next entry counted in the round convened there even after a re-price and re-accept had pinned P2: with one more approval the deal routed on a price the scholar never reviewed. | The verdict counts an approval projected on another round only when that round's pricing id and fingerprint are the counting round's; otherwise it is `uncountedEngineVotes` with `basis: OTHER_PINS`, `givenInRound` and a reason naming both prices and the send-back to before the stage (the engine takes no second vote from the scholar on that entry). A dissent still stands wherever it is held. A voided round states `voidedRound.heldOnEntry` (each held approval with `samePins` against the deal as it stands), and convene refuses 409 `SHARIA_ENTRY_HOLDS_OTHER_PINS` before any engine write when one was given on other pins: a round there could never hear that scholar. The way forward is a send-back to before the stage (a fresh entry); the e2e proves it routes on the new price. When the write lands after round 2 was already convened on the new price, nothing can refuse it in time, so it is listed OTHER_PINS and that entry's round can complete on the engine without it (stated IN_REVIEW, the send-back named): safe, never counted. | `f8d5965` |
+| e-r3-2 | low | The race was reproduced by writing the projection into sqlite, so `opinion()`'s landedElsewhere branch (the audit's entry stamps, `recorded.note`, the 200 carrying `recorded`) never ran, and the dissent was injected onto an APPROVED round, a state the race cannot reach. | A TEST-ONLY `ShariaOpinionTestPause` holds an armed deal's opinion after every check and before its engine write. The bean and its endpoint (`/api/sharia/_test/opinion-pause`) exist only with `helix.sharia.opinion-test-pause-enabled=true`: default false, set by nothing shipped (not `run-all.sh`, not compose), listed with the other test switches in `DEPLOYMENT-AWS.md` S5; the suite sets it on its own private decision boot. `inject_projection` is gone: both races run through the real `opinion()` (the dissent checked at round 2 IN_REVIEW, 1 of 2), and the checks fail without the landedElsewhere branch (no `recorded`, no stamps, no note). | `b4557ee` |
+| e-r3-3 | low | `standingDissents` was not declared on `ShariaVerdict` nor shown, and a raced opinion's `recorded.note` never reached the screen. | Declared; the card shows "Dissent held on another entry of the stage" (scholar, rationale, when) through Notice and DataTable, and the act's `recorded.note` as a Notice after the act (`recordedNoteOf`). An OTHER_PINS vote is listed with the server's reason, never as "without a Sharia board opinion". The voided reason itself now names an approval held on the same pins (it counts in the round convened there). | `ac7d9e8` |
+| e-r3-4 | low | (a) conveneBlock still said "one round per deal"; (b) the raced APPROVE note promised it counts in "the round convened on next"; (c) a voided round on a stage closed again on its current entry (engine votes met its quorum) read "convened again" with Convene enabled, though the engine refuses a closed stage. | (a) "already convened on this deal — a send-back of the workflow voids this round". (b) It counts only in a round convened on that same entry on the pins its round reviewed; a further send-back leaves it uncounted and the scholar votes afresh. (c) `voidedRound.stageClosed`; the reason says no round opens there and a send-back to or before the stage re-opens it; Convene is blocked before the click with that reason; the e2e asserts the convening is 409. | `f8d5965`, `ac7d9e8` |
+
+Verified without a stack: the clean reactor build, `tsc --noEmit`, `ui-contract-lint --strict` on the changed files,
+every `npm run *:selftest` (case, work, nomenclature, workbench, lint, screens, session, export, rtl, i18n),
+`stackfree_islamic_finance.mjs` (48 passed, 0 failed, on an OS-assigned port), `py_compile` of the suite and
+`check_migration_parity` (no migration: nothing stored changed). The live suites were NOT run here:
+`e2e_islamic_finance` carries the new checks and must be run on the merged jars, with `e2e_workflow_engine` and the
+stay-green list.
+
 ## 6. Decisions taken (the conservative defaults)
 
 - **One standing Sharia round per deal** this week. An amendment touching an Islamic facility is refused (409 `SHARIA_REREVIEW_REQUIRED`) rather than reopening a round.
@@ -199,7 +217,10 @@ Add to "Conventions and footguns":
     NOT_CONVENED with `voidedRound`, opinions 409 `SHARIA_ROUND_VOIDED`, and convene opens the next round on fresh
     pins (on a re-entered stage only the engine's last convener, `voidedRound.reconveneOnlyBy`). A projection is
     matched to its engine vote by `engineApprovalId` in any round, so a vote the engine recorded on the next entry
-    counts there; a dissent stands across a void and wherever the engine holds it.
+    counts there, an approval only in a round on the pins it was given on (else `OTHER_PINS`, and convene on such an
+    entry is 409 `SHARIA_ENTRY_HOLDS_OTHER_PINS` until a send-back to before the stage); a dissent stands across a
+    void and wherever the engine holds it. The test-only opinion pause (`helix.sharia.opinion-test-pause-enabled`) is
+    set only on a suite's private boot.
   - The verdict reads risk strictly once a round exists (an outage is 502, never STALE); an act whose read-back fails
     answers NOT_STATED with the act as recorded.
   - The round pins the accepted pricing id and `sharia-fingerprint/2` (facilities + sublimits); either moving is
