@@ -151,6 +151,9 @@ function IdvHistory({ cpId, person, policy, onChange }: { cpId: number; person: 
   const { run, busy, refusal } = useAction();
   const [file, setFile] = useState<File | null>(null);
   const [kind, setKind] = useState("");
+  // bumped after each recorded check: the file picker is mounted afresh, so its native input no longer holds the recorded
+  // file and choosing that same file again (a re-record after a rejection) is a change the browser reports
+  const [picker, setPicker] = useState(0);
   const [lastDoc, setLastDoc] = useState<any>(null);
   const mayMaintain = (roles ?? []).some((r) => MAINTAIN_ROLES.includes(r));
   const mayVerify = (roles ?? []).some((r) => VERIFY_ROLES.includes(r));
@@ -179,7 +182,7 @@ function IdvHistory({ cpId, person, policy, onChange }: { cpId: number; person: 
     return individuals.idvManual(ref, doc.id, kind, actor);
   }, { success: "Manual check recorded (pending review)", conflict: (m: string) => m, reload,
     // the recorded file is not offered again: a second click would store and record it a second time
-    onDone: () => { setFile(null); setKind(""); } });
+    onDone: () => { setFile(null); setKind(""); setPicker((n) => n + 1); } });
   const runOnline = () => run(() => individuals.idvOnline(ref, cpId, actor), {
     confirm: { title: `Run the online check for ${ref}`, confirmLabel: "Run check",
       body: "The registry is asked through the governed external data hub (a metered call). The person's ID is sent to the provider only as the request's identifier and recorded masked." },
@@ -223,7 +226,7 @@ function IdvHistory({ cpId, person, policy, onChange }: { cpId: number; person: 
         <Fold label="Record a manual check">
           <div className="stack">
             <div className="form-grid">
-              <Field label="Identity document" required><MultiFileInput multiple={false} files={file ? [file] : []} buttonLabel="Choose document" onChange={(fs) => setFile(fs[0] ?? null)} /></Field>
+              <Field label="Identity document" required><MultiFileInput key={picker} multiple={false} files={file ? [file] : []} buttonLabel="Choose document" onChange={(fs) => setFile(fs[0] ?? null)} /></Field>
               <Field label="Document kind" required><Select value={kind} onChange={setKind} placeholder="Choose…" options={kinds} /></Field>
             </div>
             <div className="row">
