@@ -78,10 +78,15 @@ public final class EligibilityEvaluator {
             return out;
         }
 
-        /** The SOFT rules that did not pass — what an override has to address. */
+        /**
+         * The SOFT rules that did not pass — what an override has to address (in rule order, de-duplicated: a person
+         * rule failed by several people is ONE exception, its per-person results stay in {@link #results}).
+         */
         public List<String> softExceptions() {
             List<String> out = new ArrayList<>();
-            for (RuleResult r : results) if ("SOFT".equals(r.severity()) && !"PASS".equals(r.status())) out.add(r.id());
+            for (RuleResult r : results) {
+                if ("SOFT".equals(r.severity()) && !"PASS".equals(r.status()) && !out.contains(r.id())) out.add(r.id());
+            }
             return out;
         }
     }
