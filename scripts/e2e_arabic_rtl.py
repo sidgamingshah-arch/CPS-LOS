@@ -10,7 +10,7 @@ e2e_arabic_rtl — Theme O, Arabic and right to left (docs/ARABIC-RTL.md). Gatew
      language, a key that is not <language>:<namespace>, markup / a placeholder, a text not in the language's script
      (unless it equals its key), more than 500 entries, a source text another active record already translates; two
      pending records translating one text, approved at the same moment, leave ONE active (the check runs under the
-     approval's lock).
+     approval's lock); each refused one is then rejected, none left pending.
   3. Applicant wording: an *_APPLICANT_<LANG> EMAIL_TEMPLATE must be in the language's script with only the applicant
      variables; DECLINE_REASON customerTexts names an active non-default language in its script, without markup;
      APPLICANT_CHANNEL_PREFERENCE.language must be an active language.
@@ -282,6 +282,14 @@ def translations_section():
           " the record that holds the text", all(o == [200, 400] for o in outcome) and all(len(v) == 1 for v in held.values())
           and len(refusals) == 3 and all("is already translated by record" in m for m in refusals),
           {"statuses": outcome, "active": held, "refusals": [m[:160] for m in refusals]})
+    # A refused approval leaves its record PENDING: reject every one not approved (before the winners are retired), so
+    # a later approval can never make a probe translation active.
+    losers = {rid for _, ids in pairs for rid in ids if rid is not None and answers.get(rid, (0, None))[0] != 200}
+    for rid in losers:
+        call("POST", f"/config/api/masters/records/{rid}/reject", {"reason": "test record"}, actor=CHECKER)
+    left = losers & pending_ids()
+    check("...and every record whose approval was refused is rejected, none left pending", losers and not left,
+          {"refused": sorted(losers), "still pending": sorted(left)})
     for text, keys in held.items():   # retire the probes (a retirement is a record like any other)
         for k in keys:
             author("UI_TRANSLATION", k, {"language": "ar", "namespace": k.split(":", 1)[1], "entries": {text: "نص السباق"},
