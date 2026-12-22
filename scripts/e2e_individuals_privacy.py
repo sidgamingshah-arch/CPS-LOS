@@ -27,8 +27,11 @@ the gateway on the shared stack. Every section asserts what the code did NOT do 
      leaves it out; another subject type's documents are unchanged, for the same client token too;
      8a. d-r2-1: the same people read its integrity report (whose finding evidence quotes the clear CPR drawn on the
      card): no X-Actor 400, a SERVICE name, another person and the API client 403 on /{id}/integrity with no filename or
-     evidence; ?ids= / ?subjectRef= leave it out, ?subjectType=Individual and its gap report 403, the gap report by
-     subjectRef states withheldDocuments; a disposition by another person 403 before it acts (the finding stays OPEN);
+     evidence; ?ids= / ?subjectRef= leave it out, ?subjectType=Individual and its gap report 403; the gap report by
+     subjectRef, over a life policy of the person's (a governed INSURANCE_POLICY whose quoted expiry line carries the
+     clear CPR), lists it for a verifier and a maintainer (a FAIL when it lists nothing), and for another person lists
+     nothing and states withheldDocuments equal to that count, with neither the CPR nor the filename (d-r3-1); a
+     disposition by another person 403 before it acts (the finding stays OPEN);
      8b. d-r2-2: with counterparty-service's test-only ACTOR_ROLE outage switched on (fail-closed posture; off again at
      once and on exit), a maintainer's read is the posture's 403, never "holds neither"; a listing holding identity
      documents is refused with that reason instead of answered with them left out; another subject's listing is 200;
@@ -45,7 +48,8 @@ the gateway on the shared stack. Every section asserts what the code did NOT do 
 Not asserted live here (no safe way on a shared stack): d-correctness-3 (PERSON_TYPE retired -> 404) — it needs the
 code list retired, which every screen reads.
 On exit the suite switches off any simulated RBAC outage, releases its legal holds, restores the three retention rules
-to the payloads it found, deactivates its eligibility policy and revokes its API client.
+to the payloads it found, deactivates its eligibility policy and revokes its API client. The documents it stores (on
+its own run-suffixed people and counterparties) stay: the DMS has no delete.
 """
 import base64
 import datetime
@@ -587,13 +591,37 @@ def run(state):
           f"{st} {dumps(b, 200)}")
     st, b = call("GET", f"{DOCS}/integrity/gaps?subjectType=Individual&subjectRef={q(ref_a)}", actor="credit.officer")
     check("the gap report for subjectType=Individual by a reader who may not -> 403", st == 403, f"{st} {msg(b)[:160]}")
+    # The gap report lists only documents of a governed validity kind (DOCUMENT_VALIDITY_RULE: VALUATION_REPORT,
+    # INSURANCE_POLICY, SANCTION_LETTER), and neither ID card above is one. So one more of the person's documents is
+    # stored: a life policy assigned as security. "insurance" in the filename and "insurance policy" / "policy
+    # schedule" in the text make it INSURANCE_POLICY (ValidityCheck.read); its expiry date sits on the line with the
+    # clear CPR, so the report's quote of that line carries the CPR to whoever may read it.
+    ins_stem = f"life_insurance_policy_{SUF}"
+    ins_txt = (f"LIFE INSURANCE POLICY SCHEDULE\nThe insured: {pa['fullName']}\n"
+               f"Insured's CPR {pa['nationalId']}, expiry date: {(TODAY + datetime.timedelta(days=1500)).strftime('%d-%m-%Y')}\n"
+               "Sum insured: BHD 50,000\n").encode()
+    doc_ins = upload(ref_a, f"{ins_stem}.txt", ins_txt)
     st, g_co = call("GET", f"{DOCS}/integrity/gaps?subjectRef={q(ref_a)}", actor="compliance.officer")
-    st2, g_cr = call("GET", f"{DOCS}/integrity/gaps?subjectRef={q(ref_a)}", actor="credit.officer")
     listed = len((g_co or {}).get("documents") or []) if st == 200 else -1
-    check("the gap report by subjectRef lists none of them for that reader and says how many it left out",
-          st == 200 and st2 == 200 and not (g_cr or {}).get("documents")
-          and ((g_cr or {}).get("withheldDocuments") == listed if listed > 0 else "withheldDocuments" not in (g_cr or {}))
-          and pa["nationalId"] not in json.dumps(g_cr), f"{listed} {dumps(g_cr, 300)}")
+    check("a verifier's gap report by subjectRef lists the person's insurance policy (a governed kind), quoting the line "
+          "with the clear CPR, and withholds nothing from them",
+          st == 200 and listed > 0
+          and any(d.get("storedDocumentId") == doc_ins["id"] and d.get("kind") == "INSURANCE_POLICY"
+                  for d in g_co.get("documents") or [])
+          and pa["nationalId"] in json.dumps(g_co.get("documents")) and "withheldDocuments" not in g_co,
+          f"{st} {listed} {dumps(g_co, 400)}")
+    st, g_rm = call("GET", f"{DOCS}/integrity/gaps?subjectRef={q(ref_a)}", actor="rm.user")
+    check("...and a maintainer's lists the same documents",
+          st == 200 and listed > 0 and len((g_rm or {}).get("documents") or []) == listed
+          and "withheldDocuments" not in (g_rm or {}), f"{st} {dumps(g_rm, 300)}")
+    st2, g_cr = call("GET", f"{DOCS}/integrity/gaps?subjectRef={q(ref_a)}", actor="credit.officer")
+    g_cr_txt = json.dumps(g_cr, default=str)
+    check("the gap report by subjectRef lists none of them for a reader who may not, states withheldDocuments equal to "
+          "the verifier's count, and carries neither the clear CPR nor the filename",
+          st2 == 200 and listed > 0 and isinstance(g_cr, dict) and not g_cr.get("documents")
+          and g_cr.get("withheldDocuments") == listed and g_cr.get("withheldNote")
+          and pa["nationalId"] not in g_cr_txt and ins_stem not in g_cr_txt and "cpr_card" not in g_cr_txt,
+          f"{st2} {listed} {g_cr_txt[:300]}")
     f_p = next((x for x in rep_p.get("findings") or [] if x.get("status") == "OPEN"), None)
     if check("the card has an OPEN finding to disposition", f_p is not None, dumps(rep_p.get("findings"))):
         st, b = call("POST", f"{DOCS}/integrity/findings/{f_p['id']}/disposition",
