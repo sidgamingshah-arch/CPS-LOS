@@ -191,7 +191,7 @@ second decision gets today. On SQLite the lock is a no-op and nothing changes:
 | monitoring-artifact transitions | portfolio `MonitoringArtifactService` | `monitoring-artifact` |
 | CAP close | portfolio `CorrectiveActionService.close` | `cap-close` |
 | concession (pricing exception) L1 / L2 | risk `PricingExceptionService.decide` | `pricing-exception-decision` |
-| Sharia opinion (Theme T; recorded on the workflow gate first, then projected) | decision `ShariaReviewService.opinion` | `sharia-opinion` (per deal), backed by `ux_sharia_opinions_voter` (one opinion per scholar per round; the projection looks the pair up first, so the index never refuses it after the engine accepted the vote) |
+| Sharia opinion (Theme T; recorded on the workflow gate first, then projected) | decision `ShariaReviewService.opinion` | `sharia-opinion` (per deal), backed by `ux_sharia_opinions_voter` (one opinion per scholar per round: a scholar already projected on the round is refused before the engine write, and the projection looks the pair up first, so the index never refuses it after the engine accepted the vote; a vote the engine recorded on the stage's next entry is projected with its engine approval id and counted there) |
 | rating confirm | risk `RiskService.confirmRating` | `rating-confirm` (per deal) |
 | F3 company-narrative review | `CompanyIntelService.review` | `company-intel-narrative` |
 | F4 value-chain lead decision, conversion, opportunity action | `OpportunityService` | `value-chain-lead-decision`, `opportunity-action`, `opportunity` |

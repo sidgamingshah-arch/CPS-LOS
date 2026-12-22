@@ -33,7 +33,10 @@ Setup, in order:
     listed and never counted, even when they meet the engine's own quorum;
   - a send-back voids the round: it reads NOT_CONVENED with voidedRound, routing stays 409, an opinion is 409
     SHARIA_ROUND_VOIDED before the engine write, and convening again opens round 2, which routes once approved; a
-    dissent stands across a send-back (REJECTED, convene 409 SHARIA_REJECTED).
+    dissent stands across a send-back (REJECTED, convene 409 SHARIA_REJECTED);
+  - an opinion the engine recorded on the stage's next entry (the race's end state: an engine vote plus its
+    projection on the earlier round) counts in the round convened on that entry, and a dissent recorded so stands
+    (REJECTED, convene and route 409 SHARIA_REJECTED); an engine vote without the projection never counts.
 [T2] profit-rate pricing:
   - a malformed `islamic` block is 400 at draft and 409 at sign-off;
   - before the block exists an Islamic deal is 409 ISLAMIC_PRICING_NOT_CONFIGURED; a conventional deal's
@@ -236,6 +239,33 @@ def route(ref):
 def send_back(ref, to_stage):
     return g("POST", f"/workflow/api/workflow/instances/{ref}/send-back",
              {"toStageKey": to_stage, "note": "e2e_islamic_finance: rework"}, actor="credit.officer")
+
+
+def inject_projection(ref, round_no, voter, outcome, engine_id):
+    """Test-only: the END STATE of the race an opinion can meet — it passed the IN_REVIEW check on round `round_no`,
+    a send-back re-entered the stage before its engine write, so the engine holds the vote on the NEW entry while the
+    projection is stored on round `round_no`. The vote is cast on the engine directly first (its id is `engine_id`);
+    this writes the projection opinion() writes, with every NOT NULL column filled. Nothing else is touched."""
+    db = sqlite3.connect(os.path.join(STACK.data_dir, "decision.db"), timeout=30)
+    try:
+        rid = db.execute("SELECT id FROM sharia_reviews WHERE application_reference = ? AND round_no = ?",
+                         (ref, round_no)).fetchone()[0]
+        db.execute("INSERT INTO sharia_opinions (review_id, application_reference, voter, outcome, engine_outcome,"
+                   " rationale, conditions, engine_approval_id) VALUES (?, ?, ?, ?, ?, ?, '[]', ?)",
+                   (rid, ref, voter, outcome, "APPROVE" if outcome == "APPROVE" else "DECLINE",
+                    f"e2e: given on round {round_no}, recorded by the workflow on the stage's next entry", engine_id))
+        db.commit()
+    finally:
+        db.close()
+
+
+def engine_vote(ref, actor, outcome):
+    """A vote cast straight on the engine's SHARIA_REVIEW gate: (status, the engine's approval id of `actor`)."""
+    st, gv = g("POST", f"/workflow/api/workflow/instances/{ref}/approval-gates/SHARIA_REVIEW/record",
+               {"outcome": outcome, "rationale": "e2e: the engine write of a raced opinion"}, actor=actor)
+    ids = [a.get("id") for a in (gv or {}).get("recordedApprovals") or [] if isinstance(a, dict)
+           and str(a.get("approver", "")).lower() == actor.lower()] if st == 200 else []
+    return st, (ids[-1] if ids else None)
 
 
 def figures(ref):
@@ -743,6 +773,56 @@ def run():
               st_a == 200 and st_b == 200 and v.get("status") == "APPROVED" and v.get("roundNo") == 2
               and st == 200 and sh.get("roundNo") == 2 and sorted(sh.get("approvers") or []) == sorted(SCHOLARS[:2]),
               f"{st_a} {msg(b_a)[:200]}; {st_b} {msg(b_b)[:200]}; {v.get('status')}; route {st} {msg(d)[:400]}")
+        print("\n-- [T1] an opinion recorded by the workflow on the stage's next entry counts there; a dissent stands --")
+        race_ref = make_app(make_party("MurabahaRace"), "MURABAHA", 2_000_000, tenor=12)
+        rate_and_capital(race_ref)
+        price_accept(race_ref)
+        must(*convene(race_ref), "convene race deal")
+        must(*opine(race_ref, SCHOLARS[0]), "race deal: round 1, first approval")
+        must(*opine(race_ref, SCHOLARS[1]), "race deal: round 1, second approval")
+        st_sb, b_sb = send_back(race_ref, "SHARIA_REVIEW")
+        # The race: SCHOLARS[2]'s opinion passed the IN_REVIEW check on round 1, the send-back re-entered the stage,
+        # and the engine recorded the vote on the new entry. Its engine write, then (below) its projection on round 1.
+        st_v, eid = engine_vote(race_ref, SCHOLARS[2], "APPROVE")
+        st_c, b_c = convene(race_ref)
+        v_before = verdict(race_ref)
+        inject_projection(race_ref, 1, SCHOLARS[2], "APPROVE", eid)
+        v = verdict(race_ref)
+        st_x, b_x = opine(race_ref, SCHOLARS[2])
+        check("[T1] an approval recorded by the workflow on the re-entered stage while its round 1 projection was "
+              "written counts in round 2, convened on that entry (without the projection it is listed, not counted); "
+              "the scholar does not give it again",
+              st_sb == 200 and st_v == 200 and eid is not None and st_c == 200 and v_before.get("roundNo") == 2
+              and v_before.get("approvals") == 0
+              and [u.get("voter") for u in v_before.get("uncountedEngineVotes") or []] == [SCHOLARS[2]]
+              and v.get("status") == "IN_REVIEW" and v.get("roundNo") == 2 and v.get("approvals") == 1
+              and v.get("approvers") == [SCHOLARS[2]] and not v.get("uncountedEngineVotes")
+              and st_x in (403, 409),
+              f"send-back {st_sb} {msg(b_sb)[:200]}; engine vote {st_v} #{eid}; convene {st_c} {msg(b_c)[:200]}; "
+              f"before {msg(v_before)[:300]}; after {msg(v)[:400]}; again {st_x} {msg(b_x)[:200]}")
+        st_a, b_a = opine(race_ref, SCHOLARS[0])
+        v = verdict(race_ref)
+        check("[T1] ...and it makes the quorum with a second opinion in round 2: APPROVED on round 2",
+              st_a == 200 and v.get("status") == "APPROVED" and v.get("roundNo") == 2
+              and sorted(v.get("approvers") or []) == sorted([SCHOLARS[0], SCHOLARS[2]]),
+              f"{st_a} {msg(b_a)[:200]}; {msg(v)[:400]}")
+        st_sb, b_sb = send_back(race_ref, "SHARIA_REVIEW")
+        st_v, eid = engine_vote(race_ref, SCHOLARS[1], "DECLINE")
+        v_before = verdict(race_ref)
+        inject_projection(race_ref, 2, SCHOLARS[1], "REJECT", eid)
+        v = verdict(race_ref)
+        st_c, b_c = convene(race_ref)
+        st_r, b_r = route(race_ref)
+        check("[T1] a dissent recorded by the workflow on the stage's next entry stands: without its projection the "
+              "voided round reads NOT_CONVENED (an engine vote alone never counts); with it, REJECTED (standingDissents), "
+              "convening round 3 409 SHARIA_REJECTED, routing 409 SHARIA_REJECTED",
+              st_sb == 200 and st_v == 200 and eid is not None and v_before.get("status") == "NOT_CONVENED"
+              and v.get("status") == "REJECTED" and v.get("roundVoided") is True and v.get("dissents") == 1
+              and [x.get("voter") for x in v.get("standingDissents") or []] == [SCHOLARS[1]]
+              and st_c == 409 and "SHARIA_REJECTED" in msg(b_c) and st_r == 409 and "SHARIA_REJECTED" in msg(b_r),
+              f"send-back {st_sb} {msg(b_sb)[:200]}; engine vote {st_v} #{eid}; before {v_before.get('status')}; "
+              f"{msg(v)[:500]}; convene {st_c} {msg(b_c)[:200]}; route {st_r} {msg(b_r)[:200]}")
+
         v_main = verdict(main_ref)
         check("[T1] the verdict states the RM of record (for the screen's reason before the click)",
               v_main.get("rmOfRecord") == RM_SCHOLAR, msg(v_main)[:300])
