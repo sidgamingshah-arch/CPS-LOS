@@ -102,7 +102,7 @@ Final build, fresh stack (SQLite, `run-all.sh`), built with `-Dmaven.compiler.re
 |---|---|
 | Full regression `scripts/run_regression.py` (`regression-reports/20261222T135822`) | **PASS — 205 suites OK, 0 failed** (incl. `e2e_smoke` 549, `e2e_100_obligors`, `e2e_llm_cassette`, `e2e_client_credentials` 115) |
 | `e2e_channel_intake` (new) | 87 / 0 |
-| `e2e_channel_instant_decision` (new) | 54 / 0 (AUTO_APPROVE section SKIP, §7) |
+| `e2e_channel_instant_decision` (new) | 54 / 0 (AUTO_APPROVE section SKIP at that run; it runs since, §6 item 16) |
 | `check_migration_parity` · `check_http_client_timeouts` · `check_pinned_supply_chain` | OK · OK · OK |
 | `airgap_check` | 18 pass / 0 fail |
 | `gen_http_client_inventory` | produces a +4 / −2 diff (the new clients); NOT committed — the integrator regenerates |
@@ -121,7 +121,8 @@ fixed before the final run: `e2e_llm_cassette` (the new `CHD-` ref was not in `P
 **After the owner decisions (`608bc8e`), fresh stack:** full regression `regression-reports/20261222T172826` —
 **PASS, 205 suites OK, 0 failed**; `e2e_channel_intake` 108 / 0 (adds the type correction and prospect reopening),
 `e2e_channel_instant_decision` 54 / 0, `e2e_client_credentials` 115 / 0, `channel_intake_ui` 19 / 0, frontend `tsc`,
-`vite build` and strict lint (197 files) clean. The automated-approval hold is not exercised end to end (§6 item 16).
+`vite build` and strict lint (197 files) clean. The automated-approval hold was not exercised end to end at that
+point; it is now, by `e2e_channel_instant_decision` §12 on lane b's harness (§6 item 16, §12).
 
 ## 5. Independent review
 
@@ -211,11 +212,18 @@ an "unused" origination pack read; a role comment.
     DEFERS to lane b's `AutomatedDeclineNoticeGate`, so the channel shows APPROVED exactly when the applicant notice
     would be (or was) sent: IN_REVIEW while the decision is superseded or a reversal is OPEN / ROUTED (`underReview`);
     otherwise the gate's own verdict on the decided notice (`holdReason`, which honours the jurisdiction's
-    `holdApplicantWhenAutomated` route flag and a recorded release); with no notice for the decision, the gate's
-    decision-row verdict (`applicantHoldReason`). A gate that cannot be read is IN_REVIEW. With
-    `holdApplicantWhenAutomated=false` the approval is shown once decided (the gate does not hold it), never IN_REVIEW
-    forever. Read-only; it moves no decision. Lane b's `…/auto/release-notice` accepts an automated approval, so open
-    question 3 is answered (§8). Not exercised end to end on this branch: `e2e_channel_instant_decision` §12 SKIPs.
+    `holdApplicantWhenAutomated` route flag and a recorded release); with no decided-notice row for the decision —
+    an automated decline as well as an approval (round 3, a-r3-1) — the gate's decision-row verdict
+    (`applicantHoldReason`), which holds until a person records a release (the release path records one even with no
+    notice row, outcome NO_NOTICE) unless the flag is false. A notice store that cannot be read is told apart from an
+    absent row and holds (IN_REVIEW); a gate that cannot be read is IN_REVIEW. With `holdApplicantWhenAutomated=false`
+    the approval is shown once decided (the gate does not hold it), never IN_REVIEW forever. Read-only; it moves no
+    decision. Lane b's `…/auto/release-notice` accepts an automated approval, so open question 3 is answered (§8).
+    **Exercised end to end** by `e2e_channel_instant_decision` §12 on lane b's harness
+    (`scripts/_auto_decision_harness.py`): held (IN_REVIEW, the notice's applicant leg HELD, nothing sent), a pack
+    signer's release 403, a named person's release 200, then APPROVED with the decision's amount and currency and the
+    applicant told; and the flag-false path (APPROVED at once, nothing held). §12 SKIPs only when the harness cannot be
+    imported. The no-notice-row branch is not driven live (round 3, §13).
 17. **The test-only budget override stays** (owner: keep the switch). **The CRM-pull prospect does not need
     adoption** (owner: no — unchanged).
 
@@ -224,8 +232,9 @@ an "unused" origination pack read; a role comment.
 - `e2e_postgres_profile.py` section 4a (channel intake on two origination instances) was not written. The PostgreSQL
   guarantees are documented in DEPLOYMENT-HA-DR §4, and the SQLite concurrency assertions cover the same invariants
   on one instance.
-- The AUTO_APPROVE section of `e2e_channel_instant_decision` SKIPs: lane b's `_auto_decision_harness` is not on this
-  branch.
+- ~~The AUTO_APPROVE section of `e2e_channel_instant_decision` SKIPs.~~ **No longer cut:** lane b's
+  `_auto_decision_harness` is on this branch and §12 runs on it (held, release, APPROVED, the flag-false path); it
+  SKIPs only when the harness cannot be imported (§6 item 16).
 
 ## 8. Open questions
 
@@ -256,13 +265,26 @@ Questions 1, 3, 5, 6 and 7 of the first draft were answered by the owner on 2026
    it answer like a clean receipt and create a prospect instead, with the ambiguity on the bank's record only?
 9. **Not asserted live (round 2).** The BUSY → REPLAYED path of a-r2-3 (a request waiting at the gate while the holder
    decides) and the stale-pack race of a-r2-5 case (1) (the pack changing between the lane's read and the channel's)
-   are covered in code but not driven deterministically by a suite (§11).
+   are covered in code but not driven deterministically by a suite (§11). A full-budget BUSY answer IS driven now
+   (round 3, a-r3-3: `e2e_channel_decision_safeguards` §1b holds the gate with `X-Helix-Test-Gate-Hold-Ms`).
 10. **The channel decision gate is per instance** (§11, DEPLOYMENT-HA-DR §8). Two instances can each run one lane for
     the same deal; the cluster-wide credit-route lock keeps it to one decision. Is per-instance load shedding enough,
     or should the gate become cluster-wide (`ClusterLock`, at the cost of a pooled connection per waiting request)?
-11. **A second test-only header.** `X-Helix-Test-Hold-Ms` (round 2) sits beside `X-Helix-Test-Budget-Ms` under the same
-    switch (`helix.decision.channel.test-budget-override-enabled`, off as shipped, on only in `run-all.sh`); owner
-    decision 17 kept the switch, and this header widens what it admits (a capped 15 s pause before readiness is read).
+11. **Three test-only headers.** `X-Helix-Test-Hold-Ms` (round 2) and `X-Helix-Test-Gate-Hold-Ms` (round 3, a-r3-3)
+    sit beside `X-Helix-Test-Budget-Ms` under the same switch (`helix.decision.channel.test-budget-override-enabled`,
+    off as shipped, on only in `run-all.sh`); owner decision 17 kept the switch, and each header widens what it admits:
+    a capped 15 s pause before readiness is read, and a capped 15 s pause while the per-reference gate is held. Is a
+    third header acceptable under the switch, or should the gate hold be a separate switch?
+12. **A channel delivery that matches a CLOSED relationship** (round 3, a-r3-5). An identifier match to a counterparty
+    whose relationship the bank closed (lifecycle CLOSED) is linked as before and the channel's answer is unchanged
+    (the shape of a clean receipt); the bank's record now says so — a `RELATIONSHIP_CLOSED` warning on the intake row
+    and `relationshipClosed: true` on `INTAKE_COUNTERPARTY_RESOLVED` and `CHANNEL_INTAKE_ACCEPTED`. What should such a
+    delivery do: attach to the closed relationship (today), reopen it, create a new prospect, or be held for a person
+    before anything attaches? Whatever is chosen, the channel must learn nothing new.
+13. **The no-notice-row case is covered in code only** (round 3, a-r3-1). An AUTOMATED decision with no decided-notice
+    row now defers to the gate's decision-row verdict (§6 item 16), but no shared-stack API can produce such a
+    decision. Should a private-boot suite (lifecycle notices switched off) drive it, or is the code path plus lane b's
+    own release-without-notice coverage enough?
 
 ## 9. Proposed CLAUDE.md text
 
@@ -424,7 +446,7 @@ Ten findings on the suites themselves (a-testhonesty-1 … 9, 12); no service co
   to hold: AUTO_APPROVE, the channel IN_REVIEW with the reference only while the notice is HELD, a pack signer's
   release 403, a named person's release 200, then APPROVED with the decision's amount and currency and the
   applicant told; with `holdApplicantWhenAutomated` false on LIFECYCLE_APPROVED the channel reads APPROVED at once.
-  SKIPPED only when `_auto_decision_harness` is not on the branch.
+  SKIPPED only when `_auto_decision_harness` cannot be imported (it is on this branch, so §12 runs).
 - **The internal-only doors are named** (a-testhonesty-7): each channel-token probe must be the gateway's
   `SCOPE_REFUSED … is internal to the platform (<pattern>)` (or, for /route and /decide, `… outside this API client's
   scopes`), never a service's own 403; registering an API client with each of the seven channel INTERNAL_ONLY scopes
@@ -442,6 +464,69 @@ Ten findings on the suites themselves (a-testhonesty-1 … 9, 12); no service co
   the same neutral 409 body as the negative-list hit (`INTAKE_COUNTERPARTY_REFUSED` NOT_A_PROSPECT on the bank's
   record, nothing reopened).
 
-Left as is: `channel_intake_ui.mjs` fixture B's NEGATIVE_LIST entry is still not retired (outside these findings); the
-run_regression timeout rule is unchanged (the instant suite is estimated well under 900 s; lane b's 1800 s rule for
+Left as is at the time: `channel_intake_ui.mjs` fixture B's NEGATIVE_LIST entry was not retired (retired since, round 3
+a-r3-8, §13); the run_regression timeout rule is unchanged (the instant suite is estimated well under 900 s; lane b's 1800 s rule for
 e2e_auto_decision_approve edits the same line).
+
+## 13. Round 3 (integrator)
+
+Ten verifier findings (a-r3-1 … a-r3-10) and the two partly resolved items (a-r2-10, a-testhonesty-7), on branch
+`w3fx-a5`. No migration; `ApiClientScopes` unchanged.
+
+- **a-r3-6 / a-testhonesty-7 — the registration probe names the entry the server names** (`8bc76a0`).
+  `ApiClientService` names the FIRST overlapping `INTERNAL_ONLY` entry (`ApiClientScopes.internalOverlap`), which for
+  the type door is the earlier `POST|PUT|PATCH|DELETE /origination/api/applications/lifecycle/**`. `e2e_channel_intake`
+  §5 now reads `INTERNAL_ONLY` from `ApiClientScopes.java` in its own order, ports `internalOverlap`, and for each of
+  the seven channel scopes asserts 400, a message naming exactly that first entry, and nothing queued (plus a check that
+  the list was read and holds the seven). The test changed, not the scope order. No other suite probes registration
+  this way; the gateway probes already resolve each path to its own entry.
+- **a-r3-1 — an automated decision with no decided-notice row** (`91702e3`). It now goes through
+  `automatedApprovalHold`, so lane b's `applicantHoldReason` (the decision row: under review, the route flag, a recorded
+  release) decides — for a decline as well as an approval. `decidedNotice` tells an unreadable notice store (held,
+  IN_REVIEW, logged) apart from an absent row. Checked against lane b: with the flag true the case holds until a person
+  releases it, and the release path records a release with no notice row (outcome NO_NOTICE), so it is never IN_REVIEW
+  forever; with the flag false it is shown once decided. **No e2e case:** on the shared stack the decided notice is
+  recorded in the decision's own transaction, so an AUTOMATED decision without one needs a private decision-service
+  with lifecycle notices switched off or a notice that cannot be built, and no API produces either. Open question 13.
+- **a-r3-2 / a-r2-10 — the handoff** (this commit). §6 item 16 and §7 now say §12 runs on lane b's harness and asserts
+  held, the signer's 403, the release, APPROVED and the flag-false path, SKIPping only on ImportError; §4, §8 items 9
+  and 11 and §12's last paragraph were brought up to date.
+- **a-r3-3 — a full-budget BUSY is driven and measured** (`10f2da8`). New test-only header `X-Helix-Test-Gate-Hold-Ms`
+  (same switch as the other two, capped at 15 s) pauses a request WHILE it holds the per-reference gate.
+  `e2e_channel_decision_safeguards` §1b holds the gate for 8 s on a fresh deal and asks once more with the policy's own
+  budget: that request is answered first, BUSY, IN_REVIEW, within its full budget (≥ 1000 ms); at least one
+  full-budget BUSY row must exist or the check FAILs; the deal has no decision and one evaluation. §11's "a-r2-4 … §1"
+  now lives in §1b. Open question 11 records the third header.
+- **a-r3-4 — the first classification survives a null** (`20baab1`): `containsKey`, not `putIfAbsent`. On the intake
+  path the classified type is never null, so no live case can drive it; the stored map keeps nulls, so the guard holds
+  across reloads.
+- **a-r3-5 — a match to a CLOSED relationship** (`54a35f1`). The behaviour and the channel's answer are unchanged (it
+  still links). The bank's record says so: counterparty's resolution carries `relationshipClosed`, the intake row gets
+  a `RELATIONSHIP_CLOSED` warning naming the counterparty, and `INTAKE_COUNTERPARTY_RESOLVED` /
+  `CHANNEL_INTAKE_ACCEPTED` carry `relationshipClosed: true` (absent on a clean delivery). `e2e_channel_intake_safeguards`
+  §5c closes a counterparty, delivers under its PAN and checks the link, the warning, both events, the clean shape and
+  no tipping words; INTEGRATIONS §2e says the same. Open question 12.
+- **a-r3-7 — every restore step survives any exception** (`c7503ae`). `CI.restore_step` runs a step and turns any
+  exception (a URLError, a socket timeout, a must()'s SystemExit after its FAIL) into a FAIL check, so every later
+  restore and its readback still run. Used in all four channel suites' `finally` blocks, per key inside
+  `retire_watch_entries`, `retire_preferences` and `lift_switches`.
+- **a-r3-8 — the browser fixture's watch entry is retired** (`264c5b1`). Fixture B's `finally` approves a
+  never-matching, inactive version of `ui-chi-<RUN>` and reads every NEGATIVE_LIST record; the suite FAILs unless the
+  retirement landed and no record carries the name. The screen's HIT checks read the intake's recorded result, so the
+  retirement does not change them.
+- **a-r3-9 — no type correction on a refused document** (`b9092e1`). On the Received-via card, *Correct type* on a
+  NOT_ACCEPTED document is a blocked GateButton with the reason printed before the click ("A document the integrity
+  check refused never meets a required type; ask the channel to send it again."). UI only; the endpoint is unchanged.
+  The browser suite's negative-list intake now carries an EICAR document beside its statement and checks the refused
+  row is blocked with that reason and the accepted row is open.
+- **a-r3-10 — the workflow snapshot compares real fields** (`d16dbcd`). `wf_state` snapshots the instance's
+  `applicationReference`, `currentStageKey`, `status`, `completedAt`, `slaBreached`, `lastEvidenceAct`,
+  `lastEvidenceAt`, and each stage's own fields; a key the view does not answer is a FAIL, not a None compared with a
+  None. (`status` and `attributedTo` are entity fields — `WorkflowInstance.status`, `WorkflowStageState.attributedTo` —
+  so they stay.)
+
+**New open questions:** §8 item 12 (what a channel delivery for a CLOSED relationship should do, a-r3-5) and item 13
+(whether a private-boot suite should drive the no-notice-row case, a-r3-1); item 11 now asks whether a third test-only
+header is acceptable under the switch (a-r3-3). Each fix took the conservative option where no owner decision settled
+it: the channel's answer is unchanged everywhere, the closed relationship is recorded only on the bank's record, and an
+unreadable notice store holds.
