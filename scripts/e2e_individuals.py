@@ -16,10 +16,11 @@ Through the gateway on the shared stack, with the contract stub scripts/external
      IN-RBI counterparty; a duplicate active link 409; an ended role kept;
   5. manual ID&V: the recorder verifying 403, a non-person 403, another person VERIFIED; an EICAR document 409 with
      nothing recorded, another subject's document 409; a corrected date of birth makes the check STALE (verify 409);
-  6. online ID&V on BH_EKYC: unapproved 409 with zero stub hits, audited, state unchanged; MATCH -> PENDING_REVIEW pinning
-     record / call / evidence, the requester's verify 403, another person's VERIFIED; two CPRs ending in the same three
-     digits under ONE fixed provider reference each pin their own record and call, the first unchanged (its record
-     SUPERSEDED, still pinned); adverse -> NO_MATCH; down -> 502, nothing moves; the IN-RBI counterparty 409;
+  6. online ID&V on BH_EKYC: pointed at the stub but unapproved 409 naming the approval gate with zero stub hits,
+     audited, state unchanged; MATCH -> PENDING_REVIEW pinning record / call / evidence, the requester's verify 403,
+     another person's VERIFIED; two CPRs ending in the same three digits under ONE fixed provider reference each pin
+     their own record and call, the first unchanged (its record SUPERSEDED, still pinned); adverse -> NO_MATCH; down ->
+     502, nothing moves; the IN-RBI counterparty 409;
   7. the facts door: X-Actor 400; an RM, an AI agent and another service 403; origination 200 with no name / ID / date
      of birth; an API_CLIENT asking for the person register is refused (400);
   8. eligibility under a scheme-scoped policy with person rules: an unknown person fact / applies 400; no guarantor
@@ -358,17 +359,23 @@ def run(stub, state_):
     check("...and verifying it is then 409 INDIVIDUAL_IDV_STALE", st == 409 and "INDIVIDUAL_IDV_STALE" in msg(b), f"{st} {msg(b)[:200]}")
 
     print("\n-- 6. online ID&V (BH_EKYC through the hub) --")
+    st, rec = call("GET", "/config/api/masters/EXTERNAL_DATA_PROVIDER/STUB_BH_EKYC", actor=None)
+    state_["provider"] = (rec or {}).get("payload")
+    prov = dict(state_["provider"] or {}, baseUrl=f"{stub.base}/ekyc", host="127.0.0.1",
+                licenceReference=f"LIC-E2E-EKYC-{SUF}", coverage="Bahrain residents (test)")
+    # connected to the stub but NOT approved: only the approval gate stands between the call and the stub, so zero hits
+    # and the refusal's own sentence prove that gate (the shipped record is not connected, which the hub refuses too)
+    st, b = master("EXTERNAL_DATA_PROVIDER", "STUB_BH_EKYC", dict(prov, approved=False))
+    check("STUB_BH_EKYC is pointed at the contract stub maker-checker, still unapproved", st == 200, f"{st} {msg(b)[:200]}")
     st, b = online(ref_a, cp_bh)
     st_a = read(ref_a).get("idv")
     trail = K.audit("counterparty", "Individual", ref_a)
-    check("the provider unapproved: 409, zero stub hits, INDIVIDUAL_IDV_NOT_PERFORMED audited, state unchanged",
-          st == 409 and not stub.hits("ekyc") and any(e.get("eventType") == "INDIVIDUAL_IDV_NOT_PERFORMED" for e in trail)
-          and st_a.get("state") == "VERIFIED", f"{st} {msg(b)[:200]}")
-    st, rec = call("GET", "/config/api/masters/EXTERNAL_DATA_PROVIDER/STUB_BH_EKYC", actor=None)
-    state_["provider"] = (rec or {}).get("payload")
-    prov = dict(state_["provider"] or {}, baseUrl=f"{stub.base}/ekyc", host="127.0.0.1", approved=True,
-                licenceReference=f"LIC-E2E-EKYC-{SUF}", coverage="Bahrain residents (test)")
-    st, b = master("EXTERNAL_DATA_PROVIDER", "STUB_BH_EKYC", prov)
+    check("the provider connected but unapproved: 409 naming the approval gate, zero stub hits, INDIVIDUAL_IDV_NOT_PERFORMED"
+          " audited, state unchanged",
+          st == 409 and "EXTERNAL_DATA_PROVIDER_NOT_APPROVED" in msg(b) and "is not approved in the governed registry" in msg(b)
+          and not stub.hits("ekyc") and any(e.get("eventType") == "INDIVIDUAL_IDV_NOT_PERFORMED" for e in trail)
+          and st_a.get("state") == "VERIFIED", f"{st} {msg(b)[:300]} hits={len(stub.hits('ekyc'))}")
+    st, b = master("EXTERNAL_DATA_PROVIDER", "STUB_BH_EKYC", dict(prov, approved=True))
     check("STUB_BH_EKYC is approved maker-checker onto the contract stub", st == 200, f"{st} {msg(b)[:200]}")
     p3 = person("Mariam Haddad", cpr())
     ref_c = register(p3)["reference"]
