@@ -35,8 +35,9 @@ language (section 3), and says so.
   active ones), takes `KeyedLock("user-preference", actor)` first and is audited `USER_LANGUAGE_SET`.
 - Right to left: `<html lang dir>` from the record, logical CSS, one mirrored glyph class, bidi isolation of figures,
   `:lang(ar)` type resets and the bundled IBM Plex Sans Arabic (UI-CONTRACT §10A has the rules).
-- Exports under right to left: the print page is `dir="rtl"`, the `.xlsx` sheets `rightToLeft="1"`, the CSV starts with
-  a UTF-8 BOM so Excel reads Arabic.
+- Exports under right to left: the print page is `dir="rtl"` with every figure cell isolated left to right
+  (`<bdi dir="ltr">`, so "-1234.5" prints as on screen) and every text cell `dir="auto"`, the `.xlsx` sheets
+  `rightToLeft="1"`, the CSV starts with a UTF-8 BOM so Excel reads Arabic. In the default language each is unchanged.
 
 ## 3. Applicant notices
 
@@ -70,8 +71,22 @@ and a hash mismatch (`--frontend-src` checks another copy and the `index.html` b
   holds their texts (`npm run i18n:selftest` reports a navigation label added later).
 - Arabic-Indic digits, the Hijri calendar, an Arabic legal-name field.
 
+**Week 4 list** (what week 3 deliberately left):
+- **The remaining physical declarations in `styles.css`**: the 54 entries (selector + property) of
+  `frontend/scripts/rtl-css-baseline.json`. `npm run rtl:selftest` fails a new one and reports an entry no longer found,
+  so the list only shrinks. Ten of them (four-value shorthands and horizontal gradients) joined when the check began
+  reading those; the shell ones to convert first are `.user-menu-btn` (padding), `.wb-tabs-row` (the phone fade, which
+  needs a `[dir="rtl"]` mirror like the stage bar's in `case-frame.css`) and `.nav-panel-head` (overridden by the
+  Studio skin's own rule, which is logical).
+- **The sheets not converted** (the check does not read them): `frontend/src/config-value-editor.css`,
+  `frontend/src/pages/hub-layout.css`, `frontend/src/pages/hub-post.css`, `frontend/src/pages/hub-pre.css`.
+- **The vendored fonts in the SBOM**: the faces in `frontend/src/assets/fonts/fonts-manifest.json` are not listed in
+  `sbom/` (`scripts/build_sbom.py` is unchanged in week 3); `airgap_check.py` FONTS is what checks them today.
+- Documents and digits / calendar, above.
+
 ## 6. Tests
 
 `scripts/e2e_arabic_rtl.py` (the masters, the preference, the notices, H.4, figures of record unchanged, no AI event;
 with `HELIX_I18N_UI=1` also the browser suite), `frontend/e2e/arabic_rtl_ui.mjs` (stack-free harness; `--stack` for the
-live shell), `npm run i18n:selftest`, `npm run rtl:selftest`, `scripts/e2e_airgap_check.py` (FONTS plants).
+live shell), `npm run i18n:selftest` (also the rtl print page), `npm run rtl:selftest` (one fixture per kind of physical
+declaration), `scripts/e2e_airgap_check.py` (FONTS plants).
