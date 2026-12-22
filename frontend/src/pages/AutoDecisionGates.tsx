@@ -9,7 +9,7 @@
  * The preview is DETERMINISTIC · POLICY: the candidate pack re-evaluated over the decision memory. It writes nothing
  * and involves no model, so it never carries an AI badge.
  */
-import { autoDecisionReversal, pdCalibration, type AutoGates } from "../api";
+import { autoDecisionReversal, fmt, pdCalibration, type AutoGates } from "../api";
 import { useApp } from "../app-context";
 import {
   Card, DataTable, DeterministicBadge, ErrorState, GateButton, HumanBadge, KeyValue, LoadingState, Modal, Notice,
@@ -21,6 +21,15 @@ const OVERRIDE_OUTCOMES = [
   { code: "CONDITIONAL_APPROVE", label: "Approve with conditions" },
   { code: "DECLINE", label: "Decline (a person's decline replaces the automated one)" },
 ];
+
+/** The release's outcome in words: RELEASED, NOT_HELD (nothing was held: e.g. no applicant channel), or PENDING. */
+function releaseText(outcome: string | null | undefined): string {
+  const o = String(outcome ?? "");
+  if (o.startsWith("RELEASED")) return "Sent to the applicant";
+  if (o.startsWith("NOT_HELD")) return `Nothing was held — ${o.replace(/^NOT_HELD:?\s*/, "").replace(/^NOT_STATED:\s*/, "") || "the notice had no held applicant leg"}`;
+  if (o.startsWith("PENDING")) return "Recorded — the notice is still being built; it is sent when delivered";
+  return o || "Recorded";
+}
 
 const minReason = (v: unknown) => (String(v ?? "").trim().length < 10 ? "At least 10 characters" : null);
 
@@ -100,7 +109,7 @@ export function AutoDecisionReversalCard({ reference, onChange }: { reference: s
         : rows.length > 0 && <DataTable id="auto-decision-reversals" minimal rows={rows} columns={cols} rowKey={(r) => String(r.id)} />}
       {releases.length > 0 && (
         <KeyValue items={releases.map((r: any) => [`Notice release #${r.id}`,
-          <span key={r.id}>{r.outcome || "RECORDED"} · by <span className="ref">{r.releasedBy}</span> · {r.releasedAt}</span>])} />
+          <span key={r.id}>{releaseText(r.outcome)} · by <span className="ref">{r.releasedBy}</span> · {fmt.dateTime(r.releasedAt)}</span>])} />
       )}
     </Card>
   );

@@ -311,6 +311,22 @@ public class AutoDecisionPreviewService {
         facts.put("spreadConfirmed", true);
         facts.put("rating.confirmed", true);
         if (d.getFinalGrade() != null) facts.put("rating.grade", d.getFinalGrade());
+        // The decision row records the grade it was routed on, not the PD. The PD is quoted from risk-service's
+        // rating of record ONLY while that rating still carries the same grade; otherwise it is not stated.
+        UpstreamClient.RiskSummaryDto risk = null;
+        try {
+            risk = upstream.riskSummaryOrNull(d.getApplicationReference());
+        } catch (RuntimeException ex) {
+            risk = null;
+        }
+        if (risk != null && risk.rating() != null && d.getFinalGrade() != null
+                && d.getFinalGrade().equals(risk.rating().finalGrade())) {
+            facts.put("rating.pd", risk.rating().pd());
+        } else if (risk != null) {
+            notStated.add("rating.pd (the rating of record no longer carries the grade the decision was routed on)");
+        } else {
+            notStated.add("rating.pd (risk-service's rating of record could not be read)");
+        }
         facts.put("pricing.raroc", d.getRaroc());
         facts.put("pricing.belowHurdle", d.isBelowHurdle());
         facts.put("deal.deviationCount", d.getDeviations() == null ? 0 : d.getDeviations().size());

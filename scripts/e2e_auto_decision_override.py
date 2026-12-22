@@ -72,11 +72,19 @@ def master_author(type_, key, payload):
     return must(*call("POST", f"/config/api/masters/records/{rec['id']}/approve", actor="w2a.checker.cfg"), f"approve {type_}/{key}")
 
 
-def deal(tag, email=True):
+CPS = {}
+
+
+def counterparty(tag):
     cp = H.make_cp(tag, RM, segment="SME")
-    if email:
-        master_author("APPLICANT_CHANNEL_PREFERENCE", cp["reference"],
-                      {"channels": ["EMAIL"], "email": f"{tag.lower()}.{SUF}@applicant.invalid", "active": True})
+    master_author("APPLICANT_CHANNEL_PREFERENCE", cp["reference"],
+                  {"channels": ["EMAIL"], "email": f"{tag.lower()}.{SUF}@applicant.invalid", "active": True})
+    CPS[tag] = cp
+    return cp
+
+
+def deal(tag):
+    cp = CPS.get(tag) or counterparty(tag)
     app = must(*call("POST", "/origination/api/applications", {
         "counterpartyId": cp["id"], "counterpartyRef": cp["reference"], "counterpartyName": cp["legalName"],
         "jurisdiction": JUR, "segment": "SME", "facilityType": "TERM_LOAN", "requestedAmount": 50_000_000,
@@ -182,7 +190,9 @@ def run(_provider):
     st, customer = call("GET", "/config/api/masters/DECLINE_REASON/DR_PD_ABOVE_APPETITE")
     customer_text = ((customer or {}).get("payload") or {}).get("customerText") if st == 200 else None
     check("the DECLINE_REASON carries a governed customerText", bool(customer_text), (st, customer))
-    time.sleep(11)   # the notice reader's master cache sees the applicant preferences seeded below
+    for tag in ("OvA", "OvB", "OvC", "OvD"):
+        counterparty(tag)
+    time.sleep(11)   # the notice reader's master cache (10 s) sees the applicant preferences just approved
     try:
         override_section(customer_text)
         appeal_section()

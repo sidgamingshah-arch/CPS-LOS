@@ -342,6 +342,14 @@ function DraftSignoff({ draft: p, actor, readiness, busy, onSign, onPreview, onO
   const n = signatures + 1;
   const policyReason = reasonFor("policy");
   const mrReason = reasonFor("model-risk");
+  // Who may RECORD the impact preview: the prospective model-risk signer. The sign-off's own "preview not recorded"
+  // reason must not block recording it (it is exactly what the recording clears).
+  const ackReason = (() => {
+    if (!mrReason || mrReason.startsWith("Checking")) return null;
+    if (!r || mrReason !== (r.modelRisk.reasons.join("; ") || "Not eligible to sign this control")) return mrReason;
+    const rest = r.modelRisk.reasons.filter((x) => !/preview recorded by the signer/i.test(x));
+    return rest.length ? rest.join("; ") : null;
+  })();
   const isPd = p.type === "RATING_PD_MAP";
   const isAutoPreview = p.type === "AUTO_DECISION_POLICY" && !!r?.previewRequired;
   return (
@@ -356,7 +364,7 @@ function DraftSignoff({ draft: p, actor, readiness, busy, onSign, onPreview, onO
           {p.previewAckBy
             ? <span>Impact preview recorded by <span className="ref">{p.previewAckBy}</span> · {fmt.dateTime(p.previewAckAt)}</span>
             : <StatusChip status="AWAITING" label="IMPACT PREVIEW NOT RECORDED" />}
-          <Button kind="ghost" size="sm" onClick={() => onPreview(mrReason && !mrReason.startsWith("Checking") ? mrReason : null)}>Open the impact preview</Button>
+          <Button kind="ghost" size="sm" onClick={() => onPreview(ackReason)}>Open the impact preview</Button>
           <Button kind="subtle" size="sm" onClick={onOpenPreviewScreen}>Calibration Impact Preview screen →</Button>
         </div>
       )}
@@ -365,7 +373,7 @@ function DraftSignoff({ draft: p, actor, readiness, busy, onSign, onPreview, onO
           {p.previewAckBy
             ? <span>Impact preview recorded by <span className="ref">{p.previewAckBy}</span> · {fmt.dateTime(p.previewAckAt)}</span>
             : <StatusChip status="AWAITING" label="IMPACT PREVIEW NOT RECORDED" />}
-          <Button kind="ghost" size="sm" onClick={() => onPreview(mrReason && !mrReason.startsWith("Checking") ? mrReason : null)}>Open the automated-decision impact preview</Button>
+          <Button kind="ghost" size="sm" onClick={() => onPreview(ackReason)}>Open the automated-decision impact preview</Button>
         </div>
       )}
       <div className="row">
