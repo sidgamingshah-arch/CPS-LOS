@@ -11,6 +11,7 @@ import org.springframework.stereotype.Service;
 
 import java.time.Instant;
 import java.util.Map;
+import java.util.List;
 
 /**
  * Print / office rendering for the confirmed credit artifacts (credit proposal,
@@ -168,6 +169,63 @@ public class PrintService {
                 .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + office.filename() + "\"")
                 .contentType(office.contentType())
                 .body(office.body());
+    }
+
+    // ------------------------------------------------------------- indicative quote (BDB week 3, H.7)
+
+    /**
+     * The print page of an INDICATIVE automated-decision quote: headed "INDICATIVE — NOT A CREDIT DECISION, NOT AN
+     * OFFER", with the policy version, the figures as entered, the outcome and its reasons, the conditions and the
+     * evidence still to be shown. Every value is escaped here (quotes included) before {@link #standalone} wraps it, so
+     * the nonce CSP stays the first element of the head.
+     *
+     * @param facts       label → entered value, in order
+     * @param reasons     the outcome's reasons (refer reasons, or the customer texts of a decline)
+     * @param conditions  the standard conditions of an indicative approval
+     * @param evidence    the evidence items still to be shown before any decision
+     */
+    public ResponseEntity<String> indicativeQuote(String reference, String outcome, String packLabel,
+                                                  Map<String, String> facts, List<String> reasons,
+                                                  List<String> conditions, List<String> evidence, String quotedBy,
+                                                  String quotedAt, String actor) {
+        String gov = chip("det", "DETERMINISTIC &middot; POLICY &middot; NO MODEL CALL")
+                + chip("det", "INDICATIVE &middot; NOT A CREDIT DECISION");
+        StringBuilder meta = new StringBuilder();
+        metaRow(meta, "Quote", reference);
+        metaRow(meta, "Policy", packLabel);
+        metaRow(meta, "Quoted by", quotedBy);
+        metaRow(meta, "Quoted at", quotedAt);
+        meta.append("<div class=\"note\">This quote is indicative only. It is not a credit decision and not an offer:"
+                + " a deal is decided only when it is routed, on the facts of record, with every item of evidence below"
+                + " shown. The route also counts the obligor's other live exposure, which a quote does not.</div>");
+        StringBuilder body = new StringBuilder();
+        body.append("<h2>INDICATIVE — NOT A CREDIT DECISION, NOT AN OFFER</h2>");
+        body.append("<p><b>Indicative outcome:</b> ").append(attr(outcome)).append("</p>");
+        body.append("<h2>Figures as entered</h2><table class=\"kv\"><tbody>");
+        facts.forEach((k, v) -> body.append("<tr><td>").append(attr(k)).append("</td><td>").append(attr(v))
+                .append(" <small>ENTERED</small></td></tr>"));
+        body.append("</tbody></table>");
+        section(body, "Reasons", reasons);
+        section(body, "Standard conditions", conditions);
+        section(body, "Evidence still to be shown", evidence);
+        audit.human(actor, "AUTO_DECISION_QUOTE_RENDERED", "AutoDecisionQuote", reference,
+                "Rendered indicative quote %s to print/PDF view".formatted(reference),
+                Map.of("rendering", true, "notADecision", true));
+        return htmlResponse(standalone("Indicative quote " + reference, gov, meta.toString(),
+                "POLICY ON ENTERED FIGURES &rarr; INDICATIVE ONLY &rarr; PEOPLE DECIDE ON THE FACTS OF RECORD",
+                body.toString()));
+    }
+
+    private void section(StringBuilder body, String title, List<String> items) {
+        if (items == null || items.isEmpty()) return;
+        body.append("<h2>").append(attr(title)).append("</h2><ul>");
+        for (String i : items) body.append("<li>").append(attr(i)).append("</li>");
+        body.append("</ul>");
+    }
+
+    /** Escapes a value for text or an attribute (quotes too). */
+    private String attr(String s) {
+        return escape(s).replace("\"", "&quot;").replace("'", "&#39;");
     }
 
     // ------------------------------------------------------------- HTML assembly (unchanged output)
