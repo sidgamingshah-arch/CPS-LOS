@@ -73,6 +73,11 @@ public class LifecycleNoticeService {
     private final ObjectProvider<NoticeMasterReader> masters;
     private final ObjectProvider<LifecycleNoticeEnricher> enrichers;
     private final ObjectProvider<NotificationTemplateResolver> resolver;
+    /** BDB H.4: the optional applicant-leg holds (none declared = nothing is ever held, byte-identical). */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private java.util.List<ApplicantNoticeGate> applicantGates = List.of();
+    /** The applicant outcome prefix of a notice whose applicant legs are held for a person's release. */
+    public static final String APPLICANT_HELD = "HELD: ";
     private final boolean enabled;
     private final boolean immediate;
     private final int maxAttempts;
@@ -264,9 +269,9 @@ public class LifecycleNoticeService {
 
     /** What one delivery will enqueue: the internal notice, then one per applicant channel. */
     private record Plan(Map<String, Object> vars, List<String> roles, List<String> recipients, String counterpartyRef,
-                        List<String[]> applicantLegs, String applicantOutcome) {
+                        List<String[]> applicantLegs, String applicantOutcome, boolean applicantHeld) {
         Plan withApplicantOutcome(String outcome) {
-            return new Plan(vars, roles, recipients, counterpartyRef, applicantLegs, outcome);
+            return new Plan(vars, roles, recipients, counterpartyRef, applicantLegs, outcome, applicantHeld);
         }
     }
 
@@ -287,6 +292,10 @@ public class LifecycleNoticeService {
     }
 
     private Plan resolve(LifecycleNotice n) {
+        return resolve(n, false);
+    }
+
+    private Plan resolve(LifecycleNotice n, boolean releasing) {
         Map<String, Object> vars = new LinkedHashMap<>(n.getVars() == null ? Map.of() : n.getVars());
         LinkedHashSet<String> recipients = new LinkedHashSet<>(n.getRecipients() == null ? List.of() : n.getRecipients());
         String cpRef = n.getCounterpartyRef();
@@ -368,7 +377,20 @@ public class LifecycleNoticeService {
         if (vars.get("addressedRoles") instanceof List<?> extra) {
             for (Object o : extra) if (o != null && !String.valueOf(o).isBlank()) roles.add(String.valueOf(o).strip());
         }
-        return new Plan(vars, List.copyOf(roles), List.copyOf(recipients), cpRef, legs, applicantOutcome);
+        // BDB H.4: a declared gate may HOLD the applicant legs (never the internal notice) until a person releases
+        // them. Consulted only when there is a leg to send; a gate that cannot decide throws (retried, never sent).
+        boolean held = false;
+        if (!releasing && !legs.isEmpty() && applicantGates != null) {
+            for (ApplicantNoticeGate g : applicantGates) {
+                String why = g.holdReason(n, vars);
+                if (why != null && !why.isBlank()) {
+                    held = true;
+                    applicantOutcome = APPLICANT_HELD + why.strip() + " (would send: " + applicantOutcome + ")";
+                    break;
+                }
+            }
+        }
+        return new Plan(vars, List.copyOf(roles), List.copyOf(recipients), cpRef, legs, applicantOutcome, held);
     }
 
     private LifecycleNotice enqueue(Long id, Plan plan) {
@@ -389,6 +411,28 @@ public class LifecycleNoticeService {
         else stamp(cur, NOTICE_NO_INTERNAL, ("%s notice for %s produced NO internal notification (no route role, "
                 + "no named recipient, or the engine suppressed it) — recorded, not silently counted as delivered")
                 .formatted(cur.getEventType(), cur.getSubjectRef()));
+        if (!plan.applicantHeld()) plan = sendApplicantLegs(cur, plan, ids);
+        int attempts = cur.getAttempts() + 1;
+        cur.setAttempts(attempts);
+        cur.setStatus(ENQUEUED);
+        cur.setEnqueuedAt(Instant.now());
+        cur.setNextAttemptAt(null);
+        cur.setLastError(null);
+        cur.setNotificationIds(ids);
+        cur.setApplicantOutcome(trim(plan.applicantOutcome(), 400));
+        if (cur.getCounterpartyRef() == null && plan.counterpartyRef() != null) {
+            cur.setCounterpartyRef(trim(plan.counterpartyRef(), 120));
+        }
+        LifecycleNotice saved = rows.save(cur);
+        if (attempts > 1) {
+            stamp(saved, NOTICE_DELIVERED_LATE, "%s notice for %s enqueued after %d attempt(s)"
+                    .formatted(saved.getEventType(), saved.getSubjectRef(), attempts));
+        }
+        return saved;
+    }
+
+    /** The applicant legs of a plan, through the customer-facing template only; returns the plan with its outcome. */
+    private Plan sendApplicantLegs(LifecycleNotice cur, Plan plan, List<String> ids) {
         String applicantTemplate = cur.getEventType() + "_APPLICANT";
         boolean applicantTemplateResolves = !plan.applicantLegs().isEmpty() && applicantTemplateHeld(applicantTemplate, cur.getJurisdiction());
         if (!plan.applicantLegs().isEmpty() && !applicantTemplateResolves) {
@@ -408,23 +452,66 @@ public class LifecycleNoticeService {
                     List.of(leg[1])), SENDER, leg[0]);
             if (a != null && a.getId() != null) ids.add(String.valueOf(a.getId()));
         }
-        int attempts = cur.getAttempts() + 1;
-        cur.setAttempts(attempts);
-        cur.setStatus(ENQUEUED);
-        cur.setEnqueuedAt(Instant.now());
-        cur.setNextAttemptAt(null);
-        cur.setLastError(null);
-        cur.setNotificationIds(ids);
-        cur.setApplicantOutcome(trim(plan.applicantOutcome(), 400));
-        if (cur.getCounterpartyRef() == null && plan.counterpartyRef() != null) {
-            cur.setCounterpartyRef(trim(plan.counterpartyRef(), 120));
+        return plan;
+    }
+
+    /** The notice rows of one subject (newest first), for an owning service's release step and the read screens. */
+    public List<LifecycleNotice> forSubject(String subjectRef) {
+        if (subjectRef == null) return List.of();
+        List<LifecycleNotice> found = tx.execute(s -> rows.findBySubjectRefOrderByIdAsc(subjectRef));
+        List<LifecycleNotice> out = new ArrayList<>(found == null ? List.of() : found);
+        java.util.Collections.reverse(out);
+        return out;
+    }
+
+    /**
+     * BDB H.4: sends the HELD applicant legs of one ENQUEUED notice, once a named person released them (the owning
+     * service checks who may and records the release BEFORE calling this). Never inside a transaction: the facts are
+     * re-resolved (the gate is not consulted), then one short transaction re-checks the row is still HELD, enqueues the
+     * legs (idempotent per channel) and states {@code RELEASED by <who>: <channels>}. A notice not yet delivered is left
+     * to its delivery (the gate no longer holds it); a notice that is not held answers what it is.
+     */
+    public Map<String, Object> releaseApplicant(Long id, String releasedBy) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("noticeId", id);
+        if (TransactionSynchronizationManager.isActualTransactionActive()) {
+            throw new IllegalStateException("an applicant release is never sent inside a transaction");
         }
-        LifecycleNotice saved = rows.save(cur);
-        if (attempts > 1) {
-            stamp(saved, NOTICE_DELIVERED_LATE, "%s notice for %s enqueued after %d attempt(s)"
-                    .formatted(saved.getEventType(), saved.getSubjectRef(), attempts));
+        LifecycleNotice row = tx.execute(s -> rows.findById(id).orElse(null));
+        if (row == null) {
+            out.put("outcome", "GONE");
+            return out;
         }
-        return saved;
+        if (PENDING.equals(row.getStatus())) {
+            out.put("outcome", "PENDING");
+            out.put("reason", "the notice has not been delivered yet; its delivery sends the applicant legs now");
+            return out;
+        }
+        String ao = row.getApplicantOutcome();
+        if (!ENQUEUED.equals(row.getStatus()) || ao == null || !ao.startsWith(APPLICANT_HELD)) {
+            out.put("outcome", "NOT_HELD");
+            out.put("applicantOutcome", ao);
+            return out;
+        }
+        Plan plan = resolve(row, true);
+        LifecycleNotice done = tx.execute(s -> {
+            if (keyedLock != null) keyedLock.lock("lifecycle-notice.row", id);
+            LifecycleNotice cur = rows.findById(id).orElse(null);
+            if (cur == null || cur.getApplicantOutcome() == null || !cur.getApplicantOutcome().startsWith(APPLICANT_HELD)) {
+                return cur;
+            }
+            List<String> ids = new ArrayList<>(cur.getNotificationIds() == null ? List.of() : cur.getNotificationIds());
+            Plan sent = sendApplicantLegs(cur, plan, ids);
+            cur.setNotificationIds(ids);
+            cur.setApplicantOutcome(trim("RELEASED by " + releasedBy + ": " + sent.applicantOutcome(), 400));
+            return rows.save(cur);
+        });
+        out.put("outcome", done == null ? "GONE" : "RELEASED");
+        if (done != null) {
+            out.put("applicantOutcome", done.getApplicantOutcome());
+            out.put("notificationIds", done.getNotificationIds());
+        }
+        return out;
     }
 
     private Map<String, Object> fail(LifecycleNotice claimed, String why, Map<String, Object> out) {

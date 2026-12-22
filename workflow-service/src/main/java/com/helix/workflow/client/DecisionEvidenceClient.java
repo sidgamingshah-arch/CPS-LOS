@@ -68,6 +68,15 @@ public class DecisionEvidenceClient {
                 () -> decision.get().uri("/api/decisions/{ref}/credit-proposal", ref).retrieve().body(JsonNode.class));
     }
 
+    /**
+     * BDB H.4: an override / appeal of an AUTOMATED decline (decision-service {@code GET /api/auto-decision/reversals/{id}}).
+     * Null when decision-service holds no such reversal (404); any other failure is a 502 and nothing changes.
+     */
+    public JsonNode reversal(long id) {
+        return one(UPSTREAM, "automated-decision reversal #" + id,
+                () -> decision.get().uri("/api/auto-decision/reversals/{id}", id).retrieve().body(JsonNode.class));
+    }
+
     /** decision-service's audit lines for subject Application/{ref}. */
     public List<JsonNode> applicationAudit(String ref) {
         return list(UPSTREAM, "the audit trail of " + ref,
