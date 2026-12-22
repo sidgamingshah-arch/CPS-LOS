@@ -1,0 +1,181 @@
+{
+ "_comment": "Theme O week-4 list: the physical left/right declarations styles.css still holds (selector + property). It may only SHRINK: convert a rule to logical properties, then delete its entry. rtl-css-check.mjs fails a new one.",
+ "styles.css": [
+  {
+   "selector": ".copilot-fab",
+   "prop": "right"
+  },
+  {
+   "selector": ".copilot-dock",
+   "prop": "right"
+  },
+  {
+   "selector": ".copilot-dock",
+   "prop": "left"
+  },
+  {
+   "selector": ".cd-msg.user .cd-bubble",
+   "prop": "border-bottom-right-radius"
+  },
+  {
+   "selector": ".cd-msg.assistant .cd-bubble",
+   "prop": "border-bottom-left-radius"
+  },
+  {
+   "selector": ".cd-bubble .cd-cites ul",
+   "prop": "padding-left"
+  },
+  {
+   "selector": ".ws-links-label",
+   "prop": "margin-right"
+  },
+  {
+   "selector": ".noting-note",
+   "prop": "border-left"
+  },
+  {
+   "selector": ".mon-artifact-vendor ul",
+   "prop": "padding-left"
+  },
+  {
+   "selector": ".ipnote-note",
+   "prop": "border-left"
+  },
+  {
+   "selector": ".scf-note",
+   "prop": "border-left"
+  },
+  {
+   "selector": ".scf-reasons",
+   "prop": "padding-left"
+  },
+  {
+   "selector": ".srm-req",
+   "prop": "margin-left"
+  },
+  {
+   "selector": ".coi-hint",
+   "prop": "border-left"
+  },
+  {
+   "selector": ".tat-note",
+   "prop": "border-left"
+  },
+  {
+   "selector": ".asr-month-table th, .asr-month-table td",
+   "prop": "text-align"
+  },
+  {
+   "selector": ".exec-step-sep",
+   "prop": "margin-right"
+  },
+  {
+   "selector": ".cmp-diff th",
+   "prop": "text-align"
+  },
+  {
+   "selector": ".cmp-diff tr.cmp-row",
+   "prop": "border-left"
+  },
+  {
+   "selector": ".cmp-history th",
+   "prop": "text-align"
+  },
+  {
+   "selector": ".gcf-warn ul",
+   "prop": "padding-left"
+  },
+  {
+   "selector": ".exc-warnings ul",
+   "prop": "padding-left"
+  },
+  {
+   "selector": ".xai-card",
+   "prop": "border-left"
+  },
+  {
+   "selector": ".xai-card.lane-det",
+   "prop": "border-left-color"
+  },
+  {
+   "selector": ".xai-card.lane-unstated",
+   "prop": "border-left-color"
+  },
+  {
+   "selector": ".xai-table th, .xai-table td",
+   "prop": "text-align"
+  },
+  {
+   "selector": ".xai-table td.num, .xai-table th.num",
+   "prop": "text-align"
+  },
+  {
+   "selector": ".xai-tag-cell",
+   "prop": "text-align"
+  },
+  {
+   "selector": ".dc-hero-amount",
+   "prop": "text-align"
+  },
+  {
+   "selector": ".dc-hero-amount, .dc-hero-amount-lbl, .dc-hero-badges",
+   "prop": "text-align"
+  },
+  {
+   "selector": ".dc-comment",
+   "prop": "border-left"
+  },
+  {
+   "selector": ".dc-actionbar-decided",
+   "prop": "margin-left"
+  },
+  {
+   "selector": ".cw-tl th",
+   "prop": "text-align"
+  },
+  {
+   "selector": ".md-view ul, .md-view ol",
+   "prop": "padding-left"
+  },
+  {
+   "selector": ".portal-msg",
+   "prop": "border-left"
+  },
+  {
+   "selector": ".ubo-edit td.num input",
+   "prop": "text-align"
+  },
+  {
+   "selector": ".rb-field-add",
+   "prop": "margin-left"
+  },
+  {
+   "selector": ".rb-zone-head .badge",
+   "prop": "margin-left"
+  },
+  {
+   "selector": ".peer-grademix-seg + .peer-grademix-seg",
+   "prop": "border-left"
+  },
+  {
+   "selector": ".peer-grademix-seg + .peer-grademix-seg",
+   "prop": "border-left-color"
+  },
+  {
+   "selector": ".cfgform-mb-note",
+   "prop": "border-left"
+  },
+  {
+   "selector": ".picker-workspace-actions",
+   "prop": "margin-left"
+  },
+  {
+   "selector": ".info-dot::before",
+   "prop": "left"
+  },
+  {
+   "selector": ".copilot-dock.from-bar",
+   "prop": "right"
+  }
+ ]
+}

@@ -9,12 +9,13 @@ import {
 } from "@tanstack/react-table";
 import { useCodes } from "./code-values";
 import { term, termNode, useNomenclature } from "./nomenclature";
+import { activeLanguage, controlDir, isRtl } from "./i18n";
 import {
   AppContext, useApp, canOpen, cannotOpenReason, buildHash, routeFor, type NavOpts,
 } from "./app-context";
 import { screenMeta, isSyndicatedDeal, stageEntry, SANCTIONED_LABEL, SYNDICATED_LABEL, type StageKey } from "./screens";
 import { counterparty as counterpartyApi, fmt, origination, printing, syndication } from "./api";
-import { dayStamp, printHtml, XLSX_MIME, xlsxBytes, type ExportCell } from "./table-export";
+import { CSV_BOM, dayStamp, printHtml, XLSX_MIME, xlsxBytes, type ExportCell } from "./table-export";
 import { isUnmasked, maskValue, piiRuleFor, usePiiPolicy } from "./pii";
 import {
   INCREMENTAL_NOT_STATED, caseRating, existingExposure, invalidateCaseHeader, proposedExposure, useCaseHeader, validityText,
@@ -49,6 +50,22 @@ export function Card({ title, sub, right, children, id }: {
 }
 
 /**
+ * Theme O: a figure isolated left to right inside `<bdi dir="ltr">` — ONLY while the UI language is right to left, so
+ * an amount or a ratio reads the same string in both languages. In an ltr language the node is returned unchanged
+ * (no `<bdi>` is rendered).
+ */
+export function ltrFigure(node: React.ReactNode): React.ReactNode {
+  if (!isRtl() || node == null || node === false || node === "") return node;
+  return <bdi dir="ltr">{node}</bdi>;
+}
+
+/** Theme O: a DataTable cell's `dir` under rtl — a figure column (align right = the end side) ltr, text auto. */
+function cellDir(align: string | undefined): { dir?: "ltr" | "auto" } {
+  if (!isRtl()) return {};
+  return align === "right" ? { dir: "ltr" } : { dir: "auto" };
+}
+
+/**
  * A stat tile. `tone` "ok" | "warn" | "bad" colours the VALUE and the tile's left rule (contract
  * §8.2 — before this, a breach rendered as healthy because tone only tinted the delta); any other
  * string keeps the legacy behaviour of colouring the delta text. Stat tiles hold numbers, grades or
@@ -76,7 +93,7 @@ export function Stat({ label, value, delta, tone, onClick, title }: {
       >
         {/* ui-contract: allow undefined-class — the Stat tile's own label */}
         <div className="label">{term(label)}</div>
-        <div className="value">{value}</div>
+        <div className="value">{ltrFigure(value)}</div>
         {delta && <div className="delta">{delta}</div>}
       </div>
     );
@@ -94,7 +111,7 @@ export function Stat({ label, value, delta, tone, onClick, title }: {
     >
       {/* ui-contract: allow undefined-class — the Stat tile's own label */}
       <div className="label">{term(label)}</div>
-      <div className="value">{value}</div>
+      <div className="value">{ltrFigure(value)}</div>
       {delta && <div className="delta" style={{ color: tone }}>{delta}</div>}
     </div>
   );
@@ -309,10 +326,14 @@ export function Field({ label, children, required, hint, error }: {
     forId = (cp.id as string | undefined) ?? `${rid}-ctl`;
     const mergedDescribedBy =
       [cp["aria-describedby"] as string | undefined, describedBy].filter(Boolean).join(" ") || undefined;
+    // Theme O: only under a right-to-left language, a native text control without its own `dir` follows its
+    // content (dir=auto) and a figure / date / address control stays ltr; in an ltr language nothing is added.
+    const dir = isRtl() && cp.dir == null && typeof children.type === "string" ? controlDir(children.type, cp.type) : null;
     control = React.cloneElement(children as React.ReactElement<Record<string, unknown>>, {
       id: forId,
       "aria-invalid": error ? true : cp["aria-invalid"],
       "aria-describedby": mergedDescribedBy,
+      ...(dir ? { dir } : {}),
     });
   }
 
@@ -1010,7 +1031,8 @@ function DataTableInner<T>({
     };
     const lines = [cols.map((c) => esc(c.header)).join(",")];
     for (const row of sorted) lines.push(cols.map((c) => esc(basisStr(c, row))).join(","));
-    const blob = new Blob([lines.join("\n")], { type: "text/csv;charset=utf-8;" });
+    // Theme O: a right-to-left export starts with a UTF-8 BOM; the default-language file is byte-identical.
+    const blob = new Blob([(isRtl() ? CSV_BOM : "") + lines.join("\n")], { type: "text/csv;charset=utf-8;" });
     const url = URL.createObjectURL(blob);
     const d = new Date();
     const stamp = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, "0")}${String(d.getDate()).padStart(2, "0")}`;
@@ -1035,7 +1057,8 @@ function DataTableInner<T>({
     if (pii.policy && cols.some((c) => piiRuleFor(pii.policy, c.key)) && !isUnmasked(pii.policy, viewerRoles))
       notes.push("Personal data is masked as on screen (PII_MASKING_POLICY).");
     notes.push(`Exported by ${viewer || "an unnamed reader"} · ${sorted.length} rows, as filtered and sorted on screen.`);
-    return { title: exportTitle || id, headers: cols.map((c) => c.header), rows: sorted.map((row) => cols.map((c) => cell(c, row))), notes };
+    const rtl = isRtl() ? { rtl: { lang: activeLanguage()?.code ?? "ar" } } : {};
+    return { title: exportTitle || id, headers: cols.map((c) => c.header), rows: sorted.map((row) => cols.map((c) => cell(c, row))), notes, ...rtl };
   };
   const exportXlsx = () => {
     const blob = new Blob([xlsxBytes(exportTable()) as BlobPart], { type: XLSX_MIME });
@@ -1198,7 +1221,7 @@ function DataTableInner<T>({
                         const cellEditable = !!(c.editable && onCellSave);
                         if (!cellEditable) {
                           return (
-                            <td key={c.key} className={alignCls(c)}>
+                            <td key={c.key} className={alignCls(c)} {...cellDir(c.align)}>
                               {c.render ? c.render(row) : defaultCell((row as any)[c.key])}
                             </td>
                           );
@@ -3115,7 +3138,7 @@ export function KeyValue({ items, keyPrefix = "kv" }: { items: Array<[React.Reac
       {items.map(([k, v], i) => (
         <React.Fragment key={`${keyPrefix}-${i}`}>
           <div className="k">{termNode(k)}</div>
-          <div className="v">{v}</div>
+          <div className="v">{ltrFigure(v)}</div>
         </React.Fragment>
       ))}
     </div>
@@ -3350,7 +3373,8 @@ export function plainText(value: unknown, opts?: { full?: boolean }): string {
 function VvScalar({ value, k }: { value: unknown; k?: string }) {
   if (value === null || value === undefined || value === "") return <span className="muted">—</span>;
   if (isOpaqueId(value)) return <span className="mono vv-id" title={value}>{shortId(value)}</span>;
-  return <span className="vv-scalar">{formatScalar(value, k)}</span>;
+  const shown = <span className="vv-scalar">{formatScalar(value, k)}</span>;
+  return typeof value === "number" ? ltrFigure(shown) : shown;
 }
 
 function VvMore({ hidden, open, onToggle }: { hidden: number; open: boolean; onToggle: () => void }) {
@@ -3485,6 +3509,7 @@ export function ValueView({ value, depth = 0, maxRows = 10, compact = false, k }
   /** The field key the value sits under (formatting hint: a year / code / id is not digit-grouped). */
   k?: string;
 }) {
+  useNomenclature();   // Theme O: the figures' ltr isolation follows a language change
   const v = coerceStructured(value);
   if (isScalarValue(v)) return <VvScalar value={v} k={k} />;
   if (Array.isArray(v)) return <VvArray items={v} depth={depth} maxRows={maxRows} compact={compact} k={k} />;
