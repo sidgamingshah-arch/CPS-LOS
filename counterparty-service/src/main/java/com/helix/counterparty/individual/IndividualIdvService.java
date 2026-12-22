@@ -92,7 +92,7 @@ public class IndividualIdvService {
             for (IndividualIdvCheck c : all) rows.add(view(c, fp));
             Map<String, Object> out = new LinkedHashMap<>();
             out.put("individualRef", p.getReference());
-            out.put("idv", IndividualService.idvState(p, all));
+            out.put("idv", IndividualService.idvState(p, all, dms::notServedBecause));
             out.put("checks", rows);
             return out;
         });
@@ -104,7 +104,8 @@ public class IndividualIdvService {
         m.put("individualRef", c.getIndividualRef());
         m.put("method", c.getMethod());
         m.put("status", c.getStatus());
-        m.put("identityUnchanged", Objects.equals(c.getIdentityFingerprint(), currentFingerprint));
+        // an anonymised person has no current fingerprint: their checks never read as taken on an unchanged identity
+        m.put("identityUnchanged", currentFingerprint != null && Objects.equals(c.getIdentityFingerprint(), currentFingerprint));
         m.put("documentId", c.getDocumentId());
         m.put("documentKind", c.getDocumentKind());
         m.put("documentSha256", c.getDocumentSha256());
@@ -347,6 +348,12 @@ public class IndividualIdvService {
         IndividualIdvCheck saved = tx.execute(s -> {
             keyedLock.lock(IndividualService.IDV, first.getReference());
             Individual p = people.findById(first.getId()).orElseThrow();
+            if (p.getIdIndex() == null) {
+                // anonymised: both fingerprints are NULL, so the STALE comparison below would read null == null as
+                // "unchanged" — an erased identity is never verified or rejected (review d-correctness-2)
+                throw ApiException.conflict("INDIVIDUAL_ANONYMISED: " + p.getReference() + " has been anonymised; its "
+                        + "checks can no longer be decided");
+            }
             List<IndividualIdvCheck> all = checks.findByIndividualIdOrderByIdDesc(p.getId());
             IndividualIdvCheck c = all.stream().filter(x -> x.getId().equals(checkId)).findFirst()
                     .orElseThrow(() -> ApiException.notFound("No ID&V check " + checkId + " of " + p.getReference()));
@@ -365,6 +372,16 @@ public class IndividualIdvService {
                 throw ApiException.conflict("INDIVIDUAL_IDV_STALE: " + p.getReference() + "'s identity was corrected after "
                         + "check " + checkId + " was taken; it can no longer be decided — record a new check");
             }
+            if (verify && IndividualIdvCheck.MANUAL.equals(c.getMethod())) {
+                // the document's integrity is read again at the decision, not only when the check was recorded: a
+                // document QUARANTINED or REJECTED since then never verifies an identity (review d-governance-2). A
+                // reject stays open — refusing a check is never the unsafe direction.
+                String refusal = dms.notServedBecause(c.getDocumentId());
+                if (refusal != null) {
+                    throw ApiException.conflict("INDIVIDUAL_IDV_DOCUMENT_NOT_SERVED: " + refusal + "; check " + checkId
+                            + " cannot be verified — reject it, or record a new check on another document");
+                }
+            }
             Instant now = Instant.now();
             c.setStatus(verify ? IndividualIdvCheck.VERIFIED : IndividualIdvCheck.REJECTED);
             c.setDecidedBy(who);
@@ -379,7 +396,9 @@ public class IndividualIdvService {
             IndividualIdvCheck out = checks.save(c);
             audit.human(who, verify ? "INDIVIDUAL_IDV_VERIFIED" : "INDIVIDUAL_IDV_REJECTED", "Individual", p.getReference(),
                     "ID&V check " + out.getId() + " " + (verify ? "verified, valid until " + out.getValidUntil() : "rejected"),
-                    IndividualService.detail("checkId", out.getId(), "method", out.getMethod(), "reason", reason,
+                    // the reason is kept on the check (encrypted at rest, read by a person, anonymised by G3); the
+                    // trail — readable more widely and never erased — records only that one was given (d-privacy-6)
+                    IndividualService.detail("checkId", out.getId(), "method", out.getMethod(), "reasonGiven", true,
                             "validUntil", out.getValidUntil() == null ? null : out.getValidUntil().toString(),
                             "recordedBy", out.getRecordedBy(), "policyVersion", policy == null ? null : policy.version()));
             return out;
