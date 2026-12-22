@@ -213,8 +213,9 @@ const TONE_TABLE: Record<Exclude<Tone, "neutral"> | "neutral", string[]> = {
     "SOURCE_UNAVAILABLE", "REJECTED_BY_PROVIDER",
     // E3: a translation the AI-safety screen withheld; G3: a request refused
     "WITHHELD", "REFUSED",
-    // Theme I / H.7: a channel's document the integrity gate refused; an automated decline under a dual-signed policy
-    "NOT_ACCEPTED", "AUTO_DECLINE"],
+    // Theme I / H.7: a channel's document the integrity gate refused; an automated decline under a dual-signed policy;
+    // a channel decision request whose routing could not be read or failed (the channel was answered 502)
+    "NOT_ACCEPTED", "AUTO_DECLINE", "ERROR"],
   info: ["DRAFT", "NEW", "RUNNING", "DRAFTING", "READY", "PRICED", "RECORDED", "IN_PROGRESS", "SCHEDULED", "SUGGESTED",
     "EXTRACTED", "PREVIEW", "UNLOCKED", "MEDIUM", "MINOR", "INFO", "INTAKE", "SPREADING", "RATING", "CAPITAL",
     "PRICING", "RESTRUCTURED", "ACKNOWLEDGED", "SOLO", "CHECKLIST", "PLANNED",
@@ -228,8 +229,10 @@ const TONE_TABLE: Record<Exclude<Tone, "neutral"> | "neutral", string[]> = {
     "NO_RECORD", "DUPLICATE", "SERVED_FROM_RECORD", "RETRIEVED",
     // E3: a machine translation (advisory, to be verified); G3: a request being worked, a sweep executing
     "TRANSLATED", "EXECUTING",
-    // H.7: a channel's repeat request answered with the decision of record
-    "REPLAYED"],
+    // H.7: a channel's repeat request answered with the decision of record; a request answered while another on the
+    // same deal was being answered (nothing routed, the channel shown IN_REVIEW). A repeat on the same facts is not a
+    // status: it is a REFER whose reason starts REPEAT_OF_REQUEST.
+    "REPLAYED", "BUSY"],
   neutral: ["WITHDRAWN", "SUPERSEDED", "CANCELLED", "CLOSED", "ARCHIVED", "SKIPPED", "NOT_APPLICABLE", "NOT_CONFIGURED",
     "NOT_IMPORTED", "UNCHANGED", "DISMISSED", "OPTIONAL", "DISABLED", "UNKNOWN", "NONE", "DEFAULT", "LOW", "REVERSED",
     // case navigator (contract §5): nothing recorded yet / a read failed / a release posture, never a failure
@@ -239,7 +242,9 @@ const TONE_TABLE: Record<Exclude<Tone, "neutral"> | "neutral", string[]> = {
     // external data (D3): no governed fallback order; E2: figures in different currencies, a file with no text
     "NOT_GOVERNED", "NOT_COMPARABLE", "NO_SOURCE_TEXT",
     // E3: a block that is figures only (no language); G3: nothing due, a category with no rule
-    "NO_LANGUAGE", "NOTHING_DUE", "NO_RULE", "NOT_ASSESSED"],
+    "NO_LANGUAGE", "NOTHING_DUE", "NO_RULE", "NOT_ASSESSED",
+    // H.7: instant decision switched off for the channel — a configured posture, not a failure
+    "OFF"],
 };
 const TONE_OF: Record<string, Tone> = {};
 for (const [tone, list] of Object.entries(TONE_TABLE)) for (const s of list) TONE_OF[s] = tone as Tone;

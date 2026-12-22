@@ -31,16 +31,31 @@ const shownView = (r: any): any => (r?.channelView && typeof r.channelView === "
   ? r.channelView : null);
 
 /**
+ * What a request the channel was given no status for was answered, from the recorded internal outcome (review fix
+ * a-r2-11): an ERROR row is a routing outage or failure, answered a neutral 502 ("unavailable"), never a refusal; an
+ * OFF row (and any other recorded refusal) was answered a 409. A BUSY row recorded the status the channel was shown
+ * (IN_REVIEW), so it never reaches this.
+ */
+const unstatused = (r: any): { status: string; text: string } | null => {
+  if (String(r?.internalOutcome ?? "").toUpperCase() === "ERROR") {
+    return { status: "UNAVAILABLE", text: "The channel was answered that the service is unavailable (502); nothing was decided" };
+  }
+  return r?.refusal ? { status: "REFUSED", text: "No status: the request was refused" } : null;
+};
+
+/**
  * Exactly what the channel was shown for one request, from the recorded projection (never raw JSON): the status, the
  * documents it was asked for and the facts it was given (APPLICANT_VARS only, e.g. the customer reason text). A request
- * the channel was refused recorded no status: it reads as refused, never as the internal status beside it.
+ * the channel was given no status recorded none: it reads as what the channel was answered (unavailable or refused),
+ * never as the internal status beside it.
  */
 function ChannelShown({ r }: { r: any }) {
   const view = shownView(r);
   if (!view) return <span className="muted">{term("Not stated")}</span>;
   if (!view.status) {
-    return r.refusal
-      ? <div data-channel-shown><StatusChip status="REFUSED" /><div className="small mt-4">No status: the request was refused</div></div>
+    const u = unstatused(r);
+    return u
+      ? <div data-channel-shown><StatusChip status={u.status} /><div className="small mt-4">{u.text}</div></div>
       : <span className="muted">{term("Not stated")}</span>;
   }
   const docs = (view.documentsRequired ?? []) as string[];
@@ -56,7 +71,7 @@ function ChannelShown({ r }: { r: any }) {
 const shownText = (r: any) => {
   const view = shownView(r);
   if (!view) return "";
-  if (!view.status) return r.refusal ? "REFUSED" : "";
+  if (!view.status) return unstatused(r)?.status ?? "";
   return plainText({ status: view.status, documentsRequired: view.documentsRequired, facts: view.facts });
 };
 
