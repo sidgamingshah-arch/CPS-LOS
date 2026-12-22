@@ -16,8 +16,8 @@ import { documents, individuals, integrity, masters, fmt } from "../api";
 import { useApp } from "../app-context";
 import { sameActor } from "../authz";
 import {
-  Button, Card, CodeSelect, DataTable, DatePicker, DeterministicBadge, Field, Fold, GateButton, HumanBadge, KeyValue, MultiFileInput, Notice,
-  RefusalNotice, Select, StatusChip, useAction, useAsync, type Col, type Tone,
+  Button, Card, CodeSelect, DataTable, DatePicker, DegradedNotice, DeterministicBadge, Field, Fold, GateButton, HumanBadge, KeyValue,
+  MultiFileInput, Notice, RefusalNotice, Select, StatusChip, useAction, useAsync, type Col, type Tone,
 } from "../ui";
 
 const MAINTAIN_ROLES = ["RM", "RM_HEAD", "ANALYST", "CREDIT_OPS", "COMPLIANCE"];
@@ -171,9 +171,11 @@ function IdvHistory({ cpId, person, policy, onChange }: { cpId: number; person: 
 
   const recordManual = () => run(async () => {
     const doc: any = await documents.storeForSubject("Individual", ref, file as File, actor);
+    // An unread report is said as unread, never as NOT_CHECKED (which means stored before the integrity checks existed)
     let report: any = null;
-    try { report = await integrity.report("counterparty", doc.id); } catch { report = null; }
-    setLastDoc({ doc, report });
+    let reportError: string | null = null;
+    try { report = await integrity.report("counterparty", doc.id); } catch (e: any) { reportError = String(e?.message || "the read failed"); }
+    setLastDoc({ doc, report, reportError });
     return individuals.idvManual(ref, doc.id, kind, actor);
   }, { success: "Manual check recorded (pending review)", conflict: (m: string) => m, reload,
     // the recorded file is not offered again: a second click would store and record it a second time
@@ -229,7 +231,9 @@ function IdvHistory({ cpId, person, policy, onChange }: { cpId: number; person: 
                 disabled={!file || !kind} consequence="a PENDING REVIEW check for a second person to decide" onClick={recordManual}>Record manual check</GateButton>
             </div>
             {lastDoc && <KeyValue items={[["Stored document", `#${lastDoc.doc?.id} ${lastDoc.doc?.filename ?? ""}`],
-              ["Integrity", <StatusChip key="i" status={lastDoc.report?.status ?? lastDoc.report?.state ?? "NOT_CHECKED"} />]]} />}
+              ["Integrity", lastDoc.report
+                ? <StatusChip key="i" status={lastDoc.report.status ?? lastDoc.report.state} />
+                : <DegradedNotice key="i" source="Integrity report" error={lastDoc.reportError}>the document's integrity could not be read and is not shown</DegradedNotice>]]} />}
           </div>
         </Fold>
         {online && (
