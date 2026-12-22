@@ -20,6 +20,8 @@ public final class DataProtectionSeeds {
     /** Theme P: the individuals register (counterparty-service) and its ID&V checks. */
     public static final String INDIVIDUALS = "INDIVIDUALS";
     public static final String INDIVIDUAL_IDV_CHECKS = "INDIVIDUAL_IDV_CHECKS";
+    /** Theme P: a person's roles on counterparties (the reason a role ended is free text about the person). */
+    public static final String INDIVIDUAL_ROLES = "INDIVIDUAL_ROLES";
 
     private DataProtectionSeeds() {
     }
@@ -29,11 +31,11 @@ public final class DataProtectionSeeds {
         out.put("CREDIT_APPRAISAL", purpose("Credit appraisal and sanction",
                 "Assessing a borrower's request: identity, ownership, financials and documents read to appraise, rate, "
                         + "price and decide the credit", List.of(COUNTERPARTY_IDENTIFIERS, BENEFICIAL_OWNERS,
-                        DEAL_DOCUMENTS, DOCUMENT_TRANSLATIONS, INDIVIDUALS, INDIVIDUAL_IDV_CHECKS), "CONSENT", true));
+                        DEAL_DOCUMENTS, DOCUMENT_TRANSLATIONS, INDIVIDUALS, INDIVIDUAL_IDV_CHECKS, INDIVIDUAL_ROLES), "CONSENT", true));
         out.put("KYC_AML", purpose("KYC / AML due diligence",
                 "Customer due diligence, beneficial-ownership identification and screening the bank is required by law "
                         + "to perform", List.of(COUNTERPARTY_IDENTIFIERS, BENEFICIAL_OWNERS, INDIVIDUALS,
-                        INDIVIDUAL_IDV_CHECKS), "LEGAL_OBLIGATION", false));
+                        INDIVIDUAL_IDV_CHECKS, INDIVIDUAL_ROLES), "LEGAL_OBLIGATION", false));
         out.put("LOAN_MONITORING", purpose("Loan monitoring and servicing",
                 "Monitoring a sanctioned facility: covenants, conduct, renewals and documents during the relationship",
                 List.of(COUNTERPARTY_IDENTIFIERS, DEAL_DOCUMENTS), "CONSENT", true));
@@ -62,6 +64,9 @@ public final class DataProtectionSeeds {
                 "ANONYMISE", kycBasis, 1825));
         out.put(INDIVIDUAL_IDV_CHECKS, rule(INDIVIDUAL_IDV_CHECKS, "Identity verification (ID&V) checks of individuals",
                 3650, "the person's last linked relationship ends (no linked counterparty is live; the check's date)",
+                "ANONYMISE", kycBasis, 1825));
+        out.put(INDIVIDUAL_ROLES, rule(INDIVIDUAL_ROLES, "Roles of individuals on counterparties",
+                3650, "the person's last linked relationship ends (no linked counterparty is live; the role's end)",
                 "ANONYMISE", kycBasis, 1825));
         return out;
     }

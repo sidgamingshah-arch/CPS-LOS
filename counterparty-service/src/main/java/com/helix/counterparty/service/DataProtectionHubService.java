@@ -58,6 +58,12 @@ public class DataProtectionHubService {
     public static final Set<String> REQUEST_TYPES = Set.of("ACCESS", "CORRECTION", "ERASURE");
     public static final Set<String> OUTCOMES = Set.of("FULFILLED", "PARTIALLY_FULFILLED", "REFUSED");
     public static final List<String> IDENTIFIER_KINDS = List.of("COUNTERPARTY_REF", "PAN", "NAME", "EMAIL", "APPLICATION_REF", "INDIVIDUAL_REF");
+    /**
+     * The identifiers an ERASURE acts on, each a subject reference the services' rows hang off: the counterparty, and
+     * (Theme P) the person in the individuals register. An erasure is assessed, planned, executed and completed over
+     * EVERY one the request names, so a person's own rows are refused or erased with their reasons, never left out.
+     */
+    public static final List<String> ERASURE_SUBJECT_KINDS = List.of("COUNTERPARTY_REF", "INDIVIDUAL_REF");
 
     private final DataProtectionService local;
     private final DataProtectionPeers peers;
@@ -445,8 +451,9 @@ public class DataProtectionHubService {
             }
         }
         if (ids.isEmpty()) throw ApiException.badRequest("at least one identifier is required (" + String.join(", ", IDENTIFIER_KINDS) + ")");
-        if ("ERASURE".equals(type) && !ids.containsKey("COUNTERPARTY_REF")) {
-            throw ApiException.badRequest("an ERASURE names the COUNTERPARTY_REF the person's data is held under");
+        if ("ERASURE".equals(type) && erasureSubjects(ids).isEmpty()) {
+            throw ApiException.badRequest("an ERASURE names the COUNTERPARTY_REF or the INDIVIDUAL_REF (or both) the "
+                    + "person's data is held under");
         }
         LocalDate received = req.receivedOn() == null || req.receivedOn().isBlank() ? LocalDate.now(ZoneOffset.UTC) : date(req.receivedOn());
         String handler = req.handler() == null || req.handler().isBlank() ? actor : req.handler().strip();
@@ -575,12 +582,19 @@ public class DataProtectionHubService {
         });
     }
 
-    /** Per service and row: ERASABLE, or REFUSED with the reason. Read-only. */
+    /**
+     * Per service, subject and row: ERASABLE, or REFUSED with the reason. Read-only. Every subject the request names
+     * ({@link #ERASURE_SUBJECT_KINDS}) is assessed in every service; each category carries the {@code subjectRef} it was
+     * assessed for. A service that cannot be read for one of them is NOT_STATED and the assessment incomplete.
+     */
     @SuppressWarnings("unchecked")
     public Map<String, Object> erasureAssessment(Long id) {
         DataSubjectRequest r = dsr(id);
         if (!"ERASURE".equals(r.getRequestType())) throw ApiException.conflict(r.getReference() + " is not an ERASURE request");
-        String subjectRef = String.valueOf(r.getIdentifiers().get("COUNTERPARTY_REF"));
+        List<String> subjects = erasureSubjects(r.getIdentifiers());
+        if (subjects.isEmpty()) {
+            throw ApiException.conflict(r.getReference() + " names no COUNTERPARTY_REF or INDIVIDUAL_REF to assess");
+        }
         List<Map<String, Object>> services = new ArrayList<>();
         int erasable = 0;
         int refused = 0;
@@ -588,38 +602,44 @@ public class DataProtectionHubService {
         for (String svc : allServices()) {
             Map<String, Object> s = new LinkedHashMap<>();
             s.put("service", svc);
-            Map<String, Object> body = null;
-            if (svc.equals(local.service())) {
-                try {
-                    body = local.erasureAssessment(subjectRef, null);
-                } catch (ApiException e) {
-                    s.put("state", "NOT_STATED");
-                    s.put("reason", e.getMessage());
+            List<Map<String, Object>> cats = new ArrayList<>();
+            List<String> failures = new ArrayList<>();
+            for (String subjectRef : subjects) {
+                Map<String, Object> body = null;
+                if (svc.equals(local.service())) {
+                    try {
+                        body = local.erasureAssessment(subjectRef, null);
+                    } catch (ApiException e) {
+                        failures.add(subjectRef + ": " + e.getMessage());
+                    }
+                } else {
+                    DataProtectionPeers.Call c = peers.get(svc, "/api/data-protection/erasure/assessment?subjectRef={s}", subjectRef);
+                    if (c.ok()) body = c.body();
+                    else failures.add(subjectRef + ": " + c.reason());
                 }
-            } else {
-                DataProtectionPeers.Call c = peers.get(svc, "/api/data-protection/erasure/assessment?subjectRef={s}", subjectRef);
-                if (c.ok()) body = c.body();
-                else {
-                    s.put("state", "NOT_STATED");
-                    s.put("reason", c.reason());
-                }
-            }
-            if (body != null) {
-                s.put("state", "READ");
-                List<Map<String, Object>> cats = (List<Map<String, Object>>) body.getOrDefault("categories", List.of());
-                s.put("categories", cats);
-                for (Map<String, Object> c : cats) {
+                if (body == null) continue;
+                for (Map<String, Object> c : (List<Map<String, Object>>) body.getOrDefault("categories", List.of())) {
+                    Map<String, Object> cat = new LinkedHashMap<>(c);
+                    cat.put("subjectRef", subjectRef);
+                    cats.add(cat);
                     erasable += num(c.get("erasable"));
                     refused += num(c.get("refused"));
                 }
+            }
+            if (failures.isEmpty()) {
+                s.put("state", "READ");
             } else {
+                s.put("state", "NOT_STATED");
+                s.put("reason", String.join("; ", failures));
                 incomplete = true;
             }
+            s.put("categories", cats);
             services.add(s);
         }
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("request", dsrView(r));
-        out.put("subjectRef", subjectRef);
+        out.put("subjectRef", subjects.get(0));
+        out.put("subjectRefs", subjects);
         out.put("services", services);
         out.put("erasable", erasable);
         out.put("refused", refused);
@@ -627,6 +647,19 @@ public class DataProtectionHubService {
         out.put("statement", "Erasure is refused, with the reason, where a legal or regulatory retention obligation or a "
                 + "legal hold applies, or where the purpose is still being served. An erasable row is anonymised only on a "
                 + "second person's approval; the audit trail is never erased.");
+        return out;
+    }
+
+    /** The subject references an ERASURE names, in {@link #ERASURE_SUBJECT_KINDS} order (blank values left out). */
+    static List<String> erasureSubjects(Map<String, Object> ids) {
+        List<String> out = new ArrayList<>();
+        if (ids == null) return out;
+        for (String kind : ERASURE_SUBJECT_KINDS) {
+            Object v = ids.get(kind);
+            if (v == null || String.valueOf(v).isBlank()) continue;
+            String ref = String.valueOf(v).strip();
+            if (out.stream().noneMatch(ref::equalsIgnoreCase)) out.add(ref);
+        }
         return out;
     }
 
@@ -641,15 +674,21 @@ public class DataProtectionHubService {
         Map<String, Object> plan = new LinkedHashMap<>();
         List<Map<String, Object>> services = new ArrayList<>();
         for (Map<String, Object> s : (List<Map<String, Object>>) assessment.get("services")) {
-            List<Map<String, Object>> items = new ArrayList<>();
+            // one plan entry per (service, subject): each service executes an erasure for ONE subject reference
+            Map<String, List<Map<String, Object>>> bySubject = new LinkedHashMap<>();
             for (Map<String, Object> c : (List<Map<String, Object>>) s.getOrDefault("categories", List.of())) {
                 List<String> ids = new ArrayList<>();
                 for (Map<String, Object> row : (List<Map<String, Object>>) c.getOrDefault("rows", List.of())) {
                     if ("ERASABLE".equals(row.get("verdict"))) ids.add(String.valueOf(row.get("id")));
                 }
-                if (!ids.isEmpty()) items.add(Map.of("dataCategory", c.get("dataCategory"), "ids", ids));
+                if (!ids.isEmpty()) {
+                    bySubject.computeIfAbsent(String.valueOf(c.get("subjectRef")), k -> new ArrayList<>())
+                            .add(Map.of("dataCategory", c.get("dataCategory"), "ids", ids));
+                }
             }
-            if (!items.isEmpty()) services.add(Map.of("service", s.get("service"), "plan", items));
+            for (Map.Entry<String, List<Map<String, Object>>> e : bySubject.entrySet()) {
+                services.add(Map.of("service", s.get("service"), "subjectRef", e.getKey(), "plan", e.getValue()));
+            }
         }
         plan.put("services", services);
         Map<String, Object> asmt = new LinkedHashMap<>(assessment);
@@ -701,13 +740,16 @@ public class DataProtectionHubService {
                     "Erasure for %s approved by %s".formatted(r.getReference(), actor), Map.of("note", note == null ? "" : note));
             return r;
         });
-        String subjectRef = String.valueOf(claimed.getIdentifiers().get("COUNTERPARTY_REF"));
+        // a plan proposed before an erasure could name a person carries no subjectRef: it was the COUNTERPARTY_REF's
+        String legacySubject = String.valueOf(claimed.getIdentifiers().get("COUNTERPARTY_REF"));
         List<Map<String, Object>> results = new ArrayList<>();
         int applied = 0;
         int refused = 0;
         for (Map<String, Object> s : (List<Map<String, Object>>) claimed.getErasurePlan().getOrDefault("services", List.of())) {
+            String subjectRef = s.get("subjectRef") == null ? legacySubject : String.valueOf(s.get("subjectRef"));
             Map<String, Object> res = executeOn(String.valueOf(s.get("service")), claimed.getReference(),
                     DataProtectionService.ERASURE, actor, subjectRef, (List<Map<String, Object>>) s.get("plan"), null);
+            res.put("subjectRef", subjectRef);
             results.add(res);
             applied += num(res.get("applied"));
             refused += num(res.get("refused"));

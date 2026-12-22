@@ -33,9 +33,22 @@ public interface PersonalDataCatalog {
      * @param subjectMatch     identifier kind (COUNTERPARTY_REF, PAN, NAME, ...) → SQL condition with ONE {@code ?}
      * @param deletable        DELETE may remove the row (false: a DELETE rule anonymises instead and says why)
      * @param note             what the category holds and why the platform keeps it
+     * @param relatedRefsSql   null, or a SELECT of {@code (dp_id, dp_ref)} pairs: further subject references a row is
+     *                         held under besides its own ({@code subjectRefSql}) — a SUBJECT legal hold naming any of them
+     *                         covers the row too (Theme P: a person's rows are held by a hold on any counterparty the
+     *                         person is or was linked to, since that relationship decides their retention)
      */
     record Category(String code, String label, String table, String idColumn, String baseWhere,
                     List<String> exportColumns, Map<String, String> anonymise, String clockSql, String eligibleWhere,
-                    String subjectRefSql, Map<String, String> subjectMatch, boolean deletable, String note) {
+                    String subjectRefSql, Map<String, String> subjectMatch, boolean deletable, String note,
+                    String relatedRefsSql) {
+
+        /** A category whose rows are held under their own subject reference only. */
+        public Category(String code, String label, String table, String idColumn, String baseWhere,
+                        List<String> exportColumns, Map<String, String> anonymise, String clockSql, String eligibleWhere,
+                        String subjectRefSql, Map<String, String> subjectMatch, boolean deletable, String note) {
+            this(code, label, table, idColumn, baseWhere, exportColumns, anonymise, clockSql, eligibleWhere, subjectRefSql,
+                    subjectMatch, deletable, note, null);
+        }
     }
 }

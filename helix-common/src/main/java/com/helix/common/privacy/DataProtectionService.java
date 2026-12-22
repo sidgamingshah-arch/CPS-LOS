@@ -185,8 +185,11 @@ public class DataProtectionService {
 
     // ------------------------------------------------------------------ the dry run
 
-    /** One row as the retention / erasure rule sees it. */
-    record Row(String id, Instant clock, String subjectRef, boolean eligible) {
+    /**
+     * One row as the retention / erasure rule sees it. {@code relatedRefs}: the further subject references the row is held
+     * under (the category's {@code relatedRefsSql}); a SUBJECT hold on any of them covers it.
+     */
+    record Row(String id, Instant clock, String subjectRef, boolean eligible, Set<String> relatedRefs) {
     }
 
     public Map<String, Object> preview(LocalDate asOf) {
@@ -254,7 +257,7 @@ public class DataProtectionService {
                 notDue++;
                 continue;
             }
-            if (heldBy(policy.holds(), c.code(), r.subjectRef()) != null) {
+            if (heldBy(policy.holds(), c.code(), r) != null) {
                 held.add(r.id());
                 continue;
             }
@@ -309,7 +312,7 @@ public class DataProtectionService {
 
     /** {verdict, reason} for erasing one row of a subject. */
     String[] erasureVerdict(PersonalDataCatalog.Category c, Policy policy, Row r, LocalDate on) {
-        DataProtection.Hold hold = heldBy(policy.holds(), c.code(), r.subjectRef());
+        DataProtection.Hold hold = heldBy(policy.holds(), c.code(), r);
         if (hold != null) {
             return new String[]{"REFUSED_LEGAL_HOLD", "Under legal hold " + hold.id() + " (" + hold.matter() + "): " + hold.reason()};
         }
@@ -387,7 +390,7 @@ public class DataProtectionService {
                         else if (r.clock() == null) why = "the retention clock is not stated";
                         else if (r.clock().plus(rule.retainForDays(), ChronoUnit.DAYS).isAfter(cut)) why = "the retention period has not passed";
                         else {
-                            DataProtection.Hold hold = heldBy(policy.holds(), c.code(), r.subjectRef());
+                            DataProtection.Hold hold = heldBy(policy.holds(), c.code(), r);
                             if (hold != null) why = "under legal hold " + hold.id() + " (" + hold.matter() + ")";
                         }
                     } else {
@@ -505,19 +508,40 @@ public class DataProtectionService {
         String sql = "SELECT " + c.idColumn() + " AS dp_id, (" + clock + ") AS dp_clock, (" + subject + ") AS dp_subject, ("
                 + eligible + ") AS dp_eligible FROM " + c.table() + where(c.baseWhere(), null) + " ORDER BY " + c.idColumn()
                 + " LIMIT " + MAX_ROWS;
+        Map<String, Set<String>> related = new LinkedHashMap<>();
+        if (c.relatedRefsSql() != null && !c.relatedRefsSql().isBlank()) {
+            for (Map<String, Object> r : db().queryForList(c.relatedRefsSql())) {
+                Object ref = r.get("dp_ref");
+                if (ref == null || String.valueOf(ref).isBlank()) continue;
+                related.computeIfAbsent(String.valueOf(r.get("dp_id")), k -> new HashSet<>()).add(String.valueOf(ref).strip());
+            }
+        }
         List<Row> out = new ArrayList<>();
         for (Map<String, Object> r : db().queryForList(sql)) {
             Object el = r.get("dp_eligible");
             boolean eligibleRow = el instanceof Number n ? n.intValue() == 1 : "1".equals(String.valueOf(el))
                     || Boolean.TRUE.equals(el);
-            out.add(new Row(String.valueOf(r.get("dp_id")), DataProtection.instant(r.get("dp_clock")),
-                    r.get("dp_subject") == null ? null : String.valueOf(r.get("dp_subject")), eligibleRow));
+            String id = String.valueOf(r.get("dp_id"));
+            out.add(new Row(id, DataProtection.instant(r.get("dp_clock")),
+                    r.get("dp_subject") == null ? null : String.valueOf(r.get("dp_subject")), eligibleRow,
+                    related.getOrDefault(id, Set.of())));
         }
         return out;
     }
 
     static DataProtection.Hold heldBy(Collection<DataProtection.Hold> holds, String category, String subjectRef) {
         for (DataProtection.Hold h : holds) if (h.covers(category, subjectRef)) return h;
+        return null;
+    }
+
+    /** The hold covering a row: one on its category, its own subject, or any subject it is also held under. */
+    static DataProtection.Hold heldBy(Collection<DataProtection.Hold> holds, String category, Row r) {
+        DataProtection.Hold own = heldBy(holds, category, r.subjectRef());
+        if (own != null) return own;
+        for (String ref : r.relatedRefs()) {
+            DataProtection.Hold h = heldBy(holds, category, ref);
+            if (h != null) return h;
+        }
         return null;
     }
 
