@@ -23,6 +23,7 @@ With HELIX_I18N_UI=1 it also runs the browser suite frontend/e2e/arabic_rtl_ui.m
 """
 import json
 import os
+import re
 import sqlite3
 import subprocess
 import sys
@@ -36,6 +37,8 @@ from _knowledge_harness import call, check, must, msg, SUF, q  # noqa: E402
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DATA = os.environ.get("HELIX_DATA_DIR") or os.path.join(ROOT, "data")
 MAKER, CHECKER = "o.maker.cfg", "o.checker.cfg"
+PROBE_LANG = "zz"   # a probe LANGUAGE (no ISO 639-1 language has this code): authored, then retired, in section 3b
+TOKEN = re.compile(r"\{\{\s*([a-zA-Z0-9_.]+)\s*}}")   # NotificationService's placeholder rule
 ARABIC_GRADE_TEXT = "لا يتوافق التقييم الائتماني مع مستوى المخاطر الذي يقبله البنك حاليًا لهذا المنتج."
 
 
@@ -60,6 +63,41 @@ def refused(label, type_, key, payload, want=400, needle=None):
 def active(type_):
     st, rows = call("GET", f"/config/api/masters/{type_}")
     return [r for r in (rows if st == 200 and isinstance(rows, list) else []) if r.get("status", "ACTIVE") == "ACTIVE"]
+
+
+def render(text, values):
+    """A template as NotificationService renders it ({{ var }}, whitespace allowed), or None when it names a variable
+    the caller does not predict."""
+    text = str(text or "")
+    if any(m.group(1) not in values for m in TOKEN.finditer(text)):
+        return None
+    return TOKEN.sub(lambda m: str(values[m.group(1)]), text)
+
+
+def template(key):
+    """The ACTIVE default-jurisdiction EMAIL_TEMPLATE payload of `key` (the one a notice for this stack resolves)."""
+    for r in active("EMAIL_TEMPLATE"):
+        if r.get("recordKey") == key and not r.get("jurisdiction"):
+            return r.get("payload") or {}
+    return {}
+
+
+def reason_text(code, lang=None):
+    """A DECLINE_REASON's customer text as governed now: customerTexts.<lang>, or customerText with no lang."""
+    st, r = call("GET", f"/config/api/masters/DECLINE_REASON/{q(code)}")
+    p = (r.get("payload") or {}) if st == 200 and isinstance(r, dict) else {}
+    return (p.get("customerTexts") or {}).get(lang) if lang else p.get("customerText")
+
+
+def rendered_as(mail, key, values):
+    """(ok, detail): one mail whose subject and body EQUAL template `key` rendered with `values`, byte for byte."""
+    tpl = template(key)
+    want = [render(tpl.get("subject"), values), render(tpl.get("body"), values)]
+    if len(mail) != 1:
+        return False, {"mails": [(n.get("templateKey"), n.get("renderedSubject")) for n in mail], "want": want}
+    got = [mail[0].get("renderedSubject"), mail[0].get("renderedBody")]
+    return None not in want and got == want and mail[0].get("templateKey") == key, \
+        {"templateKey": mail[0].get("templateKey"), "got": got, "want": want}
 
 
 def notices(ref):
@@ -273,17 +311,22 @@ def notices_section():
     cpE = H.make_cp("OEn", "rm.user")
     author("APPLICANT_CHANNEL_PREFERENCE", cpE["reference"],
            {"channels": ["EMAIL"], "email": f"en.{SUF}@applicant.invalid", "active": True})
-    time.sleep(11)   # the notice reader's master cache (10 s) sees the new preferences
+    # A reason code with NO Arabic text (customerText only): what an upgraded deployment's codes look like until a
+    # person authors their customerTexts.
+    noar = f"DR_O_NOAR_{SUF}"
+    noar_text = f"The application falls outside a probe criterion of this product ({SUF})."
+    author("DECLINE_REASON", noar, {"label": f"Theme O probe with no Arabic text {SUF}", "customerText": noar_text,
+                                    "active": True})
+    time.sleep(11)   # the notice reader's master cache (10 s) sees the new preferences and the new code
 
     refA = H.make_deal(cpA)
     before = figures(refA)
     decide(refA, "APPROVE", "Within appetite.")
     rows = wait_notice(refA, "LIFECYCLE_APPROVED")
     mail = applicant(outbox(refA, "LIFECYCLE_APPROVED"))
-    check("APPROVED: one applicant e-mail through LIFECYCLE_APPROVED_APPLICANT_AR, in Arabic",
-          len(mail) == 1 and mail[0].get("templateKey") == "LIFECYCLE_APPROVED_APPLICANT_AR"
-          and arabic(mail[0].get("renderedBody")) and refA in str(mail[0].get("renderedSubject")),
-          [(n.get("templateKey"), n.get("renderedSubject")) for n in mail])
+    ok, det = rendered_as(mail, "LIFECYCLE_APPROVED_APPLICANT_AR", {"reference": refA})
+    check("APPROVED: one applicant e-mail through LIFECYCLE_APPROVED_APPLICANT_AR, its subject and body the Arabic"
+          " template rendered with the reference, byte for byte", ok and arabic(mail[0].get("renderedBody")), det)
     check("...the notice row says the language it used", rows and "language: ar" in str(rows[0].get("applicantOutcome")),
           rows[:1])
     inn = internal(outbox(refA, "LIFECYCLE_APPROVED"))
@@ -298,12 +341,30 @@ def notices_section():
     decide(refD, "DECLINE", "Grade below appetite.", reason_code="DR_GRADE_BELOW_APPETITE")
     rows = wait_notice(refD, "LIFECYCLE_DECLINED")
     mail = applicant(outbox(refD, "LIFECYCLE_DECLINED"))
-    check("DECLINED with a reason code: the _AR template, carrying the reason's customerTexts.ar",
-          len(mail) == 1 and mail[0].get("templateKey") == "LIFECYCLE_DECLINED_APPLICANT_AR"
-          and ARABIC_GRADE_TEXT.rstrip(".") in str(mail[0].get("renderedBody")),
-          [(n.get("templateKey"), n.get("renderedBody")) for n in mail])
-    check("...and never the English customer text", mail and "risk appetite" not in str(mail[0].get("renderedBody")))
+    ar_text = reason_text("DR_GRADE_BELOW_APPETITE", "ar")
+    ok, det = rendered_as(mail, "LIFECYCLE_DECLINED_APPLICANT_AR", {"reference": refD, "customerReasonText": ar_text})
+    check("DECLINED with a reason code: one applicant e-mail through LIFECYCLE_DECLINED_APPLICANT_AR, subject and body"
+          " EQUAL to the Arabic template rendered with the reason's customerTexts.ar and the reference, byte for byte",
+          ok and bool(ar_text), det)
+    en_text = reason_text("DR_GRADE_BELOW_APPETITE")
+    check("...and never the English customer text", mail and en_text and en_text.rstrip(".") not in
+          str(mail[0].get("renderedSubject")) + str(mail[0].get("renderedBody")), en_text)
     check("...the decline moved no figure of record", figures(refD) == before)
+
+    refN = H.make_deal(cpA)
+    decide(refN, "DECLINE", "Outside a probe criterion.", reason_code=noar)
+    rows = wait_notice(refN, "LIFECYCLE_DECLINED")
+    mail = applicant(outbox(refN, "LIFECYCLE_DECLINED"))
+    ok, det = rendered_as(mail, "LIFECYCLE_DECLINED_APPLICANT", {"reference": refN, "customerReasonText": noar_text})
+    check("DECLINED with a reason code that has NO Arabic text: exactly one applicant e-mail, in the default language"
+          " (LIFECYCLE_DECLINED_APPLICANT with the code's English customerText, byte for byte — never the _AR template"
+          " with English inside)", ok, det)
+    check("...the row says it fell back, naming the code that has no customerTexts.ar", rows
+          and f"language fallback: no customerTexts.ar on {noar}" in str(rows[0].get("applicantOutcome")), rows[:1])
+    stamp = [e for e in H.audit("decision", (rows[0].get("subjectType") if rows else "CreditDecision"), refN)
+             if e.get("eventType") == "LIFECYCLE_NOTICE_LANGUAGE_FALLBACK"]
+    check("...and ONE LIFECYCLE_NOTICE_LANGUAGE_FALLBACK, stamped by the engine", len(stamp) == 1
+          and str(stamp[0].get("actorType")) == "SYSTEM", stamp)
 
     refF = H.make_deal(cpA)
     decide(refF, "DECLINE", "Outside appetite.")
@@ -332,7 +393,10 @@ def notices_section():
         call("POST", "/decision/api/notifications/lifecycle-notices/sweep", actor="o.ops")
     check("two re-sweeps send nothing twice (one applicant leg per decision)",
           len(applicant(outbox(refA, "LIFECYCLE_APPROVED"))) == 1 and len(applicant(outbox(refD, "LIFECYCLE_DECLINED"))) == 1
+          and len(applicant(outbox(refN, "LIFECYCLE_DECLINED"))) == 1
           and len(applicant(outbox(refF, "LIFECYCLE_DECLINED"))) == 1)
+    author("DECLINE_REASON", noar, {"label": f"Theme O probe with no Arabic text {SUF}", "customerText": noar_text,
+                                    "active": False})   # retire the probe code
 
 
 # ---------------------------------------------------------------- 6. H.4 release in Arabic
@@ -364,10 +428,10 @@ def automated_section():
             if mail:
                 break
             time.sleep(0.5)
-        check("one applicant notice, through LIFECYCLE_DECLINED_APPLICANT_AR, carrying the Arabic reason text",
-              len(mail) == 1 and mail[0].get("templateKey") == "LIFECYCLE_DECLINED_APPLICANT_AR"
-              and ARABIC_GRADE_TEXT.rstrip(".") in str(mail[0].get("renderedBody")),
-              [(n.get("templateKey"), n.get("renderedBody")) for n in mail])
+        ar_text = reason_text("DR_PD_ABOVE_APPETITE", "ar")   # the pack's decline rule names this code
+        ok, det = rendered_as(mail, "LIFECYCLE_DECLINED_APPLICANT_AR", {"reference": ref, "customerReasonText": ar_text})
+        check("one applicant notice, through LIFECYCLE_DECLINED_APPLICANT_AR, its subject and body the Arabic template"
+              " rendered with the code's customerTexts.ar and the reference, byte for byte", ok and bool(ar_text), det)
         check("the release moved no figure of record", figures(ref) == before)
     finally:
         off = AO.activate(AO.policy(mode="OFF"), "restore OFF")
