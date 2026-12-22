@@ -659,7 +659,11 @@ public class ChannelDecisionService {
         String jurisdiction = null;
         try {
             CreditInputsDto ci = upstream.creditInputs(ref);
-            facts.add(String.valueOf(ci));
+            // The counterparty's name is left out: it does not drive the lane, and the key stays free of personal data.
+            facts.add(ci == null ? "null" : String.valueOf(new CreditInputsDto(ci.applicationReference(), null,
+                    ci.jurisdiction(), ci.segment(), ci.facilityType(), ci.requestedAmount(), ci.currency(),
+                    ci.tenorMonths(), ci.ratios(), ci.spreadConfirmed(), ci.counterpartyRef(), ci.sector(),
+                    ci.scheme())));
             jurisdiction = ci == null ? null : ci.jurisdiction();
             boolean conf = ci != null && Boolean.TRUE.equals(ci.spreadConfirmed());
             items.add(item("SPREAD_CONFIRMED", conf, ciPath, conf ? "the spread is confirmed"
