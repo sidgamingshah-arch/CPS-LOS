@@ -55,6 +55,7 @@ A name shared by several classes (e.g. `risk.config`) is one override key for al
 
 | Client | Read timeout | Why |
 |---|---|---|
+| `config.decision-preview` | 30 s — client default [code] | the automated-decision impact preview re-evaluates the decision memory and reads later performance |
 | `config.risk-preview` | 20 s — client default [code] | the calibration impact preview re-rates the jurisdiction's book |
 | `counterparty.privacy-peer` | 60 s — client default [code] | a retention sweep / erasure executes on every row of the peer service, each re-checked |
 | `decision.aicam` | 60 s — `helix.aicam.read-timeout-seconds` (default) [seconds] | AI CAM drafts / exports the memo narrative with model calls; a run can take a minute |
@@ -68,13 +69,14 @@ A name shared by several classes (e.g. `risk.config`) is one override key for al
 | `origination.ocr-http` | 120 s — client default [code] | an OCR service reads every page of a scanned document before it answers |
 | `risk.autoscoring` | 180 s — `helix.autoscoring.read-timeout-seconds` (default) [seconds] | with a live model the Auto-scoring module makes one model call per qualitative question |
 
-## Clients (153 construction sites, 127 names)
+## Clients (158 construction sites, 132 names)
 
 Values are those applied when nothing overrides them (levels 2-5 above).
 
 | Client | Module | File | Transport | Connect | Read |
 |---|---|---|---|---|---|
 | `config.autoscoring` | config-service | `com/helix/config/client/AutoscoringClient.java` | JDK | 3 s — client default [code] | 15 s — client default [code] |
+| `config.decision-preview` | config-service | `com/helix/config/client/DecisionPreviewClient.java` | JDK | 3 s — client default [code] | 30 s — client default [code] |
 | `config.limit-fx` | config-service | `com/helix/config/client/LimitFxClient.java` | JDK | 3 s — client default [code] | 10 s — client default [code] |
 | `config.risk-preview` | config-service | `com/helix/config/client/RiskPreviewClient.java` | JDK | 3 s — client default [code] | 20 s — client default [code] |
 | `copilot.config` | copilot-service | `com/helix/copilot/client/CopilotUpstreamClient.java` | JDK | 5 s — service default [`helix.http.*`: Duration, bare number = ms] | 30 s — service default [`helix.http.*`: Duration, bare number = ms] |
@@ -104,6 +106,10 @@ Values are those applied when nothing overrides them (levels 2-5 above).
 | `decision.auto-decision.config` | decision-service | `com/helix/decision/service/AutoDecisionService.java` | JDK | 3 s — client default [code] | 8 s — client default [code] |
 | `decision.auto-decision.counterparty` | decision-service | `com/helix/decision/service/AutoDecisionService.java` | JDK | 3 s — client default [code] | 8 s — client default [code] |
 | `decision.auto-decision.portfolio` | decision-service | `com/helix/decision/service/AutoDecisionService.java` | JDK | 3 s — client default [code] | 8 s — client default [code] |
+| `decision.auto-preview.config` | decision-service | `com/helix/decision/service/AutoDecisionPreviewService.java` | JDK | 3 s — client default [code] | 8 s — client default [code] |
+| `decision.auto-preview.portfolio` | decision-service | `com/helix/decision/service/AutoDecisionPreviewService.java` | JDK | 3 s — client default [code] | 8 s — client default [code] |
+| `decision.auto-reversal.config` | decision-service | `com/helix/decision/service/AutoDecisionReversalService.java` | JDK | 3 s — client default [code] | 8 s — client default [code] |
+| `decision.auto-reversal.counterparty` | decision-service | `com/helix/decision/service/AutoDecisionReversalService.java` | JDK | 3 s — client default [code] | 8 s — client default [code] |
 | `decision.case-read.counterparty` | decision-service | `com/helix/decision/client/CaseReadClient.java` | JDK | 3 s — client default [code] | 10 s — client default [code] |
 | `decision.case-read.limit` | decision-service | `com/helix/decision/client/CaseReadClient.java` | JDK | 3 s — client default [code] | 10 s — client default [code] |
 | `decision.case-read.origination` | decision-service | `com/helix/decision/client/CaseReadClient.java` | JDK | 3 s — client default [code] | 10 s — client default [code] |
