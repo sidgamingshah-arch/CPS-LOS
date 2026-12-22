@@ -54,10 +54,30 @@ def author(type_, key, payload):
 
 def refused(label, type_, key, payload, want=400, needle=None):
     st, b = submit(type_, key, payload)
-    ok = st == want and (needle is None or needle.lower() in msg(b).lower())
-    check(f"{type_}: {label} is {want}" + (f" ({needle})" if needle else ""), ok, (st, msg(b)[:300]))
+    # The refusal names the record it refuses: "<TYPE> '<key>': <why>" (every validator's prefix).
+    named = f"{type_} '{key}'" in msg(b)
+    ok = st == want and named and (needle is None or needle.lower() in msg(b).lower())
+    check(f"{type_}: {label} is {want}, naming the record" + (f" ({needle})" if needle else ""), ok, (st, msg(b)[:300]))
     if st == 200 and isinstance(b, dict) and b.get("id"):
         call("POST", f"/config/api/masters/records/{b['id']}/reject", {"reason": "test record"}, actor=CHECKER)
+
+
+def pending_ids():
+    st, rows = call("GET", "/config/api/masters/queue/pending")
+    return {r.get("id") for r in (rows if st == 200 and isinstance(rows, list) else [])}
+
+
+def self_approval_refused(type_, key, payload):
+    """Maker ≠ checker: the maker approving their own (valid) record is 403 and it stays PENDING; then rejected."""
+    st, rec = submit(type_, key, payload)
+    if not (st == 200 and isinstance(rec, dict) and rec.get("id")):
+        check(f"{type_}: a well-formed record is accepted for approval (to try a self-approval)", False, (st, msg(rec)[:300]))
+        return
+    st2, b = call("POST", f"/config/api/masters/records/{rec['id']}/approve", actor=MAKER)
+    still = rec["id"] in pending_ids()
+    check(f"{type_}: the maker approving their own record is 403 and it stays PENDING", st2 == 403 and still,
+          (st2, msg(b)[:200], still))
+    call("POST", f"/config/api/masters/records/{rec['id']}/reject", {"reason": "test record"}, actor=CHECKER)
 
 
 def active(type_):
@@ -181,6 +201,7 @@ def languages_section():
     refused("a second active default", "LANGUAGE", "fr", dict(base, default=True), needle="default")
     refused("retiring the default", "LANGUAGE", "en", dict(langs.get("en") or {}, active=False), needle="default")
     refused("a default that is not active", "LANGUAGE", "fr", dict(base, default=True, active=False), needle="default")
+    self_approval_refused("LANGUAGE", PROBE_LANG, dict(base, label="Probe", nativeLabel="Probe", active=False))
 
 
 # ---------------------------------------------------------------- 2. UI_TRANSLATION
@@ -232,6 +253,8 @@ def wording_section():
             dict(good, body="أعيد طلبكم {{reference}} {{rationale}}"), needle="rationale")
     refused("an applicant template for a language that is not active", "EMAIL_TEMPLATE",
             "LIFECYCLE_APPROVED_APPLICANT_FR", dict(good))
+    self_approval_refused("EMAIL_TEMPLATE", "LIFECYCLE_RETURNED_APPLICANT_AR",
+                          dict(good, body="أعيد طلبكم {{reference}} لاستكمال بعض المعلومات."))
     reasons = {r["recordKey"]: r["payload"] for r in active("DECLINE_REASON")}
     g = reasons.get("DR_GRADE_BELOW_APPETITE") or {}
     check("the seeded decline reasons carry customerTexts.ar in Arabic",
@@ -247,6 +270,7 @@ def wording_section():
             dict(base, customerTexts={"ar": "<i>سبب</i>"}))
     refused("customerTexts keyed by something that is not a language code", "DECLINE_REASON", f"DR_PROBE_{SUF}",
             dict(base, customerTexts={"arabic": "سبب"}))
+    self_approval_refused("DECLINE_REASON", f"DR_PROBE_{SUF}", dict(base, customerTexts={"ar": "سبب تجريبي"}))
     refused("a channel preference naming an inactive language", "APPLICANT_CHANNEL_PREFERENCE", f"CP-PROBE-{SUF}",
             {"channels": ["EMAIL"], "email": "x@applicant.invalid", "language": "fr", "active": True})
 
