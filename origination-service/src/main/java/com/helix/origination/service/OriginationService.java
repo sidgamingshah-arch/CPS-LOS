@@ -77,6 +77,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.client.RestClient;
@@ -396,6 +397,9 @@ public class OriginationService {
         }
         // Best-effort lifecycle materialisation in workflow-service. Outage / mismatched
         // pack must never break origination — the WorkflowClient swallows + logs.
+        // Review fix (a-correctness-6): only once the application has COMMITTED. Writes follow this in the caller's
+        // transaction (the intake's documents, its row and guard, the duplicate notice below); materialising inside it
+        // left an ACTIVE workflow instance for a deal reference that a later failure rolled back.
         if (workflow != null) {
             Map<String, Object> facts = new java.util.LinkedHashMap<>();
             facts.put("facilityType", saved.getFacilityType());
@@ -403,8 +407,19 @@ public class OriginationService {
             facts.put("currency", saved.getCurrency());
             if (saved.getSector() != null) facts.put("sector", saved.getSector());
             if (saved.getScheme() != null) facts.put("scheme", saved.getScheme());
-            workflow.materialise(saved.getReference(), req.jurisdiction(), req.segment(), actor, facts,
+            String reference = saved.getReference();
+            Runnable materialise = () -> workflow.materialise(reference, req.jurisdiction(), req.segment(), actor, facts,
                     "system.origination-service");
+            if (TransactionSynchronizationManager.isSynchronizationActive()) {
+                TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                    @Override
+                    public void afterCommit() {
+                        materialise.run();
+                    }
+                });
+            } else {
+                materialise.run();
+            }
         }
         // Theme I: the same counterparty already has an open application under another (or an unstated) channel — one
         // internal notice per pair to the RM of record (the channel is never told). Recorded in this transaction.
