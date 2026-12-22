@@ -53,14 +53,18 @@ public class AutomatedDeclineNoticeGate implements ApplicantNoticeGate {
     private final CreditDecisionRepository decisions;
     private final AutoDecisionReversalRepository reversals;
     private final ObjectProvider<NoticeMasterReader> masters;
+    /** The decided notice rows (lazy: the notice service holds this gate in its own list of gates). */
+    private final ObjectProvider<com.helix.common.notify.LifecycleNoticeService> notices;
 
     public AutomatedDeclineNoticeGate(ApplicantNoticeReleaseRepository releases, CreditDecisionRepository decisions,
                                       AutoDecisionReversalRepository reversals,
-                                      ObjectProvider<NoticeMasterReader> masters) {
+                                      ObjectProvider<NoticeMasterReader> masters,
+                                      ObjectProvider<com.helix.common.notify.LifecycleNoticeService> notices) {
         this.releases = releases;
         this.decisions = decisions;
         this.reversals = reversals;
         this.masters = masters;
+        this.notices = notices;
     }
 
     @Override
@@ -78,14 +82,36 @@ public class AutomatedDeclineNoticeGate implements ApplicantNoticeGate {
     /**
      * BDB week 3, lane b — the full verdict for one credit decision: the reason {@link #holdReason} would give its
      * decided notice's applicant leg, or null when that leg is not held. It combines {@link #holdsApplicantLeg}, the
-     * under-review state, the release record and the route flag (read for the decision's own event type on the default
-     * route, since a decision row states no jurisdiction). An unreadable route throws (fail closed).
+     * under-review state, the release record and the route flag, read for the decision's own event type and — review
+     * b-governance-3 — the jurisdiction of the decision's OWN decided notice row (dedupe {@code decision:<id>}), the very
+     * input {@link #holdReason} reads, so a jurisdiction-specific {@code holdApplicantWhenAutomated} resolves the same
+     * record for both. (A decision row states no jurisdiction of its own; with no notice row recorded the route's
+     * default record is read, as for a notice that states none.) Fail closed: when the notice row or the route cannot
+     * be read the leg is answered HELD, with the reason.
      */
     public String applicantHoldReason(CreditDecision d) {
         if (d == null || d.getId() == null || !"DECIDED".equals(d.getStatus())) return null;
         String event = eventOf(d.getOutcome());
         if (event == null || !AutoDecisionService.MODE_AUTOMATED.equals(d.getDecisionMode())) return null;
-        return verdict(d.getApplicationReference(), d.getId(), d.getDecisionMode(), d.getOutcome(), event, null);
+        try {
+            LifecycleNotice row = decidedNotice(d.getApplicationReference(), d.getId());
+            return verdict(d.getApplicationReference(), d.getId(), d.getDecisionMode(), d.getOutcome(),
+                    row == null ? event : row.getEventType(), row == null ? null : row.getJurisdiction());
+        } catch (RuntimeException e) {
+            return "whether the applicant's notice of automated decision #" + d.getId() + " is held cannot be decided ("
+                    + (e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage())
+                    + "), so it is treated as held";
+        }
+    }
+
+    /** The decided notice row of automated decision {@code decisionId} (dedupe {@code decision:<id>}), or null. */
+    LifecycleNotice decidedNotice(String reference, Long decisionId) {
+        com.helix.common.notify.LifecycleNoticeService ns = notices == null ? null : notices.getIfAvailable();
+        if (ns == null) return null;
+        for (LifecycleNotice n : ns.forSubject(reference)) {
+            if (HELD_EVENTS.contains(n.getEventType()) && ("decision:" + decisionId).equals(n.getDedupeKey())) return n;
+        }
+        return null;
     }
 
     private String verdict(String reference, Long decisionId, String mode, String outcome, String event,

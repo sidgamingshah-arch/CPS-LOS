@@ -333,7 +333,7 @@ public class AutoDecisionReversalService {
         // an automated approval goes to people naming nothing) — the gate's one rule, read under the route lock.
         CreditDecision later = noticeGate.laterDecision(reference, a.getId());
         if (later != null) {
-            throw ApiException.conflict("DECISION_SUPERSEDED: the automated decline #" + a.getId() + " of "
+            throw ApiException.conflict("DECISION_SUPERSEDED: the automated " + noun(a) + " #" + a.getId() + " of "
                     + reference + " " + AutomatedDeclineNoticeGate.laterClause(a.getId(), later) + "; its"
                     + " notice is not released to the applicant. Nothing was recorded");
         }
@@ -348,8 +348,8 @@ public class AutoDecisionReversalService {
                     continue;
                 }
                 throw ApiException.conflict("REVERSAL_IN_PROGRESS: the " + r.getKind().toLowerCase(Locale.ROOT) + " #"
-                        + r.getId() + " of automated decline #" + a.getId() + " is being routed; the applicant's notice"
-                        + " is not released while the decline may be superseded. Nothing was recorded");
+                        + r.getId() + " of automated " + noun(a) + " #" + a.getId() + " is being routed; the applicant's"
+                        + " notice is not released while the " + noun(a) + " may be superseded. Nothing was recorded");
             }
         }
         Pinned pinned = pinnedPack(a);
@@ -384,7 +384,7 @@ public class AutoDecisionReversalService {
             d.put("releaseId", row.getId());
             if (retry) d.put("retryOf", prior.getOutcome() == null ? "an unfinished release" : prior.getOutcome());
             audit.human(actor, "APPLICANT_NOTICE_RELEASED", "Application", reference,
-                    "Applicant notice of automated decline #%d released by %s%s: %s".formatted(a.getId(), actor,
+                    "Applicant notice of automated %s #%d released by %s%s: %s".formatted(noun(a), a.getId(), actor,
                             retry ? " (retry)" : "", reason), d);
             return row;
         });
@@ -394,7 +394,7 @@ public class AutoDecisionReversalService {
         LifecycleNotice notice = declineNotice(reference, a.getId()).notice();
         if (notice == null) {
             sent.put("outcome", "NO_NOTICE");
-            sent.put("reason", ns == null ? "lifecycle notices are not configured" : "no decline notice is recorded yet;"
+            sent.put("reason", ns == null ? "lifecycle notices are not configured" : "no " + noun(a) + " notice is recorded yet;"
                     + " its delivery sends the applicant legs (the release is recorded)");
         } else {
             try {
@@ -406,7 +406,7 @@ public class AutoDecisionReversalService {
                     r.setOutcome(trimTo("FAILED: " + why, 400));
                     releases.save(r);
                 });
-                throw new ApiException(HttpStatus.BAD_GATEWAY, "The release of automated decline #" + a.getId()
+                throw new ApiException(HttpStatus.BAD_GATEWAY, "The release of automated " + noun(a) + " #" + a.getId()
                         + "'s applicant notice is recorded, but the notice could not be sent (" + why + "). The legs stay"
                         + " held; release it again to retry");
             }
@@ -556,6 +556,17 @@ public class AutoDecisionReversalService {
             out.put("appeal", readinessOf(() -> appealPrecheck(reference, auto, actor)));
         }
         out.put("release", readinessOf(() -> releasePrecheck(reference, actor)));
+        // Review b-governance-3: the hold verdict of the latest automated decision's applicant leg, as the notice gate
+        // gives it (AutomatedDeclineNoticeGate#applicantHoldReason, the predicate a channel status reads), so a screen
+        // or a suite can compare it with the notice row. Additive; read-only.
+        if (lastAuto != null) {
+            String hold = noticeGate.applicantHoldReason(lastAuto);
+            Map<String, Object> h = new LinkedHashMap<>();
+            h.put("decisionId", lastAuto.getId());
+            h.put("held", hold != null);
+            h.put("reason", hold);
+            out.put("applicantHold", h);
+        }
         return out;
     }
 
@@ -577,6 +588,11 @@ public class AutoDecisionReversalService {
         return d != null && "DECIDED".equals(d.getStatus()) && AutoDecisionService.MODE_AUTOMATED.equals(d.getDecisionMode())
                 && (DecisionOutcome.APPROVE.name().equals(d.getOutcome())
                 || DecisionOutcome.CONDITIONAL_APPROVE.name().equals(d.getOutcome()));
+    }
+
+    /** Review b-governance-4: the noun a person reads for an automated decision — "approval" or "decline". */
+    static String noun(CreditDecision d) {
+        return isAutomatedApproval(d) ? "approval" : "decline";
     }
 
     static boolean isAutomatedDecision(CreditDecision d) {
@@ -798,9 +814,14 @@ public class AutoDecisionReversalService {
         String kind = rev.getKind().toLowerCase(Locale.ROOT);
         String said = token == null ? "no workflow delivery was made" : token;
         boolean refused = token != null && token.startsWith("REFUSED");
-        String why = (refused ? "workflow-service refused to reopen the lifecycle that automated decline #"
-                : "the lifecycle that automated decline #") + auto.getId()
-                + (refused ? " ended (" : " ended could not be reopened in workflow-service (") + said + ")";
+        // Review b-governance-4: an approval ended no lifecycle — it closed APPROVAL, which the reversal re-arms.
+        String why = isAutomatedApproval(auto)
+                ? (refused ? "workflow-service refused to re-arm the APPROVAL stage that automated approval #"
+                    : "the APPROVAL stage that automated approval #") + auto.getId()
+                    + (refused ? " closed (" : " closed could not be re-armed in workflow-service (") + said + ")"
+                : (refused ? "workflow-service refused to reopen the lifecycle that automated decline #"
+                    : "the lifecycle that automated decline #") + auto.getId()
+                    + (refused ? " ended (" : " ended could not be reopened in workflow-service (") + said + ")";
         Map<String, Object> extra = new LinkedHashMap<>();
         extra.put("stage", "WORKFLOW_REOPEN");
         extra.put("workflow", said);
@@ -1274,7 +1295,7 @@ public class AutoDecisionReversalService {
         if (auto == null) throw ApiException.conflict("There is no automated decline or approval on this case");
         CreditDecision later = noticeGate.laterDecision(reference, auto.getId());
         if (later != null) {
-            throw ApiException.conflict("The automated decline #" + auto.getId() + " "
+            throw ApiException.conflict("The automated " + noun(auto) + " #" + auto.getId() + " "
                     + AutomatedDeclineNoticeGate.laterClause(auto.getId(), later));
         }
         Long id = auto.getId();
@@ -1282,7 +1303,7 @@ public class AutoDecisionReversalService {
         for (AutoDecisionReversal r : inFlight == null ? List.<AutoDecisionReversal>of() : inFlight) {
             if ("OPEN".equals(r.getStatus()) && !abandoned(r)) {
                 throw ApiException.conflict("The " + r.getKind().toLowerCase(Locale.ROOT) + " #" + r.getId()
-                        + " of this automated decline is being routed");
+                        + " of this automated " + noun(auto) + " is being routed");
             }
         }
         ApplicantNoticeRelease prior = tx.execute(s -> releases.findByDecisionId(id).orElse(null));
