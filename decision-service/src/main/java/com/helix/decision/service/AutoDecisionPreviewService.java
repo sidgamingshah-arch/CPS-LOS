@@ -57,7 +57,10 @@ import java.util.function.Supplier;
  *       its routing basis, and the facility types of the facility lines the route counted (as routing's own deal facts
  *       read them: every type, so a mixed deal falls outside a scope naming only one);</li>
  *   <li>from origination's credit inputs (the application's own fields, set at creation): scheme, sector, facility
- *       type, tenor, jurisdiction, and the confirmed spread's ratios (financials are locked once a deal is routed);</li>
+ *       type, jurisdiction, and the confirmed spread's ratios (financials are locked once a deal is routed); the tenor
+ *       is the live lane's own — the longest facility / sublimit tenor of record in origination's deal envelope
+ *       ({@code AutoDecisionService.dealTenorMonths}; the structure is locked once a deal is routed), not stated when
+ *       the envelope cannot be read;</li>
  *   <li>from risk-service: the PD, only while the rating of record is shown to be the one the decision was routed on
  *       (same grade, same lane, and computed no later than the routing — or, in the bank's rating-system lane, the same
  *       external rating and authorisation).</li>
@@ -688,7 +691,21 @@ public class AutoDecisionPreviewService {
             scheme = in.scheme();
             sector = in.sector();
             jurisdiction = in.jurisdiction();
-            facts.put("deal.tenorMonths", in.tenorMonths());
+            // Review b-r2-3: the tenor fact the live lane reads — the deal's longest facility / sublimit tenor of
+            // record, by the lane's own rule (AutoDecisionService.dealTenorMonths) over the same origination read
+            // (the deal envelope routing made; the structure is locked once routed), never the header alone.
+            Read<UpstreamClient.DealEnvelopeDto> env = read(run, ORIGINATION, ref,
+                    () -> origination.get().uri("/api/applications/{ref}/envelope", ref).retrieve()
+                            .body(UpstreamClient.DealEnvelopeDto.class));
+            Integer tenor = env.body() == null ? null
+                    : AutoDecisionService.dealTenorMonths(in.tenorMonths(), env.body().facilities());
+            if (tenor != null) {
+                facts.put("deal.tenorMonths", tenor);
+            } else {
+                notStated.add("deal.tenorMonths (" + (env.body() == null
+                        ? "the deal's facilities of record could not be read: " + env.reason()
+                        : "a proposed facility or sublimit of record states no positive tenor") + ")");
+            }
             if (sector != null) facts.put("deal.sector", sector);
             if (in.facilityType() != null) facts.put("deal.facilityType", in.facilityType());
             if (Boolean.TRUE.equals(in.spreadConfirmed()) && in.ratios() != null) {
