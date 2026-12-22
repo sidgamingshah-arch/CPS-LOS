@@ -4,7 +4,8 @@ BDB H.7 review fixes (W3 lane a, the channel decision) — the safeguards of a c
 stack (gateway :8080, PERMISSIVE, run-all.sh). Reuses e2e_channel_instant_decision's fixtures by import: run-unique API
 clients and policies, the dual-signed AUTO_DECISION_POLICY with one scheme whose decline rule fires on every rated deal
 (SCHEME_D) and one whose rule never fires (SCHEME_R), and deals made ready as a person would. At exit the pack is OFF
-again, the ONLINE policy is restored, the kill switch is lifted and the client is revoked.
+again, the ONLINE policy is restored (checked against its snapshot), every kill switch it pulled is lifted (checked: a
+pending resumption is approved, never filed twice) and the client is revoked. Any abort is a FAIL and a non-zero exit.
 
 Asserts:
   * a-channelsecurity-2 (an outside client's repeats never queue on the bank-wide credit-route lock):
@@ -121,30 +122,34 @@ def main():
         sections(tok, suspended)
     finally:
         print("== 99. restore ==")
-        for key in list(suspended):
-            resume(key, suspended)
+        # Review fix a-testhonesty-8: a resumption left PENDING by a failed approve is approved, never filed a second
+        # time (409), and the control state is read back.
+        ID.lift_switches(suspended, "W3 lane a safeguards e2e cleanup")
         try:
             off = ID.activate(ID.auto_policy("OFF"), "restore OFF")
-            check("the jurisdiction's AUTO_DECISION_POLICY is OFF again", (off.get("payload") or {}).get("mode") == "OFF")
+            check("the jurisdiction's AUTO_DECISION_POLICY is OFF again", (off.get("payload") or {}).get("mode") == "OFF"
+                  and off.get("active") is True, off)
         except SystemExit:
-            pass
-        if seeded is not None:
+            pass   # must() has counted the FAIL
+        except Exception as e:  # noqa: BLE001 - a transport error: still a FAIL, and the other restores still run
+            check("the jurisdiction's AUTO_DECISION_POLICY is OFF again", False, repr(e))
+        if seeded is not None and (CI.active("CHANNEL_INTAKE_POLICY", "ONLINE") or {}).get("payload") != seeded:
             try:
                 CI.put_master("CHANNEL_INTAKE_POLICY", "ONLINE", seeded, "e2e: restore")
             except SystemExit:
                 pass
+        check("the shipped CHANNEL_INTAKE_POLICY ONLINE is back (its payload equals the snapshot)",
+              (CI.active("CHANNEL_INTAKE_POLICY", "ONLINE") or {}).get("payload") == seeded,
+              (CI.active("CHANNEL_INTAKE_POLICY", "ONLINE") or {}).get("payload"))
         CI.revoke(CI.ONLINE_ID)
 
 
 def resume(key, suspended):
-    st, rq = call("POST", "/decision/api/auto-decision/control/resume-requests",
-                  {"recordKey": key, "reason": "W3 lane a safeguards e2e: probe finished"}, actor="cro")
-    if st == 200 and isinstance(rq, dict) and rq.get("id"):
-        st, b = call("POST", f"/decision/api/auto-decision/control/resume-requests/{rq['id']}/approve",
-                     {"comment": "W3 lane a safeguards e2e"}, actor="credit.head")
-        if st == 200 and key in suspended:
-            suspended.remove(key)
-    check("the kill switch is lifted again", key not in suspended, f"{st} {msg(rq)}")
+    """Lift one switch the suite pulled (ID.lift_switches: approve the pending resumption, or file one when none is
+    pending; then check the control state no longer lists it)."""
+    keys = [k for k in suspended if k == key]
+    if ID.lift_switches(keys, "W3 lane a safeguards e2e: probe finished") and key in suspended:
+        suspended.remove(key)
 
 
 def sections(tok, suspended):
