@@ -15,7 +15,8 @@ e2e_arabic_rtl — Theme O, Arabic and right to left (docs/ARABIC-RTL.md). Gatew
      variables; DECLINE_REASON customerTexts names an active non-default language in its script, without markup;
      APPLICANT_CHANNEL_PREFERENCE.language must be an active language.
   3b. A retired language (the probe zz): its UI_TRANSLATION and DECLINE_REASON can still be retired, its applicant
-     template still corrected (each text still in its script), but a new translation for it is refused.
+     template still corrected (each text still in its script), but a new translation for it is refused. Whatever
+     fails, zz, its translation and its reason code are left retired (try / finally).
   4. The person's preference GET / PUT /config/api/preferences/me: X-Actor 400; a service principal by name, an
      AI_AGENT holder and an identity declared principalKind SERVICE 403; a retired and an unknown language 400 naming
      the active list; USER_LANGUAGE_SET audited; concurrent PUTs leave ONE row (counted in config.db, else SKIPPED).
@@ -338,14 +339,37 @@ def retired_language_section():
     print("\n== 3b. a retired language: its dependents are still retired or corrected, never newly translated ==")
     probe = {"label": "Probe", "nativeLabel": "Probe", "direction": "ltr", "script": "LATIN", "default": False,
              "active": True}
-    author("LANGUAGE", PROBE_LANG, probe)
     ns = f"t{SUF}"
     ui = {"language": PROBE_LANG, "namespace": ns, "entries": {f"Probe text {SUF}": "Texte sonde"}, "illustrative": True,
           "active": True}
-    author("UI_TRANSLATION", f"{PROBE_LANG}:{ns}", ui)
     code = f"DR_O_ZZ_{SUF}"
     reason = {"label": f"Theme O retired-language probe {SUF}", "customerText": "A probe reason.",
               "customerTexts": {PROBE_LANG: "Une raison sonde."}, "active": True}
+    author("LANGUAGE", PROBE_LANG, probe)
+    try:
+        retired_language_steps(probe, ns, ui, code, reason)
+    finally:
+        # Whatever happened above, the probe language must not stay ACTIVE on the shared stack (it would be offered in
+        # every account menu), nor its translation or reason code live: retire what is still live, dependents first.
+        def live(type_, key):
+            return any(r.get("recordKey") == key and (r.get("payload") or {}).get("active") is not False
+                       for r in active(type_))
+
+        probes = (("UI_TRANSLATION", f"{PROBE_LANG}:{ns}", dict(ui, active=False)),
+                  ("DECLINE_REASON", code, dict(reason, active=False)),
+                  ("LANGUAGE", PROBE_LANG, dict(probe, active=False)))
+        for type_, key, payload in probes:
+            if live(type_, key):
+                st, b = submit(type_, key, payload)
+                if st == 200 and isinstance(b, dict) and b.get("id") and \
+                        call("POST", f"/config/api/masters/records/{b['id']}/approve", actor=CHECKER)[0] != 200:
+                    call("POST", f"/config/api/masters/records/{b['id']}/reject", {"reason": "test record"}, actor=CHECKER)
+        still = [f"{t}/{k}" for t, k, _ in probes if live(t, k)]
+        check(f"the probe language ({PROBE_LANG}), its translation and its reason code are left retired", not still, still)
+
+
+def retired_language_steps(probe, ns, ui, code, reason):
+    author("UI_TRANSLATION", f"{PROBE_LANG}:{ns}", ui)
     author("DECLINE_REASON", code, reason)
     author("LANGUAGE", PROBE_LANG, dict(probe, active=False))
     check(f"a non-default language ({PROBE_LANG}) can be retired",
