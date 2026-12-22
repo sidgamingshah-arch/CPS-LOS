@@ -24,15 +24,24 @@ import java.util.regex.Pattern;
  *       (exactly one segment) or, LAST only, {@code **} (one or more segments). No escapes, no {@code ;}, no
  *       {@code .} / {@code ..}, no empty segment.</li>
  * </ul>
- * <p>Example: {@code GET /portfolio/api/exports/**}, {@code GET|POST /limits/api/limits/*}.</p>
+ * <p>Example: {@code GET /portfolio/api/exports/**}, {@code GET|POST /limits/api/limits/utilise}. A wildcard that
+ * could also reach an internal door is refused: {@code POST /limits/api/limits/*} reaches
+ * {@code POST /limits/api/limits/resync-facility}.</p>
  *
  * <h2>Never reachable by a client</h2>
  * <p>{@link #INTERNAL_ONLY} lists the paths no client token reaches whatever its scopes say: the sign-in and
  * token endpoints, the client registry itself, the governance / RBAC controls, the data-protection executor, the
- * sweeps, the SERVICE-only lifecycle, evidence, queue-mirror and workflow-facts doors, and every test / simulation
+ * sweeps and the batches the platform runs on its own schedule (a batch with no in-process schedule, such as the
+ * limits EOD, stays grantable to a job scheduler's client), the SERVICE-only lifecycle, evidence, queue-mirror and
+ * workflow-facts doors, every
+ * write to the workflow engine, the auto-decision kill switch, the reporting engine's raw owner reads
+ * ({@code /api/report-sources}), the service-to-service writes with no person gate (facility amend, limit re-sync /
+ * extend, limit root / child construction, the monitoring sweep's collections auto-open), the read-cache
+ * invalidations, the schema diagnostics, the built-in modules' server-to-server planes, and every test / simulation
  * endpoint (a path segment starting with {@code _}). A client's principal kind is SERVICE (so person-only gates
- * refuse it), and those doors admit any SERVICE principal, so the gateway closes them to clients instead. The
- * validator refuses a scope that could reach one; the gateway refuses the request again.</p>
+ * refuse it), and those doors admit any SERVICE principal (or anyone at all), so the gateway closes them to clients
+ * instead. The validator refuses a scope that could reach one; the gateway refuses the request again; and a
+ * token is not minted for a registration whose scopes now reach one (re-register it with narrower scopes).</p>
  */
 public final class ApiClientScopes {
 
@@ -60,15 +69,80 @@ public final class ApiClientScopes {
             "* /workflow/api/tasks/**",
             "* /origination/api/applications/*/lifecycle",
             "* /origination/api/applications/*/lifecycle/**",
-            "* /origination/api/applications/lifecycle",
-            "* /origination/api/applications/lifecycle/**",
-            "* /decision/api/decisions/lifecycle",
-            "* /decision/api/decisions/lifecycle/**",
+            // the lifecycle outboxes and reconcile (W3: by method, so GET /origination/api/applications/* and
+            // GET /decision/api/decisions/*/history stay grantable; '*' here closed them as a side effect)
+            "POST|PUT|PATCH|DELETE /origination/api/applications/lifecycle",
+            "POST|PUT|PATCH|DELETE /origination/api/applications/lifecycle/**",
+            "GET /origination/api/applications/lifecycle/outbox",
+            "GET /origination/api/applications/lifecycle/outbox/**",
+            "POST|PUT|PATCH|DELETE /decision/api/decisions/lifecycle",
+            "POST|PUT|PATCH|DELETE /decision/api/decisions/lifecycle/**",
+            "GET /decision/api/decisions/lifecycle/outbox",
+            "GET /decision/api/decisions/lifecycle/outbox/**",
             "* /decision/api/decisions/*/lifecycle/**",
             "* /workflow/api/workflow/instances/*/evidence",
             "POST /workflow/api/workflow/instances",
             "* /*/api/masters/**",
-            "* /*/api/rulepacks/**");
+            "* /*/api/rulepacks/**",
+            // W3 (2026-12-22). A write door below names its METHOD, never '*', so a GET scope over its parent
+            // (GET /counterparty/api/counterparties/**, GET /workflow/api/workflow/instances) stays grantable.
+            // Every write to the workflow engine: a SYSTEM-typed caller (a SERVICE principal, an API client
+            // included) skips the engine's WORKFLOW_ADVANCE role check on advance / record / block / unblock /
+            // send-back / approval gates; the evidence reconcile and the SLA / auto-movement sweeps are ops hooks.
+            "POST|PUT|PATCH|DELETE /workflow/api/workflow/**",
+            // The auto-decision kill switch: writes are SERVICE-only (helix.auto-decision-control.writers), the
+            // state and history are decision-service's reads.
+            "* /config/api/auto-decision-control",
+            "* /config/api/auto-decision-control/**",
+            // The reporting engine's raw owner reads (system.report-reader only; the gate admits any holder of
+            // REPORT_READER_SERVICE, so a BI client with that role would read past the dataset projection).
+            "* /*/api/report-sources/**",
+            // The queue-mirror reconcile closes work-queue rows as the service's own SERVICE principal.
+            "POST /*/api/queue-mirror/**",
+            // Service-to-service writes with no person gate: decision applies an APPROVED amendment, re-syncs a
+            // limit node and extends a limit's expiry through these.
+            "POST /origination/api/applications/*/facilities/*/amend",
+            "POST /limits/api/limits/resync-facility",
+            "POST /limits/api/limits/*/extend",
+            // Limit construction outside a deal: a root (origination's SCF programme limit is the one service
+            // caller) and a child under any node, neither with a person or sanction gate. A product processor
+            // consumes limits (view / validate / utilise), it never creates one. POST .../build/{ref} is not
+            // internal: it builds only under an APPROVED decision of record (409 NO_APPROVED_DECISION); a literal
+            // ref is grantable, a wildcard build/* is refused because it also matches */child and */extend.
+            // .../by-application/{ref}/revolving/reresolve only adopts a governed answer and stays open too.
+            "POST /limits/api/limits/root",
+            "POST /limits/api/limits/*/child",
+            // The portfolio monitoring sweep's collections auto-open (its only caller): no X-Actor, not role-gated,
+            // and recorded as the engine's act (COLLECTIONS_CASE_AUTO_OPENED), so a client would act as the engine.
+            // The person's door, POST /decision/api/collections/{ref}/open, stays grantable.
+            "POST /decision/api/collections/*/monitoring/open",
+            // The batches the platform already runs on its own schedule (a default actor, no person gate; each has a
+            // default-on in-process @Scheduled job); the in-process sweeps' run-now is /api/sweeps/** above.
+            // The batches with NO in-process schedule are NOT listed, on purpose: limits EOD (eod/run), the re-KYC
+            // sweep, the initiation auto-cleanup, the covenant alerts send, the CAP sweep and the portfolio
+            // monitoring sweep are "on demand (API)" (DEPLOYMENT-HA-DR §7), so under ENFORCED the bank's job
+            // scheduler runs them as an API client scoped to exactly that method and path.
+            "POST /*/api/notifications/sweep",
+            "POST /*/api/notifications/lifecycle-notices/sweep",
+            "POST /decision/api/mer/sweep",
+            "POST /decision/api/mer/reminders/send",
+            "POST /risk/api/rating-review/sweep",
+            // Read-cache invalidations (ungated ops hooks).
+            "POST /*/api/notifications/template-cache/**",
+            "POST /*/api/facility-types/cache/**",
+            "POST /origination/api/collateral-journey/config/refresh",
+            // Platform diagnostics: the store, its migrations and every mapped column.
+            "GET /*/api/schema/**",
+            // The built-in modules' server-to-server planes (the gateway also blocks the first two routes).
+            "* /autoscoring/api/cps",
+            "* /autoscoring/api/cps/**",
+            "* /finextract/api/v1/auth",
+            "* /finextract/api/v1/auth/**",
+            "* /aicam/api/genai",
+            "* /aicam/api/genai/**",
+            "* /aicam/api/rules",
+            "* /aicam/api/rules/**",
+            "* /aicam/api/cases/*/documents/retrieved");
 
     private static final List<Scope> INTERNAL = INTERNAL_ONLY.stream().map(s -> parse(s, true)).toList();
 

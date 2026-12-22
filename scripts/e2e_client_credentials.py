@@ -361,8 +361,148 @@ def main():
     for cid in (R,):
         call("POST", f"/config/api/api-clients/{cid}/revoke", {"reason": "e2e tidy"}, actor=OWNER)
 
+    section_bi_connector()
+
     print(f"\n{PASS} passed, {FAIL} failed")
     sys.exit(1 if FAIL else 0)
+
+
+def section_bi_connector():
+    """
+    11. W4 — a BI connector (Power BI) reads governed dataset rows as an API client, and never writes.
+
+    The seeded `powerbi.reader` has no sign-in, so under ENFORCED no token is ever minted for it. The supported path
+    (docs/API-PLATFORM.md §6, docs/INTEGRATIONS.md "Outbound read: Power BI") is two governed records, each proposed by
+    one ACCESS_ADMIN person and approved by another: an API_CLIENT scoped to the two dataset reads, and an ACTOR_ROLE
+    `apiclient.<id>` holding only REPORT_READER_SERVICE (declared SERVICE). Proves:
+      a. the doors W3 closed (the reporting engine's raw owner reads, workflow engine writes, the facility amend and
+         limit re-sync doors, limit root / child construction, the monitoring sweep's collections auto-open, the
+         auto-decision kill switch, the schema diagnostics) are refused at registration (400), and one request per
+         door is refused at the gateway to a live token (403 'internal to the platform'). The gateway check is a
+         sample of each door, not every path: helix-auth ClientTokenAndScopesTest.weekTwoInternalDoorsAreClosed runs
+         ApiClientScopes.internalFor (the gateway's own test) over every door W3 listed;
+      b. with the client registered but no ACTOR_ROLE record the rows read is 403: the scope admits the path, only the
+         role grants the read;
+      c. with the role, the token reads a dataset's rows through the gateway (BANKWIDE, DETERMINISTIC, rowCount equal
+         to the rows) and the catalogue, and the read is audited REPORT_DATASET_READ naming the client;
+      d. a write is refused twice: at the gateway by the GET-only scopes (403 SCOPE_REFUSED, never reaching a service),
+         and, for a client whose scope was widened to POST the report run, at the service by ReadOnlyPrincipalGuard
+         (403 READ_ONLY_PRINCIPAL), because the role marks the principal read-only.
+    """
+    print("== 11. a BI connector as an API client: dataset rows only, never a write ==")
+    B, W = f"e2e-cc-{RUN}-bi", f"e2e-cc-{RUN}-biw"
+    BI_SCOPES = ["GET /portfolio/api/reports/datasets", "GET /portfolio/api/reports/datasets/*/rows"]
+
+    def grant_reader(cid):
+        st, rec, _ = call("POST", "/config/api/masters/ACTOR_ROLE", {"recordKey": "apiclient." + cid, "jurisdiction": None,
+                          "payload": {"displayName": f"BI connector {cid} (read-only API client)",
+                                      "roles": ["REPORT_READER_SERVICE"], "principalKind": "SERVICE"}}, actor=ADMIN)
+        rec = must(st, rec, f"propose ACTOR_ROLE apiclient.{cid}")
+        must(*call("POST", f"/config/api/masters/records/{rec['id']}/approve", actor=CHECKER)[:2],
+             f"approve ACTOR_ROLE apiclient.{cid}")
+        call("POST", "/portfolio/api/governance/rbac/cache/invalidate", actor=ADMIN)
+
+    def poll(method, path, tok, until, body=None, seconds=30):
+        end, st, b = time.time() + seconds, None, None
+        while time.time() < end:
+            st, b, _ = call(method, path, body, token=tok)
+            if until(st, b):
+                break
+            time.sleep(1)
+        return st, b
+
+    for scope, why in (("GET /decision/api/report-sources/**", "the reporting engine's raw owner reads"),
+                       ("GET /workflow/api/report-sources/tasks", "workflow's raw task read"),
+                       ("POST /workflow/api/workflow/instances/*/advance", "a workflow engine write"),
+                       ("POST /origination/api/applications/*/facilities/*/amend", "the facility amend door"),
+                       ("POST /limits/api/limits/*", "a wildcard reaching the limit re-sync door"),
+                       ("* /config/api/auto-decision-control/**", "the auto-decision kill switch"),
+                       ("GET /portfolio/api/schema/**", "the schema diagnostics"),
+                       ("POST /decision/api/collections/**", "a wildcard reaching the monitoring sweep's collections auto-open"),
+                       ("POST /limits/api/limits/root", "limit root construction outside a deal"),
+                       ("POST /limits/api/limits/*/child", "limit child construction outside a deal")):
+        st, b = register(f"e2e-cc-{RUN}-bad11", [scope], checker=None)
+        check(f"registration refuses {why} (400)", st == 400, f"{scope}: {st} {msg(b)}")
+
+    register(B, BI_SCOPES)
+    st, b, _ = issue(B)
+    secret_b = must(st, b, "issue BI")["clientSecret"]
+    st, b, _ = token(B, secret_b)
+    tok_b = must(st, b, "BI token")["access_token"]
+    check("the BI client's token is a SERVICE token carrying exactly its two GET scopes",
+          claims(tok_b).get("knd") == "SERVICE" and claims(tok_b).get("sub") == "apiclient." + B
+          and set(claims(tok_b).get("scp", "").split(",")) == set(BI_SCOPES), claims(tok_b))
+
+    rows_path = "/portfolio/api/reports/datasets/PIPELINE/rows"
+    st, b, _ = call("GET", rows_path, token=tok_b)
+    check("with no ACTOR_ROLE record the rows read is refused 403 (the scope admits the path, not the read)",
+          st == 403 and "may not read dataset rows" in msg(b), (st, msg(b)[:200]))
+
+    grant_reader(B)
+    st, b = poll("GET", rows_path, tok_b, lambda s, _b: s == 200)
+    check("with REPORT_READER_SERVICE the token reads PIPELINE rows through the gateway: BANKWIDE, DETERMINISTIC",
+          st == 200 and isinstance(b, dict) and b.get("dataset") == "PIPELINE" and b.get("scope") == "BANKWIDE"
+          and b.get("provenance") == "DETERMINISTIC" and b.get("rowCount") == len(b.get("rows") or []), str(b)[:300])
+    st, cat, _ = call("GET", "/portfolio/api/reports/datasets", token=tok_b)
+    check("... and the dataset catalogue", st == 200 and "PIPELINE" in {d.get("key") for d in (cat or [])}, (st, str(cat)[:200]))
+    st, ev, _ = call("GET", f"/portfolio/api/audit?eventType=REPORT_DATASET_READ&q=apiclient.{B}", actor="cro")
+    check("the read is audited REPORT_DATASET_READ naming the client",
+          st == 200 and any("apiclient." + B in str(e.get("summary")) for e in (ev or [])), (st, str(ev)[:200]))
+
+    # Every write below would write nothing even through a gateway that let it pass: the auto-open, the advance and
+    # the amend name a deal that does not exist (404; the advance has no stageKey, 400), and the root, child and
+    # re-sync bodies are empty (400 at validation, or no tree for the deal), and the kill switch's suspend is written
+    # only by system.decision-service (helix.auto-decision-control.writers, 403 for any other principal).
+    no_deal = f"E2E-CC-{RUN}-NO-DEAL"
+    for method, path in (("GET", "/decision/api/report-sources/decisions"), ("GET", "/workflow/api/report-sources/tasks"),
+                         ("GET", "/origination/api/report-sources/collaterals"), ("GET", "/portfolio/api/schema/database"),
+                         ("POST", f"/decision/api/collections/{no_deal}/monitoring/open"),
+                         ("POST", "/limits/api/limits/root"),
+                         ("POST", "/limits/api/limits/999999999/child"),
+                         ("POST", "/limits/api/limits/resync-facility"),
+                         ("POST", f"/origination/api/applications/{no_deal}/facilities/NO-FAC/amend"),
+                         ("POST", f"/workflow/api/workflow/instances/{no_deal}/advance"),
+                         ("GET", "/config/api/auto-decision-control"),
+                         ("POST", "/config/api/auto-decision-control/suspend")):
+        body = {"daysPastDue": 0, "overdueAmount": 0, "trigger": "e2e"} if path.endswith("/monitoring/open") else (
+            {} if method == "POST" else None)
+        st, b, _ = call(method, path, body, token=tok_b)
+        check(f"the gateway refuses {method} {path} to the client as internal to the platform (403)",
+              st == 403 and "internal to the platform" in msg(b), (st, msg(b)[:200]))
+
+    for method, path, body in (("POST", "/portfolio/api/reports/run", {"dataset": "PIPELINE", "measures": []}),
+                               ("POST", "/portfolio/api/reports/definitions/validate", {"dataset": "PIPELINE"}),
+                               ("POST", "/counterparty/api/counterparties", {"legalName": "x"}),
+                               ("GET", "/portfolio/api/reports/definitions", None)):
+        st, b, _ = call(method, path, body, token=tok_b)
+        check(f"{method} {path} is outside the BI client's scopes: 403 at the gateway",
+              st == 403 and "outside this API client's scopes" in msg(b), (st, msg(b)[:200]))
+
+    # a client whose scopes were (wrongly) widened to a write is still refused it, by the role, at the service
+    register(W, BI_SCOPES + ["POST /portfolio/api/reports/run"])
+    grant_reader(W)
+    st, b, _ = issue(W)
+    secret_w = must(st, b, "issue BI-wide")["clientSecret"]
+    st, b, _ = token(W, secret_w)
+    tok_w = must(st, b, "BI-wide token")["access_token"]
+    st, b = poll("POST", "/portfolio/api/reports/run", tok_w, lambda s, bb: s == 403 and "READ_ONLY_PRINCIPAL" in msg(bb),
+                 body={"dataset": "PIPELINE", "measures": []})
+    check("a write the scope admits is refused at the service: 403 READ_ONLY_PRINCIPAL",
+          st == 403 and "READ_ONLY_PRINCIPAL" in msg(b) and "apiclient." + W in msg(b), (st, msg(b)[:200]))
+    st, b, _ = call("GET", rows_path, token=tok_w)
+    check("... while its reads still work", st == 200 and b.get("scope") == "BANKWIDE", (st, str(b)[:200]))
+
+    # tidy: revoke both clients; the role records are emptied (best effort: a revoked client never mints a token)
+    for cid in (B, W):
+        st, b, _ = call("POST", f"/config/api/api-clients/{cid}/revoke", {"reason": "e2e tidy (BI connector)"}, actor=OWNER)
+        check(f"the BI client {cid} is revoked", st == 200, (st, msg(b)[:200]))
+        st, rec, _ = call("POST", "/config/api/masters/ACTOR_ROLE", {"recordKey": "apiclient." + cid, "jurisdiction": None,
+                          "payload": {"displayName": f"BI connector {cid} (retired)", "roles": [],
+                                      "principalKind": "SERVICE"}}, actor=ADMIN)
+        if st == 200 and isinstance(rec, dict) and rec.get("id"):
+            call("POST", f"/config/api/masters/records/{rec['id']}/approve", actor=CHECKER)
+    st, _ = wait_refused(tok_b, rows_path, "revoked BI token")
+    check("after revocation the BI token is 401 at the gateway", st == 401, st)
 
 
 if __name__ == "__main__":

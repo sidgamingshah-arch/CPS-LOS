@@ -124,3 +124,111 @@ verified principal. Neither reads or changes a credential.
 - The sign-in page is branded BEFORE a token exists without opening a path: config-service adds a `branding` block to
   its existing open `GET /config/api/security/mode` answer, only when a validated record is ACTIVE. With none the answer
   is byte-identical to before, nothing is written to `<html>` and every name and title is the shipped one.
+
+## 6. API clients (OAuth2 client credentials, Theme R)
+
+A third-party system (a BI tool, a downstream feed, a product processor) calls Helix as a **registered API client**,
+never as a person and never under a person's name. Its principal is `apiclient.<clientId>`, of kind SERVICE, so every
+person-only gate refuses it 403.
+
+- **Registration.** An `API_CLIENT` master record keyed by the client id (`[a-z0-9][a-z0-9-]{2,47}`). It is proposed
+  by one person holding ACCESS_ADMIN and approved by another (an RM is 403; the maker cannot approve). The payload:
+  - `name`;
+  - `owner`: the person who receives the secret;
+  - `scopes`: 1 to 50;
+  - `rateTier`: `RESTRICTED`, `STANDARD` or `ELEVATED`, the gateway's per-tier bucket;
+  - `expiresAt`: at most 366 days ahead;
+  - `purpose`.
+
+  A new approved version replaces the scopes, and tokens minted before it are refused after the gateway's next
+  refresh. `GET /config/api/api-clients` lists the registry; the secret is never in it.
+- **Scopes** (helix-auth `ApiClientScopes`, one copy shared by the validator and the gateway). A scope is
+  `<METHODS> <PATH>`:
+  - `METHODS` is `*` or e.g. `GET|POST`; `GET` admits `HEAD`.
+  - `PATH` is the gateway path `/<route>/api/<resource>/…`. The route and resource are named; `*` matches one
+    segment; a last `**` matches one or more. A segment starting with `_` is never a client's.
+
+  A scope that could reach an **internal-only** door is refused 400 at registration, and the gateway refuses the
+  request again whatever a token says. These doors admit any SERVICE principal or are the platform's own plumbing:
+  - sign-in and tokens, the client registry and the access report;
+  - governance / RBAC controls, data protection, masters and rule packs;
+  - the sweeps' run-now and the batches the platform already runs on its own schedule (MER ageing and reminders,
+    rating review, the notification and lifecycle-notice sweeps);
+  - the lifecycle, evidence, queue-mirror and work-queue doors, and every write to the workflow engine;
+  - the auto-decision kill switch;
+  - the reporting engine's raw owner reads (`/<svc>/api/report-sources/**`);
+  - the service-to-service writes with no person gate (facility amend, limit re-sync and extend, limit root and
+    child construction outside a deal, the monitoring sweep's collections auto-open
+    `POST /decision/api/collections/*/monitoring/open`);
+  - the read-cache invalidations and the schema diagnostics;
+  - the built-in modules' server-to-server planes;
+  - every `_test` / `_simulate` endpoint.
+
+  The batches with no in-process schedule are **not** internal. They are "on demand (API)" (`docs/DEPLOYMENT-HA-DR.md`
+  §7): the limits EOD (`POST /limits/api/limits/eod/run`), the re-KYC sweep, the initiation auto-cleanup, the covenant
+  alerts send, the CAP sweep and the portfolio monitoring sweep. Under ENFORCED the bank's job scheduler runs each as
+  an API client whose scope names exactly that method and path (e.g. `POST /limits/api/limits/eod/run`, tier
+  `RESTRICTED`). These batches have no person or role gate, so that scope is the whole grant: give each batch its own
+  client, and never a wildcard over a batch's parent.
+
+  A write door is listed by its method, so a GET scope over its parent stays grantable. A wildcard that reaches a
+  write door is refused: `POST /limits/api/limits/*` reaches `resync-facility`, so name `POST
+  /limits/api/limits/utilise` instead. For the same reason `POST /limits/api/limits/build/*` is refused (it also
+  matches `*/child` and `*/extend`); a build scope names the deal, `POST /limits/api/limits/build/<ref>`.
+- **Roles.** A client holds no role until an `ACTOR_ROLE` record keyed `apiclient.<clientId>` grants one, under the
+  same maker-checker. The scope decides which paths the gateway lets through; the role decides what the service then
+  allows. Grant only the role the scopes need.
+- **Secret.** Only the owner receives it: `POST /config/api/api-clients/{id}/secret`, shown once, `Cache-Control:
+  no-store`; anyone else is 403. Issuing a new one retires the old secret and every token minted before it.
+- **Token.** `POST /auth/token` (the gateway; form-encoded only): `grant_type=client_credentials`, with the id and
+  secret as HTTP Basic or as `client_id` / `client_secret`. An optional `scope` (space-separated `METHODS:PATH`)
+  narrows the token to a subset. The answer is RFC 6749 §5: `access_token`, `token_type`, `expires_in`, `scope`.
+  Every credential failure is `invalid_client` 401 with the same words (the reason is recorded in the sign-in log,
+  never answered); a scope not granted is `invalid_scope` 400. A token lives at most `LOGIN_POLICY.clientTokenSeconds`
+  (900 s as shipped) and never past the client's expiry. Each caller address may try 20 times at once, refilled one
+  every 3 s. Under `oidc` / `ldap` the endpoint answers 409: the bank's identity provider issues client tokens.
+- **At the gateway**, in every posture (PERMISSIVE included), a client bearer:
+  - is 401 when the client is revoked, expired, retired, or the token predates a secret rotation;
+  - is 403 `SCOPE_REFUSED` on a path that is not plain, on an internal-only path ("internal to the platform") and on
+    any method and path its scopes do not admit;
+  - is otherwise forwarded with `X-Actor: apiclient.<clientId>` (a client-sent X-Actor is replaced) under its tier's
+    rate bucket.
+
+  A header-only `X-Actor: apiclient.*` with no token is 401.
+- **Revocation.** The owner revokes with a reason (`POST /config/api/api-clients/{id}/revoke`); the client's tokens are
+  401 after the gateway's next refresh, and a new token or secret is refused.
+- **When the internal-only list grows.** A token request re-checks the registration's scopes. A client whose scope
+  now reaches a newly internal door gets no token (`invalid_client`, recorded `REGISTRATION_UNUSABLE`) until it is
+  re-registered with narrower scopes. Check the registry against the list before deploying a change to it.
+
+### A BI connector (Power BI) under ENFORCED
+
+With Helix's own sign-in (`helix.security.mode` `none`), `powerbi.reader` has no sign-in, so the gateway mints no
+token for it; it serves only the PERMISSIVE posture. Under ENFORCED, register the connector as an API client. The full
+steps are in `docs/INTEGRATIONS.md`, "Outbound read: Power BI".
+
+1. `API_CLIENT` `<id>` with exactly `GET /portfolio/api/reports/datasets` and `GET
+   /portfolio/api/reports/datasets/*/rows`, tier `STANDARD`.
+2. `ACTOR_ROLE` `apiclient.<id>` with `roles: ["REPORT_READER_SERVICE"]` and `principalKind: SERVICE`. This grants the
+   rows read, `BANKWIDE`. It also marks the principal read-only on every service that reads the role directory. That
+   is not config-service, which has no role directory, and not the built-in modules (`/aicam`, `/finextract`,
+   `/autoscoring`), which do not run the guard.
+3. The owner issues the secret; the connector posts `/auth/token` per refresh and reads the rows with the bearer.
+
+What is refused:
+- **A write:** 403 `SCOPE_REFUSED` at the gateway, because the two scopes are GET only. Had a scope been widened to a
+  write, a service with a role directory refuses it 403 `READ_ONLY_PRINCIPAL` through the role. On config-service
+  only the `helix.reports.read-only-principals` name list applies. To cover that service too, set it to
+  `powerbi.reader,system.report-reader,apiclient.<id>`: the property replaces the default list, so keep the
+  defaults. On the built-in modules only the GET-only scope applies.
+- **Any other path:** 403 `SCOPE_REFUSED`.
+- **The owners' raw source reads:** 403, as internal to the platform.
+- **Without the ACTOR_ROLE record:** the rows read is 403.
+
+Under `oidc` / `ldap` the steps above do not apply: `/auth/token` answers 409, the bank's identity provider issues the
+connector's token, and the gateway forwards it without applying client scopes or the internal-only list. The token's
+principal (`helix.security.principal-claim`, `preferred_username` by default, else `sub`) must then be read-only: on
+`helix.reports.read-only-principals` or holding `REPORT_READER_SERVICE` in the role directory, as the seeded
+`powerbi.reader` is.
+
+`e2e_client_credentials` §11 runs this path end to end.

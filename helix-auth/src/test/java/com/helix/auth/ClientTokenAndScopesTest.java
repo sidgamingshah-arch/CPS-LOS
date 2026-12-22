@@ -100,4 +100,122 @@ class ClientTokenAndScopesTest {
         assertEquals("GET /portfolio/api/exports/**",
                 ApiClientScopes.admitting(List.of("GET /portfolio/api/exports/**"), "GET", "/portfolio/api/exports/ERM"));
     }
+
+    /**
+     * W3: every SERVICE-admitting / internal door added in week 2 or found missing on re-check is closed to a client,
+     * at the gateway ({@code internalFor}) and at registration ({@code internalOverlap}), while the GET scopes over
+     * their parents and the BI connector's dataset scopes stay grantable.
+     */
+    @Test
+    void weekTwoInternalDoorsAreClosed() {
+        String[][] closed = {
+                {"POST", "/workflow/api/workflow/instances/HLX-1/advance"},
+                {"POST", "/workflow/api/workflow/instances/HLX-1/stages/RATING/record"},
+                {"POST", "/workflow/api/workflow/instances/HLX-1/stages/RATING/block"},
+                {"POST", "/workflow/api/workflow/instances/HLX-1/stages/RATING/unblock"},
+                {"POST", "/workflow/api/workflow/instances/HLX-1/send-back"},
+                {"POST", "/workflow/api/workflow/instances/HLX-1/approval-gates"},
+                {"POST", "/workflow/api/workflow/instances/HLX-1/approval-gates/CREDIT/record"},
+                {"POST", "/workflow/api/workflow/instances/HLX-1/withdraw"},
+                {"POST", "/workflow/api/workflow/evidence/reconcile"},
+                {"POST", "/workflow/api/workflow/sla-sweep"},
+                {"POST", "/workflow/api/workflow/auto-movement/sweep"},
+                {"GET", "/config/api/auto-decision-control"},
+                {"GET", "/config/api/auto-decision-control/history"},
+                {"POST", "/config/api/auto-decision-control/suspend"},
+                {"POST", "/config/api/auto-decision-control/resume-requests/7/approve"},
+                {"GET", "/decision/api/report-sources/decisions"},
+                {"GET", "/decision/api/report-sources/mer"},
+                {"GET", "/decision/api/report-sources/auto-decisions"},
+                {"GET", "/workflow/api/report-sources/tasks"},
+                {"GET", "/origination/api/report-sources/collaterals"},
+                {"POST", "/decision/api/queue-mirror/reconcile"},
+                {"POST", "/origination/api/queue-mirror/reconcile"},
+                {"POST", "/risk/api/queue-mirror/reconcile"},
+                {"POST", "/origination/api/applications/HLX-1/facilities/FAC-1/amend"},
+                {"POST", "/limits/api/limits/resync-facility"},
+                {"POST", "/limits/api/limits/12/extend"},
+                {"POST", "/limits/api/limits/root"},
+                {"POST", "/limits/api/limits/12/child"},
+                {"POST", "/decision/api/collections/HLX-1/monitoring/open"},
+                {"POST", "/decision/api/notifications/sweep"},
+                {"POST", "/risk/api/notifications/lifecycle-notices/sweep"},
+                {"POST", "/decision/api/mer/sweep"},
+                {"POST", "/decision/api/mer/reminders/send"},
+                {"POST", "/risk/api/rating-review/sweep"},
+                {"POST", "/origination/api/notifications/template-cache/invalidate"},
+                {"POST", "/origination/api/facility-types/cache/invalidate"},
+                {"POST", "/origination/api/collateral-journey/config/refresh"},
+                {"GET", "/portfolio/api/schema/database"},
+                {"HEAD", "/portfolio/api/schema/entity-columns"},
+                {"POST", "/autoscoring/api/cps/answers"},
+                {"GET", "/finextract/api/v1/auth/token"},
+                {"POST", "/aicam/api/genai/generate"},
+                {"GET", "/aicam/api/rules"},
+                {"POST", "/aicam/api/cases/C-1/documents/retrieved"},
+                {"GET", "/decision/api/auto-decision/control/_test/simulate-unreadable"},
+                // the lifecycle outboxes stay closed now that their patterns name methods
+                {"GET", "/origination/api/applications/lifecycle/outbox"},
+                {"POST", "/origination/api/applications/lifecycle/outbox/sweep"},
+                {"POST", "/origination/api/applications/lifecycle/reconcile"},
+                {"GET", "/decision/api/decisions/lifecycle/outbox"},
+                {"POST", "/decision/api/decisions/lifecycle/outbox/sweep"},
+                {"POST", "/decision/api/decisions/HLX-1/lifecycle/withdrawn"},
+                {"POST", "/origination/api/applications/HLX-1/lifecycle"},
+                {"GET", "/origination/api/applications/HLX-1/lifecycle"}};
+        for (String[] r : closed) {
+            assertNotNull(ApiClientScopes.internalFor(r[0], r[1]), r[0] + " " + r[1]);
+            if (!r[1].contains("/_")) {
+                assertNotNull(ApiClientScopes.internalOverlap(ApiClientScopes.parse(r[0] + " " + r[1])), r[0] + " " + r[1]);
+            }
+        }
+        // a broad scope that would reach one of them is refused at registration
+        for (String wide : List.of("POST /workflow/api/workflow/instances/*/advance", "GET /decision/api/report-sources/**",
+                "POST /limits/api/limits/*", "POST /decision/api/mer/**", "GET /portfolio/api/schema/database",
+                "* /config/api/auto-decision-control/**", "POST /origination/api/applications/*/facilities/*/amend",
+                "POST /decision/api/collections/**", "POST /decision/api/collections/*/*/open",
+                "POST /limits/api/limits/*/child", "POST|PUT /limits/api/limits/root",
+                // build/* also matches */child and */extend in the grammar; only a literal build ref is grantable
+                "POST /limits/api/limits/build/*")) {
+            assertNotNull(ApiClientScopes.internalOverlap(ApiClientScopes.parse(wide)), wide);
+        }
+        // the write doors name their method, so the GET scopes over their parents stay grantable
+        for (String ok : List.of("GET /counterparty/api/counterparties/**", "GET /workflow/api/workflow/instances/*",
+                "GET /limits/api/limits/*", "GET|POST /limits/api/limits/utilise", "GET /decision/api/mer/**",
+                "GET /portfolio/api/portfolio/**", "GET /portfolio/api/cap/**", "GET /risk/api/rating-review/**",
+                "GET /decision/api/auto-decision/**", "GET /origination/api/applications/*/facilities/**",
+                "GET /origination/api/applications/*", "GET /decision/api/decisions/*",
+                "GET /decision/api/decisions/*/history",
+                // the person's doors beside the closed ones stay grantable
+                "GET /decision/api/collections/**", "POST /decision/api/collections/*/open",
+                "POST /decision/api/collections/*/dpd", "POST /limits/api/limits/build/HLX-1",
+                "POST /limits/api/limits/*/freeze",
+                // the batches with no in-process schedule stay grantable to a job scheduler's narrowly scoped
+                // client (DEPLOYMENT-HA-DR §7 "on demand (API)"); the scheduled ones above stay closed
+                "POST /limits/api/limits/eod/run", "POST /counterparty/api/counterparties/rekyc/sweep",
+                "POST /counterparty/api/initiation/auto-cleanup", "POST /decision/api/covenants/tracking/alerts/send",
+                "POST /portfolio/api/cap/sweep", "POST /portfolio/api/portfolio/monitoring/sweep",
+                "POST /portfolio/api/portfolio/monitoring/sweep/*",
+                // the BI connector's two scopes (docs/API-PLATFORM.md §6)
+                "GET /portfolio/api/reports/datasets", "GET /portfolio/api/reports/datasets/*/rows")) {
+            assertNull(ApiClientScopes.internalOverlap(ApiClientScopes.parse(ok)), ok);
+        }
+        // ... and the gateway lets a client scoped to one of those batches through (no internal pattern matches)
+        for (String[] batch : new String[][]{{"POST", "/limits/api/limits/eod/run"},
+                {"POST", "/counterparty/api/counterparties/rekyc/sweep"}, {"POST", "/counterparty/api/initiation/auto-cleanup"},
+                {"POST", "/decision/api/covenants/tracking/alerts/send"}, {"POST", "/portfolio/api/cap/sweep"},
+                {"POST", "/portfolio/api/portfolio/monitoring/sweep"},
+                {"POST", "/portfolio/api/portfolio/monitoring/sweep/HLX-1"}}) {
+            assertNull(ApiClientScopes.internalFor(batch[0], batch[1]), batch[0] + " " + batch[1]);
+            assertEquals(batch[0] + " " + batch[1],
+                    ApiClientScopes.admitting(List.of(batch[0] + " " + batch[1]), batch[0], batch[1]));
+        }
+        List<String> bi = List.of("GET /portfolio/api/reports/datasets", "GET /portfolio/api/reports/datasets/*/rows");
+        assertEquals("GET /portfolio/api/reports/datasets/*/rows",
+                ApiClientScopes.admitting(bi, "GET", "/portfolio/api/reports/datasets/PIPELINE/rows"));
+        assertNull(ApiClientScopes.internalFor("GET", "/portfolio/api/reports/datasets/PIPELINE/rows"));
+        assertNull(ApiClientScopes.admitting(bi, "POST", "/portfolio/api/reports/run"));
+        assertNull(ApiClientScopes.admitting(bi, "GET", "/portfolio/api/reports/definitions"));
+        assertNull(ApiClientScopes.admitting(bi, "POST", "/portfolio/api/reports/datasets/PIPELINE/rows"));
+    }
 }
