@@ -276,7 +276,7 @@ public class LifecycleNoticeService {
     }
 
     /** The only vars a customer-facing (applicant) notice may carry — never the rationale, decider, roles or conditions. */
-    static final List<String> APPLICANT_VARS = List.of("reference", "subjectRef", "counterpartyRef", "customerReasonText",
+    public static final List<String> APPLICANT_VARS = List.of("reference", "subjectRef", "counterpartyRef", "customerReasonText",
             "amount", "currency", "facilityRef", "settlementText");
 
     /** True when the customer-facing template is held and active; the engine's every-var fallback is never sent to one. */

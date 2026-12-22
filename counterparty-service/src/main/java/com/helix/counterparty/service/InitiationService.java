@@ -103,6 +103,46 @@ public class InitiationService {
         // First-line gate: sourcing a borrower is coverage work. A second/third-line actor
         // (e.g. COMPLIANCE) may not create a prospect; unroled/system connectors stay permissive.
         roles.requireRecognised(actor, com.helix.common.rbac.ProtectedAction.ORIGINATE);
+        Counterparty cp = prospectFrom(req);
+        cp.setRmId(actor);                       // default RM = creator (automated ownership resolution)
+        cp.setCreatedBy(actor);                  // maker — anchors maker≠checker on obligor approval
+        Counterparty saved = repository.save(cp);
+        audit.human(actor, "PROSPECT_CREATED", "Counterparty", saved.getReference(),
+                "Initiated prospect %s (%s, %s)".formatted(saved.getLegalName(), saved.getBorrowerType(), saved.getSegment()),
+                Map.of("borrowerType", saved.getBorrowerType(), "defaultRm", actor));
+        return saved;
+    }
+
+    /**
+     * Theme I: a PROSPECT created by a channel's application intake (counterparty-service's SERVICE-only
+     * {@code /api/initiation/intake/resolve}, called by origination as {@code system.origination-service}). The same
+     * field mapping as {@link #createProspect} (one builder), with three differences: {@code createdBy} is the channel's
+     * API client (so obligor approval needs a named person's ADOPTION first — {@link #approveObligor}); there is NO RM of
+     * record ({@code rmId} null — ownership moves only through a CLAIM or a REASSIGN that is accepted); and
+     * {@code PROSPECT_CREATED} is stamped SYSTEM under the channel's principal. Joins the caller's transaction.
+     */
+    @Transactional
+    public Counterparty createProspectFromIntake(CreateProspectRequest req, String channel, String customerExternalRef,
+                                                 String channelPrincipal) {
+        Counterparty cp = prospectFrom(req);
+        cp.setRmId(null);
+        cp.setCreatedBy(channelPrincipal);
+        cp.setSourceChannel(channel);
+        cp.setSourceExternalRef(customerExternalRef == null || customerExternalRef.isBlank() ? null
+                : customerExternalRef.strip());
+        Counterparty saved = repository.save(cp);
+        Map<String, Object> detail = new java.util.LinkedHashMap<>();
+        detail.put("borrowerType", saved.getBorrowerType());
+        detail.put("sourceChannel", channel);
+        detail.put("rmOfRecord", "none (unowned until a CLAIM or REASSIGN is accepted)");
+        audit.system(channelPrincipal, "PROSPECT_CREATED", "Counterparty", saved.getReference(),
+                "Prospect %s created by the %s channel's intake (no RM of record; needs a named person's adoption)"
+                        .formatted(saved.getReference(), channel), detail);
+        return saved;
+    }
+
+    /** The prospect's fields from a create request (shared by {@link #createProspect} and the channel intake). */
+    private Counterparty prospectFrom(CreateProspectRequest req) {
         Counterparty cp = new Counterparty();
         cp.setReference(References.forCounterparty());
         cp.setLegalName(req.legalName());
@@ -128,16 +168,10 @@ public class InitiationService {
         cp.setRecordType("PROSPECT");
         cp.setLifecycleStatus("DRAFT");
         cp.setBorrowerType(req.borrowerType() == null ? "NTB" : req.borrowerType().toUpperCase());
-        cp.setRmId(actor);                       // default RM = creator (automated ownership resolution)
-        cp.setCreatedBy(actor);                  // maker — anchors maker≠checker on obligor approval
         cp.setKycStatus("NOT_STARTED");
         cp.setCddTier("STANDARD");
         cp.setLastActivityAt(Instant.now());
-        Counterparty saved = repository.save(cp);
-        audit.human(actor, "PROSPECT_CREATED", "Counterparty", saved.getReference(),
-                "Initiated prospect %s (%s, %s)".formatted(saved.getLegalName(), saved.getBorrowerType(), saved.getSegment()),
-                Map.of("borrowerType", saved.getBorrowerType(), "defaultRm", actor));
-        return saved;
+        return cp;
     }
 
     // ---------------------------------------------------------- deduplication
@@ -327,6 +361,22 @@ public class InitiationService {
         // record with no recorded creator (should not occur after the audit-trail backfill) is
         // refused rather than silently bypassing SoD.
         String creator = cp.getCreatedBy();
+        // Theme I: a channel prospect's creator is the channel's API client, so a single person would otherwise be
+        // its only human — the maker is the named person who ADOPTED it (POST /api/initiation/intake/{id}/adopt).
+        if (cp.getSourceChannel() != null && !cp.getSourceChannel().isBlank()) {
+            String adopter = cp.getIntakeAdoptedBy();
+            if (adopter == null || adopter.isBlank()) {
+                throw ApiException.forbiddenAutonomy("Segregation of duties: this prospect came through the "
+                        + cp.getSourceChannel() + " channel's intake and no named person has adopted it as its maker yet;"
+                        + " a person holding originate adopts it (Channel intake register · Adopt as maker), then a"
+                        + " different person approves it");
+            }
+            if (adopter.equalsIgnoreCase(actor == null ? "" : actor.strip())) {
+                throw ApiException.forbiddenAutonomy("Segregation of duties: obligor approval must be a different named"
+                        + " person than the one who adopted this channel prospect (" + adopter + ")");
+            }
+            creator = adopter;
+        }
         if (creator == null || creator.isBlank()) {
             throw ApiException.forbiddenAutonomy(
                     "Segregation of duties cannot be verified: this prospect has no recorded creator; "

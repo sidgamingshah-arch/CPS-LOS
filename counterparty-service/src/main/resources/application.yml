@@ -75,3 +75,8 @@ helix:
     base-url: ${ORIGINATION_SERVICE_URL:http://localhost:8083}
   workflow-service:
     base-url: ${WORKFLOW_SERVICE_URL:http://localhost:8089}
+  # Theme I: the SERVICE principals that may call the channel intake's counterparty resolution door
+  # (POST /api/initiation/intake/resolve). Origination's intake is the only caller.
+  counterparty:
+    intake:
+      writers: ${HELIX_COUNTERPARTY_INTAKE_WRITERS:system.origination-service}
