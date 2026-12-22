@@ -64,8 +64,10 @@ import java.util.concurrent.locks.ReentrantLock;
  * <p><b>What the channel sees.</b> A status only (RECEIVED / INFORMATION_REQUIRED with {@code documentsRequired} /
  * IN_REVIEW / APPROVED / DECLINED / WITHDRAWN), the request id, the latency fields and facts drawn ONLY from
  * {@link LifecycleNoticeService#APPLICANT_VARS}. An automated outcome is shown only when the applicant-notice gate would
- * send the decision's own recorded applicant notice ({@link AutomatedDeclineNoticeGate#holdReason}); held, unreadable or
- * no notice row reads IN_REVIEW. Nothing names a readiness item, a refer reason, an authority or an outcome code.</p>
+ * not hold it: the gate's verdict on the decision's own decided notice ({@link AutomatedDeclineNoticeGate#holdReason}),
+ * or its decision-row verdict ({@link AutomatedDeclineNoticeGate#applicantHoldReason}) when no notice row states the
+ * decision; held, under review, or an unreadable notice store or gate reads IN_REVIEW. Nothing names a readiness item,
+ * a refer reason, an authority or an outcome code.</p>
  *
  * <p><b>Latency.</b> Measured server side from receipt to answer and stated on every answer against the policy's
  * {@code decisionLatencyBudgetMs}; over budget the answer is unchanged and {@code CHANNEL_DECISION_OVER_BUDGET} goes on
@@ -517,8 +519,8 @@ public class ChannelDecisionService {
      *       gate's verdict read from the decision row itself ({@link AutomatedDeclineNoticeGate#applicantHoldReason}),
      *       which holds until a release unless the route says false. A person can release with no notice row (lane b's
      *       release records the release and answers NO_NOTICE), so a held case is never stuck; with the flag false
-     *       nothing waits for a release. This applies to an automated DECLINE with no notice row too (review fix
-     *       a-r3-1).</li>
+     *       nothing waits for a release. This applies to an automated DECLINE with no notice row, or with a row that
+     *       does not state it, too (review fixes a-r3-1, a-r4-2: the projection calls here for either).</li>
      * </ul>
      * Read-only; it moves no decision. An unreadable route throws (fail closed: the caller reads IN_REVIEW). Null = not
      * held. When a notice row exists the caller has already read its own verdict and found it not held. A notice STORE
@@ -527,17 +529,29 @@ public class ChannelDecisionService {
     String automatedApprovalHold(String reference, CreditDecision d, LifecycleNotice n) {
         String review = gate.underReview(reference, d.getId(), d.getOutcome());
         if (review != null) return review;
-        if (n != null && AutomatedDeclineNoticeGate.HELD_EVENTS.contains(n.getEventType())
-                && n.getVars() != null && AutoDecisionService.MODE_AUTOMATED.equals(String.valueOf(n.getVars().get("decisionMode")))
-                && d.getId().equals(AutomatedDeclineNoticeGate.decisionId(n.getDedupeKey()))) {
-            return gate.holdReason(n, n.getVars());
-        }
+        if (statesDecision(n, d)) return gate.holdReason(n, n.getVars());
         return gate.applicantHoldReason(d);
     }
 
     /**
-     * The projection: a status, the application's refs, and facts from APPLICANT_VARS only. An automated outcome is
-     * shown only when the applicant-notice gate would send the decision's own recorded notice.
+     * Whether {@code n} states THIS automated decision: its event is one the gate holds, its variables say
+     * {@code decisionMode} AUTOMATED and its dedupe key names {@code d}'s id. Only such a notice's own gate verdict
+     * answers for the decision; any other (or none) defers to the gate's decision-row verdict (review fix a-r4-2).
+     */
+    static boolean statesDecision(LifecycleNotice n, CreditDecision d) {
+        return n != null && AutomatedDeclineNoticeGate.HELD_EVENTS.contains(n.getEventType())
+                && n.getVars() != null
+                && AutoDecisionService.MODE_AUTOMATED.equals(String.valueOf(n.getVars().get("decisionMode")))
+                && d.getId().equals(AutomatedDeclineNoticeGate.decisionId(n.getDedupeKey()));
+    }
+
+    /**
+     * The projection: a status, the application's refs, and facts from APPLICANT_VARS only. An AUTOMATED outcome is
+     * shown only when lane b's applicant-notice gate would not hold it: the gate's verdict on the decision's own decided
+     * notice when that row states the decision ({@link #statesDecision}); the gate's decision-row verdict
+     * ({@link AutomatedDeclineNoticeGate#applicantHoldReason}) when there is no such row or the row does not state it,
+     * and always for an approval ({@link #automatedApprovalHold}); IN_REVIEW while the decision is under review, or when
+     * the notice store or the gate cannot be read. A shown decline also needs its DECLINE_REASON customer text.
      */
     Map<String, Object> projection(Subject s, CreditDecision d, boolean askingNow) {
         Map<String, Object> v = new LinkedHashMap<>();
@@ -578,9 +592,12 @@ public class ChannelDecisionService {
                 } else {
                     try {
                         held = n == null ? null : gate.holdReason(n, n.getVars());
-                        // No notice row (absent, not unreadable): the gate's decision-row verdict decides, approve or
-                        // decline alike (Javadoc of automatedApprovalHold; handoff §6 item 16).
-                        if (held == null && (approve || n == null)) held = automatedApprovalHold(s.reference(), d, n);
+                        // An approval, no notice row (absent, not unreadable), or a row that does not state THIS
+                        // automated decision: the gate's decision-row verdict decides, approve or decline alike (fail
+                        // closed; Javadoc of automatedApprovalHold; handoff §6 item 16; review fixes a-r3-1, a-r4-2).
+                        if (held == null && (approve || !statesDecision(n, d))) {
+                            held = automatedApprovalHold(s.reference(), d, n);
+                        }
                     } catch (RuntimeException e) {
                         held = "the applicant-notice gate could not be read: " + e.getMessage();
                     }
