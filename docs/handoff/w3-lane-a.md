@@ -112,6 +112,11 @@ The first full run (`regression-reports/20261222T125122`, committed for the reco
 fixed before the final run: `e2e_llm_cassette` (the new `CHD-` ref was not in `PromptNormaliser.PREFIXES`) and two new
 `e2e_channel_intake` checks run against jars built before the review fixes.
 
+**After the owner decisions (`608bc8e`), fresh stack:** full regression `regression-reports/20261222T172826` —
+**PASS, 205 suites OK, 0 failed**; `e2e_channel_intake` 108 / 0 (adds the type correction and prospect reopening),
+`e2e_channel_instant_decision` 54 / 0, `e2e_client_credentials` 115 / 0, `channel_intake_ui` 19 / 0, frontend `tsc`,
+`vite build` and strict lint (197 files) clean. The automated-approval hold is not exercised end to end (§6 item 16).
+
 ## 5. Independent review
 
 A two-lens review (backend; frontend + tests), each finding checked by a separate verifier before acting.
