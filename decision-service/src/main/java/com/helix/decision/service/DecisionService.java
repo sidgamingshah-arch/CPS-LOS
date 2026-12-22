@@ -182,9 +182,80 @@ public class DecisionService {
                     + ROUTE_LOCK_WAIT_SECONDS + "s; " + reference + " was not routed — route again");
         }
         try {
-            return routeUnlocked(reference, actor);
+            return routeUnlocked(reference, actor, null);
         } finally {
             held.close();
+        }
+    }
+
+    /**
+     * BDB H.4: how an override / appeal of an AUTOMATED decline routes the case to people. The ordinary route runs, with
+     * three differences only: the automated lane is not evaluated (a person reviews it), the automated decline named
+     * here does not close the case for this one route ({@link #refuseRouteAfterDecline}), and the new row names it in
+     * {@code supersedesDecisionId} (the automated row is never edited). {@code beforeWrite} sees the routing — the DoA
+     * evaluated now — after every read and before anything is written or convened; it may refuse (an override's
+     * authority check) or stop a dry run ({@link RouteDryRun}).
+     */
+    public record ReversalRoute(Long supersedesDecisionId, Long reversalId,
+                                java.util.function.Consumer<RouteEvaluation> beforeWrite) {
+    }
+
+    /** The DoA evaluated by a reversal's route, before its write. */
+    public record RouteEvaluation(String requiredAuthority, String ruleApplied, boolean committee, int quorum,
+                                  String committeeLabel, String doaPackCode, int doaPackVersion, double routedExposure,
+                                  String matrixCurrency, Map<String, Object> exposureNorms) {
+    }
+
+    /** Thrown by a {@link ReversalRoute#beforeWrite} that only wanted the evaluation: nothing was written. */
+    public static final class RouteDryRun extends RuntimeException {
+        private final RouteEvaluation evaluation;
+
+        public RouteDryRun(RouteEvaluation evaluation) {
+            super("dry run", null, false, false);
+            this.evaluation = evaluation;
+        }
+
+        public RouteEvaluation evaluation() {
+            return evaluation;
+        }
+    }
+
+    /**
+     * BDB H.4: the route of an override / appeal, under the route lock (re-entrant: the reversal service already holds
+     * it across its whole act). See {@link ReversalRoute}.
+     */
+    public CreditDecision routeReversal(String reference, String actor, ReversalRoute reversal) {
+        com.helix.common.db.ClusterLock.Held held;
+        try {
+            held = clusterLock.acquire(routeLock, java.time.Duration.ofSeconds(ROUTE_LOCK_WAIT_SECONDS));
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw ApiException.conflict("ROUTING_BUSY: the route of " + reference + " was interrupted; nothing was routed");
+        }
+        if (held == null) {
+            throw ApiException.conflict("ROUTING_BUSY: another credit-decision route has been in progress for over "
+                    + ROUTE_LOCK_WAIT_SECONDS + "s; " + reference + " was not routed — try again");
+        }
+        try {
+            return routeUnlocked(reference, actor, reversal);
+        } finally {
+            held.close();
+        }
+    }
+
+    /** BDB H.4: the route lock, held by an override / appeal across its whole act (re-entrant with route / decide). */
+    public com.helix.common.db.ClusterLock.Held acquireRouteLock(String reference) {
+        try {
+            com.helix.common.db.ClusterLock.Held held = clusterLock.acquire(routeLock,
+                    java.time.Duration.ofSeconds(ROUTE_LOCK_WAIT_SECONDS));
+            if (held == null) {
+                throw ApiException.conflict("DECISION_BUSY: another credit-decision route or vote has been in progress"
+                        + " for over " + ROUTE_LOCK_WAIT_SECONDS + "s; nothing was recorded on " + reference + " — try again");
+            }
+            return held;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw ApiException.conflict("DECISION_BUSY: interrupted while waiting for the route lock; nothing was recorded");
         }
     }
 
@@ -196,14 +267,22 @@ public class DecisionService {
         }
     }
 
-    private CreditDecision routeUnlocked(String reference, String actor) {
+    private CreditDecision routeUnlocked(String reference, String actor, ReversalRoute reversal) {
         // A WITHDRAWN application is never routed (LIFECYCLE-PLAN §4.2) — read outside any transaction, before
         // anything is written; an unreadable origination is a 502 (as the credit-inputs read already is).
         refuseWithdrawnApplication(reference, "routed");
         CreditDecision priorRow = decisions.findFirstByApplicationReferenceOrderByCreatedAtDesc(reference)
                 .orElse(null);
         PriorSnapshot prior = PriorSnapshot.of(priorRow, votes);
-        refuseRouteAfterDecline(reference, priorRow);
+        boolean reversing = reversal != null && priorRow != null && reversal.supersedesDecisionId() != null
+                && reversal.supersedesDecisionId().equals(priorRow.getId())
+                && AutoDecisionService.MODE_AUTOMATED.equals(priorRow.getDecisionMode());
+        if (reversal != null && !reversing) {
+            throw ApiException.conflict("AUTO_DECISION_NOT_LATEST: the decision of record of " + reference + " is no "
+                    + "longer the automated decision #" + reversal.supersedesDecisionId() + " (it is #"
+                    + (priorRow == null ? "none" : priorRow.getId()) + "); nothing was routed");
+        }
+        if (!reversing) refuseRouteAfterDecline(reference, priorRow);
         refuseRerouteOverLiveRound(reference, priorRow);
         CreditInputsDto inputs = upstream.creditInputs(reference);
         // THE SPREAD OF RECORD IS CONFIRMED (checked before anything else is read or saved). Routing used to
@@ -258,7 +337,8 @@ public class DecisionService {
         Map<String, Object> eligibility = upstream.eligibilityVerdict(reference);
         // BDB H.3: the automated decision path, under the route lock. OFF (shipped), out of scope, missing
         // evidence, suspended, unreadable: REFER — the routing below is unchanged. DECLINE_ONLY may decline here.
-        AutoDecisionService.Step auto = autoDecision == null ? AutoDecisionService.Step.REFER
+        // BDB H.4: an override / appeal routes to people — the automated lane is not evaluated again.
+        AutoDecisionService.Step auto = autoDecision == null || reversing ? AutoDecisionService.Step.REFER
                 : autoDecision.evaluate(new AutoDecisionService.RouteFacts(reference, inputs, risk, exposure.amount(),
                         exposure.matrixCurrency(), new ArrayList<>(dealFacts.facilityTypes()), deviations, normsSection,
                         eligibility, exposure.basis(), spreadVersions), actor);
@@ -300,6 +380,13 @@ public class DecisionService {
         DoaRouter.Routing routing = router.enforceCommitteeClass(norms.routing(), doaPack.payload());
         boolean committeeClassEnforced = routing.committee() != norms.routing().committee()
                 || routing.quorum() != norms.routing().quorum();
+        if (reversing && reversal.beforeWrite() != null) {
+            // The DoA evaluated now, after every read and before anything is written or convened.
+            reversal.beforeWrite().accept(new RouteEvaluation(routing.requiredAuthority(), routing.ruleApplied(),
+                    routing.committee(), routing.committee() ? Math.max(1, routing.quorum()) : 1,
+                    routing.committeeLabel(), doaPack.code(), doaPack.version(), exposure.amount(),
+                    exposure.matrixCurrency(), norms.section()));
+        }
 
         CreditDecision decision = new CreditDecision();
         decision.setApplicationReference(reference);
@@ -331,6 +418,10 @@ public class DecisionService {
         // routing time. Absent key (every existing pack) -> false -> behaviour unchanged.
         decision.setRequireCoiAttestation(coiRequired(doaPack));
         decision.setStatus("PENDING_APPROVAL");
+        if (reversing) {
+            decision.setSupersedesDecisionId(reversal.supersedesDecisionId());
+            decision.setAutoReversalId(reversal.reversalId());
+        }
 
         // COMMITTEE TIERS ARE CONVENED IN THE ENGINE. The quorum ladder is no longer a second
         // approval state machine in this service: workflow-service's WorkflowEngine arms a
@@ -427,6 +518,11 @@ public class DecisionService {
         // Only when a scoped DOA level matched (Theme K), so a ladder route's trail detail is unchanged.
         Object scopedLevel = exposure.basis().get("scopedDoaLevel");
         if (scopedLevel != null) routedDetail.put("scopedDoaLevel", scopedLevel);
+        // BDB H.4: only on the route of an override / appeal, so every other route's trail detail is unchanged.
+        if (saved.getSupersedesDecisionId() != null) {
+            routedDetail.put("supersedesDecisionId", saved.getSupersedesDecisionId());
+            routedDetail.put("autoReversalId", saved.getAutoReversalId());
+        }
         audit.engine("APPROVAL_ROUTED", "Application", reference,
                 "Routed to %s%s (%s) on %s %.2f %s%s%s".formatted(routing.requiredAuthority(),
                         routing.committeeLabel() == null ? "" : " · " + routing.committeeLabel(),
@@ -1871,6 +1967,19 @@ public class DecisionService {
      * ActorDirectory / FacilityAmendmentService posture; an actor absent from a HEALTHY
      * directory resolves to no roles and is denied.
      */
+    /**
+     * BDB H.4: the role by which {@code actor} holds at least {@code requiredAuthority} (decide's own rank rule), for an
+     * override checked BEFORE anything is written. Unlike decide, a directory that cannot answer is refused (502): an
+     * override reverses a signed policy's decision and is never admitted on an unverified authority.
+     */
+    public String qualifyingAuthority(String actor, String requiredAuthority) {
+        if (actor != null && !actor.isBlank() && roles.rolesFor(actor) == null) {
+            throw new ApiException(org.springframework.http.HttpStatus.BAD_GATEWAY, "The actor directory cannot be"
+                    + " read, so the authority of '" + actor + "' cannot be verified; nothing was recorded");
+        }
+        return requireAuthorityRank(actor, requiredAuthority);
+    }
+
     private String requireAuthorityRank(String actor, String requiredAuthority) {
         if (actor == null || actor.isBlank()) {
             throw ApiException.forbiddenAutonomy("A named human actor is required to decide");

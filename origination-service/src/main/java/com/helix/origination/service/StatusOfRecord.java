@@ -31,6 +31,8 @@ import java.util.function.Function;
  *    is not a person), or be policy:<code>@<version> on an AUTOMATED DECLINE row (BDB H.3) -> else 409
  *    DECIDER_NOT_HUMAN;
  *    a directory that cannot answer -> 502 LIFECYCLE_UNVERIFIABLE
+ * an AUTOMATED DECLINE a later row names in supersedesDecisionId (BDB H.4 override / appeal) -> skipped: it is
+ *    no longer binding, and the human route above it is the decision of record
  * </pre>
  */
 public final class StatusOfRecord {
@@ -58,7 +60,7 @@ public final class StatusOfRecord {
     /** One history row, as much of it as the derivation reads. */
     public record Row(Long id, String status, String outcome, String routedBy, String decidedBy,
                       String decisionMode, boolean committeeMode, Object createdAt, Object decidedAt,
-                      String decidedByPolicy, String authorisedBy) {
+                      String decidedByPolicy, String authorisedBy, Long supersedesDecisionId) {
 
         /** "PENDING_APPROVAL" / "DECIDED, APPROVE" — the label the lock texts use. */
         public String label() {
@@ -70,7 +72,8 @@ public final class StatusOfRecord {
             Long id = rawId instanceof Number n ? n.longValue() : parseLong(rawId);
             return new Row(id, str(d.get("status")), upper(d.get("outcome")), str(d.get("routedBy")),
                     str(d.get("decidedBy")), str(d.get("decisionMode")), Boolean.TRUE.equals(d.get("committeeMode")),
-                    d.get("createdAt"), d.get("decidedAt"), str(d.get("decidedByPolicy")), str(d.get("authorisedBy")));
+                    d.get("createdAt"), d.get("decidedAt"), str(d.get("decidedByPolicy")), str(d.get("authorisedBy")),
+                    d.get("supersedesDecisionId") instanceof Number s ? s.longValue() : parseLong(d.get("supersedesDecisionId")));
         }
     }
 
@@ -79,7 +82,13 @@ public final class StatusOfRecord {
      * the row it rests on, {@code expectedEvent} the event that row supports (ROUTED / DECIDED), {@code rows}
      * the whole history parsed.
      */
-    public record Derivation(Kind kind, String status, Row basis, String expectedEvent, List<Row> rows) {
+    public record Derivation(Kind kind, String status, Row basis, String expectedEvent, List<Row> rows,
+                             Set<Long> superseded) {
+
+        /** BDB H.4: whether {@code decisionId} is an AUTOMATED decline a person's override / appeal superseded. */
+        public boolean isSuperseded(Long decisionId) {
+            return decisionId != null && superseded != null && superseded.contains(decisionId);
+        }
 
         public Row find(Long id) {
             if (id == null) return null;
@@ -121,12 +130,29 @@ public final class StatusOfRecord {
             }
             rows.add(r);
         }
+        // BDB H.4: an AUTOMATED decline a later row supersedes (a person's override / appeal of it, routed through
+        // the ordinary path) is no longer binding — the human route above it is the decision of record. Only an
+        // automated decline can be superseded; a person's binding decision is never lifted this way.
+        java.util.Set<Long> superseded = new java.util.HashSet<>();
+        for (Row r : rows) {
+            if (r.supersedesDecisionId() == null) continue;
+            for (Row x : rows) {
+                if (r.supersedesDecisionId().equals(x.id()) && "AUTOMATED".equalsIgnoreCase(x.decisionMode())
+                        && "DECLINE".equals(x.outcome())) {
+                    superseded.add(x.id());
+                }
+            }
+        }
+        superseded = java.util.Set.copyOf(superseded);
         if (rows.isEmpty()) {
-            return new Derivation(Kind.NO_DECISION, null, null, null, List.copyOf(rows));
+            return new Derivation(Kind.NO_DECISION, null, null, null, List.copyOf(rows), superseded);
         }
         for (Row r : rows) {
             if ("PENDING_APPROVAL".equals(r.status())) {
                 continue;   // the latest, or orphaned beneath a re-route: never binding
+            }
+            if (superseded.contains(r.id())) {
+                continue;   // an automated decline a person's override / appeal superseded
             }
             if (!"DECIDED".equals(r.status())) {
                 throw unrecognised(r);
@@ -142,7 +168,7 @@ public final class StatusOfRecord {
                         case "CONDITIONAL_APPROVE" -> "CONDITIONALLY_APPROVED";
                         default -> "DECLINED";
                     };
-                    return new Derivation(Kind.DERIVED, status, r, "DECIDED", List.copyOf(rows));
+                    return new Derivation(Kind.DERIVED, status, r, "DECIDED", List.copyOf(rows), superseded);
                 }
                 default:
                     throw unrecognised(r);
@@ -150,10 +176,10 @@ public final class StatusOfRecord {
         }
         Row latest = rows.get(0);
         if ("PENDING_APPROVAL".equals(latest.status())) {
-            return new Derivation(Kind.DERIVED, "PENDING_APPROVAL", latest, "ROUTED", List.copyOf(rows));
+            return new Derivation(Kind.DERIVED, "PENDING_APPROVAL", latest, "ROUTED", List.copyOf(rows), superseded);
         }
         // Only REFER rows (and orphaned PENDING rows beneath them) remain, and the latest is a REFER.
-        return new Derivation(Kind.DERIVED, "RETURNED", latest, "DECIDED", List.copyOf(rows));
+        return new Derivation(Kind.DERIVED, "RETURNED", latest, "DECIDED", List.copyOf(rows), superseded);
     }
 
     private static void assertDecidedByAPerson(Row r, Function<String, PrincipalKind> kindOf) {

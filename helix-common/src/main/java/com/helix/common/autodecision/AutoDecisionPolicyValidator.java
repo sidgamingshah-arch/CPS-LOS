@@ -22,6 +22,7 @@ import java.util.Set;
  * <pre>{
  *   "mode": "OFF" | "SHADOW" | "DECLINE_ONLY",      // APPROVE_AND_DECLINE is refused (owner, week 1)
  *   "qaSampleRate": 0.10,  "appealWindowDays": 15,
+ *   "overrideWindowDays": 15,                          // H.4, optional (absent = 15): how long a person may override
  *   "illustrative": true,
  *   "schemes": [{
  *     "code": "SME_FAST_TRACK", "label": "…",
@@ -91,6 +92,32 @@ public final class AutoDecisionPolicyValidator {
     private AutoDecisionPolicyValidator() {
     }
 
+    /** BDB H.4: the window (days) a pack field states for an override / appeal when it states none. */
+    public static final int DEFAULT_WINDOW_DAYS = 15;
+
+    /**
+     * BDB H.4: a window field of a pack payload ({@code appealWindowDays} / {@code overrideWindowDays}) in whole days,
+     * {@link #DEFAULT_WINDOW_DAYS} when the payload states none or a value that is not a whole positive number.
+     */
+    public static int windowDays(Map<String, Object> payload, String key) {
+        Object v = payload == null ? null : payload.get(key);
+        if (v instanceof Number n && n.doubleValue() >= 1 && n.doubleValue() == Math.rint(n.doubleValue())) {
+            return n.intValue();
+        }
+        return DEFAULT_WINDOW_DAYS;
+    }
+
+    /**
+     * BDB H.6: true when the payload's mode decides anything (above SHADOW: DECLINE_ONLY, or the refused
+     * APPROVE_AND_DECLINE). Such a version needs the model-risk signer's impact-preview acknowledgement before it can
+     * activate.
+     */
+    public static boolean decidesAnything(Map<String, Object> payload) {
+        String mode = payload == null || payload.get("mode") == null ? ""
+                : String.valueOf(payload.get("mode")).trim().toUpperCase(Locale.ROOT);
+        return "DECLINE_ONLY".equals(mode) || REFUSED_MODE.equals(mode);
+    }
+
     public static boolean isAutoDecisionPolicy(String type) {
         return TYPE.equals(type);
     }
@@ -116,6 +143,13 @@ public final class AutoDecisionPolicyValidator {
         Object aw = payload.get("appealWindowDays");
         if (!(aw instanceof Number n2) || n2.doubleValue() < 1 || n2.doubleValue() != Math.rint(n2.doubleValue())) {
             out.add("appealWindowDays must be a whole number of days, at least 1");
+        }
+        // BDB H.4: the override window is optional (absent = DEFAULT_WINDOW_DAYS); when stated, whole days, at least 1.
+        Object ow = payload.get("overrideWindowDays");
+        if (ow != null && (!(ow instanceof Number n3) || n3.doubleValue() < 1
+                || n3.doubleValue() != Math.rint(n3.doubleValue()) || n3.doubleValue() > 3650)) {
+            out.add("overrideWindowDays must be a whole number of days, at least 1 (absent = "
+                    + DEFAULT_WINDOW_DAYS + ")");
         }
         if (!(payload.get("schemes") instanceof List<?> schemes) || schemes.isEmpty()) {
             out.add("schemes must be a non-empty list");

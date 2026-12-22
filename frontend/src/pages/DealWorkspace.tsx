@@ -39,6 +39,7 @@ import { ThirdPartyReportsSummary } from "./ThirdPartyReports";
 import CollectionsCard from "./CollectionsCard";
 import { DecisionOutcome, outcomeLabel } from "./DecisionOutcome";
 import { AutoDecisionLog, AutoDecisionProvenance, EligibilityCard } from "./EligibilityCard";
+import { AutoDecisionReversalCard } from "./AutoDecisionGates";
 import { decideConsequence, ratingConfirmConsequence, routeConsequence, spreadConfirmConsequence } from "./gate-consequence";
 import { ExposureNormsTable, normsConsequence } from "./ExposureNorms";
 import { currentGrade, currentGradeStat } from "./rating-grades";
@@ -360,6 +361,7 @@ function WorkspaceBody({ reference, a, reloadApp, section, focusSeq }: {
 
       <section id="ws-approval" className="ws-anchor">
         <AutoDecisionLog reference={reference} />
+        <AutoDecisionReversalCard reference={reference} onChange={reload} />
         <ApprovalCard reference={reference} rating={rating} pricing={pricing} dec={dec} covs={covs} onChange={reload} />
       </section>
 

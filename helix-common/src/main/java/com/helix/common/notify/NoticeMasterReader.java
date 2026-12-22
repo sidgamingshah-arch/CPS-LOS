@@ -106,6 +106,36 @@ public class NoticeMasterReader {
         return Optional.empty();
     }
 
+    /**
+     * BDB H.4: a boolean flag of the event's NOTIFICATION_ROUTE payload (the jurisdiction's record, else the default
+     * one): TRUE / FALSE when the record states it, {@code whenAbsent} when no record or no such key, and null when the
+     * master cannot be read (the caller retries).
+     */
+    public Boolean routeFlag(String eventType, String jurisdiction, String key, boolean whenAbsent) {
+        List<Map<String, Object>> recs = records("NOTIFICATION_ROUTE");
+        if (recs == null) return null;
+        Map<String, Object> rec = routeRecord(recs, eventType, jurisdiction);
+        if (rec == null || !(rec.get("payload") instanceof Map<?, ?> p) || p.get(key) == null) return whenAbsent;
+        Object v = p.get(key);
+        if (v instanceof Boolean b) return b;
+        String t = String.valueOf(v).trim();
+        if ("true".equalsIgnoreCase(t)) return Boolean.TRUE;
+        if ("false".equalsIgnoreCase(t)) return Boolean.FALSE;
+        return whenAbsent;
+    }
+
+    private static Map<String, Object> routeRecord(List<Map<String, Object>> recs, String eventType, String jurisdiction) {
+        Map<String, Object> def = null;
+        Map<String, Object> over = null;
+        for (Map<String, Object> r : recs) {
+            if (!String.valueOf(eventType).equals(String.valueOf(r.get("recordKey")))) continue;
+            String jur = r.get("jurisdiction") == null ? null : String.valueOf(r.get("jurisdiction"));
+            if (jurisdiction != null && !jurisdiction.isBlank() && jurisdiction.equals(jur)) over = r;
+            else if (jur == null || jur.isBlank()) def = r;
+        }
+        return over != null ? over : def;
+    }
+
     /** Whether the NOTIFICATION_ROUTE for an event addresses the applicant ({@code payload.applicant == true}). */
     public Boolean routeAddressesApplicant(String eventType, String jurisdiction) {
         List<Map<String, Object>> recs = records("NOTIFICATION_ROUTE");

@@ -73,7 +73,11 @@ public class LifecycleNotificationSeeder implements CommandLineRunner {
                 "{{reference}} ({{counterpartyName}}, {{amount}} {{currency}}) was DECLINED by {{decidedBy}}"
                         + " ({{decisionModeText}}). Reason codes: {{reasonCodesText}}. Rationale: {{rationale}}."
                         + " Decision #{{decisionId}}.");
-        route(rollout, "LIFECYCLE_DECLINED", List.of("RM", "CREDIT_OFFICER"), true);
+        // BDB H.4: the applicant's notice of an AUTOMATED decline is held until a named person releases it (decision-
+        // service POST /api/decisions/{ref}/auto/release-notice). Stated on the route so the bank may govern it; an
+        // absent key reads true for an automated decline.
+        routeWith(rollout, "LIFECYCLE_DECLINED", List.of("RM", "CREDIT_OFFICER"), true,
+                Map.of("holdApplicantWhenAutomated", true));
 
         template(rollout, "LIFECYCLE_WITHDRAWN", "Application withdrawn — {{reference}}",
                 "{{reference}} was WITHDRAWN by {{withdrawnBy}}. Reason: {{reason}}.");
@@ -164,6 +168,14 @@ public class LifecycleNotificationSeeder implements CommandLineRunner {
         Map<String, Object> p = new LinkedHashMap<>();
         p.put("roles", roles);
         if (applicant) p.put("applicant", true);
+        seed(rollout, "NOTIFICATION_ROUTE", key, p);
+    }
+
+    private void routeWith(boolean rollout, String key, List<String> roles, boolean applicant, Map<String, Object> extra) {
+        Map<String, Object> p = new LinkedHashMap<>();
+        p.put("roles", roles);
+        if (applicant) p.put("applicant", true);
+        p.putAll(extra);
         seed(rollout, "NOTIFICATION_ROUTE", key, p);
     }
 

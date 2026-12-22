@@ -33,10 +33,12 @@ public class RulePackSignoffService {
     private final AutoscoringClient autoscoring;
     private final ObjectMapper json;
     private final LimitFxClient limitFx;
+    private final com.helix.config.client.DecisionPreviewClient decisionPreview;
 
     public RulePackSignoffService(ConfigService configService, AutoscoringCalibrationImportService importService,
                                   RiskPreviewClient riskPreview, AutoscoringClient autoscoring, ObjectMapper json,
-                                  LimitFxClient limitFx) {
+                                  LimitFxClient limitFx, com.helix.config.client.DecisionPreviewClient decisionPreview) {
+        this.decisionPreview = decisionPreview;
         this.configService = configService;
         this.importService = importService;
         this.riskPreview = riskPreview;
@@ -102,26 +104,29 @@ public class RulePackSignoffService {
         List<ConfigService.Refusal> refusals = configService.previewAckRefusals(pack, actor);
         if (!refusals.isEmpty()) throw refusals.get(0).toException();
 
-        String body = riskPreview.preview(pack.getCode(), pack.getVersion(), actor);
+        boolean decisionSide = "decision-service".equals(ConfigService.previewSource(pack));
+        String source = decisionSide ? "decision-service" : "risk-service";
+        String body = decisionSide ? decisionPreview.preview(pack.getCode(), pack.getVersion(), actor)
+                : riskPreview.preview(pack.getCode(), pack.getVersion(), actor);
         Map<String, Object> parsed;
         try {
             parsed = json.readValue(body, new TypeReference<Map<String, Object>>() { });
         } catch (Exception e) {
-            throw new ApiException(HttpStatus.BAD_GATEWAY, "risk-service answered the Calibration Impact Preview "
+            throw new ApiException(HttpStatus.BAD_GATEWAY, source + " answered the impact preview "
                     + "with something that is not a JSON object; nothing was recorded");
         }
         if (parsed == null) {
-            throw new ApiException(HttpStatus.BAD_GATEWAY, "risk-service answered an empty Calibration Impact "
-                    + "Preview; nothing was recorded");
+            throw new ApiException(HttpStatus.BAD_GATEWAY, source + " answered an empty impact "
+                    + "preview; nothing was recorded");
         }
         Object echoedCode = parsed.get("packCode");
         Object echoedVersion = parsed.get("version");
         if (echoedCode != null && !pack.getCode().equals(String.valueOf(echoedCode))) {
-            throw new ApiException(HttpStatus.BAD_GATEWAY, "risk-service previewed pack " + echoedCode
+            throw new ApiException(HttpStatus.BAD_GATEWAY, source + " previewed pack " + echoedCode
                     + ", not " + pack.getCode() + "; nothing was recorded");
         }
         if (echoedVersion instanceof Number n && n.intValue() != pack.getVersion()) {
-            throw new ApiException(HttpStatus.BAD_GATEWAY, "risk-service previewed v" + n.intValue()
+            throw new ApiException(HttpStatus.BAD_GATEWAY, source + " previewed v" + n.intValue()
                     + ", not v" + pack.getVersion() + "; nothing was recorded");
         }
         return configService.recordPreviewAck(id, actor, ConfigService.sha256Hex(body));

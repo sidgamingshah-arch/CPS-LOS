@@ -88,7 +88,14 @@ public class EvidenceService {
         CREDIT_DECISION_DECIDED(DECISION_SERVICE, LifecycleRole.APPROVAL),
         CAD_COMPLETED(DECISION_SERVICE, LifecycleRole.DOCUMENTATION),
         CAD_LIMIT_RELEASED(DECISION_SERVICE, LifecycleRole.LIMIT_SETUP_BOOKING),
-        APPLICATION_WITHDRAWN(ORIGINATION_SERVICE, null);
+        APPLICATION_WITHDRAWN(ORIGINATION_SERVICE, null),
+        /**
+         * BDB H.4: a person's override / appeal of an AUTOMATED decline reopens the lifecycle that decline ended
+         * (evidence {@code reversal:<id>}, re-fetched from decision-service). Only a DECLINED instance whose decline
+         * was that automated decision is reopened; the human route that follows is ordinary ROUTED evidence.
+         */
+        AUTO_DECISION_REVERSED(DECISION_SERVICE, null),
+        AUTO_DECISION_REVERSAL_FAILED(DECISION_SERVICE, null);
 
         final String owner;
         final LifecycleRole role;
@@ -607,6 +614,32 @@ public class EvidenceService {
                 }
                 return new ActEvidence(act, evidenceRef, ev, null, null);
             }
+            case AUTO_DECISION_REVERSED, AUTO_DECISION_REVERSAL_FAILED -> {
+                long id = idOf(evidenceRef, "reversal:");
+                JsonNode rv = decisions.reversal(id);
+                if (rv == null || !ref.equals(text(rv, "applicationReference"))) {
+                    throw new EvidenceNotFound("reversal #" + id + " is not an override / appeal of " + ref);
+                }
+                long declined = rv.path("decisionId").asLong(-1);
+                JsonNode row = null;
+                for (JsonNode d : decisions.history(ref)) {
+                    if (d.path("id").asLong(-2) == declined) row = d;
+                }
+                if (row == null || !"AUTOMATED".equalsIgnoreCase(text(row, "decisionMode"))
+                        || !"DECIDED".equalsIgnoreCase(row.path("status").asText(""))
+                        || !"DECLINE".equalsIgnoreCase(row.path("outcome").asText(""))) {
+                    throw new EvidenceNotFound("reversal #" + id + " names decision #" + declined
+                            + ", which is not an AUTOMATED decline of " + ref);
+                }
+                String status = rv.path("status").asText("");
+                if (act == Act.AUTO_DECISION_REVERSAL_FAILED && !"ROUTE_FAILED".equals(status)) {
+                    throw new EvidenceNotFound("reversal #" + id + " of " + ref + " is " + status + ", not ROUTE_FAILED");
+                }
+                String by = text(rv, "requestedBy");
+                // decisionMode carries the reversal's status: a ROUTE_FAILED reversal never reopens a lifecycle.
+                return new ActEvidence(act, evidenceRef, new Ev(act.name(), evidenceRef, instant(rv, "createdAt"), by,
+                        kindName(by), null), "decision:" + declined, status);
+            }
             case APPLICATION_WITHDRAWN -> {
                 if (!("application:" + ref).equals(evidenceRef)) {
                     throw new EvidenceNotFound("'" + evidenceRef + "' is not application:" + ref);
@@ -871,7 +904,8 @@ public class EvidenceService {
      *                     reconcile, which nobody waits on with a bound
      */
     private Applied apply(String ref, ActEvidence ae, String recordedBy, JsonNode app, Long startedNanos) {
-        boolean catchUp = ae.act() != Act.APPLICATION_WITHDRAWN
+        boolean catchUp = ae.act() != Act.APPLICATION_WITHDRAWN && ae.act() != Act.AUTO_DECISION_REVERSED
+                && ae.act() != Act.AUTO_DECISION_REVERSAL_FAILED
                 && !(ae.act() == Act.CREDIT_DECISION_DECIDED && "REFER".equals(ae.outcome()));
         Set<LifecycleRole> roles = EnumSet.noneOf(LifecycleRole.class);
         boolean anyQueue;
@@ -956,6 +990,12 @@ public class EvidenceService {
         List<WorkflowStageState> all = stages.findByInstanceIdOrderByOrdinalAsc(wf.getId());
         Act act = ae.act();
         Ev ev = ae.ev();
+        if (act == Act.AUTO_DECISION_REVERSED) {
+            return reopened(wf, all, ae, recordedBy, out);
+        }
+        if (act == Act.AUTO_DECISION_REVERSAL_FAILED) {
+            return reopenUndone(wf, all, ae, recordedBy, out);
+        }
         if (!"ACTIVE".equals(wf.getStatus())) {
             boolean redelivery = (act == Act.APPLICATION_WITHDRAWN && "WITHDRAWN".equals(wf.getStatus()))
                     || (act == Act.CREDIT_DECISION_DECIDED && "DECLINE".equals(ae.outcome())
@@ -1385,6 +1425,125 @@ public class EvidenceService {
                 "Lifecycle DECLINED by " + ae.evidenceRef(), evidenceDetail(wf.getCurrentStageKey(), ev, recordedBy));
         out.effect = "DECLINED";
         return finish(out, wf, "EVIDENCED", wf.getCurrentStageKey());
+    }
+
+    /**
+     * BDB H.4: reopens a lifecycle an AUTOMATED decline ended, on a person's override / appeal of that decline. The
+     * instance goes back to ACTIVE with APPROVAL RE-ARMED at the reversal's time, so a late or repeated delivery of the
+     * automated decline's own DECIDED evidence is stale from here on, and the human route that follows enters APPROVAL
+     * through its own ROUTED evidence. When the decline had not reached the engine yet (instance still ACTIVE), APPROVAL
+     * is re-armed all the same, for the same reason. Idempotent: a re-delivery is ALREADY_EVIDENCED. A reversal whose
+     * route failed never reopens (REVERSAL_ROUTE_FAILED). Refused (409) when the instance ended in any other way, or was
+     * declined by another decision.
+     */
+    private Applied reopened(WorkflowInstance wf, List<WorkflowStageState> all, ActEvidence ae, String recordedBy,
+                             Applied out) {
+        String declinedBy = ae.outcome();   // "decision:<id>" of the automated decline the reversal names
+        if (reopenedBy(wf, ae.evidenceRef())) {
+            return finish(out, wf, "ALREADY_EVIDENCED", wf.getCurrentStageKey());
+        }
+        if ("ROUTE_FAILED".equals(ae.decisionMode())) {
+            return finish(out, wf, "REVERSAL_ROUTE_FAILED", wf.getCurrentStageKey());
+        }
+        boolean wasDeclined = "DECLINED".equals(wf.getStatus());
+        if (!wasDeclined && !"ACTIVE".equals(wf.getStatus())) {
+            throw ApiException.conflict("INSTANCE_TERMINAL: the workflow of " + wf.getApplicationReference() + " is "
+                    + wf.getStatus() + "; only a lifecycle an automated decline ended is reopened by " + ae.evidenceRef());
+        }
+        if (wasDeclined) {
+            WorkflowTransition declined = null;
+            for (WorkflowTransition t : transitions.findByInstanceIdOrderByIdAsc(wf.getId())) {
+                if ("DECLINED".equals(t.getKind())) declined = t;
+            }
+            if (declined == null || declined.getNote() == null || declinedBy == null
+                    || !declined.getNote().contains(declinedBy + " ") && !declined.getNote().endsWith(declinedBy)) {
+                throw ApiException.conflict("REOPEN_NOT_APPLICABLE: the workflow of " + wf.getApplicationReference()
+                        + " was not ended by " + declinedBy + " (" + (declined == null ? "no DECLINED transition"
+                        : declined.getNote()) + "), so " + ae.evidenceRef() + " does not reopen it");
+            }
+        }
+        Ev ev = ae.ev();
+        WorkflowStageState approval = byRole(all, LifecycleRole.APPROVAL);
+        if (approval != null) {
+            if ("BLOCKED".equals(approval.getStatus())) throw blocked(wf.getApplicationReference(), approval, ae.act());
+            rearm(wf, all, approval, ev.occurredAt(), recordedBy, ev.attributedTo(),
+                    "Reversal " + ae.evidenceRef() + " of " + declinedBy + ": APPROVAL re-armed", out);
+            wf.setCurrentStageKey(approval.getStageKey());
+        }
+        wf.setStatus("ACTIVE");
+        wf.setCompletedAt(null);
+        wf.setLastEvidenceAct(ae.act().name());
+        wf.setLastEvidenceAt(Instant.now());
+        instances.save(wf);
+        out.changes++;
+        WorkflowTransition t = new WorkflowTransition();
+        t.setInstanceId(wf.getId());
+        t.setFromStageKey(null);
+        t.setToStageKey(wf.getCurrentStageKey());
+        t.setKind("REOPENED");
+        t.setActor(recordedBy);
+        t.setActorType("SYSTEM");
+        t.setNote("Reopened by " + ae.evidenceRef() + " (" + (ev.attributedTo() == null ? "not stated" : ev.attributedTo())
+                + "), reversing " + declinedBy + (wasDeclined ? "" : " (the decline had not reached the engine yet)"));
+        transitions.save(t);
+        Map<String, Object> d = evidenceDetail(wf.getCurrentStageKey(), ev, recordedBy);
+        d.put("reverses", declinedBy);
+        d.put("wasDeclined", wasDeclined);
+        audit.engine("WORKFLOW_REOPENED", "WorkflowInstance", wf.getApplicationReference(),
+                "Lifecycle reopened by " + ae.evidenceRef() + ", reversing the automated decline " + declinedBy, d);
+        out.effect = "REOPENED";
+        return finish(out, wf, "EVIDENCED", wf.getCurrentStageKey());
+    }
+
+    private boolean reopenedBy(WorkflowInstance wf, String evidenceRef) {
+        return transitions.findByInstanceIdOrderByIdAsc(wf.getId()).stream()
+                .anyMatch(t -> "REOPENED".equals(t.getKind()) && t.getNote() != null
+                        && t.getNote().contains(evidenceRef + " "));
+    }
+
+    /**
+     * BDB H.4: the reversal reopened the lifecycle but its human route was then refused, so the automated decline is
+     * still the decision of record: the instance returns to DECLINED (APPROVAL stays re-armed). Applied only while
+     * nothing has entered APPROVAL since (a later reversal's route did) — otherwise NOT_APPLICABLE, nothing written.
+     */
+    private Applied reopenUndone(WorkflowInstance wf, List<WorkflowStageState> all, ActEvidence ae, String recordedBy,
+                                 Applied out) {
+        String declinedBy = ae.outcome();
+        if ("DECLINED".equals(wf.getStatus())) return finish(out, wf, "ALREADY_EVIDENCED", null);
+        if (!"ACTIVE".equals(wf.getStatus()) || !reopenedBy(wf, ae.evidenceRef())) {
+            return finish(out, wf, "NOT_APPLICABLE", wf.getCurrentStageKey());
+        }
+        WorkflowStageState approval = byRole(all, LifecycleRole.APPROVAL);
+        if (approval != null && !"PENDING".equals(approval.getStatus())) {
+            return finish(out, wf, "NOT_APPLICABLE", approval.getStageKey());
+        }
+        Ev ev = ae.ev();
+        wf.setStatus("DECLINED");
+        wf.setCompletedAt(Instant.now());
+        wf.setLastEvidenceAct(ae.act().name());
+        wf.setLastEvidenceAt(Instant.now());
+        instances.save(wf);
+        out.rowsClosed += workItems.closeEngineStageRows(wf.getApplicationReference(), null, "WITHDRAWN", recordedBy,
+                "CREDIT_DECISION_DECLINED", null).size();
+        out.changes++;
+        WorkflowTransition t = new WorkflowTransition();
+        t.setInstanceId(wf.getId());
+        t.setFromStageKey(wf.getCurrentStageKey());
+        t.setToStageKey(null);
+        t.setKind("DECLINED");
+        t.setActor(recordedBy);
+        t.setActorType("SYSTEM");
+        // Names the decline first, so a later reversal of the same decision reopens it again.
+        t.setNote("Declined by " + declinedBy + " (the route of " + ae.evidenceRef() + " was refused; the automated"
+                + " decline stands)");
+        transitions.save(t);
+        Map<String, Object> d = evidenceDetail(wf.getCurrentStageKey(), ev, recordedBy);
+        d.put("decline", declinedBy);
+        audit.engine("WORKFLOW_REOPEN_UNDONE", "WorkflowInstance", wf.getApplicationReference(),
+                "Lifecycle DECLINED again: the route of " + ae.evidenceRef() + " was refused, " + declinedBy
+                        + " stands", d);
+        out.effect = "DECLINED";
+        return finish(out, wf, "EVIDENCED", null);
     }
 
     private Applied withdrawn(WorkflowInstance wf, ActEvidence ae, String recordedBy, Applied out) {
