@@ -199,11 +199,15 @@ def run(stack, stub):
 
     print("\n-- 1. the registry: shipped contract stubs, the payload gate, maker-checker --")
     prov = hub.providers()
-    stubs = {k: v for k, v in prov.items() if k.startswith("STUB_")}
+    # Theme U adds configured domains (EXTERNAL_DATA_DOMAIN records) with their own stubs: this section checks the
+    # eight D3 domains exactly as before (e2e_data_sources_config covers the configured ones).
+    D3_DOMAINS = {"MCA", "CIBIL", "CRILC", "GSTN", "AA", "LITIGATION", "RATING", "NEWS"}
+    stubs = {k: v for k, v in prov.items() if k.startswith("STUB_") and k[len("STUB_"):] in D3_DOMAINS}
     check("eight shipped providers, one per domain, each a contract stub NOT approved and NOT connected",
           len(stubs) == 8 and all(v["approved"] is False and v["connected"] is False and v["callable"] is False
                                   and "not approved" in v["blockers"] for v in stubs.values()), json.dumps(stubs)[:300])
     _, routing = H.call(cp_url, "GET", f"{XD}/routing")
+    routing = [r for r in routing or [] if r.get("domain") in D3_DOMAINS]
     check("each domain has a governed fallback order naming its stub",
           len(routing or []) == 8 and all(r["state"] == "GOVERNED" and r["order"][0]["providerCode"] == "STUB_" + r["domain"]
                                           for r in routing or []), json.dumps(routing)[:300])
@@ -344,7 +348,8 @@ def run(stack, stub):
           and (nr.get("summary") or {}).get("cases") == 0, json.dumps(b)[:300])
     stub.set("litalpha", mode="ok")
     pan = hub.panel(cp1["id"])
-    cpdoms = [d for d in pan.get("domains") or [] if d.get("owner") == "COUNTERPARTY"]
+    cpdoms = [d for d in pan.get("domains") or [] if d.get("owner") == "COUNTERPARTY"
+              and d.get("domain") in {"MCA", "CIBIL", "CRILC", "GSTN", "AA", "LITIGATION", "RATING", "NEWS"}]
     check("the counterparty's External data panel: all six of its domains STATED, each with provider, licence, "
           "fetched-at and evidence hash", len(cpdoms) == 6 and all(d.get("state") == "STATED" and (d.get("record") or {}).get("providerCode")
                                                                    and (d.get("record") or {}).get("licenceReference")
