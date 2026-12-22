@@ -39,17 +39,19 @@ const warningsOf = (r: any) => ((r?.warnings ?? []) as unknown[]).map(String).fi
 
 /**
  * What the Adoption column says. The server reports NOT_APPLICABLE for every counterparty that is not (or no longer)
- * a PROSPECT, so a channel prospect adopted and then promoted would read as an existing obligor: an adopter on record
- * reads ADOPTED whatever the state, and "Existing …" is said only when the intake matched a counterparty the bank
- * already held (matchKind IDENTIFIER).
+ * a PROSPECT, so a channel prospect adopted and then promoted would read as an existing obligor. "Existing …" is said
+ * only when THIS intake resolved to a counterparty the bank already held (matchKind IDENTIFIER or
+ * CHANNEL_CUSTOMER_REF); an intake that created the prospect reads ADOPTED once someone adopted it, whatever the state.
  */
 function adoptionView(r: any): { status: string | null; text?: string; title?: string } {
   if (r.adoptionState === "NOT_STATED") return { status: null, text: term("Not stated"), title: plainText(r.notStated ?? "") };
-  if (r.adoptedBy) return { status: "ADOPTED" };
   if (r.adoptionState === "NOT_APPLICABLE") {
-    return { status: null, text: r.matchKind === "IDENTIFIER"
-      ? (r.recordType === "OBLIGOR" ? "Existing obligor" : "Existing counterparty") : "Not applicable" };
+    if (r.matchKind === "IDENTIFIER" || r.matchKind === "CHANNEL_CUSTOMER_REF") {
+      return { status: null, text: r.recordType === "OBLIGOR" ? "Existing obligor" : "Existing counterparty" };
+    }
+    return r.adoptedBy ? { status: "ADOPTED" } : { status: null, text: "Not applicable" };
   }
+  if (r.adoptedBy) return { status: "ADOPTED" };
   return { status: r.adoptionState ?? null, text: r.adoptionState ? undefined : term("Not stated") };
 }
 
