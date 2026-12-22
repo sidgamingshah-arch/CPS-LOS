@@ -56,7 +56,6 @@ public class AutoDecisionQaService {
     static final String TASK_TYPE = "AUTO_DECISION_QA";
     static final String QUEUE = "auto-decision-qa.queue";
     static final String SUBJECT_TYPE = "Application";
-    static final int SLA_HOURS = 72;
 
     private final AutoDecisionQaReviewRepository reviews;
     private final AutoDecisionReads evaluations;
@@ -207,11 +206,18 @@ public class AutoDecisionQaService {
             payload.put("schemeCode", r.getSchemeCode());
             payload.put("outcome", r.getOutcome());
             payload.put("headline", "QA review: automated " + r.getOutcome() + " on " + r.getApplicationReference());
+            // slaHours null: the governed ASSIGNMENT_POOL auto-decision-qa.queue slaHours applies (WorkItemService
+            // takes a request's own value over the pool's, so a code constant here would shadow the governed one).
             err = client.tryCreateTask(SUBJECT_TYPE, r.getApplicationReference(), TASK_TYPE, QUEUE, null,
-                    r.getTaskDedupeKey(), SLA_HOURS, PRINCIPAL, payload);
+                    r.getTaskDedupeKey(), null, PRINCIPAL, payload);
         }
         final String error = err;
-        tx.executeWithoutResult(s -> reviews.findById(r.getId()).ifPresent(row -> {
+        tx.executeWithoutResult(s -> {
+          // The same key review() takes, FIRST: the review's verdict and this flag are written to one row, so the two
+          // transactions serialise and this one reads the committed verdict (an all-columns save from a row read before
+          // a concurrent review committed would put the verdict back to OPEN).
+          if (keyedLock != null) keyedLock.lock("auto-decision-qa-review", String.valueOf(r.getId()));
+          reviews.findById(r.getId()).ifPresent(row -> {
             row.setTaskOpened(error == null);
             row.setTaskError(error == null ? null : clip(error, 1000));
             reviews.save(row);
@@ -228,7 +234,8 @@ public class AutoDecisionQaService {
                                 + " could not be opened; retried by the next sweep: " + error,
                         Map.of("qaReviewId", row.getId(), "dedupeKey", String.valueOf(row.getTaskDedupeKey())));
             }
-        }));
+          });
+        });
         return error == null;
     }
 

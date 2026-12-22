@@ -10,7 +10,10 @@ Gateway-driven against the integrated stack (HELIX_GATEWAY, default http://local
      neither scope is refused (403), and a missing X-Actor is 400;
   3. the one-currency rule: a money SUM over two currencies is null ("Not stated") with a warning, never a sum;
      with the currency as a dimension each cell states its own;
-  4. AUTO_DECISIONS: override / appeal sources are NOT_STATED (never zero), each row names its pack and pins;
+  4. AUTO_DECISIONS: each row names its pack and pins and states its automated decision's H.4 overrides / appeals
+     (NOT_APPLICABLE when the row recorded no automated decision, never zero); DECISIONS carries
+     supersedesDecisionId / autoReversalId and flags a superseded automated decline; COMPLIANCE_RULE_EVENTS reads the
+     H.4 / H.5 control events;
   5. the Power BI principal (declared SERVICE, REPORT_READER_SERVICE) reads rows and is refused on every write
      (403 READ_ONLY_PRINCIPAL) on several services;
   6. REPORT_SCHEDULE: the validator refuses a bad payload (400), including a recipient role that does not hold
@@ -39,6 +42,24 @@ def rows(key, actor=BI):
 
 def by(lst, field):
     return {r.get(field): r for r in (lst or []) if isinstance(r, dict)}
+
+
+def field_types(body):
+    """The dataset rows read's declared fields, name -> type."""
+    return {f.get("name"): f.get("type") for f in (body.get("fields") or []) if isinstance(f, dict)}
+
+
+def has_fields(body, want):
+    got = field_types(body)
+    return all(got.get(k) == t for k, t in want.items()), {k: got.get(k) for k in want}
+
+
+# BDB H.4 / H.5 control events the compliance dataset reads from decision-service.
+H4_H5_EVENTS = ["AUTO_DECISION_OVERRIDE_REQUESTED", "AUTO_DECISION_OVERRIDE_ROUTED", "AUTO_DECISION_OVERRIDDEN",
+                "AUTO_DECISION_APPEALED", "REFERRED_ON_APPEAL", "AUTO_DECISION_REVERSAL_ROUTE_FAILED",
+                "APPLICANT_NOTICE_RELEASED", "AUTO_DECISION_KILL_SWITCH_PULLED", "AUTO_DECISION_RESUME_REQUESTED",
+                "AUTO_DECISION_RESUMED", "AUTO_DECISION_RESUME_REJECTED", "AUTO_DECISION_QA_FLAGGED",
+                "AUTO_DECISION_DRIFT_ALERT"]
 
 
 def run(_provider):
@@ -166,6 +187,25 @@ def run(_provider):
           and all(x.get("requiredAuthority") for x in drow), {"dataset": drow, "source": dsrc})
     check("DECISIONS: a decision's mode is stated (a legacy row reads LEGACY_SINGLE_SIGNATORY, never blank)",
           all(x.get("decisionMode") for x in drow), drow)
+    ok, got = has_fields(data["DECISIONS"], {"decisionId": "STRING", "supersedesDecisionId": "STRING",
+                                             "autoReversalId": "STRING", "superseded": "STRING"})
+    check("DECISIONS: declares decisionId, supersedesDecisionId, autoReversalId and superseded (H.4)", ok, got)
+    check("DECISIONS source: every row carries supersedesDecisionId, autoReversalId and a boolean superseded",
+          all("supersedesDecisionId" in x and "autoReversalId" in x and isinstance(x.get("superseded"), bool) for x in dsrc),
+          dsrc[:2])
+    ids = sorted(str(x.get("id")) for x in dsrc)
+    check("DECISIONS: the suite's human decisions name their own id, supersede nothing and are not superseded",
+          sorted(str(x.get("decisionId")) for x in drow) == ids
+          and all(x.get("supersedesDecisionId") == "none" and x.get("autoReversalId") == "none"
+                  and x.get("superseded") == "NO" for x in drow), drow)
+    _, dall = call("GET", "/decision/api/report-sources/decisions", actor="cro")
+    dall = dall if isinstance(dall, list) else []
+    named = {x.get("supersedesDecisionId") for x in dall if x.get("supersedesDecisionId") is not None}
+    want_sup = {str(x.get("id")) for x in dall if x.get("id") in named and x.get("decisionMode") == "AUTOMATED"
+                and x.get("outcome") == "DECLINE"}
+    got_sup = {str(x.get("decisionId")) for x in (data["DECISIONS"].get("rows") or []) if x.get("superseded") == "YES"}
+    check("DECISIONS: superseded YES is exactly the AUTOMATED declines a later row names (origination's rule)",
+          got_sup == want_sup, {"dataset": sorted(got_sup)[:10], "source": sorted(want_sup)[:10]})
 
     st, bt = call("GET", "/decision/api/audit/by-type?eventType=REPORT_SOURCE_NEVER_WRITTEN", actor="cro")
     check("the owner's by-type audit read states a total (0 for a type never written), never a silent window",
@@ -175,21 +215,58 @@ def run(_provider):
     ce = data["COMPLIANCE_RULE_EVENTS"]
     check("COMPLIANCE_RULE_EVENTS: every row names its service, event and actor",
           all(r.get("service") and r.get("eventType") for r in (ce.get("rows") or [])), (ce.get("rows") or [])[:3])
+    dec_src = " ".join(x for x in ((keys.get("COMPLIANCE_RULE_EVENTS") or {}).get("sources") or [])
+                       if str(x).startswith("decision "))
+    check("COMPLIANCE_RULE_EVENTS: decision-service's H.4 / H.5 control events are read (override, appeal, notice"
+          " release, kill switch, QA flag, drift alert)",
+          all(f"={e}|" in dec_src or f"|{e}|" in dec_src or dec_src.endswith(f"|{e}") for e in H4_H5_EVENTS),
+          [e for e in H4_H5_EVENTS if e not in dec_src])
 
     ad = data["AUTO_DECISIONS"]
     _, asrc = call("GET", "/decision/api/report-sources/auto-decisions", actor="cro")
     asrc = asrc if isinstance(asrc, dict) else {}
-    check("AUTO_DECISIONS: overrides and appeals are NOT_STATED at the source, with a reason",
-          (asrc.get("overrides") or {}).get("status") == "NOT_STATED" and (asrc.get("overrides") or {}).get("reason")
-          and (asrc.get("appeals") or {}).get("status") == "NOT_STATED", {k: asrc.get(k) for k in ("overrides", "appeals")})
+    for k in ("overrides", "appeals"):
+        t = asrc.get(k) or {}
+        check(f"AUTO_DECISIONS source: {k} are STATED from the H.4 reversals (a count by status, a basis)",
+              t.get("status") == "STATED" and isinstance(t.get("recorded"), int)
+              and set(t.get("byStatus") or {}) >= {"OPEN", "ROUTED", "DECIDED", "ROUTE_FAILED"}
+              and t.get("recorded") == sum((t.get("byStatus") or {}).values()) and t.get("basis"), t)
+    srows = asrc.get("rows") or []
+    check("AUTO_DECISIONS source: every row says whether it can be reversed and lists its overrides / appeals",
+          all(isinstance(r.get("reversible"), bool) and isinstance(r.get("overrides"), list)
+              and isinstance(r.get("appeals"), list) for r in srows), srows[:2])
+    check("AUTO_DECISIONS source: only an evaluation that recorded an automated decision is reversible",
+          all(r.get("reversible") == (r.get("kind") == "EVALUATION" and r.get("decisionId") is not None) for r in srows)
+          and all(not r.get("overrides") and not r.get("appeals") for r in srows if not r.get("reversible")), srows[:2])
+    check("AUTO_DECISIONS source: each listed reversal states its status, routed decision and request time",
+          all({"status", "routedDecisionId", "requestedAt"} <= set(x) for r in srows
+              for x in (r.get("overrides") or []) + (r.get("appeals") or [])), srows[:2])
     check("AUTO_DECISIONS: the dataset has one row per source row",
-          len(ad.get("rows") or []) == len(asrc.get("rows") or []), (len(ad.get("rows") or []), len(asrc.get("rows") or [])))
-    check("AUTO_DECISIONS: every row states overrides / appeals as NOT_STATED and names its policy pack",
-          all(r.get("overrides") == "NOT_STATED" and r.get("appeals") == "NOT_STATED" and r.get("policyPack")
-              for r in (ad.get("rows") or [])), (ad.get("rows") or [])[:2])
-    check("AUTO_DECISIONS: the dataset says overrides / appeals are not stated, never zero",
-          any("NOT_STATED" in w or "not stated" in w.lower() for w in (ad.get("warnings") or []))
-          or all(r.get("overrides") == "NOT_STATED" for r in (ad.get("rows") or [])), ad.get("warnings"))
+          len(ad.get("rows") or []) == len(srows), (len(ad.get("rows") or []), len(srows)))
+    ok, got = has_fields(ad, {"decisionId": "STRING", "overrides": "STRING", "appeals": "STRING",
+                              "overrideCount": "INT", "appealCount": "INT", "overrideRoutedDecisionId": "STRING",
+                              "appealRoutedDecisionId": "STRING", "overrideRequestedDay": "STRING",
+                              "appealRequestedDay": "STRING"})
+    check("AUTO_DECISIONS: declares the per-row override / appeal fields (H.4)", ok, got)
+    bad = []
+    for d, src in zip(ad.get("rows") or [], srows):
+        if d.get("applicationReference") != src.get("applicationReference") or d.get("kind") != src.get("kind"):
+            bad.append(("order", d.get("applicationReference"), src.get("applicationReference")))
+            continue
+        for kind, lst in (("override", src.get("overrides") or []), ("appeal", src.get("appeals") or [])):
+            if not src.get("reversible"):
+                if d.get(kind + "s") != "NOT_APPLICABLE" or d.get(kind + "Count") is not None:
+                    bad.append((kind, d.get(kind + "s"), d.get(kind + "Count")))
+                continue
+            statuses = [str(x.get("status")) for x in lst]
+            counted = sum(1 for x in statuses if x != "ROUTE_FAILED")
+            if d.get(kind + "s") != (", ".join(statuses) if statuses else "none") or d.get(kind + "Count") != counted:
+                bad.append((kind, d.get(kind + "s"), statuses, d.get(kind + "Count")))
+    check("AUTO_DECISIONS: each row quotes its automated decision's overrides / appeals (NOT_APPLICABLE when it"
+          " recorded none; the count leaves out ROUTE_FAILED), never zero for a row with nothing to reverse",
+          not bad, bad[:5])
+    check("AUTO_DECISIONS: every row names its policy pack", all(r.get("policyPack") for r in (ad.get("rows") or [])),
+          (ad.get("rows") or [])[:2])
 
     print("== 4. own-book scope ==")
     st, own = rows("PIPELINE", actor=rm2)
