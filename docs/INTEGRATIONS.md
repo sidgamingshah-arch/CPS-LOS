@@ -406,7 +406,7 @@ limit). BRANCH has no policy.
 **Internal-only additions** (`ApiClientScopes.INTERNAL_ONLY`; no API client can hold them): `* /counterparty/api/initiation/intake/**`
 (the SERVICE-only resolution door, writers `helix.counterparty.intake.writers` = `system.origination-service`, and the
 bank's adoption), `GET /origination/api/intake` (the bank's register), `GET /origination/api/applications/*/intake`
-(the documents verdict — deliberately not under the receipt scope), `GET /origination/api/applications/*/channel-duplicates`,
+(the documents verdict — deliberately not under the receipt scope), `GET /origination/api/applications/*/channel-duplicates`, `POST /origination/api/applications/*/intake/documents/*/type`,
 `GET /decision/api/channel-decisions/*/readiness` and `…/record`. The bank's reads are person-only behind
 `channel-intake-review` (RM, RM_HEAD, CREDIT_OPS, CREDIT_OFFICER, CREDIT_HEAD, COMPLIANCE); the verdict also admits
 `helix.origination.intake.verdict-readers` (shipped `system.decision-service`).
@@ -422,11 +422,18 @@ FIELD_POLICY `ORIGINATION_APPLICATION` + `COUNTERPARTY_ONBOARDING` (400 naming t
 **What happens.** Idempotent on (channel, external ref): guard key `INTAKE/<CHANNEL>/<ref>`, a unique index, and a
 `ClusterLock` held across the counterparty call (16 names per channel; no transaction spans the HTTP call). A replay
 answers the first intake (`duplicate: true`); a replay whose payload differs says `payloadDiffers` and applies nothing.
-counterparty-service resolves the customer: the same (channel, customer ref), else exactly one identifier match (two or
+counterparty-service resolves the customer: the same (channel, customer ref) — a DROPPED / DISCARDED prospect under it
+is REOPENED as a fresh draft (KYC back to NOT_STARTED, the verifier, drop reason and adoption cleared, each prior value
+on `INTAKE_PROSPECT_REOPENED`), so the checks and adoption start again; a customer on the negative list now, or a record
+no longer a prospect, stays refused with the neutral 409 `INTAKE_COUNTERPARTY_CLOSED` — else exactly one identifier match (two or
 more 409 `INTAKE_COUNTERPARTY_AMBIGUOUS`), else a NEW PROSPECT with no RM of record. A name-only match never links; it
 is a possible duplicate, notified as `CHANNEL_DUPLICATE` to the RM of record of the matched counterparty (RM_HEAD when
 it has none). Each document goes through the DMS (`storeAsService`, so E1 scans it); a quarantined one is
-`NOT_ACCEPTED`. A channel prospect becomes an obligor only after a bank person ADOPTS it (`POST
+`NOT_ACCEPTED`. No person is needed for a document to count, but a bank person holding `channel-intake-review` may
+correct its type (`POST /origination/api/applications/{ref}/intake/documents/{id}/type {documentType, reason}`; a
+reason is required, the channel's declared type and the first classification are kept beside the correction, audited
+`INTAKE_DOCUMENT_TYPE_CORRECTED` HUMAN); the documents verdict follows the corrected type, and the channel's receipt
+recomputes its status. A channel prospect becomes an obligor only after a bank person ADOPTS it (`POST
 /counterparty/api/initiation/intake/{id}/adopt`, a person holding originate, with a reason; the adopter is the maker, so
 a different person approves). The application's RM arrives only through the ownership handshake (CLAIM / ASSIGN /
 REASSIGN). The channel sees statuses only — RECEIVED, or INFORMATION_REQUIRED with `documentsRequired` — never a
@@ -441,7 +448,8 @@ under the credit-route lock): AUTO_DECLINE (or a lane-b AUTO_APPROVE) is the dec
 lifecycle outbox; anything else is REFER and routing is left to the RM of record exactly as today. The channel sees
 RECEIVED / INFORMATION_REQUIRED / IN_REVIEW / APPROVED / DECLINED / WITHDRAWN only; an automated outcome is shown only
 once `AutomatedDeclineNoticeGate` would send the applicant notice (held by default: IN_REVIEW until a named person
-releases it), a decline with the DECLINE_REASON `customerText`; facts are `LifecycleNoticeService.APPLICANT_VARS`
+releases it), a decline with the DECLINE_REASON `customerText`; an automated APPROVAL is held the same way (owner
+decision 2026-12-22): IN_REVIEW while superseded or under review and until a release of its notice is recorded; facts are `LifecycleNoticeService.APPLICANT_VARS`
 only. Every answer states `latencyMs`, `budgetMs` (the policy's) and `withinBudget`; over budget is audited
 `CHANNEL_DECISION_OVER_BUDGET` and changes no outcome. Every request — OFF included — is a `channel_decisions` row
 (refs, codes and the channel's view; no personal data). Bank reads: `GET …/{ref}/readiness` (each item MET / NOT_MET /

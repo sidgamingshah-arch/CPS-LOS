@@ -72,7 +72,9 @@ base `5d5377f`. Delta for the integrator: **+1 screen (`channelintake`), +1 work
 | `cd3d5a5` | `PromptNormaliser` governs the `CHD-` request ref |
 | `c3aa07f`, `83a6e12` | regression reports (first run; final run) |
 | `b0616f5` | browser check waits for the lazily loaded header |
-| (last) | this handoff, final |
+| `b4ab09a` | this handoff, first final |
+| `608bc8e` | owner decisions 2026-12-22 (§6 items 14–16): document-type correction, prospect reopening, approval hold |
+| (last) | this handoff, updated for the owner decisions and the third regression |
 
 ## 3. Migrations
 
@@ -161,8 +163,7 @@ an "unused" origination pack read; a role comment.
 8. **A pre-existing gap, not fixed:** counterparty's CRM pull creates a prospect with `createdBy` = a service
    principal. The new adoption SoD does not apply to it; only channel prospects need adoption.
 9. **The channel's projection never shows an automated outcome while the notice gate holds it.** The gate's
-   `holdReason` covers declines today. An automated APPROVE (lane b) is assumed to land in the same method; the
-   integrator repoints one call otherwise.
+   `holdReason` covers declines; an automated APPROVE is now held by the projection itself (item 16).
 10. **p95 load-gate candidate (for lane e):** `POST /decision/api/channel-decisions/{ref}` against the policy budget
     of 5000 ms. Measured here: p50 ≈ 390 ms, p95 ≈ 530–610 ms on SQLite (single-instance, not a load test).
 11. **The seeded caps:** 5 documents × 5 MiB = 25 MiB of bytes, which is ≈ 33.4 MiB of base64. That is under the
@@ -174,6 +175,31 @@ an "unused" origination pack read; a role comment.
 13. **`CHD-` added to `PromptNormaliser.PREFIXES` without a VERSION bump** (stays `pn-3`). Bumping it invalidates every
     committed cassette header, and no stored prompt carries a `CHD-` ref, so the normalised output is unchanged.
 
+### Owner decisions, 2026-12-22 (the repo owner answered the open questions)
+
+14. **A channel document counts without a person, and a person may correct its type.** `POST
+    /origination/api/applications/{ref}/intake/documents/{id}/type {documentType, reason}`: a named person holding
+    `channel-intake-review`, a reason required (400), an unknown type 400, the same type 409 `DOCUMENT_TYPE_UNCHANGED`,
+    another application's document 404, a SERVICE / AI principal 403, on `INTERNAL_ONLY` (a channel token is 403). The
+    channel's declared type and the first classification are kept beside the correction; the documents verdict and the
+    channel's receipt follow the corrected type; the application is byte-identical. UI: *Correct type* on the
+    Received-via card. Under `KeyedLock("channel-intake-doc-type", ref)`.
+15. **A dropped prospect is reopened, not refused.** The channel's customer ref naming a DROPPED / DISCARDED prospect
+    reopens it as a fresh DRAFT — KYC back to NOT_STARTED, the verifier, drop reason and adoption cleared (each prior
+    value on `INTAKE_PROSPECT_REOPENED`, SYSTEM) — so the checks and the adoption start again; the new application
+    attaches to the same counterparty. Reopening is automatic (no person agrees first): the fresh adoption is the
+    person's act before anything can be approved. **Stays refused (409 `INTAKE_COUNTERPARTY_CLOSED`, neutral words):**
+    a customer the negative list hits now, and a record that is no longer a prospect. The negative list is read at
+    the time of the new delivery; a drop's free-text reason is not parsed.
+16. **An automated approval is held from the channel like a decline.** `ChannelDecisionService.automatedApprovalHold`:
+    IN_REVIEW while the decision is superseded or under review (`AutomatedDeclineNoticeGate.underReview`) and until an
+    `applicant_notice_releases` row exists for it. Read-only; it moves no decision. **For the integrator / lane b:**
+    today's `…/auto/release-notice` refuses a non-decline (409 `NO_AUTOMATED_DECLINE`), so until lane b gives approvals
+    a release path the channel reads IN_REVIEW for an automated approval indefinitely — the conservative direction.
+    Not exercised end to end here (no automated approval exists on this branch).
+17. **The test-only budget override stays** (owner: keep the switch). **The CRM-pull prospect does not need
+    adoption** (owner: no — unchanged).
+
 ## 7. What was cut
 
 - `e2e_postgres_profile.py` section 4a (channel intake on two origination instances) was not written. The PostgreSQL
@@ -184,16 +210,13 @@ an "unused" origination pack read; a role comment.
 
 ## 8. Open questions
 
-1. Should the test-only budget override exist at all, or should the suite accept a 100 ms floor and assert over-budget
-   with an artificially slow path? (Decision 1.)
-2. Should OFF requests be recorded? (Decision 4.)
-3. Should an automated APPROVE be held for the applicant notice like a decline? (Decision 9, lane b.)
-4. Is RM_HEAD the right fallback recipient of a `CHANNEL_DUPLICATE` when the matched counterparty has no RM?
-5. Should the CRM-pull prospect also need adoption? (Decision 8.)
-6. The documents verdict trusts the channel's declared document type (pre-existing DMS behaviour). Should a channel
-   document's type be confirmed by a person, or by classification, before it counts as RECEIVED?
-7. A customer ref that matches a dropped prospect is refused (409). What should the channel do — send a new ref, or
-   should the bank re-open the prospect by hand? (Decision 12.)
+Questions 1, 3, 5, 6 and 7 of the first draft were answered by the owner on 2026-12-22 (§6 items 14–17). Still open:
+
+1. Should OFF requests be recorded? (Decision 4.)
+2. Is RM_HEAD the right fallback recipient of a `CHANNEL_DUPLICATE` when the matched counterparty has no RM?
+3. Lane b: what releases the applicant notice of an automated APPROVAL? (Item 16 holds it until one exists.)
+4. Should a prospect dropped for a reason the negative list does not capture (e.g. fraud noted in free text) also stay
+   refused on reopening? Today only a current negative-list hit keeps it refused. (Item 15.)
 
 ## 9. Proposed CLAUDE.md text
 
@@ -205,9 +228,11 @@ an "unused" origination pack read; a role comment.
     (validated at submit, approval and read; shipped OFF). A person or `system.*` is 403.
   - **Idempotency.** It is idempotent on (channel, external ref), with a `ClusterLock` across the counterparty call.
     Every refusal writes nothing.
-  - **Documents** go through `storeAsService` (E1 scanned; a quarantined one is NOT_ACCEPTED).
+  - **Documents** go through `storeAsService` (E1 scanned; a quarantined one is NOT_ACCEPTED). They count without a
+    person; a person holding `channel-intake-review` may correct a type with a reason (the declared type kept beside it).
   - **The customer** resolves by (channel, customer ref), else exactly ONE identifier match, else a NEW PROSPECT with
-    no RM of record. A name-only match never links: it is a `CHANNEL_DUPLICATE` notice.
+    no RM of record. A name-only match never links: it is a `CHANNEL_DUPLICATE` notice. A dropped / discarded prospect
+    under the customer ref is reopened as a fresh draft (checks and adoption again), unless the negative list hits now.
   - **Adoption.** A channel prospect is approved only after a bank person holding originate adopts it with a reason.
     The adopter is the maker, so another person approves. The RM arrives only through the ownership handshake.
   - **What the channel sees.** Statuses only, never a negative-list, screening, KYC, eligibility, rating or RM fact.
@@ -220,7 +245,8 @@ an "unused" origination pack read; a role comment.
     calls `DecisionService.routeAutomatedOnly`, which never routes to people: a REFER leaves routing to the RM
     byte-identical.
   - **Showing an automated outcome.** It is shown only when `AutomatedDeclineNoticeGate.holdReason` would send the
-    applicant notice; otherwise the channel sees IN_REVIEW. Facts are `APPLICANT_VARS` only.
+    applicant notice; otherwise the channel sees IN_REVIEW. An automated APPROVAL is held the same way, until a release
+    of its notice is recorded. Facts are `APPLICANT_VARS` only.
   - **The record.** Every request is a `channel_decisions` row with latency against the policy's budget; over budget
     changes no outcome.
   - **Never add** a decide or route door for a channel principal.
