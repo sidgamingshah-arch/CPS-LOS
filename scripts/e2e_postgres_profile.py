@@ -675,6 +675,71 @@ try:
     sts = ad_activate(dict(adpayload, mode="OFF"), "restore OFF")
     check("the race pack is replaced by an OFF head (dual-signed)", sts[:3] == (200, 200, 200), f"{sts[:3]}")
 
+    # 4i-b (BDB week 3, H.3) an automated APPROVAL under the same race: the same pack line (its DECLINE_ONLY version above
+    # ran the scheme, so the rollout order holds) as an APPROVE_AND_DECLINE head with every approval evidence item, a
+    # scheme-scoped ELIGIBILITY_POLICY, and a deal every item holds for -> ONE AUTO_APPROVE evaluation, ONE decision.
+    ev_all = ["spreadConfirmed", "ratingConfirmed", "kycVerified", "screeningClear", "pricingOfRecord",
+              "eligibilityPassed", "noOpenEws", "noNormBreach", "pricingAccepted", "noDeviations"]
+    appr_scheme = dict(adpayload["schemes"][0], requiredEvidence=ev_all,
+                       declineWhen=[{"id": "PD_ABOVE", "label": "PD above appetite", "fact": "rating.pd", "op": "GT",
+                                     "value": 1.0, "reasonCode": "DR_PD_ABOVE_APPETITE"}],
+                       approveWhen=[{"id": "PD_WITHIN", "label": "PD within appetite", "fact": "rating.pd",
+                                     "op": "LTE", "value": 1.0}],
+                       approveCaps={"maxAmount": 500_000_000, "maxTenorMonths": 120, "maxPd": 1.0,
+                                    "maxAuthority": "CRO"})
+    appr_payload = dict(adpayload, mode="APPROVE_AND_DECLINE", qaSampleOutcomes=["AUTO_DECLINE", "AUTO_APPROVE"],
+                        schemes=[appr_scheme])
+    ekey = f"G1_ELIG_{SUF}"
+    st, er = call(U("config"), "POST", "/api/masters/ELIGIBILITY_POLICY", {"recordKey": ekey, "jurisdiction": "IN-RBI",
+                  "payload": {"label": "G1 race eligibility", "priority": 1, "scope": {"schemes": [adscheme]},
+                              "rules": [{"id": "MAX_AMOUNT", "label": "Within 10bn", "severity": "HARD",
+                                         "fact": "requestedAmount", "op": "LTE", "value": 10_000_000_000,
+                                         "reasonCode": "DR_ELIGIBILITY"}], "illustrative": True, "active": True}},
+                  actor="config.admin")
+    call(U("config"), "POST", f"/api/masters/records/{(er or {}).get('id')}/approve", actor="config.checker")
+    sts = ad_activate(appr_payload, "APPROVE_AND_DECLINE")
+    check("an APPROVE_AND_DECLINE head of the same line is dual-signed on PostgreSQL (the rollout order holds)",
+          sts[:3] == (200, 200, 200) and (sts[3] or {}).get("active"), f"{sts[:3]} {msg(sts[3])[:200]}")
+    cpp = H.make_counterparty(stack, f"G1 Auto Approve Race {SUF} Ltd", f"U27100MH2020PLC{SUF}")
+    call(U("counterparty"), "PUT", f"/api/counterparties/{cpp['id']}/profile", {"incorporationDate": "2012-04-01",
+         "ownershipType": "PRIVATE", "customerRiskCategory": "MEDIUM"}, actor="rm.user")
+    call(U("counterparty"), "POST", f"/api/counterparties/{cpp['id']}/kyc/verify", actor="compliance.officer")
+    st, app = call(U("origination"), "POST", "/api/applications", {
+        "counterpartyId": cpp["id"], "counterpartyRef": cpp["reference"], "counterpartyName": cpp["legalName"],
+        "jurisdiction": "IN-RBI", "segment": "MID_CORPORATE", "facilityType": "TERM_LOAN",
+        "requestedAmount": 40_000_000, "currency": "INR", "tenorMonths": 36, "purpose": "G1 auto approve race",
+        "collateralType": "PROPERTY", "collateralValue": 32_000_000, "secured": True, "scheme": adscheme},
+        actor="rm.user")
+    pref = (app or {}).get("reference")
+    call(U("origination"), "POST", f"/api/applications/{pref}/spread", {"periods": H.periods()}, actor="analyst.user")
+    call(U("origination"), "POST", f"/api/applications/{pref}/spread/confirm", actor="credit.officer")
+    call(U("risk"), "POST", f"/api/risk/{pref}/rate", actor="analyst.user")
+    call(U("risk"), "POST", f"/api/risk/{pref}/rating/confirm", actor="credit.officer")
+    call(U("risk"), "POST", f"/api/risk/{pref}/capital", actor="credit.ops")
+    call(U("risk"), "POST", f"/api/risk/{pref}/pricing", actor="rm.user")
+    call(U("risk"), "POST", f"/api/risk/{pref}/pricing/accept", {}, actor="rm.user")
+    res = parallel(10, lambda i: call(UB if i % 2 else U("decision"), "POST", f"/api/decisions/{pref}/route",
+                                      actor="credit.ops", timeout=200))
+    autos = pg.rows(f"select outcome, decision_id from decision.auto_decisions where application_reference = '{pref}'"
+                    f" and outcome = 'AUTO_APPROVE'")
+    decs = pg.rows(f"select status, outcome, decision_mode from decision.credit_decisions "
+                   f"where application_reference = '{pref}'")
+    check(f"10 parallel routes of one approvable deal across two instances: ONE AUTO_APPROVE evaluation ({autos}) and "
+          f"ONE decision, AUTOMATED / DECIDED / APPROVE ({decs}); the rest REFER over the standing approval or 409, "
+          f"no 5xx",
+          len(autos) == 1 and len([d for d in decs if d[2] == "AUTOMATED"]) == 1
+          and ["DECIDED", "APPROVE", "AUTOMATED"] in decs and all(s in (200, 409) for s, _ in res),
+          f"{[(s, msg(b)) for s, b in res if s != 200][:3]} decs={decs}")
+    sts = ad_activate(dict(adpayload, mode="OFF"), "restore OFF after the approval race")
+    check("...and the line is OFF again (dual-signed)", sts[:3] == (200, 200, 200), f"{sts[:3]}")
+    st, er2 = call(U("config"), "POST", "/api/masters/ELIGIBILITY_POLICY", {"recordKey": ekey, "jurisdiction": "IN-RBI",
+                   "payload": {"label": "G1 race eligibility", "priority": 1, "scope": {"schemes": [adscheme]},
+                               "rules": [{"id": "MAX_AMOUNT", "label": "Within 10bn", "severity": "HARD",
+                                          "fact": "requestedAmount", "op": "LTE", "value": 10_000_000_000,
+                                          "reasonCode": "DR_ELIGIBILITY"}], "illustrative": True, "active": False}},
+                   actor="config.admin")
+    call(U("config"), "POST", f"/api/masters/records/{(er2 or {}).get('id')}/approve", actor="config.checker")
+
     # ================================================================= 6. database backstop
     section("6. the database-level backstop: the G1 unique indexes refuse a duplicate written past the service")
     one_pending = pg.rows(f"select counterparty_id, to_rm from counterparty.ownership_assignments where "
