@@ -67,6 +67,9 @@ try {
 
   console.log("== 2. Channel Intake register ==");
   let v = await gotoView(page, "channelintake", "Channel Intake");
+  // The screen is lazily loaded: the route settles before its PageHeader renders, so wait for the header first.
+  await page.waitForSelector(".content .page-header h1", { timeout: 15000 }).catch(() => {});
+  v.h1 = await page.locator(".content .page-header h1").allInnerTexts().then((a) => a.map((t) => t.trim()));
   check("one page header titled Channel Intake", v.h1.length === 1 && v.h1[0] === "Channel Intake", JSON.stringify(v.h1));
   const reg = page.locator(`[data-channel-intake] tr:has-text("${fx.externalRef}")`).first();
   await reg.waitFor({ timeout: 20000 });

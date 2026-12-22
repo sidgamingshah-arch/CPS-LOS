@@ -67,8 +67,12 @@ base `5d5377f`. Delta for the integrator: **+1 screen (`channelintake`), +1 work
 | `491343d` | docs |
 | `0dbcb49`, `9723235` | UI and pinned nav counts / needles |
 | `13e5887` | browser check |
-
-Later commits are listed in §4 / §5.
+| `a659b9c` | this handoff (draft) |
+| `01429ce` | independent-review fixes (§5) |
+| `cd3d5a5` | `PromptNormaliser` governs the `CHD-` request ref |
+| `c3aa07f`, `83a6e12` | regression reports (first run; final run) |
+| `b0616f5` | browser check waits for the lazily loaded header |
+| (last) | this handoff, final |
 
 ## 3. Migrations
 
@@ -84,11 +88,52 @@ All new columns are nullable; legacy rows read Not stated.
 
 ## 4. Verification
 
-_Filled in below after the full regression._
+Final build, fresh stack (SQLite, `run-all.sh`), built with `-Dmaven.compiler.release=21` on the command line only.
+
+| Check | Result |
+|---|---|
+| Full regression `scripts/run_regression.py` (`regression-reports/20261222T135822`) | **PASS — 205 suites OK, 0 failed** (incl. `e2e_smoke` 549, `e2e_100_obligors`, `e2e_llm_cassette`, `e2e_client_credentials` 115) |
+| `e2e_channel_intake` (new) | 87 / 0 |
+| `e2e_channel_instant_decision` (new) | 54 / 0 (AUTO_APPROVE section SKIP, §7) |
+| `check_migration_parity` · `check_http_client_timeouts` · `check_pinned_supply_chain` | OK · OK · OK |
+| `airgap_check` | 18 pass / 0 fail |
+| `gen_http_client_inventory` | produces a +4 / −2 diff (the new clients); NOT committed — the integrator regenerates |
+| `build_sbom` | not committed — the integrator regenerates |
+| Frontend `tsc` · `vite build` · `ui-contract-lint --strict` (196 files) | OK · OK · 0 violations |
+| Selftests: case · workbench · screens · nomenclature · lint · work · session · export | 268 · 139 · 18 · 14 · 194 · 110 · 66 · 27 — all 0 failed |
+| `case_nav_needles` | 444 / 0 |
+| `frontend/e2e/channel_intake_ui.mjs` (new, on the regression-populated stack) | 18 / 0 |
+| `frontend/e2e/ui_contract_sweep.mjs` | 88 routes, 2883 assertions, 0 failed |
+| `frontend/e2e/browser_smoke.mjs` | 85 / 0, no page errors |
+
+The first full run (`regression-reports/20261222T125122`, committed for the record) FAILED on two things that were
+fixed before the final run: `e2e_llm_cassette` (the new `CHD-` ref was not in `PromptNormaliser.PREFIXES`) and two new
+`e2e_channel_intake` checks run against jars built before the review fixes.
 
 ## 5. Independent review
 
-_Filled in below._
+A two-lens review (backend; frontend + tests), each finding checked by a separate verifier before acting.
+
+**Confirmed and fixed (`01429ce`):**
+
+1. *CDD sign-off maker-checker was void for a channel prospect* (its creator is the API client, so "signer ≠ creator"
+   always held). Now a channel prospect's CDD sign-off is 403 until adoption, and the adopter counts as the maker
+   (the adopter cannot sign off).
+2. *Two channels delivering the same PAN / registration number at once could create two prospects on PostgreSQL.*
+   Resolution now takes one `KeyedLock.lockAll` over the customer ref and every identifier (sorted).
+3. *A per-customer idempotency key replayed an old resolution* (stale negative check). The key is per intake now.
+4. *A customer ref matching a DROPPED / DISCARDED prospect re-used it.* Now 409 `INTAKE_COUNTERPARTY_CLOSED`.
+5. *Scope was checked on the declared jurisdiction only.* The resolved counterparty's jurisdiction is checked too
+   (409 OUT_OF_SCOPE).
+6. *The Received-via card rendered on every deal and for readers without the review role.* It now shows only for an
+   intake deal and a reader holding `channel-intake-review`.
+7. *A raw refusal code on screen* (`CHANNEL_INSTANT_DECISION_OFF`): mapped to a sentence.
+8. *Test weaknesses:* vacuous checks tightened (doc rows, every filtered pipeline row), the AUTO_APPROVE "PASS"
+   became a SKIP, the FIELD_POLICY restore now waits out the cache TTL.
+
+**Refuted by the verifier (no change):** the documents verdict trusting the declared type (it is the existing
+DMS behaviour, see open question 6); orphan workflow / DMS rows on rollback (writes are after-commit or idempotent);
+an "unused" origination pack read; a role comment.
 
 ## 6. Decisions taken (conservative defaults)
 
@@ -122,6 +167,12 @@ _Filled in below._
     of 5000 ms. Measured here: p50 ≈ 390 ms, p95 ≈ 530–610 ms on SQLite (single-instance, not a load test).
 11. **The seeded caps:** 5 documents × 5 MiB = 25 MiB of bytes, which is ≈ 33.4 MiB of base64. That is under the
     gateway's 50 MiB `max-bytes`.
+12. **Review-fix choices, each the stricter option:** a channel prospect's CDD sign-off waits for adoption and the
+    adopter is the maker; resolution locks every identifier, not just the ref; a closed prospect is refused (409),
+    never revived; the card is hidden unless the reader holds `channel-intake-review` (the UI's
+    `mayReviewChannelIntake` mirrors the ProtectedAction's roles — display only, the server still decides).
+13. **`CHD-` added to `PromptNormaliser.PREFIXES` without a VERSION bump** (stays `pn-3`). Bumping it invalidates every
+    committed cassette header, and no stored prompt carries a `CHD-` ref, so the normalised output is unchanged.
 
 ## 7. What was cut
 
@@ -139,6 +190,10 @@ _Filled in below._
 3. Should an automated APPROVE be held for the applicant notice like a decline? (Decision 9, lane b.)
 4. Is RM_HEAD the right fallback recipient of a `CHANNEL_DUPLICATE` when the matched counterparty has no RM?
 5. Should the CRM-pull prospect also need adoption? (Decision 8.)
+6. The documents verdict trusts the channel's declared document type (pre-existing DMS behaviour). Should a channel
+   document's type be confirmed by a person, or by classification, before it counts as RECEIVED?
+7. A customer ref that matches a dropped prospect is refused (409). What should the channel do — send a new ref, or
+   should the bank re-open the prospect by hand? (Decision 12.)
 
 ## 9. Proposed CLAUDE.md text
 
