@@ -2,7 +2,8 @@
 """Fixture for frontend/e2e/channel_intake_ui.mjs (Theme I): a run-unique ONLINE API client delivers ONE application
 for a new customer and asks once for an instant decision (instant decision off, so the request is recorded and
 refused); then the shipped ONLINE policy is restored and the client revoked. Prints one JSON line:
-{"applicationRef", "externalRef", "counterpartyRef", "counterpartyId", "legacyRef"}."""
+{"applicationRef", "externalRef", "counterpartyRef", "counterpartyId", "legacyRef"}, and one REVOKE line
+{"clientId", "ok", "error"} for the client's revocation."""
 import json
 import os
 import sys
@@ -31,9 +32,18 @@ def main():
         print(json.dumps({"applicationRef": ref, "externalRef": f"UI-{CI.RUN}", "counterpartyRef": cp["reference"],
                           "counterpartyId": cp["id"], "legacyRef": legacy}))
     finally:
-        if seeded is not None:
-            CI.put_master("CHANNEL_INTAKE_POLICY", "ONLINE", seeded, "ui fixture: restore")
-        CI.revoke(CI.ONLINE_ID)
+        try:
+            if seeded is not None:
+                CI.put_master("CHANNEL_INTAKE_POLICY", "ONLINE", seeded, "ui fixture: restore")
+        finally:
+            # Review fix a-r4-5: the revocation is checked, and reported on one REVOKE line (not starting with "{", so
+            # never taken for the fixture's answer) that the browser suite checks.
+            ok, error = False, None
+            try:
+                ok = CI.revoke(CI.ONLINE_ID)
+            except BaseException as e:  # noqa: BLE001 - reported on the REVOKE line
+                error = repr(e)
+            print("REVOKE " + json.dumps({"clientId": CI.ONLINE_ID, "ok": ok, "error": error}), flush=True)
 
 
 if __name__ == "__main__":

@@ -61,10 +61,21 @@ const lastJson = (text) => {
   return null;
 };
 
+/**
+ * A fixture's REVOKE line (review fix a-r4-5): its API client revoked in its finally — ok is true when the revocation
+ * answered 200, or when the fixture never registered the client (nothing to revoke). Null when no line was printed.
+ */
+const revokeOf = (text) => {
+  const line = String(text ?? "").split("\n").find((l) => l.startsWith("REVOKE "));
+  try { return line ? JSON.parse(line.slice("REVOKE ".length)) : null; } catch { return null; }
+};
+
 const out = execFileSync("python3", [path.join(SCRIPTS, "_channel_intake_fixture.py")],
   { encoding: "utf8", timeout: 180000 });
 const fx = lastJson(out);
 console.log(`  INFO  fixture A: ${fx.applicationRef} (${fx.externalRef}) · ${fx.counterpartyRef}`);
+check("fixture A's API client is revoked in its finally (the revocation answered 200)",
+  revokeOf(out)?.ok === true && !revokeOf(out)?.error, JSON.stringify(revokeOf(out)));
 
 // Fixture B: an automated decline asked for twice, a cross-channel duplicate and a negative-list intake. It reuses the
 // API suites' helpers (scripts/ on sys.path); channel_policy (a policy listing its schemes) is used where it exists.
@@ -167,7 +178,13 @@ def main():
                 print(f"fixture B: restoring the ONLINE policy failed: {e}", file=sys.stderr)
         if neg_put:
             retire_watch_entry(neg_key, neg_name)
-        CI.revoke(CI.ONLINE_ID)
+        # Review fix a-r4-5: the revocation is checked and reported on one REVOKE line the suite checks.
+        ok, error = False, None
+        try:
+            ok = CI.revoke(CI.ONLINE_ID)
+        except BaseException as e:
+            error = repr(e)
+        print("REVOKE " + json.dumps({"clientId": CI.ONLINE_ID, "ok": ok, "error": error}), flush=True)
 
 
 def retire_watch_entry(key, value):
@@ -205,18 +222,23 @@ const negRetireOf = (text) => {
   try { return line ? JSON.parse(line.slice("NEG_RETIRE ".length)) : null; } catch { return null; }
 };
 let negRetire = null;
+let revokeB = null;
 try {
   const outB = execFileSync("python3", ["-c", FIXTURE_B, SCRIPTS], { encoding: "utf8", timeout: 420000 });
   negRetire = negRetireOf(outB);
+  revokeB = revokeOf(outB);
   fb = lastJson(outB);
   if (!fb) throw Object.assign(new Error("it printed no JSON answer"), { stdout: outB });
   console.log(`  INFO  fixture B: ${fb.applicationRef} (${fb.externalRef}) · BRANCH ${fb.branchRef} · duplicate ${fb.dupRef} · negative ${fb.negRef}`);
 } catch (e) {
   negRetire = negRetire ?? negRetireOf(e?.stdout);
+  revokeB = revokeB ?? revokeOf(e?.stdout);
   console.log(`  INFO  fixture B failed: ${String(e?.stdout ?? "").slice(-600)} ${String(e?.stderr ?? e?.message ?? e).slice(-600)}`);
 }
 check("fixture B (automated decline, cross-channel duplicate, negative-list intake) was set up",
   !!(fb && fb.applicationRef && fb.packCode && fb.packVersion != null && fb.customerText), JSON.stringify(fb));
+check("fixture B's API client is revoked in its finally (the revocation answered 200, or it was never registered)",
+  revokeB?.ok === true && !revokeB?.error, JSON.stringify(revokeB));
 // Review fix a-r3-8. A fixture that never reached its watch entry prints no NEG_RETIRE line; one that did must show it
 // retired and NOT in force (a read that failed is a FAIL, never a pass on nothing measured).
 if (fb || negRetire) {

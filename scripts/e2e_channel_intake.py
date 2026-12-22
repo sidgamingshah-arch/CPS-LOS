@@ -195,10 +195,13 @@ def policy(principals, enabled=True, instant=False, required=("FINANCIAL_STATEME
 # ------------------------------------------------------------------ clients
 
 TOKENS = {}
+REGISTERED = set()   # API clients this run registered (approved), so revoke() knows which must answer 200
+REVOKED = set()      # ...and those it has revoked since
 
 
 def client(cid):
     CC.register(cid, SCOPES, owner=CC.OWNER)
+    REGISTERED.add(cid)   # CC.register exits on a refused proposal or approval, so here the registration is approved
     st, b, _ = CC.issue(cid)
     secret = must(st, b, f"issue {cid}")["clientSecret"]
     end = time.time() + 40
@@ -213,7 +216,23 @@ def client(cid):
 
 
 def revoke(cid):
-    call("POST", f"/config/api/api-clients/{cid}/revoke", {"reason": "e2e channel intake finished"}, actor=CC.OWNER)
+    """Revoke a client this run registered, and check it (review fix a-r4-5: the status used to be discarded, so a
+    refused revocation left the channel client live with no FAIL). A client the run never registered — its client()
+    stopped before the approval, so the setup already failed — has nothing to revoke and is not a second FAIL. Returns
+    whether nothing is left live: True when revoked (200) or never registered."""
+    if cid in REVOKED:
+        print(f"  INFO  the API client {cid} was already revoked by this run")
+        return True
+    if cid not in REGISTERED:
+        print(f"  INFO  the API client {cid} was never registered in this run, so there is nothing to revoke")
+        return True
+    st, b = call("POST", f"/config/api/api-clients/{cid}/revoke", {"reason": "e2e channel intake finished"},
+                 actor=CC.OWNER)
+    check(f"the API client {cid} is revoked (200)", st == 200, f"{st} {msg(b)}")
+    if st == 200:
+        REGISTERED.discard(cid)
+        REVOKED.add(cid)
+    return st == 200
 
 
 # ------------------------------------------------------------------ intake
