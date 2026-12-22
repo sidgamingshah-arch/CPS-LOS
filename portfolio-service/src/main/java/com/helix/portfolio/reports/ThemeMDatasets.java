@@ -171,6 +171,7 @@ final class ThemeMDatasets {
                 "Collateral and insurance validity",
                 List.of("origination GET /api/report-sources/collaterals"), byDeal,
                 List.of(
+                        FieldSpec.dim("collateralId", FieldSpec.Type.STRING),
                         FieldSpec.dim("applicationReference", FieldSpec.Type.STRING),
                         FieldSpec.dim("counterpartyRef", FieldSpec.Type.STRING),
                         FieldSpec.dim("counterpartyName", FieldSpec.Type.STRING),
@@ -189,6 +190,7 @@ final class ThemeMDatasets {
                     for (Map<String, Object> c : src.list("COLLATERAL_VALIDITY", "origination",
                             "/api/report-sources/collaterals")) {
                         Map<String, Object> r = new LinkedHashMap<>();
+                        r.put("collateralId", text(c.get("id")));
                         r.put("applicationReference", text(c.get("applicationReference")));
                         r.put("counterpartyRef", text(c.get("counterpartyRef")));
                         r.put("counterpartyName", text(c.get("counterpartyName")));
@@ -212,6 +214,7 @@ final class ThemeMDatasets {
                 List.of("decision GET /api/report-sources/mer"),
                 new ScopeRule(List.of("applicationReference"), List.of(), List.of("owner")),
                 List.of(
+                        FieldSpec.dim("merItemId", FieldSpec.Type.STRING),
                         FieldSpec.dim("applicationReference", FieldSpec.Type.STRING),
                         FieldSpec.dim("counterpartyName", FieldSpec.Type.STRING),
                         FieldSpec.dim("itemType", FieldSpec.Type.STRING),
@@ -228,6 +231,7 @@ final class ThemeMDatasets {
                     List<Map<String, Object>> out = new ArrayList<>();
                     for (Map<String, Object> m : src.list("MER", "decision", "/api/report-sources/mer")) {
                         Map<String, Object> r = new LinkedHashMap<>();
+                        r.put("merItemId", text(m.get("id")));
                         r.put("applicationReference", text(m.get("applicationReference")));
                         r.put("counterpartyName", text(m.get("counterpartyName")));
                         r.put("itemType", text(m.get("itemType")));

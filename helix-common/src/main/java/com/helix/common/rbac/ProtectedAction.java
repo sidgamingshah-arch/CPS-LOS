@@ -52,8 +52,8 @@ public enum ProtectedAction {
      * ({@code REPORT_READER_SERVICE}). A reader without it sees only their own book ({@link #REPORT_DATASET_OWN_BOOK}).
      */
     REPORT_DATASET_BANKWIDE("report-dataset-bankwide",
-            Set.of("CREDIT_OPS", "CREDIT_OFFICER", "CREDIT_HEAD", "RM_HEAD", "PORTFOLIO_OPS", "RISK_OFFICER",
-                   "CREDIT_COMMITTEE", "CRO", "COMPLIANCE", "CREDIT_ADMIN", "REPORT_READER_SERVICE")),
+            Set.of("CREDIT_OPS", "CREDIT_OFFICER", "CREDIT_HEAD", "RM_HEAD", "PORTFOLIO_OPS", "PORTFOLIO",
+                   "RISK_OFFICER", "CREDIT_COMMITTEE", "CRO", "COMPLIANCE", "CREDIT_ADMIN", "REPORT_READER_SERVICE")),
     /** Theme M: read a report-builder dataset scoped to the reader's own book (counterparties whose RM of record they are). */
     REPORT_DATASET_OWN_BOOK("report-dataset-own-book", Set.of("RM")),
     /**
@@ -62,8 +62,8 @@ public enum ProtectedAction {
      * write by helix-common {@code ReadOnlyPrincipalFilter}.
      */
     REPORT_DATASET_EXPORT("report-dataset-export",
-            Set.of("REPORT_READER_SERVICE", "CREDIT_OPS", "PORTFOLIO_OPS", "RISK_OFFICER", "CRO", "COMPLIANCE",
-                   "CREDIT_ADMIN")),
+            Set.of("REPORT_READER_SERVICE", "CREDIT_OPS", "PORTFOLIO_OPS", "PORTFOLIO", "RISK_OFFICER", "CRO",
+                   "COMPLIANCE", "CREDIT_ADMIN")),
     /**
      * Move a credit deal through ANY workflow stage (advance / record / convene a gate) — the
      * operational roles whose act ROUTING a deal is. This set is deliberately NOT "whoever owns the
