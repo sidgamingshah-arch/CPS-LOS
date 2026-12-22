@@ -351,17 +351,28 @@ function RequestsTab() {
   const [assessment, setAssessment] = useState<any>(null);
   const open = (list.data ?? []).find((r) => r.id === openId);
   const [type, setType] = useState("ACCESS");
+  const erasure = type === "ERASURE";
+  // an ERASURE names the counterparty reference or the individual reference (or both) the person's data is held under:
+  // the hub's own rule (DataProtectionHubService.ERASURE_SUBJECT_KINDS), so the dialog never sends what it must refuse
+  const erasureSubject = (_: string | boolean, all: Record<string, string | boolean>) =>
+    erasure && !String(all.counterpartyRef ?? "").trim() && !String(all.individualRef ?? "").trim()
+      ? "An erasure names the counterparty reference or the individual reference (or both)" : null;
   const register = () => act.run((i) => privacy.register({
     requestType: type, subjectName: String(i?.subjectName ?? "").trim(), channel: String(i?.channel ?? "").trim() || undefined,
     details: String(i?.details ?? "").trim() || undefined, receivedOn: String(i?.receivedOn ?? "").trim() || undefined,
-    identifiers: Object.fromEntries([["COUNTERPARTY_REF", i?.counterpartyRef], ["PAN", i?.pan], ["NAME", i?.name], ["EMAIL", i?.email]]
+    identifiers: Object.fromEntries([["COUNTERPARTY_REF", i?.counterpartyRef], ["INDIVIDUAL_REF", i?.individualRef], ["PAN", i?.pan],
+      ["NAME", i?.name], ["EMAIL", i?.email]]
       .filter(([, v]) => String(v ?? "").trim()).map(([k, v]) => [k, String(v).trim()])),
   }, actor), {
     confirm: { title: `Register a ${humanizeKey(type).toLowerCase()} request`, confirmLabel: "Register",
       body: "The request is due a fixed number of days after receipt; you are its handler unless you assign it.",
       fields: [
         { name: "subjectName", label: "Data principal", required: true },
-        { name: "counterpartyRef", label: "Counterparty reference", required: type === "ERASURE" },
+        { name: "counterpartyRef", label: "Counterparty reference",
+          hint: erasure ? "An erasure names this, the individual reference, or both" : undefined, validate: erasureSubject },
+        { name: "individualRef", label: "Individual reference",
+          hint: erasure ? "An erasure names this, the counterparty reference, or both" : "A guarantor, beneficial owner or key person (IND-…)",
+          validate: erasureSubject },
         { name: "pan", label: "PAN" },
         { name: "name", label: "Name as held" },
         { name: "email", label: "Email" },
