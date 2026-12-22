@@ -163,6 +163,7 @@ export const JOURNEY: Readonly<Record<string, JourneyPlace>> = {
   modelbuilder: "modules", formulabuilder: "modules", approvalrules: "modules", governance: "modules",
   llmconfig: "modules", llmusage: "modules", integrationhub: "modules", apiusage: "modules", branding: "modules", dataconnectors: "modules", notifications: "modules", audit: "modules",
   dataprotection: "modules",
+  accessreport: "modules",
   // ---- the shell (external portal, NotFound: never framed)
   portal: "shell", notfound: "shell",
 };

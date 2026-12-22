@@ -125,7 +125,7 @@ export const WORKBENCHES: readonly Workbench[] = [
   },
   { key: "wb-ai", label: "AI Governance & Telemetry", rail: "AI Controls", tier: "Administration", tabs: [T("governance"), T("llmconfig"), T("llmusage")] },
   { key: "wb-integrations", label: "Integrations & Outbox", rail: "Interfaces", tier: "Administration", tabs: [T("integrationhub"), T("dataconnectors"), T("notifications"), T("apiusage")] },
-  { key: "wb-audit", label: "Audit & Data Protection", rail: "Audit & Privacy", tier: "Administration", tabs: [T("audit"), T("dataprotection")] },
+  { key: "wb-audit", label: "Audit & Data Protection", rail: "Audit & Privacy", tier: "Administration", tabs: [T("audit"), T("dataprotection"), T("accessreport")] },
 ];
 
 /**

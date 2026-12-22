@@ -12,7 +12,7 @@
  * counterparty through their own link, and points to the internal query threads on My Workspace.
  */
 import { useCallback, useEffect, useState } from "react";
-import { portal, type PortalContext, fmt } from "../api";
+import { portal, type PortalCaptcha, type PortalContext, fmt } from "../api";
 import {
   Button, Card, EmptyState, MultiFileInput, NavLink, PageHeader, StatusChip, type Tone, useAction,
 } from "../ui";
@@ -48,6 +48,17 @@ function ExternalPortal({ initialToken }: { initialToken: string }) {
   const [loading, setLoading] = useState(false);
   const [reply, setReply] = useState("");
   const [files, setFiles] = useState<File[]>([]);
+  // Theme R: the check question, only when the bank turned a CAPTCHA provider on (none as shipped).
+  const [captcha, setCaptcha] = useState<PortalCaptcha | null>(null);
+  const [captchaAnswer, setCaptchaAnswer] = useState("");
+  const refreshCaptcha = useCallback(async (t: string) => {
+    setCaptchaAnswer("");
+    try { setCaptcha(await portal.captcha(t)); } catch { setCaptcha(null); }
+  }, []);
+  /** One answer per write: the built-in challenge is single-use, so a fresh one is fetched after each send. */
+  const captchaToken = () => (captcha?.required && captcha.challengeId)
+    ? `${captcha.challengeId}:${captchaAnswer.trim()}` : undefined;
+  const needsAnswer = !!captcha?.required && !captchaAnswer.trim();
 
   const load = useCallback(async (t: string) => {
     const tok = t.trim();
@@ -58,6 +69,7 @@ function ExternalPortal({ initialToken }: { initialToken: string }) {
       const c = await portal.context(tok);
       setCtx(c);
       setToken(tok);
+      refreshCaptcha(tok);
     } catch (e: any) {
       setCtx(null);
       setToken(null);
@@ -65,27 +77,43 @@ function ExternalPortal({ initialToken }: { initialToken: string }) {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [refreshCaptcha]);
 
   // The external shell hands the token in; open it straight away.
   useEffect(() => { if (initialToken) load(initialToken); }, [initialToken, load]);
 
   const sendReply = () => run(async () => {
     if (!token) return null;
-    const c = await portal.respond(token, reply.trim());
-    setCtx(c);
-    setReply("");
-    return c;
+    try {
+      const c = await portal.respond(token, reply.trim(), undefined, captchaToken());
+      setCtx(c);
+      setReply("");
+      return c;
+    } finally {
+      if (captcha?.required) await refreshCaptcha(token);
+    }
   }, { success: "Response submitted" });
 
   const doUpload = () => run(async () => {
     if (!token || files.length === 0) return [];
     const names: string[] = [];
-    for (const f of files) {
-      const r = await portal.upload(token, f);
-      names.push(r.fileName ?? f.name);
+    if (captcha?.required) {
+      // each file is one write with its own single-use answer: send the first, keep the rest for the next answer
+      const [first, ...rest] = files;
+      try {
+        const r = await portal.upload(token, first, undefined, captchaToken());
+        names.push(r.fileName ?? first.name);
+        setFiles(rest);
+      } finally {
+        await refreshCaptcha(token);
+      }
+    } else {
+      for (const f of files) {
+        const r = await portal.upload(token, f);
+        names.push(r.fileName ?? f.name);
+      }
+      setFiles([]);
     }
-    setFiles([]);
     await load(token);   // refresh the timeline so a logged upload shows
     return names;
   }, { success: (names) => `Uploaded ${(names ?? []).join(", ")}` });
@@ -170,7 +198,7 @@ function ExternalPortal({ initialToken }: { initialToken: string }) {
               aria-label="Your response"
             />
             <div className="row mt-8">
-              <Button onClick={sendReply} busy={busy} disabled={!reply.trim()}>Submit response</Button>
+              <Button onClick={sendReply} busy={busy} disabled={!reply.trim() || needsAnswer}>Submit response</Button>
             </div>
           </section>
 
@@ -180,9 +208,21 @@ function ExternalPortal({ initialToken }: { initialToken: string }) {
             <MultiFileInput files={files} onChange={setFiles} ariaLabel="Choose documents to upload"
               buttonLabel="Choose documents" disabled={busy} />
             <div className="row mt-8">
-              <Button onClick={doUpload} busy={busy} disabled={files.length === 0}>Upload</Button>
+              <Button onClick={doUpload} busy={busy} disabled={files.length === 0 || needsAnswer}>Upload</Button>
             </div>
+            {captcha?.required && files.length > 1 && (
+              <p className="portal-lede">Each file is sent with its own check answer: the first file goes now, then answer the next question for the rest.</p>
+            )}
           </section>
+
+          {captcha?.required && (
+            <section className="portal-card" data-portal-captcha>
+              <h4 className="portal-section-title">Check question</h4>
+              <p className="portal-lede">Answer this before you send a response or a document. {captcha.question}</p>
+              <input className="portal-token-input" value={captchaAnswer} inputMode="numeric"
+                onChange={(e) => setCaptchaAnswer(e.target.value)} aria-label="Answer to the check question" />
+            </section>
+          )}
         </>
       )}
 

@@ -27,7 +27,7 @@ spring:
                 # carried cross-origin: allowCredentials stays false.
                 allowedOriginPatterns: ${HELIX_ALLOWED_ORIGINS:http://localhost:[*],http://127.0.0.1:[*]}
                 allowedMethods: GET,HEAD,POST,PUT,PATCH,DELETE,OPTIONS
-                allowedHeaders: Authorization,Content-Type,Accept,Accept-Language,X-Actor,X-Requested-With
+                allowedHeaders: Authorization,Content-Type,Accept,Accept-Language,X-Actor,X-Requested-With,X-Captcha-Token
                 exposedHeaders: Content-Disposition
                 allowCredentials: false
                 maxAge: 1800

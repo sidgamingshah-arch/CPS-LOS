@@ -166,16 +166,16 @@ async function postForm<T>(path: string, form: FormData, actor = ""): Promise<T>
 // in the PATH is the only credential: an internal user's Bearer token (this tab's session, possibly
 // a shared browser) and X-Actor must never ride along on a portal request, so these two never
 // read `authToken` or take an actor. A 401 here is a bad/expired token, never a session to tear down.
-async function callAnon<T>(path: string, method: Method, body?: unknown): Promise<T> {
-  const headers: Record<string, string> = { "Content-Type": "application/json" };
+async function callAnon<T>(path: string, method: Method, body?: unknown, extra?: Record<string, string>): Promise<T> {
+  const headers: Record<string, string> = { "Content-Type": "application/json", ...(extra ?? {}) };
   const res = await fetch(GATEWAY + path, {
     method, headers, credentials: "omit",
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   return readJson<T>(res);
 }
-async function postFormAnon<T>(path: string, form: FormData): Promise<T> {
-  const res = await fetch(GATEWAY + path, { method: "POST", body: form, credentials: "omit" });
+async function postFormAnon<T>(path: string, form: FormData, extra?: Record<string, string>): Promise<T> {
+  const res = await fetch(GATEWAY + path, { method: "POST", body: form, credentials: "omit", headers: extra });
   return readJson<T>(res);
 }
 
@@ -2136,15 +2136,24 @@ function normCtx(c: any): PortalContext {
 // The token is the ONLY credential: every portal call goes out with neither Authorization nor
 // X-Actor (callAnon), even when an internal session exists in this browser. The `actor` params are
 // kept (and ignored) so existing callers compile unchanged.
+/** Theme R: the portal's check question. `required: false` under the shipped provider `none`. */
+export type PortalCaptcha = { provider: string; required: boolean; challengeId?: string; question?: string; expiresAt?: string };
+function captchaHeader(t?: string): Record<string, string> | undefined {
+  return t ? { "X-Captcha-Token": t } : undefined;
+}
 export const portal = {
+  captcha: (token: string) =>
+    callAnon<PortalCaptcha>(`/counterparty/api/portal/${encodeURIComponent(token)}/captcha`, "GET"),
   context: (token: string) =>
     callAnon<any>(`/counterparty/api/portal/${encodeURIComponent(token)}`, "GET").then(normCtx),
-  respond: (token: string, message: string, _actor?: string) =>
-    callAnon<any>(`/counterparty/api/portal/${encodeURIComponent(token)}/respond`, "POST", { message }).then(normCtx),
-  upload: (token: string, file: File, _actor?: string) => {
+  respond: (token: string, message: string, _actor?: string, captchaToken?: string) =>
+    callAnon<any>(`/counterparty/api/portal/${encodeURIComponent(token)}/respond`, "POST", { message },
+      captchaHeader(captchaToken)).then(normCtx),
+  upload: (token: string, file: File, _actor?: string, captchaToken?: string) => {
     const form = new FormData();
     form.append("file", file, file.name);
-    return postFormAnon<any>(`/counterparty/api/portal/${encodeURIComponent(token)}/documents`, form)
+    return postFormAnon<any>(`/counterparty/api/portal/${encodeURIComponent(token)}/documents`, form,
+      captchaHeader(captchaToken))
       .then((r) => ({ storedDocId: r?.storedDocId, fileName: r?.filename ?? r?.fileName }));
   },
 };
@@ -4418,3 +4427,16 @@ export interface EligibilityVerdict {
   fingerprint: string | null; rules: any[];
 }
 export interface EligibilityRead { history: any[]; verdict: EligibilityVerdict | null; verdictNotStated?: string }
+
+// ---- Theme R: user access & activity, sign-in lockouts, API clients (config-service) ----
+export const accessSecurity = {
+  report: (sinceDays: number, actor: string) =>
+    call<any>(`/config/api/access-report?sinceDays=${encodeURIComponent(String(sinceDays))}`, "GET", undefined, actor),
+  lockouts: (actor: string) => call<any>("/config/api/auth/lockouts", "GET", undefined, actor),
+  unlock: (username: string, reason: string, actor: string) =>
+    call<any>(`/config/api/auth/lockouts/${encodeURIComponent(username)}/unlock`, "POST", { reason }, actor),
+  loginEvents: (actor: string, limit = 100) =>
+    call<any[]>(`/config/api/auth/login-events?limit=${limit}`, "GET", undefined, actor),
+  apiClients: (actor: string) => call<any>("/config/api/api-clients", "GET", undefined, actor),
+  policy: () => call<any>("/config/api/auth/policy", "GET"),
+};
