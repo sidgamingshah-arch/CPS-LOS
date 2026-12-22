@@ -125,10 +125,11 @@ public class AuthController {
                 .body(auth.stepUp(authz.substring("Bearer ".length()).trim(), req.password(), ClientOrigin.of(http)));
     }
 
-    /** The sign-in policy in force (lockout, session cap, client token life, step-up) and its source. */
+    /** The sign-in policy in force (lockout, session cap, client token life, step-up), its source, and whether the
+     *  per-address throttle exempts a loopback source the gateway reports (a boot switch, not part of the policy). */
     @GetMapping("/policy")
     public Map<String, Object> policy() {
-        return loginSecurity.policy().view();
+        return loginSecurity.policyView();
     }
 
     /** Sign-in lockouts (access-report-read). */

@@ -61,6 +61,7 @@ public class MasterController {
     private com.helix.config.service.DecisioningMasterValidator decisioning;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.helix.config.service.ReportScheduleValidator reportSchedules;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.helix.config.security.SecurityMasterValidator security;
 
     public MasterController(MasterDataService masters, TemplateFormulaValidator formulas,

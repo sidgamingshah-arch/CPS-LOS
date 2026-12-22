@@ -14,6 +14,9 @@ import com.helix.config.repo.AppUserRepository;
 import com.helix.config.repo.LoginEventRepository;
 import com.helix.config.repo.LoginLockoutRepository;
 import com.helix.config.service.MasterDataService;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -26,6 +29,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Built-in sign-in hardening (Theme R): the governed {@link LoginPolicy}, the failure count and lock per username,
@@ -47,6 +51,9 @@ public class LoginSecurityService {
     public static final String REFUSAL = "Sign-in refused: the username or password is not right, or the account is "
             + "locked after repeated failed attempts. An access administrator can unlock a locked account.";
     static final String SYSTEM_ACTOR = "system.config-service";
+    /** Boot switch for the loopback exemption of the per-address throttle ({@link #throttleExempt}). */
+    public static final String EXEMPT_LOOPBACK_PROPERTY = "helix.auth.address-throttle.exempt-loopback";
+    private static final Logger log = LoggerFactory.getLogger(LoginSecurityService.class);
 
     private final AppUserRepository users;
     private final LoginEventRepository events;
@@ -56,11 +63,14 @@ public class LoginSecurityService {
     private final AuditService audit;
     private final AccessAdminAuthority authority;
     private final TransactionTemplate tx;
+    private final boolean exemptLoopback;
+    private final AtomicBoolean exemptionWarned = new AtomicBoolean();
     private volatile String dummyHash;
 
     public LoginSecurityService(AppUserRepository users, LoginEventRepository events, LoginLockoutRepository lockouts,
                                 MasterDataService masters, KeyedLock keyedLock, AuditService audit,
-                                AccessAdminAuthority authority, PlatformTransactionManager txManager) {
+                                AccessAdminAuthority authority, PlatformTransactionManager txManager,
+                                @Value("${" + EXEMPT_LOOPBACK_PROPERTY + ":true}") boolean exemptLoopback) {
         this.users = users;
         this.events = events;
         this.lockouts = lockouts;
@@ -69,6 +79,15 @@ public class LoginSecurityService {
         this.audit = audit;
         this.authority = authority;
         this.tx = new TransactionTemplate(txManager);
+        this.exemptLoopback = exemptLoopback;
+        if (exemptLoopback) {
+            log.info("Sign-in address throttle: a loopback source the gateway reports is exempt ({}=true). A deployment "
+                    + "with a proxy, TLS terminator or service-mesh sidecar on the gateway's own host must set it false, "
+                    + "or every caller behind that hop is exempt.", EXEMPT_LOOPBACK_PROPERTY);
+        } else {
+            log.info("Sign-in address throttle: every source address is throttled, loopback included ({}=false).",
+                    EXEMPT_LOOPBACK_PROPERTY);
+        }
     }
 
     /** The policy in force: the ACTIVE LOGIN_POLICY/DEFAULT record, else the built-in values. */
@@ -90,8 +109,38 @@ public class LoginSecurityService {
 
     /**
      * A loopback source is this host itself (the stack's own harness, a probe, a developer's browser beside the
-     * gateway); it is not address-throttled — the per-account lockout still applies to it.
+     * gateway); it is not address-throttled — the per-account lockout still applies to it. Only a source the GATEWAY
+     * reports counts ({@link ClientOrigin#gatewayReported()}): it reads the address from the socket it accepted and
+     * drops any caller's copy, so a loopback report means the connection really started on the gateway's own host.
+     * A socket peer or an {@code X-Forwarded-For} value config-service read itself may be only a hop (the gateway's,
+     * or another proxy's), which would exempt every caller behind it (review e-security #0, 2026-12-22).
+     *
+     * <p>That holds only while nothing else forwards to the gateway from its own host. A TLS terminator or proxy on
+     * the gateway host, or a service-mesh sidecar (Istio's inbound passthrough presents 127.0.0.6), makes every
+     * caller a loopback peer, so the exemption is a boot switch ({@value #EXEMPT_LOOPBACK_PROPERTY}, default true for
+     * a stack whose own harness signs in from loopback): such a deployment sets it false. The posture is logged at
+     * boot, stated on the policy read ({@link #policyView}), and warned once the first time it spares a source that
+     * would otherwise have been throttled.</p>
      */
+    static boolean throttleExempt(ClientOrigin origin, boolean exemptLoopback) {
+        return exemptLoopback && origin != null && origin.gatewayReported() && origin.sourceAddress() != null
+                && isLoopback(origin.sourceAddress());
+    }
+
+    /** The policy in force as the policy read states it, plus how the per-address throttle treats loopback. */
+    public Map<String, Object> policyView() {
+        Map<String, Object> m = new LinkedHashMap<>(policy().view());
+        Map<String, Object> t = new LinkedHashMap<>();
+        t.put("loopbackExempt", exemptLoopback);
+        t.put("setting", EXEMPT_LOOPBACK_PROPERTY);
+        t.put("note", exemptLoopback
+                ? "A loopback source the gateway reports is not address-throttled; a deployment with a proxy or "
+                        + "service-mesh sidecar on the gateway's own host sets " + EXEMPT_LOOPBACK_PROPERTY + " to false."
+                : "Every source address is throttled, loopback included.");
+        m.put("addressThrottle", t);
+        return m;
+    }
+
     static boolean isLoopback(String address) {
         String a = address.strip().toLowerCase(Locale.ROOT);
         if (a.startsWith("[") && a.endsWith("]")) a = a.substring(1, a.length() - 1);
@@ -117,8 +166,22 @@ public class LoginSecurityService {
             keyedLock.lock("login", username.toLowerCase(Locale.ROOT));
             Instant now = Instant.now();
             String src = origin == null ? null : origin.sourceAddress();
-            if (src != null && !isLoopback(src) && events.failuresFromAddressSince(src, now.minus(Duration.ofMinutes(pol.windowMinutes())))
-                    >= pol.maxFailuresPerAddress()) {
+            Instant windowFrom = now.minus(Duration.ofMinutes(pol.windowMinutes()));
+            if (src != null && throttleExempt(origin, exemptLoopback)) {
+                // Exempt. Until the first warning, count anyway: the moment the exemption spares a source that WOULD
+                // have been throttled is the moment a same-host proxy or sidecar would show itself.
+                if (!exemptionWarned.get()) {
+                    long failures = events.failuresFromAddressSince(src, windowFrom);
+                    if (failures >= pol.maxFailuresPerAddress() && exemptionWarned.compareAndSet(false, true)) {
+                        log.warn("Sign-in address throttle: loopback source {} has {} failed sign-ins within {} minutes "
+                                        + "(throttle {}) and is not throttled because {}=true. If a proxy, TLS terminator "
+                                        + "or service-mesh sidecar on the gateway's host forwards callers to it, every "
+                                        + "caller is exempt: set {}=false. (Logged once.)", src, failures,
+                                pol.windowMinutes(), pol.maxFailuresPerAddress(), EXEMPT_LOOPBACK_PROPERTY,
+                                EXEMPT_LOOPBACK_PROPERTY);
+                    }
+                }
+            } else if (src != null && events.failuresFromAddressSince(src, windowFrom) >= pol.maxFailuresPerAddress()) {
                 // too many failures from this address across accounts: refused without checking the password or
                 // counting against the account, so one source cannot lock everyone out (the throttle ages out with
                 // the window; throttled attempts do not extend it)
@@ -270,7 +333,7 @@ public class LoginSecurityService {
                 .map(l -> view(l, now)).toList();
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("asOf", now.toString());
-        out.put("policy", policy().view());
+        out.put("policy", policyView());
         out.put("locked", rows.stream().filter(r -> Boolean.TRUE.equals(r.get("locked"))).count());
         out.put("lockouts", rows);
         return out;
