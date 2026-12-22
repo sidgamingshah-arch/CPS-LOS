@@ -27,4 +27,9 @@ public interface LoginEventRepository extends JpaRepository<LoginEvent, Long> {
     @Query("select e.actorKey, count(e) from LoginEvent e where e.eventType = 'LOGIN_FAILED' "
             + "and e.actorKey is not null and e.occurredAt >= ?1 group by e.actorKey")
     List<Object[]> failuresByActorSince(java.time.Instant since);
+
+    /** Failed sign-in / step-up attempts from one source address since a time that count toward its throttle. */
+    @Query("select count(e) from LoginEvent e where e.sourceAddress = ?1 and e.occurredAt >= ?2 "
+            + "and e.eventType in ('LOGIN_FAILED', 'STEP_UP_FAILED') and e.reason in ('BAD_PASSWORD', 'UNKNOWN_USER')")
+    long failuresFromAddressSince(String sourceAddress, java.time.Instant since);
 }

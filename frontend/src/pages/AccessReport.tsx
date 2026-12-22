@@ -92,7 +92,9 @@ function PeopleTab() {
 }
 
 function LockoutsTab() {
-  const { actor } = useApp();
+  const { actor, roles } = useApp();
+  // login-unlock is ACCESS_ADMIN only (ProtectedAction.LOGIN_UNLOCK); the server decides, this only explains.
+  const isAccessAdmin = (roles ?? []).includes("ACCESS_ADMIN");
   const act = useAction();
   const list = useAsync<any>(() => accessSecurity.lockouts(actor), [actor]);
   const rows = ((list.data?.lockouts ?? []) as any[]);
@@ -122,8 +124,9 @@ function LockoutsTab() {
         { key: "lockedAt", header: "Locked at", render: (r: any) => when(r.lockedAt) },
         { key: "unlockedBy", header: "Last unlocked by", render: (r: any) => r.unlockedBy ?? "" },
         { key: "unlock", header: "", render: (r: any) => r.locked ? (
-          <GateButton size="sm" allowed={r.username !== actor}
-            reason={r.username === actor ? "You cannot unlock your own account; another access administrator does" : null}
+          <GateButton size="sm" allowed={isAccessAdmin && r.username !== actor}
+            reason={!isAccessAdmin ? "Only an access administrator (ACCESS_ADMIN role) unlocks an account"
+              : r.username === actor ? "You cannot unlock your own account; another access administrator does" : null}
             busy={act.busy} consequence="the account can sign in again; the unlock is on the sign-in log and the audit trail"
             nextOwner="the account holder signs in" onClick={() => unlock(r)}>Unlock</GateButton>
         ) : null },

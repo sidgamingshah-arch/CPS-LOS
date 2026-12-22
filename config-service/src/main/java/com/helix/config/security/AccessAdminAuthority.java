@@ -5,7 +5,12 @@ import com.helix.common.actor.PrincipalKind;
 import com.helix.common.rbac.ProtectedAction;
 import com.helix.common.web.ApiException;
 import com.helix.common.web.HumanText;
+import com.helix.common.security.LoginPolicy;
+import com.helix.common.security.StepUpGuard;
+import com.helix.config.entity.MasterRecord;
 import com.helix.config.service.GovernanceControlAuthority;
+import com.helix.config.service.MasterDataService;
+import org.springframework.beans.factory.ObjectProvider;
 import com.helix.config.service.RulePackSignoffAuthority;
 import org.springframework.stereotype.Component;
 
@@ -22,9 +27,19 @@ import java.util.Set;
 public class AccessAdminAuthority {
 
     private final GovernanceControlAuthority directory;
+    private final ObjectProvider<MasterDataService> masters;
 
-    public AccessAdminAuthority(GovernanceControlAuthority directory) {
+    public AccessAdminAuthority(GovernanceControlAuthority directory, ObjectProvider<MasterDataService> masters) {
         this.directory = directory;
+        this.masters = masters;
+    }
+
+    /** The LOGIN_POLICY in force, read in-process (the step-up list covers config-service's own access acts too). */
+    LoginPolicy stepUpPolicy() {
+        MasterDataService m = masters.getIfAvailable();
+        MasterRecord r = m == null ? null : m.findActive(LoginPolicy.TYPE, LoginPolicy.KEY).orElse(null);
+        if (r == null || r.getPayload() == null) return LoginPolicy.builtIn();
+        return LoginPolicy.from(LoginPolicy.KEY, r.getPayload(), "MASTER " + LoginPolicy.TYPE + "/" + LoginPolicy.KEY + " v" + r.getVersion());
     }
 
     /** 400 with no actor; 403 unless a named person. Returns the canonical actor. */
@@ -58,6 +73,7 @@ public class AccessAdminAuthority {
             throw ApiException.forbiddenAutonomy("'" + a + "' may not " + act + ": " + action.key() + " needs one of "
                     + HumanText.sorted(action.allowedRoles()) + " (holds " + HumanText.sorted(roles) + ") — see the ACTOR_ROLE master");
         }
+        StepUpGuard.enforce(stepUpPolicy(), action);
         return a;
     }
 

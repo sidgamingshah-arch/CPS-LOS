@@ -68,8 +68,15 @@ public class StepUpGuard {
     /** 403 {@code STEP_UP_REQUIRED} when the policy lists this action and no recent re-authentication is shown. */
     public void check(String actor, ProtectedAction action) {
         if (action == null || PrincipalKind.byName(actor) != null) return;
-        LoginPolicy pol = policy();
-        if (!pol.stepUp().requires(action)) return;
+        enforce(policy(), action);
+    }
+
+    /**
+     * The step-up rule itself, for a caller that already holds the policy (config-service resolves its own access
+     * acts in-process from its LOGIN_POLICY record, with no HTTP read). 403 {@code STEP_UP_REQUIRED} unless shown.
+     */
+    public static void enforce(LoginPolicy pol, ProtectedAction action) {
+        if (pol == null || !pol.stepUp().requires(action)) return;
         long maxAgeMs = pol.stepUp().maxAgeSeconds() * 1000L;
         long now = System.currentTimeMillis();
         Long at = builtInStepUpAt();

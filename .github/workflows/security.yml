@@ -139,8 +139,8 @@ jobs:
               zap-baseline.py -t "$target" -J "zap-$name.json" -r "zap-$name.html" -I -m 3 || true
           done
           ls -la zap
-      - name: Fail on a High alert
-        run: python3 scripts/zap_report_gate.py zap/*.json
+      - name: Fail on a High alert (both reports must exist)
+        run: python3 scripts/zap_report_gate.py zap/zap-127-0-0-1-8080-v3-api-docs.json zap/zap-127-0-0-1-4173.json
       - name: Stop the stack
         if: always()
         run: bash scripts/stop-all.sh || true

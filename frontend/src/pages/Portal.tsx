@@ -104,8 +104,9 @@ function ExternalPortal({ initialToken }: { initialToken: string }) {
         const r = await portal.upload(token, first, undefined, captchaToken());
         names.push(r.fileName ?? first.name);
         setFiles(rest);
-      } finally {
-        await refreshCaptcha(token);
+      } catch (e) {
+        await refreshCaptcha(token);   // the answer is spent either way; on success load() below issues the next one
+        throw e;
       }
     } else {
       for (const f of files) {

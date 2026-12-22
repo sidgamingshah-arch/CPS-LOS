@@ -162,7 +162,7 @@ t("Treasury ops: the country FI review sits in Counterparty & Group 360 (its sco
   keys(W.workbenchTabs("wb-counterparty", treasury)).includes("icrcountry") && !keys(W.workbenchTabs("wb-counterparty", rm)).includes("icrcountry"));
 t("Compliance, AI Governance & Telemetry: AI Governance only (an item), the LLM screens are absent",
   eq(keys(W.workbenchTabs("wb-ai", compliance)), ["governance"]));
-t("Compliance, Audit & Data Protection: both (items)", eq(keys(W.workbenchTabs("wb-audit", compliance)), ["audit", "dataprotection"]));
+t("Compliance, Audit & Data Protection: all three (items)", eq(keys(W.workbenchTabs("wb-audit", compliance)), ["audit", "dataprotection", "accessreport"]));
 let widens = [];
 for (const [who, can] of [["rm", rm], ["portfolio", portfolio], ["compliance", compliance], ["treasury", treasury]]) {
   for (const g of W.workbenchesByTier(can)) for (const w of g.items) {

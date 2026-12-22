@@ -290,6 +290,12 @@ public class ApiClientService {
             boolean secretOk = PasswordHasher.verify(clientSecret == null ? "" : clientSecret,
                     c == null || c.getSecretHash() == null ? PasswordHasher.hash("x") : c.getSecretHash());
             String why = null;
+            if (reg == null && c != null && c.getSecretHash() != null && c.getRevokedAt() == null) {
+                // retired (or never re-approved): the secret dies with the registration, so a later re-registration
+                // under the same id never revives it — the owner must be issued a new one
+                c.setSecretHash(null);
+                credentials.save(c);
+            }
             if (reg == null) why = "UNKNOWN_CLIENT";
             else if (c == null || c.getSecretHash() == null) why = "NO_SECRET_ISSUED";
             else if (c.getRevokedAt() != null) why = "REVOKED";
@@ -349,7 +355,13 @@ public class ApiClientService {
             Instant exp = reg == null ? null : expiry(reg);
             long notBefore;
             if (c.getRevokedAt() != null || reg == null || exp == null || !exp.isAfter(now)) notBefore = Long.MAX_VALUE;
-            else if (c.getSecretIssuedAt() != null) notBefore = c.getSecretIssuedAt().toEpochMilli();
+            else if (c.getSecretIssuedAt() != null) {
+                // a token minted before the current secret, OR before the registration version now in force was
+                // approved (narrowed scopes / tier, a moved expiry), carries terms that no longer hold: refuse it
+                long approved = reg.getCheckerAt() != null ? reg.getCheckerAt().toEpochMilli()
+                        : reg.getUpdatedAt() != null ? reg.getUpdatedAt().toEpochMilli() : 0L;
+                notBefore = Math.max(c.getSecretIssuedAt().toEpochMilli(), approved);
+            }
             else notBefore = Long.MAX_VALUE;
             Map<String, Object> m = new LinkedHashMap<>();
             m.put("subject", PrincipalKind.API_CLIENT_PREFIX + c.getClientId());

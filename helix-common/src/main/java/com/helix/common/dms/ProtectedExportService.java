@@ -158,7 +158,12 @@ public class ProtectedExportService {
             ActorDirectory dir = directory.getIfAvailable();
             if (dir != null) kind = dir.principalKind(a);
         }
-        if (kind != null && kind != PrincipalKind.HUMAN) {
+        if (kind == null) {
+            // no directory, or a fail-open outage: the kind is unknown, which is never read as a person
+            throw ApiException.forbiddenAutonomy("Only a person may " + act + "; whether " + a + " is a person "
+                    + "cannot be established right now (the role directory could not be read)");
+        }
+        if (kind != PrincipalKind.HUMAN) {
             throw ApiException.forbiddenAutonomy("Only a person may " + act + "; " + a + " is a " + kind
                     + " principal");
         }

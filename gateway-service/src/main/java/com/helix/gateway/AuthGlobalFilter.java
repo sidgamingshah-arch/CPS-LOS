@@ -79,6 +79,9 @@ public class AuthGlobalFilter implements GlobalFilter, Ordered {
     private static final java.util.regex.Pattern SAFE_RAW_PATH = PORTAL_RAW_PATH;
     /** Theme R: the header carrying a verified person token's step-up time (epoch ms) to the services. */
     public static final String STEP_UP_HEADER = "X-Helix-Step-Up-At";
+    /** The caller origin the gateway reports on its own calls to config-service; never accepted from a caller. */
+    public static final String CLIENT_ADDRESS_HEADER = "X-Helix-Client-Address";
+    public static final String CLIENT_AGENT_HEADER = "X-Helix-Client-Agent";
     /** Theme R: the exchange attribute naming an API client's rate tier ({@link RateLimitFilter}). */
     public static final String RATE_TIER_ATTR = "helix.rateTier";
     /** Login: the one write that is open, because it is how a caller gets a token. */
@@ -155,8 +158,16 @@ public class AuthGlobalFilter implements GlobalFilter, Ordered {
     @Override
     public Mono<Void> filter(ServerWebExchange incoming, GatewayFilterChain chain) {
         // Theme R: the step-up time a service reads is set ONLY here, from a verified token; a client's is dropped.
-        ServerWebExchange exchange = incoming.getRequest().getHeaders().containsKey(STEP_UP_HEADER)
-                ? incoming.mutate().request(r -> r.headers(h -> h.remove(STEP_UP_HEADER))).build() : incoming;
+        // Headers only the gateway itself may set: the step-up time and the caller origin it reports on its own
+        // calls to config-service (a caller's value would forge the sign-in audit's source address / agent).
+        org.springframework.http.HttpHeaders in = incoming.getRequest().getHeaders();
+        ServerWebExchange exchange = in.containsKey(STEP_UP_HEADER) || in.containsKey(CLIENT_ADDRESS_HEADER)
+                || in.containsKey(CLIENT_AGENT_HEADER)
+                ? incoming.mutate().request(r -> r.headers(h -> {
+                    h.remove(STEP_UP_HEADER);
+                    h.remove(CLIENT_ADDRESS_HEADER);
+                    h.remove(CLIENT_AGENT_HEADER);
+                })).build() : incoming;
         ServerHttpRequest req = exchange.getRequest();
         // Review SEC-07: config-service's signed-out list is the gateway's own SERVICE-only dependency. The route
         // block matches the literal path only; a doubled slash (/config/api//auth/revocations) or a ;param

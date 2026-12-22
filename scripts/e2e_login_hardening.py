@@ -33,12 +33,14 @@ import urllib.parse
 import urllib.request
 
 GW = os.environ.get("HELIX_GATEWAY_URL", "http://localhost:8080").rstrip("/")
+CONFIG = os.environ.get("HELIX_CONFIG_URL", "http://localhost:8081").rstrip("/")
 PASSWORD = "Helix@2026"
 WRONG = "Wrong-Password-e2e-7Q"
 PROBE = "security.probe"
 ADMIN, CHECKER = "config.admin", "config.checker"
 UA = "e2e-login-hardening/1 (probe)"
 PASS, FAIL = 0, 0
+RUNTAG = str(int(time.time()))
 OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 SECRETS_SEEN = []   # every password / token this run used, to prove none was stored
 
@@ -156,6 +158,7 @@ def main():
     check("shipped: 5 failures / 15 min, manual unlock, 8 h session, 15 min client token",
           (pol["maxFailures"], pol["windowMinutes"], pol["autoUnlockMinutes"], pol["maxSessionSeconds"],
            pol["clientTokenSeconds"]) == (5, 15, 0, 28800, 900), pol)
+    check("shipped: 20 failures per source address", pol.get("maxFailuresPerAddress") == 20, pol)
     check("shipped: step-up OFF", pol["stepUp"]["enabled"] is False and pol["stepUp"]["actions"] == [], pol["stepUp"])
     check("hard ceiling stated (12 h)", pol.get("hardMaxSessionSeconds") == 43200, pol)
     for bad, why in ([{**shipped, "maxFailures": 1}, "maxFailures below 3"],
@@ -163,7 +166,10 @@ def main():
                      [{**shipped, "clientTokenSeconds": 86400}, "client token above 1 h"],
                      [{**shipped, "surprise": True}, "an unknown field"],
                      [{**shipped, "stepUp": {**shipped["stepUp"], "enabled": True, "actions": []}}, "step-up on with no actions"],
-                     [{**shipped, "stepUp": {**shipped["stepUp"], "enabled": True, "actions": ["no-such-action"]}}, "an unknown action"]):
+                     [{**shipped, "stepUp": {**shipped["stepUp"], "enabled": True, "actions": ["no-such-action"]}}, "an unknown action"],
+                     [{**shipped, "stepUp": {**shipped["stepUp"], "enabled": True, "actions": ["rulepack-signoff-policy"]}},
+                      "a step-up on an action whose gate cannot ask for one (rule-pack sign-off)"],
+                     [{**shipped, "maxFailuresPerAddress": 2}, "an address throttle below 5"]):
         st, b = call("POST", "/config/api/masters/LOGIN_POLICY", {"recordKey": "DEFAULT", "payload": bad}, actor=ADMIN)
         check(f"validator refuses {why} (400)", st == 400, f"{st} {msg(b)}")
     st, b = call("POST", "/config/api/masters/LOGIN_POLICY", {"recordKey": "DEFAULT", "payload": shipped}, actor=PROBE)
@@ -322,6 +328,74 @@ def main():
     check("a system principal cannot read the access report (403)", st == 403, st)
     st, b = call("GET", "/config/api/access-report")
     check("no X-Actor is 400", st == 400, st)
+
+    print("== 9. the gateway owns the caller-origin and step-up headers ==")
+    st, b = call("POST", "/config/api/auth/login", {"username": PROBE, "password": PASSWORD},
+                 headers={"X-Helix-Client-Address": "198.51.100.9", "X-Helix-Client-Agent": "forged-agent/1"})
+    tok = must(st, b, "login with forged origin headers")["token"]
+    SECRETS_SEEN.append(tok)
+    ev = events(username=PROBE, type="LOGIN_SUCCEEDED", limit=1)
+    check("a caller's X-Helix-Client-Address never becomes the recorded source address",
+          ev and ev[0].get("sourceAddress") != "198.51.100.9", ev[:1])
+    check("a caller's X-Helix-Client-Agent never becomes the recorded user agent",
+          ev and ev[0].get("userAgent") != "forged-agent/1", ev[:1])
+
+    print("== 10. one source address cannot lock every account out ==")
+    src = f"203.0.113.{int(time.time()) % 200 + 20}"   # TEST-NET-3: never a real caller
+
+    def direct_login(user, pw):
+        SECRETS_SEEN.append(pw)
+        req = urllib.request.Request(CONFIG + "/api/auth/login", method="POST",
+                                     data=json.dumps({"username": user, "password": pw}).encode())
+        req.add_header("Content-Type", "application/json")
+        req.add_header("User-Agent", UA)
+        req.add_header("X-Forwarded-For", src)   # config-service reached directly: the last entry is the source
+        try:
+            with OPENER.open(req, timeout=30) as r:
+                body = json.loads(r.read().decode() or "null")
+                if isinstance(body, dict) and body.get("token"):
+                    SECRETS_SEEN.append(body["token"])
+                return r.status, body
+        except urllib.error.HTTPError as e:
+            return e.code, e.read().decode()
+
+    refusals = set()
+    for i in range(20):
+        st, b = direct_login(f"no-such-user-{RUNTAG}-{i}", WRONG)
+        refusals.add((st, msg(b) if not isinstance(b, str) else b))
+    st, b = direct_login(PROBE, PASSWORD)
+    check("after 20 failures from one address, even the right password from it is refused 401", st == 401, (st, b))
+    refusals.add((st, b if isinstance(b, str) else msg(b)))
+    check("... with the same words as any other refusal", len({r[1] for r in refusals}) == 1, refusals)
+    ev = events(username=PROBE, limit=3)
+    check("the refusal is on the sign-in log as ADDRESS_THROTTLED with that source",
+          ev and ev[0].get("reason") == "ADDRESS_THROTTLED" and ev[0].get("sourceAddress") == src, ev[:1])
+    check("the throttle did not count against the account (not locked)", not locked(PROBE))
+    st, b = login(PROBE, PASSWORD)
+    check("the same account still signs in from another address", st == 200, (st, msg(b)))
+
+    print("== 11. step-up, when the policy lists an access act, is enforced by config-service ==")
+    for _ in range(5):
+        login(PROBE, WRONG)
+    check("the probe is locked for the step-up check", locked(PROBE))
+    put_policy({**shipped, "stepUp": {**shipped["stepUp"], "enabled": True, "actions": ["login-unlock"], "maxAgeSeconds": 300}})
+    wait_policy(lambda p: p["stepUp"]["enabled"], "step-up on")
+    st, b = unlock(PROBE, CHECKER)
+    check("unlock without a recent re-authentication is 403 STEP_UP_REQUIRED", st == 403 and "STEP_UP_REQUIRED" in msg(b), (st, msg(b)))
+    check("... and the account stays locked", locked(PROBE))
+    st, b = login(CHECKER, PASSWORD)
+    ctok = must(st, b, "checker login")["token"]
+    st, b = call("POST", "/config/api/auth/step-up", {"password": PASSWORD}, token=ctok)
+    stepped = must(st, b, "step-up")["token"]
+    SECRETS_SEEN.append(stepped)
+    check("the stepped-up token carries the re-authentication time", "sua" in claims(stepped), claims(stepped).keys())
+    st, b = call("POST", f"/config/api/auth/lockouts/{PROBE}/unlock", {"reason": "e2e: confirmed the failures were the probe's own"},
+                 token=stepped)
+    check("the same unlock with a stepped-up session succeeds", st == 200, (st, msg(b)))
+    check("the probe is unlocked", not locked(PROBE))
+    put_policy(shipped)
+    wait_policy(lambda p: not p["stepUp"]["enabled"], "step-up restored off")
+    check("the shipped policy is restored (step-up OFF)", True)
 
     print("== 8. no password or token stored anywhere ==")
     blobs = []

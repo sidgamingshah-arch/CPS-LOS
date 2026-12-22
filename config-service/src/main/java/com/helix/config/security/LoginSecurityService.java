@@ -88,6 +88,17 @@ public class LoginSecurityService {
         }
     }
 
+    /**
+     * A loopback source is this host itself (the stack's own harness, a probe, a developer's browser beside the
+     * gateway); it is not address-throttled — the per-account lockout still applies to it.
+     */
+    static boolean isLoopback(String address) {
+        String a = address.strip().toLowerCase(Locale.ROOT);
+        if (a.startsWith("[") && a.endsWith("]")) a = a.substring(1, a.length() - 1);
+        return a.startsWith("127.") || a.equals("::1") || a.equals("0:0:0:0:0:0:0:1") || a.equals("localhost")
+                || a.startsWith("::ffff:127.");
+    }
+
     /** Normalised username: trimmed, control characters removed, at most 80 characters. */
     public static String cleanUsername(String username) {
         String u = ClientOrigin.clean(username, 80);
@@ -105,6 +116,15 @@ public class LoginSecurityService {
         Attempt a = tx.execute(st -> {
             keyedLock.lock("login", username.toLowerCase(Locale.ROOT));
             Instant now = Instant.now();
+            String src = origin == null ? null : origin.sourceAddress();
+            if (src != null && !isLoopback(src) && events.failuresFromAddressSince(src, now.minus(Duration.ofMinutes(pol.windowMinutes())))
+                    >= pol.maxFailuresPerAddress()) {
+                // too many failures from this address across accounts: refused without checking the password or
+                // counting against the account, so one source cannot lock everyone out (the throttle ages out with
+                // the window; throttled attempts do not extend it)
+                record(event + "_FAILED", username, null, null, "ADDRESS_THROTTLED", origin);
+                return new Attempt(null, "ADDRESS_THROTTLED");
+            }
             AppUser u = username.isEmpty() ? null : users.findByUsername(username).orElse(null);
             // The same work whether or not the name exists.
             boolean passwordOk = PasswordHasher.verify(password == null ? "" : password,

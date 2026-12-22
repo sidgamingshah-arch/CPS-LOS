@@ -270,6 +270,27 @@ def main():
     st, b, _ = call("GET", "/counterparty/api/counterparties", token=tok_a2)
     check("a token under the new secret works", st == 200, st)
 
+    print("== 6b. narrowing a client's scopes bars tokens minted under the wider ones ==")
+    N = f"e2e-cc-{RUN}-n"
+    register(N, ["GET /counterparty/api/counterparties", "GET /counterparty/api/counterparties/**"])
+    st, b, _ = issue(N)
+    secret_n = must(st, b, "issue N")["clientSecret"]
+    st, b, _ = token(N, secret_n)
+    tok_wide = must(st, b, "token N (wide)")["access_token"]
+    st, _, _ = call("GET", "/counterparty/api/counterparties", token=tok_wide)
+    check("the wide token works before the narrowing", st == 200, st)
+    time.sleep(1.1)
+    register(N, ["GET /counterparty/api/counterparties/*/summary"])   # a new version, approved by the checker
+    st, _ = wait_refused(tok_wide, "/counterparty/api/counterparties", "wide token after narrowing")
+    check("a token minted before the narrower registration was approved is 401", st == 401, st)
+    st, b, _ = token(N, secret_n)
+    b = must(st, b, "token N (narrow)")
+    check("the same secret mints a token carrying only the narrowed scope",
+          claims(b["access_token"]).get("scp") == "GET /counterparty/api/counterparties/*/summary"
+          and b.get("scope") == "GET:/counterparty/api/counterparties/*/summary", (claims(b["access_token"]).get("scp"), b.get("scope")))
+    st, bb, _ = call("GET", "/counterparty/api/counterparties", token=b["access_token"])
+    check("... and the route the narrowing removed is refused 403", st == 403, (st, msg(bb)))
+
     print("== 9. the rate tier ==")
     R = f"e2e-cc-{RUN}-r"
     register(R, ["GET /counterparty/api/counterparties"], tier="RESTRICTED")
