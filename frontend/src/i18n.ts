@@ -75,6 +75,7 @@ function show(code: string | null) {
   if (code) wanted = code;
   const next = pickLanguage(languages, [wanted]);
   const nextCat = next && !next.isDefault ? compileCatalogue(translationRecords, next.code) : null;
+  // ui-contract-allow no-raw-json: a change signature compared in memory, never a read view
   const sig = `${next?.code ?? ""}|${next?.direction ?? ""}|${nextCat ? JSON.stringify([...nextCat.entries]) : ""}`;
   active = next;
   catalogue = nextCat;
