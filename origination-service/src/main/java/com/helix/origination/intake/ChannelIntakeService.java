@@ -158,12 +158,17 @@ public class ChannelIntakeService {
         }
         JsonNode payloadNode = body.get("payload");
         String jurisdiction = payloadNode == null ? null : text(payloadNode.path("customer").get("jurisdiction"));
-        if (jurisdiction == null || !policy.inScope(jurisdiction)) {
+        // Review fix (a-correctness-7): the policy's own spelling is what the prospect and the application carry.
+        String canonicalJurisdiction = policy.canonicalJurisdiction(jurisdiction);
+        if (canonicalJurisdiction == null) {
             throw ApiException.conflict("OUT_OF_SCOPE: the " + channel + " channel's intake does not cover jurisdiction '"
                     + (jurisdiction == null ? "" : jurisdiction) + "'");
         }
         // 8. the payload, the code lists and the FIELD_POLICY forms — before anything is written
         Parsed p = parse(body, channel, policy);
+        Customer c0 = p.intake().customer();
+        Customer customer = new Customer(c0.legalName(), c0.legalForm(), c0.registrationNo(), c0.pan(), c0.gstin(),
+                c0.lei(), c0.cin(), canonicalJurisdiction, c0.segment(), c0.sector(), c0.country(), c0.customerExternalRef());
         String sha = sha256(canonicalBytes(payloadNode));
         String guardKey = "INTAKE/" + channel + "/" + p.ref();
 
@@ -185,23 +190,33 @@ public class ChannelIntakeService {
 
             ChannelCounterpartyClient.Resolution cp;
             try {
-                cp = counterparties.resolve(channel, p.ref(), principal, p.intake().customer());
+                // The door links nothing outside the policy's jurisdictions (review fix a-channelsecurity-3): a match it
+                // may not link goes on as a new prospect, so no refusal here tells the channel the bank holds a customer.
+                cp = counterparties.resolve(channel, p.ref(), principal, customer, policy.jurisdictions());
             } catch (ChannelCounterpartyClient.Refused r) {
+                if (r.status() == 409 && r.getMessage() != null && r.getMessage().contains("INTAKE_PAYLOAD_DIFFERS")) {
+                    // The same ref was resolved before for another customer (review fix a-correctness-1). When that intake
+                    // was received, answer it as any changed replay; otherwise apply nothing.
+                    ChannelIntake raced = tx.execute(s -> intakes.findByChannelAndExternalRef(channel, p.ref()).orElse(null));
+                    if (raced != null) return replay(raced, sha, principal, policy);
+                    throw ApiException.conflict("INTAKE_PAYLOAD_DIFFERS: this application reference was delivered before"
+                            + " with a different customer; nothing was applied — deliver it under a new reference");
+                }
                 throw neutral(r);
             }
             if (cp == null || cp.counterpartyRef() == null) {
                 throw new ApiException(HttpStatus.BAD_GATEWAY, "The application could not be received just now; nothing"
                         + " was applied — deliver it again later");
             }
-            // Review fix: the application is opened in the RESOLVED counterparty's jurisdiction, so that jurisdiction is
-            // checked against the policy too — a channel never opens a deal outside the jurisdictions it is admitted to.
-            if (cp.jurisdiction() != null && !policy.inScope(cp.jurisdiction())) {
-                throw ApiException.conflict("OUT_OF_SCOPE: this channel does not take applications for that jurisdiction;"
-                        + " nothing was applied");
+            // The application is opened in the RESOLVED counterparty's jurisdiction. The door links only within the
+            // policy's jurisdictions, so this holds by construction; if it ever did not, the refusal is the neutral one.
+            if (policy.canonicalJurisdiction(cp.jurisdiction()) == null) {
+                throw ApiException.conflict("INTAKE_NOT_RECEIVED: the application could not be received just now;"
+                        + " nothing was applied — deliver it again");
             }
             ChannelIntake row;
             try {
-                row = tx.execute(s -> write(channel, principal, p, sha, guardKey, cp));
+                row = tx.execute(s -> write(channel, principal, p, sha, guardKey, cp, policy));
             } catch (DataIntegrityViolationException e) {
                 // A delivery that got past the lock (another instance on SQLite, a lost lock) is stopped by the index.
                 throw ApiException.conflict("INTAKE_ALREADY_RECEIVED: this application reference was received by a"
@@ -218,11 +233,11 @@ public class ChannelIntakeService {
     }
 
     private ChannelIntake write(String channel, String principal, Parsed p, String sha, String guardKey,
-                                ChannelCounterpartyClient.Resolution cp) {
+                                ChannelCounterpartyClient.Resolution cp, ChannelIntakePolicy policy) {
         guard.priorIngestion(SourceSystem.APPLICATION_INTAKE, guardKey);   // the (source, key) lock on PostgreSQL
         ApplicationIntake in = p.intake();
         CreateApplicationRequest req = new CreateApplicationRequest(cp.counterpartyId(), cp.counterpartyRef(),
-                cp.counterpartyName(), cp.jurisdiction() == null ? in.customer().jurisdiction().strip() : cp.jurisdiction(),
+                cp.counterpartyName(), policy.canonicalJurisdiction(cp.jurisdiction()),
                 cp.segment() == null ? in.customer().segment().strip() : cp.segment(),
                 in.facilityType().strip(), in.requestedAmount(), in.currency().strip().toUpperCase(Locale.ROOT),
                 in.tenorMonths(), in.purpose(), in.collateralType(), in.collateralValue(),
@@ -253,9 +268,17 @@ public class ChannelIntakeService {
             warnings.add("CHANNEL_DUPLICATE: counterparty " + app.getCounterpartyRef() + " already has open application "
                     + other.getReference() + " (" + ChannelSupport.channelText(other.getSourceChannel()) + ")");
         }
-        if (!cp.possibleDuplicates().isEmpty()) {
-            warnings.add("POSSIBLE_DUPLICATE_COUNTERPARTY: a name alone matched " + String.join(", ", cp.possibleDuplicates())
+        List<String> notLinked = cp.notLinked() == null ? List.of() : cp.notLinked();
+        List<String> nameOnly = new ArrayList<>(cp.possibleDuplicates() == null ? List.of() : cp.possibleDuplicates());
+        nameOnly.removeIf(ref -> notLinked.stream().anyMatch(n -> n.startsWith(ref + " ")));
+        if (!nameOnly.isEmpty()) {
+            warnings.add("POSSIBLE_DUPLICATE_COUNTERPARTY: a name alone matched " + String.join(", ", nameOnly)
                     + "; a new prospect was created — check before adopting it");
+        }
+        for (String n : notLinked) {
+            // Internal only (the register): the match the door would not link, and why. The channel is never told.
+            warnings.add("MATCH_NOT_LINKED: " + n + " — the customer matched it, it was not linked and a new prospect"
+                    + " was created; check before adopting it");
         }
         ChannelIntake row = new ChannelIntake();
         row.setChannel(channel);
@@ -607,10 +630,6 @@ public class ChannelIntakeService {
             String m = r.getMessage() == null ? "" : r.getMessage();
             if (m.contains("INTAKE_COUNTERPARTY_AMBIGUOUS")) {
                 return ApiException.conflict("INTAKE_COUNTERPARTY_AMBIGUOUS: the application cannot be received"
-                        + " automatically; nothing was applied — the bank will contact the customer");
-            }
-            if (m.contains("INTAKE_COUNTERPARTY_CLOSED")) {
-                return ApiException.conflict("INTAKE_COUNTERPARTY_CLOSED: the application cannot be received"
                         + " automatically; nothing was applied — the bank will contact the customer");
             }
             return ApiException.conflict("INTAKE_NOT_RECEIVED: the application could not be received just now; nothing"

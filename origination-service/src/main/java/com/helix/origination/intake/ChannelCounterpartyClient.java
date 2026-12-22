@@ -28,10 +28,13 @@ public class ChannelCounterpartyClient {
         this.client = HelixRestClients.build("origination.channel-intake-counterparty", baseUrl);
     }
 
-    /** counterparty-service's answer. */
+    /**
+     * counterparty-service's answer. {@code notLinked} names each match the door would not link, with its reason (for
+     * bank users only).
+     */
     public record Resolution(Long counterpartyId, String counterpartyRef, String counterpartyName, String jurisdiction,
                              String segment, String matchKind, List<String> possibleDuplicates,
-                             boolean negativeCheckHit, boolean created, boolean replayed) {
+                             boolean negativeCheckHit, boolean created, boolean replayed, List<String> notLinked) {
     }
 
     /** Thrown with the upstream's status and its own message (never its body), for the intake to map. */
@@ -48,13 +51,15 @@ public class ChannelCounterpartyClient {
         }
     }
 
-    public Resolution resolve(String channel, String intakeRef, String channelPrincipal, Customer customer) {
+    /** Resolves the customer; {@code jurisdictions} are the channel policy's (the door links nothing outside them). */
+    public Resolution resolve(String channel, String intakeRef, String channelPrincipal, Customer customer,
+                              List<String> jurisdictions) {
         try {
             return client.post().uri("/api/initiation/intake/resolve")
                     .header("X-Actor", PRINCIPAL)
                     .contentType(MediaType.APPLICATION_JSON)
                     .body(Map.of("channel", channel, "intakeRef", intakeRef, "channelPrincipal", channelPrincipal,
-                            "customer", customer))
+                            "customer", customer, "jurisdictions", jurisdictions))
                     .retrieve().body(Resolution.class);
         } catch (RestClientResponseException e) {
             throw new Refused(e.getStatusCode().value(), com.helix.common.web.UpstreamErrors.reason("counterparty-service", e));

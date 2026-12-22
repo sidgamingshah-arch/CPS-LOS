@@ -48,8 +48,15 @@ import java.util.stream.Collectors;
  *   <li>else a NEW PROSPECT ({@link InitiationService#createProspectFromIntake}): no RM of record, created by the channel's
  *       API client. A NAME-only match never links; it is listed as a possible duplicate for bank users.</li>
  * </ol>
- * The negative check runs and is recorded for bank users only. The door never approves an obligor and never writes an
- * existing counterparty.</p>
+ * A match in steps 1-2 is linked only when the bank has not closed it (DROPPED / DISCARDED) and it is held in a
+ * jurisdiction the channel's policy admits (origination sends them); an identifier match outside them counts as no match
+ * (it neither links nor makes the intake ambiguous), and one in scope beside one outside is not exactly one. Otherwise
+ * the match is not linked and not refused: the intake goes on as a new prospect, and the match is named for bank users
+ * only ({@code notLinked}), so the channel never learns whether, or where, the bank holds a customer, or what it decided
+ * about one. The guard keeps a digest of the
+ * customer record: a redelivery of the same intake ref with a different customer is 409 {@code INTAKE_PAYLOAD_DIFFERS},
+ * nothing applied. The negative check runs and is recorded for bank users only. The door never approves an obligor and
+ * never writes an existing counterparty.</p>
  *
  * <p><b>Adopt</b> ({@code POST /api/initiation/intake/{id}/adopt}): a named person holding {@code originate} becomes the
  * channel prospect's maker — the obligor approval then needs a DIFFERENT person.</p>
@@ -91,18 +98,31 @@ public class ChannelIntakeService {
                 .map(x -> x.toLowerCase(Locale.ROOT)).collect(Collectors.toUnmodifiableSet());
     }
 
-    /** What origination sends: the channel, the intake's reference, the channel's principal and the customer. */
-    public record ResolveRequest(String channel, String intakeRef, String channelPrincipal, Customer customer) {
+    /**
+     * What origination sends: the channel, the intake's reference, the channel's principal, the customer and the
+     * jurisdictions the channel's policy admits (review fix a-channelsecurity-3: the resolution is bound to them).
+     */
+    public record ResolveRequest(String channel, String intakeRef, String channelPrincipal, Customer customer,
+                                 List<String> jurisdictions) {
     }
 
     /**
      * The resolution. Refs and codes only beyond the name / jurisdiction / segment the application row itself carries
-     * (it is the bank's application). {@code possibleDuplicates} are counterparty refs a NAME alone matched.
+     * (it is the bank's application); {@code jurisdiction} is the policy's own spelling. {@code possibleDuplicates} are
+     * counterparty refs a NAME alone matched, plus every match the door would not link; {@code notLinked} names each of
+     * those with its reason ({@code RECORD_CLOSED} / {@code MATCH_OUT_OF_SCOPE}), for bank users only.
      */
     public record Resolution(Long counterpartyId, String counterpartyRef, String counterpartyName, String jurisdiction,
                              String segment, String matchKind, List<String> possibleDuplicates,
-                             boolean negativeCheckHit, boolean created, boolean replayed) {
+                             boolean negativeCheckHit, boolean created, boolean replayed, List<String> notLinked) {
     }
+
+    /** Why a matched counterparty is not linked: the bank closed it (DROPPED / DISCARDED). */
+    public static final String NOT_LINKED_CLOSED = "RECORD_CLOSED";
+    /** Why a matched counterparty is not linked: it is held in a jurisdiction the channel's policy does not admit. */
+    public static final String NOT_LINKED_OUT_OF_SCOPE = "MATCH_OUT_OF_SCOPE";
+    /** Why a matched counterparty is not linked: its identifiers also match a counterparty outside the policy's scope. */
+    public static final String NOT_LINKED_ALSO_MATCHES_ELSEWHERE = "ALSO_MATCHES_OUT_OF_SCOPE";
 
     // ================================================================ resolve
 
@@ -122,6 +142,17 @@ public class ChannelIntakeService {
         if (blank(c.legalName())) throw ApiException.badRequest("customer.legalName is required");
         if (blank(c.jurisdiction())) throw ApiException.badRequest("customer.jurisdiction is required");
         if (blank(c.segment())) throw ApiException.badRequest("customer.segment is required");
+        // Review fix (a-channelsecurity-3 / a-correctness-7): the resolution is bound to the jurisdictions the channel's
+        // policy admits, and what it writes carries the policy's own spelling.
+        List<String> scope = jurisdictionsOf(req.jurisdictions());
+        String jurisdiction = canonical(c.jurisdiction(), scope);
+        if (jurisdiction == null) {
+            throw ApiException.conflict("OUT_OF_SCOPE: the customer's jurisdiction is not one the channel's policy"
+                    + " admits; nothing was resolved");
+        }
+        // Review fix (a-correctness-1): the customer record this intake resolved is kept on its guard, so a redelivery of
+        // the same intake ref with a DIFFERENT customer is refused instead of replaying the first resolution.
+        String customerSha = customerSha256(c, jurisdiction);
         String customerRef = blank(c.customerExternalRef()) ? null : text(c.customerExternalRef(), "customerExternalRef", 120);
         String lockKey = channel + "/" + (customerRef != null ? "cust:" + customerRef : "intake:" + intakeRef);
         // The guard is per INTAKE (review fix): a later intake for the same customer resolves afresh (its negative check
@@ -136,73 +167,108 @@ public class ChannelIntakeService {
             if (!blank(id[1])) lockKeys.add("id:" + id[0] + ":" + id[1].strip().toUpperCase(Locale.ROOT));
         }
         CreateProspectRequest prospect = new CreateProspectRequest(c.legalName().strip(), c.legalForm(), c.registrationNo(),
-                c.pan(), c.gstin(), c.lei(), c.cin(), c.jurisdiction().strip(), c.segment().strip(), c.sector(), null, null,
+                c.pan(), c.gstin(), c.lei(), c.cin(), jurisdiction, c.segment().strip(), c.sector(), null, null,
                 null, null, c.country(), null, false, false, false, false);
         return tx.execute(s -> {
             keyedLock.lockAll(CP_LOCK, lockKeys);                 // first statement of the transaction
             IngestionRecord prior = guard.priorIngestion(SourceSystem.APPLICATION_INTAKE, guardKey).orElse(null);
             if (prior != null) {
+                if (!customerSha.equals(summaryValue(prior.getSummary(), "customer"))) {
+                    // A guard with no customer digest (recorded before this fix) cannot be shown to be the same customer.
+                    throw ApiException.conflict("INTAKE_PAYLOAD_DIFFERS: intake " + intakeRef + " was resolved before for"
+                            + " a different customer record; nothing was applied");
+                }
                 Counterparty cp = repository.findByReference(prior.getCanonicalRef()).orElse(null);
                 if (cp != null) {
-                    return new Resolution(cp.getId(), cp.getReference(), cp.getLegalName(), cp.getJurisdiction(),
-                            cp.getSegment(), summaryValue(prior.getSummary(), "match"), duplicatesOf(prior.getSummary()),
-                            "true".equals(summaryValue(prior.getSummary(), "negative")), false, true);
+                    String why = notLinkable(cp, scope);
+                    if (why != null) {
+                        throw ApiException.conflict("INTAKE_NOT_RECEIVABLE: intake " + intakeRef + " resolved to "
+                                + cp.getReference() + ", which is no longer linkable (" + why + "); nothing was applied");
+                    }
+                    return new Resolution(cp.getId(), cp.getReference(), cp.getLegalName(),
+                            canonical(cp.getJurisdiction(), scope), cp.getSegment(), summaryValue(prior.getSummary(), "match"),
+                            listOf(prior.getSummary(), "duplicates"),
+                            "true".equals(summaryValue(prior.getSummary(), "negative")), false, true,
+                            listOf(prior.getSummary(), "unlinked").stream().map(x -> x.replace(':', ' ')).toList());
                 }
             }
             Counterparty matched = null;
             String kind;
             List<String> possible = new ArrayList<>();
+            // Review fix (a-governance-4 / a-channelsecurity-3): a match the door may not link (a record the bank closed,
+            // or one held outside the channel's jurisdictions) is never linked and never refused: the intake goes on as
+            // a new prospect, exactly as for an unknown customer, so the channel learns nothing about the bank's records
+            // or decisions. The match is named here for bank users only (possible duplicates, the register's warnings).
+            Map<String, String> notLinked = new LinkedHashMap<>();
+            String newProspectRef = customerRef;
             if (customerRef != null) {
-                matched = repository.findBySourceChannelAndSourceExternalRef(channel, customerRef).orElse(null);
-            }
-            if (matched != null && ("DROPPED".equals(matched.getLifecycleStatus())
-                    || "DISCARDED".equals(matched.getLifecycleStatus()))) {
-                // Review fix: never attach a new application to a dead prospect; the unique (channel, ref) index means a
-                // new one cannot be created either, so a bank user resolves it. Neutral words for the channel.
-                throw ApiException.conflict("INTAKE_COUNTERPARTY_CLOSED: the customer reference names a record the bank"
-                        + " has closed; nothing was created — a bank user resolves it");
+                Counterparty byRef = repository.findBySourceChannelAndSourceExternalRef(channel, customerRef).orElse(null);
+                String why = byRef == null ? null : notLinkable(byRef, scope);
+                if (why == null) {
+                    matched = byRef;
+                } else {
+                    notLinked.put(byRef.getReference(), why);
+                    newProspectRef = null;   // the unlinked record keeps the (channel, customer ref) pair (unique index)
+                }
             }
             if (matched != null) {
                 kind = MATCH_CHANNEL_REF;
             } else {
                 Counterparty candidate = candidate(prospect);
                 DedupResult dedup = initiation.dedupCandidate(candidate);
-                List<DedupMatch> idMatches = new ArrayList<>();
+                List<Counterparty> inScope = new ArrayList<>();
+                List<Counterparty> outOfScope = new ArrayList<>();
                 for (DedupMatch m : dedup.matches()) {
                     if ("DROPPED".equals(m.lifecycleStatus()) || "DISCARDED".equals(m.lifecycleStatus())) continue;
-                    if ("IDENTIFIER".equals(m.matchType()) || "NAME_AND_IDENTIFIER".equals(m.matchType())) idMatches.add(m);
-                    else possible.add(m.reference());
+                    if ("IDENTIFIER".equals(m.matchType()) || "NAME_AND_IDENTIFIER".equals(m.matchType())) {
+                        Counterparty idMatch = repository.findById(m.id()).orElseThrow();
+                        (notLinkable(idMatch, scope) == null ? inScope : outOfScope).add(idMatch);
+                    } else {
+                        possible.add(m.reference());
+                    }
                 }
-                if (idMatches.size() > 1) {
+                // An identifier match outside the policy's jurisdictions counts as no match for the channel: it neither
+                // links nor makes the intake ambiguous (that would tell the channel the bank holds the customer there).
+                if (inScope.size() > 1) {
                     throw ApiException.conflict("INTAKE_COUNTERPARTY_AMBIGUOUS: the customer's identifiers match "
-                            + idMatches.size() + " counterparties; nothing was created — a bank user resolves it");
+                            + inScope.size() + " counterparties; nothing was created — a bank user resolves it");
                 }
-                if (idMatches.size() == 1) {
-                    matched = repository.findById(idMatches.get(0).id()).orElseThrow();
+                for (Counterparty o : outOfScope) notLinked.put(o.getReference(), NOT_LINKED_OUT_OF_SCOPE);
+                if (inScope.size() == 1 && outOfScope.isEmpty()) {
+                    matched = inScope.get(0);
                     kind = MATCH_IDENTIFIER;
                     possible.clear();
                 } else {
+                    // Exactly one identifier match is the only link; one in scope beside another elsewhere is not exactly
+                    // one, so nothing is linked and both are named for bank users.
+                    for (Counterparty i : inScope) notLinked.put(i.getReference(), NOT_LINKED_ALSO_MATCHES_ELSEWHERE);
                     kind = MATCH_NEW;
                 }
             }
+            for (String ref : notLinked.keySet()) if (!possible.contains(ref)) possible.add(ref);
+            List<String> unlinked = notLinked.entrySet().stream().map(e -> e.getKey() + " " + e.getValue()).toList();
             boolean negative = initiation.negativeCheck(c.legalName(), c.country()).hit();
             boolean created = matched == null;
             Counterparty cp = created
-                    ? initiation.createProspectFromIntake(prospect, channel, customerRef, principal)
+                    ? initiation.createProspectFromIntake(prospect, channel, newProspectRef, principal)
                     : matched;
-            String summary = "match=" + kind + ";negative=" + negative + ";duplicates=" + String.join(",", possible);
+            String summary = "match=" + kind + ";negative=" + negative + ";customer=" + customerSha
+                    + ";duplicates=" + String.join(",", possible)
+                    + ";unlinked=" + notLinked.entrySet().stream().map(e -> e.getKey() + ":" + e.getValue())
+                            .collect(Collectors.joining(","));
             guard.record(SourceSystem.APPLICATION_INTAKE, guardKey, cp.getReference(), summary);
             Map<String, Object> d = new LinkedHashMap<>();
             d.put("channel", channel);
             d.put("intakeRef", intakeRef);
             d.put("matchKind", kind);
             d.put("possibleDuplicates", possible);
+            d.put("notLinked", unlinked);
             d.put("negativeCheckHit", negative);
             d.put("created", created);
             audit.system(actor, "INTAKE_COUNTERPARTY_RESOLVED", "Counterparty", cp.getReference(),
                     "Channel %s intake %s resolved to %s (%s)".formatted(channel, intakeRef, cp.getReference(), kind), d);
-            return new Resolution(cp.getId(), cp.getReference(), cp.getLegalName(), cp.getJurisdiction(), cp.getSegment(),
-                    kind, List.copyOf(possible), negative, created, false);
+            return new Resolution(cp.getId(), cp.getReference(), cp.getLegalName(), canonical(cp.getJurisdiction(), scope),
+                    cp.getSegment(), kind, List.copyOf(possible), negative, created, false, unlinked);
         });
     }
 
@@ -291,6 +357,48 @@ public class ChannelIntakeService {
         return c;
     }
 
+    /** Why this matched counterparty is not linked to a channel's intake, or null when it may be. */
+    private static String notLinkable(Counterparty cp, List<String> scope) {
+        if ("DROPPED".equals(cp.getLifecycleStatus()) || "DISCARDED".equals(cp.getLifecycleStatus())) {
+            return NOT_LINKED_CLOSED;
+        }
+        return canonical(cp.getJurisdiction(), scope) == null ? NOT_LINKED_OUT_OF_SCOPE : null;
+    }
+
+    /** The policy's own spelling of a jurisdiction (case-insensitive), or null when the policy does not admit it. */
+    private static String canonical(String jurisdiction, List<String> scope) {
+        if (blank(jurisdiction)) return null;
+        String j = jurisdiction.strip();
+        return scope.stream().filter(x -> x.equalsIgnoreCase(j)).findFirst().orElse(null);
+    }
+
+    /** The channel policy's jurisdictions origination sends: required, each one text. */
+    private static List<String> jurisdictionsOf(List<String> js) {
+        if (js == null || js.isEmpty()) {
+            throw ApiException.badRequest("jurisdictions is required: the jurisdictions the channel's policy admits");
+        }
+        List<String> out = new ArrayList<>();
+        for (String j : js) {
+            if (blank(j)) throw ApiException.badRequest("jurisdictions may not hold a blank value");
+            out.add(j.strip());
+        }
+        return out;
+    }
+
+    /** A stable digest of the customer record as resolved (the policy's jurisdiction spelling; blank reads as absent). */
+    static String customerSha256(Customer c, String jurisdiction) {
+        String[] fields = {c.legalName(), c.legalForm(), c.registrationNo(), c.pan(), c.gstin(), c.lei(), c.cin(),
+                jurisdiction, c.segment(), c.sector(), c.country(), c.customerExternalRef()};
+        StringBuilder b = new StringBuilder("helix.intake.customer/1");
+        for (String f : fields) b.append('\u0000').append(blank(f) ? "\u0001" : f.strip());
+        try {
+            return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256")
+                    .digest(b.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
     static String summaryValue(String summary, String key) {
         if (summary == null) return null;
         for (String part : summary.split(";")) {
@@ -300,8 +408,8 @@ public class ChannelIntakeService {
         return null;
     }
 
-    private static List<String> duplicatesOf(String summary) {
-        String v = summaryValue(summary, "duplicates");
+    private static List<String> listOf(String summary, String key) {
+        String v = summaryValue(summary, key);
         if (v == null || v.isBlank()) return List.of();
         return Arrays.stream(v.split(",")).filter(x -> !x.isBlank()).toList();
     }

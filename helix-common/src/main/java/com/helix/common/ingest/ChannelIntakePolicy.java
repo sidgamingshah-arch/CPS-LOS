@@ -51,8 +51,18 @@ public record ChannelIntakePolicy(String channel, boolean intakeEnabled, boolean
 
     /** True when an intake may name this jurisdiction. */
     public boolean inScope(String jurisdiction) {
-        if (jurisdiction == null) return false;
-        return jurisdictions.stream().anyMatch(j -> j.equalsIgnoreCase(jurisdiction.strip()));
+        return canonicalJurisdiction(jurisdiction) != null;
+    }
+
+    /**
+     * The policy's OWN spelling of this jurisdiction (matched case-insensitively), or null when the policy does not
+     * admit it. Review fix (a-correctness-7): everything the intake writes (the prospect, the application) carries this
+     * spelling, never the channel's, so the exact-match pack, master and workflow lookups find it.
+     */
+    public String canonicalJurisdiction(String jurisdiction) {
+        if (jurisdiction == null || jurisdiction.isBlank()) return null;
+        String j = jurisdiction.strip();
+        return jurisdictions.stream().filter(x -> x.equalsIgnoreCase(j)).findFirst().orElse(null);
     }
 
     /**
