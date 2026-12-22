@@ -5,9 +5,9 @@
  * and exactly what the channel was shown. An automated outcome carries its DETERMINISTIC · POLICY provenance (reused
  * from the Eligibility card), never an AI badge. Read-only: person-only reads under channel-intake-review.
  */
-import { channelIntake, decision } from "../api";
+import { channelIntake, decision, fmt } from "../api";
 import { useApp } from "../app-context";
-import { Card, DataTable, KeyValue, Notice, StatusChip, humanize, plainText, useAsync } from "../ui";
+import { Card, DataTable, KeyValue, Notice, SourceBadge, StatusChip, ValueView, humanize, plainText, useAsync } from "../ui";
 import { useCodes } from "../code-values";
 import { mayReviewChannelIntake } from "../role-scope";
 import { term } from "../nomenclature";
@@ -17,7 +17,39 @@ import { AutoDecisionProvenance } from "./EligibilityCard";
 const refusalText = (code: string) => code === "CHANNEL_INSTANT_DECISION_OFF"
   ? "Instant decision was off for this channel" : plainText(humanize(code));
 
-const when = (v: unknown) => (v ? String(v).replace("T", " ").replace(/\.\d+Z$/, "Z") : "");
+/** The projection a request recorded as shown to the channel (`channelView`): its status, documents and facts. */
+const shownView = (r: any): any => (r?.channelView && typeof r.channelView === "object" && !Array.isArray(r.channelView)
+  ? r.channelView : null);
+
+/**
+ * Exactly what the channel was shown for one request, from the recorded projection (never raw JSON): the status, the
+ * documents it was asked for and the facts it was given (APPLICANT_VARS only, e.g. the customer reason text). A request
+ * the channel was refused recorded no status: it reads as refused, never as the internal status beside it.
+ */
+function ChannelShown({ r }: { r: any }) {
+  const view = shownView(r);
+  if (!view) return <span className="muted">{term("Not stated")}</span>;
+  if (!view.status) {
+    return r.refusal
+      ? <div data-channel-shown><StatusChip status="REFUSED" /><div className="small mt-4">No status: the request was refused</div></div>
+      : <span className="muted">{term("Not stated")}</span>;
+  }
+  const docs = (view.documentsRequired ?? []) as string[];
+  const facts = view.facts && typeof view.facts === "object" ? view.facts as Record<string, unknown> : {};
+  return (
+    <div data-channel-shown>
+      <StatusChip status={view.status} />
+      {docs.length > 0 && <div className="small mt-4">{term("Documents required")}: {docs.map(humanize).join(", ")}</div>}
+      {Object.keys(facts).length > 0 && <div className="small mt-4"><ValueView value={facts} compact /></div>}
+    </div>
+  );
+}
+const shownText = (r: any) => {
+  const view = shownView(r);
+  if (!view) return "";
+  if (!view.status) return r.refusal ? "REFUSED" : "";
+  return plainText({ status: view.status, documentsRequired: view.documentsRequired, facts: view.facts });
+};
 
 export function ChannelReceivedCard({ reference, sourceChannel, sourceExternalRef }: {
   reference: string; sourceChannel?: string | null; sourceExternalRef?: string | null;
@@ -47,7 +79,7 @@ export function ChannelReceivedCard({ reference, sourceChannel, sourceExternalRe
       {v && (
         <KeyValue items={[
           [term("Channel reference"), v.externalRef],
-          [term("Received"), when(v.receivedAt)],
+          [term("Received"), fmt.dateTime(v.receivedAt)],
           [term("Documents required"), ((v.missing ?? []) as string[]).length
             ? `Missing: ${(v.missing as string[]).map(humanize).join(", ")}` : "Complete"],
           [term("Instant decision"), v.instantDecision
@@ -60,12 +92,16 @@ export function ChannelReceivedCard({ reference, sourceChannel, sourceExternalRe
         </Notice>
       )}
       {docs.length > 0 && (
-        <DataTable id="channel-received-docs" rows={docs} rowKey={(d: any) => String(d.documentId)}
-          columns={[
-            { key: "documentId", header: "Document", render: (d: any) => `#${d.documentId}` },
-            { key: "declaredType", header: "Declared type", render: (d: any) => humanize(d.declaredType) },
-            { key: "status", header: "Accepted", render: (d: any) => <StatusChip status={d.verdict} />, value: (d: any) => d.verdict ?? "" },
-          ]} />
+        <div className="mt-8" data-channel-declared>
+          {/* The document types are the channel's declaration (source lane); "Accepted" is the bank's integrity check. */}
+          <SourceBadge source={label} />
+          <DataTable id="channel-received-docs" rows={docs} rowKey={(d: any) => String(d.documentId)}
+            columns={[
+              { key: "documentId", header: "Document", render: (d: any) => `#${d.documentId}` },
+              { key: "declaredType", header: "Declared type (by the channel)", render: (d: any) => humanize(d.declaredType) },
+              { key: "status", header: "Accepted", render: (d: any) => <StatusChip status={d.verdict} />, value: (d: any) => d.verdict ?? "" },
+            ]} />
+        </div>
       )}
       {decided && <AutoDecisionProvenance d={decided} />}
       {record.error && <Notice kind="err" title="Couldn't read the channel's decision requests">{record.error}</Notice>}
@@ -73,7 +109,7 @@ export function ChannelReceivedCard({ reference, sourceChannel, sourceExternalRe
         <DataTable id="channel-decisions" rows={requests} rowKey={(r: any) => String(r.id)}
           initialSort={{ key: "receivedAt", dir: "desc" }}
           columns={[
-            { key: "receivedAt", header: "Asked", nowrap: true, render: (r: any) => when(r.receivedAt) },
+            { key: "receivedAt", header: "Asked", nowrap: true, render: (r: any) => fmt.dateTime(r.receivedAt) },
             { key: "internalOutcome", header: "Outcome (internal)", render: (r: any) => <StatusChip status={r.internalOutcome} />,
               value: (r: any) => r.internalOutcome ?? "" },
             { key: "why", header: "Why", sortable: false,
@@ -85,8 +121,7 @@ export function ChannelReceivedCard({ reference, sourceChannel, sourceExternalRe
             { key: "latencyMs", header: "Latency", align: "right", nowrap: true,
               render: (r: any) => `${r.latencyMs} ms of ${r.budgetMs} ms${r.withinBudget ? "" : " — over budget"}`,
               value: (r: any) => r.latencyMs ?? 0 },
-            { key: "channelStatus", header: "The channel was shown", render: (r: any) => <StatusChip status={r.channelStatus} />,
-              value: (r: any) => r.channelStatus ?? "" },
+            { key: "channelStatus", header: "The channel was shown", render: (r: any) => <ChannelShown r={r} />, value: shownText },
             { key: "replayed", header: "Replayed", render: (r: any) => (r.replayed ? "Yes" : "No") },
           ]} />
       )}
