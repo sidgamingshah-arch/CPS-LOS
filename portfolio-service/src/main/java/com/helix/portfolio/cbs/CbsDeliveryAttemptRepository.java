@@ -18,4 +18,9 @@ public interface CbsDeliveryAttemptRepository extends JpaRepository<CbsDeliveryA
 
     /** The posts recorded IN_FLIGHT at their claim whose outcome was never written. */
     List<CbsDeliveryAttempt> findByDeliveryIdAndOutcomeOrderByIdAsc(Long deliveryId, String outcome);
+
+    /** Every row with this outcome (IN_FLIGHT: the posts whose outcome was never written, of any delivery). */
+    List<CbsDeliveryAttempt> findByOutcomeOrderByIdAsc(String outcome);
+
+    boolean existsByOutcome(String outcome);
 }

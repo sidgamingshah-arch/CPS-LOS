@@ -59,8 +59,11 @@ import java.util.Set;
  *   <li><b>Claim</b> in a short transaction (lock first, re-read, PENDING / HELD and due) that writes the attempt row
  *       IN_FLIGHT, <b>post</b> with NO transaction open, <b>mark</b> in a second short transaction that writes the
  *       attempt's outcome. A post whose mark never came (the lease expired) is recorded OUTCOME_UNKNOWN by the next
- *       claim before anything is posted again; an ASYNC acknowledgement may decide a delivery that is still PENDING
- *       (posted, its answer not yet marked), and the mark then leaves the status the acknowledgement set.</li>
+ *       claim before anything is posted again; an answer that still comes after that is kept on its row (the outcome
+ *       stays OUTCOME_UNKNOWN, so maxAttempts holds) and surfaced ({@code lateAnswers},
+ *       {@code CBS_DELIVERY_LATE_ANSWER}), never applied. An ASYNC acknowledgement may decide a delivery that is still
+ *       PENDING (posted, its answer not yet marked), and the mark then leaves the status the acknowledgement set; if
+ *       that mark never comes, the pass records the row OUTCOME_UNKNOWN once the longest lease has passed.</li>
  *   <li><b>Answer evidence</b>: every answer body is stored in the DMS ({@code storeAsService}, subject
  *       {@code CbsDelivery/<id>}) BEFORE it is parsed; a quarantined answer is ANSWER_QUARANTINED, nothing read.</li>
  * </ol>
@@ -95,6 +98,18 @@ public class CbsDeliveryService {
     public static final String IN_FLIGHT = "IN_FLIGHT";
     /** An attempt row's outcome when its post's answer was never recorded (the lease expired first). */
     public static final String OUTCOME_UNKNOWN = "OUTCOME_UNKNOWN";
+    /**
+     * The reason prefix of an OUTCOME_UNKNOWN row whose answer still came, after its lease: {@code LATE_ANSWER
+     * <verdict>: ...}. The row's outcome stays OUTCOME_UNKNOWN; the answer is kept on it and surfaced, never applied.
+     */
+    public static final String LATE_ANSWER = "LATE_ANSWER";
+    /** Late answers in which the CBS stated what it did with the batch: surfaced as {@code CBS_DELIVERY_LATE_ANSWER}. */
+    public static final Set<String> DECISIVE_ANSWERS = Set.of(ACKED, PARTIAL, DISCREPANT, NACKED, AWAITING_ACK, REFUSED);
+    /**
+     * The longest a post's lease can last: {@code CbsEndpointPolicy}'s timeoutMs ceiling (30000) + the lease's 60 s.
+     * An IN_FLIGHT row of a delivery already decided (no lease of its own any more) is closed only after this.
+     */
+    static final long LONGEST_LEASE_MS = 30_000L + 60_000L;
 
     /** The states a person may requeue from (and an AWAITING_ACK delivery past its acknowledgement deadline). */
     public static final Set<String> REQUEUEABLE = Set.of(REFUSED, FAILED, ANSWER_QUARANTINED);
@@ -159,6 +174,7 @@ public class CbsDeliveryService {
     public boolean hasWork() {
         try {
             if (!deliveries.findByStatusInOrderByIdAsc(List.of(PENDING, HELD)).isEmpty()) return true;
+            if (attempts.existsByOutcome(IN_FLIGHT)) return true;
             return !registry.readStrict().isEmpty();
         } catch (RuntimeException e) {
             return true;   // an unreadable registry is reported by the pass itself
@@ -209,7 +225,62 @@ public class CbsDeliveryService {
         out.put("posted", posted);
         out.put("maxPerPass", maxPerPass);
         out.put("results", results);
+        List<Long> closed = closeDecidedInFlight();
+        if (!closed.isEmpty()) out.put("inFlightClosed", closed);
         return out;
+    }
+
+    /**
+     * An IN_FLIGHT post of a delivery that is no longer PENDING / HELD (an acknowledgement decided it while the post
+     * was under way) whose mark never came: no claim will see it again, so the pass records it OUTCOME_UNKNOWN once the
+     * longest possible lease has passed since its claim. The delivery's status is never touched. Returns the delivery
+     * ids whose row was closed.
+     */
+    private List<Long> closeDecidedInFlight() {
+        List<Long> out = new ArrayList<>();
+        for (CbsDeliveryAttempt open : attempts.findByOutcomeOrderByIdAsc(IN_FLIGHT)) {
+            try {
+                Boolean closed = tx.execute(st -> closeDecidedInFlight(open.getId(), open.getDeliveryId()));
+                if (Boolean.TRUE.equals(closed)) out.add(open.getDeliveryId());
+            } catch (RuntimeException e) {
+                log.warn("CBS delivery {} attempt {}: its IN_FLIGHT row could not be closed ({})", open.getDeliveryId(),
+                        open.getAttemptNo(), e.toString());
+            }
+        }
+        return out;
+    }
+
+    private boolean closeDecidedInFlight(long attemptId, long deliveryId) {
+        String lockKey = deliveries.lockKeyOf(deliveryId).orElse(null);
+        if (lockKey == null) return false;
+        keyedLock.lock(LOCK, lockKey);   // first statement after the scalar key read, as in the claim
+        CbsDelivery d = deliveries.findById(deliveryId).orElse(null);
+        // an open delivery's IN_FLIGHT row is the claim's to close, after the delivery's own lease
+        if (d == null || PENDING.equals(d.getStatus()) || HELD.equals(d.getStatus())) return false;
+        CbsDeliveryAttempt a = attempts.findById(attemptId).orElse(null);
+        if (a == null || !IN_FLIGHT.equals(a.getOutcome())) return false;   // marked meanwhile
+        Instant now = Instant.now();
+        if (a.getStartedAt() != null && a.getStartedAt().plusMillis(LONGEST_LEASE_MS).isAfter(now)) return false;
+        a.setFinishedAt(now);
+        a.setOutcome(OUTCOME_UNKNOWN);
+        a.setReason(cut("OUTCOME_UNKNOWN: attempt " + a.getAttemptNo() + " was posted but its answer was never "
+                + "recorded (the instance stopped, or its mark failed), and the delivery was decided meanwhile ("
+                + d.getStatus() + "); recorded once the longest possible lease had passed. The delivery's status "
+                + "stands; the CBS may have received this post" + storedAnswerNote(a), 2000));
+        attempts.save(a);
+        Map<String, Object> detail = new LinkedHashMap<>();
+        detail.put("endpoint", d.getEndpointCode());
+        detail.put("idempotencyKey", d.getIdempotencyKey());
+        detail.put("attemptNo", a.getAttemptNo());
+        detail.put("httpStatus", a.getHttpStatus() == null ? "none" : a.getHttpStatus());
+        detail.put("outcome", OUTCOME_UNKNOWN);
+        detail.put("status", d.getStatus());
+        if (a.getEvidenceDocId() != null) detail.put("evidenceDocumentId", a.getEvidenceDocId());
+        detail.put("statusUnchanged", true);
+        audit.system(PRINCIPAL, "CBS_DELIVERY_ATTEMPTED", "CbsDelivery", String.valueOf(d.getId()),
+                "Delivery " + d.getId() + " attempt " + a.getAttemptNo() + " to " + d.getEndpointCode() + ": "
+                        + d.getStatus() + " (" + a.getReason() + ")", detail);
+        return true;
     }
 
     // ================================================================== enqueue
@@ -327,12 +398,43 @@ public class CbsDeliveryService {
         final String fFailure = transportFailure;
         final Long fEvidence = evidenceId;
         final String fQuarantined = quarantined;
-        String result = tx.execute(st -> mark(c, fStatus, fBody, fTruncated, fFailure, fEvidence, fQuarantined,
-                responseSha));
+        String result;
+        try {
+            result = tx.execute(st -> mark(c, fStatus, fBody, fTruncated, fFailure, fEvidence, fQuarantined,
+                    responseSha));
+        } catch (RuntimeException e) {
+            // the answer is stored but its mark failed: the row stays IN_FLIGHT (the next claim after the lease records
+            // it OUTCOME_UNKNOWN), and it names the stored answer, so the evidence is found from the row
+            if (fEvidence != null) linkStoredAnswer(c, fStatus, fEvidence, responseSha);
+            throw e;
+        }
         out.put("posted", true);
         out.put("httpStatus", status < 0 ? null : status);
         out.put("status", result);
         return out;
+    }
+
+    /**
+     * Best effort, after a failed mark: writes the stored answer's evidence id, sha256 and HTTP status on the attempt's
+     * row, leaving its outcome as it is (never applied). A failure here is logged; the row then names no evidence.
+     */
+    private void linkStoredAnswer(Claim c, int httpStatus, Long evidenceId, String responseSha) {
+        try {
+            tx.executeWithoutResult(st -> {
+                keyedLock.lock(LOCK, deliveries.lockKeyOf(c.deliveryId()).orElseThrow());
+                CbsDeliveryAttempt a = attempts.findById(c.attemptId()).orElseThrow();
+                if (a.getEvidenceDocId() != null) return;
+                a.setEvidenceDocId(evidenceId);
+                a.setResponseSha256(responseSha);
+                a.setHttpStatus(httpStatus < 0 ? null : httpStatus);
+                attempts.save(a);
+            });
+            log.warn("CBS delivery {} attempt {}: the mark failed; the stored answer (document {}) is linked to the "
+                    + "attempt row, not applied", c.deliveryId(), c.attemptNo(), evidenceId);
+        } catch (RuntimeException e) {
+            log.warn("CBS delivery {} attempt {}: the mark failed and the stored answer (document {}) could not be "
+                    + "linked to the attempt row ({})", c.deliveryId(), c.attemptNo(), evidenceId, e.toString());
+        }
     }
 
     /** In a short transaction: lock first, re-read, decide HELD / BATCH_CHANGED, or lease the row and build the post. */
@@ -348,22 +450,21 @@ public class CbsDeliveryService {
 
         // A post recorded IN_FLIGHT whose lease has expired was sent but never marked (the instance stopped, or its
         // mark failed): the CBS may hold it, so it is recorded OUTCOME_UNKNOWN before anything is posted again.
-        CbsDeliveryAttempt lost = null;
         for (CbsDeliveryAttempt a : attempts.findByDeliveryIdAndOutcomeOrderByIdAsc(d.getId(), IN_FLIGHT)) {
             a.setFinishedAt(now);
             a.setOutcome(OUTCOME_UNKNOWN);
-            a.setReason("OUTCOME_UNKNOWN: attempt " + a.getAttemptNo() + " was posted but its answer was never "
+            a.setReason(cut("OUTCOME_UNKNOWN: attempt " + a.getAttemptNo() + " was posted but its answer was never "
                     + "recorded (its lease expired first: the instance stopped, or its mark failed); the CBS may have "
-                    + "received it");
+                    + "received it" + storedAnswerNote(a), 2000));
             attempts.save(a);
-            lost = a;
             Map<String, Object> detail = new LinkedHashMap<>();
             detail.put("endpoint", d.getEndpointCode());
             detail.put("idempotencyKey", d.getIdempotencyKey());
             detail.put("attemptNo", a.getAttemptNo());
-            detail.put("httpStatus", "none");
+            detail.put("httpStatus", a.getHttpStatus() == null ? "none" : a.getHttpStatus());
             detail.put("outcome", OUTCOME_UNKNOWN);
             detail.put("status", d.getStatus());
+            if (a.getEvidenceDocId() != null) detail.put("evidenceDocumentId", a.getEvidenceDocId());
             audit.system(PRINCIPAL, "CBS_DELIVERY_ATTEMPTED", "CbsDelivery", String.valueOf(d.getId()),
                     "Delivery " + d.getId() + " attempt " + a.getAttemptNo() + " to " + d.getEndpointCode() + ": "
                             + OUTCOME_UNKNOWN + " (" + a.getReason() + ")", detail);
@@ -429,11 +530,15 @@ public class CbsDeliveryService {
             terminalAudit(d, why);
             return BATCH_CHANGED;
         }
-        if (d.getAttempts() >= p.maxAttempts() && lastOutcomeUnknown(d.getId())) {
+        CbsDeliveryAttempt unknown = d.getAttempts() >= p.maxAttempts() ? lastOutcomeUnknown(d.getId()) : null;
+        if (unknown != null) {
             // the attempt whose answer was lost was the last one allowed: FAILED, as a timeout of it would have been,
-            // never a post beyond maxAttempts
-            int lostNo = lost != null ? lost.getAttemptNo() : attempts.maxAttemptNo(d.getId());
-            Verdict v = Verdict.retry("OUTCOME_UNKNOWN: the answer to attempt " + lostNo + " was never recorded");
+            // never a post beyond maxAttempts — and a late answer kept on its row is named, never applied
+            int lostNo = unknown.getAttemptNo();
+            String lateAnswer = lateAnswerOf(unknown);
+            Verdict v = Verdict.retry("OUTCOME_UNKNOWN: the answer to attempt " + lostNo + " was never recorded"
+                    + (lateAnswer == null ? "" : " before its lease expired (its late answer, " + lateAnswer + ", is "
+                    + "kept on the attempt row and was not applied; a person may requeue the delivery)"));
             applyVerdict(d, p, v, now, lostNo);
             terminalAudit(d, v.reason());
             return d.getStatus();
@@ -466,10 +571,22 @@ public class CbsDeliveryService {
                 rc == null ? 0 : rc, p, now);
     }
 
-    /** True when the delivery's latest attempt row is an OUTCOME_UNKNOWN (a post whose answer was lost). */
-    private boolean lastOutcomeUnknown(long deliveryId) {
+    /** The delivery's latest attempt row when it is an OUTCOME_UNKNOWN (a post whose answer was lost), else null. */
+    private CbsDeliveryAttempt lastOutcomeUnknown(long deliveryId) {
         List<CbsDeliveryAttempt> rows = attempts.findByDeliveryIdOrderByIdAsc(deliveryId);
-        return !rows.isEmpty() && OUTCOME_UNKNOWN.equals(rows.get(rows.size() - 1).getOutcome());
+        CbsDeliveryAttempt last = rows.isEmpty() ? null : rows.get(rows.size() - 1);
+        return last != null && OUTCOME_UNKNOWN.equals(last.getOutcome()) ? last : null;
+    }
+
+    /**
+     * An IN_FLIGHT row carries an evidence id only when its answer was stored and the mark that records it then failed
+     * ({@link #linkStoredAnswer}): the OUTCOME_UNKNOWN written over it names that document.
+     */
+    private static String storedAnswerNote(CbsDeliveryAttempt a) {
+        if (a.getEvidenceDocId() == null) return "";
+        return "; an answer" + (a.getHttpStatus() == null ? "" : " (HTTP " + a.getHttpStatus() + ")") + " was stored as "
+                + "evidence (document " + a.getEvidenceDocId() + ") but never applied, since the mark that records it "
+                + "failed";
     }
 
     /**
@@ -477,7 +594,9 @@ public class CbsDeliveryService {
      * IN_FLIGHT row, audit. The row is re-read under the lock, and a status set meanwhile is never overwritten: an ASYNC
      * acknowledgement that overtook this answer (the claim left the row PENDING) has decided the delivery, and a later
      * claim that found this attempt's lease expired has recorded it OUTCOME_UNKNOWN and owns the delivery now. Either
-     * way only this attempt's own row learns its answer.
+     * way only this attempt's own row learns its answer — and an OUTCOME_UNKNOWN outcome is never overwritten either:
+     * the late answer goes on the row as {@link #LATE_ANSWER} (verdict, HTTP status, sha256, evidence), and a decisive
+     * one is audited {@code CBS_DELIVERY_LATE_ANSWER} for a person.
      */
     private String mark(Claim c, int httpStatus, byte[] body, boolean truncated, String transportFailure,
                         Long evidenceId, String quarantined, String responseSha) {
@@ -509,10 +628,16 @@ public class CbsDeliveryService {
             v = classify(d, c.policy(), c.recordCount(), body);
         }
         String rowReason = v.reason();
+        String rowOutcome = v.outcome();
         if (late) {
-            rowReason = "LATE: this answer came after the attempt's lease expired and it had been recorded "
-                    + a.getOutcome() + "; a later attempt owns the delivery, which this answer did not change: "
-                    + v.reason();
+            // The row's outcome stays what the later claim recorded (OUTCOME_UNKNOWN): the maxAttempts guard reads it,
+            // so a post is never made beyond maxAttempts. The answer is kept on the row (its verdict here, its HTTP
+            // status, sha256 and evidence below) and surfaced; it changes no status.
+            rowOutcome = a.getOutcome();
+            rowReason = LATE_ANSWER + " " + v.outcome() + ": attempt " + c.attemptNo() + "'s post returned after its "
+                    + "lease expired, when a later claim had already recorded it " + a.getOutcome() + "; that outcome "
+                    + "stands and the delivery (" + d.getStatus() + ") was not changed: " + lateRemedy(d)
+                    + ". What came back: " + v.reason();
         } else if (decided) {
             rowReason = "the CBS's acknowledgement had already decided the delivery (" + d.getStatus()
                     + "); this answer did not change it: " + v.reason();
@@ -522,7 +647,7 @@ public class CbsDeliveryService {
         a.setFinishedAt(now);
         a.setEndpointHost(c.host());
         a.setHttpStatus(httpStatus < 0 ? null : httpStatus);
-        a.setOutcome(v.outcome());
+        a.setOutcome(rowOutcome);
         a.setReason(cut(rowReason, 2000));
         a.setResponseSha256(responseSha);
         a.setEvidenceDocId(evidenceId);
@@ -532,17 +657,57 @@ public class CbsDeliveryService {
         detail.put("idempotencyKey", d.getIdempotencyKey());
         detail.put("attemptNo", c.attemptNo());
         detail.put("httpStatus", httpStatus < 0 ? "none" : httpStatus);
-        detail.put("outcome", v.outcome());
+        detail.put("outcome", rowOutcome);
+        if (late) detail.put("lateAnswer", v.outcome());
         detail.put("status", d.getStatus());
         if (evidenceId != null) detail.put("evidenceDocumentId", evidenceId);
         if (late || decided) detail.put("statusUnchanged", true);
         audit.system(PRINCIPAL, "CBS_DELIVERY_ATTEMPTED", "CbsDelivery", String.valueOf(d.getId()),
                 "Delivery " + d.getId() + " attempt " + c.attemptNo() + " to " + d.getEndpointCode() + ": "
                         + d.getStatus() + " (" + rowReason + ")", detail);
+        if (late && DECISIVE_ANSWERS.contains(v.outcome())) {
+            // the CBS stated what it did with the batch after the delivery had moved on: surfaced for a person, never
+            // applied (a FAILED delivery the CBS did take is recovered by a person's requeue: same key, same bytes)
+            Map<String, Object> ld = new LinkedHashMap<>();
+            ld.put("endpoint", d.getEndpointCode());
+            ld.put("idempotencyKey", d.getIdempotencyKey());
+            ld.put("attemptNo", c.attemptNo());
+            ld.put("answer", v.outcome());
+            ld.put("httpStatus", httpStatus < 0 ? "none" : httpStatus);
+            ld.put("status", d.getStatus());
+            if (evidenceId != null) ld.put("evidenceDocumentId", evidenceId);
+            ld.put("statusUnchanged", true);
+            audit.system(PRINCIPAL, "CBS_DELIVERY_LATE_ANSWER", "CbsDelivery", String.valueOf(d.getId()),
+                    "Delivery " + d.getId() + " attempt " + c.attemptNo() + " to " + d.getEndpointCode() + ": the CBS "
+                            + "answered " + v.outcome() + " after the attempt was recorded " + rowOutcome + "; the "
+                            + "answer is kept on the attempt row and was not applied (the delivery stays "
+                            + d.getStatus() + "): " + lateRemedy(d), ld);
+        }
         if (!late && !decided && (TERMINAL.contains(d.getStatus()) || AWAITING_ACK.equals(d.getStatus()))) {
             terminalAudit(d, v.reason());
         }
         return d.getStatus();
+    }
+
+    /** What a person (or the outbox) does next about a delivery whose late answer was kept but not applied. */
+    private static String lateRemedy(CbsDelivery d) {
+        if (REQUEUEABLE.contains(d.getStatus())) {
+            return "a person reviews the answer and may requeue the delivery (the same key and bytes; the CBS "
+                    + "de-duplicates on its Idempotency-Key)";
+        }
+        if (PENDING.equals(d.getStatus()) || HELD.equals(d.getStatus())) {
+            return "the next claim posts again with the same Idempotency-Key, or records the delivery FAILED if this "
+                    + "was its last allowed attempt";
+        }
+        return "its status stands";
+    }
+
+    /** The verdict of a late answer kept on an OUTCOME_UNKNOWN row ({@link #LATE_ANSWER}), else null. */
+    static String lateAnswerOf(CbsDeliveryAttempt a) {
+        String r = a.getReason();
+        if (!OUTCOME_UNKNOWN.equals(a.getOutcome()) || r == null || !r.startsWith(LATE_ANSWER + " ")) return null;
+        int end = r.indexOf(':', LATE_ANSWER.length() + 1);
+        return end < 0 ? null : r.substring(LATE_ANSWER.length() + 1, end);
     }
 
     /** What one answer means. {@code status} null = retryable (PENDING with backoff, FAILED after maxAttempts). */
@@ -970,7 +1135,20 @@ public class CbsDeliveryService {
         if (withAttempts) {
             List<Map<String, Object>> as = new ArrayList<>();
             List<Long> evidence = new ArrayList<>();
+            List<Map<String, Object>> lateAnswers = new ArrayList<>();
             for (CbsDeliveryAttempt a : attempts.findByDeliveryIdOrderByIdAsc(d.getId())) {
+                String late = lateAnswerOf(a);
+                if (late != null) {
+                    // an answer kept on an OUTCOME_UNKNOWN row and never applied: named here for a person
+                    Map<String, Object> l = new LinkedHashMap<>();
+                    l.put("attemptNo", a.getAttemptNo());
+                    l.put("answer", late);
+                    l.put("decisive", DECISIVE_ANSWERS.contains(late));
+                    l.put("httpStatus", a.getHttpStatus());
+                    l.put("responseSha256", a.getResponseSha256());
+                    l.put("evidenceDocId", a.getEvidenceDocId());
+                    lateAnswers.add(l);
+                }
                 Map<String, Object> x = new LinkedHashMap<>();
                 x.put("attemptNo", a.getAttemptNo());
                 x.put("startedAt", a.getStartedAt() == null ? null : a.getStartedAt().toString());
@@ -986,6 +1164,7 @@ public class CbsDeliveryService {
             }
             m.put("attemptHistory", as);
             m.put("evidenceDocumentIds", evidence);
+            if (!lateAnswers.isEmpty()) m.put("lateAnswers", lateAnswers);
         }
         return m;
     }

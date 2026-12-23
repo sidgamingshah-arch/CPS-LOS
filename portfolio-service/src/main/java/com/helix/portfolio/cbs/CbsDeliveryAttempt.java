@@ -17,8 +17,11 @@ import java.time.Instant;
  * A post's row is written {@code IN_FLIGHT} in the claim's own transaction, before any byte is sent, and its outcome is
  * written once, by the mark that follows the answer — or, when the instance stopped (or its mark failed) and the lease
  * expired, as {@code OUTCOME_UNKNOWN} by the next claim before anything is posted again (an answer that still arrives
- * after that is written on its own row, marked LATE, and changes nothing else). So every post the CBS may have received
- * has its row, and the running {@code attemptNo} is never reused. Rows are never deleted.
+ * after that is kept on the same row — its outcome stays {@code OUTCOME_UNKNOWN}, the reason starts {@code LATE_ANSWER
+ * <verdict>}, its HTTP status, sha256 and evidence are recorded — and changes nothing else). A post whose delivery an
+ * acknowledgement decided while it was under way, and whose mark never came, is recorded {@code OUTCOME_UNKNOWN} by a
+ * pass once the longest lease has passed. So every post the CBS may have received has its row, and the running
+ * {@code attemptNo} is never reused. Rows are never deleted.
  */
 @Entity
 @Table(name = "cbs_delivery_attempts")
