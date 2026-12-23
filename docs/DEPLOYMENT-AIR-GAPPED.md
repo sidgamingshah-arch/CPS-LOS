@@ -18,6 +18,7 @@ Every path that could leave the bank, its shipped default, and what an air-gappe
 | LLM egress allow-list | `localhost,127.0.0.1,::1` | loopback + the internal model host only | `EGRESS_LLM` |
 | OCR (`helix.ocr.provider`) | `none` | `none`, `tesseract` (local binary), or `http` to an internal OCR host on `HELIX_OCR_EGRESS_ALLOWED_HOSTS` | `EGRESS_OCR`, `OCR` |
 | Malware scan (`helix.dms.scan.provider`) | `builtin` (EICAR / executable check, in process) | `builtin`, `command` (local scanner), or `http` to an internal scanner on `HELIX_SCAN_EGRESS_ALLOWED_HOSTS` | `EGRESS_SCAN`, `SCAN` |
+| Commodity brokers (Theme T2) | no `COMMODITY_BROKER` record seeded (none approved); `HELIX_BROKER_EGRESS_ALLOWED_HOSTS` loopback | keep unseeded, or approve only an internal relay on the BROKER channel | `EGRESS_BROKER`, `LIVE_COMMODITY_BROKER` |
 | External data connectors (D3) | providers shipped NOT approved; `HELIX_DATA_EGRESS_ALLOWED_HOSTS` loopback | keep unapproved, or approve only an internal relay | `EGRESS_DATA`, `LIVE_EXTERNAL_DATA_PROVIDER` |
 | Source-system connectors (CRM, bureau, registry, market data, rating agency, inbound mail) | every base-url empty | empty, or internal hosts | `CONNECTORS` |
 | Document store | filesystem | filesystem, or an internal S3-compatible endpoint | `CONNECTORS` |
