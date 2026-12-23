@@ -46,7 +46,10 @@ const shot = async (page, name, sel) => {
   catch (e) { console.log(`  NOTE  screenshot ${name} not taken (${String(e?.message ?? e).split("\n")[0]})`); }
 };
 const DLG = '[role="dialog"]';
-const field = (label) => `${DLG} label.field:has(> span.lbl:text-matches("^${label.replace(/[()]/g, "\\$&")}( \\*)?$"))`;
+// The label text is matched literally (regex metacharacters bracketed: a CSS string would eat a backslash escape),
+// with the required marker " *" optional.
+const lit = (t) => t.replace(/[()*.?+[\]{}|^$]/g, (c) => `[${c}]`);
+const field = (label) => `${DLG} label.field:has(> span.lbl:text-matches("^${lit(label.replace(/\\/g, ""))}( [*])?$"))`;
 /** Choose a value in a native <select> field: the wanted code when offered, else the first real option. */
 async function choose(page, label, want) {
   const sel = page.locator(`${field(label)} select`).first();
@@ -113,16 +116,11 @@ let cp;
   const trig = await page.locator(`${field("Home branch")} .entity-picker-trigger`).innerText();
   ok("onboarding: the trigger shows the chosen branch", trig.includes(NAMES[B]), trig);
   await shot(page, "01-onboarding-home-branch", DLG);
-  // RM: the form may require one; pick rm.user when the picker is there and empty
-  const rmTrig = page.locator(`${field("Relationship Manager \\(RM\\)")} .entity-picker-trigger`);
-  if (await rmTrig.count()) {
-    const t = await rmTrig.innerText();
-    if (!/rm\.user/.test(t)) {
-      await rmTrig.click(); await page.locator('.entity-picker-menu [role="combobox"]').fill("rm.user"); await page.waitForTimeout(300);
-      await page.locator('.entity-picker-list [role="option"]', { hasText: "rm.user" }).first().click().catch(() => {});
-    }
-  }
-  await page.click(`${DLG} button:has-text("Onboard")`);
+  // RM: required whenever the RM directory lists any; rm.user when offered.
+  if (await page.locator(`${field("Relationship Manager (RM)")} select`).count()) await choose(page, "Relationship Manager (RM)", "rm.user");
+  const still = await page.locator(`${DLG} span.small.muted:has-text("Required:")`).allInnerTexts();
+  ok("onboarding: every required field is filled (Onboard enabled)", still.length === 0, still.join(" "));
+  await page.click(`${DLG} button:has-text("Onboard")`, { timeout: 10000 });
   await page.waitForSelector(DLG, { state: "detached", timeout: 20000 }).catch(() => {});
   const list = await api("GET", "/counterparty/api/counterparties");
   cp = (Array.isArray(list) ? list : list?.content ?? []).find((c) => c.legalName === legal);
@@ -139,7 +137,8 @@ async function newDeal(withBranch) {
   await page.waitForSelector(`${DLG} .lbl`, { timeout: 20000 });
   ok(`deal: the field is labelled with the org structure's level label ("${branchLabel}")`, await page.locator(field(branchLabel)).count() === 1);
   await choose(page, "Facility type", "TERM_LOAN");
-  await page.locator(`${field("Requested amount")} input`).fill("25000000");
+  // "Requested amount" may stand renamed by NOMENCLATURE on a shared stack (e.g. "Facility amount").
+  await page.locator(`${DLG} label.field:has(> span.lbl:text-matches("amount( [*])?$", "i")) input`).first().fill("25000000");
   await choose(page, "Currency", "INR");
   await page.locator(`${field("Tenor \\(months\\)")} input`).fill("36");
   if (withBranch) {
