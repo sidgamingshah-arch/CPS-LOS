@@ -166,10 +166,22 @@ def run():
         _, fac_before, facb = codes("FACILITY_TYPE")
         unscoped = copy.deepcopy(fac)
         unscoped["values"].append({"code": "MURABAHA", "label": "Murabaha"})
-        scoped = copy.deepcopy(fac)
-        n = len(scoped["values"])
-        for i, c in enumerate(("MURABAHA", "IJARA", "MUSHARAKA")):
-            scoped["values"].append({"code": c, "label": c.title(), "sortOrder": 1000 + i, "jurisdictions": [BH]})
+        # The scoped record is the content file's own CODE_VALUE entry (review e-conformance-1): the shipped list
+        # unchanged and unscoped, then the three Islamic contracts scoped to BH-CBB, approved below through maker-checker.
+        content_cv = next((m_ for m_ in F.islamic_content()[0].get("masters") or []
+                           if m_.get("masterType") == "CODE_VALUE" and m_.get("recordKey") == "FACILITY_TYPE"), {})
+        scoped = copy.deepcopy(content_cv.get("payload") or {})
+        sv = scoped.get("values") or []
+        isl_vals = [v_ for v_ in sv if v_.get("code") in ("MURABAHA", "IJARA", "MUSHARAKA")]
+        check("[T1c] the content file carries the CODE_VALUE FACILITY_TYPE edit: the shipped values as they are, "
+              "unscoped, then MURABAHA, IJARA and MUSHARAKA scoped to BH-CBB (illustrative)",
+              content_cv.get("illustrative") is True and scoped.get("domain") == "FACILITY_TYPE"
+              and [(v_.get("code"), v_.get("label")) for v_ in sv[:len(fac["values"])]]
+              == [(v_.get("code"), v_.get("label")) for v_ in fac["values"]]
+              and not any(v_.get("jurisdictions") for v_ in sv[:len(fac["values"])])
+              and [v_.get("code") for v_ in isl_vals] == ["MURABAHA", "IJARA", "MUSHARAKA"]
+              and all(v_.get("jurisdictions") == [BH] for v_ in isl_vals) and len(sv) == len(fac["values"]) + 3,
+              json.dumps(content_cv)[:600])
         refused_both("CODE_VALUE", "FACILITY_TYPE", unscoped, scoped, "ISLAMIC_TYPE_UNSCOPED", "T1c")
         alias_unscoped = copy.deepcopy(fac)
         alias_unscoped["values"].append({"code": ALIAS, "label": "Commodity Murabaha"})
@@ -184,7 +196,7 @@ def run():
             check(f"[T1c] a malformed jurisdictions ({label}) is 400 on any domain (SEGMENT)", st == 400
                   and "jurisdiction" in msg(b), f"{st} {msg(b)[:300]}")
         st, b = master("CODE_VALUE", "FACILITY_TYPE", scoped)
-        check("[T1c] the three Islamic types scoped to BH-CBB are approved through maker-checker", st == 200,
+        check("[T1c] the content file's three Islamic types scoped to BH-CBB are approved through maker-checker", st == 200,
               f"{st} {msg(b)[:300]}")
         _, in_bh, _ = codes("FACILITY_TYPE", BH)
         _, in_in, _ = codes("FACILITY_TYPE", "IN-RBI")
