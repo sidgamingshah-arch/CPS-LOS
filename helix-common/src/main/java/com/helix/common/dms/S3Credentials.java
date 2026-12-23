@@ -145,19 +145,27 @@ public interface S3Credentials {
      * before its {@code Expiration}. One refresh at a time under an in-JVM lock: this is a per-JVM credential cache,
      * not a shared check-then-act, so {@code ClusterLock} does not apply (every instance reads its own task role).
      * A failed refresh keeps using a key that has not expired (WARN); an expired key with the endpoint down is a 502
-     * for people. It never falls back to a static key, never reads the EC2 instance metadata address, and never logs
-     * the token, the secret or a signature.
+     * for people, and for {@link #FAILURE_BACKOFF} after it every caller gets the same 502 at once, without a fetch and
+     * without waiting on the lock (callers sit inside open transactions, each holding a pooled connection). A fresh key
+     * that is already inside the refresh margin (the endpoint has not rotated yet) is reused while it is valid and the
+     * endpoint re-polled at most every {@link #RETRY_BACKOFF}, never on every call. It never falls back to a static
+     * key, never reads the EC2 instance metadata address, and never logs the token, the secret or a signature.
      */
     final class TaskRole implements S3Credentials {
         private static final Logger log = LoggerFactory.getLogger(TaskRole.class);
         static final Duration REFRESH_MARGIN = Duration.ofMinutes(5);
         /** After a failed refresh while the key is still valid, the next attempt waits this long (no per-call retry). */
         static final Duration RETRY_BACKOFF = Duration.ofSeconds(10);
+        /** After a failed fetch with no valid key, the same 502 is answered for this long without another fetch. */
+        static final Duration FAILURE_BACKOFF = Duration.ofSeconds(2);
         static final String UNREADABLE = "The document store could not be reached: the task role's credentials could "
                 + "not be read";
 
-        // ENG-03: the credentials endpoint is a link-local / loopback hop; a short bound, no proxy, no redirect.
-        private final RestClient http = HelixRestClients.named("common.s3-task-role-credentials").noProxy().noRedirects()
+        // ENG-03: the credentials endpoint is a link-local / loopback hop; a short bound, no proxy, no redirect. On
+        // HttpURLConnection, where noProxy() / noRedirects() take effect: the JDK transport uses the JVM's default
+        // ProxySelector, which under a JVM-wide http.proxyHost sends 169.254.170.2 (and its key) to the proxy.
+        private final RestClient http = HelixRestClients.named("common.s3-task-role-credentials").urlConnection()
+                .noProxy().noRedirects()
                 .defaults(Duration.ofSeconds(1), Duration.ofSeconds(2))
                 .why("reads the ECS task role's temporary S3 credentials from the container credentials endpoint")
                 .build(null);
@@ -168,7 +176,11 @@ public interface S3Credentials {
         private final ReentrantLock refresh = new ReentrantLock();
         private volatile Key cached;
         private volatile Instant retryAfter;
+        private volatile Failure failure;
         private volatile long fetches;
+
+        /** A failed fetch with no valid key: its 502 is answered again until {@code until}. */
+        private record Failure(Instant until, String message) { }
 
         TaskRole(URI endpoint, String authToken, String authTokenFile, Clock clock) {
             this.endpoint = endpoint;
@@ -192,15 +204,23 @@ public interface S3Credentials {
             Key k = cached;
             Instant now = clock.instant();
             if (usable(k, now)) return k;
+            refuseInsideFailureWindow(now);   // never waits on the lock behind a fetch that is known to fail
             refresh.lock();
             try {
                 k = cached;
                 now = clock.instant();
                 if (usable(k, now)) return k;
+                refuseInsideFailureWindow(now);
                 try {
                     Key fresh = fetch();
                     cached = fresh;
-                    retryAfter = null;
+                    failure = null;
+                    // A key that is already inside the margin (the endpoint has not rotated yet) is reused while it is
+                    // valid: re-poll at most every RETRY_BACKOFF, never a fetch on every call until the endpoint rotates.
+                    Instant at = clock.instant();
+                    Instant next = at.plus(RETRY_BACKOFF);
+                    retryAfter = at.isBefore(fresh.expiration().minus(REFRESH_MARGIN)) ? null
+                            : (next.isBefore(fresh.expiration()) ? next : fresh.expiration());
                     return fresh;
                 } catch (RuntimeException e) {
                     String why = e instanceof ApiException ae ? ae.getMessage() : UpstreamErrors.reason("the credentials endpoint", e);
@@ -210,16 +230,27 @@ public interface S3Credentials {
                                 + "and stays in use ({})", k.expiration(), why);
                         return k;
                     }
-                    throw new ApiException(HttpStatus.BAD_GATEWAY, UNREADABLE + " (" + why + ").");
+                    String message = UNREADABLE + " (" + why + ").";
+                    failure = new Failure(clock.instant().plus(FAILURE_BACKOFF), message);   // from when it FAILED
+                    throw new ApiException(HttpStatus.BAD_GATEWAY, message);
                 }
             } finally {
                 refresh.unlock();
             }
         }
 
+        /** Inside the window after a failed fetch with no valid key: the same 502 again, with no fetch. */
+        private void refuseInsideFailureWindow(Instant now) {
+            Failure f = failure;
+            if (f != null && now.isBefore(f.until())) {
+                throw new ApiException(HttpStatus.BAD_GATEWAY, f.message());
+            }
+        }
+
         /**
          * The cached key needs no fetch: outside the refresh margin, or (still valid) inside the back-off after a failed
-         * refresh, so callers never queue one failing fetch each behind the lock while a valid key is held.
+         * refresh or after a fetch that answered a key already inside the margin, so callers never queue one fetch each
+         * behind the lock while a valid key is held.
          */
         private boolean usable(Key k, Instant now) {
             if (k == null) return false;

@@ -233,18 +233,52 @@ def endpoint_percentiles(by_endpoint):
     return out
 
 
-def _cut_evaluate():
-    """evaluate() as it was at the week-4 cut (for the byte-identity check), or None when git cannot show it."""
+CUT_GOLDEN = os.path.join(ROOT, "scripts", "fixtures", "perf_evaluate_cut_golden.json")
+
+
+def _shown(path):
+    return os.path.relpath(path, ROOT) if os.path.abspath(path).startswith(ROOT + os.sep) else path
+
+
+def cut_golden():
+    """The week-4 cut's evaluate() output over fixed inputs, vendored so no git history is needed (a shallow CI clone
+    has none). Generated once by running the cut's own evaluate() (f1cd787…:scripts/perf_load_suite.py) over each case.
+    Returns (cases, None), or (None, reason) when the file cannot be read: the caller FAILS on that, never passes."""
     try:
-        src = subprocess.run(["git", "show", "f1cd787bbb1109c941c5e1ac3e03d839a5098de4:scripts/perf_load_suite.py"],
-                             cwd=ROOT, capture_output=True, text=True, timeout=30)
-        if src.returncode != 0:
-            return None
-        ns = {"__name__": "perf_load_suite_cut", "__file__": os.path.abspath(__file__)}
-        exec(compile(src.stdout, "perf_load_suite@cut", "exec"), ns)
-        return ns["evaluate"]
-    except Exception:
-        return None
+        with open(CUT_GOLDEN, encoding="utf-8") as fh:
+            g = json.load(fh)
+    except (OSError, ValueError) as e:
+        return None, f"{_shown(CUT_GOLDEN)} could not be read ({e})"
+    cases = g.get("cases") if isinstance(g, dict) and g.get("contract") == "helix.perf.evaluate-golden/1" else None
+    if not isinstance(cases, list) or not cases:
+        return None, f"{_shown(CUT_GOLDEN)} holds no golden cases"
+    for c in cases:
+        for lvl in c["levels"].values():   # [status, count] pairs: integer statuses, as the measured run keeps them
+            lvl["statuses"] = {s: n for s, n in lvl["statuses"]}
+    return cases, None
+
+
+def build_provenance():
+    """The source tree the run was made from: its commit and whether it had uncommitted changes to tracked files
+    (the jars are built from this tree). Not stated, with the reason, when git cannot say."""
+    try:
+        head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True, timeout=30)
+        dirty = subprocess.run(["git", "status", "--porcelain", "--untracked-files=no"], cwd=ROOT, capture_output=True,
+                               text=True, timeout=60)
+        if head.returncode != 0 or dirty.returncode != 0:
+            return {"commit": None, "dirty": None,
+                    "reason": (head.stderr or dirty.stderr).strip() or "git could not read the source tree"}
+        return {"commit": head.stdout.strip(), "dirty": bool(dirty.stdout.strip())}
+    except (OSError, subprocess.SubprocessError) as e:
+        return {"commit": None, "dirty": None, "reason": f"git could not be run ({e})"}
+
+
+def provenance_line(build):
+    b = build or {}
+    if not b.get("commit"):
+        return f"- Source tree: Not stated ({b.get('reason') or 'no build provenance recorded'})"
+    return (f"- Source tree: commit `{b['commit']}`"
+            + (" with uncommitted changes to tracked files (dirty)" if b.get("dirty") else " (clean)"))
 
 
 # ------------------------------------------------------------------ selftest
@@ -342,20 +376,41 @@ def selftest():
     ok("degradation gate: an empty nominal level fails", [x["ok"] for x in dg(lv([], [10] * 5))] == [False])
     base_levels = lv([100] * 20, [150] * 20)
     without = evaluate(t, base_levels, True)
-    cut_eval = _cut_evaluate()
-    ok("no degradation block: the gates list is byte-identical to the week-4 cut's evaluate()"
-       + ("" if cut_eval else " (cut not readable: compared with the expected gate sequence only)"),
-       (cut_eval is None or json.dumps(cut_eval(t, base_levels, True), sort_keys=True)
-        == json.dumps(without, sort_keys=True))
-       and all(x["gate"] != "DEGRADATION" for x in without)
+    ok("no degradation block: no DEGRADATION gate, the cut's gate sequence",
+       all(x["gate"] != "DEGRADATION" for x in without)
        and [x["gate"] for x in without] == ["LATENCY", "LATENCY", "NO_5XX", "NO_UNEXPECTED_STATUS", "LATENCY",
                                              "LATENCY", "NO_5XX", "NO_UNEXPECTED_STATUS", "CORRECTNESS_UNDER_LOAD"])
+    golden, why = cut_golden()
+    ok("the week-4 cut's evaluate() golden is readable" + (f": {why}" if why else f" ({len(golden)} cases)"),
+       golden is not None)
+    for c in golden or []:
+        mine = evaluate(c["targets"], c["levels"], c["correctnessOk"])
+        ok(f"no degradation block, '{c['name']}': the gates are byte-identical to the cut's evaluate()",
+           json.dumps(mine) == json.dumps(c["gates"]))
     ok("status 0 (a connection error) is an unexpected status and counted apart",
        not next(x for x in evaluate(t, {"nominal": {"samples": {"A": [1]}, "statuses": {200: 1, 0: 1}}}, True)
                 if x["gate"] == "NO_UNEXPECTED_STATUS")["ok"] and connection_errors({200: 3, 0: 2, 503: 1}) == 2)
     pe = endpoint_percentiles({"k": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]})
     ok("per-endpoint percentiles are p50 / p90 / p95 (reported)", pe == {"k": {"samples": 10, "p50Ms": 5, "p90Ms": 9,
                                                                              "p95Ms": 10}})
+    b = build_provenance()
+    ok("the build provenance is a 40-hex commit with a dirty flag, or Not stated with its reason",
+       (isinstance(b.get("commit"), str) and len(b["commit"]) == 40 and all(ch in "0123456789abcdef" for ch in b["commit"])
+        and isinstance(b.get("dirty"), bool)) or (b.get("commit") is None and bool(b.get("reason"))))
+    import contextlib
+    import io
+    import tempfile
+    with tempfile.TemporaryDirectory(prefix="perf-selftest-") as td, contextlib.redirect_stdout(io.StringIO()):
+        write_report({"label": "selftest", "at": "now", "host": {"node": "n", "platform": "p", "cpus": 1},
+                      "jvm": "j", "jvmFlags": [], "postgres": "pg", "postgresDurability": {}, "gatewayLimits": "g",
+                      "targets": {"classes": {}}, "levels": {}, "gates": [], "degradationPeakOverNominal": {},
+                      "passed": True}, td)
+        with open(os.path.join(td, "report.md"), encoding="utf-8") as fh:
+            md = fh.read()
+        with open(os.path.join(td, "report.json"), encoding="utf-8") as fh:
+            rj = json.load(fh)
+    ok("every report states the source tree it measured (report.md line and report.json 'build')",
+       provenance_line(b) in md.splitlines() and rj.get("build") == b)
     ok("the measured cluster's extra configuration turns durable commits on",
        all(f"{k} = on" in DURABLE_CONF for k in ("fsync", "synchronous_commit", "full_page_writes")))
     print(f"\nperf_load_suite selftest: {'PASS' if not fails else 'FAIL'} ({len(fails)} failed)")
@@ -368,6 +423,7 @@ def run(args):
     import _ai_safety_harness as H
     import _pg_harness as PG
 
+    build = build_provenance()   # before anything is measured: the tree the jars under target/ were built from
     with open(TARGETS, encoding="utf-8") as fh:
         targets = json.load(fh)
     probs = validate_targets(targets)
@@ -512,7 +568,7 @@ def run(args):
         jv = subprocess.run(["java", "-version"], capture_output=True, text=True).stderr.strip().splitlines()
         jv = [l for l in jv if not l.startswith("Picked up")]
         report = {
-            "label": LABEL,
+            "label": LABEL, "build": build,
             "at": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
             "host": {"node": platform.node(), "platform": platform.platform(), "cpus": os.cpu_count(),
                      "python": platform.python_version()},
@@ -545,12 +601,15 @@ def run(args):
 
 
 def write_report(report, out_dir=None):
+    if not report.get("build"):
+        report["build"] = build_provenance()   # every report names the source tree it measured
     ts = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
     d = out_dir or os.path.join(ROOT, "regression-reports", f"perf-{ts}")
     os.makedirs(d, exist_ok=True)
     with open(os.path.join(d, "report.json"), "w", encoding="utf-8") as fh:
         json.dump(report, fh, indent=2, default=str)
     lines = [f"# Load measurement — {report['at']}", "", f"**{report['label']}**", "",
+             provenance_line(report.get("build")),
              f"- Host: {report['host']['node']} · {report['host']['platform']} · {report['host']['cpus']} CPUs",
              f"- JVM: {report['jvm']} · flags `{' '.join(report['jvmFlags'])}`",
              f"- PostgreSQL: {report['postgres']} (private cluster; durability for the measurement: "

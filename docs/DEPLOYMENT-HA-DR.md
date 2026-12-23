@@ -284,7 +284,7 @@ Run the drill quarterly; record the time from crash to the first successful writ
 | RATING_PD_MAP coverage scan | risk | once at startup | SAFE: read-only; each instance reports its own scan |
 | PD calibration / DoA matrix health | config | once at startup | SAFE: read-only warnings |
 | seeders and backfills | config, counterparty | at startup | SAFE: `StartupSerialiser` (`<service>.startup`) |
-| cache invalidation bus listener (Theme S F4) | every data service, PostgreSQL only | continuous (one daemon thread, `helix.cache.invalidation.bus`) | SAFE: one per JVM by design, on its own non-pooled connection (`application_name` `helix-cache-bus:<service>`); it only drops caches, never writes; a lost connection reconnects with backoff (WARN) and drops every registered cache once |
+| cache invalidation bus listener (Theme S F4) | every data service, PostgreSQL only | continuous (one daemon thread, `helix.cache.invalidation.bus`) | SAFE: one per JVM by design, on its own non-pooled connection (`application_name` `helix-cache-bus:<service>`); it only invalidates caches, never writes; a received notice runs that cache's own invalidate, and after every (re)LISTEN it EXPIRES every registered cache once, never drops it (the next read refreshes; a refresh that fails serves the last copy exactly as a lapsed TTL does, so a reconnect during a config-service outage never fails a disabled AI capability open, refuses a known actor or loses a held template); a lost connection reconnects with backoff (WARN), and the backoff is reset only once the new connection has answered its first probe |
 | EOD batch | limit | on demand (API) | SAFE: one `lockAll` over EVERY `limit-tree` key (ENG-04) — it waits for in-flight writes on any tree and single-tree writes wait for it; one global order, so it never deadlocks with them; a tree created after its key projection joins the next run |
 | escalation sweeps, CRILC, exports | decision, portfolio | on demand (API) | SAFE: idempotent per day under the export keys |
 
@@ -305,7 +305,7 @@ Run the drill quarterly; record the time from crash to the first successful writ
 
   | State | Class | TTL property (default) | Invalidate path | Verdict |
   |---|---|---|---|---|
-  | ACTOR_ROLE directory (roles, principal kind, posture) | helix-common `ActorDirectory` | `helix.rbac.cache-ttl-seconds` (5 s); posture `helix.rbac.posture-cache-ttl-seconds` (5 s) | `POST /api/governance/rbac/cache/invalidate` (cache `rbac`) | BUS (TTL-BOUNDED if a notice is lost: the listener resyncs every cache on reconnect) |
+  | ACTOR_ROLE directory (roles, principal kind, posture) | helix-common `ActorDirectory` | `helix.rbac.cache-ttl-seconds` (5 s); posture `helix.rbac.posture-cache-ttl-seconds` (5 s) | `POST /api/governance/rbac/cache/invalidate` (cache `rbac`) | BUS (TTL-BOUNDED if a notice is lost: the listener expires every cache on reconnect, keeping the last copy) |
   | AI_GOVERNANCE capability controls | helix-common `AiGovernanceClient` | `helix.ai-governance.cache-ttl-seconds` (5 s) | `POST /api/governance/ai/cache/invalidate` (`ai-governance`) | BUS |
   | FACILITY_TYPE_REGISTRY vocabulary | helix-common `FacilityTypeResolver` | `helix.facility-types.cache-ttl-seconds` (60 s) | `POST /api/facility-types/cache/invalidate` (`facility-types`) | BUS |
   | LLM_CONFIG overlay + LLM_EGRESS_ALLOWLIST approvals | helix-common `LlmConfigClient`, `LlmEgressPolicy` | `helix.llm.config-cache-ttl-ms` (10 s) | `POST /api/governance/llm/cache/invalidate` (`llm-config`) | BUS |
@@ -329,7 +329,7 @@ Run the drill quarterly; record the time from crash to the first successful writ
   | test-only switches (notice failure arming, Sharia opinion pause, cassette store) | helix-common `LifecycleNoticeService`, decision `ShariaOpinionTestPause`, helix-common `CassetteStore` | none | none | SAFE: off unless a suite's private boot sets them; never set in a deployment (`deploy/aws` lint C8) |
   | a prepared protected-export copy | helix-common `ProtectedExportService` | `helix.dms.protected-export.ttl-seconds` (600 s) | none | KNOWN GAP: the prepared copy is in one JVM, so its GET can land on another instance and 404; the per-person / per-instance caps are per instance. Follow-up: a per-service store (migrations `.320` on both lines) |
   | the built-in CAPTCHA key and spent answers | helix-common `BuiltinCaptchaVerifier` | `helix.portal.captcha.ttl-seconds` (600 s) | none | KNOWN GAP: a per-process key, so a challenge issued by one instance fails on another, and the spent-answer set is per instance. Shipped `none`; the same follow-up as above |
-  | the built-in modules' SQLite stores | FinExtract, AI CAM, Auto-scoring | none | none | SINGLE-INSTANCE-GUARDED: one task (`deploy/aws` D5) and `docker/module_single_writer.py` refuses a second writer on the store (exit 75 `MODULE_STORE_HELD`, F5) |
+  | the built-in modules' SQLite stores | FinExtract, AI CAM, Auto-scoring | none | none | SINGLE-INSTANCE-GUARDED: one task (`deploy/aws` D5) and `docker/module_single_writer.py` refuses a second writer on the store (exit 75 `MODULE_STORE_HELD`; a lock error that is not contention exits 71 `MODULE_STORE_LOCK_UNSUPPORTED`, F5) |
 
 * **Documents on the filesystem store** (`HELIX_DATA_DIR`) are per instance: run more than one instance only with the
   S3 store (`helix.dms.store=s3`) or a shared volume. The recorded-provider cassette directory is test-only.
@@ -345,6 +345,9 @@ Run the drill quarterly; record the time from crash to the first successful writ
   Every module image starts under `docker/module_single_writer.py` (F5): it holds an exclusive lock on the store's
   `.helix-single-writer.lock` for the life of the module and execs the module as the same process; a second instance
   on the same store waits 180 s (a crashed task's lock lease), then exits 75 with `MODULE_STORE_HELD` without starting.
+  Only a held lock (EACCES / EAGAIN) is waited for: any other lock error (ENOLCK: no lock manager; EINVAL / EOPNOTSUPP:
+  a file system without POSIX locks; EIO) exits 71 at once with `MODULE_STORE_LOCK_UNSUPPORTED` naming the error, and
+  the module does not start either; the store belongs on a file system that serves POSIX locks.
   Whether EFS honours that lock across hosts is not proven here (owner question).
 * **Lock granularity**: the limit ledger is partitioned by tree, obligor, reference and country cap (ENG-04, §4):
   different trees of different obligors run in parallel. What still serialises: every draw on one tree (its root is one

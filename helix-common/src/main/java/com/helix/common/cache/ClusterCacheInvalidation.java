@@ -55,9 +55,16 @@ import java.util.concurrent.atomic.AtomicLong;
  *   <li>Every {@code probe-ms} (15 s) it sends {@code SELECT 1} on the listener connection, whose
  *       {@code socketTimeout} is {@code probe-timeout-seconds} (10 s), so a peer that vanished without a reset is
  *       noticed rather than polled forever.</li>
- *   <li>After EVERY successful LISTEN, the first one included, it invalidates every registered cache once
- *       ({@code lastResyncAt}): notices sent before it listened (during boot, or a failed first connect) are gone. On
- *       any connection loss it reconnects with backoff (WARN, never ERROR) and resyncs the same way.</li>
+ *   <li>After EVERY successful LISTEN, the first one included, it EXPIRES every registered cache once
+ *       ({@code lastResyncAt}): notices sent before it listened (during boot, or a failed first connect) are gone. A
+ *       resync runs each cache's registered EXPIRE, never its drop: the next read refreshes, and a refresh that fails
+ *       still serves the last copy exactly as a lapsed TTL does. A reconnect is an infrastructure event (a failover, a
+ *       blip, a probe timeout), often while config-service cannot answer either, so it must never take away a cache's
+ *       stale-on-outage answer (a disabled AI capability stays disabled, a known actor stays authorised, a held
+ *       template is still held). A received notice, which echoes an operator's explicit invalidate, runs the cache's
+ *       own invalidate unchanged. On any connection loss it reconnects with backoff (WARN, never ERROR) and resyncs
+ *       the same way; the backoff returns to its initial value only once the new connection has answered its first
+ *       probe (it stayed up one probe interval), so a link that LISTENs and drops again keeps backing off.</li>
  * </ul>
  */
 @Component
@@ -82,6 +89,7 @@ public class ClusterCacheInvalidation {
     private final ObjectProvider<DataSource> dataSource;
 
     private final Map<String, Runnable> handlers = new ConcurrentSkipListMap<>();
+    private final Map<String, Runnable> expireHandlers = new ConcurrentHashMap<>();
     private final Map<String, AtomicLong> applied = new ConcurrentSkipListMap<>();
     private final Map<String, Long> lastAppliedAt = new ConcurrentHashMap<>();
     private final Map<String, Long> deferredUntil = new ConcurrentHashMap<>();
@@ -130,11 +138,17 @@ public class ClusterCacheInvalidation {
     }
 
     /**
-     * Registers the LOCAL invalidate of one cache (for example {@code directory::invalidate}). The handler must never
-     * call {@link #publish}: a received notice is applied here, not re-sent.
+     * Registers one cache's two LOCAL handlers. {@code localInvalidate} (for example {@code directory::invalidate}) runs
+     * when a notice arrives: it echoes an operator's explicit invalidate on another instance, so it does what that
+     * endpoint did locally. {@code localExpire} runs on a resync after a (re)LISTEN: it must only make the next read
+     * refresh while KEEPING the last copy, so that a refresh that fails still serves it (for example
+     * {@code directory::expire}); a cache whose invalidate already keeps its copy, or whose failed refresh answers as a
+     * lapsed TTL would, may pass the same handler twice. Neither handler may call {@link #publish}: a received notice
+     * is applied here, not re-sent.
      */
-    public void register(String cache, Runnable localInvalidate) {
+    public void register(String cache, Runnable localInvalidate, Runnable localExpire) {
         handlers.put(cache, localInvalidate);
+        expireHandlers.put(cache, localExpire);
         applied.computeIfAbsent(cache, k -> new AtomicLong());
     }
 
@@ -212,13 +226,16 @@ public class ClusterCacheInvalidation {
                 // instance was booting and already serving, or while the first connect was failing) are gone.
                 resync();
                 if (connectedBefore) {
-                    log.info("Cache invalidation bus: {} listening again; every registered cache was dropped once "
-                            + "(notices sent while it was away are lost).", service);
+                    log.info("Cache invalidation bus: {} listening again; every registered cache was expired once "
+                            + "(notices sent while it was away are lost; a refresh that fails serves the last copy).",
+                            service);
                 } else {
                     log.info("Cache invalidation bus: {} instance {} listening on {}.", service, instance, CHANNEL);
                 }
                 connectedBefore = true;
-                backoff = backoffInitialMs;
+                // The backoff is reset only once this connection has answered its first probe (it stayed up one
+                // probe interval): a link that LISTENs and fails again at once keeps backing off.
+                boolean backoffReset = false;
                 long nextProbe = System.currentTimeMillis() + probeMs;
                 while (!stopped) {
                     Object[] notes = (Object[]) get.invoke(pg, (int) pollMs);
@@ -232,6 +249,10 @@ public class ClusterCacheInvalidation {
                         // does (bounded by the connection's socketTimeout), and its failure reconnects + resyncs.
                         try (Statement s = c.createStatement()) {
                             s.execute("SELECT 1");
+                        }
+                        if (!backoffReset) {
+                            backoff = backoffInitialMs;
+                            backoffReset = true;
                         }
                         nextProbe = System.currentTimeMillis() + probeMs;
                     }
@@ -289,33 +310,39 @@ public class ClusterCacheInvalidation {
             deferredUntil.putIfAbsent(cache, last + coalesceMs);
             return;
         }
-        apply(cache, now);
+        apply(cache, now, handlers);
     }
 
     private void applyDeferred() {
         long now = System.currentTimeMillis();
         for (Map.Entry<String, Long> e : deferredUntil.entrySet()) {
-            if (e.getValue() <= now && deferredUntil.remove(e.getKey(), e.getValue())) apply(e.getKey(), now);
+            if (e.getValue() <= now && deferredUntil.remove(e.getKey(), e.getValue())) apply(e.getKey(), now, handlers);
         }
     }
 
-    private void apply(String cache, long now) {
-        Runnable h = handlers.get(cache);
+    private void apply(String cache, long now, Map<String, Runnable> from) {
+        Runnable h = from.get(cache);
         if (h == null) return;
         try {
             h.run();
             lastAppliedAt.put(cache, now);
             applied.computeIfAbsent(cache, k -> new AtomicLong()).incrementAndGet();
         } catch (RuntimeException e) {
-            log.warn("Cache invalidation bus: {} could not drop {} ({}); it follows its TTL.", service, cache,
-                    e.getMessage());
+            log.warn("Cache invalidation bus: {} could not {} {} ({}); it follows its TTL.", service,
+                    from == handlers ? "drop" : "expire", cache, e.getMessage());
         }
     }
 
+    /**
+     * Expires (never drops) every registered cache: notices missed while not listening are gone. A notice received
+     * but still deferred (coalescing) when the connection was lost is an operator's invalidate: it keeps its drop.
+     */
     private void resync() {
         long now = System.currentTimeMillis();
+        for (String cache : handlers.keySet()) {
+            apply(cache, now, deferredUntil.remove(cache) != null ? handlers : expireHandlers);
+        }
         deferredUntil.clear();
-        for (String cache : handlers.keySet()) apply(cache, now);
         lastResyncAt = Instant.now();
     }
 }

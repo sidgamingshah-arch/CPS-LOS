@@ -178,6 +178,18 @@ public class NotificationTemplateResolver {
         routes = null;
     }
 
+    /**
+     * Make the next lookup re-fetch while KEEPING both snapshots: a re-fetch that fails serves them stale, exactly as
+     * a lapsed TTL does. The cache bus's resync after a (re)LISTEN uses this, never {@link #invalidate}, so a
+     * reconnect during a config-service outage never leaves a notice with no route roles or no applicant template.
+     */
+    public void expire() {
+        Snapshot t = templates;
+        if (t != null) templates = new Snapshot(t.records, Instant.EPOCH);
+        Snapshot r = routes;
+        if (r != null) routes = new Snapshot(r.records, Instant.EPOCH);
+    }
+
     private Map<String, Object> pick(List<Map<String, Object>> recs, String key, String jurisdiction) {
         if (recs == null) return null;
         Map<String, Object> override = null, def = null;

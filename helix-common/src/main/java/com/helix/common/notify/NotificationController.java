@@ -41,7 +41,12 @@ public class NotificationController {
         this.queries = queries;
         this.templates = templates;
         this.bus = bus;
-        bus.register("notification-templates", notifications::invalidateTemplateCache);
+        // A notice drops the snapshots (as this endpoint does); a resync after a (re)LISTEN only expires them, so a
+        // refresh that fails still serves the held templates and routes.
+        bus.register("notification-templates", notifications::invalidateTemplateCache, () -> {
+            NotificationTemplateResolver r = templates.getIfAvailable();
+            if (r != null) r.expire();
+        });
     }
 
     @GetMapping

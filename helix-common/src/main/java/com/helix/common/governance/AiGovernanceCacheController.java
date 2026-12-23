@@ -31,7 +31,9 @@ public class AiGovernanceCacheController {
         this.client = client;
         this.serviceName = serviceName;
         this.bus = bus;
-        bus.register("ai-governance", client::invalidate);
+        // A notice drops the snapshot (as this endpoint does); a resync after a (re)LISTEN only expires it, so a
+        // refresh that fails still serves it and a disabled capability stays disabled through the outage.
+        bus.register("ai-governance", client::invalidate, client::expire);
     }
 
     @PostMapping("/api/governance/ai/cache/invalidate")

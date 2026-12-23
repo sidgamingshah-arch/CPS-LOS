@@ -9,12 +9,17 @@ mismatch. It never touches the shared stack.
   1. the stub's own check: a request signed with the wrong key is 403 and stores nothing (no vacuous pass);
   2. static keys (the default mode): upload then download is byte-identical (sha256), the stub verified the
      signature, no x-amz-security-token was sent, the row's backend is S3 and its location has no prefix;
-     a wrong secret is 502 with no row and nothing stored;
+     a wrong secret is 502 with no row, after exactly ONE refused PUT (no retry, no fallback);
   3. task role (FULL_URI on the stub's loopback, with an authorization token, and a key prefix): the token is signed,
      two uploads make one credentials fetch, a rotation inside the refresh margin makes a second fetch under the new
-     key id, a refresh outage with a still-valid key still uploads, and an outage after expiry is 502 naming the task
-     role with no row and NO S3 request after the expiry; the prefix puts objects under <prefix>/ and the location
-     names it; no secret, token or signature is in the service log;
+     key id, a refresh outage with a still-valid key still uploads, a fresh key that is already inside the margin is
+     reused (no fetch per call), and an outage after expiry is 502 naming the task role with no row and NO S3 request
+     after the expiry; inside the 2 s window after it the same 502 comes with NO fetch, and a burst after the window
+     makes exactly ONE fetch; the prefix puts objects under <prefix>/ and the location names it; no secret, token or
+     signature is in the service log; the refresh outage is one line at WARN, none at ERROR;
+  3b. a JVM-wide http.proxyHost (a recording forward proxy; the JVM's other traffic goes through it, a default JDK
+     HttpClient under the same flags sends the credentials request to it) never sees the task role's credentials
+     request: the credentials client connects directly;
   4. every boot refusal (the code in the log, the process not up);
   5. control: with HELIX_DMS_STORE unset the backend is FILESYSTEM.
 """
@@ -26,9 +31,11 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import s3_stub  # noqa: E402
@@ -114,6 +121,89 @@ def payload(tag):
     return (bytes(range(256)) * 4) + f"helix s3 store {tag} {time.time()}".encode() + b"\x00\xff"
 
 
+class RecordingProxy:
+    """A forward HTTP proxy on loopback: records every request line it is sent, then forwards it directly."""
+
+    HOP = {"host", "proxy-connection", "connection", "keep-alive", "content-length", "transfer-encoding"}
+
+    def __init__(self):
+        self.seen = []
+        outer = self
+        direct = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+        class H(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, *a):
+                pass
+
+            def _body(self):
+                n = int(self.headers.get("Content-Length", 0) or 0)
+                if n:
+                    return self.rfile.read(n)
+                if "chunked" in (self.headers.get("Transfer-Encoding") or "").lower():
+                    buf = bytearray()
+                    while True:
+                        size = int(self.rfile.readline().strip().split(b";", 1)[0] or b"0", 16)
+                        if size == 0:
+                            self.rfile.readline()
+                            break
+                        buf.extend(self.rfile.read(size))
+                        self.rfile.readline()
+                    return bytes(buf)
+                return None
+
+            def _forward(self):
+                outer.seen.append({"method": self.command, "url": self.path, "at": time.time()})
+                body = self._body()
+                req = urllib.request.Request(self.path, data=body, method=self.command)
+                for k, v in self.headers.items():
+                    if k.lower() not in RecordingProxy.HOP:
+                        req.add_header(k, v)
+                try:
+                    with direct.open(req, timeout=60) as r:
+                        code, hdrs, data = r.status, r.headers, r.read()
+                except urllib.error.HTTPError as e:
+                    code, hdrs, data = e.code, e.headers, e.read()
+                except Exception as e:  # noqa: BLE001 - an unreachable target is a 502, as a proxy answers
+                    code, hdrs, data = 502, {}, str(e).encode()
+                self.send_response(code)
+                for k, v in (hdrs.items() if hdrs else []):
+                    if k.lower() not in RecordingProxy.HOP:
+                        self.send_header(k, v)
+                self.send_header("Content-Length", str(len(data)))
+                self.send_header("Connection", "close")
+                self.end_headers()
+                self.wfile.write(data)
+                self.close_connection = True
+
+            do_GET = do_POST = do_PUT = do_DELETE = do_PATCH = do_HEAD = _forward
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), H)
+        self.server.daemon_threads = True
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.port = self.server.server_address[1]
+
+    def stop(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+
+JDK_PROBE = """
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+public class JdkProbe {
+    public static void main(String[] a) throws Exception {
+        HttpResponse<String> r = HttpClient.newBuilder().build().send(HttpRequest.newBuilder(URI.create(a[0]))
+                .header("Authorization", a[1]).build(), HttpResponse.BodyHandlers.ofString());
+        System.out.println("status " + r.statusCode());
+    }
+}
+"""
+
+
 def main():
     for s in JARS:
         if not os.path.exists(jar(s)):
@@ -156,6 +246,15 @@ def main():
                                    AWS_CONTAINER_CREDENTIALS_FULL_URI=full_uri,
                                    AWS_CONTAINER_AUTHORIZATION_TOKEN="container-auth-token-stub"),
                  "task", config["port"])
+    proxy = RecordingProxy()
+    # A JVM-wide egress proxy, as a bank sets one: every http:// request of the JVM, loopback included (an EMPTY
+    # nonProxyHosts; the JDK's own default exempts loopback), is sent to the recording proxy.
+    proxy_flags = (os.environ.get("JAVA_TOOL_OPTIONS", "") + f" -Dhttp.proxyHost=127.0.0.1 -Dhttp.proxyPort={proxy.port}"
+                   " -Dhttp.nonProxyHosts=").strip()
+    proxied = spawn("portfolio", dict(s3_common, HELIX_DMS_S3_CREDENTIALS="task-role",
+                                      AWS_CONTAINER_CREDENTIALS_FULL_URI=full_uri,
+                                      AWS_CONTAINER_AUTHORIZATION_TOKEN="container-auth-token-stub",
+                                      JAVA_TOOL_OPTIONS=proxy_flags), "proxied", config["port"])
     refusals = {
         "S3_CREDENTIALS_UNKNOWN": dict(s3_common, HELIX_DMS_S3_CREDENTIALS="instance-profile"),
         "S3_CREDENTIALS_AMBIGUOUS": dict(s3_common, HELIX_DMS_S3_CREDENTIALS="task-role",
@@ -205,13 +304,16 @@ def main():
 
     # a wrong secret: the stub now holds a different secret for the same key id
     stub.keys["AKIASTATICSTUB"] = ("a-rotated-secret-the-service-does-not-hold", None)
-    before_objs = set(stub.objects)
+    n_before = len(stub.requests)
     wrong_subj = subj + "-WRONG"
     st, err = upload(static["base"], wrong_subj, payload("wrong"))
     R.check("a wrong static secret is 502", st == 502, f"{st} {err}")
     R.check("the wrong-secret write left no row", rows(static["base"], wrong_subj) == [],
             str(rows(static["base"], wrong_subj)))
-    R.check("the wrong-secret write stored nothing", set(stub.objects) == before_objs, str(sorted(stub.objects)))
+    attempt = stub.requests[n_before:]
+    R.check("the wrong-secret write sent exactly ONE PUT, under the static key id, and it was refused (no retry, no "
+            "fallback)", [r["method"] for r in attempt] == ["PUT"] and not attempt[0]["verified"]
+            and attempt[0]["accessKeyId"] == "AKIASTATICSTUB", json.dumps(attempt)[:400])
     stub.keys["AKIASTATICSTUB"] = ("static-secret-stub", None)
 
     print("\n== 3. task role (FULL_URI on the stub's loopback, with a token) and the key prefix ==")
@@ -286,6 +388,12 @@ def main():
     third_kid = stub._issued
     R.check("a short-lived key is fetched and used", st5 == 200 and [r for r in stub.requests if r["method"] == "PUT"][-1]
             ["accessKeyId"] == third_kid, f"{st5}")
+    n_fetch = len(stub.creds_fetches)
+    st5b, _ = upload(task["base"], subj_t, payload("task-5b"))
+    R.check("a fresh key already inside the refresh margin is reused: the next upload makes NO fetch and is signed by it",
+            st5b == 200 and len(stub.creds_fetches) == n_fetch
+            and [r for r in stub.requests if r["method"] == "PUT"][-1]["accessKeyId"] == third_kid,
+            f"{st5b} fetches {n_fetch} -> {len(stub.creds_fetches)}")
     stub.set_creds(outage=True)
     time.sleep(6.5)
     expired_at = time.time()
@@ -302,6 +410,27 @@ def main():
             len(stub.requests) == n_req and not [r for r in stub.requests if r["at"] >= expired_at],
             json.dumps(stub.requests[n_req:])[:300])
     R.check("nothing was stored after the expiry", set(stub.objects) == n_obj)
+    n_fetch = len(stub.creds_fetches)
+    st7, e7 = upload(task["base"], exp_subj, payload("task-7"))
+    R.check("inside the 2 s window after the failed fetch the next upload is the same 502 with NO fetch",
+            st7 == 502 and len(stub.creds_fetches) == n_fetch
+            and "task role's credentials could not be read" in json.dumps(e7),
+            f"{st7} fetches {n_fetch} -> {len(stub.creds_fetches)} {e7}")
+    time.sleep(2.5)
+    n_fetch = len(stub.creds_fetches)
+    burst = []
+
+    def one(i):
+        burst.append(upload(task["base"], exp_subj, payload(f"task-burst-{i}"))[0])
+    threads = [threading.Thread(target=one, args=(i,)) for i in range(5)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(60)
+    R.check("after the window a burst of 5 uploads makes exactly ONE fetch, and every one is 502",
+            sorted(burst) == [502] * 5 and len(stub.creds_fetches) == n_fetch + 1,
+            f"{burst} fetches {n_fetch} -> {len(stub.creds_fetches)}")
+    R.check("…and none of them left a row", rows(task["base"], exp_subj) == [], str(rows(task["base"], exp_subj)))
     stub.set_creds(outage=False)
 
     log_text = open(task["log"], errors="replace").read() + open(static["log"], errors="replace").read()
@@ -310,7 +439,43 @@ def main():
             str(leaked))
     R.check("no request signature is in either service log",
             not any(("Signature=" in line) for line in log_text.splitlines()), "Signature= found")
-    R.check("the refresh outage was logged at WARN", "task-role credentials refresh failed" in log_text)
+    lines = log_text.splitlines()
+    R.check("the refresh outage was logged at WARN (one line with both the level and the message)",
+            any(" WARN " in ln and "task-role credentials refresh failed" in ln for ln in lines))
+    R.check("…and never at ERROR", not any(" ERROR " in ln and "task-role credentials refresh failed" in ln
+                                            for ln in lines))
+
+    print("\n== 3b. a JVM-wide proxy never sees the task role's credentials request ==")
+    up_proxied = wait_health(proxied["port"], 240)
+    R.check("the task-role data service under a JVM-wide http.proxyHost is up", up_proxied, proxied["log"])
+    if up_proxied:
+        stub.set_creds(outage=False, expires_in=3600, rotate=True)
+        n_fetch = len(stub.creds_fetches)
+        call(proxied["base"], "GET", "/api/governance/rbac/principal?actor=rm.alice")  # a config read: proxied
+        bp = payload("proxied")
+        stp, dp = upload(proxied["base"], "CP-S3-PROXIED", bp)
+        R.check("an upload under the task role is 200", stp == 200 and dp.get("storageBackend") == "S3", f"{stp} {dp}")
+        R.check("…after a credentials fetch the stub served directly", len(stub.creds_fetches) > n_fetch,
+                f"{n_fetch} -> {len(stub.creds_fetches)}")
+        R.check("POSITIVE CONTROL: the JVM's proxy flags are in effect (its config-service reads went through the "
+                "recording proxy)", any(f":{config['port']}/" in r["url"] for r in proxy.seen),
+                json.dumps(proxy.seen[:5]))
+        leaked = [r for r in proxy.seen if "/creds" in r["url"] or f":{stub.port}" in r["url"]]
+        R.check("the proxy never saw the credentials request (or any S3 request): both connect directly",
+                not leaked, json.dumps(leaked)[:400])
+        probe_dir = tempfile.mkdtemp(prefix="helix-s3-jdkprobe-")
+        TMP.append(probe_dir)
+        with open(os.path.join(probe_dir, "JdkProbe.java"), "w") as fh:
+            fh.write(JDK_PROBE)
+        n_seen = len(proxy.seen)
+        env = dict(os.environ, JAVA_TOOL_OPTIONS=proxy_flags)
+        out = subprocess.run(["java", os.path.join(probe_dir, "JdkProbe.java"), full_uri, "container-auth-token-stub"],
+                             env=env, capture_output=True, text=True, timeout=120)
+        R.check("CONTROL: under the same flags a default JDK HttpClient (the transport the credentials client used "
+                "before) sends the credentials request, token and all, to the proxy",
+                any("/creds" in r["url"] for r in proxy.seen[n_seen:]) and "status 200" in out.stdout,
+                f"{out.stdout.strip()} {out.stderr.strip()[-300:]}")
+    proxy.stop()
 
     print("\n== 4. boot refusals ==")
     for code, h in refused.items():

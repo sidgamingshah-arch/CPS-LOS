@@ -33,7 +33,8 @@ public class FacilityTypeCacheController {
         this.resolver = resolver;
         this.serviceName = serviceName;
         this.bus = bus;
-        bus.register("facility-types", resolver::invalidate);
+        // invalidate() already EXPIRES (the last-known vocabulary is kept), so a notice and a resync do the same.
+        bus.register("facility-types", resolver::invalidate, resolver::invalidate);
     }
 
     @PostMapping("/api/facility-types/cache/invalidate")
