@@ -1,5 +1,6 @@
-# Helix AWS reference (Theme S, docs/DEPLOYMENT-AWS.md). One root module, no sub-modules and no backend block:
-# the bank names its own state backend (an encrypted S3 bucket with locking) in a backend override file.
+# Helix AWS reference (Theme S, docs/DEPLOYMENT-AWS.md). One root module, no sub-modules and no backend block here:
+# the bank names its own state backend (an encrypted S3 bucket with locking) in an optional deploy/aws/backend.tf that
+# holds only `terraform { backend "<type>" {} }`, its settings given at `terraform init -backend-config=...` (P1).
 # Every version is pinned exactly (P1). scripts/check_deploy_templates.py checks every criterion offline.
 
 terraform {

@@ -1,6 +1,9 @@
-# D4: the document store. Versioned, SSE-KMS with the CMK and a bucket key, every public access block on, TLS only
-# and only through the VPC's S3 endpoint, never force-destroyed, and NO lifecycle configuration at all: retention is
-# G3's governed sweep, never a bucket rule. Each service's task role reaches only its own <service>/ prefix (iam.tf).
+# D4: the document store. Versioned, SSE-KMS with the CMK and a bucket key, every public access block on, TLS only,
+# every object request (any s3:* action on <bucket>/*) only through the VPC's S3 endpoint, never force-destroyed, and
+# NO lifecycle configuration at all: retention is G3's governed sweep, never a bucket rule. Bucket-level actions
+# (listing, configuration) are not tied to the endpoint: the deploying principal manages the bucket from outside the
+# VPC (Terraform reads a bucket with HeadBucket, which is s3:ListBucket), and no task role holds a bucket-level
+# permission. Each service's task role reaches only its own <service>/ prefix (iam.tf).
 
 resource "aws_s3_bucket" "dms" {
   bucket        = local.dms_bucket
@@ -62,7 +65,7 @@ resource "aws_s3_bucket_policy" "dms" {
         Sid       = "DenyOutsideTheVpcEndpoint"
         Effect    = "Deny"
         Principal = "*"
-        Action    = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject", "s3:GetObjectVersion", "s3:DeleteObjectVersion"]
+        Action    = "s3:*"
         Resource  = ["${aws_s3_bucket.dms.arn}/*"]
         Condition = { StringNotEquals = { "aws:SourceVpce" = aws_vpc_endpoint.s3.id } }
       }
