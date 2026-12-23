@@ -12,15 +12,23 @@ every acceptance criterion of docs/DEPLOYMENT-AWS.md against the template:
   S1-S8  services         P1     pins                 R1     residency (no cross-region copy)
   L1     every resource / data type in the tree is one this lint knows, every file under deploy/aws is one it reads
          (no override file, no *.tf.json, no block declared twice, no name starting with "." that Terraform would
-         ignore; `terraform init`'s .terraform/ is skipped and .terraform.lock.hcl accepted)
+         ignore; `terraform init`'s .terraform/ is skipped and .terraform.lock.hcl accepted), every .tf file is read
+         as HCL splits it (newline='', CRLF one newline; no lone CR, other control character or non-ASCII
+         whitespace), and no resource or data block takes `count`
   L2     every criterion id in the document's tables has a check here, and every check id is in the document
 
 A criterion attribute must be a LITERAL in the template: `multi_az = var.x` fails, so an invariant can never be
 weakened through a variable, and a string literal is read as Terraform decodes it (`"\u002a"` is `*`). Where a
 criterion is an expression (an endpoint, key or bucket policy statement, a security-group rule or membership, the
-rendered environment, a trust local, the container definition's keys), the lint compares it EXACTLY with what it pins,
-whitespace outside quoted strings aside; a jsonencode policy is read statement by statement, a policy document block by
-block, and the container definition as one literal object.
+rendered environment, a trust local, the container definition's keys, a criterion variable's validation, a for_each,
+an attachment), the lint compares it EXACTLY with what it pins, whitespace outside quoted strings aside; a jsonencode
+policy is read statement by statement, a policy document block by block against its closed action vocabulary, and the
+container definition as one literal object. Every for_each is pinned to its collection (FOR_EACH_PINS) and each type a
+check reads as one object is declared once (SINGLETONS), both under the criterion they protect.
+
+What it is for: a CI guard against ACCIDENTAL drift of the reference template. It is not a proof against an author who
+deliberately writes Terraform to defeat it (the reader is not Terraform); review of `terraform plan` and the bank's own
+policy-as-code are the guard there (docs/DEPLOYMENT-AWS.md section 2).
 
   python3 scripts/check_deploy_templates.py              # exit 0 clean, 1 with one `file:line: <id> <reason>` each
   python3 scripts/check_deploy_templates.py --selftest   # plants one failure per check id in a temporary copy
