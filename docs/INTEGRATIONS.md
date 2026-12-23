@@ -772,8 +772,10 @@ credential is sent (broker authentication is an open question; a real key would 
    amendment, so a purchase and an amendment decision never interleave.
    A re-send of an undelivered order re-runs the Murabaha classification, the decision of record, the Sharia approval
    and the completed CAD checklist; a refusal sends nothing, is audited (`COMMODITY_RESEND_REFUSED`) and names the
-   cancel. It does not repeat the two amendment checks: while the trade is live no amendment of the facility is
-   proposed or approved (`MURABAHA_TRADE_EXISTS`).
+   cancel. It does not repeat the two amendment checks: while the trade is live no amendment of the facility can be
+   APPROVED (refused under the commodity-trade key, `MURABAHA_TRADE_EXISTS`), so the amount the order names cannot
+   move. (A proposal racing a purchase on PostgreSQL can still be recorded beside a live trade; its approval is
+   refused.)
 2. Confirmations (the same action).
 3. Sale (`commodity-murabaha-sell`, CREDIT_OPS / CAD_OPS; never the purchase's initiator or the RM of record): only after
    OWNERSHIP_TRANSFERRED stated at or before now, never on a frozen trade, under an APPROVED verdict, at the accepted

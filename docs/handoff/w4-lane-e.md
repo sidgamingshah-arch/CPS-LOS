@@ -238,7 +238,7 @@ with
   or a moved amount (409 `MURABAHA_AMOUNT_MOVED`); an amendment's approval and reject take the same key first, its
   key read as scalars before the amendment is. A re-send re-runs the Murabaha, decision of record, Sharia approval
   and CAD checks (a refusal sends nothing, `COMMODITY_RESEND_REFUSED`); while the trade is live no amendment of the
-  facility is proposed or approved. Sale: confirmed ownership, a person other than the purchaser and the RM, priced
+  facility can be approved (refused under the key), so the amount the order names cannot move. Sale: confirmed ownership, a person other than the purchaser and the RM, priced
   from the accepted deferred sale price. `ShariaMoneyGate` holds CAD limit release and drawdown release. The
   test-only purchase pause (`helix.commodity.purchase-test-pause-enabled`) is set only on a suite's private boot.
   `e2e_commodity_murabaha` (on `scripts/commodity_broker_stub.py`).

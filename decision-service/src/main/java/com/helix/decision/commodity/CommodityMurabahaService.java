@@ -71,7 +71,8 @@ import java.util.UUID;
  *       CAD checklist; it is refused, audited, and sends nothing when one no longer holds. A facility with a PROPOSED
  *       amendment is not bought on, and the purchase is refused when the amount of record moved since it was read
  *       (an amendment approval or reject takes the purchase's lock first). A re-send does not repeat those two: no
- *       amendment of the facility can be proposed or approved while its trade is live.</li>
+ *       amendment of the facility can be APPROVED while its trade is live (refused under this lock), so the amount
+ *       the order names cannot move.</li>
  *   <li><b>Confirmations</b> (TRADE): the broker's answer is stored in the DMS first (E1 scans it; a quarantined answer
  *       lands nothing), then each confirmation lands once through the canonical connector + {@link IngestionGuard}
  *       ({@link SourceSystem#COMMODITY_BROKER}); an identical re-delivery is a replay, a differing one — or one whose
@@ -274,7 +275,8 @@ public class CommodityMurabahaService {
         // Review e-governance-1: nothing was bought yet, so the re-send IS the purchase. It re-runs the Murabaha
         // classification, the decision of record, the Sharia approval and the completed CAD checklist against the deal
         // as it stands now; a refusal is audited, and nothing is sent (review e-r2-5). The amendment checks are not
-        // repeated: while the trade is live no amendment of the facility is proposed or approved.
+        // repeated: while the trade is live no amendment of the facility can be approved (refused under the
+        // commodity-trade key), so the amount the order names cannot move.
         String reference = t.getApplicationReference();
         try {
             requireMurabaha(reference, facility(env, reference, t.getFacilityRef()));
