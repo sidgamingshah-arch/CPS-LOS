@@ -115,7 +115,11 @@ async function docsHalf() {
     const pe = await fetch(`${GW}/decision/api/docs/${fx.docId}/clauses/validity/edit`, { method: "POST",
       headers: { "Content-Type": "application/json", "X-Actor": VIEWER }, body: JSON.stringify({ text: planted, language: "ar" }) });
     if (pe.status === 200) {
+      // The ?focus= is consumed once: open the document the way section A did (home first, then the focus URL).
+      await page.goto(`${BASE}/#/home`, { waitUntil: "domcontentloaded" });
+      await page.goto(`${BASE}/#/docgen/${fx.ref}?focus=doc:${fx.docId}`, { waitUntil: "domcontentloaded" });
       await page.reload({ waitUntil: "domcontentloaded" });
+      await page.locator('button:has-text("Edit Arabic")').first().waitFor({ timeout: 20000 });
       const row2 = page.locator('tr', { has: page.locator('button:has-text("Edit Arabic")') }).filter({ hasText: "Validity" });
       await row2.first().locator('button:has-text("Edit Arabic")').click();
       await ta.waitFor({ timeout: 10000 });

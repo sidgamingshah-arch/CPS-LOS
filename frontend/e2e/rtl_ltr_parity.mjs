@@ -171,7 +171,7 @@ try {
   // The fixture was captured on the cut's database: its deal screens read THAT deal. On a stack that does not hold it
   // the comparison would fail for the data, not the CSS, so the suite says it did not run (exit 2) instead.
   let dealHeld = false;
-  try { dealHeld = !!(await gw("GET", `/origination/api/applications/${fx.deal}`, undefined, ACTOR))?.reference; } catch { dealHeld = false; }
+  try { const g = await gw("GET", `/origination/api/applications/${fx.deal}`, undefined, ACTOR); dealHeld = g?.status === 200 && g?.data?.reference === fx.deal; } catch { dealHeld = false; }
   if (!dealHeld) {
     console.log(`NOT RUN: the fixture's deal ${fx.deal} is not on this stack; rtl_ltr_parity is a proof against the`
       + " database it was captured on (re-capture with --capture at a cut to use another).");
