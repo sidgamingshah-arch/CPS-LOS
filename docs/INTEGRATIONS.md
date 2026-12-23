@@ -41,6 +41,7 @@ Ingestion.Result         { accepted, duplicate, source, idempotencyKey, canonica
 | `CORE_BANKING` | `CoreBankingPosition` | facilityRef, limit, drawn, undrawn, daysPastDue, conductScore, status |
 | `MARKET_DATA` | `MarketDataPoint` | instrument, asOf, value, unit |
 | `CORE_BANKING` | `AccountConduct` (D2) | counterpartyRef, accountRef, facilityRef, currency, periodStart / periodEnd / periodLabel, metrics[] { code (a governed `ACCOUNT_CONDUCT_METRIC`), value \| codeValue, unit } |
+| `CORE_BANKING` | `CbsAcknowledgement` (Theme Q, `helix.cbs.ack/1`) | endpointCode, deliveryId, idempotencyKey (the delivered batch's key, echoed), status (ACK / NACK), cbsReference, recordsAccepted, recordsRejected, errors[] — see §2f |
 | `INTERNAL_RATING_SYSTEM` | `ExternalGrade` (D1) | systemCode, applicationReference, requestId, externalRef, systemGrade (verbatim), mappedGrade (authored equivalence, null = UNMAPPED), pd / lgd (when the system publishes them), rationale, approvalStatus / approvedBy (the system's own), ratedAt, modelVersion |
 | hub domains (D3) | `ExternalData.Landing` | domain, status (FOUND / NO_RECORD), providerReference, asOf, data (the domain's canonical fields, values verbatim, money with its currency), summary, warnings — plus `HubProvenance` {provider, licence, fetchedAt, evidenceSha256, evidence document, callUid}. Sources `ACCOUNT_AGGREGATOR` and `LITIGATION_REGISTRY` are new; see §2d |
 | `AUTOSCORING` | `PdCalibration` | modelCode, revisionId, revision, revisionHash, calibrationHash, status (published), superseded / supersededBy / latestCalibrationHash, publishesPd, grades[] { grade, pd, minScore }, entityTypes, createdBy, publishedBy |
@@ -561,6 +562,19 @@ answer body is stored in the DMS (subject `CbsDelivery/<id>`) BEFORE it is parse
 | 5xx, timeout, connection refused | `PENDING` with backoff, `FAILED` after `maxAttempts` |
 | host off the CBS channel, record missing / invalid / disabled | `HELD` with the reason (`CBS_EGRESS_REFUSED` on a change of state); resumes by itself |
 | the stored envelope no longer matches its pin | `BATCH_CHANGED` (nothing sent) |
+
+**The asynchronous acknowledgement** (an `ASYNC` endpoint, after its `RECEIVED`):
+`POST /portfolio/api/cbs/acknowledgements/ingest/core-banking`, a canonical envelope `{source: CORE_BANKING, vendor,
+idempotencyKey, payloadVersion: "helix.cbs.ack/1", payload: {endpointCode, deliveryId, idempotencyKey (the batch key),
+status ACK | NACK, cbsReference, recordsAccepted, recordsRejected, errors[]}}` (closed: an unknown key is 400). The
+X-Actor must be an API client (a person, `system.*` or AI: 403 before anything is kept); the raw bytes are stored in
+the DMS FIRST (subject `CbsAcknowledgement/<client>`; quarantined = 409 `CBS_ACK_QUARANTINED`, nothing read); then the
+caller must be the endpoint's own `ackPrincipal` (403 otherwise). The guard key is
+`CBS_ACK/<endpointCode>/<envelope idempotencyKey>` (at most 200 characters, else 400); a replay is the prior result
+(`duplicate: true`). An unknown delivery is 404 `CBS_ACK_UNKNOWN_DELIVERY`, a terminal one 409
+`CBS_ACK_ALREADY_TERMINAL`, one not AWAITING_ACK 409 `CBS_ACK_NOT_AWAITING`, a wrong echo 409 `CBS_ACK_KEY_MISMATCH`
+— nothing applied, the evidence kept. Otherwise the ACK / NACK goes through the status table above and stamps
+`CBS_ACK_INGESTED` (SYSTEM) with the evidence document. Lock order: `ingest` (the guard) then `cbs-delivery`.
 
 Reads (`cbs-delivery-operate`: LOAN_OPS, CREDIT_ADMIN): `GET /portfolio/api/cbs/coverage?asOf=` (every endpoint ×
 subscribed feed: NOT_CONFIGURED, ENDPOINT_INVALID, ENDPOINT_DISABLED, BEFORE_DELIVER_FROM, NOT_GENERATED,

@@ -112,6 +112,8 @@ public class CbsDeliveryService {
     private final TransactionTemplate tx;
     private final int maxPerPass;
     private final int maxAnswerBytes;
+    private final com.helix.common.ingest.IngestionGuard guard;
+    private final CbsAckConnector ackConnector;
 
     public CbsDeliveryService(CbsDeliveryRepository deliveries, CbsDeliveryAttemptRepository attempts,
                               CbsEndpointRegistry registry, CbsHttp http, LlmEgressPolicy egress,
@@ -119,7 +121,8 @@ public class CbsDeliveryService {
                               ObjectMapper mapper, ObjectProvider<ActorDirectory> directory,
                               ObjectProvider<LifecycleNoticeService> notices, PlatformTransactionManager txm,
                               @Value("${helix.portfolio.cbs-delivery.max-per-pass:20}") int maxPerPass,
-                              @Value("${helix.portfolio.cbs-delivery.max-answer-bytes:262144}") int maxAnswerBytes) {
+                              @Value("${helix.portfolio.cbs-delivery.max-answer-bytes:262144}") int maxAnswerBytes,
+                              com.helix.common.ingest.IngestionGuard guard, CbsAckConnector ackConnector) {
         this.deliveries = deliveries;
         this.attempts = attempts;
         this.registry = registry;
@@ -135,6 +138,8 @@ public class CbsDeliveryService {
         this.tx = new TransactionTemplate(txm);
         this.maxPerPass = Math.max(1, maxPerPass);
         this.maxAnswerBytes = Math.max(1024, maxAnswerBytes);
+        this.guard = guard;
+        this.ackConnector = ackConnector;
     }
 
     // ================================================================== the pass
@@ -320,9 +325,9 @@ public class CbsDeliveryService {
 
     /** In a short transaction: lock first, re-read, decide HELD / BATCH_CHANGED, or lease the row and build the post. */
     private Object claim(long deliveryId, CbsEndpointRegistry.Entry entry) {
-        CbsDelivery head = deliveries.findById(deliveryId).orElse(null);
-        if (head == null) return "GONE";
-        keyedLock.lock(LOCK, head.getEndpointCode() + "|" + head.getIdempotencyKey());
+        String lockKey = deliveries.lockKeyOf(deliveryId).orElse(null);
+        if (lockKey == null) return "GONE";
+        keyedLock.lock(LOCK, lockKey);
         CbsDelivery d = deliveries.findById(deliveryId).orElse(null);
         if (d == null) return "GONE";
         if (!PENDING.equals(d.getStatus()) && !HELD.equals(d.getStatus())) return d.getStatus();
@@ -403,8 +408,7 @@ public class CbsDeliveryService {
     /** In a short transaction: classify the answer, apply the status table, append the attempt row, audit. */
     private String mark(Claim c, int httpStatus, byte[] body, boolean truncated, String transportFailure,
                         Long evidenceId, String quarantined, String responseSha) {
-        CbsDelivery head = deliveries.findById(c.deliveryId()).orElseThrow();
-        keyedLock.lock(LOCK, head.getEndpointCode() + "|" + head.getIdempotencyKey());
+        keyedLock.lock(LOCK, deliveries.lockKeyOf(c.deliveryId()).orElseThrow());
         CbsDelivery d = deliveries.findById(c.deliveryId()).orElseThrow();
         Instant now = Instant.now();
         Verdict v;
@@ -574,6 +578,153 @@ public class CbsDeliveryService {
         if (NOTICE_STATES.contains(d.getStatus()) && !d.getStatus().equals(prior)) recordNotice(d, attemptNo);
     }
 
+    // ================================================================== Q4: the asynchronous acknowledgement
+
+    /** The guard-key namespace of an acknowledgement: {@code CBS_ACK/<endpointCode>/<envelope idempotencyKey>}. */
+    public static final String ACK_KEY_PREFIX = "CBS_ACK/";
+
+    /**
+     * Q4: the CBS's asynchronous acknowledgement through the canonical ingest. The caller must be the endpoint's own
+     * {@code ackPrincipal} API client; the raw body is stored as evidence BEFORE anything of it is applied; a replay
+     * of the envelope key returns the prior result. Lock order: {@code ingest} (the guard) then {@code cbs-delivery}.
+     */
+    @SuppressWarnings("unchecked")
+    public com.helix.common.ingest.Ingestion.Result ingestAck(byte[] rawBody, String actor) {
+        if (actor == null || actor.isBlank()) {
+            throw ApiException.badRequest("X-Actor (the core banking system's API client) is required");
+        }
+        String who = actor.strip();
+        // only an API client delivers an acknowledgement (a person, system.* or AI is refused before anything is kept)
+        if (!com.helix.common.actor.PrincipalKind.isApiClient(who)) {
+            throw ApiException.forbiddenAutonomy("A CBS acknowledgement is delivered only by the core banking "
+                    + "system's API client; '" + who + "' is not an API client");
+        }
+        if (rawBody == null || rawBody.length == 0) throw ApiException.badRequest("an acknowledgement envelope is required");
+        // evidence first: the bytes as sent, before anything of them is read; nothing of a quarantined one is applied
+        StoredDocument ev = dms.storeAsService("CbsAcknowledgement", who,
+                "cbs-ack-" + sha256(rawBody).substring(0, 16) + ".json", "application/json", rawBody, PRINCIPAL);
+        String quarantined = dms.notServedBecause(ev.getId());
+        if (quarantined != null) {
+            audit.system(PRINCIPAL, "CBS_ACK_QUARANTINED", "CbsAcknowledgement", String.valueOf(ev.getId()),
+                    "A CBS acknowledgement from " + who + " was quarantined (" + quarantined + "); nothing of it was "
+                            + "read or applied", Map.of("deliveredBy", who, "evidenceDocumentId", ev.getId()));
+            throw ApiException.conflict("CBS_ACK_QUARANTINED: the acknowledgement was stored as evidence (document "
+                    + ev.getId() + ") and quarantined by the document integrity check (" + quarantined
+                    + "); nothing of it was read or applied");
+        }
+        Map<String, Object> env;
+        try {
+            env = mapper.readValue(rawBody, Map.class);
+        } catch (Exception e) {
+            throw ApiException.badRequest("the acknowledgement is not a JSON envelope (kept as evidence, document "
+                    + ev.getId() + ")");
+        }
+        if (env == null) throw ApiException.badRequest("an acknowledgement envelope is required");
+        Object src = env.get("source");
+        if (src != null && !"CORE_BANKING".equals(String.valueOf(src))) {
+            throw ApiException.badRequest("a CBS acknowledgement is source CORE_BANKING, not " + src);
+        }
+        if (!com.helix.common.ingest.Canonical.CbsAcknowledgement.PAYLOAD_VERSION.equals(env.get("payloadVersion"))) {
+            throw ApiException.badRequest("payloadVersion must be "
+                    + com.helix.common.ingest.Canonical.CbsAcknowledgement.PAYLOAD_VERSION);
+        }
+        Object envKey = env.get("idempotencyKey");
+        if (!(envKey instanceof String ek) || ek.isBlank()) {
+            throw ApiException.badRequest("idempotencyKey (the acknowledgement's own key) is required");
+        }
+        if (!(env.get("payload") instanceof Map<?, ?> rawPayload)) {
+            throw ApiException.badRequest("payload is required (a " + ACK_CONTRACT + " object)");
+        }
+        var prov = com.helix.common.ingest.Ingestion.Provenance.of(com.helix.common.ingest.SourceSystem.CORE_BANKING,
+                env.get("vendor") == null ? null : String.valueOf(env.get("vendor")), ek.strip(),
+                String.valueOf(env.get("payloadVersion")));
+        com.helix.common.ingest.Canonical.CbsAcknowledgement ack =
+                ackConnector.map((Map<String, Object>) rawPayload, prov);
+        String guardKey = ACK_KEY_PREFIX + ack.endpointCode() + "/" + ek.strip();
+        if (guardKey.length() > 200) {
+            throw ApiException.badRequest("the acknowledgement key CBS_ACK/<endpointCode>/<idempotencyKey> is "
+                    + guardKey.length() + " characters; at most 200 are accepted");
+        }
+        // the caller: the endpoint's own acknowledging client, and nobody else
+        Map<String, CbsEndpointRegistry.Entry> reg;
+        try {
+            reg = registry.readStrict();
+        } catch (RuntimeException e) {
+            throw new ApiException(org.springframework.http.HttpStatus.BAD_GATEWAY, "The CBS_ENDPOINT records could "
+                    + "not be read, so the acknowledgement was not applied: " + UpstreamErrors.reason(e));
+        }
+        CbsEndpointRegistry.Entry entry = reg.get(ack.endpointCode());
+        CbsEndpointPolicy policy = entry == null ? null : entry.policy();
+        if (policy == null || !policy.async() || !who.equals(policy.ackPrincipal())) {
+            throw ApiException.forbiddenAutonomy("'" + who + "' is not the acknowledging client of an ASYNC CBS "
+                    + "endpoint '" + ack.endpointCode() + "'");
+        }
+        final Long evidenceId = ev.getId();
+        String status = tx.execute(st -> {
+            var again = guard.priorIngestion(com.helix.common.ingest.SourceSystem.CORE_BANKING, guardKey);
+            if (again.isPresent()) return null;
+            String lockKey = deliveries.lockKeyOf(ack.deliveryId()).orElse(null);
+            if (lockKey == null || !lockKey.startsWith(ack.endpointCode() + "|")) {
+                throw ApiException.notFound("CBS_ACK_UNKNOWN_DELIVERY: no delivery " + ack.deliveryId()
+                        + " to CBS endpoint " + ack.endpointCode() + " (the acknowledgement is kept as evidence, "
+                        + "document " + evidenceId + "; nothing was applied)");
+            }
+            keyedLock.lock(LOCK, lockKey);
+            CbsDelivery d = deliveries.findById(ack.deliveryId()).orElseThrow();
+            if (TERMINAL.contains(d.getStatus())) {
+                throw ApiException.conflict("CBS_ACK_ALREADY_TERMINAL: delivery " + d.getId() + " is already "
+                        + d.getStatus() + "; the acknowledgement was kept as evidence (document " + evidenceId
+                        + ") and not applied");
+            }
+            if (!AWAITING_ACK.equals(d.getStatus())) {
+                throw ApiException.conflict("CBS_ACK_NOT_AWAITING: delivery " + d.getId() + " is " + d.getStatus()
+                        + ", not AWAITING_ACK; the acknowledgement was kept as evidence (document " + evidenceId
+                        + ") and not applied");
+            }
+            if (!d.getIdempotencyKey().equals(ack.idempotencyKey())) {
+                throw ApiException.conflict("CBS_ACK_KEY_MISMATCH: the acknowledgement echoes batch key '"
+                        + ack.idempotencyKey() + "', but delivery " + d.getId() + " carried '" + d.getIdempotencyKey()
+                        + "'; nothing was applied");
+            }
+            Integer rc = jdbc.queryForObject("select record_count from export_batches where id = ?", Integer.class,
+                    d.getExportBatchId());
+            String errorsJson;
+            try {
+                errorsJson = ack.errors() == null ? null : cut(mapper.writeValueAsString(ack.errors()), 20000);
+            } catch (Exception e) {
+                errorsJson = null;
+            }
+            Parsed parsed = new Parsed(ack.status(), ack.cbsReference(), ack.idempotencyKey(), ack.recordsAccepted(),
+                    ack.recordsRejected(), errorsJson);
+            Instant now = Instant.now();
+            Verdict v = classifyParsed(d, true, rc == null ? 0 : rc, parsed, true);
+            applyVerdict(d, policy, v, now, d.getAttempts());
+            guard.record(com.helix.common.ingest.SourceSystem.CORE_BANKING, guardKey, "CbsDelivery:" + d.getId(),
+                    "CBS acknowledgement " + ack.status() + " of delivery " + d.getId() + " -> " + d.getStatus());
+            Map<String, Object> detail = new LinkedHashMap<>();
+            detail.put("endpoint", d.getEndpointCode());
+            detail.put("idempotencyKey", d.getIdempotencyKey());
+            detail.put("ackKey", guardKey);
+            detail.put("ackStatus", ack.status());
+            detail.put("status", d.getStatus());
+            detail.put("deliveredBy", who);
+            detail.put("evidenceDocumentId", evidenceId);
+            audit.system(PRINCIPAL, "CBS_ACK_INGESTED", "CbsDelivery", String.valueOf(d.getId()),
+                    "CBS acknowledgement " + ack.status() + " of delivery " + d.getId() + " from " + who + ": "
+                            + d.getStatus() + " (" + v.reason() + ")", detail);
+            if (TERMINAL.contains(d.getStatus())) terminalAudit(d, v.reason());
+            return d.getStatus();
+        });
+        if (status == null) {
+            var p2 = guard.priorIngestion(com.helix.common.ingest.SourceSystem.CORE_BANKING, guardKey);
+            return com.helix.common.ingest.Ingestion.Result.duplicate(com.helix.common.ingest.SourceSystem.CORE_BANKING,
+                    guardKey, p2.map(com.helix.common.ingest.IngestionRecord::getCanonicalRef).orElse(null));
+        }
+        return com.helix.common.ingest.Ingestion.Result.accepted(com.helix.common.ingest.SourceSystem.CORE_BANKING,
+                guardKey, "CbsDelivery:" + ack.deliveryId(), "delivery " + ack.deliveryId() + " is " + status,
+                List.of());
+    }
+
     private void terminalAudit(CbsDelivery d, String reason) {
         Map<String, Object> detail = new LinkedHashMap<>();
         detail.put("endpoint", d.getEndpointCode());
@@ -616,8 +767,8 @@ public class CbsDeliveryService {
         requireOperate(who);
         String why = cut(reason.strip(), 2000);
         tx.executeWithoutResult(st -> {
-            CbsDelivery head = deliveries.findById(id).orElseThrow(() -> ApiException.notFound("No CBS delivery " + id));
-            keyedLock.lock(LOCK, head.getEndpointCode() + "|" + head.getIdempotencyKey());
+            keyedLock.lock(LOCK, deliveries.lockKeyOf(id)
+                    .orElseThrow(() -> ApiException.notFound("No CBS delivery " + id)));
             CbsDelivery d = deliveries.findById(id).orElseThrow();
             if (!REQUEUEABLE.contains(d.getStatus())) {
                 throw ApiException.conflict("CBS_DELIVERY_NOT_REQUEUEABLE: delivery " + id + " is " + d.getStatus()

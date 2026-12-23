@@ -32,6 +32,10 @@ Sections:
      history kept; reads need cbs-delivery-operate
   9. concurrency: two concurrent run-now passes give one row and one post
  10. coverage states: ACKED, ENDPOINT_DISABLED, BEFORE_DELIVER_FROM, NOT_GENERATED, NOT_YET_ENQUEUED
+ 12. Q4 the asynchronous acknowledgement: an ASYNC endpoint's RECEIVED rows AWAITING_ACK with the deadline; X-Actor
+     400; a person, system.* or another API client 403; closed payload 400; unknown delivery 404 (evidence kept); an
+     echo mismatch 409; an EICAR acknowledgement quarantined 409; the right client's ACK applies; a replay is a
+     duplicate; terminal 409; NACK and DISCREPANT through the ingest; CBS_ACK_INGESTED SYSTEM
  11. the safety contract: exposures, ECL rows, limit trees, collaterals and every export envelope byte-identical; every
      ExportBatch still GENERATED; CBS_* events SYSTEM, the requeue HUMAN
 
@@ -65,6 +69,10 @@ EXCLUDED = ("description", "owner", "location", "insurerName", "counterpartyName
 QUOTED = ("collateralType", "currency", "marketValue", "valuationDate", "valuationSource", "haircut",
           "perfectionStatus", "perfectionDate", "chargeRanking", "priorChargeStatus", "registryAssetId",
           "instrumentRef", "instrumentQuantity", "insurancePolicyRef", "insuranceExpiry")
+
+
+_DROP = object()
+EICAR_JSON = r"X5O!P%@AP[4\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*"
 
 
 class Abort(Exception):
@@ -571,6 +579,102 @@ def run(stack, stub, outside):
     st, r = p_call("GET", "/api/cbs/coverage", actor="rm.user")
     check("10g coverage needs cbs-delivery-operate (403)", st == 403, f"{st}")
 
+    # ------------------------------------------------------------------ 12. Q4: the asynchronous acknowledgement
+    print("\n== 12. Q4: an ASYNC endpoint and the acknowledgement through the canonical ingest ==")
+    ACKER = "apiclient.cbs-acker"
+    stub.set_mode(by_endpoint={"CBS_ASYNC": "RECEIVED"})
+    endpoint("CBS_ASYNC", payload(stub.base + "/cbs/async", "127.0.0.1", feeds=FEEDS, ackMode="ASYNC",
+                                  ackPrincipal=ACKER, ackTimeoutHours=24))
+    run_now()
+    arows = {r["feed"]: r for r in deliveries(endpoint="CBS_ASYNC")}
+    check("12a every feed posted to the ASYNC endpoint is AWAITING_ACK after its RECEIVED answer",
+          sorted(arows) == sorted(FEEDS) and all(r["status"] == "AWAITING_ACK" for r in arows.values()),
+          H.canon([(f, r["status"]) for f, r in arows.items()]))
+    counts = {b[1]: b[3] for b in all_batches_db()}
+    lim_row, col_row, gl_row = (arows[f] for f in FEEDS)
+    d_lim = delivery(lim_row["id"])
+    check("12a ...with its ack deadline recorded and not yet overdue", d_lim.get("ackOverdueAt")
+          and d_lim.get("ackOverdue") is False, H.canon({k: d_lim.get(k) for k in ("ackOverdueAt", "ackOverdue")}))
+
+    def ack_env(key, row_, **over):
+        pl = {"endpointCode": "CBS_ASYNC", "deliveryId": row_["id"], "idempotencyKey": row_["idempotencyKey"],
+              "status": "ACK", "cbsReference": "CBS-ASYNC-" + str(row_["id"]),
+              "recordsAccepted": counts[row_["idempotencyKey"]], "recordsRejected": 0}
+        pl.update(over)
+        return {"source": "CORE_BANKING", "vendor": "stub-cbs", "idempotencyKey": key,
+                "payloadVersion": "helix.cbs.ack/1", "payload": {k: v for k, v in pl.items() if v is not _DROP}}
+
+    def ack(body, actor=ACKER):
+        return p_call("POST", "/api/cbs/acknowledgements/ingest/core-banking", body, actor=actor)
+
+    snap = H.canon(delivery(lim_row["id"]))
+    st, r = ack(ack_env("ACK-L1", lim_row), actor=None)
+    check("12b an acknowledgement without X-Actor is 400", st == 400, f"{st} {r}")
+    for who in ("loan.ops", "system.cbs-acker", "apiclient.someone-else"):
+        st, r = ack(ack_env("ACK-L1", lim_row), actor=who)
+        check(f"12c an acknowledgement from {who} (not the endpoint's ackPrincipal) is 403", st == 403, f"{st} {r}")
+    for label, body in (("an unknown payload key", ack_env("ACK-L1", lim_row, extra=1)),
+                        ("a status other than ACK / NACK", ack_env("ACK-L1", lim_row, status="RECEIVED")),
+                        ("no deliveryId", ack_env("ACK-L1", lim_row, deliveryId=_DROP)),
+                        ("the wrong payloadVersion", {**ack_env("ACK-L1", lim_row), "payloadVersion": "v1"}),
+                        ("a key over 200 characters", ack_env("K" * 200, lim_row))):
+        st, r = ack(body)
+        check(f"12d {label} is 400", st == 400, f"{st} {str(r)[:200]}")
+    st, r = ack(ack_env("ACK-U1", lim_row, deliveryId=99999999))
+    doc = None
+    import re as _re
+    m = _re.search(r"document (\d+)", str(r))
+    if m:
+        doc = m.group(1)
+    st_m, meta = H.call(por, "GET", f"/api/documents/{doc}/meta", actor=OPS) if doc else (0, None)
+    check("12e an unknown delivery is 404 CBS_ACK_UNKNOWN_DELIVERY, the acknowledgement kept as evidence",
+          st == 404 and "CBS_ACK_UNKNOWN_DELIVERY" in str(r) and st_m == 200, f"{st} {str(r)[:200]} meta {st_m}")
+    st, r = ack(ack_env("ACK-M1", lim_row, idempotencyKey="CORE_BANKING:LIMIT_SANCTION:1999-01-01"))
+    check("12f an echo of another batch key is 409 CBS_ACK_KEY_MISMATCH", st == 409
+          and "CBS_ACK_KEY_MISMATCH" in str(r), f"{st} {str(r)[:200]}")
+    # the bytes as a CBS might send them: the EICAR signature is not valid JSON, and the scan runs BEFORE any parse
+    import urllib.request as _ur
+    import urllib.error as _ue
+    raw = (EICAR_JSON + " " + json.dumps(ack_env("ACK-E1", lim_row))).encode()
+    req = _ur.Request(por + "/api/cbs/acknowledgements/ingest/core-banking", data=raw, method="POST",
+                      headers={"Content-Type": "application/json", "X-Actor": ACKER})
+    try:
+        with _ur.urlopen(req, timeout=60) as resp:
+            st, r = resp.status, resp.read().decode()
+    except _ue.HTTPError as e:
+        st, r = e.code, e.read().decode()
+    check("12g an acknowledgement carrying the EICAR signature is 409 CBS_ACK_QUARANTINED, nothing applied",
+          st == 409 and "CBS_ACK_QUARANTINED" in str(r), f"{st} {str(r)[:200]}")
+    check("12h after every refusal the delivery is unchanged (still AWAITING_ACK)", H.canon(delivery(lim_row["id"]))
+          == snap, "")
+    st, r = ack(ack_env("ACK-L1", lim_row))
+    d = delivery(lim_row["id"])
+    check("12i the endpoint's own client's ACK applies: ACKED with the CBS reference, accepted as a fresh ingestion",
+          st == 200 and r.get("accepted") and not r.get("duplicate") and d["status"] == "ACKED"
+          and d.get("cbsReference") == "CBS-ASYNC-" + str(lim_row["id"]), f"{st} {r} {d['status']}")
+    st, r2 = ack(ack_env("ACK-L1", lim_row))
+    check("12j a replay of the same acknowledgement key returns the prior result (duplicate), nothing applied twice",
+          st == 200 and r2.get("duplicate") and r2.get("canonicalRef") == r.get("canonicalRef"), f"{st} {r2}")
+    st, r = ack(ack_env("ACK-L2", lim_row))
+    check("12k an acknowledgement of a delivery already terminal is 409 CBS_ACK_ALREADY_TERMINAL", st == 409
+          and "CBS_ACK_ALREADY_TERMINAL" in str(r), f"{st} {str(r)[:200]}")
+    st, r = ack(ack_env("ACK-C1", col_row, status="NACK", recordsAccepted=0,
+                        errors=[{"code": "E-COLL", "message": "unknown registry id"}]))
+    d = delivery(col_row["id"])
+    check("12l a NACK through the ingest is NACKED with its errors kept", st == 200 and d["status"] == "NACKED"
+          and "E-COLL" in (d.get("errors") or ""), f"{st} {d['status']}")
+    n = counts[gl_row["idempotencyKey"]]
+    st, r = ack(ack_env("ACK-G1", gl_row, recordsAccepted=n + 5))
+    d = delivery(gl_row["id"])
+    check("12m an ACK whose counts do not reconcile is DISCREPANT through the ingest too", st == 200
+          and d["status"] == "DISCREPANT", f"{st} {d['status']}")
+    ev = H.audit(stack, "portfolio", "CbsDelivery", str(lim_row["id"]))
+    ing = [e for e in ev if e.get("eventType") == "CBS_ACK_INGESTED"]
+    check("12n CBS_ACK_INGESTED is SYSTEM, once, naming the acknowledging client and its evidence document",
+          len(ing) == 1 and ing[0].get("actorType") == "SYSTEM" and ACKER in json.dumps(ing[0])
+          and "evidenceDocumentId" in json.dumps(ing[0]), H.canon(ing)[:400])
+    C.async_rows = list(arows.values())
+
     # ------------------------------------------------------------------ 11. the safety contract
     print("\n== 11. the safety contract ==")
     AFTER = record_state()
@@ -582,7 +686,7 @@ def run(stack, stub, outside):
           after_batches == BATCHES_BEFORE and all(b[2] == "GENERATED" for b in after_batches),
           f"{len(after_batches)} vs {len(BATCHES_BEFORE)}")
     sys_bad = []
-    for r in main + list(row.values()):
+    for r in main + list(row.values()) + list(getattr(C, "async_rows", [])):
         for e in H.audit(stack, "portfolio", "CbsDelivery", str(r["id"])):
             t = e.get("eventType") or ""
             if t.startswith("CBS_") and t != "CBS_DELIVERY_REQUEUED" and e.get("actorType") != "SYSTEM":

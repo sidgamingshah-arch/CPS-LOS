@@ -45,6 +45,16 @@ public class CbsDeliveryController {
         return service.get(id, actor);
     }
 
+    /**
+     * Q4: the CBS's asynchronous acknowledgement (a canonical CORE_BANKING envelope, payload {@code helix.cbs.ack/1}).
+     * The body is read raw, so the evidence stored is the bytes the CBS sent.
+     */
+    @PostMapping(value = "/acknowledgements/ingest/core-banking", consumes = "application/json")
+    public com.helix.common.ingest.Ingestion.Result acknowledge(@RequestBody byte[] body,
+                                                               @RequestHeader(value = "X-Actor", required = false) String actor) {
+        return service.ingestAck(body, actor);
+    }
+
     @PostMapping("/deliveries/{id}/requeue")
     public Map<String, Object> requeue(@PathVariable long id, @RequestBody(required = false) Map<String, Object> body,
                                        @RequestHeader(value = "X-Actor", required = false) String actor) {
