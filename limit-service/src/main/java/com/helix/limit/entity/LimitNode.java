@@ -108,6 +108,17 @@ public class LimitNode {
     /** When the node was released; NULL until released. */
     private Instant releasedAt;
 
+    /** Theme Q A2: when the line was CLOSED by a cancellation; NULL while open. */
+    private Instant closedAt;
+
+    /** Theme Q A2: the person who approved the cancellation that CLOSED this line; NULL while open. */
+    @Column(length = 120)
+    private String closedBy;
+
+    /** Theme Q A2: the cancellation (LCN-<id>) or facility closure (FCL-<id>) that CLOSED this line; NULL while open. */
+    @Column(length = 60)
+    private String closureRef;
+
     /** Whether this node still awaits its release (built SANCTIONED and never released). */
     public boolean awaitingRelease() {
         return Boolean.TRUE.equals(releaseRequired) && releasedAt == null;

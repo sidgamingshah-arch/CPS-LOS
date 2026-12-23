@@ -39,6 +39,22 @@ public enum ProtectedAction {
     /** Write-off proposal — approval is rank-checked against the DoA authority, not this set. */
     COLLECTIONS_WRITEOFF_PROPOSE("collections-writeoff-propose",
             Set.of("COLLECTIONS_OPS", "COLLECTIONS_HEAD", "CREDIT_OPS")),
+    /** Theme Q: propose a facility's repayment schedule of record (a DRAFT version; maker). */
+    SERVICING_SCHEDULE_PROPOSE("servicing-schedule-propose", Set.of("LOAN_OPS", "CREDIT_OPS")),
+    /** Theme Q: confirm or reject a DRAFT schedule version (checker; never its proposer). */
+    SERVICING_SCHEDULE_CONFIRM("servicing-schedule-confirm", Set.of("LOAN_OPS", "CREDIT_OPS")),
+    /** Theme Q: request a deterministic settlement quote on a facility (append-only, pinned). */
+    SETTLEMENT_QUOTE("settlement-quote", Set.of("LOAN_OPS", "CREDIT_OPS", "RM")),
+    /** Theme Q: request a facility's closure (maker; every readiness check must pass). */
+    FACILITY_CLOSURE_REQUEST("facility-closure-request", Set.of("LOAN_OPS", "CREDIT_OPS", "CAD_OPS")),
+    /** Theme Q: approve or reject a facility closure (checker; never its requester). */
+    FACILITY_CLOSURE_APPROVE("facility-closure-approve", Set.of("CAD_HEAD", "CREDIT_ADMIN", "CREDIT_HEAD")),
+    /** Theme Q: request the cancellation of an undrawn facility limit line (maker). */
+    LIMIT_CANCEL_REQUEST("limit-cancel-request", Set.of("CREDIT_OPS", "CAD_OPS")),
+    /** Theme Q: approve or reject a limit cancellation (checker; never its requester). */
+    LIMIT_CANCEL_APPROVE("limit-cancel-approve", Set.of("CAD_HEAD", "CREDIT_ADMIN", "CREDIT_HEAD")),
+    /** Theme Q: link a new facility to the facilities its restructure closes (a take-out). */
+    RESTRUCTURE_LINK("restructure-link", Set.of("RM", "CREDIT_OPS")),
     /** Execute a saved or inline ad-hoc report — read-only over the book. */
     REPORT_RUN("report-run",
             Set.of("RM", "CREDIT_OPS", "CREDIT_OFFICER", "CREDIT_HEAD", "RM_HEAD",

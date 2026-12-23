@@ -2411,6 +2411,56 @@ export const amendments = {
   history: (ref: string) => call<any[]>(`/decision/api/amendments/${ref}`, "GET"),
 };
 
+// ---- Theme Q servicing: schedule of record, simulator, closure, limit cancel, settlement, restructure links ----
+const svc = (ref: string, fac: string) =>
+  `/decision/api/servicing/${encodeURIComponent(ref)}/facilities/${encodeURIComponent(fac)}`;
+const simQuery = (params: Record<string, string | number | undefined | null>) => {
+  const q = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) if (v != null && String(v).trim() !== "") q.set(k, String(v));
+  return q.toString();
+};
+export const servicing = {
+  status: (ref: string) => call<any>(`/decision/api/servicing/${encodeURIComponent(ref)}`, "GET"),
+  simulate: (params: Record<string, string | number | undefined | null>) =>
+    call<any>(`/decision/api/servicing/simulate?${simQuery(params)}`, "GET"),
+  simulatePrintHtml: (params: Record<string, string | number | undefined | null>, actor: string) =>
+    fetchText(`/decision/api/servicing/simulate/print?${simQuery(params)}`, actor),
+  schedules: (ref: string, fac: string) => call<any[]>(`${svc(ref, fac)}/schedules`, "GET"),
+  scheduleOfRecord: (ref: string, fac: string) => call<any>(`${svc(ref, fac)}/schedule-of-record`, "GET"),
+  proposeSchedule: (ref: string, fac: string, body: any, actor: string) =>
+    call<any>(`${svc(ref, fac)}/schedules`, "POST", body, actor),
+  confirmSchedule: (id: number, actor: string) =>
+    call<any>(`/decision/api/servicing/schedules/${id}/confirm`, "POST", {}, actor),
+  rejectSchedule: (id: number, reason: string, actor: string) =>
+    call<any>(`/decision/api/servicing/schedules/${id}/reject`, "POST", { reason }, actor),
+  closureReadiness: (ref: string, fac: string) => call<any>(`${svc(ref, fac)}/closure-readiness`, "GET"),
+  closures: (ref: string) => call<any[]>(`/decision/api/servicing/${encodeURIComponent(ref)}/closures`, "GET"),
+  requestClosure: (ref: string, fac: string, body: { reason: string; note?: string }, actor: string) =>
+    call<any>(`${svc(ref, fac)}/closure`, "POST", body, actor),
+  approveClosure: (id: number, reason: string | undefined, actor: string) =>
+    call<any>(`/decision/api/servicing/closures/${id}/approve`, "POST", { reason }, actor),
+  rejectClosure: (id: number, reason: string, actor: string) =>
+    call<any>(`/decision/api/servicing/closures/${id}/reject`, "POST", { reason }, actor),
+  limitCancellations: (ref: string) =>
+    call<any[]>(`/limits/api/limits/cancellations?applicationRef=${encodeURIComponent(ref)}`, "GET"),
+  requestLimitCancel: (ref: string, fac: string, reason: string, actor: string) =>
+    call<any>("/limits/api/limits/cancellations", "POST", { applicationRef: ref, facilityRef: fac, reason }, actor),
+  approveLimitCancel: (id: number, reason: string | undefined, actor: string) =>
+    call<any>(`/limits/api/limits/cancellations/${id}/approve`, "POST", { reason }, actor),
+  rejectLimitCancel: (id: number, reason: string, actor: string) =>
+    call<any>(`/limits/api/limits/cancellations/${id}/reject`, "POST", { reason }, actor),
+  settlementQuotes: (ref: string, fac: string) => call<any[]>(`${svc(ref, fac)}/settlement-quotes`, "GET"),
+  quoteSettlement: (ref: string, fac: string, settlementDate: string | undefined, actor: string) =>
+    call<any>(`${svc(ref, fac)}/settlement-quotes`, "POST", { settlementDate: settlementDate || undefined }, actor),
+  replayQuote: (id: number) => call<any>(`/decision/api/servicing/settlement-quotes/${id}/replay`, "GET"),
+  quotePrintHtml: (id: number, actor: string) =>
+    fetchText(`/decision/api/servicing/settlement-quotes/${id}/print`, actor),
+  servicingAmendments: (ref: string, fac: string) => call<any[]>(`${svc(ref, fac)}/amendments`, "GET"),
+  proposeServicingAmendment: (ref: string, fac: string,
+                              body: { type: string; reasonCode: string; reason?: string; terms: any }, actor: string) =>
+    call<any>(`${svc(ref, fac)}/amendments`, "POST", body, actor),
+};
+
 // ---- client planning template (CPT) ----
 export const cpt = {
   generate: (ref: string, body: any, actor: string) =>

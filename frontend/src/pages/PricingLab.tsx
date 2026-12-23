@@ -28,6 +28,7 @@ import {
 import { FtpSentence } from "./engine-trace";
 import { PeerBenchmark } from "../PeerBenchmark";
 import { IslamicContractPanel } from "./IslamicContractPanel";
+import { RepaymentSimulatorFold } from "./RepaymentSimulator";
 
 interface PricingException {
   id: number;
@@ -200,6 +201,7 @@ function PricingBody({ dealRef, deal, focusExc }: { dealRef: string; deal: any; 
       {pricing && <TwoApproaches pricing={pricing} dealRef={dealRef} deal={deal} sum={sum} />}
       <OptimiserCard dealRef={dealRef} pricing={pricing} ccy={ccy} />
       <Concessions dealRef={dealRef} focusExc={focusExc} exceptionsQ={exceptionsQ} />
+      <RepaymentSimulatorFold dealRef={dealRef} />
     </>
   );
 }

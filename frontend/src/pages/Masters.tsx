@@ -62,6 +62,7 @@ const TYPES: MasterType[] = [
   { key: "COVENANT_LIBRARY", label: "Covenant library", family: "Facilities, Collateral & Covenants" },
   { key: "CHARGE_AGENCY", label: "Charge agencies", family: "Facilities, Collateral & Covenants" },
   { key: "VALUATION_AGENCY", label: "Valuation agencies", family: "Facilities, Collateral & Covenants" },
+  { key: "SERVICING_POLICY", label: "Servicing policy", family: "Facilities, Collateral & Covenants" },
 
   { key: CP_MASTER, label: "CP templates (pre-disbursement conditions)", family: "Documents, CAD & CAM" },
   { key: "CHECKLIST_MASTER", label: "Documentation checklist", family: "Documents, CAD & CAM" },

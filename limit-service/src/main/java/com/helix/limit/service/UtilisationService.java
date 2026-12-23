@@ -223,6 +223,12 @@ public class UtilisationService {
             }
         }
 
+        // Theme Q A2: nothing books against a CLOSED (cancelled) line — not a release, not an override. After the
+        // idempotency replay, so a replay of an earlier booking still answers.
+        if (LimitService.STATUS_CLOSED.equals(n.getStatus())) {
+            throw ApiException.conflict("LIMIT_CLOSED: limit line " + n.getReference() + " is CLOSED"
+                    + (n.getClosureRef() == null ? "" : " (" + n.getClosureRef() + ")") + " — nothing books against it");
+        }
         if ("UTILISE".equals(action) || "RESERVE".equals(action)) {
             // Hard stops that override cannot bypass.
             if (!"ACTIVE".equals(n.getStatus())) {

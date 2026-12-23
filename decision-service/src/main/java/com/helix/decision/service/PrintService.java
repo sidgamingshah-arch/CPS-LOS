@@ -230,6 +230,81 @@ public class PrintService {
         body.append("</ul>");
     }
 
+    // ------------------------------------------------------------- servicing (BDB week 4, Theme Q)
+
+    /**
+     * The print page of a repayment SIMULATION: headed "REPAYMENT SIMULATION — NOT A SCHEDULE OF RECORD, NOT AN OFFER",
+     * with every input and its source, then the rows. Every value is escaped; the nonce CSP stays the first element of
+     * the head ({@link #standalone}). Writes nothing — no audit event, as the simulator itself writes none.
+     */
+    public ResponseEntity<String> repaymentSimulation(Map<String, String> inputs, Map<String, String> totals,
+                                                      List<List<String>> rows) {
+        String gov = chip("det", "DETERMINISTIC &middot; SIMULATION &middot; NO MODEL CALL")
+                + chip("det", "NOT A SCHEDULE OF RECORD");
+        StringBuilder meta = new StringBuilder();
+        meta.append("<div class=\"note\">This is a simulation on the figures shown. It is not a schedule of record and"
+                + " not an offer: a schedule of record is stated only on the outstanding principal and the accepted"
+                + " price of record, proposed and confirmed by two people.</div>");
+        StringBuilder body = new StringBuilder();
+        body.append("<h2>REPAYMENT SIMULATION — NOT A SCHEDULE OF RECORD, NOT AN OFFER</h2>");
+        kvTable(body, "Inputs", inputs);
+        kvTable(body, "Totals", totals);
+        rowsTable(body, rows);
+        return htmlResponse(standalone("Repayment simulation", gov, meta.toString(),
+                "ENTERED FIGURES &rarr; ONE DETERMINISTIC ENGINE &rarr; A SIMULATION ONLY", body.toString()));
+    }
+
+    private void kvTable(StringBuilder body, String title, Map<String, String> kv) {
+        if (kv == null || kv.isEmpty()) return;
+        body.append("<h2>").append(attr(title)).append("</h2><table class=\"kv\"><tbody>");
+        kv.forEach((k, v) -> body.append("<tr><td>").append(attr(k)).append("</td><td>").append(attr(v))
+                .append("</td></tr>"));
+        body.append("</tbody></table>");
+    }
+
+    /** Rows of a schedule: the first row is the header. */
+    private void rowsTable(StringBuilder body, List<List<String>> rows) {
+        if (rows == null || rows.isEmpty()) return;
+        body.append("<h2>Rows</h2><table><thead><tr>");
+        for (String h : rows.get(0)) body.append("<th>").append(attr(h)).append("</th>");
+        body.append("</tr></thead><tbody>");
+        for (List<String> r : rows.subList(1, rows.size())) {
+            body.append("<tr>");
+            for (String c : r) body.append("<td>").append(attr(c)).append("</td>");
+            body.append("</tr>");
+        }
+        body.append("</tbody></table>");
+    }
+
+    /**
+     * Theme Q A3: the print page of a SETTLEMENT QUOTE, headed "SETTLEMENT QUOTE — FOR &lt;date&gt;, NOT A CLOSURE",
+     * with its figures and pins. Every value is escaped; the nonce CSP stays the first element of the head
+     * ({@link #standalone}). Audited {@code SETTLEMENT_QUOTE_RENDERED}, as the indicative quote's print is.
+     */
+    public ResponseEntity<String> settlementQuote(String quoteRef, String settlementDate, Map<String, String> figures,
+                                                  Map<String, String> pins, String quotedBy, String quotedAt,
+                                                  String actor) {
+        String gov = chip("det", "DETERMINISTIC &middot; SETTLEMENT QUOTE &middot; NO MODEL CALL")
+                + chip("det", "NOT A CLOSURE");
+        StringBuilder meta = new StringBuilder();
+        metaRow(meta, "Quote", quoteRef);
+        metaRow(meta, "Quoted by", quotedBy);
+        metaRow(meta, "Quoted at", quotedAt);
+        meta.append("<div class=\"note\">This quote states what settles the facility on the date shown, on the schedule"
+                + " of record and the ledger as they stood when it was given. It is not a closure: the payment is"
+                + " recorded as a repayment, and the facility closes only when two people approve its closure.</div>");
+        StringBuilder body = new StringBuilder();
+        body.append("<h2>SETTLEMENT QUOTE — FOR ").append(attr(settlementDate)).append(", NOT A CLOSURE</h2>");
+        kvTable(body, "Figures", figures);
+        kvTable(body, "Pinned to", pins);
+        audit.human(actor, "SETTLEMENT_QUOTE_RENDERED", "SettlementQuote", quoteRef,
+                "Rendered settlement quote %s to print/PDF view".formatted(quoteRef),
+                Map.of("rendering", true, "notAClosure", true));
+        return htmlResponse(standalone("Settlement quote " + quoteRef, gov, meta.toString(),
+                "SCHEDULE OF RECORD + LEDGER &rarr; ONE DETERMINISTIC QUOTE &rarr; A REPAYMENT, THEN A CLOSURE",
+                body.toString()));
+    }
+
     /** Escapes a value for text or an attribute (quotes too). */
     private String attr(String s) {
         return escape(s).replace("\"", "&quot;").replace("'", "&#39;");
