@@ -22,7 +22,10 @@ Runs on a PRIVATE stack (scripts/_islamic_fixture.py over _ai_safety_harness.Sta
     and a request without the parameter (and the all-domains read) do not; an unscoped domain is byte-identical;
   - an Islamic FACILITY_TYPE value (literal or alias) without jurisdictions is 400 ISLAMIC_TYPE_UNSCOPED, at submit and
     at approve; a malformed jurisdictions list is 400 on any domain;
-  - a channel's intake of an Islamic type is refused (the unscoped reader never sees a scoped value).
+  - a channel's intake of an Islamic type is refused (the unscoped reader never sees a scoped value);
+  - an alias of an Islamic contract over a FACILITY_TYPE value approved unscoped before it is 400 ISLAMIC_TYPE_UNSCOPED,
+    at submit and at approve; with such an alias in force anyway (planted), the unscoped readers (the code-value read
+    and a channel's intake) skip the value.
 
 Run:  python3 scripts/e2e_islamic_vocabulary.py        (needs the jars: mvn -DskipTests clean package)
 """
@@ -41,6 +44,7 @@ from _islamic_fixture import (BH, SCHOLARS, msg, g, must, verdict, convene, opin
 R = H.Results()
 ALIAS = "COMMODITY_MURABAHA"
 ALIAS2 = "ISLAMIC_WINDOW_SALE"
+ALIAS3 = "BANK_DEFERRED_SALE"
 CHANNEL_CLIENT = "apiclient.e2e-islamic-intake"
 
 
@@ -220,6 +224,40 @@ def run():
         check("[T1c] a channel's intake of MURABAHA in BH-CBB is refused: the scoped value is not in the channel's "
               "FACILITY_TYPE list (400)", st_p == 200 and st == 400 and "MURABAHA" in msg(b)
               and "FACILITY_TYPE" in msg(b), f"policy {st_p} {msg(b_p)[:200]}; {st} {msg(b)[:300]}")
+
+        print("\n-- [T1c] an Islamic alias over a value approved unscoped before it (review e-governance-4) --")
+        cv_now = active_payload("CODE_VALUE", "FACILITY_TYPE")
+        with_late = copy.deepcopy(cv_now)
+        with_late["values"].append({"code": ALIAS3, "label": "Bank deferred sale"})
+        st, b = master("CODE_VALUE", "FACILITY_TYPE", with_late)
+        check(f"[T1c] an unscoped value {ALIAS3} that no alias makes Islamic yet is approved (maker-checker)",
+              st == 200, f"{st} {msg(b)[:300]}")
+        reg_now = active_payload("FACILITY_TYPE_REGISTRY", "default")
+        late_alias = copy.deepcopy(reg_now)
+        late_alias.setdefault("aliases", {})[ALIAS3] = "MURABAHA"
+        refused_both("FACILITY_TYPE_REGISTRY", "default", late_alias, reg_now, "ISLAMIC_TYPE_UNSCOPED", "T1c")
+        # Defence in depth: the alias PLANTED into the active registry (past the validator, as a deployment from before
+        # the fix could hold it). The unscoped readers then skip the value: it is Islamic under the live vocabulary.
+        st_r, reg_rec = g("GET", "/config/api/masters/FACILITY_TYPE_REGISTRY/default", actor=None)
+        set_master_payload(reg_rec["id"], late_alias)
+        invalidate(stack)
+        _, late_none, _ = codes("FACILITY_TYPE")
+        _, late_in, _ = codes("FACILITY_TYPE", "IN-RBI")
+        env2 = copy.deepcopy(env)
+        env2["idempotencyKey"] = f"ISL2-{F.SUF}"
+        env2["payload"]["customer"]["legalName"] = f"Channel Deferred Sale {F.SUF} W.L.L."
+        env2["payload"]["facilityType"] = ALIAS3
+        st_i, b_i = H.call(stack.url("origination"), "POST", "/api/intake/applications", env2, actor=CHANNEL_CLIENT)
+        set_master_payload(reg_rec["id"], reg_now)
+        invalidate(stack)
+        check(f"[T1c] with the alias {ALIAS3} -> MURABAHA in force (planted), the unscoped value is offered nowhere: not "
+              "without the parameter, not in IN-RBI", ALIAS3 not in late_none and ALIAS3 not in late_in
+              and with_late["values"][0]["code"] in late_none, f"{late_none} / {late_in}")
+        check("[T1c] ...and a channel's intake of it is refused: not in the channel's FACILITY_TYPE list (400)",
+              st_i == 400 and ALIAS3 in msg(b_i) and "FACILITY_TYPE" in msg(b_i), f"{st_i} {msg(b_i)[:300]}")
+        _, back, _ = codes("FACILITY_TYPE")
+        check(f"[T1c] ...the registry restored, {ALIAS3} is a plain unscoped value again", ALIAS3 in back, str(back))
+        master("CODE_VALUE", "FACILITY_TYPE", cv_now)
 
         print("\n-- [T1b] config-service stopped (the last section) --")
         lit = F.islamic_deal("VocabLiteral")
