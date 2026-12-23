@@ -324,7 +324,7 @@ Run the drill quarterly; record the time from crash to the first successful writ
   | test-only switches (notice failure arming, Sharia opinion pause, cassette store) | helix-common `LifecycleNoticeService`, decision `ShariaOpinionTestPause`, helix-common `CassetteStore` | none | none | SAFE: off unless a suite's private boot sets them; never set in a deployment (`deploy/aws` lint C8) |
   | a prepared protected-export copy | helix-common `ProtectedExportService` | `helix.dms.protected-export.ttl-seconds` (600 s) | none | KNOWN GAP: the prepared copy is in one JVM, so its GET can land on another instance and 404; the per-person / per-instance caps are per instance. Follow-up: a per-service store (migrations `.320` on both lines) |
   | the built-in CAPTCHA key and spent answers | helix-common `BuiltinCaptchaVerifier` | `helix.portal.captcha.ttl-seconds` (600 s) | none | KNOWN GAP: a per-process key, so a challenge issued by one instance fails on another, and the spent-answer set is per instance. Shipped `none`; the same follow-up as above |
-  | the built-in modules' SQLite stores | FinExtract, AI CAM, Auto-scoring | none | none | SINGLE-INSTANCE-GUARDED: one task (`deploy/aws` D5) and `docker/module_single_writer.py` refuses a second writer on the store (exit 75 `MODULE_STORE_HELD`, F5) |
+  | the built-in modules' SQLite stores | FinExtract, AI CAM, Auto-scoring | none | none | SINGLE-INSTANCE-GUARDED: one task (`deploy/aws` D5) and `docker/module_single_writer.py` refuses a second writer on the store (exit 75 `MODULE_STORE_HELD`; a lock error that is not contention exits 71 `MODULE_STORE_LOCK_UNSUPPORTED`, F5) |
 
 * **Documents on the filesystem store** (`HELIX_DATA_DIR`) are per instance: run more than one instance only with the
   S3 store (`helix.dms.store=s3`) or a shared volume. The recorded-provider cassette directory is test-only.
@@ -340,6 +340,9 @@ Run the drill quarterly; record the time from crash to the first successful writ
   Every module image starts under `docker/module_single_writer.py` (F5): it holds an exclusive lock on the store's
   `.helix-single-writer.lock` for the life of the module and execs the module as the same process; a second instance
   on the same store waits 180 s (a crashed task's lock lease), then exits 75 with `MODULE_STORE_HELD` without starting.
+  Only a held lock (EACCES / EAGAIN) is waited for: any other lock error (ENOLCK: no lock manager; EINVAL / EOPNOTSUPP:
+  a file system without POSIX locks; EIO) exits 71 at once with `MODULE_STORE_LOCK_UNSUPPORTED` naming the error, and
+  the module does not start either; the store belongs on a file system that serves POSIX locks.
   Whether EFS honours that lock across hosts is not proven here (owner question).
 * **Lock granularity**: the limit ledger is partitioned by tree, obligor, reference and country cap (ENG-04, §4):
   different trees of different obligors run in parallel. What still serialises: every draw on one tree (its root is one

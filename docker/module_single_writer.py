@@ -11,19 +11,24 @@ the guard that makes a second one refuse instead of corrupting:
 It takes an exclusive POSIX lock (fcntl.lockf) on <store>/.helix-single-writer.lock, keeps the descriptor
 inheritable, and exec()s the command: the module runs as the SAME process id (it receives SIGTERM directly) and holds
 the lock for as long as it lives, across any further exec (a POSIX lock is released only when its last descriptor
-closes, and an inheritable descriptor survives exec). While another process holds the lock it polls until the wait
-ends (it covers the lease of a crashed task's lock on a network file system), then exits 75 (EX_TEMPFAIL) with
-MODULE_STORE_HELD and never runs the command.
+closes, and an inheritable descriptor survives exec). While another process holds the lock (EACCES / EAGAIN) it polls
+until the wait ends (it covers the lease of a crashed task's lock on a network file system), then exits 75
+(EX_TEMPFAIL) with MODULE_STORE_HELD and never runs the command. Any other error taking the lock (ENOLCK: no lock
+manager; EINVAL / EOPNOTSUPP: a file system without POSIX locks; EIO) is not contention: it exits at once, 71
+(EX_OSERR), with MODULE_STORE_LOCK_UNSUPPORTED naming the error, and never runs the command either.
 
 Standard library only. Whether a network file system honours the lock across hosts is not proven here.
 """
 import argparse
+import errno
 import fcntl
 import os
 import sys
 import time
 
 EX_TEMPFAIL = 75
+EX_OSERR = 71
+HELD = (errno.EACCES, errno.EAGAIN)   # what lockf answers while another process holds the lock
 LOCK_NAME = ".helix-single-writer.lock"
 
 
@@ -47,7 +52,14 @@ def main(argv=None):
         try:
             fcntl.lockf(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             break
-        except OSError:
+        except OSError as e:
+            if e.errno not in HELD:
+                name = errno.errorcode.get(e.errno, "?")
+                print(f"MODULE_STORE_LOCK_UNSUPPORTED: the lock on {path} could not be taken: {e.strerror} (errno "
+                      f"{e.errno}, {name}); this is not another instance holding the store. Put the store on a file "
+                      "system that serves POSIX locks (docs/DEPLOYMENT-HA-DR.md §8)", file=sys.stderr, flush=True)
+                os.close(fd)
+                return EX_OSERR
             if time.monotonic() >= deadline:
                 print(f"MODULE_STORE_HELD: another instance holds {a.store}; one instance per module store "
                       "(docs/DEPLOYMENT-HA-DR.md §8)", file=sys.stderr, flush=True)
