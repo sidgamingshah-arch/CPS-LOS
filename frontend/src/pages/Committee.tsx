@@ -8,7 +8,7 @@ import {
   StatusChip, useAction, useAsync, type AsyncResult, type Col,
 } from "../ui";
 import PrecedentsCard from "./PrecedentsCard";
-import { DecisionOutcome, outcomeLabel } from "./DecisionOutcome";
+import { DecisionOutcome, outcomeLabel, decideBody } from "./DecisionOutcome";
 import { decideConsequence } from "./gate-consequence";
 import { ExposureNormsTable } from "./ExposureNorms";
 
@@ -216,8 +216,7 @@ function Room({ reference, deal, d, reloadDecision }: { reference: string; deal:
                   ["Voter", <span className="ref">{actor}</span>],
                 ]} />
               }
-              onDecide={(o) => decision.decide(reference,
-                { outcome: o.outcome, role: d.requiredAuthority, rationale: o.rationale, conditions: o.conditions }, actor)} />
+              onDecide={(o) => decision.decide(reference, decideBody(o, d.requiredAuthority), actor)} />
           </div>
         </Card>
       )}
