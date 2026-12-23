@@ -11,10 +11,10 @@ so nothing moves on any deployment until people approve a record or sign a pack.
 |---|---|---|
 | COLLATERAL_REGISTER feed | portfolio `ExportService.generateCollateral`, `ExportController` `POST /api/exports/collateral`, `DownstreamFeedClient` (two origination reads), helix-common `Export.CollateralLineRecord` | `CORE_BANKING` / `COLLATERAL_REGISTER`, key `CORE_BANKING:COLLATERAL_REGISTER:<asOf>`. The booked book, each exposure's collaterals quoted verbatim from origination's `GET /api/applications/{ref}/collaterals` (the facilities read only maps `facilityId` → reference: FACILITY / DEAL_LEVEL / UNRESOLVED). No free text (`description`, `owner`, `location`, `insurerName`, `counterpartyName`, climate / confirmation fields). A null currency stays null. Any read failure, a 404 included, is 502 with no batch. X-Actor required (400). Idempotent per day; the eight older feeds unchanged. |
 | `CBS` egress channel | helix-common `LlmEgressPolicy` (`Channel { LLM, OCR, SCAN, DATA, CBS }`, boot `helix.llm.egress.cbs-allowed-hosts` / `HELIX_CBS_EGRESS_ALLOWED_HOSTS`, loopback; compatibility constructor kept), config `LlmEgressAllowlistValidator` (the coordinator's three byte-identical lines + class comment) | Separate from DATA: approving a host for one never opens the other. |
-| `CBS_ENDPOINT` schema | helix-common `export/CbsEndpointPolicy`, called last in config `MasterController.gate()` (submit, bulk, approval) and again by portfolio `CbsEndpointRegistry` on every read | Closed payload (an unknown key 400): key `[A-Z0-9_]{1,40}`; https, or plain http only to `localhost`, `::1` or an IPv4 literal in 127/8; no userinfo / query / fragment; **no host ending in a dot** (review fix); `host` = the endpoint's host in lower case; `feeds` a non-empty, duplicate-free subset of the three CBS feeds; `enabled` + `deliverFromAsOf` required; `ackMode` SYNC / ASYNC (ASYNC needs `ackPrincipal` `apiclient.<id>` + `ackTimeoutHours` 1–168, SYNC refuses both); `timeoutMs` 500–30000, `maxAttempts` 1–50, `backoffBaseSeconds` 5–3600; `purpose`, `owner`. A record failing it on read is HELD, never sent. |
-| Delivery outbox (Q2) | portfolio `com.helix.portfolio.cbs` (`CbsDeliveryService`, `CbsDeliverySweep`, `CbsHttp`, `CbsEndpointRegistry`, `CbsDelivery`, `CbsDeliveryAttempt`), V1.280 | `cbs-delivery-sweep` (ScheduledSweepRunner, `portfolio.cbs-delivery-sweep`, 60 s, ≤ 20 posts a pass): strict registry read (outage = `CBS_REGISTRY_UNAVAILABLE`, nothing sent); one row per (endpoint, batch key) under `KeyedLock("cbs-delivery", …)` + unique index; the sha256 pinned over the stored `export_batches.envelope` text verbatim; claim / post with no transaction open / mark; headers `Idempotency-Key`, `X-Helix-Contract: helix.cbs.delivery/1`, `X-Helix-Payload-Sha256`, `X-Helix-Endpoint`; redirects never followed; bounded answer read; every answer stored as DMS evidence and checked for quarantine BEFORE it is parsed; the brief's status table exactly (ACKED / PARTIAL / DISCREPANT / NACKED / AWAITING_ACK + `ackOverdue` / PENDING with doubling backoff capped at 6 h → FAILED / REFUSED for 3xx and 4xx / HELD for egress or record refusals / ANSWER_QUARANTINED / BATCH_CHANGED). `GET /api/cbs/coverage?asOf=` (NOT_CONFIGURED, ENDPOINT_DISABLED, BEFORE_DELIVER_FROM, NOT_GENERATED, NOT_YET_ENQUEUED or the row's status), `GET /api/cbs/deliveries[?status=&endpoint=]`, `/{id}` with attempts and evidence ids, `POST /{id}/requeue {reason}` (person, `cbs-delivery-operate`, from REFUSED / FAILED / ANSWER_QUARANTINED only, history kept, `CBS_DELIVERY_REQUEUED` HUMAN). Audit `CBS_DELIVERY_ENQUEUED` / `_ATTEMPTED` / one per terminal status, `CBS_EGRESS_REFUSED`, all SYSTEM. |
+| `CBS_ENDPOINT` schema | helix-common `export/CbsEndpointPolicy`, called last in config `MasterController.gate()` (submit, bulk, approval) and again by portfolio `CbsEndpointRegistry` on every read | Closed payload (an unknown key 400): key `[A-Z0-9_]{1,40}`; https, or plain http only to `localhost`, `::1` or an IPv4 literal in 127/8; no userinfo / query / fragment; **no host ending in a dot** (review fix); `host` = the endpoint's host in lower case; `feeds` a non-empty, duplicate-free subset of the three CBS feeds; `enabled` + `deliverFromAsOf` required; `ackMode` SYNC / ASYNC (ASYNC needs `ackPrincipal` `apiclient.<id>` + `ackTimeoutHours` 1–168, SYNC refuses both); `timeoutMs` 500–30000, `maxAttempts` 1–50, `backoffBaseSeconds` 5–3600; `purpose`, `owner`. A record failing it on read is HELD, never sent. **A CBS endpoint is one global record** (integration fix): a jurisdiction is 400 at submit, bulk and approval (`CbsEndpointPolicy.requireGlobal`, called by config `MasterDataService.submit` / `approve`), and two ACTIVE rows of one code, or one on a jurisdiction, read `RECORD_AMBIGUOUS` (none used, every delivery of the code HELD). |
+| Delivery outbox (Q2) | portfolio `com.helix.portfolio.cbs` (`CbsDeliveryService`, `CbsDeliverySweep`, `CbsHttp`, `CbsEndpointRegistry`, `CbsDelivery`, `CbsDeliveryAttempt`), V1.280 | `cbs-delivery-sweep` (ScheduledSweepRunner, `portfolio.cbs-delivery-sweep`, 60 s, ≤ 20 posts a pass): strict registry read (outage = `CBS_REGISTRY_UNAVAILABLE`, nothing sent); one row per (endpoint, batch key) under `KeyedLock("cbs-delivery", …)` + unique index; the sha256 pinned over the stored `export_batches.envelope` text verbatim; claim / post with no transaction open / mark (integration fixes: the claim writes the attempt row `IN_FLIGHT` and re-reads `deliverFromAsOf`, holding an earlier batch `BEFORE_DELIVER_FROM`; the first claim after an expired lease records an unanswered post `OUTCOME_UNKNOWN` and posts the same key again, `FAILED` at `maxAttempts`; the mark re-reads its row and never overwrites a status set meanwhile — `LATE` / already decided, `statusUnchanged: true`); headers `Idempotency-Key`, `X-Helix-Contract: helix.cbs.delivery/1`, `X-Helix-Payload-Sha256`, `X-Helix-Endpoint`; redirects never followed; bounded answer read; every answer stored as DMS evidence and checked for quarantine BEFORE it is parsed; the brief's status table exactly (ACKED / PARTIAL / DISCREPANT / NACKED / AWAITING_ACK + `ackOverdue` / PENDING with doubling backoff capped at 6 h → FAILED / REFUSED for 3xx and 4xx / HELD for egress or record refusals / ANSWER_QUARANTINED / BATCH_CHANGED). `GET /api/cbs/coverage?asOf=` (NOT_CONFIGURED, ENDPOINT_DISABLED, BEFORE_DELIVER_FROM, NOT_GENERATED, NOT_YET_ENQUEUED or the row's status), `GET /api/cbs/deliveries[?status=&endpoint=]`, `/{id}` with attempts and evidence ids, `POST /{id}/requeue {reason}` (person, `cbs-delivery-operate`, from REFUSED / FAILED / ANSWER_QUARANTINED, or AWAITING_ACK past its acknowledgement deadline (integration fix), history kept, `CBS_DELIVERY_REQUEUED` HUMAN). Audit `CBS_DELIVERY_ENQUEUED` / `_ATTEMPTED` / one per terminal status, `CBS_EGRESS_REFUSED`, all SYSTEM. |
 | `cbs-delivery-operate` | helix-common `ProtectedAction` (LOAN_OPS, CREDIT_ADMIN), after `EXTERNAL_DATA_QUOTA_OVERRIDE` | Reads and requeue. |
-| Asynchronous acknowledgement (Q4) | `POST /portfolio/api/cbs/acknowledgements/ingest/core-banking`, `CbsAckConnector`, helix-common `Canonical.CbsAcknowledgement` | Canonical envelope, source CORE_BANKING. The caller must be an API client that is some ASYNC endpoint's `ackPrincipal` BEFORE any byte is stored (403 otherwise, nothing kept); a body over `max-ack-bytes` (256 KiB) is 413; the raw bytes stored as evidence first (quarantined 409 `CBS_ACK_QUARANTINED`); guard key `CBS_ACK/<endpoint>/<key>` (≤ 200 chars, replay = prior result); 404 unknown delivery, 409 terminal / not awaiting / key mismatch; then the same status table, `CBS_ACK_INGESTED` SYSTEM. Lock order ingest → cbs-delivery. |
+| Asynchronous acknowledgement (Q4) | `POST /portfolio/api/cbs/acknowledgements/ingest/core-banking`, `CbsAckConnector`, helix-common `Canonical.CbsAcknowledgement` | Canonical envelope, source CORE_BANKING. The caller must be an API client that is some ASYNC endpoint's `ackPrincipal` BEFORE any byte is stored (403 otherwise, nothing kept); a body over `max-ack-bytes` (256 KiB) is 413; the raw bytes stored as evidence first (quarantined 409 `CBS_ACK_QUARANTINED`); guard key `CBS_ACK/<endpoint>/<key>` (≤ 200 chars, replay = prior result); the named endpoint's own `ackPrincipal` (403); 404 unknown delivery (or another endpoint's), 409 terminal / never posted (`CBS_ACK_NOT_AWAITING`) / key mismatch; applied to AWAITING_ACK **or to a PENDING / HELD row already posted** (integration fix: an ack may overtake the mark of its RECEIVED answer, or follow a post that timed out here); then the same status table, the ack as the delivery's next attempt row with its evidence id and sha256, `CBS_ACK_INGESTED` SYSTEM. Lock order ingest → cbs-delivery. |
 | `NPA_STAGING` pack (Q3) | helix-common `provisioning/NpaStagingSchema` (`helix.npa-staging/1`), config `ConfigService` draft (400) / sign-off (409) blocks, `RulePackSeeder` (`rbi_npa_staging_v1` IN-RBI, AE-CBUAE, BH-CBB lines, UNSIGNED), portfolio `StagingRules`, `PortfolioUpstreamClient.stagingPack`, `EclEngine`, `PortfolioService`, `PortfolioDashboardService` | Every key required, closed, integers only, the brief's orderings, master-scale grades (stage lists disjoint), strict `IracClass` / `EclStage`. Engine lanes: 404 → the PROVISIONING keys verbatim (`PROVISIONING_KEYS`); a valid pack → its rules (`NPA_STAGING` + code / version); outage → keys, WARN, `NPA_STAGING_UNREADABLE`; a pack in force that fails the schema → saved run 409 `NPA_STAGING_INVALID`, transient reads on the keys. `computeEcl`, `summary()`, `exposures()`, `eclPreview` / dashboard all pass the staging rules. Legacy path byte-identical; the row gains only the pins. |
 | ECL run pin | `ecl_results.staging_basis / staging_pack_code / staging_pack_version` (V1.281, nullable), `GET /portfolio/api/portfolio/exposures/{ref}/ecl/history` | A row before V1.281 reads "not recorded". |
 | Staging Impact Preview (Q5) | portfolio `StagingPreviewService`, `GET /api/provisioning/staging/preview?packCode=&version=`; config `StagingPreviewClient` (`config.staging-preview`), `RulePackSignoffService.previewAck`, `ConfigService.previewAckRefusals` | Read-only, no model call: every booked exposure of the pack's jurisdiction under the rules in force and under the candidate; moved stage / IRAC / SMA / band; ECL / IRAC / reported deltas per currency; capped at 500 with `truncated`; **`incomplete` + `upstreamOutages` when a restructure read failed** (review fix). The model-risk sign-off of an inactive NPA_STAGING is 409 until that signer recorded the ack; config re-reads the preview server-side outside any transaction and stores its sha256; a truncated preview is 409 `PREVIEW_TRUNCATED`, an incomplete one 409 `PREVIEW_INCOMPLETE`. |
@@ -22,7 +22,7 @@ so nothing moves on any deployment until people approve a record or sign a pack.
 | `CBS_DELIVERY_FAILED` notice (Q6) | config `CbsWritebackSeeder` `@Order(31)` (absent-only: the email template + `NOTIFICATION_ROUTE` to LOAN_OPS, no applicant leg); portfolio `LifecycleNoticeService.record` on FAILED, REFUSED, NACKED, PARTIAL, DISCREPANT, ANSWER_QUARANTINED | Dedupe `cbs:<deliveryId>:<status>:<attempts>`. |
 | Airgap / posture | `scripts/airgap_check.py` (`EGRESS_CBS`, `LIVE_CBS_ENDPOINT` on enabled records), `scripts/e2e_airgap_check.py` (set's first line + a planted failure), `docs/DEPLOYMENT-AIR-GAPPED.md` §1 row | Superset assertions only. |
 | Docs | `docs/INTEGRATIONS.md` `### 2f.` + canonical row; `docs/DEPLOYMENT-HA-DR.md` §4 invariant row, §4 human-gate row (requeue), §7 sweep row; `docs/HTTP-CLIENT-INVENTORY.md` regenerated (`portfolio.cbs-delivery`, `config.staging-preview`) | |
-| Suites | `scripts/e2e_cbs_writeback.py`, `scripts/e2e_npa_staging_pack.py`, `scripts/cbs_stub.py` (standard library, OS-assigned port; ACK, NACK, PARTIAL, DISCREPANT, RECEIVED, echo mismatch, 500×n, 400, 302, slow, EICAR, oversized), registered after `e2e_account_conduct` | Both on private stacks. |
+| Suites | `scripts/e2e_cbs_writeback.py`, `scripts/e2e_npa_staging_pack.py`, `scripts/cbs_stub.py` (standard library, OS-assigned port; ACK, NACK, PARTIAL, DISCREPANT, RECEIVED, echo mismatch, 500×n, 400, 302, slow, EICAR, oversized; integration fixes add GARBLED (an HTML 200), BADSTATUS, NOCOUNTS and SLOWRECV), registered after `e2e_account_conduct` | Both on private stacks. |
 
 ## 2. Commits
 | Commit | Subject |
@@ -36,7 +36,11 @@ so nothing moves on any deployment until people approve a record or sign a pack.
 | `c4ef4a0` | Review fixes (first session): authorise and bound a CBS acknowledgement before keeping it; loopback is an IP literal |
 | `0eba4f2` | Test honesty (first session): probe previews for every governed cut; discriminating checks |
 | `681d1cc` | Independent review fixes (this session): an incomplete staging preview cannot be acknowledged; no trailing-dot host |
-| this commit | the handoff |
+| `80ae2142`, `dc27a595` | the handoff |
+| `d01fc39a` | Integration review fixes: CBS outbox ack race, attempt rows, cut-off and global records |
+| `7f8c673a` | Integration review fixes: the CBS write-back suite proves the ack race, cut-off and outage paths |
+| `2f60b284` | Integration review fixes: the NPA staging suite exercises the restructure floor, the notch rule and the transient reads |
+| the docs commit | Integration review fixes: §2f, HA-DR §4 and this hand-off ("Integration review fixes" below) |
 
 ## 3. Migrations
 | Service | SQLite | PostgreSQL twin |
@@ -113,6 +117,16 @@ a config outage fail-soft and labelled*; MIS, the collections cut and the GL acc
     `helix.portfolio.staging-preview.max-exposures` 500, `helix.staging-preview.base-url` (→ `PORTFOLIO_SERVICE_URL`,
     default `http://localhost:8086`), `helix.llm.egress.cbs-allowed-hosts`.
 19. No `PromptNormaliser.PREFIXES` line: delivery ids are numeric.
+20. (Integration fix.) An acknowledgement that arrives while its delivery is PENDING / HELD after a post is applied at
+    once, under the row's lock; the mark that follows only completes its own attempt row. There is no "close" act for an
+    overdue AWAITING_ACK row: closing it would state an outcome nobody evidenced. It stays visible (`ackOverdue` on the
+    delivery and its coverage line) until the CBS acknowledges it or a person requeues it (the same key and bytes; the
+    CBS de-duplicates on `Idempotency-Key`).
+21. (Integration fix.) The acknowledgement's bytes stay under DMS subject `CbsAcknowledgement/<client>`: they are stored
+    before anything of them is read, so before the delivery they name is known. The delivery's own read reaches them
+    through the acknowledgement's attempt row (evidence id, sha256) and `CBS_ACK_INGESTED` on `CbsDelivery/<id>`.
+22. (Integration fix.) A `CBS_ENDPOINT` names no jurisdiction; a second line of one code is never resolved by picking
+    one, it holds the code (`RECORD_AMBIGUOUS`) until people remove the extra line.
 
 ## 7. What was cut, and what must follow (Q7, follow-ups only; nothing stubbed)
 1. **CBS delivery panel (UI).** Scope: a Loan Ops screen over `/portfolio/api/cbs/coverage`, `/deliveries`, `/{id}` and
@@ -133,6 +147,12 @@ a config outage fail-soft and labelled*; MIS, the collections cut and the GL acc
    signing-key custody decided by the owner; never on the CBS channel.
 7. **`NPA_STAGING` in `frontend/src/pages/RulePacks.tsx` `TYPES`** (with AUTO_DECISION_POLICY and ASSESSMENT_METHOD);
    signing goes through the API today.
+8. **The restructure floor in the transient reads** (found while fixing the review, behaviour from before Theme Q and
+   unchanged): `PortfolioService.summary()`, `exposures()` and `PortfolioDashboardService` call the engine with no
+   restructure context, so a restructured IN-RBI exposure is listed, summed and bucketed unfloored while its saved run
+   is floored. Scope: read the collections context (fail-soft, labelled) in those three reads. Acceptance: on the seed
+   only a restructured exposure's transient figures change, and they equal its saved run (`e2e_npa_staging_pack` §5
+   then compares that exposure with its saved run instead of its own earlier transient read).
 
 ## 8. Open questions for the owner (answer-changing only)
 1. Confirm a separate `CBS` channel rather than DATA.
@@ -153,31 +173,116 @@ a config outage fail-soft and labelled*; MIS, the collections cut and the GL acc
     kept as evidence even when refused?
 
 ## 9. Proposed CLAUDE.md text
-Add to "Conventions and footguns":
+Exact text, complete as of the integration review fixes. Add to "Conventions and footguns", after the account-conduct
+(D2) entry:
 
 - **The core banking system is written to only through the CBS outbox, only for an approved endpoint, and only on the
-  CBS channel** (Theme Q, portfolio `cbs/`, portfolio V1.280). Two keys, each maker-checker: an APPROVED, `enabled`
-  `CBS_ENDPOINT` record (helix-common `CbsEndpointPolicy`, closed; run by `MasterController.gate()` and again on every
-  read — a record failing it is HELD) and its exact host on the `CBS` egress channel (`HELIX_CBS_EGRESS_ALLOWED_HOSTS`, or
-  an `LLM_EGRESS_ALLOWLIST` record naming CBS; a DATA approval never opens CBS). No record ships: delivery is OFF, and
-  `deliverFromAsOf` keeps an enabled endpoint from being flooded with history. The `cbs-delivery-sweep` enqueues one
-  `cbs_deliveries` row per (endpoint, batch key) under `KeyedLock("cbs-delivery", …)`, pins the sha256 of the stored
-  `export_batches.envelope` text verbatim and posts those bytes with no transaction open, redirects never followed;
-  every answer is DMS evidence checked for quarantine before it is parsed. A batch is never dropped: the coverage read
-  `GET /portfolio/api/cbs/coverage` states every endpoint × feed. 4xx / 3xx REFUSED and FAILED / ANSWER_QUARANTINED are
-  requeued only by a person holding `cbs-delivery-operate` with a reason; NACKED is terminal. An ASYNC acknowledgement
-  arrives only through `POST /portfolio/api/cbs/acknowledgements/ingest/core-banking`, from the endpoint's own
-  `ackPrincipal`, authorised and size-capped before any byte is kept. Nothing on this path writes an exposure, ECL row,
-  limit, collateral, export batch or status (`e2e_cbs_writeback`).
+  CBS channel** (Theme Q, portfolio `cbs/`, portfolio V1.280, `docs/INTEGRATIONS.md` §2f).
+  - **Two keys**, each maker-checker: an APPROVED, `enabled` `CBS_ENDPOINT` record (helix-common `CbsEndpointPolicy`,
+    closed; run by `MasterController.gate()` at submit, bulk and approval and again on every read — a record failing it
+    is HELD) and its exact host on the `CBS` egress channel (`HELIX_CBS_EGRESS_ALLOWED_HOSTS`, or an
+    `LLM_EGRESS_ALLOWLIST` record naming CBS; a DATA approval never opens CBS). A CBS endpoint is ONE global record: a
+    jurisdiction is 400 (`CbsEndpointPolicy.requireGlobal`), and two ACTIVE lines of one code, or one on a jurisdiction,
+    read `RECORD_AMBIGUOUS` and hold every delivery of the code. No record ships: delivery is OFF.
+  - **The cut-off.** `deliverFromAsOf` keeps an enabled endpoint from being flooded with history; it is re-read at every
+    claim, so moving it later HOLDS a batch already queued (`BEFORE_DELIVER_FROM`) and moving it back releases it.
+  - **The outbox.** The `cbs-delivery-sweep` reads the records strictly (an outage is `CBS_REGISTRY_UNAVAILABLE`,
+    nothing sent, no row changed), enqueues one `cbs_deliveries` row per (endpoint, batch key) under
+    `KeyedLock("cbs-delivery", …)`, pins the sha256 of the stored `export_batches.envelope` text verbatim and posts
+    those bytes with no transaction open, redirects never followed. The claim writes the attempt row `IN_FLIGHT` and
+    leases the row; the mark re-reads it and never overwrites a status set meanwhile (`LATE` / already decided,
+    `statusUnchanged`); a post whose answer was never recorded is `OUTCOME_UNKNOWN` at the first claim after the lease,
+    then posted again with the same `Idempotency-Key`. Every answer is DMS evidence checked for quarantine before it is
+    parsed.
+  - **Never a silent drop.** `GET /portfolio/api/cbs/coverage` states every endpoint × feed. REFUSED (3xx / 4xx),
+    FAILED, ANSWER_QUARANTINED and an AWAITING_ACK past its deadline (`ackOverdue`) are requeued only by a named person
+    holding `cbs-delivery-operate`, with a reason; NACKED is terminal. There is no close act.
+  - **The acknowledgement.** An ASYNC acknowledgement arrives only through
+    `POST /portfolio/api/cbs/acknowledgements/ingest/core-banking`, from the named endpoint's own `ackPrincipal`,
+    authorised and size-capped before any byte is kept. It applies to an AWAITING_ACK row or to a PENDING / HELD row
+    already posted (it may overtake the mark of its RECEIVED answer), and is the delivery's next attempt row with its
+    evidence.
+  - Nothing on this path writes an exposure, ECL row, limit, collateral, export batch or status (`e2e_cbs_writeback`).
+    The outbox's two-instance PostgreSQL proof is a follow-up in `e2e_postgres_profile`.
 - **NPA staging cuts are the `NPA_STAGING` pack, pinned on every ECL run** (Theme Q, helix-common `NpaStagingSchema`,
-  portfolio V1.281). With no pack in force the engine reads the PROVISIONING keys exactly as before (`PROVISIONING_KEYS`);
-  a valid pack in force stages on its rules (`NPA_STAGING` + code / version on the row); an outage is labelled
+  portfolio V1.281). With no pack in force the engine reads the PROVISIONING keys exactly as before
+  (`PROVISIONING_KEYS`). A valid pack in force stages on its rules, in the saved run (`NPA_STAGING` + code / version on
+  the row) and in the transient reads (the exposures list, the summary, the dashboard; these pass no restructure
+  context, so a restructured exposure reads unfloored there). An outage is labelled
   `NPA_STAGING_UNREADABLE`; an invalid pack in force refuses the saved run 409 `NPA_STAGING_INVALID`. The seeded v1s are
   UNSIGNED. The model-risk sign-off of an inactive version is 409 until that signer recorded the Staging Impact Preview
   (`GET /portfolio/api/provisioning/staging/preview`; a truncated or incomplete preview is refused). While one is in
-  force, a PROVISIONING draft or sign-off moving a flat staging key is refused. A new staging cut goes in the pack's
-  schema, never in `EclEngine` (`e2e_npa_staging_pack`).
+  force, a PROVISIONING draft or sign-off moving a flat staging key is refused `STAGING_OVERLAP`. A new staging cut goes
+  in the pack's schema, never in `EclEngine`, with a probe preview in `e2e_npa_staging_pack` that moves it away from the
+  old literal.
 
-Add to the services table, portfolio row: "**core-banking write-back** `/api/exports/collateral` + `/api/cbs/**` (Theme Q:
-the CBS delivery outbox, coverage, requeue, asynchronous acknowledgement) and the **Staging Impact Preview**
-`/api/provisioning/staging/preview`".
+Add to the services table, portfolio row, after "the memo's `cps.account_conduct` section)": ", **core-banking
+write-back** `/api/exports/collateral` + `/api/cbs/**` (Theme Q: the CBS delivery outbox, coverage, requeue, the
+asynchronous acknowledgement) and the **Staging Impact Preview** `/api/provisioning/staging/preview`".
+
+
+## Integration review fixes
+Nineteen findings from the week-4 integration review of lane b (`fix-args-b`, all CONFIRMED), fixed on `w4fx-b`. No
+migration was needed (no column added: the attempt row's outcome is a free-text column, IN_FLIGHT / OUTCOME_UNKNOWN /
+LATE are new values in it). Commits: `d01fc39a` (backend), `7f8c673a` (the CBS suite and stub), `2f60b284` (the NPA suite),
+the docs commit (docs and this section).
+
+| Finding | Fix | Proved by |
+|---|---|---|
+| b-correctness-1 (medium): an ASYNC ack arriving while the row is still PENDING (it overtook the mark of the RECEIVED answer, or followed a post that timed out here) was refused `CBS_ACK_NOT_AWAITING` and lost | `ingestAck` accepts AWAITING_ACK, or PENDING / HELD with at least one attempt row, under the row's lock; `mark` re-reads its attempt row and, when the status is no longer PENDING, only completes its own row ("already decided", `statusUnchanged: true`, no terminal audit). An overdue AWAITING_ACK is recovered by a named person's requeue (X-Actor 400, SERVICE 403, `cbs-delivery-operate`, audited HUMAN with the status and deadline it came from); decision 20 says why there is no close act | `e2e_cbs_writeback` 12o / 12p (the stub's `SLOWRECV:4000` holds the RECEIVED answer; the ACK lands first; the mark leaves ACKED), 12q (a timed-out post, then the ACK: ACKED, nothing posted again), 12r (overdue requeue: 409 inside the deadline, `ackOverdue` true on the delivery and its coverage line, 400 / 403, requeued and re-posted with the same key and bytes) |
+| b-correctness-2: a post the CBS received left no attempt row when the instance died before its mark | the claim inserts the attempt row `IN_FLIGHT` in its own transaction; the mark updates that row; the first claim after the lease records an `IN_FLIGHT` row `OUTCOME_UNKNOWN` (audited `CBS_DELIVERY_ATTEMPTED`, SYSTEM) and posts the same key again; `FAILED` when `maxAttempts` is reached with the last one unknown; a mark arriving after the lease only writes its own row (`LATE`) | 12o (IN_FLIGHT written before any byte left), 15c–15e (portfolio killed during an 8 s post: PENDING under its lease with attempt 1 IN_FLIGHT, nothing posted inside the lease, then attempt 1 OUTCOME_UNKNOWN + attempt 2 ACKED with the same sha and key, audited) |
+| b-correctness-3: an applied ack wrote no attempt row | the ack is the delivery's next attempt row (no HTTP status, the verdict as outcome, sha256 of the bytes, evidence id, reason naming the ack key and the prior status); `CBS_ACK_INGESTED` adds `priorStatus` / `attemptNo`. The bytes stay under `CbsAcknowledgement/<client>` (decision 21) | 12i (attempts [1, 2], the second ACKED with no HTTP status, its sha equal to the bytes sent and to the DMS document's, its evidence id in `evidenceDocumentIds`), 12l (the NACK row with its evidence) |
+| b-security-1 (medium): `deliverFromAsOf` was applied only at enqueue, so moving it later still sent a batch already queued | `claim()` re-reads the cut-off and HOLDs an earlier batch `BEFORE_DELIVER_FROM` (audited `CBS_EGRESS_REFUSED` on the change); it resumes by itself when the date moves back; coverage reads such a row BEFORE_DELIVER_FROM naming it | 14a (v2 moves the cut-off to tomorrow over a queued row: HELD, 1 post, audited, coverage BEFORE_DELIVER_FROM with the delivery id), 14d (moved back: posted again, same key and bytes, ACKED) |
+| b-security-2: a jurisdiction-scoped CBS_ENDPOINT line could sit beside the global one | `CbsEndpointPolicy.requireGlobal` (helix-common), called by config `MasterDataService.submit` (bulk goes through it) and `approve`: 400; `CbsEndpointRegistry.readStrict` reads two ACTIVE rows of one code, or one on a jurisdiction, as `RECORD_AMBIGUOUS` (none used, the code's rows HELD, coverage ENDPOINT_INVALID with the same reason) | 3f (400 at submit, in bulk, and at approval of a stored row given a jurisdiction, which stays PENDING), 14b (two ACTIVE rows planted in config's database: HELD naming both lines, one coverage line), 14b2 (one row on IN-RBI: HELD) |
+| b-conformance-1 (medium): `docs/HTTP-CLIENT-INVENTORY.md` out of date on the merged branch | NOT regenerated here, by instruction: the integrator regenerates it after the last lane merge (`python3 scripts/gen_http_client_inventory.py`, then `--check`). It still reports out of date on `w4fx-b` | DOCUMENTED |
+| b-conformance-2: the HA-DR §4 cell claimed a PostgreSQL concurrency proof the suite does not run | the cell now reads "`e2e_cbs_writeback` §9 on SQLite (two concurrent run-now passes on one instance: one row, one post) … the two-instance PostgreSQL proof is a follow-up in `e2e_postgres_profile` (owner lane e)", with the new 12o–12q / 15c–15e proofs named; follow-up 5 stays the cross-lane item | `docs/DEPLOYMENT-HA-DR.md` §4 |
+| b-conformance-3: §2f stated the ack checks in the wrong order | §2f lists the checks in the order `ingestAck` runs them (API client 403 → 400 / 413 → registry 502 → some ASYNC endpoint's `ackPrincipal` 403, nothing kept → evidence, 409 quarantined → envelope / payload 400 → guard key > 200 400 → the named endpoint's `ackPrincipal` 403, evidence kept → replay / 404 / 409s), plus the PENDING / HELD acceptance, the ack's attempt row, IN_FLIGHT / OUTCOME_UNKNOWN / LATE, BEFORE_DELIVER_FROM at claim, RECORD_AMBIGUOUS and the overdue requeue | `docs/INTEGRATIONS.md` §2f |
+| b-conformance-4: approval-time CBS_ENDPOINT validation was not asserted | a valid PENDING record's stored payload is broken in config's database (host ≠ the endpoint's host), then approved by another person: 400 naming the rule, still PENDING_APPROVAL | 3e |
+| b-testhonesty-1: §9 could not fail with the outbox's own guards removed | 9a reads both run-now outcomes and asserts RAN + SKIPPED_LOCK_HELD, or two RAN with the second enqueuing nothing and posting 0, labelled as the sweep lock's serialisation; the header and the `run_regression` description say so; the two-instance proof stays follow-up 5 | 9a |
+| b-testhonesty-2 (medium): the restructure lane and several governed cuts were never told apart from the code literals | `e2e_npa_staging_pack` books an IN-RBI exposure with a RESTRUCTURED collections case dated now and one downgraded 3 notches after booking to a non-SICR grade (both at 0 DPD, both in the v1 byte-identity check, asserted SUB_STANDARD / STAGE_2 with `restructureFloorApplied` and STAGE_2 by `sicrNotchDowngrade` 3); 5d adds probes for stage2Grades, lossGrades, sma0MaxDpd, d2MaxDpd, notchDowngradeStage2, classificationFloor, stageFloor, holdMonths and daysPerMonth (the restructure dated 365 days back in decision's database for that probe, then restored and re-probed: nothing moves) | §3 / §4 non-vacuity, v1 byte-identity, 5d (16 probes) |
+| b-testhonesty-3 (medium): the transient reads were never read after v2 moved a stage | after v2's model-risk signature the suite reads the exposures list, the summary and the dashboard (topN 100) again: the 20-DPD exposure listed STAGE_2 and every listed stage equal to its saved v2 run; byStage moved by exactly STAGE_1 −1 / STAGE_2 +1; every dashboard line's stage, IRAC class and reported provision equal to its saved v2 run; the DPD buckets moved by exactly SMA_2 −1 / SUB_STANDARD +1; the summary's provision per currency equal to the sum of the saved v2 runs and moved by exactly what they moved. The restructured exposure is compared with its own earlier transient read: those reads pass no restructure context (behaviour from before Theme Q, follow-up 8) | §5 (five checks) |
+| b-testhonesty-4 (medium): 12c's "another client is 403" was stopped by the pre-store gate, not the per-endpoint one | each 12c refusal is pinned to its message; 12c2 adds a second ASYNC endpoint with its own client: naming the first endpoint is 403 "of an ASYNC CBS endpoint 'CBS_ASYNC'", naming its own code with the first endpoint's delivery is 404; both rows unchanged | 12c, 12c2 |
+| b-testhonesty-5 (medium): 10 of the 15 quoted collateral fields were compared only as null == null | §1 sets each through origination's own write paths (perfect, registry asset id, a ruled prior charge with its ranking, instrument + quantity, insurance policy + expiry); the currency is planted in origination's database (no API sets a deal collateral's currency — only obligor holdings carry one); 2d requires every quoted field non-null on some line and equal to origination's read, and the set values to travel as written; 2f checks the USD beside the null ones | 2d, 2f |
+| b-testhonesty-6: never a silent drop was asserted only on a healthy stack | §15 stops config-service during a pass (RAN, `registryRead` false, `CBS_REGISTRY_UNAVAILABLE` SYSTEM on `CbsDelivery/registry`, no post, no row changed, coverage 502; delivered once config is back) and kills portfolio during a slow post (15c–15e); 7r points an endpoint at a released port (CONNECTION_FAILED with the 5 s backoff), then a stub listens there: ACKED | 15a–15e, 7r |
+| b-testhonesty-7: a HELD row resuming, and a DATA approval not opening CBS, were never exercised | 5e approves an `LLM_EGRESS_ALLOWLIST` record for the outside host on DATA only: still HELD, nothing received; 5f approves it on CBS; 5g: the rows resume by themselves, ACKED, one post each | 5e–5g |
+| b-testhonesty-8: the stub never answered malformed bytes | stub modes GARBLED (an HTML 200), BADSTATUS (`status: MAYBE`), NOCOUNTS (an ACK without counts): PENDING `UNREADABLE_ANSWER` with the evidence's sha equal, FAILED after maxAttempts with every answer kept; NOCOUNTS DISCREPANT | 7p, 7q |
+| b-testhonesty-9: the backoff checks did not pin the schedule | the delay is read as `nextAttemptAt` − the attempt's `finishedAt`: exactly 5.0 s after the first failure, 10.0 s after the second | 7f, 7m |
+| b-testhonesty-10: `ackOverdue: true` was never asserted | the row's deadline is planted in the past: `ackOverdue` true on the delivery read and on its coverage line | 12r |
+
+**Verification on the final build** (`clean package`, JDK 21 on the command line only):
+- `mvn -DskipTests clean package` (JDK 21 given on the command line only): exit 0; the config jar's embedded
+  helix-common carries `CbsEndpointPolicy.requireGlobal` (checked with `javap` per the CLAUDE.md recipe).
+- On a fresh `run-all.sh` stack (SQLite): `e2e_cbs_writeback` **159 passed, 0 failed**; `e2e_npa_staging_pack`
+  **172 passed, 0 failed**; `e2e_reporting_exports` **88 passed, 0 failed**; `e2e_airgap_check` **73 passed, 0 failed**.
+- `check_migration_parity.py` OK (no migration added); `check_http_client_timeouts.py` OK; `py_compile` of `cbs_stub.py`,
+  both suites and `run_regression.py` OK. `gen_http_client_inventory.py --check` still reports out of date
+  (b-conformance-1, left to the integrator).
+
+**Mutation proofs** (each guarded line reverted on a build, the suite run, the line restored and rebuilt):
+- **Build A**: fifteen guarded lines reverted together in portfolio, then both suites run:
+  `e2e_npa_staging_pack` 159 passed, 13 failed; `e2e_cbs_writeback` 142 passed, 17 failed. Each mutant was caught by
+  its own check:
+
+  | Mutant (finding) | Line reverted | Failed |
+  |---|---|---|
+  | M-c1 (correctness-1) | an acknowledgement accepted only from AWAITING_ACK | 12o (409 `CBS_ACK_NOT_AWAITING`), 12p ×2, 12q ×2 |
+  | M-s1 (security-1) | the `BEFORE_DELIVER_FROM` hold at claim | 14a (the queued row was posted), 14d |
+  | M-t4 (testhonesty-4) | the NAMED endpoint's `ackPrincipal` check | 12c2 ×2 (the other endpoint's client ACKed the row), then 12f / 12h / 12i ×2 / 12j on the row it decided |
+  | M-t5 (testhonesty-5) | `registryAssetId` and `instrumentRef` swapped in the COLLATERAL feed | 2d ×3 |
+  | M-n1 (testhonesty-2) | `notchDowngradeStage2` read from the PROVISIONING key | probe notchDowngradeStage2 |
+  | M-n2 | `holdMonths` read from the PROVISIONING key | probe holdMonths |
+  | M-n3 | `daysPerMonth` the literal 30 | probe daysPerMonth |
+  | M-n5 | `stageFloor` the literal STAGE_2 | probe stageFloor |
+  | M-n6 | `d2MaxDpd` the literal 1460 | probe d2MaxDpd |
+  | M-n7 | `stage2Grades` replaced by `SICR_GRADES` | probe stage2Grades |
+  | M-n8 | `lossGrades` the literal D | probe lossGrades |
+  | M-n9 | `sma0MaxDpd` the literal 30 | probe sma0MaxDpd |
+  | M-v1 (testhonesty-3) | the exposures list stages on the PROVISIONING keys | exposures list under v2 |
+  | M-v2 | the summary stages on the PROVISIONING keys | summary byStage, summary provision per currency |
+  | M-v3 | the dashboard stages on the PROVISIONING keys | dashboard lines, dashboard DPD buckets |
+
+- **Build B**: `classificationFloor` alone replaced by STANDARD (M-n4, kept apart so the other restructure probes could
+  not mask it): `e2e_npa_staging_pack` 166 passed, 6 failed — the IN-RBI v1 preview moves nothing, the restructured
+  exposure's v1 byte-identity, "under v1 the restructured exposure is still floored", and the classificationFloor,
+  holdMonths and daysPerMonth probes.
+- Restored afterwards: `git status` showed only the three doc files, then the clean build and the final runs above.
