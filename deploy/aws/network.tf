@@ -53,17 +53,42 @@ resource "aws_route_table_association" "alb" {
   route_table_id = aws_route_table.private.id
 }
 
+# Through the S3 endpoint a task reaches only the document store's objects and the regional ECR layer bucket (image
+# pulls), never another bucket: no other account's bucket can be written through it (N3).
 resource "aws_vpc_endpoint" "s3" {
   vpc_id            = aws_vpc.main.id
   service_name      = "com.amazonaws.${var.region}.s3"
   vpc_endpoint_type = "Gateway"
   route_table_ids   = [aws_route_table.private.id]
 
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid       = "DocumentStoreObjects"
+        Effect    = "Allow"
+        Principal = "*"
+        Action    = ["s3:GetObject", "s3:PutObject"]
+        Resource  = ["${aws_s3_bucket.dms.arn}/*"]
+      },
+      {
+        Sid       = "EcrImageLayers"
+        Effect    = "Allow"
+        Principal = "*"
+        Action    = ["s3:GetObject"]
+        Resource  = ["arn:${data.aws_partition.current.partition}:s3:::prod-${var.region}-starport-layer-bucket/*"]
+      }
+    ]
+  })
+
   tags = { Name = "${var.name_prefix}-s3" }
 }
 
 # ECR (api + dkr), CloudWatch Logs, Secrets Manager, KMS, and the three ECS endpoints Service Connect's agent and
-# telemetry use (AWS: "Amazon ECS interface VPC endpoints (AWS PrivateLink)").
+# telemetry use (AWS: "Amazon ECS interface VPC endpoints (AWS PrivateLink)"). Only this account's principals may use
+# them (N3): a process holding another account's credentials cannot reach that account's logs, secrets or keys through
+# them. The condition is on the caller's account: aws:ResourceAccount is not in the request of every action
+# (ecr:GetAuthorizationToken takes no resource), and the roles' own policies scope the resources (S8).
 resource "aws_vpc_endpoint" "interface" {
   for_each = local.interface_endpoints
 
@@ -73,6 +98,20 @@ resource "aws_vpc_endpoint" "interface" {
   private_dns_enabled = true
   subnet_ids          = [for s in aws_subnet.private : s.id]
   security_group_ids  = [aws_security_group.endpoints.id]
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid       = "OwnAccountPrincipalsOnly"
+        Effect    = "Allow"
+        Principal = "*"
+        Action    = "*"
+        Resource  = "*"
+        Condition = { StringEquals = { "aws:PrincipalAccount" = data.aws_caller_identity.current.account_id } }
+      }
+    ]
+  })
 
   tags = { Name = "${var.name_prefix}-${each.key}" }
 }

@@ -70,8 +70,8 @@ variable "secret_arns" {
   type        = map(string)
 
   validation {
-    condition     = alltrue([for k, v in var.secret_arns : can(regex("^arn:aws[a-z-]*:secretsmanager:", v))])
-    error_message = "Every secret must be a Secrets Manager ARN."
+    condition     = alltrue([for k, v in var.secret_arns : can(regex("^arn:aws[a-z-]*:secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:[A-Za-z0-9/_+=.@-]+$", v))])
+    error_message = "Every secret must be one Secrets Manager secret's full ARN (no wildcard: the execution role reads exactly these, S8)."
   }
 }
 

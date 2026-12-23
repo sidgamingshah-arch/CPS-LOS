@@ -4,7 +4,8 @@ Theme S F2: the AWS reference passes its own lint, and the lint catches every cr
 
 Stack-free (nothing is booted, nothing touches AWS). It runs `scripts/check_deploy_templates.py` on the shipped tree
 (0 findings, every check id listed), then `--selftest` (one planted failure per criterion in a temporary copy, each
-reported as exactly that criterion), and checks the catalogue and the documented criteria agree on the ids.
+reported as exactly that criterion, the reviews' extra plants, and the shapes the lint must accept with no finding),
+and checks the catalogue and the documented criteria agree on the ids.
 """
 import json
 import os
@@ -68,10 +69,13 @@ m = re.search(r"selftest: (\d+) passed, (\d+) failed", out)
 check(code == 0 and m is not None and m.group(2) == "0", f"the self-test exits 0 ({m.group(0) if m else out[-400:]})")
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
 import check_deploy_templates as L  # noqa: E402
-check(m is not None and int(m.group(1)) == len(ids) + 1 + len(L.EXTRA_PLANTS),
-      f"it planted every check id, the review's extra plants ({len(L.EXTRA_PLANTS)}) and the clean copy")
+check(m is not None and int(m.group(1)) == len(ids) + 1 + len(L.EXTRA_PLANTS) + len(L.ACCEPTED_PLANTS),
+      f"it planted every check id, the reviews' extra plants ({len(L.EXTRA_PLANTS)}), the accepted shapes "
+      f"({len(L.ACCEPTED_PLANTS)}) and the clean copy")
 for cid, what, _ in L.EXTRA_PLANTS:
     check(f"PASS  plant {cid} ({what}) fails exactly {cid}" in out, f"extra plant: {what} -> exactly {cid}")
+for what, _ in L.ACCEPTED_PLANTS:
+    check(f"PASS  accepted ({what}): no finding" in out, f"accepted shape: {what} -> no finding")
 for cid in ids:
     check(re.search(r"PASS  plant %s fails exactly %s\b" % (cid, cid), out) is not None, f"plant {cid} -> exactly {cid}")
 

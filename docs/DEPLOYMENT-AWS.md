@@ -7,8 +7,8 @@ can check against any template, and describes the reference that ships under `de
 
 Status: the reference **ships** (week 4): one service catalogue, one Terraform root module, and an offline lint that
 checks every criterion on this page against the template. **Nothing here has been applied to an AWS account.** The
-template passed `terraform validate` once, locally, with Terraform 1.9.8 and provider `hashicorp/aws` 5.82.2; CI runs
-the offline lint only (see §5).
+template passed `terraform validate` locally (on the cut, and again after the integration review's fixes) with
+Terraform 1.9.8 and provider `hashicorp/aws` 5.82.2; CI runs the offline lint only (see §5).
 
 ## 1. Shape
 
@@ -45,7 +45,7 @@ Environment values may carry placeholders the template fills: `{region}`, `{dms_
 | `certificate_arn` | none | the ACM certificate for the two hosts |
 | `ui_hostname`, `api_hostname` | none | the bank's DNS names, pointed at the output `alb_dns_name` |
 | `image_digests` | none | one `<repository>@sha256:<64 hex>` per catalogue entry, exactly those keys |
-| `secret_arns` | none | one Secrets Manager ARN per secret name the catalogue lists |
+| `secret_arns` | none | one Secrets Manager secret's full ARN per secret name the catalogue lists; a wildcard is refused |
 | `log_retention_days` | none | one of CloudWatch's values, at least 90 |
 | `waf_rate_limit` | `20000` | requests per five minutes per address before WAF blocks (at least 2000) |
 | `db_engine_version` | `16.6` | must start `16.` |
@@ -53,18 +53,23 @@ Environment values may carry placeholders the template fills: `{region}`, `{dms_
 | `cpu_architecture` | `X86_64` | or `ARM64`, to match the images |
 | `name_prefix` | `helix` | |
 
-There is deliberately **no `backend` block**: the bank names its state backend (an encrypted, versioned S3 bucket
-with locking is the usual choice) in a `backend.tf` of its own, next to the reference. The dependency lock file
-(`.terraform.lock.hcl`) is not committed either; the bank records the provider hashes it verified on its first
-`terraform init`.
+There is deliberately **no `backend` block** in the reference: the bank names its state backend (an encrypted,
+versioned S3 bucket with locking is the usual choice) in an optional `deploy/aws/backend.tf` of its own that holds only
+`terraform { backend "<type>" {} }`, and passes the backend's settings at `terraform init -backend-config=...` from
+outside the tree. The lint accepts exactly that file (P1) and skips the `.terraform/` directory `terraform init`
+creates (L1). The dependency lock file (`.terraform.lock.hcl`) is not committed either; the bank records the provider
+hashes it verified on its first `terraform init`, and may keep the lock file beside the reference (L1 accepts it).
 
 ## 2. Acceptance criteria
 
 Each criterion is checked by `python3 scripts/check_deploy_templates.py` (offline, standard library), which reads
 the catalogue, every `deploy/aws/*.tf`, and the files the catalogue must agree with. A criterion attribute must be a
 **literal** in the template: `multi_az = var.multi_az` fails, so an invariant can never be switched off through a
-variable. A finding is one line, `file:line: <id> <reason>`. `--selftest` plants one failure per criterion in a
-temporary copy and proves the lint reports exactly that criterion and nothing else.
+variable. An expression a criterion pins (a policy statement, a security-group rule's shape, the rendered environment)
+is compared whole, whitespace aside. A finding is one line, `file:line: <id> <reason>`. `--selftest` plants one
+failure per criterion, and one per tightened rule, in a temporary copy and proves the lint reports exactly that
+criterion and nothing else; it also proves the accepted shapes (the bank's `backend.tf`, a `.terraform/` directory)
+report nothing.
 
 ### Catalogue
 
@@ -85,8 +90,8 @@ temporary copy and proves the lint reports exactly that criterion and nothing el
 |---|---|
 | N1 | One VPC with **private subnets in at least two Availability Zones** (one per entry of `availability_zones`, at least two by validation), none assigning a public address. |
 | N2 | **No NAT gateway, no internet gateway, no elastic IP, no route** beyond each route table's local one, and no task with a public address. Helix is air-gapped by default (G2), and nothing it ships needs the internet. |
-| N3 | An S3 **gateway** endpoint, and **interface** endpoints with private DNS for ECR (`ecr.api`, `ecr.dkr`), CloudWatch Logs, Secrets Manager, KMS and the ECS agent (`ecs`, `ecs-agent`, `ecs-telemetry`), so image pulls, logs, secrets, keys and Service Connect never leave the VPC. AWS documents the three ECS endpoints as required for Service Connect without internet access. |
-| N4 | Security groups mirror the compose trust. Every rule is a separate rule resource (none inline). A service's ingress comes only from the groups of the entries that call it (generated from `calls`), on its own port: FinExtract only from origination and the gateway, AI CAM only from decision and the gateway, Auto-scoring only from risk, config and the gateway. The only CIDR source is the load balancer's 443 from `client_cidrs`; the only prefix list is the S3 endpoint's. No `0.0.0.0/0` or `::/0` appears anywhere outside the validation that refuses it. |
+| N3 | An S3 **gateway** endpoint, and **interface** endpoints with private DNS for ECR (`ecr.api`, `ecr.dkr`), CloudWatch Logs, Secrets Manager, KMS and the ECS agent (`ecs`, `ecs-agent`, `ecs-telemetry`), so image pulls, logs, secrets, keys and Service Connect never leave the VPC. AWS documents the three ECS endpoints as required for Service Connect without internet access. Every endpoint carries a policy (one without gets AWS's full-access default): the S3 gateway endpoint allows exactly `GetObject` / `PutObject` on the document store's objects and `GetObject` on the region's ECR layer bucket (`prod-<region>-starport-layer-bucket/*`), and nothing else (which is why S4 may count the region's S3 host as internal); every Allow of the interface endpoints' policy is conditioned on `aws:PrincipalAccount` being this account (the caller's account, since `ecr:GetAuthorizationToken` has no resource account). |
+| N4 | Security groups mirror the compose trust. Every rule is a separate rule resource (none inline) and one of a closed set of shapes, on `tcp` and one port (`from_port = to_port`): a service's ingress only from the groups of the entries that call it (generated from `calls`), on its own port (FinExtract only from origination and the gateway, AI CAM only from decision and the gateway, Auto-scoring only from risk, config and the gateway); the load balancer's 443 from `client_cidrs`; the gateway and the UI from the load balancer on their port; the endpoints' 443 from every entry; RDS 5432 only from the Java entries; a module's NFS 2049 only from that module; and the matching egress. The locals that derive the trust (`java`, `modules`, `behind_alb`, `edges`) are pinned. The only CIDR source is the load balancer's 443 from `client_cidrs`; the only prefix list is the S3 endpoint's. No `0.0.0.0/0` or `::/0` appears anywhere outside the validation that refuses it. |
 | N5 | Every `*_SERVICE_URL` is a catalogue entry's Service Connect name and port; no entry reaches the gateway or the UI (that is, the load balancer), and no entry's environment names the load balancer's hosts except the gateway's CORS allowlist. |
 
 ### Entry point
@@ -107,10 +112,10 @@ temporary copy and proves the lint reports exactly that criterion and nothing el
 | D1 | RDS for PostgreSQL 16 (`engine_version` from a variable that must start `16.`), **Multi-AZ**, storage encrypted with the customer-managed key, deletion protection on, **35-day automated backups**, not publicly accessible, a final snapshot on delete, and the master password **managed by RDS** in Secrets Manager. No password appears in Terraform. |
 | D2 | A `postgres16` parameter group with `rds.force_ssl = 1`, `max_locks_per_transaction` at least 256 (the limit EOD batch), and `max_connections` stated (D6). |
 | D3 | Every Java service runs `HELIX_DB=postgres` with `HELIX_DB_URL=jdbc:postgresql://{db_endpoint}:5432/helix?sslmode=require`. The `helix` database is created once with **C collation** before the services start (§3). |
-| D4 | The document store is S3 (`HELIX_DMS_STORE=s3`) over the regional endpoint with the **task role's** credentials (`HELIX_DMS_S3_CREDENTIALS=task-role`) and one key prefix per service (`<service>/`). The bucket is never force-destroyed, versioned, SSE-KMS with the customer-managed key and a bucket key, all four public-access blocks on, a policy that refuses non-TLS requests and any request not through the VPC endpoint, and **no lifecycle rule**: retention is G3's governed sweep, never a bucket rule. |
-| D5 | Each built-in module (FinExtract, AI CAM, Auto-scoring) runs **exactly one task** with deployment maximum 100 % and minimum 0 %, so two writers never share its SQLite store even during a deploy, and a health-check grace period covering the start-up of the longest module. Its store is an encrypted EFS file system with backups, a mount target in every Availability Zone, an access point, and encryption in transit. Its RTO / RPO are **Not stated** until measured (`docs/DEPLOYMENT-HA-DR.md` §8). |
+| D4 | The document store is S3 (`HELIX_DMS_STORE=s3`) over the regional endpoint with the **task role's** credentials (`HELIX_DMS_S3_CREDENTIALS=task-role`) and one key prefix per service (`<service>/`). The bucket is never force-destroyed, versioned, SSE-KMS with the customer-managed key and a bucket key, all four public-access blocks on, a policy of exactly two denials (any non-TLS request on the bucket or its objects; every object action, `s3:*` on `<bucket>/*`, not through the VPC endpoint), and **no lifecycle rule**: retention is G3's governed sweep, never a bucket rule. Bucket-level actions are deliberately not tied to the endpoint: the deploying principal manages the bucket (its policy, versioning, encryption; `HeadBucket` is `s3:ListBucket`) from outside the VPC, and no task role holds a bucket-level permission (S8). |
+| D5 | Each built-in module (FinExtract, AI CAM, Auto-scoring) runs **exactly one task** with deployment maximum 100 % and minimum 0 %, so two writers never share its SQLite store even during a deploy, and a health-check grace period covering the start-up of the longest module. Its store is an encrypted EFS file system with backups, a mount target for every (module, Availability Zone) pair in that zone's subnet under the module's own security group, an access point, and encryption in transit. Its RTO / RPO are **Not stated** until measured (`docs/DEPLOYMENT-HA-DR.md` §8). |
 | D6 | `max_connections` covers every Java task's pool plus one, across a deploy: Σ(desiredCount × (poolSize + 1)) × the deployment maximum percent ÷ 100 ≤ `max_connections`. Today 9 services × 2 tasks × 11 × 200 % = 396 ≤ 500. Each entry's `HELIX_DB_POOL_SIZE` equals its `poolSize`. |
-| D7 | One customer-managed KMS key with rotation on encrypts the database, the bucket, the file systems, the image repositories and every log group; every log group's retention is `log_retention_days`, which has no default and is at least 90. |
+| D7 | One customer-managed KMS key with rotation on encrypts the database, the bucket, the file systems, the image repositories (`kms_key` is the key's ARN) and every log group; every log group's retention is `log_retention_days`, which has no default and a validation of exactly `contains([...], var.log_retention_days)` or `var.log_retention_days >= N` that admits nothing under 90. |
 
 ### Services
 
@@ -118,41 +123,53 @@ temporary copy and proves the lint reports exactly that criterion and nothing el
 |---|---|
 | S1 | Every entry but a module runs **2 or more tasks** (a precondition refuses fewer), behind a deployment circuit breaker with rollback, with a container health check whose start period covers the compose Java start period (capped at ECS's 300 s) and a grace period at least that long. A deployment of more than one instance must not depend on in-JVM state (`docs/DEPLOYMENT-HA-DR.md` §4, §8). |
 | S2 | Every image is `var.image_digests[<entry>]`, validated as `@sha256:<64 hex>` with no default; the repositories are immutable, scanned on push and KMS-encrypted. |
-| S3 | Secrets reach a task only as `secrets` with `valueFrom` the ARN the bank supplies for each catalogue secret name; the environment is the catalogue's and nothing else. Terraform never holds a secret value (no `aws_secretsmanager_secret_version`, no `aws_ssm_parameter`). |
+| S3 | Secrets reach a task only as `secrets` with `valueFrom` the ARN the bank supplies for each catalogue secret name; the environment is the catalogue's and nothing else: the container's `environment` is built from `local.rendered_env[each.key]` alone, and `local.rendered_env` is exactly each entry's `calls` merged with its catalogue `environment`, every placeholder of the closed set replaced once, each filled from its pinned source (`{region}` = `var.region`, `{dms_bucket}` = the template's bucket name, `{db_endpoint}` = the RDS address, the two hostnames from their variables, the two CIDR lists from the template's subnets). Terraform never holds a secret value (no `aws_secretsmanager_secret_version`, no `aws_ssm_parameter`). |
 | S4 | Each entry's rendered environment passes `scripts/airgap_check.py` (every egress list loopback or internal, every connector base URL empty or internal, the S3 credentials source closed, F1) with the region's S3 host, the database endpoint and the catalogue names as the internal hosts. |
 | S5 | No container is privileged, every one drops all Linux capabilities and adds none, publishes exactly its catalogue port, and has ECS Exec off. No entry exposes metrics (`HELIX_METRICS_SCRAPE_PORT`, an actuator exposure setting). |
 | S6 | Every container health check and every target-group health check probes the catalogue's health path. |
 | S7 | Each module image starts under the single-writer guard on its store: the one top-level `CMD` begins `python /opt/helix/module_single_writer.py --store <the image's VOLUME> --wait-seconds <n> --`, the line directly before it is the one `COPY docker/module_single_writer.py /opt/helix/module_single_writer.py`, the module task mounts its EFS store at that same path, every module data directory or database in the catalogue lies inside it, and no task definition overrides the command. A second task on the same store waits, then exits 75 (`MODULE_STORE_HELD`) instead of writing (`docs/DEPLOYMENT-HA-DR.md` §8). D5's grace period covers the guard's wait plus the module's start-up. |
-| S8 | IAM is least privilege: no wildcard action (a partial one such as `s3:Get*` included; every Allow statement of a `jsonencode` policy names its actions literally, with a Sid), a `"*"` resource only for `ecr:GetAuthorizationToken` (the API takes no resource), S3 only `GetObject` / `PutObject` on exactly the one resource `<bucket>/<service>/*` for that service's task role, KMS only through a named service (`kms:ViaService`), only inline role policies from a checked policy document (no managed policy, no `managed_policy_arns` or `inline_policy` on a role, no user). The key policy's account-administers statement is AWS's default key policy and the one wildcard allowed. |
+| S8 | IAM is least privilege, and the lint reads every statement: the role policies' documents and every `jsonencode` policy (key, bucket, file system, VPC endpoint), each statement with a literal Sid and Effect. No `NotAction` / `NotResource` / `NotPrincipal` (`not_actions` / `not_resources` / `not_principals`); no wildcard action (a partial one such as `s3:Get*` included), resource (`"*"` or an ARN holding `*` or `?`) or principal in an Allow but a named exception. In a role policy a `"*"` resource is only for `ecr:GetAuthorizationToken` (the API takes no resource), and the only wildcard ARNs are the service's own `<bucket>/<service>/*` (S3 only `GetObject` / `PutObject`, on exactly that one resource, for that service's task role) and its own log groups' streams; KMS only through a named service (`kms:ViaService`). A role trusts only `ecs-tasks.amazonaws.com` through a checked policy document; only inline role policies from a checked policy document (no `jsonencode` role policy, no managed policy, no `managed_policy_arns` or `inline_policy` on a role, no user). `secret_arns` is validated as whole Secrets Manager secret ARNs, so the execution role reads exactly those secrets. The named exceptions: the key policy's `AccountAdministers` (`kms:*` on the key, AWS's default key policy) and `CloudWatchLogsEncrypts` (a `"*"` resource in a key policy is the key itself), the interface endpoints' `OwnAccountPrincipalsOnly` and the S3 endpoint's two statements, whose exact text N3 pins. |
 
 ### Pins, residency, the lint itself
 
 | # | Criterion |
 |---|---|
-| P1 | One `terraform` block pinning Terraform exactly (`= 1.9.8`) and every provider exactly (`= 5.82.2`); no `backend` or `cloud` block (the bank names its own); no sub-module. |
+| P1 | One `terraform` block pinning Terraform exactly (`= 1.9.8`) and every provider exactly (`= 5.82.2`); no `backend` or `cloud` block (the bank names its own) but in the bank's optional `backend.tf`, which holds only `terraform { backend "<type>" {} }` (an empty body: the settings are given at `terraform init -backend-config=...`); no sub-module. |
 | R1 | The provider's region is `var.region` (no default, never a literal), and nothing copies data to another region: no S3 / ECR / EFS replication, no cross-region backup or read replica, no global cluster or replica key. |
-| L1 | Every resource and data type in the tree is one the lint knows (a new type gets its checks first), every file under `deploy/aws` is one the lint reads, and every `.tf` file parses. |
+| L1 | Every resource and data type in the tree is one the lint knows (a new type gets its checks first), every file under `deploy/aws` is one the lint reads (`*.tf`, `services.json`, and the bank's `.terraform.lock.hcl`; no `*.tf.json`, no other file or directory, the `.terraform/` working directory skipped), and every `.tf` file parses. No override file (`override.tf`, `*_override.tf`), whose content Terraform would merge over a checked block, and no second resource, data source, variable, output, module or local of the same name. |
 | L2 | Every criterion id in this page's tables has a check in the lint, and every check id has a row here. |
 
 ## 3. One-time setup and operation
 
-1. Create the KMS-encrypted state backend and add `backend.tf`.
+1. Create the KMS-encrypted state backend, add the optional `deploy/aws/backend.tf` holding only
+   `terraform { backend "<type>" {} }`, and run `terraform init -backend-config=<the bank's settings>` (§1).
 2. Create the secrets in Secrets Manager (`HELIX_DB_PASSWORD` for the application role, `HELIX_FIELD_KEY`,
-   `HELIX_AUTH_SECRET` of at least 32 characters, `HELIX_TOKENISATION_KEY`) and pass their ARNs in `secret_arns`.
-3. `terraform apply` with every service's desired count as shipped. The services will not become healthy until
-   step 5; the circuit breaker holds the deployment.
-4. Push each image to the repository the output `ecr_repositories` names; pass the digests in `image_digests`.
-5. Once, from a host inside the VPC, connect as the RDS master (the output `db_master_secret_arn`) to the output
-   `db_endpoint` and create the application role and the database:
+   `HELIX_AUTH_SECRET` of at least 32 characters, `HELIX_TOKENISATION_KEY`) and pass their full ARNs in `secret_arns`.
+3. Create the image repositories first, with every other input given:
+   `terraform apply -target=aws_ecr_repository.service -var 'image_digests={}'`. This creates only the
+   customer-managed key and the repositories; nothing that runs an image is planned, so the empty map is accepted.
+4. Build each image and push it to the repository the output `ecr_repositories` names. The UI's gateway address is
+   fixed when its bundle is built, so build the frontend image with
+   `--build-arg VITE_GATEWAY_URL=https://<api_hostname>` (one UI image per API host name; the compose default,
+   `http://localhost:8080`, would send every call, sign-in included, to the user's own machine).
+5. `terraform apply` with `image_digests` set to the pushed digests (`<repository>@sha256:<64 hex>`, one per catalogue
+   entry) and every service's desired count as shipped. The services will not become healthy until step 6; if the
+   circuit breaker marks a first deployment failed meanwhile, start it again after step 6 with
+   `aws ecs update-service --force-new-deployment` for each service.
+6. Once, from a host inside the VPC, connect with `psql` as the RDS master (the output `db_master_secret_arn`) to the
+   output `db_endpoint` and create the application role and the database. The password is never typed into SQL:
+   `\password` prompts for it (enter the value of the `HELIX_DB_PASSWORD` secret) and sends only the verifier psql
+   computes, so neither psql's history nor the server's log (which records a failed statement's text) holds it:
 
-   ```sql
-   CREATE ROLE helix_app LOGIN PASSWORD '<the value of HELIX_DB_PASSWORD>';
+   ```
+   CREATE ROLE helix_app LOGIN;
+   \password helix_app
    CREATE DATABASE helix OWNER helix_app TEMPLATE template0 ENCODING 'UTF8' LC_COLLATE 'C' LC_CTYPE 'C';
    ```
 
    Each service then creates and migrates its own schema (Flyway), exactly as on the reference cluster of
    `docs/DEPLOYMENT-HA-DR.md` §2.
-6. Point `ui_hostname` and `api_hostname` at the output `alb_dns_name` in the bank's DNS.
+7. Point `ui_hostname` and `api_hostname` at the output `alb_dns_name` in the bank's DNS.
 
 The client address the gateway records (sign-in events, the per-address throttle, the rate limiter) is the last
 `X-Forwarded-For` entry, trusted only because the request came from a load balancer subnet
@@ -163,12 +180,15 @@ loopback, so AI CAM's own trusted-client list sees loopback; its security group 
 
 - **S3 credentials:** closed (F1). The store reads the task role's credentials from the ECS credentials endpoint and
   never the instance metadata service; static keys remain for the S3 stub and on-premises stores.
-- **Template validation:** `terraform validate` passed once locally (§1). CI runs the offline lint, not Terraform:
+- **Template validation:** `terraform validate` passed locally (§1). CI runs the offline lint, not Terraform:
   a pinned Terraform in CI is a follow-up (`docs/handoff/w4-lane-f.md`).
 - **Caches** are per instance; on PostgreSQL the cluster invalidation bus carries an invalidate to the other tasks
   of the same service (`docs/DEPLOYMENT-HA-DR.md` §8 lists every cache and its verdict).
-- **Protected exports and the built-in CAPTCHA** keep their counters per instance (`docs/DEPLOYMENT-HA-DR.md` §8,
-  KNOWN GAP).
+- **Protected exports and the built-in CAPTCHA** live in one task: a prepared protected-export copy is held by the task
+  that prepared it, so its download can reach another task and answer 404, and a built-in CAPTCHA challenge issued by
+  one task is refused by another; their caps are per task too (`docs/DEPLOYMENT-HA-DR.md` §8, KNOWN GAP). With S1's
+  two or more tasks this is a functional gap, not only a counter one (the CAPTCHA ships `none`). Follow-up: a
+  per-service store (migrations `.320` on both lines).
 - **Modules** are single-instance on EFS; moving their stores to the shared database is not built.
 - **Nothing has been applied to an AWS account**: the criteria are checked by reading the template.
 
