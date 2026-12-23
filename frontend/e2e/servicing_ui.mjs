@@ -102,8 +102,19 @@ async function setPolicy(payload, label) {
   must(r, label + " approve");
 }
 
+// One signed-in person at a time: the previous person's context is closed before the next one opens, and the last one
+// in the suite's finally (integration review a-r2-7).
+let personCtx = null;
+async function closePerson() {
+  const ctx = personCtx;
+  personCtx = null;
+  if (ctx) await ctx.close().catch((e) => console.log(`  NOTE  closing a person's browser context: ${e}`));
+}
+
 async function asPerson(actor) {
+  await closePerson();
   const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  personCtx = ctx;
   await ctx.addInitScript(() => { window.open = (u) => { window.__opened = String(u); return null; }; });
   const p = await ctx.newPage();
   await login(p, actor);
@@ -357,6 +368,7 @@ try {
     try { await setPolicy(originalPolicy, "servicing_ui: restore the servicing policy"); }
     catch (e) { fail++; console.log(`  FAIL  restoring the servicing policy  ${e}`); }
   }
+  await closePerson();
   await browser.close();
 }
 console.log(`\nservicing_ui: ${pass} passed, ${fail} failed`);
