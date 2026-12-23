@@ -94,8 +94,23 @@ REPAID), **A3** (settlement quote, SETTLEMENT amendment, closure SETTLED), **A4*
   - `SCHEDULE_RECUT_DEFERS`, over an ACTIVE version: a longer period; a first instalment after the record's next
     instalment due on or after today; or, on today or any due date from today of either schedule, more principal
     left scheduled than the record leaves (the record's balance plus the principal released since the record's ORIGINAL
-    version was proposed, so a re-cut after a new tranche is allowed). An EQUAL_PRINCIPAL re-cut of an EMI passes; a
-    BULLET, a longer moratorium or a QUARTERLY over a MONTHLY does not.
+    version was proposed, so a re-cut after a new tranche is allowed) by more than the engine's **rounding
+    allowance**. An EQUAL_PRINCIPAL re-cut of an EMI passes; a BULLET, a longer moratorium or a QUARTERLY over a
+    MONTHLY does not.
+    - **The rounding allowance** (integration review a-r2-1). An EMI re-levelled on the same terms re-spreads the
+      record's rounding residue, so its balances can sit a few minor units above the record's without deferring
+      anything. The allowance is `u × (s(N_record) + s(N_proposed))`, rounded up to the minor unit `u`, where
+      `s(n) = ((1+r)^n − 1) / r` (`n` when `r` = 0) at the record's periodic rate and each schedule's row count. It is
+      at least two minor units per row and grows only with how rounding compounds; a deferral moves principal by whole
+      instalments, far above it. The refusal states the allowance.
+    - **A moved rate of record is not a deferral.** When the re-cut's rate is the server's CURRENT rate of record (the
+      FLOATING facility's benchmark + spread, read now from the governed `BENCHMARK` master, or a newly ACCEPTED price)
+      and differs from the ACTIVE version's rate, a higher rate re-levels every balance upward without deferring
+      anything. The balance test is then run on the proposed TERMS recomputed at the RECORD's rate (same principal,
+      method, frequency, tenor, moratorium and first due date) — never skipped — so a BULLET or a longer moratorium on a
+      moved rate is still 409 `SCHEDULE_RECUT_DEFERS`, and its refusal says the terms were tested at the record's rate.
+      No request carries a rate: the rate is always the server's own (`ServicingInputs.rateOfRecord`), so a maker
+      cannot enter one to reach this rule. The version stored is the one computed at the current rate.
 - **Gates.** X-Actor is 400 when absent. A SERVICE / AI principal is 403 naming its kind. Maker = checker is 403,
   compared by `ActorIdentity.same` (trimmed, case-insensitive), so the proposer in another letter case is refused too.
   Under the `facility-servicing` lock, at most one ACTIVE version per facility (partial unique index).
@@ -178,7 +193,29 @@ REPAID), **A3** (settlement quote, SETTLEMENT amendment, closure SETTLED), **A4*
   1. the closure is re-read as REQUESTED and every check is re-run fresh;
   2. the limit is cancelled through the SERVICE door, naming both persons;
   3. under the lock, the closure is stored APPROVED with the cancellation ref and the checks.
-  A retry finds the same cancellation by its closure ref.
+  A retry finds the same cancellation by its closure ref. The door has its own client
+  (`decision.servicing-limit-door`, read 45 s, override `helix.http.clients.decision.servicing-limit-door.read-timeout`),
+  past limit-service's KeyedLock wait (`helix.db.keyed-lock-timeout-ms`, 30 s) for the ledger partition.
+  - **In doubt** (integration review a-r2-3, decision V99.8.330). A door call answered 502 — an outage, a timeout, a
+    5xx — is in doubt: limit-service may have cancelled, or may still cancel, the limit. The closure is marked
+    `limitInDoubtAt` (in its own transaction, audited `FACILITY_CLOSURE_LIMIT_IN_DOUBT` with the approver) and the 502
+    says so. A reject is then 409 `CLOSURE_LIMIT_IN_DOUBT` until `helix.servicing.closure.limit-in-doubt-seconds`
+    (120) have passed since the mark; after that it reads limit-service's cancellations strictly as below. A completed
+    approval or reject clears the mark; `limitInDoubtAt` appears on the closure only while it is set. A door refusal
+    (400 / 403 / 404 / 409) is limit-service's answer and marks nothing.
+  - **What is still not airtight.** The window bounds the doubt; it does not end it. A reject after the window is
+    wrong only if a door request is still running in limit-service, or not yet delivered, at that moment: one held more
+    than ~120 s after the approval gave up (beyond the KeyedLock bound, e.g. a PostgreSQL lock or connection wait, a
+    paused JVM, or a proxy that delivers late). And a decision-service that stops between the door call's failure and
+    the mark (a crash, or the mark's own write failing — logged, the 502 answered unmarked) leaves no mark, so a reject
+    is decided by the strict read alone, as before this fix. In both cases the line is CLOSED under a REJECTED closure:
+    the servicing status shows `LIMIT_CANCELLED`, and the line is reopened only by limit-service's own maker-checker.
+- **The way out once the limit is cancelled** (integration review a-r2-4). With the line cancelled under the closure,
+  only an approval completes it. If a blocker has appeared since (an MER document, say), the approval's blocker
+  refusal adds that limit-service has already cancelled the limit under the closure (naming the cancellation), so the
+  closure can no longer be rejected and is approved again once the blockers clear; the reject's
+  `CLOSURE_LIMIT_ALREADY_CANCELLED` names the blockers an approval meets now. Both reads are fail-soft: when they
+  cannot be read, the refusal is as before.
 - **Reject** `POST …/closures/{id}/reject {reason}`. Under the same decide lock, and before its transaction, it reads
   limit-service's cancellations of the deal strictly (an outage is 502): a CANCELLED cancellation whose source is this
   closure (an approval whose limit cancellation committed but whose APPROVED did not) makes the reject 409
@@ -237,7 +274,9 @@ a person); `GET` the same path lists them. Approve / reject are the existing `/d
   (a decision another person committed first is 409, never overwritten). Approval also applies the `SERVICING_POLICY` in
   force THEN: a type switched off since the proposal is 409 `SERVICING_TYPE_NOT_ENABLED`; DEFERRAL / POSTPONEMENT terms
   outside the caps as they now stand (count, months, recovery, the facility tenor within `schedule.maxTenorMonths`) are
-  409 `SERVICING_POLICY_MOVED`. The amendment stays PROPOSED; reject it and propose again.
+  409 `SERVICING_POLICY_MOVED`. The amendment stays PROPOSED; reject it and propose again. The approver and the
+  rejecter must differ from the proposer, compared by `ActorIdentity.same` (trimmed, case-insensitive), so the
+  proposer in another letter case is 403 for every amendment type (integration review a-r2-6).
 - **UI.** The Servicing card's Settlement and Deferral / postponement folds offer each proposal only when the policy in
   force enables its type and no amendment of any type on the facility awaits a decision; otherwise the button is
   disabled and says why. Every act in any fold re-reads every fold.
@@ -286,7 +325,9 @@ repaid by an ordinary repayment, and the old facility closes only on the new dea
   APPROVED / CONDITIONALLY_APPROVED / DISBURSED deal), `STRUCTURE_LOCKED` (the restructuring deal is past PRICING, by
   origination's own structure lock) and `RESTRUCTURE_ALREADY_LINKED`. `KeyedLock.lockAll("restructure-link",
   ["<closesRef>/<closesFacility>", "takeout/<ref>/<fac>"])` first, then the take-out facility is re-read under it;
-  `ux_restructure_link_active` on both lines.
+  `ux_restructure_link_active` on both lines. Every reference stored and every lock key is the resolved record's own
+  (the application's and the facility's `reference`), never the path's or the body's spelling of it (integration
+  review a-r2-5), so a padded path stores a link the take-out deal lists and a removal serialises with.
 - **The take-out facility stays.** Removing a facility that an ACTIVE link names on either side is 409
   `RESTRUCTURE_LINKED_FACILITY` naming the link (withdraw it first). The removal takes the same
   `restructure-link / takeout/<ref>/<fac>` key first in its transaction, so a link and a removal never interleave.
