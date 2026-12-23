@@ -55,6 +55,13 @@ Sections:
  15. never a silent drop: config-service down mid-pass (RAN, registryRead false, CBS_REGISTRY_UNAVAILABLE, nothing
      sent or changed; coverage 502); portfolio killed during a post (the attempt IN_FLIGHT, nothing re-posted inside
      the lease, then OUTCOME_UNKNOWN and posted again with the same key and bytes, ACKED)
+ 16. a second portfolio instance on the same database (the real two-instance shape of a lost lease): the last allowed
+     attempt's lease runs out while its post waits, instance 2 records it OUTCOME_UNKNOWN and FAILS (or HOLDS) the row,
+     and the CBS's ACK then arrives late: the row stays OUTCOME_UNKNOWN with the answer kept on it (lateAnswers,
+     CBS_DELIVERY_LATE_ANSWER), the status unchanged, no post beyond maxAttempts once released, a person's requeue the
+     remedy; an ACK that decides a post still under way on an instance killed before its mark: the IN_FLIGHT row is
+     left alone inside the longest lease and closed OUTCOME_UNKNOWN after it, the delivery untouched; a mark that
+     fails after the answer was stored (a planted database fault): the row names the stored answer
  13. Q6 the notice: one CBS_DELIVERY_FAILED per failure state reached (NACKED, PARTIAL, DISCREPANT, FAILED, REFUSED,
      ANSWER_QUARANTINED), dedupe cbs:<id>:<status>:<attempt>, a requeued delivery refused again noticed again,
      enqueued to LOAN_OPS, no applicant leg; none for ACKED
@@ -192,6 +199,19 @@ def run(stack, stub, outside):
             con.commit()
         finally:
             con.close()
+
+    def plant_attempt(delivery_id, attempt_no, **cols):
+        con = sqlite3.connect(db, timeout=30)
+        try:
+            for k, v in cols.items():
+                con.execute(f"update cbs_delivery_attempts set {k} = {v} where delivery_id = ? and attempt_no = ?",
+                            (delivery_id, attempt_no))
+            con.commit()
+        finally:
+            con.close()
+
+    def outcomes(d):
+        return [(x["attemptNo"], x["outcome"]) for x in d.get("attemptHistory") or []]
 
     # ------------------------------------------------------------------ 1. the book
     print("\n== 1. the book: two booked deals with limit trees, ECL and collaterals ==")
@@ -1011,9 +1031,12 @@ def run(stack, stub, outside):
     d2 = delivery(r2row["id"])
     check("12q ...the CBS's ACK of the batch it did receive is applied (ACKED), never refused CBS_ACK_NOT_AWAITING",
           st == 200 and d2["status"] == "ACKED", f"{st} {str(r)[:200]} {d2['status']}")
+    # due now, past the TIMEOUT's 5 s backoff: a row the ACK had failed to close would be posted by this pass
+    plant_delivery(r2row["id"], next_attempt_at="created_at")
     run_now()
-    check("12q ...and nothing is posted again (one post)", len(stub.received(endpoint="CBS_RACE2")) == 1
-          and delivery(r2row["id"])["status"] == "ACKED", str(len(stub.received(endpoint="CBS_RACE2"))))
+    check("12q ...and nothing is posted again (one post), though the row is due",
+          len(stub.received(endpoint="CBS_RACE2")) == 1 and delivery(r2row["id"])["status"] == "ACKED",
+          str(len(stub.received(endpoint="CBS_RACE2"))))
 
     # past ackTimeoutHours: ackOverdue, and a person may requeue it (same bytes, same key)
     st, r = p_call("POST", f"/api/cbs/deliveries/{a2['id']}/requeue", {"reason": "no acknowledgement yet"}, actor=OPS)
@@ -1224,6 +1247,243 @@ def run(stack, stub, outside):
           any(e.get("eventType") == "CBS_DELIVERY_ATTEMPTED" and "OUTCOME_UNKNOWN" in json.dumps(e)
               and e.get("actorType") == "SYSTEM" for e in evc), "")
 
+    # ------------------------------------------------------------------ 16. a second instance, a late answer, a lost mark
+    print("\n== 16. a second portfolio instance on the same database: an answer after the lease, an acknowledged post "
+          "whose mark is lost, a mark that fails ==")
+    C.late_rows = []
+    p2 = {}
+
+    def start_p2():
+        port = H.free_port()
+        env = stack._env("portfolio")
+        env["SERVER_PORT"] = str(port)
+        jar = os.path.join(H.ROOT, H.SERVICE_JARS["portfolio"], "target", H.SERVICE_JARS["portfolio"] + ".jar")
+        logf = open(os.path.join(stack.log_dir, "portfolio-second.log"), "w")
+        proc = H.subprocess.Popen(["java", "-Xmx384m", "-XX:TieredStopAtLevel=1", "-jar", jar], env=env,
+                                  stdout=logf, stderr=H.subprocess.STDOUT, cwd=H.ROOT)
+        stack.procs.append(("portfolio-second", proc))   # stopped with the stack on any abort
+        p2.update(port=port, proc=proc, url=f"http://127.0.0.1:{port}")
+        if not H.wait_health(port):
+            raise Abort("the second portfolio instance did not come up")
+
+    def stop_p2():
+        proc = p2.get("proc")
+        if proc is not None and proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=30)
+        stack.procs = [(s, p) for s, p in stack.procs if s != "portfolio-second"]
+
+    def run_now_p2():
+        return H.call(p2["url"], "POST", "/api/sweeps/cbs-delivery-sweep/run-now", actor=OPS, timeout=300)
+
+    def wait_posted(code, secs=60):
+        t_end = time.time() + secs
+        while time.time() < t_end and not stub.received(endpoint=code):
+            time.sleep(0.1)
+        return bool(stub.received(endpoint=code))
+
+    def one_row(code):
+        r_ = (deliveries(endpoint=code) or [None])[0]
+        if r_ is None:
+            raise Abort(f"{code} was never enqueued")
+        C.late_rows.append(r_)
+        return r_
+
+    def meta(doc_id):
+        st_m, m_ = H.call(por, "GET", f"/api/documents/{doc_id}/meta", actor=OPS) if doc_id else (0, None)
+        return m_ if st_m == 200 else {}
+
+    start_p2()
+    H.call(p2["url"], "GET", "/api/cbs/coverage", actor=OPS)     # warmed, so its claims fall inside the slow posts
+    stub.set_mode(by_endpoint={"CBS_LATE_F": "SLOW:12000", "CBS_LATE_H": "SLOW:12000"})
+
+    # 16a: the last allowed attempt's lease runs out while its post waits; instance 2 records it OUTCOME_UNKNOWN and
+    # FAILS the row; the CBS's ACK then arrives on instance 1
+    endpoint("CBS_LATE_F", payload(stub.base + "/cbs/late-f", "127.0.0.1", feeds=LIM, maxAttempts=1, timeoutMs=20000))
+    th = threading.Thread(target=run_now)
+    th.start()
+    if not wait_posted("CBS_LATE_F"):
+        th.join(timeout=120)
+        raise Abort("CBS_LATE_F was never posted")
+    lf = one_row("CBS_LATE_F")
+    plant_delivery(lf["id"], next_attempt_at="created_at")     # its lease expires while the post still waits
+    st, rn2 = run_now_p2()
+    mid = delivery(lf["id"])
+    alive = th.is_alive()
+    check("16a while instance 1's post waits for its answer, instance 2's claim after the (planted) lease expiry records "
+          "attempt 1 OUTCOME_UNKNOWN and, it being the last allowed (maxAttempts 1), FAILS the row; nothing posted again",
+          st == 200 and (rn2 or {}).get("outcome") == "RAN" and mid["status"] == "FAILED" and mid["attempts"] == 1
+          and outcomes(mid) == [(1, "OUTCOME_UNKNOWN")] and alive and len(stub.received(endpoint="CBS_LATE_F")) == 1,
+          f"{st} {str(rn2)[:200]} {mid['status']} {outcomes(mid)} post alive {alive}")
+    th.join(timeout=120)
+    d = delivery(lf["id"])
+    a1 = (d.get("attemptHistory") or [{}])[0]
+    check("16a ...the ACK that arrives after that never overwrites the OUTCOME_UNKNOWN: one attempt, still "
+          "OUTCOME_UNKNOWN, its reason LATE_ANSWER ACKED, the answer's HTTP status, sha256 and evidence kept on the row; "
+          "the delivery still FAILED with the reason it had",
+          d["status"] == "FAILED" and d["attempts"] == 1 and outcomes(d) == [(1, "OUTCOME_UNKNOWN")]
+          and (a1.get("reason") or "").startswith("LATE_ANSWER ACKED:") and a1.get("httpStatus") == 200
+          and a1.get("responseSha256") and a1.get("evidenceDocId") in (d.get("evidenceDocumentIds") or [])
+          and d.get("lastReason") == mid.get("lastReason"), H.canon(d)[:700])
+    m1 = meta(a1.get("evidenceDocId"))
+    check("16a ...and named on the delivery view: lateAnswers [attempt 1, ACKED, decisive] with the evidence document, "
+          "which holds the bytes the row names (cbs-answer-<id>-1.json)",
+          d.get("lateAnswers") == [{"attemptNo": 1, "answer": "ACKED", "decisive": True, "httpStatus": 200,
+                                    "responseSha256": a1.get("responseSha256"),
+                                    "evidenceDocId": a1.get("evidenceDocId")}]
+          and m1.get("sha256") == a1.get("responseSha256") and m1.get("filename") == f"cbs-answer-{lf['id']}-1.json",
+          H.canon({"late": d.get("lateAnswers"), "meta": {k: m1.get(k) for k in ("filename", "sha256")}}))
+    evf = H.audit(stack, "portfolio", "CbsDelivery", str(lf["id"]))
+    lae = [e for e in evf if e.get("eventType") == "CBS_DELIVERY_LATE_ANSWER"]
+    det = (lae[0].get("detail") or {}) if lae else {}
+    check("16a ...and audited once (SYSTEM): CBS_DELIVERY_LATE_ANSWER, answer ACKED, the delivery left FAILED, naming "
+          "a person's requeue as the remedy",
+          len(lae) == 1 and lae[0].get("actorType") == "SYSTEM" and det.get("answer") == "ACKED"
+          and det.get("status") == "FAILED" and det.get("statusUnchanged") is True
+          and det.get("evidenceDocumentId") == a1.get("evidenceDocId") and "requeue" in (lae[0].get("summary") or ""),
+          H.canon(lae)[:500])
+    stub.set_mode(by_endpoint={"CBS_LATE_F": "ACK"})
+    st, r = p_call("POST", f"/api/cbs/deliveries/{lf['id']}/requeue",
+                   {"reason": "the CBS answered ACK after the attempt was recorded unknown; re-sending the same key"})
+    run_now()
+    d = delivery(lf["id"])
+    posts = stub.received(endpoint="CBS_LATE_F")
+    check("16a ...the remedy is a person's requeue: posted again with the same key and bytes and ACKED, the late answer "
+          "still on attempt 1",
+          st == 200 and d["status"] == "ACKED" and outcomes(d) == [(1, "OUTCOME_UNKNOWN"), (2, "ACKED")]
+          and len(posts) == 2 and len({p_["sha256"] for p_ in posts}) == 1
+          and {p_["headers"].get("idempotency-key") for p_ in posts} == {lf["idempotencyKey"]}
+          and [x["attemptNo"] for x in d.get("lateAnswers") or []] == [1], H.canon(d)[:500])
+
+    # 16b: the same, but instance 2's claim HOLDS the row at its last allowed attempt (the record disabled meanwhile);
+    # once released, the late ACK on the row must not let a post beyond maxAttempts through
+    rec_h = endpoint("CBS_LATE_H", payload(stub.base + "/cbs/late-h", "127.0.0.1", feeds=LIM, maxAttempts=1,
+                                           timeoutMs=20000))
+    th = threading.Thread(target=run_now)
+    th.start()
+    if not wait_posted("CBS_LATE_H"):
+        th.join(timeout=120)
+        raise Abort("CBS_LATE_H was never posted")
+    lh = one_row("CBS_LATE_H")
+    plant_delivery(lh["id"], next_attempt_at="created_at")
+    C.plant_master(rec_h["id"], payload_={**rec_h["payload"], "enabled": False})
+    st, rn2 = run_now_p2()
+    mid = delivery(lh["id"])
+    alive = th.is_alive()
+    check("16b instance 2's claim after the lease, the record disabled meanwhile, records attempt 1 OUTCOME_UNKNOWN and "
+          "HOLDS the row at its last allowed attempt",
+          st == 200 and mid["status"] == "HELD" and "ENDPOINT_DISABLED" in (mid.get("lastReason") or "")
+          and mid["attempts"] == 1 and outcomes(mid) == [(1, "OUTCOME_UNKNOWN")] and alive,
+          f"{st} {mid['status']} {mid.get('lastReason')} {outcomes(mid)} post alive {alive}")
+    th.join(timeout=120)
+    stub.set_mode(by_endpoint={"CBS_LATE_H": "ACK"})
+    d = delivery(lh["id"])
+    a1 = (d.get("attemptHistory") or [{}])[0]
+    check("16b ...the late ACK is kept on the row (still OUTCOME_UNKNOWN, LATE_ANSWER ACKED, named in lateAnswers); the "
+          "row still HELD",
+          d["status"] == "HELD" and outcomes(d) == [(1, "OUTCOME_UNKNOWN")]
+          and (a1.get("reason") or "").startswith("LATE_ANSWER ACKED:")
+          and [(x["attemptNo"], x["answer"]) for x in d.get("lateAnswers") or []] == [(1, "ACKED")], H.canon(d)[:600])
+    C.plant_master(rec_h["id"], payload_=rec_h["payload"])
+    run_now()
+    d = delivery(lh["id"])
+    posts = stub.received(endpoint="CBS_LATE_H")
+    check("16b ...released, the next claim posts nothing beyond maxAttempts: FAILED after its 1 attempt, naming the late "
+          "answer it did not apply; one post in all",
+          d["status"] == "FAILED" and d["attempts"] == 1 and len(posts) == 1 and outcomes(d) == [(1, "OUTCOME_UNKNOWN")]
+          and "its late answer, ACKED, is kept on the attempt row and was not applied" in (d.get("lastReason") or ""),
+          f"{d['status']} posts {len(posts)} {outcomes(d)} {d.get('lastReason')}")
+
+    # 16c: an acknowledgement decides a post still under way on instance 2, which is then killed before its mark
+    stub.set_mode(by_endpoint={"CBS_LATE_A": "SLOWRECV:15000"})
+    endpoint("CBS_LATE_A", payload(stub.base + "/cbs/late-a", "127.0.0.1", feeds=LIM, ackMode="ASYNC",
+                                   ackPrincipal=ACKER, ackTimeoutHours=24, timeoutMs=30000))
+    res2 = []
+    th = threading.Thread(target=lambda: res2.append(run_now_p2()))
+    th.start()
+    if not wait_posted("CBS_LATE_A"):
+        th.join(timeout=120)
+        raise Abort("CBS_LATE_A was never posted")
+    la = one_row("CBS_LATE_A")
+    st, r = ack(ack_env("ACK-LATE-A", la, endpointCode="CBS_LATE_A"))
+    stop_p2()                                                   # killed: its post's mark never comes
+    th.join(timeout=60)
+    d = delivery(la["id"])
+    check("16c an ACK decides the row while instance 2's post is under way; instance 2 is killed before its mark: "
+          "ACKED, attempt 1 IN_FLIGHT, the ACK attempt 2",
+          st == 200 and d["status"] == "ACKED" and outcomes(d) == [(1, "IN_FLIGHT"), (2, "ACKED")],
+          f"{st} {str(r)[:200]} {d['status']} {outcomes(d)}")
+    snap_a = {k: v for k, v in d.items() if k != "attemptHistory"}
+    st, rn = run_now()
+    d = delivery(la["id"])
+    check("16c ...inside the longest lease a pass leaves the IN_FLIGHT row alone (its mark could still come)",
+          outcomes(d) == [(1, "IN_FLIGHT"), (2, "ACKED")] and "inFlightClosed" not in ((rn or {}).get("result") or {}),
+          f"{outcomes(d)} {str(rn)[:300]}")
+    plant_attempt(la["id"], 1, started_at="started_at - 86400000")     # the longest lease has passed, without waiting
+    st, rn = run_now()
+    d = delivery(la["id"])
+    a1 = (d.get("attemptHistory") or [{}])[0]
+    check("16c ...after it a pass records the lost post OUTCOME_UNKNOWN and leaves the delivery exactly as the ACK set it",
+          outcomes(d) == [(1, "OUTCOME_UNKNOWN"), (2, "ACKED")] and a1.get("finishedAt")
+          and "the delivery was decided meanwhile (ACKED)" in (a1.get("reason") or "")
+          and ((rn or {}).get("result") or {}).get("inFlightClosed") == [la["id"]]
+          and {k: v for k, v in d.items() if k != "attemptHistory"} == snap_a,
+          H.canon({"rn": (rn or {}).get("result"), "d": d})[:700])
+    eva = [e for e in H.audit(stack, "portfolio", "CbsDelivery", str(la["id"]))
+           if e.get("eventType") == "CBS_DELIVERY_ATTEMPTED" and (e.get("detail") or {}).get("attemptNo") == 1]
+    check("16c ...audited once (SYSTEM, OUTCOME_UNKNOWN, status ACKED, statusUnchanged); a further pass changes nothing",
+          len(eva) == 1 and eva[0].get("actorType") == "SYSTEM" and eva[0]["detail"].get("outcome") == "OUTCOME_UNKNOWN"
+          and eva[0]["detail"].get("status") == "ACKED" and eva[0]["detail"].get("statusUnchanged") is True
+          and ((run_now()[1] or {}).get("result") or {}).get("inFlightClosed") is None
+          and outcomes(delivery(la["id"])) == outcomes(d),
+          H.canon(eva)[:400])
+
+    # 16d: the mark itself fails after the answer was stored (a fault planted in portfolio's database for this endpoint)
+    stub.set_mode(by_endpoint={"CBS_MARKFAIL": "ACK"})
+    con = sqlite3.connect(db, timeout=30)
+    try:
+        con.execute("create trigger e2e_cbs_markfail before update on cbs_delivery_attempts when old.outcome = "
+                    "'IN_FLIGHT' and new.outcome <> 'IN_FLIGHT' and new.delivery_id in (select id from cbs_deliveries "
+                    "where endpoint_code = 'CBS_MARKFAIL') begin select raise(abort, 'e2e: a planted mark failure'); end")
+        con.commit()
+    finally:
+        con.close()
+    try:
+        endpoint("CBS_MARKFAIL", payload(stub.base + "/cbs/markfail", "127.0.0.1", feeds=LIM))
+        st, rn = run_now()
+        mf = one_row("CBS_MARKFAIL")
+        d = delivery(mf["id"])
+        a1 = (d.get("attemptHistory") or [{}])[0]
+        m1 = meta(a1.get("evidenceDocId"))
+        check("16d a mark that fails after the answer was stored leaves the row PENDING with attempt 1 IN_FLIGHT, which "
+              "names the stored answer (its evidence document, sha256 and HTTP status), nothing of it applied",
+              st == 200 and d["status"] == "PENDING" and outcomes(d) == [(1, "IN_FLIGHT")]
+              and a1.get("evidenceDocId") and a1.get("httpStatus") == 200
+              and m1.get("sha256") == a1.get("responseSha256")
+              and m1.get("filename") == f"cbs-answer-{mf['id']}-1.json"
+              and len(stub.received(endpoint="CBS_MARKFAIL")) == 1, H.canon({"d": d, "meta": m1})[:700])
+    finally:
+        con = sqlite3.connect(db, timeout=30)
+        try:
+            con.execute("drop trigger if exists e2e_cbs_markfail")
+            con.commit()
+        finally:
+            con.close()
+    ev_id = a1.get("evidenceDocId")
+    plant_delivery(mf["id"], next_attempt_at="created_at")     # its lease expires, without waiting
+    run_now()
+    d = delivery(mf["id"])
+    a1 = (d.get("attemptHistory") or [{}])[0]
+    evm = [e for e in H.audit(stack, "portfolio", "CbsDelivery", str(mf["id"]))
+           if e.get("eventType") == "CBS_DELIVERY_ATTEMPTED" and (e.get("detail") or {}).get("outcome") == "OUTCOME_UNKNOWN"]
+    check("16d ...the next claim after the lease records it OUTCOME_UNKNOWN still naming that document (row, reason and "
+          "audit), then posts the same key once more: ACKED",
+          d["status"] == "ACKED" and outcomes(d) == [(1, "OUTCOME_UNKNOWN"), (2, "ACKED")]
+          and a1.get("evidenceDocId") == ev_id and ev_id in (d.get("evidenceDocumentIds") or [])
+          and f"stored as evidence (document {ev_id})" in (a1.get("reason") or "")
+          and len(evm) == 1 and evm[0]["detail"].get("evidenceDocumentId") == ev_id
+          and len(stub.received(endpoint="CBS_MARKFAIL")) == 2, H.canon(d)[:600])
+
     # ------------------------------------------------------------------ 13. Q6: the CBS_DELIVERY_FAILED notice
     print("\n== 13. Q6: one CBS_DELIVERY_FAILED notice per failure state, to loan operations ==")
     p_call("POST", "/api/notifications/lifecycle-notices/sweep", actor=OPS)
@@ -1285,7 +1545,7 @@ def run(stack, stub, outside):
           after_batches == BATCHES_BEFORE and all(b[2] == "GENERATED" for b in after_batches),
           f"{len(after_batches)} vs {len(BATCHES_BEFORE)}")
     sys_bad = []
-    for r in main + list(row.values()) + list(getattr(C, "async_rows", [])):
+    for r in main + list(row.values()) + list(getattr(C, "async_rows", [])) + list(getattr(C, "late_rows", [])):
         for e in H.audit(stack, "portfolio", "CbsDelivery", str(r["id"])):
             t = e.get("eventType") or ""
             if t.startswith("CBS_") and t != "CBS_DELIVERY_REQUEUED" and e.get("actorType") != "SYSTEM":
