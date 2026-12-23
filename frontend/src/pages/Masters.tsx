@@ -79,6 +79,7 @@ const TYPES: MasterType[] = [
   { key: "FINANCIAL_TEMPLATE", label: "Financial templates (charts of accounts)", family: "Rating & Scoring models" },
   { key: "PROJECTION_TEMPLATE", label: "Projection templates (proforma)", family: "Rating & Scoring models" },
   { key: "PROJECTION_SCENARIO_SET", label: "Projection scenario sets", family: "Rating & Scoring models" },
+  { key: "PROJECTION_VALIDATION_POLICY", label: "Projection validation policy (renewals)", family: "Rating & Scoring models" },
   { key: "SCORING_APPROVAL_POLICY", label: "Scoring approval policy", family: "Rating & Scoring models" },
   { key: "RATING_VALIDITY_POLICY", label: "Rating validity & review policy", family: "Rating & Scoring models" },
   { key: "RATING_MODIFIER_POLICY", label: "Rating modifier policy", family: "Rating & Scoring models" },

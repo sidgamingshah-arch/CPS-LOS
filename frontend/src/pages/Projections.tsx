@@ -20,6 +20,7 @@ import {
 } from "../ui";
 import { ConsolidatedTab, MonteCarloTab, RatingOfRecord, ScenariosTab, TtmTab, YearGrid, gridNum } from "./ProjectionDepth";
 import { VersionsTab } from "./ProjectionVersions";
+import { ProjectionValidationCard } from "./ProjectionValidationCard";
 
 const TAB_DEFS = [
   { key: "base", label: "Base" },
@@ -169,6 +170,8 @@ function BaseTab({ dealRef, deal, viewQ }: { dealRef: string; deal: any; viewQ: 
 
       <RatingOfRecord advisoryLabel="Projected DSCR (final year)" grade={view.authoritativeGrade} gradeUnchanged={view.gradeUnchanged}
         advisory={<span className="num">{finalYear ? `Y${finalYear.year} DSCR ${gridNum(finalYear.values?.DSCR)}` : "—"}</span>} />
+
+      <ProjectionValidationCard dealRef={dealRef} />
 
       <Card title="Sensitivity" sub="Flex one driver and see the final-year DSCR move."
         right={<DeterministicBadge label="DETERMINISTIC · ADVISORY" />}>
