@@ -7,6 +7,7 @@ configuration lets anything leave the bank's network:
   LLM_BASE_URL    the model is `none`, or an OpenAI-compatible server on an internal host that IS on the LLM allow-list
                   (a provider with no base-url would use the vendor's public endpoint)
   OCR / SCAN      an `http` OCR or malware-scan provider points at an internal host on its channel's list
+  UDIN            (U2c) an `http` UDIN verifier points at an internal relay on the SCAN list; `stub` is a WARN (a test stand-in)
   CONNECTORS      every source-system connector base-url (CRM, bureau, registry, market data, rating agency, inbound
                   mail, S3, identity provider) is empty or internal; notifications stay in the outbox / an internal relay
   DMS_S3_CREDENTIALS  the S3 document store's credentials: static keys (a NOTE: they belong in secrets) or the ECS task
@@ -199,6 +200,17 @@ def check_ocr_scan(env, internal, lists, rep):
                 "internal and on the SCAN allow-list" if ok else "must be an internal host on HELIX_SCAN_EGRESS_ALLOWED_HOSTS")
     else:
         rep.add("SCAN", "PASS", f"malware scan provider {scan} makes no network call", "")
+    # U2c: the UDIN verification relay sends {udin, membershipNumber} on the SCAN channel.
+    udin = (env.get("HELIX_DMS_UDIN_PROVIDER") or "none").strip().lower()
+    if udin == "http":
+        h = host_of(env.get("HELIX_DMS_UDIN_HTTP_URL"))
+        ok = h and (is_loopback(h) or h in internal) and h in lists.get("SCAN", set())
+        rep.add("UDIN", "PASS" if ok else "FAIL", f"the http UDIN verifier is {h or 'not set'}",
+                "internal and on the SCAN allow-list" if ok else "must be an internal host on HELIX_SCAN_EGRESS_ALLOWED_HOSTS")
+    elif udin == "stub":
+        rep.add("UDIN", "WARN", "the UDIN provider is the contract stub: a test stand-in, not a verification service", "")
+    else:
+        rep.add("UDIN", "PASS", f"UDIN provider {udin} makes no network call", "")
 
 
 def check_broker_egress(env, internal, rep):

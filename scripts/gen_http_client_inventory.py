@@ -130,6 +130,8 @@ def legacy(chain, kind, raw_src):
                 ms = 20000   # LlmProperties.timeoutMs default (config/llm.yml HELIX_LLM_TIMEOUT_MS:20000)
             if ms is None and prop == "helix.dms.scan.timeout-ms":
                 ms = 30000   # MalwareScanService's @Value default
+            if ms is None and prop == "helix.dms.udin.timeout-ms":
+                ms = 5000    # CertificateCheck's @Value default (U2c, HELIX_DMS_UDIN_TIMEOUT_MS:5000)
             return prop, ms
     return None, None
 
