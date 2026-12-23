@@ -43,8 +43,8 @@ public final class PromptNormaliser {
 
     /** Every {@code "<PFX>-" +} reference generator in the services (checked by e2e_llm_cassette). */
     public static final List<String> PREFIXES = List.of(
-            "ACCOUNT", "AMD", "ASR", "CHG", "CMP", "COI", "COS", "CP", "CRM", "CRMREG", "CUSTOM", "DISB",
-            "DSR", "DVC", "ESN", "EXE", "FAC", "FID", "FXP", "GRP", "HLX", "ICR", "IM", "IPN", "IRQ", "JG", "LMT",
+            "ACCOUNT", "ADQ", "AMD", "ASR", "CHD", "CHG", "CMP", "COI", "COS", "CP", "CRM", "CRMREG", "CUSTOM", "DISB",
+            "DSR", "DVC", "ESN", "EXE", "FAC", "FID", "FXP", "GRP", "HLX", "ICR", "IM", "IND", "IPN", "IRQ", "JG", "LMT",
             "NTG", "OWB", "RC", "REV", "RN", "RPMT", "RSW", "SRM", "SUBJECT", "SYND", "TSK");
 
     private static final String UUID_RX =

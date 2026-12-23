@@ -149,6 +149,18 @@ public class WorkflowStageState {
     @Column(name = "approval_excluded_actor", length = 80)
     private String approvalExcludedActor;
 
+    /**
+     * Theme T (V1.250): the vote action the pack stage's {@code approval.action} DECLARES (COMMITTEE_VOTE /
+     * SHARIA_BOARD_VOTE), checked by {@code recordApproval} in place of COMMITTEE_VOTE. NULL for every stage without the
+     * block, which keeps the engine byte-identical.
+     */
+    @Column(name = "approval_action", length = 40)
+    private String approvalAction;
+
+    /** Theme T (V1.250): the pack stage's {@code approval.minQuorum}; {@code openApprovalGate} refuses a lower quorum. */
+    @Column(name = "approval_min_quorum")
+    private Integer approvalMinQuorum;
+
     // ------------------------------------------------------------------ lifecycle evidence (V1.20)
 
     /**

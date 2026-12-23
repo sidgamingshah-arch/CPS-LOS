@@ -129,6 +129,23 @@ helix:
     # seeded packs ship APPROVAL ("DoA routing & named-human decision", humanGate=true); a bank whose
     # pack names it differently points this at their key rather than editing code.
     approval-gate-stage: ${DECISION_APPROVAL_GATE_STAGE:APPROVAL}
+    # BDB H.7: a TEST-ONLY switch — with it on, a channel decision request's X-Helix-Test-Budget-Ms header replaces the
+    # policy's decisionLatencyBudgetMs (whose governed floor is 100 ms) so a suite can prove the over-budget path, and
+    # its X-Helix-Test-Hold-Ms header (at most 15000) holds the request before its readiness is read, so a suite can put
+    # it in the window between its first decision-of-record read and the readiness read (review fix a-r2-6), and its
+    # X-Helix-Test-Gate-Hold-Ms header (same cap) holds it right after it got its application's gate, so a suite can
+    # keep the gate held while a second request is answered BUSY (review fix a-r3-3).
+    # Off as shipped; scripts/run-all.sh turns it on for the regression stack only.
+    channel:
+      test-budget-override-enabled: ${HELIX_DECISION_CHANNEL_TEST_BUDGET_OVERRIDE_ENABLED:false}
+      # BDB H.7 review fix a-r2-4: the longest a ready channel request waits for its application's gate (it is the
+      # policy's latency budget when that is shorter). One that does not get it in time reads the record once more and
+      # is otherwise answered IN_REVIEW, recorded BUSY: a burst on one deal parks no request thread for the budget.
+      gate-wait-ms: ${HELIX_DECISION_CHANNEL_GATE_WAIT_MS:250}
+      # BDB H.7 review fix: a ready channel request on the same facts as the last evaluated REFER of its application
+      # (readiness, credit inputs, risk's summary, the in-force automated policy), within this many seconds, is
+      # answered from that evaluation without running the automated lane or taking the credit-route lock.
+      repeat-window-seconds: ${HELIX_DECISION_CHANNEL_REPEAT_WINDOW_SECONDS:60}
     # LIFECYCLE-PLAN §4.1 / §9: after a route / decide / CAD completion / limit release commits, tell
     # origination (POST /api/applications/{ref}/lifecycle {event, decisionId}) and workflow (evidence) THAT the
     # act happened, as system.decision-service — fail-loud in the X-Helix-Lifecycle header, never a rollback.

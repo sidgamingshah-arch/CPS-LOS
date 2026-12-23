@@ -160,6 +160,63 @@ public class ConfigMasterClient {
         }
     }
 
+    /**
+     * Theme P: the ACTIVE record of a master type and key, read STRICTLY — null when config-service holds none (404),
+     * a 502 naming config-service on any other failure (never a guessed default).
+     */
+    public MasterRecordDto activeStrict(String type, String key) {
+        try {
+            return client.get().uri("/api/masters/{t}/{k}", type, key).retrieve().body(MasterRecordDto.class);
+        } catch (org.springframework.web.client.RestClientResponseException e) {
+            if (e.getStatusCode().value() == 404) return null;
+            throw new com.helix.common.web.ApiException(org.springframework.http.HttpStatus.BAD_GATEWAY,
+                    com.helix.common.web.UpstreamErrors.reason("config-service", e) + " — " + type + " could not be read,"
+                            + " so nothing was written");
+        } catch (RuntimeException e) {
+            throw new com.helix.common.web.ApiException(org.springframework.http.HttpStatus.BAD_GATEWAY,
+                    com.helix.common.web.UpstreamErrors.reason("config-service", e) + " — " + type + " could not be read,"
+                            + " so nothing was written");
+        }
+    }
+
+    /** One value of a CODE_VALUE domain as config-service's resolver serves it. */
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record CodeValue(String code, String label, Integer sortOrder) {
+    }
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record CodeValueSet(String domain, String label, List<CodeValue> values) {
+    }
+
+    /**
+     * Theme P: the ACTIVE codes of a CODE_VALUE domain ({@code GET /api/code-values/{domain}}), read STRICTLY — a 404
+     * naming the record when config-service holds no active one (a stated absence, not an outage), a 502 on an outage
+     * or an empty answer, never an invented list.
+     */
+    public List<CodeValue> codeValuesStrict(String domain) {
+        CodeValueSet set;
+        try {
+            set = client.get().uri("/api/code-values/{d}", domain).retrieve().body(CodeValueSet.class);
+        } catch (org.springframework.web.client.RestClientResponseException e) {
+            if (e.getStatusCode().value() == 404) {
+                throw com.helix.common.web.ApiException.notFound("config-service holds no active CODE_VALUE/" + domain
+                        + " record, so no " + domain + " code is governed; nothing was written");
+            }
+            throw new com.helix.common.web.ApiException(org.springframework.http.HttpStatus.BAD_GATEWAY,
+                    com.helix.common.web.UpstreamErrors.reason("config-service", e) + " — the " + domain
+                            + " code list could not be read, so nothing was written");
+        } catch (RuntimeException e) {
+            throw new com.helix.common.web.ApiException(org.springframework.http.HttpStatus.BAD_GATEWAY,
+                    com.helix.common.web.UpstreamErrors.reason("config-service", e) + " — the " + domain
+                            + " code list could not be read, so nothing was written");
+        }
+        if (set == null || set.values() == null) {
+            throw new com.helix.common.web.ApiException(org.springframework.http.HttpStatus.BAD_GATEWAY,
+                    "config-service answered the " + domain + " code list with no values, so nothing was written");
+        }
+        return set.values();
+    }
+
     public Map<String, Object> dedupRules() {
         return listActive("DEDUP_RULES").stream().findFirst()
                 .map(MasterRecordDto::payload)
@@ -169,6 +226,26 @@ public class ConfigMasterClient {
 
     public List<MasterRecordDto> negativeList() {
         return listActive("NEGATIVE_LIST");
+    }
+
+    /**
+     * Theme I (review fix a-correctness-3): the ACTIVE NEGATIVE_LIST read STRICTLY — a 502 naming config-service on any
+     * failure, never an empty list standing in for one that could not be read (an unread list is not a clean check).
+     */
+    public List<MasterRecordDto> negativeListStrict() {
+        MasterRecordDto[] arr;
+        try {
+            arr = client.get().uri("/api/masters/{t}", "NEGATIVE_LIST").retrieve().body(MasterRecordDto[].class);
+        } catch (RuntimeException e) {
+            throw new com.helix.common.web.ApiException(org.springframework.http.HttpStatus.BAD_GATEWAY,
+                    com.helix.common.web.UpstreamErrors.reason("config-service", e) + " — NEGATIVE_LIST could not be read,"
+                            + " so nothing was written");
+        }
+        if (arr == null) {
+            throw new com.helix.common.web.ApiException(org.springframework.http.HttpStatus.BAD_GATEWAY,
+                    "config-service answered NEGATIVE_LIST with no body, so nothing was written");
+        }
+        return List.of(arr);
     }
 
     /**

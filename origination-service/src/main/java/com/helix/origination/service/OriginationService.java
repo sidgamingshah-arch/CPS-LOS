@@ -77,6 +77,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.client.RestClient;
@@ -268,8 +269,27 @@ public class OriginationService {
 
     // ---------------------------------------------------------------- application
 
+    /** Theme I: the source-channel checks and the cross-channel duplicate notice (absent in a slice test). */
+    @Autowired(required = false)
+    private com.helix.origination.intake.ChannelSupport channelSupport;
+
     @Transactional
     public LoanApplication create(CreateApplicationRequest req, String actor) {
+        return createApplication(req, actor, null, false);
+    }
+
+    /**
+     * Theme I: an application delivered by a channel's intake ({@code ChannelIntakeService}), in the intake's own
+     * transaction. {@link #create}'s body (one helper), with the channel's external reference set and
+     * {@code APPLICATION_CREATED} stamped SYSTEM under the channel's API client — no person in the bank created it.
+     */
+    @Transactional
+    public LoanApplication createFromIntake(CreateApplicationRequest req, String externalRef, String channelPrincipal) {
+        return createApplication(req, channelPrincipal, externalRef, true);
+    }
+
+    private LoanApplication createApplication(CreateApplicationRequest req, String actor, String externalRef,
+                                              boolean fromIntake) {
         // Config-driven dynamic screen behaviour: enforce the ORIGINATION_APPLICATION field
         // policy (conditional-required + static-required) server-side BEFORE persisting. This is
         // the authoritative gate — client-side visibility is convenience only and cannot bypass
@@ -312,6 +332,15 @@ public class OriginationService {
             }
             app.setScheme(scheme);
         }
+        if (req.sourceChannel() != null && !req.sourceChannel().isBlank()) {
+            if (channelSupport == null) {
+                throw ApiException.badRequest("sourceChannel cannot be checked against the CHANNEL code list here");
+            }
+            app.setSourceChannel(channelSupport.requireActiveChannel(req.sourceChannel()));
+        }
+        if (fromIntake) {
+            app.setSourceExternalRef(externalRef);
+        }
         app.setStatus(ApplicationStatus.INTAKE.name());
         app.setStatusBasis(BASIS_ORIGINATION);
         app.setStatusChangedAt(java.time.Instant.now());
@@ -350,12 +379,27 @@ public class OriginationService {
             collaterals.save(c);
         }
 
-        audit.human(actor, "APPLICATION_CREATED", "Application", saved.getReference(),
-                "Created %s facility of %.0f %s for %s".formatted(
-                        req.facilityType(), req.requestedAmount(), req.currency(), req.counterpartyName()),
-                Map.of("segment", req.segment(), "jurisdiction", req.jurisdiction()));
+        if (fromIntake) {
+            Map<String, Object> created = new LinkedHashMap<>();
+            created.put("segment", req.segment());
+            created.put("jurisdiction", req.jurisdiction());
+            created.put("sourceChannel", saved.getSourceChannel());
+            created.put("sourceExternalRef", saved.getSourceExternalRef());
+            audit.system(actor, "APPLICATION_CREATED", "Application", saved.getReference(),
+                    "Received %s facility of %.0f %s through the %s channel's intake".formatted(
+                            req.facilityType(), req.requestedAmount(), req.currency(), saved.getSourceChannel()),
+                    created);
+        } else {
+            audit.human(actor, "APPLICATION_CREATED", "Application", saved.getReference(),
+                    "Created %s facility of %.0f %s for %s".formatted(
+                            req.facilityType(), req.requestedAmount(), req.currency(), req.counterpartyName()),
+                    Map.of("segment", req.segment(), "jurisdiction", req.jurisdiction()));
+        }
         // Best-effort lifecycle materialisation in workflow-service. Outage / mismatched
         // pack must never break origination — the WorkflowClient swallows + logs.
+        // Review fix (a-correctness-6): only once the application has COMMITTED. Writes follow this in the caller's
+        // transaction (the intake's documents, its row and guard, the duplicate notice below); materialising inside it
+        // left an ACTIVE workflow instance for a deal reference that a later failure rolled back.
         if (workflow != null) {
             Map<String, Object> facts = new java.util.LinkedHashMap<>();
             facts.put("facilityType", saved.getFacilityType());
@@ -363,8 +407,24 @@ public class OriginationService {
             facts.put("currency", saved.getCurrency());
             if (saved.getSector() != null) facts.put("sector", saved.getSector());
             if (saved.getScheme() != null) facts.put("scheme", saved.getScheme());
-            workflow.materialise(saved.getReference(), req.jurisdiction(), req.segment(), actor, facts,
+            String reference = saved.getReference();
+            Runnable materialise = () -> workflow.materialise(reference, req.jurisdiction(), req.segment(), actor, facts,
                     "system.origination-service");
+            if (TransactionSynchronizationManager.isSynchronizationActive()) {
+                TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                    @Override
+                    public void afterCommit() {
+                        materialise.run();
+                    }
+                });
+            } else {
+                materialise.run();
+            }
+        }
+        // Theme I: the same counterparty already has an open application under another (or an unstated) channel — one
+        // internal notice per pair to the RM of record (the channel is never told). Recorded in this transaction.
+        if (channelSupport != null) {
+            channelSupport.noticeCrossChannelDuplicates(saved);
         }
         return saved;
     }
@@ -476,7 +536,7 @@ public class OriginationService {
     @Transactional
     public Document uploadDocumentFile(String reference, org.springframework.web.multipart.MultipartFile file,
                                        String declaredType, String actor) {
-        LoanApplication app = get(reference);
+        get(reference);
         if (file == null || file.isEmpty()) {
             throw ApiException.badRequest("file part is required");
         }
@@ -488,11 +548,32 @@ public class OriginationService {
         }
         String fileName = file.getOriginalFilename() == null || file.getOriginalFilename().isBlank()
                 ? "upload.bin" : file.getOriginalFilename();
-        String contentType = file.getContentType();
+        return uploadDocumentBytes(reference, fileName, file.getContentType(), bytes, declaredType, actor, false);
+    }
+
+    /**
+     * Theme I: a document a channel delivered with its intake (base64 in the envelope), in the intake's transaction.
+     * {@link #uploadDocumentFile}'s body (one helper); the DMS store and {@code DOCUMENT_UPLOADED} are stamped SYSTEM
+     * under the channel's API client.
+     */
+    @Transactional
+    public Document uploadDocumentFromIntake(String reference, String fileName, String contentType, byte[] bytes,
+                                             String declaredType, String channelPrincipal) {
+        if (bytes == null || bytes.length == 0) throw ApiException.badRequest("a document's content is empty");
+        return uploadDocumentBytes(reference, fileName == null || fileName.isBlank() ? "upload.bin" : fileName,
+                contentType, bytes, declaredType, channelPrincipal, true);
+    }
+
+    private Document uploadDocumentBytes(String reference, String fileName, String contentType, byte[] bytes,
+                                         String declaredType, String actor, boolean fromIntake) {
+        LoanApplication app = get(reference);
 
         // 1) Store the raw bytes in the governed DMS (sha256 + backend + opaque key). This is
-        //    deterministic byte storage; it stamps its own DOCUMENT_STORED HUMAN audit event.
-        StoredDocument stored = documentStore.store("Application", reference, fileName, contentType, bytes, actor);
+        //    deterministic byte storage; it stamps its own DOCUMENT_STORED audit event (HUMAN for a person's upload,
+        //    SYSTEM for a channel's intake).
+        StoredDocument stored = fromIntake
+                ? documentStore.storeAsService("Application", reference, fileName, contentType, bytes, actor)
+                : documentStore.store("Application", reference, fileName, contentType, bytes, actor);
 
         // 2) Extract the document's REAL text (fail-soft: any error -> empty text + a note).
         //    E1: a document the integrity gate quarantined (a matched malware signature, or unscanned under the
@@ -592,14 +673,18 @@ public class OriginationService {
                 classDetail);
 
         // (b) HUMAN accountability for the upload action itself (the DMS store already stamped
-        //     DOCUMENT_STORED). The human really did upload this file, whoever classified it.
-        audit.human(actor, "DOCUMENT_UPLOADED", "Application", reference,
-                "Uploaded '%s' (%d bytes, %s%s) classified %s (%.2f)%s".formatted(
-                        fileName, bytes.length, extracted.method(),
-                        extracted.pageCount() > 0 ? ", " + extracted.pageCount() + "p" : "",
-                        classifiedType, c.confidence(),
-                        saved.isNeedsReview() ? " — routed to review" : " — auto-routed"),
-                detail);
+        //     DOCUMENT_STORED). The human really did upload this file, whoever classified it. A channel's intake is
+        //     the channel's act (SYSTEM, its API client), never a person's.
+        String uploadedSummary = "Uploaded '%s' (%d bytes, %s%s) classified %s (%.2f)%s".formatted(
+                fileName, bytes.length, extracted.method(),
+                extracted.pageCount() > 0 ? ", " + extracted.pageCount() + "p" : "",
+                classifiedType, c.confidence(),
+                saved.isNeedsReview() ? " — routed to review" : " — auto-routed");
+        if (fromIntake) {
+            audit.system(actor, "DOCUMENT_UPLOADED", "Application", reference, uploadedSummary, detail);
+        } else {
+            audit.human(actor, "DOCUMENT_UPLOADED", "Application", reference, uploadedSummary, detail);
+        }
         return saved;
     }
 

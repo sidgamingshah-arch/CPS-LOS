@@ -65,6 +65,57 @@ public final class EligibilityPolicySchema {
 
     public static final Set<String> SEVERITIES = Set.of("HARD", "SOFT");
 
+    /** Theme P: who a rule is about. {@code SUBJECT} (the default) is the deal; the others are its linked people. */
+    public static final String SUBJECT = "SUBJECT";
+    public static final List<String> APPLIES = List.of(SUBJECT, "UBO", "GUARANTOR", "KEY_PERSON", "ANY_PERSON");
+
+    /**
+     * Theme P: the closed fact vocabulary of a PERSON rule — facts counterparty-service DERIVES for each linked person
+     * (never the raw name, number or date of birth): whole years, booleans, the nationality code, the verified ID&V
+     * state, the UBO share read from the graph and the KEY_PERSON designation.
+     */
+    public static final Map<String, PolicyCondition.Kind> PERSON_FACTS;
+
+    static {
+        Map<String, PolicyCondition.Kind> f = new LinkedHashMap<>();
+        f.put("ageYears", PolicyCondition.Kind.NUMBER);
+        f.put("ageAtMaturityYears", PolicyCondition.Kind.NUMBER);
+        f.put("idExpired", PolicyCondition.Kind.BOOLEAN);
+        f.put("idValidAtMaturity", PolicyCondition.Kind.BOOLEAN);
+        f.put("nationality", PolicyCondition.Kind.TEXT);
+        f.put("idvVerified", PolicyCondition.Kind.BOOLEAN);
+        f.put("sharePct", PolicyCondition.Kind.NUMBER);
+        f.put("designation", PolicyCondition.Kind.TEXT);
+        PERSON_FACTS = Collections.unmodifiableMap(f);
+    }
+
+    /** The rule's {@code applies} (upper-cased), {@link #SUBJECT} when absent; null when it is not a known value. */
+    public static String appliesOf(Map<?, ?> rule) {
+        Object a = rule == null ? null : rule.get("applies");
+        if (a == null || String.valueOf(a).isBlank()) return SUBJECT;
+        String v = String.valueOf(a).trim().toUpperCase(Locale.ROOT);
+        return APPLIES.contains(v) ? v : null;
+    }
+
+    /** True when the rule is about the deal's people rather than the deal. */
+    public static boolean isPersonRule(Map<?, ?> rule) {
+        String a = appliesOf(rule);
+        return a != null && !SUBJECT.equals(a);
+    }
+
+    /** True when any rule of the payload is a person rule. */
+    public static boolean hasPersonRules(Map<String, Object> payload) {
+        if (payload == null || !(payload.get("rules") instanceof List<?> rules)) return false;
+        for (Object o : rules) if (o instanceof Map<?, ?> r && isPersonRule(r)) return true;
+        return false;
+    }
+
+    /** {@code minPersons} of a person rule; an absent value means 1 (a rule about nobody never passes silently). */
+    public static int minPersonsOf(Map<?, ?> rule) {
+        Object m = rule == null ? null : rule.get("minPersons");
+        return m instanceof Number n ? n.intValue() : 1;
+    }
+
     private EligibilityPolicySchema() {
     }
 
@@ -102,7 +153,32 @@ public final class EligibilityPolicySchema {
             if (r.get("label") == null || String.valueOf(r.get("label")).isBlank()) out.add(path + ".label is required");
             String sev = r.get("severity") == null ? "" : String.valueOf(r.get("severity")).trim().toUpperCase(Locale.ROOT);
             if (!SEVERITIES.contains(sev)) out.add(path + ".severity must be HARD or SOFT");
-            out.addAll(PolicyCondition.problems(r, path, FACTS));
+            String applies = appliesOf(r);
+            if (applies == null) {
+                out.add(path + ".applies must be one of " + String.join(", ", APPLIES));
+            } else if (SUBJECT.equals(applies)) {
+                Object f = r.get("fact");
+                if (f != null && PERSON_FACTS.containsKey(String.valueOf(f).trim()) && !FACTS.containsKey(String.valueOf(f).trim())) {
+                    out.add(path + ".fact '" + String.valueOf(f).trim() + "' is a person fact: the rule needs applies "
+                            + "UBO, GUARANTOR, KEY_PERSON or ANY_PERSON");
+                } else {
+                    out.addAll(PolicyCondition.problems(r, path, FACTS));
+                }
+                if (r.containsKey("minPersons")) out.add(path + ".minPersons applies only to a person rule");
+            } else {
+                Object f = r.get("fact");
+                if (f != null && FACTS.containsKey(String.valueOf(f).trim()) && !PERSON_FACTS.containsKey(String.valueOf(f).trim())) {
+                    out.add(path + ".fact '" + String.valueOf(f).trim() + "' is a fact of the deal, not of a person: "
+                            + "a person rule names one of " + String.join(", ", PERSON_FACTS.keySet()));
+                } else {
+                    out.addAll(PolicyCondition.problems(r, path, PERSON_FACTS));
+                }
+                Object mp = r.get("minPersons");
+                if (mp != null && (!(mp instanceof Number n) || n.doubleValue() != Math.rint(n.doubleValue())
+                        || n.doubleValue() < 0 || n.doubleValue() > 50)) {
+                    out.add(path + ".minPersons is a whole number from 0 to 50");
+                }
+            }
             Object rc = r.get("reasonCode");
             if ("HARD".equals(sev) && (rc == null || String.valueOf(rc).isBlank())) {
                 out.add(path + ".reasonCode is required on a HARD rule (a DECLINE_REASON code)");

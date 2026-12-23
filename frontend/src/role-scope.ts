@@ -110,25 +110,33 @@ export const FALLBACK: RoleWorkspaceMap = {
   // (owner decision 2026-12-03), and the RM head reassigns an absent owner, so both must be able to open it.
   // Facility Assessment (Theme B1-B3) is an item for the RM too: a read of the assessed limits against what the RM
   // proposed (the analyst runs it; a credit officer confirms it).
-  RM:               { groups: [GROUP_ORIGINATE], items: ["commentary", "workflowtracker", "assessment"], landing: "home" },
-  RM_HEAD:          { groups: [GROUP_ORIGINATE], items: ["commentary", "workflowtracker", "portfoliodashboard"], landing: "home" },
+  // Quick decision (BDB H.7): both hold auto-decision-quote, an indicative read of the automated-decision policy.
+  // Channel Intake (Theme I): the register is read under channel-intake-review (RM, RM_HEAD, CREDIT_OPS,
+  // CREDIT_OFFICER, CREDIT_HEAD, COMPLIANCE) and its one gate is an originating role's, so it is an item of exactly
+  // those entries; the analyst (originate, no channel-intake-review) would meet only a 403. A see-all identity (the
+  // CRO, an ADMIN, an identity whose roles are all unmapped such as the policy officer) still reaches it by invariant 1
+  // above, as it reaches every other action-gated screen (Quick decision, Data protection, Branding, API usage): the
+  // register then renders ONE refusal notice naming the review role, never an empty table (review a-r2-13 kept this
+  // rather than add a per-screen exception to the see-all escape; channel_intake_ui.mjs §6 asserts the notice).
+  RM:               { groups: [GROUP_ORIGINATE], items: ["commentary", "workflowtracker", "assessment", "autodecisionquote", "channelintake"], landing: "home" },
+  RM_HEAD:          { groups: [GROUP_ORIGINATE], items: ["commentary", "workflowtracker", "portfoliodashboard", "autodecisionquote", "channelintake"], landing: "home" },
   ANALYST:          { groups: [GROUP_ORIGINATE, GROUP_ASSESS], landing: "home" },
   // Disbursement & CPs (owner default, reversible — docs/CASE-NAV-PLAN.md §14 Q2): CREDIT_OPS holds
   // DISBURSEMENT_REQUEST (ProtectedAction.java:18), so the drawdown request screen is in its scope.
-  CREDIT_OPS:       { groups: [GROUP_ORIGINATE, GROUP_ASSESS], items: ["disbursement", "portfoliodashboard"], landing: "home" },
+  CREDIT_OPS:       { groups: [GROUP_ORIGINATE, GROUP_ASSESS], items: ["disbursement", "portfoliodashboard", "channelintake"], landing: "home" },
   // The spread's checker: Confirm spread is a maker-checker gate whose maker is the analyst (or the
   // adopter of a FinExtract batch), so the credit officer who confirms it needs the grid itself.
   // Disbursement & CPs (same owner default): CREDIT_OFFICER holds DISBURSEMENT_AUTHORIZE (ProtectedAction.java:21).
   // Deal Pipeline (owner default, reversible — docs/NAV-REDESIGN.md §2.2): the list is how a case worker FINDS a
   // case; it is a read, and originating stays refused to these roles (ProtectedAction.ORIGINATE; + New deal hidden).
   // Automated Decision Monitoring (BDB H.5): the credit officer reviews the QA sample of automated decisions there.
-  CREDIT_OFFICER:   { groups: [GROUP_ASSESS], items: ["spreading", "disbursement", "deals", "autodecisionmonitor", "portfoliodashboard"], landing: "home" },
+  CREDIT_OFFICER:   { groups: [GROUP_ASSESS], items: ["spreading", "disbursement", "deals", "autodecisionmonitor", "portfoliodashboard", "channelintake"], landing: "home" },
   CREDIT_COMMITTEE: { groups: [GROUP_ASSESS], items: ["deals", "portfoliodashboard"], landing: "home" },
   // Compliance is a control function (2nd/3rd line): oversight of governance + audit, NOT origination.
   // The backend also blocks a COMPLIANCE actor from originating (ProtectedAction.ORIGINATE).
   // Counterparties (owner default, reversible — docs/NAV-REDESIGN.md §2.2): screening dispositions and the CDD / KYC
   // sign-off are compliance's own acts (creator ≠ signer is enforced server-side), so the screen they live on is in scope.
-  COMPLIANCE:       { groups: [GROUP_PORTFOLIO], items: ["governance", "audit", "notifications", "counterparties", "dataprotection", "accessreport", "portfoliodashboard"], landing: "home" },
+  COMPLIANCE:       { groups: [GROUP_PORTFOLIO], items: ["governance", "audit", "notifications", "counterparties", "dataprotection", "accessreport", "portfoliodashboard", "channelintake"], landing: "home" },
   // G3: the data-protection officer runs the purposes / consents / retention / data-subject register, and reads the trail.
   DATA_PROTECTION_OFFICER: { groups: [], items: ["dataprotection", "audit", "counterparties"], landing: "home" },
   // Ops roles own limit setup / disbursement / drawing power → the Limits section; monitoring roles
@@ -415,6 +423,16 @@ export function quickAccessKeys(actor: string, roles: string[]): string[] {
  * The sidebar's "+ New deal" is shown to their holders only — a hint that mirrors the server, which decides.
  */
 export const ORIGINATE_ROLES: ReadonlySet<string> = new Set(["RM", "RM_HEAD", "ANALYST", "CREDIT_OPS"]);
+/**
+ * helix-common ProtectedAction.CHANNEL_INTAKE_REVIEW's roles (Theme I): the bank's person-only channel-intake reads
+ * (register, documents verdict, channel decision readiness / record). The server decides; this only keeps a screen from
+ * firing reads that can only answer 403.
+ */
+const CHANNEL_INTAKE_REVIEW_ROLES = new Set(["RM", "RM_HEAD", "CREDIT_OPS", "CREDIT_OFFICER", "CREDIT_HEAD", "COMPLIANCE"]);
+export function mayReviewChannelIntake(roles: string[]): boolean {
+  return (roles ?? []).some((r) => CHANNEL_INTAKE_REVIEW_ROLES.has(String(r).toUpperCase()));
+}
+
 export function mayOriginate(roles: string[]): boolean {
   return (roles ?? []).some((r) => ORIGINATE_ROLES.has(String(r).toUpperCase()));
 }

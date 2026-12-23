@@ -361,6 +361,13 @@ public class WorkflowEngine {
                 state.setAutoLapseAfterHours(s.get("autoLapseAfterHours") instanceof Number al ? al.intValue() : null);
                 Object lts = s.get("autoLapseToStatus");
                 state.setAutoLapseToStatus(lts == null ? null : String.valueOf(lts));
+                // Theme T: the OPTIONAL approval block {action, minQuorum} (validated at draft and sign-off by
+                // config-service). Absent everywhere else, so every other stage is materialised exactly as before.
+                if (s.get("approval") instanceof Map<?, ?> ap) {
+                    Object act = ap.get("action");
+                    state.setApprovalAction(act == null ? null : String.valueOf(act).trim().toUpperCase(Locale.ROOT));
+                    state.setApprovalMinQuorum(ap.get("minQuorum") instanceof Number mq ? mq.intValue() : null);
+                }
                 state.setStatus("PENDING");
                 stages.save(state);
                 if (ordinal == 0) {
@@ -1103,7 +1110,8 @@ public class WorkflowEngine {
                            String instanceStatus, boolean armed, int quorum, int approvals,
                            int dissents, boolean satisfied, String excludedActor, Long entryStamp,
                            Instant slaDueAt, boolean slaBreached, String blockedReason,
-                           List<WorkflowApproval> recordedApprovals) {
+                           List<WorkflowApproval> recordedApprovals, String approvalAction,
+                           Integer approvalMinQuorum, String lastConvener) {
     }
 
     /**
@@ -1160,6 +1168,11 @@ public class WorkflowEngine {
             throw ApiException.badRequest("Stage " + stageKey + " belongs to parallel group '"
                     + stage.getParallelGroup() + "' — a satisfied sibling join would SKIP it and retire"
                     + " the approval gate without its quorum, so a gate may not be opened there");
+        }
+        if (stage.getApprovalMinQuorum() != null && quorum < stage.getApprovalMinQuorum()) {
+            // Theme T: the stage's declared minimum (a Sharia board needs at least two scholars) binds every convener.
+            throw ApiException.conflict("Stage " + stageKey + " declares a minimum quorum of "
+                    + stage.getApprovalMinQuorum() + " — a gate cannot be opened on it at quorum " + quorum);
         }
         String excluded = blankToNull(excludedActor);
         boolean alreadyArmed = stage.getApprovalQuorum() != null;
@@ -1315,7 +1328,9 @@ public class WorkflowEngine {
         // so a compliance officer or a name the directory does not hold counted toward quorum.
         // Whether the holder's rank meets THIS deal's required authority stays decision-service's
         // call (it re-checks every approver before it finalises a credit decision).
-        requireRole(actorType, actor, ProtectedAction.COMMITTEE_VOTE, stageKey);
+        // Theme T: a stage that DECLARES its vote action (approval.action) is voted under that action instead, so a
+        // credit-committee member cannot vote on the Sharia board and a Sharia scholar cannot vote on the committee.
+        requireRole(actorType, actor, voteAction(stage), stageKey);
         String excluded = stage.getApprovalExcludedActor();
         if (excluded != null && excluded.equalsIgnoreCase(actor)) {
             throw ApiException.forbiddenAutonomy("'" + excluded
@@ -2601,6 +2616,20 @@ public class WorkflowEngine {
      * toward a quorum it is not entitled to. An unrecognised outcome is a 400, not a silent dissent:
      * guessing in either direction mis-states a governance act.
      */
+    /** The action a vote on this stage is authorised under: the declared {@code approval.action}, else COMMITTEE_VOTE. */
+    static ProtectedAction voteAction(WorkflowStageState stage) {
+        String declared = stage.getApprovalAction();
+        if (declared == null || declared.isBlank()) return ProtectedAction.COMMITTEE_VOTE;
+        try {
+            ProtectedAction a = ProtectedAction.valueOf(declared);
+            if (a == ProtectedAction.COMMITTEE_VOTE || a == ProtectedAction.SHARIA_BOARD_VOTE) return a;
+        } catch (IllegalArgumentException ignored) {
+            // fall through: an action the engine does not know is refused, never read as COMMITTEE_VOTE
+        }
+        throw ApiException.conflict("Stage " + stage.getStageKey() + " declares the vote action '" + declared
+                + "', which this engine does not know — no vote can be recorded on it");
+    }
+
     private static boolean isApprovingOutcome(String outcome) {
         try {
             Enums.DecisionOutcome o = Enums.DecisionOutcome.valueOf(outcome.trim().toUpperCase(Locale.ROOT));
@@ -2650,7 +2679,12 @@ public class WorkflowEngine {
                 approving, round.size() - approving, armed && gateSatisfied(stage),
                 stage.getApprovalExcludedActor(),
                 stage.getEnteredAt() == null ? null : stage.getEnteredAt().toEpochMilli(),
-                stage.getSlaDueAt(), stage.isSlaBreached(), stage.getBlockedReason(), round);
+                stage.getSlaDueAt(), stage.isSlaBreached(), stage.getBlockedReason(), round,
+                stage.getApprovalAction(), stage.getApprovalMinQuorum(),
+                // Theme T: on a stage that declares its vote action, who convened its gate last — the one principal
+                // openApprovalGate lets change an entered, empty round's terms — so a caller can say so before the
+                // click. Null on every other stage, whose view is unchanged.
+                stage.getApprovalAction() == null ? null : lastConvener(wf, stage.getStageKey()));
     }
 
     void rollupSlaBreach(WorkflowInstance wf) {

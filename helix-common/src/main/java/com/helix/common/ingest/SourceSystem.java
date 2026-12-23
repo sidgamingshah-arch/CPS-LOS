@@ -89,5 +89,13 @@ public enum SourceSystem {
      * through the {@code EXTERNAL_DATA_DOMAIN} master (Theme U). Advisory: a match result never verifies a KYC by itself;
      * the named person who verifies KYC reads it.
      */
-    IDENTITY_REGISTRY
+    IDENTITY_REGISTRY,
+    /**
+     * A third-party channel's application intake (Theme I: an online portal, a partner platform, a bank API client)
+     * through {@code POST /origination/api/intake/applications}. The vendor is the channel code ({@code CODE_VALUE/CHANNEL})
+     * and the idempotency key the channel's own application reference. Deliberately SEPARATE from {@link #CRM}: a CRM pull
+     * is the bank's own system, an intake is an outside channel acting only as a registered API client. An intake creates
+     * at most a PROSPECT (never an approved obligor) and an application at INTAKE; it decides nothing.
+     */
+    APPLICATION_INTAKE
 }

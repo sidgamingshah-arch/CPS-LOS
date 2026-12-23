@@ -30,6 +30,8 @@ export default function Deals() {
   const facilities = useCodes("FACILITY_TYPE");
   const currencies = useCodes("CURRENCY");
   const purposes = useCodes("PURPOSE");
+  // Theme I: the channel a deal came in through, as the CODE_VALUE/CHANNEL label (a legacy row reads Not stated).
+  const channels = useCodes("CHANNEL");
   // The New-deal modal: null = closed; otherwise the counterparty it opens prefilled with ("" = none).
   const [creating, setCreating] = useState<string | null>(null);
   // Starting a deal is an originating role's act (helix-common ProtectedAction.ORIGINATE). The pipeline is also in
@@ -50,10 +52,17 @@ export default function Deals() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ctx.focus, ctx.focusSeq]);
   const filterCp = findCp(counterparties, cpFilter);
-  const rows = cpFilter
+  // channel:<code> (Theme I) narrows the pipeline to one source channel; channel:NOT_STATED to the rows with none.
+  const channelFilter = filter?.startsWith("channel:") ? filter.slice("channel:".length) : undefined;
+  const byCp = cpFilter
     ? deals.filter((d) => d?.counterpartyRef === cpFilter || String(d?.counterpartyId ?? "") === cpFilter
       || (filterCp && (d?.counterpartyRef === filterCp.reference || d?.counterpartyId === filterCp.id)))
     : deals;
+  const rows = channelFilter
+    ? byCp.filter((d) => (channelFilter === "NOT_STATED" ? !d?.sourceChannel : d?.sourceChannel === channelFilter))
+    : byCp;
+  const channelLabel = (code?: string | null) =>
+    code ? (channels.find((x) => x.code === code)?.label || humanize(code)) : term("Not stated");
 
   const openNew = (cp?: string) => { reloadCps(); setCreating(cp ?? ""); };
   // A row, a new deal and a quick-created deal open the CASE where its work is: in case mode the
@@ -77,6 +86,11 @@ export default function Deals() {
       render: (a) => fmt.money(a.requestedAmount, a.currency ?? ""), value: (a) => a.requestedAmount ?? 0,
     },
     { key: "status", header: "Status", render: (a) => <StatusChip status={a.status} />, value: (a) => a.status ?? "" },
+    {
+      key: "sourceChannel", header: "Channel", nowrap: true,
+      render: (a) => a.sourceChannel ? channelLabel(a.sourceChannel) : <span className="muted">{channelLabel(null)}</span>,
+      value: (a) => channelLabel(a.sourceChannel),
+    },
     {
       // §13.3 Deals → Customer-360: the row's own deal, never the active one.
       key: "c360", header: "", sortable: false, filterable: false, csv: false,
@@ -145,6 +159,12 @@ export default function Deals() {
         </Notice>
       )}
 
+      {channelFilter && (
+        <Notice kind="info" title={<>Showing deals received via {channelFilter === "NOT_STATED" ? term("no stated channel") : channelLabel(channelFilter)}</>}>
+          <Button kind="subtle" size="sm" onClick={() => setFilter(undefined)}>Show all deals</Button>
+        </Notice>
+      )}
+
       {error && !loading && deals.length === 0 ? (
         <ErrorState what="the deal pipeline" error={error} status={errorStatus} onRetry={reload} />
       ) : (
@@ -158,7 +178,12 @@ export default function Deals() {
             onRowClick={(a) => openDeal(a.reference)}
             loading={loading && deals.length === 0}
             error={error}
-            empty={cpFilter ? (
+            empty={channelFilter ? (
+              // Theme I: a channel filter that matches nothing says so — never the whole pipeline's empty copy.
+              <EmptyState glyph="✦" title={`No deals received via ${channelFilter === "NOT_STATED" ? term("no stated channel") : channelLabel(channelFilter)}`}
+                sub="No deal on the pipeline matches this channel filter."
+                action={<Button kind="subtle" size="sm" onClick={() => setFilter(undefined)}>Show all deals</Button>} />
+            ) : cpFilter ? (
               <EmptyState glyph="✦" title="No deals for this counterparty yet"
                 sub={canCreate ? "Start one with + New deal for this counterparty." : "A deal for this counterparty appears here once its relationship team starts one."}
                 action={canCreate ? <Button size="sm" onClick={() => openNew(cpFilter)}>+ New deal</Button> : undefined} />
@@ -186,11 +211,12 @@ export default function Deals() {
 const DEAL_LABELS: Record<string, string> = {
   facilityType: "Facility type", requestedAmount: "Requested amount", currency: "Currency", tenorMonths: "Tenor (months)",
   collateralType: "Collateral type", collateralValue: "Collateral value", purpose: "Purpose", scheme: "Scheme",
+  sourceChannel: "Channel",
 };
 
 type DealForm = {
   facilityType: string; requestedAmount: string; currency: string; tenorMonths: string;
-  purpose: string; collateralType: string; collateralValue: string; scheme: string;
+  purpose: string; collateralType: string; collateralValue: string; scheme: string; sourceChannel: string;
 };
 
 /** The full New-deal form (hoisted: it no longer remounts and loses typed input on a toast). */
@@ -208,7 +234,7 @@ function NewDealModal({ cps, cpLoading, initialCp, onClose, onCreated }: {
   const effectiveCp = cpId || (pre ? String(pre.id) : "");
   const [f, setF] = useState<DealForm>({
     facilityType: "", requestedAmount: "", currency: "", tenorMonths: "",
-    purpose: "", collateralType: "", collateralValue: "", scheme: "",
+    purpose: "", collateralType: "", collateralValue: "", scheme: "", sourceChannel: "",
   });
   const [errs, setErrs] = useState<Record<string, string>>({});
   // Config-driven field behaviour (FIELD_POLICY): label/help overrides + conditional
@@ -255,6 +281,7 @@ function NewDealModal({ cps, cpLoading, initialCp, onClose, onCreated }: {
       collateralType: f.collateralType, secured,
       collateralValue: secured && f.collateralValue.trim() ? Number(f.collateralValue) : 0,
       ...(f.scheme.trim() ? { scheme: f.scheme.trim().toUpperCase() } : {}),
+      ...(f.sourceChannel ? { sourceChannel: f.sourceChannel } : {}),
     }, ctx.actor), { success: (a: any) => `Created ${a.reference}` });
     if (app?.reference) { await reloadDeals(); onCreated(app.reference); }
   };
@@ -307,6 +334,11 @@ function NewDealModal({ cps, cpLoading, initialCp, onClose, onCreated }: {
           <PolicyField policy={policy} name="scheme" label="Scheme" error={errs.scheme ?? null}
             hint="Optional product-programme code (e.g. a fast-track SME scheme). Eligibility and any automated policy apply only to the scheme named here.">
             <input type="text" value={f.scheme} onChange={(e) => set({ scheme: e.target.value })} />
+          </PolicyField>
+          <PolicyField policy={policy} name="sourceChannel" label="Channel" error={errs.sourceChannel ?? null}
+            hint="How the request reached the bank. A channel's own deliveries arrive through the intake, not this form.">
+            <CodeSelect domain="CHANNEL" value={f.sourceChannel} placeholder="Select…" ariaLabel={term("Channel")}
+              onChange={(v) => set({ sourceChannel: v })} />
           </PolicyField>
         </div>
         <EligibilityIntakeNote />

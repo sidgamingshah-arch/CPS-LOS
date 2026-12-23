@@ -28,6 +28,16 @@ jobs:
       - name: Every action pinned by commit SHA, every base image by digest
         run: python3 scripts/check_pinned_supply_chain.py
 
+  deploy-perf-static:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Load suite self-test (percentiles, gates, targets file, reserved ports; no stack)
+        run: python3 scripts/perf_load_suite.py --selftest
+
   backend:
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -82,5 +92,8 @@ jobs:
           npm run lint:selftest
           npm run session:selftest
           npm run screens:selftest
+          npm run export:selftest
+          npm run i18n:selftest
+          npm run rtl:selftest
       - name: Production build
         run: npm run build

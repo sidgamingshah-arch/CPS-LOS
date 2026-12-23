@@ -39,13 +39,38 @@ public final class AutoDecisionEvaluator {
                          Map<String, Object> inputs, String fingerprint) {
     }
 
+    /** Refer-reason prefix of an approval cap that does not hold (BDB week 3). */
+    public static final String APPROVAL_CAP = "APPROVAL_CAP:";
+
+    /**
+     * BDB H.7: an INDICATIVE evaluation over entered facts — the same scope, cap, decline, approve and approval-cap rules
+     * as {@link #evaluate}, but the scheme's required evidence is not evaluated: every item is reported
+     * {@code TO_BE_EVIDENCED} (never true), because nothing of record was read.
+     */
+    public record QuoteResult(Result result, List<Map<String, Object>> evidence) {
+    }
+
     private AutoDecisionEvaluator() {
     }
 
-    @SuppressWarnings("unchecked")
     public static Result evaluate(String packCode, int packVersion, Map<String, Object> payload,
                                   DealSelector.Facts deal, Map<String, Boolean> evidence,
                                   Map<String, Object> facts) {
+        return core(packCode, packVersion, payload, deal, evidence, facts, null);
+    }
+
+    /** BDB H.7: see {@link QuoteResult}. The facts are the entered ones; no evidence flag is taken. */
+    public static QuoteResult quote(String packCode, int packVersion, Map<String, Object> payload,
+                                    DealSelector.Facts deal, Map<String, Object> facts) {
+        List<Map<String, Object>> ev = new ArrayList<>();
+        Result r = core(packCode, packVersion, payload, deal, Map.of(), facts, ev);
+        return new QuoteResult(r, ev);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Result core(String packCode, int packVersion, Map<String, Object> payload,
+                               DealSelector.Facts deal, Map<String, Boolean> evidence,
+                               Map<String, Object> facts, List<Map<String, Object>> quoteEvidence) {
         Map<String, Object> inputs = new TreeMap<>();
         if (facts != null) facts.forEach((k, v) -> { if (v != null) inputs.put(k, v); });
         Map<String, Object> ev = new TreeMap<>();
@@ -92,7 +117,14 @@ public final class AutoDecisionEvaluator {
         }
         for (Object e : (List<?>) scheme.get("requiredEvidence")) {
             String k = String.valueOf(e);
-            if (!Boolean.TRUE.equals(ev.get(k))) refer.add("MISSING_EVIDENCE: " + k);
+            if (quoteEvidence != null) {
+                Map<String, Object> item = new LinkedHashMap<>();
+                item.put("item", k);
+                item.put("status", "TO_BE_EVIDENCED");
+                quoteEvidence.add(item);
+            } else if (!Boolean.TRUE.equals(ev.get(k))) {
+                refer.add("MISSING_EVIDENCE: " + k);
+            }
         }
         if (!refer.isEmpty()) return result(Outcome.REFER, code, refer, List.of(), all, packCode, packVersion);
 
@@ -133,8 +165,56 @@ public final class AutoDecisionEvaluator {
         } else {
             refer.add("NO_DECLINE_RULE_HELD: no decline rule held and the scheme states no approval conditions");
         }
+        if (approve && scheme.get("approveCaps") instanceof Map<?, ?> caps) {
+            // BDB week 3: after approveWhen passes, the approval caps. Over a cap is APPROVAL_CAP, an unstated fact
+            // NOT_EVALUATED — both REFER. maxAuthority is the caller's check (the DoA tier, run dry). The caps add rule
+            // rows only; the fingerprint is over the inputs, so a pack without caps keeps every fingerprint.
+            approve = capHolds(results, refer, "maxAmount", "deal.amount",
+                    deal == null ? null : deal.amount(), caps.get("maxAmount"), ccy) & approve;
+            approve = capHolds(results, refer, "maxTenorMonths", "deal.tenorMonths",
+                    inputs.get("deal.tenorMonths"), caps.get("maxTenorMonths"), "months") & approve;
+            approve = capHolds(results, refer, "maxPd", "rating.pd", inputs.get("rating.pd"), caps.get("maxPd"), null)
+                    & approve;
+        }
         return new Result(approve ? Outcome.AUTO_APPROVE : Outcome.REFER, code, List.of(), List.of(),
                 approve ? List.of() : refer, results, all, fingerprint(packCode, packVersion, code, all));
+    }
+
+    private static boolean capHolds(List<Map<String, Object>> results, List<String> refer, String cap, String fact,
+                                    Object actual, Object limit, String unit) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("list", "approveCaps");
+        m.put("id", cap);
+        m.put("label", "Approval cap " + cap);
+        m.put("fact", fact);
+        String u = unit == null ? "" : " " + unit;
+        boolean holds;
+        if (!(limit instanceof Number lim)) {
+            m.put("status", "NOT_EVALUATED");
+            m.put("actual", null);
+            m.put("detail", "the cap " + cap + " is not stated");
+            refer.add("NOT_EVALUATED: approval cap " + cap + " is not stated");
+            holds = false;
+        } else if (!(actual instanceof Number a) || !Double.isFinite(a.doubleValue())) {
+            m.put("status", "NOT_EVALUATED");
+            m.put("actual", null);
+            m.put("detail", fact + " is not stated, so the cap " + cap + " (" + plain(lim.doubleValue()) + u
+                    + ") cannot be checked");
+            refer.add("NOT_EVALUATED: approval cap " + cap + " — " + fact + " is not stated");
+            holds = false;
+        } else {
+            holds = a.doubleValue() <= lim.doubleValue();
+            m.put("status", holds ? "PASS" : "FAIL");
+            m.put("actual", a);
+            m.put("detail", fact + " " + plain(a.doubleValue()) + u + (holds ? " is within" : " is above")
+                    + " the cap " + cap + " " + plain(lim.doubleValue()) + u);
+            if (!holds) {
+                refer.add(APPROVAL_CAP + " " + fact + " " + plain(a.doubleValue()) + u + " is above the approval cap "
+                        + cap + " " + plain(lim.doubleValue()) + u + " — a person decides");
+            }
+        }
+        results.add(m);
+        return holds;
     }
 
     private static Result result(Outcome o, String scheme, List<String> refer, List<Map<String, Object>> results,

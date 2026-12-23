@@ -1141,7 +1141,7 @@ public class ExternalDataHub {
      * A value masked to its last 3 characters ({@code 870512789} reads {@code ******789}). A value of fewer than 7
      * characters is masked whole: showing 3 of them would show most of it.
      */
-    static String mask(String v) {
+    public static String mask(String v) {
         int n = v.length();
         if (n < 7) return "*".repeat(n);
         return "*".repeat(Math.min(n - 3, 20)) + v.substring(n - 3);

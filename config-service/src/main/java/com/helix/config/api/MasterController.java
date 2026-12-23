@@ -46,6 +46,8 @@ public class MasterController {
     private final com.helix.config.service.RatingSystemMasterValidator ratingSystems;
     private final com.helix.config.service.AiMeasurementMasterValidator aiMeasurement;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.helix.config.service.IslamicFacilityMasterValidator islamicFacilities;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.helix.config.service.BrandingValidator branding;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.helix.config.service.DocumentValidityRuleValidator validityRules;
@@ -60,7 +62,11 @@ public class MasterController {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.helix.config.service.DecisioningMasterValidator decisioning;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.helix.config.service.IndividualIdentityPolicyValidator individualIdentity;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.helix.config.service.ReportScheduleValidator reportSchedules;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.helix.config.service.LanguageMasterValidator language;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.helix.config.security.SecurityMasterValidator security;
 
@@ -94,6 +100,8 @@ public class MasterController {
         formulas.validate(masterType, recordKey, payload);
         models.validate(masterType, recordKey, payload);
         cpConfig.validate(masterType, recordKey, payload);
+        // Theme T: a FACILITY_MASTER record for an Islamic contract (MURABAHA / IJARA / MUSHARAKA, or an alias) is FUND_BASED.
+        if (islamicFacilities != null) islamicFacilities.validate(masterType, recordKey, payload);
         // AUTOSCORING_MAP decides which Auto-scoring answer a human is shown on a scoring-model
         // question (module step 3a): a map onto a module-sourced figure, a label the question does
         // not have, or an inverted option order is refused here.
@@ -131,11 +139,16 @@ public class MasterController {
         if (branding != null) branding.validate(masterType, recordKey, payload);
         // Theme K / H: the reason-code lists, ELIGIBILITY_POLICY criteria and AUTO_DECISION_SUSPENSION records.
         if (decisioning != null) decisioning.validate(masterType, recordKey, payload);
+        // Theme P: INDIVIDUAL_IDENTITY_POLICY (ID types, document kinds, validity, online checks against their domains).
+        if (individualIdentity != null) individualIdentity.validate(masterType, recordKey, payload);
         // Theme M: REPORT_SCHEDULE (an ACTIVE REPORT_DEFINITION, a DAILY / WEEKLY / MONTHLY cadence, recipient ROLES only).
         if (reportSchedules != null) reportSchedules.validate(masterType, recordKey, payload);
+        // Theme O: LANGUAGE (one active default, ltr / rtl, a script), UI_TRANSLATION and the <EVENT>_APPLICANT_<LANG> templates.
+        if (language != null) language.validate(masterType, recordKey, payload);
         // Theme R: LOGIN_POLICY (lockout threshold / window, the session cap, client token life, step-up) and
         // API_CLIENT (a client's owner, route scopes, rate tier and expiry; never a secret).
         if (security != null) security.validate(masterType, recordKey, payload);
+        com.helix.common.ingest.ChannelIntakePolicy.validate(masterType, recordKey, payload);
     }
 
     @GetMapping("/{type}")

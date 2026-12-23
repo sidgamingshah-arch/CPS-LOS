@@ -2,6 +2,11 @@
 
 Read `docs/handoff/w3-brief-common.md` first; its rules bind this lane.
 
+> **Annotation (2026-12-22): this is the brief as written, not the behaviour as shipped.** The review fixes, the
+> owner decisions 14–17 and the round-2 fixes changed several points below; each is marked *As shipped* where it
+> applies. The shipped behaviour is stated in `docs/handoff/w3-lane-a.md` (§5, §6, §10, §11) and
+> `docs/INTEGRATIONS.md` §2e.
+
 **Lane a: Theme I channels and intake; H.7 channel instant decisions.**
 Branch `claude/bdb-w3-a-channel-intake`. Migration block `210`–`219`: origination `V106.210`, counterparty `V109.210` and decision `V99.8.210`, each with its PostgreSQL twin. Run `ls` on both lines first; today's highest are 106.120, 109.180 and 99.8.160 on both. config-service and portfolio-service need none: the masters are data, and the PIPELINE dimension is read from origination. Handoff `docs/handoff/w3-lane-a.md`. The diff touches `helix-common/` and `helix-auth/`, so always build with `mvn -DskipTests clean package`.
 
@@ -49,7 +54,7 @@ Lane b owns `AutoDecisionService`, `AutoDecisionPolicyValidator`, `AutoDecisionE
 - **The master.** `CHANNEL_INTAKE_POLICY/<CHANNEL>`, maker-checker.
   - One helix-common static validator (`ChannelIntakePolicy.validate`) runs at submit and at approval: ONE line in `MasterController.gate()` directly after `if (security != null) security.validate(...)`, with no new field.
   - It runs again on every read. The read is strict: 502 on an outage.
-  - Closed keys (an unknown key is 400): `intakeEnabled`, `instantDecision`, `principals[]`, `jurisdictions[]`, `requiredDocuments[]`, `decisionLatencyBudgetMs`, `maxDocuments`, `maxDocumentBytes`, `illustrative`.
+  - Closed keys (an unknown key is 400): `intakeEnabled`, `instantDecision`, `principals[]`, `jurisdictions[]`, `requiredDocuments[]`, `decisionLatencyBudgetMs`, `maxDocuments`, `maxDocumentBytes`, `illustrative`. *As shipped (a-channelsecurity-5):* also `schemes[]`, the closed list of schemes a channel may set (none when absent).
   - `assignToRm` is dropped: ownership moves only through the transfer handshake.
 - **Validation.**
   - Each principal must be `apiclient.<id>`. A person, `system.*` / `engine.*` or a blank is 400.
@@ -89,6 +94,11 @@ Lane b owns `AutoDecisionService`, `AutoDecisionPolicyValidator`, `AutoDecisionE
   - **`ClusterLock`** `origination.channel-intake.<CHANNEL>.<h>`, where `h` is the first hex digit of sha256(ref). That gives 16 names per channel: the same ref always takes the same lock, and different refs mostly run in parallel. Why not one name per ref: `ClusterLock` keeps a `ReentrantLock` per name for the life of the JVM, and on PostgreSQL each holder takes a pooled connection. `KeyedLock` cannot span the HTTP call.
   - **What the lock spans.** It is held across the counterparty call and the local write. No transaction spans the HTTP call. On PostgreSQL the `ClusterLock` itself holds one pooled connection, by design.
   - **A loser** that gets past the lock is stopped by the unique index: 409, per the G1 rule.
+  - *As shipped (review fix a-correctness-2):* there is no `ClusterLock`. Ten parallel deliveries holding a session
+    lock each beside their transaction's own connection could starve a pool of ten on PostgreSQL. The counterparty
+    call runs first, outside any transaction; the application and documents are then ONE transaction whose first
+    statement is the guard key's `KeyedLock` (`IngestionGuard.priorIngestion`), and the unique index still stops a
+    loser.
   - **A replay** answers the first intake (`duplicate: true`), creates nothing and puts `CHANNEL_INTAKE_REPLAYED` on the trail.
   - **A changed payload.** A replay whose payload sha256 differs says `payloadDiffers` and applies nothing.
 - **Counterparty.** Resolved through a NEW SERVICE-only door, `POST /counterparty/api/initiation/intake/resolve`.
@@ -100,6 +110,8 @@ Lane b owns `AutoDecisionService`, `AutoDecisionPolicyValidator`, `AutoDecisionE
   - **Resolution order:**
     1. an existing counterparty with the same (channel, customer external ref);
     2. else exactly one IDENTIFIER or NAME_AND_IDENTIFIER match from `dedupCandidate` that is not DROPPED or DISCARDED;
+       *as shipped (a-r2-1):* exactly one such match held in the policy's jurisdictions — a match held elsewhere is
+       never linked and never counted;
     3. else a NEW PROSPECT through `InitiationService.createProspectFromIntake`.
   - **The new prospect.**
     - `createProspectFromIntake` shares `createProspect`'s field mapping through ONE extracted private builder (no copy).
@@ -107,7 +119,12 @@ Lane b owns `AutoDecisionService`, `AutoDecisionPolicyValidator`, `AutoDecisionE
     - `createProspect` itself is unchanged.
   - **Matching rules.**
     - A name-only match never links: the prospect is created and the possible duplicates are listed for bank users.
-    - Two or more identifier matches are 409 `INTAKE_COUNTERPARTY_AMBIGUOUS`, with nothing created.
+    - Two or more identifier matches are 409 `INTAKE_COUNTERPARTY_AMBIGUOUS`, with nothing created (*as shipped:*
+      two or more in scope).
+    - *As shipped (owner decision 15, a-r2-2):* a customer ref naming a DROPPED / DISCARDED prospect reopens it as a
+      DRAFT; a customer the negative list hits now, or a record no longer a prospect, is the neutral 409
+      `INTAKE_COUNTERPARTY_CLOSED`. A replay of the door whose prior record can no longer be linked is resolved
+      afresh by the same rules and the guard re-bound.
     - The negative check runs and its result is recorded internally only.
     - The door never approves an obligor and never writes an existing counterparty.
   - **Adoption (the person maker).** `POST /counterparty/api/initiation/intake/{counterpartyId}/adopt {reason}`.
@@ -193,6 +210,9 @@ Lane b owns `AutoDecisionService`, `AutoDecisionPolicyValidator`, `AutoDecisionE
     - DECIDED + AUTOMATED + DECLINE → AUTO_DECLINE.
     - DECIDED + AUTOMATED + APPROVE / CONDITIONAL_APPROVE → AUTO_APPROVE (lane b's path, once merged).
     - null → REFER, with the lane's `referReasons` (or OFF / `SUSPENDED:`).
+    - *As shipped (a-r2-5):* `routeAutomatedOnly` also hands back what the lane evaluated (pack, mode, its
+      `auto_decisions` row), and the REFER cites THAT row, never the latest one in the history, or states
+      `AUTOMATED_LANE_NOT_DECIDING` with the lane's reason.
     - An automated decided result's lifecycle is delivered through `LifecycleNotifier.onDecided`, as `DecisionController.route` does: the lane enqueued it in its own transaction. There is never a second outbox, and no queue item.
   - **Route refusals and outages.**
     - **A 409:** re-read the decision of record. If one now exists (a concurrent request won), answer it as `replayed`; otherwise REFER, naming the refusal internally.
@@ -213,6 +233,11 @@ Lane b owns `AutoDecisionService`, `AutoDecisionPolicyValidator`, `AutoDecisionE
   - Measured server side, from receipt to answer. Every answer states `latencyMs`, `budgetMs` (the policy's) and `withinBudget`.
   - Over budget: the answer is unchanged and `CHANNEL_DECISION_OVER_BUDGET` goes on the trail.
   - A route is never interrupted to meet the budget.
+  - *As shipped (a-channelsecurity-2, a-r2-3, a-r2-4):* a per-reference gate (one lane run per deal per instance)
+    stands in front of the route lock. A decision of record (REPLAYED) or a repeat on the same facts within the repeat
+    window (REFER, `REPEAT_OF_REQUEST`) is answered before it; a request waits for it at most min(budget,
+    `helix.decision.channel.gate-wait-ms`), then reads the record again and otherwise answers BUSY (IN_REVIEW, nothing
+    routed).
 - **Records and locks.**
   - Each request is an append-only `channel_decisions` row (refs and codes only, no personal data), with `CHANNEL_DECISION_ANSWERED` (SYSTEM) on the trail.
   - `KeyedLock("channel-decision", ref)`, registered, is the first statement of its write.

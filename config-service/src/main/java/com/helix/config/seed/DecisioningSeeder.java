@@ -40,21 +40,29 @@ public class DecisioningSeeder implements CommandLineRunner {
                 || !masters.listActive(ReasonCodes.RETURN).isEmpty();
 
         decline("DR_ELIGIBILITY", "Eligibility criteria not met",
-                "The application does not meet the eligibility criteria of the product applied for.");
+                "The application does not meet the eligibility criteria of the product applied for.",
+                "لا يستوفي الطلب معايير الأهلية الخاصة بالمنتج المطلوب.");
         decline("DR_GRADE_BELOW_APPETITE", "Rating grade below appetite",
-                "The credit assessment does not meet the bank's current risk appetite for this product.");
+                "The credit assessment does not meet the bank's current risk appetite for this product.",
+                "لا يتوافق التقييم الائتماني مع مستوى المخاطر الذي يقبله البنك حاليًا لهذا المنتج.");
         decline("DR_PD_ABOVE_APPETITE", "Probability of default above appetite",
-                "The credit assessment does not meet the bank's current risk appetite for this product.");
+                "The credit assessment does not meet the bank's current risk appetite for this product.",
+                "لا يتوافق التقييم الائتماني مع مستوى المخاطر الذي يقبله البنك حاليًا لهذا المنتج.");
         decline("DR_LEVERAGE", "Leverage above policy",
-                "The business's level of borrowing relative to its equity is above what the product allows.");
+                "The business's level of borrowing relative to its equity is above what the product allows.",
+                "مستوى اقتراض المنشأة نسبةً إلى حقوق ملكيتها أعلى مما يسمح به المنتج.");
         decline("DR_DSCR", "Debt service cover below policy",
-                "The business's cash flow does not sufficiently cover the proposed repayments.");
+                "The business's cash flow does not sufficiently cover the proposed repayments.",
+                "لا تغطي التدفقات النقدية للمنشأة الأقساط المقترحة بشكل كافٍ.");
         decline("DR_KYC_INCOMPLETE", "Customer due diligence incomplete",
-                "The bank could not complete the customer due diligence required for this application.");
+                "The bank could not complete the customer due diligence required for this application.",
+                "لم يتمكن البنك من استكمال إجراءات العناية الواجبة المطلوبة لهذا الطلب.");
         decline("DR_ADVERSE_SCREENING", "Adverse screening result",
-                "The application could not be approved following the bank's mandatory checks.");
+                "The application could not be approved following the bank's mandatory checks.",
+                "تعذّرت الموافقة على الطلب بعد إجراء الفحوصات الإلزامية لدى البنك.");
         decline("DR_CREDIT_POLICY", "Outside credit policy",
-                "The application falls outside the bank's credit policy for this product.");
+                "The application falls outside the bank's credit policy for this product.",
+                "يقع الطلب خارج السياسة الائتمانية للبنك لهذا المنتج.");
 
         reason(ReasonCodes.RETURN, "RR_INCOMPLETE_DOCS", "Documents incomplete");
         reason(ReasonCodes.RETURN, "RR_SPREAD_REWORK", "Financial spread needs rework");
@@ -78,9 +86,10 @@ public class DecisioningSeeder implements CommandLineRunner {
         EligibilitySeeds.seed(this::seed);
     }
 
-    private void decline(String code, String label, String customerText) {
+    /** {@code customerTextAr}: Theme O, the illustrative Arabic customer text ({@code customerTexts.ar}). */
+    private void decline(String code, String label, String customerText, String customerTextAr) {
         seed(ReasonCodes.DECLINE, code, null, map("label", label, "customerText", customerText,
-                "active", true, "illustrative", true));
+                "customerTexts", map("ar", customerTextAr), "active", true, "illustrative", true));
     }
 
     private void reason(String type, String code, String label) {

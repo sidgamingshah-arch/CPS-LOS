@@ -21,6 +21,8 @@ export type ExportTable = {
   rows: ExportCell[][];
   /** Lines stated beside the table: the currency basis, the scope, masking, "Not stated" meaning. */
   notes?: string[];
+  /** Theme O: set ONLY while the UI language is right to left (absent = the default output, byte for byte). */
+  rtl?: { lang: string };
 };
 
 /* ───────────────────────────── ZIP (stored) ───────────────────────────── */
@@ -121,7 +123,7 @@ function cellXml(ref: string, v: ExportCell, style?: number): string {
   return `<c r="${ref}"${s} t="inlineStr"><is><t xml:space="preserve">${xmlText(text)}</t></is></c>`;
 }
 
-function sheetXml(headers: string[], rows: ExportCell[][]): string {
+function sheetXml(headers: string[], rows: ExportCell[][], rtl = false): string {
   const out: string[] = [];
   out.push(`<row r="1">${headers.map((h, i) => cellXml(`${colName(i)}1`, h, 1)).join("")}</row>`);
   rows.forEach((r, ri) => {
@@ -129,7 +131,7 @@ function sheetXml(headers: string[], rows: ExportCell[][]): string {
     out.push(`<row r="${n}">${r.map((v, ci) => cellXml(`${colName(ci)}${n}`, v)).join("")}</row>`);
   });
   return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews><sheetData>${out.join("")}</sheetData></worksheet>`;
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetViews><sheetView${rtl ? ' rightToLeft="1"' : ""} workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews><sheetData>${out.join("")}</sheetData></worksheet>`;
 }
 
 /** Excel's sheet-name rules: at most 31 characters, none of []:*?/\ . */
@@ -156,11 +158,11 @@ export function xlsxWorkbook(tables: ExportTable[], extraNotes: string[] = []): 
     used.add(n.toLowerCase());
     return n;
   };
-  const sheets = tables.map((t, i) => ({ name: unique(sheetName(t.title, `Data ${i + 1}`)), xml: sheetXml(t.headers, t.rows) }));
+  const sheets = tables.map((t, i) => ({ name: unique(sheetName(t.title, `Data ${i + 1}`)), xml: sheetXml(t.headers, t.rows, !!t.rtl) }));
   const notes: ExportCell[][] = [];
   for (const n of extraNotes) notes.push(["", n]);
   for (const t of tables) for (const n of t.notes ?? []) notes.push([t.title, n]);
-  sheets.push({ name: unique("Notes"), xml: sheetXml(["Table", "Export notes"], notes) });
+  sheets.push({ name: unique("Notes"), xml: sheetXml(["Table", "Export notes"], notes, tables.some((t) => !!t.rtl)) });
   const overrides = sheets.map((_, i) => `<Override PartName="/xl/worksheets/sheet${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join("");
   const sheetEls = sheets.map((sh, i) => `<sheet name="${xmlText(sh.name)}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`).join("");
   const rels = sheets.map((_, i) => `<Relationship Id="rId${i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`).join("");
@@ -180,6 +182,9 @@ export function xlsxWorkbook(tables: ExportTable[], extraNotes: string[] = []): 
 }
 
 export const XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+
+/** Theme O: the UTF-8 byte-order mark a right-to-left export's CSV starts with (so a spreadsheet reads Arabic as UTF-8). */
+export const CSV_BOM = "\uFEFF";
 
 /* ───────────────────────────── print / PDF page ───────────────────────────── */
 
@@ -209,10 +214,14 @@ export function printHtml(t: ExportTable, stampedAt: string, nonce: string = pri
   return printHtmlSections(t.title, [t], stampedAt, nonce, []);
 }
 
-function sectionHtml(t: ExportTable, heading: boolean): string {
+function sectionHtml(t: ExportTable, heading: boolean, rtl = false): string {
   const head = t.headers.map((h) => `<th>${htmlText(h)}</th>`).join("");
+  // Theme O: under a right-to-left page a figure is isolated left to right (`<bdi dir="ltr">`, as `ltrFigure` does on
+  // screen, so "-1234.5" never prints as "1234.5-") and a text cell takes its own direction (`dir="auto"`, as the
+  // screen's cells do). The default-language markup is unchanged.
   const body = t.rows.map((r) => `<tr>${r.map((v) => (typeof v === "number"
-    ? `<td class="num">${htmlText(v)}</td>` : `<td>${htmlText(v)}</td>`)).join("")}</tr>`).join("\n");
+    ? (rtl ? `<td class="num"><bdi dir="ltr">${htmlText(v)}</bdi></td>` : `<td class="num">${htmlText(v)}</td>`)
+    : (rtl ? `<td dir="auto">${htmlText(v)}</td>` : `<td>${htmlText(v)}</td>`))).join("")}</tr>`).join("\n");
   const notes = (t.notes ?? []).length ? `<ul class="notes">${(t.notes ?? []).map((n) => `<li>${htmlText(n)}</li>`).join("")}</ul>` : "";
   return `${heading ? `<h2>${htmlText(t.title)}</h2>` : ""}
 ${notes}
@@ -227,18 +236,23 @@ export function printHtmlSections(title: string, sections: ExportTable[], stampe
                                   nonce: string = printNonce(), notes: string[] = []): string {
   const many = sections.length > 1;
   const top = notes.length ? `<ul class="notes">${notes.map((n) => `<li>${htmlText(n)}</li>`).join("")}</ul>` : "";
+  // Theme O: only under a right-to-left UI language — `<html lang dir>`, start-aligned cells and isolated figures
+  // (sectionHtml); else byte-identical.
+  const rtl = sections.find((t) => t.rtl)?.rtl;
+  const htmlOpen = rtl ? `<html lang="${htmlText(rtl.lang)}" dir="rtl">` : `<html lang="en">`;
+  const rtlCss = rtl ? "th,td{text-align:start}td.num{text-align:end}" : "";
   return `<!DOCTYPE html>
-<html lang="en"><head><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; script-src 'nonce-${nonce}'; base-uri 'none'; form-action 'none'"/>
+${htmlOpen}<head><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; script-src 'nonce-${nonce}'; base-uri 'none'; form-action 'none'"/>
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width, initial-scale=1"/>
 <title>${htmlText(title)} — Helix</title>
-<style>${PRINT_CSS}</style></head><body>
+<style>${PRINT_CSS}${rtlCss}</style></head><body>
 <div class="toolbar"><span>Print-optimised table. Use &ldquo;Print / Save as PDF&rdquo; and choose &ldquo;Save as PDF&rdquo; as the destination.</span>
 <button type="button" id="helix-print">Print / Save as PDF</button></div>
 <div class="page">
 <h1>${htmlText(title)}</h1>
 ${top}
-${sections.map((t) => sectionHtml(t, many)).join("\n")}
+${sections.map((t) => sectionHtml(t, many, !!rtl)).join("\n")}
 <div class="foot">Rendered ${htmlText(stampedAt)} &middot; the values shown on screen (masked where policy masks them); nothing recomputed.</div>
 </div>
 <script nonce="${nonce}">document.getElementById("helix-print").addEventListener("click",function(){window.print();});setTimeout(function(){try{window.print();}catch(e){}},350);</script>

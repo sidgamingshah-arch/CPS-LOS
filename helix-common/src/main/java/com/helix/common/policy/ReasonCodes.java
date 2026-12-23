@@ -12,7 +12,7 @@ import java.util.Set;
  * The governed reason-code lists (Theme K): {@code DECLINE_REASON} (a credit decline, human or automated, with the
  * text the customer is told), {@code RETURN_REASON} (a workflow send-back) and {@code AMENDMENT_REASON} (a facility
  * amendment). Each is a maker-checker master, one record per code: recordKey = the code, payload
- * {@code {label, customerText?, active?, description?}}. A code is usable only while its record is ACTIVE and its
+ * {@code {label, customerText?, customerTexts?, active?, description?}}. A code is usable only while its record is ACTIVE and its
  * payload does not say {@code active: false}.
  *
  * <p>A reasonCode is OPTIONAL on every act that takes one — an act that names none behaves exactly as before — but a
@@ -86,6 +86,48 @@ public final class ReasonCodes {
             out.add("customerText (what the customer is told) is required on a DECLINE_REASON");
         }
         if (p.containsKey("active") && !(p.get("active") instanceof Boolean)) out.add("active must be true or false");
+        if (DECLINE.equalsIgnoreCase(masterType)) out.addAll(customerTextsProblems(p.get("customerTexts")));
         return out;
+    }
+
+    /** Theme O: the longest customer-facing reason text in one language. */
+    public static final int CUSTOMER_TEXT_MAX = 400;
+
+    /**
+     * Theme O: the shape of a DECLINE_REASON's optional {@code customerTexts} — an object keyed by a lower-case ISO 639-1
+     * language code, each value a non-blank text of at most {@value #CUSTOMER_TEXT_MAX} characters with no markup
+     * ({@code <}, {@code >} or {@code {{}). Absent = none (the default-language {@code customerText} only). Whether each
+     * language is an ACTIVE {@code LANGUAGE} is config-service's check (it reads that master in-process).
+     */
+    public static List<String> customerTextsProblems(Object v) {
+        List<String> out = new ArrayList<>();
+        if (v == null) return out;
+        if (!(v instanceof Map<?, ?> m)) {
+            out.add("customerTexts must be an object of language code to text (e.g. {\"ar\": \"...\"})");
+            return out;
+        }
+        for (Map.Entry<?, ?> e : m.entrySet()) {
+            String lang = String.valueOf(e.getKey());
+            if (!lang.matches("[a-z]{2}")) {
+                out.add("customerTexts key '" + lang + "' is not a lower-case two-letter language code");
+                continue;
+            }
+            if (!(e.getValue() instanceof String t) || t.isBlank()) {
+                out.add("customerTexts." + lang + " must be a non-blank text");
+            } else if (t.strip().length() > CUSTOMER_TEXT_MAX) {
+                out.add("customerTexts." + lang + " is longer than " + CUSTOMER_TEXT_MAX + " characters");
+            } else if (t.indexOf('<') >= 0 || t.indexOf('>') >= 0 || t.contains("{{")) {
+                out.add("customerTexts." + lang + " may not contain <, > or {{ — the customer is sent text, never markup");
+            }
+        }
+        return out;
+    }
+
+    /** Theme O: the governed customer-facing text of one reason payload in {@code language}, or null when not stated. */
+    public static String customerText(Map<?, ?> payload, String language) {
+        if (payload == null || language == null) return null;
+        if (!(payload.get("customerTexts") instanceof Map<?, ?> m)) return null;
+        Object t = m.get(language.strip().toLowerCase(Locale.ROOT));
+        return t instanceof String s && !s.isBlank() ? s.strip() : null;
     }
 }

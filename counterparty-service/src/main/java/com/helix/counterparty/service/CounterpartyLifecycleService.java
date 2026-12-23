@@ -860,7 +860,7 @@ public class CounterpartyLifecycleService {
      */
     private List<Timed> auditDerivedEvents(Counterparty cp, List<AuditEvent> trail) {
         Set<String> wanted = Set.of("PROSPECT_CREATED", "COUNTERPARTY_CREATED", "OBLIGOR_CREATED",
-                "PROSPECT_DROPPED", CounterpartyLifecycleStore.CLOSED_EVENT);
+                "PROSPECT_DROPPED", "INTAKE_PROSPECT_REOPENED", CounterpartyLifecycleStore.CLOSED_EVENT);
         List<Timed> out = new ArrayList<>();
         for (AuditEvent e : trail) {
             if (!wanted.contains(e.getEventType())) continue;
@@ -882,6 +882,7 @@ public class CounterpartyLifecycleService {
         return switch (eventType) {
             case "PROSPECT_CREATED" -> "DRAFT";
             case "PROSPECT_DROPPED" -> "DROPPED";
+            case "INTAKE_PROSPECT_REOPENED" -> "DRAFT";
             case "COUNTERPARTY_CLOSED" -> CLOSED;
             default -> "ACTIVE";
         };

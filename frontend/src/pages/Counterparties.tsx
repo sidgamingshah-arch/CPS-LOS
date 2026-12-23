@@ -13,6 +13,7 @@ import { useCodes } from "../code-values";
 import { sameActor, sodReason } from "../authz";
 import CounterpartyExternalRatings from "./CounterpartyExternalRatings";
 import ExternalDataPanel from "./ExternalDataPanel";
+import IndividualsPanel from "./IndividualsPanel";
 import CounterpartyLifecycle from "./CounterpartyLifecycle";
 import { isRmRole, sizeLabel, useOnboardingJurisdictions, useRmDirectory } from "./onboarding-shared";
 import { GapReportCard, IntegrityCell, useIntegrity } from "./doc-integrity";
@@ -920,6 +921,26 @@ function AutoFetch({ id }: { id: number }) {
   );
 }
 
+/**
+ * Theme I: the maker of a counterparty a channel's intake created, as the server's two gates take it. Its creator is
+ * the channel's API client, which no person can equal, so the maker is the person who ADOPTED it on Channel Intake,
+ * and before that adoption the gate is refused. The conditions are the server's own:
+ * InitiationService.approveObligor (any stated sourceChannel) and CounterpartyService.verifyKyc (a sourceChannel and
+ * an apiclient.* creator). null = an ordinary counterparty, whose gates are unchanged.
+ */
+function channelMaker(c: any, gate: "promote" | "signoff"): { channel: string; adopter: string | null } | null {
+  const channel = c?.sourceChannel;
+  if (gate === "promote" ? !String(channel ?? "").trim()
+    : channel == null || !String(c?.createdBy ?? "").toLowerCase().startsWith("apiclient.")) return null;
+  const adopter = String(c?.intakeAdoptedBy ?? "").trim();
+  return { channel: String(channel), adopter: adopter || null };
+}
+
+/** The reason a channel counterparty's gate is refused before its adoption (the server's 403, said before the click). */
+const notAdoptedReason = (channel: string, act: string) =>
+  `This counterparty came in through the ${humanize(channel)} channel and no one has adopted it as its maker yet: `
+  + `adopt it first on Channel Intake, then a different person ${act}`;
+
 // Prospect-stage actions — the promotion step. A prospect is promoted to an obligor
 // (initiation.approve) by a named human who differs from the creator (SoD, enforced server-side).
 function ProspectActions({ id, c, onDone }: { id: number; c: any; onDone: () => void }) {
@@ -930,7 +951,13 @@ function ProspectActions({ id, c, onDone }: { id: number; c: any; onDone: () => 
   const s = summary.data;
   const blockers: string[] = (s?.blockers || []) as string[];
   const creator = c.createdBy || c.rmId;
-  const sod = sodReason(actor, { maker: creator, rule: "CREATOR ≠ PROMOTER", makerRole: "creator" });
+  // A channel prospect's maker is its adopter (Theme I), and it is refused until someone adopts it.
+  const viaChannel = channelMaker(c, "promote");
+  const rule = viaChannel ? "ADOPTER ≠ PROMOTER" : "CREATOR ≠ PROMOTER";
+  const sod = viaChannel
+    ? (viaChannel.adopter ? sodReason(actor, { maker: viaChannel.adopter, rule, makerRole: "adopter (maker)" })
+      : notAdoptedReason(viaChannel.channel, "promotes it"))
+    : sodReason(actor, { maker: creator, rule, makerRole: "creator" });
   const promote = () => run(() => initiation.approve(id, actor), {
     confirm: {
       title: `Promote ${c.legalName} to an obligor?`,
@@ -950,11 +977,19 @@ function ProspectActions({ id, c, onDone }: { id: number; c: any; onDone: () => 
   });
   return (
     <div className="mt-8">
-      <Notice kind="gate" lane="human" laneLabel="NAMED HUMAN DECIDES">
-        This is a governed PROSPECT (a draft lead), not yet an obligor. A named human now{" "}
-        <strong>promotes it to an obligor</strong>. The promoter must differ from the creator
-        ({creator || "—"}) — segregation of duties.
-      </Notice>
+      {viaChannel ? (
+        <Notice kind="gate" lane="human" laneLabel="NAMED HUMAN DECIDES">
+          This is a governed PROSPECT (a draft lead) that came in through the {humanize(viaChannel.channel)} channel,
+          not yet an obligor. A named human now <strong>promotes it to an obligor</strong>. The promoter must differ
+          from the person who adopted it as its maker ({viaChannel.adopter || "not adopted yet"}) — segregation of duties.
+        </Notice>
+      ) : (
+        <Notice kind="gate" lane="human" laneLabel="NAMED HUMAN DECIDES">
+          This is a governed PROSPECT (a draft lead), not yet an obligor. A named human now{" "}
+          <strong>promotes it to an obligor</strong>. The promoter must differ from the creator
+          ({creator || "—"}) — segregation of duties.
+        </Notice>
+      )}
       {summary.error && <DegradedNotice source="Prospect summary" error={summary.error}>the blocker list is not shown</DegradedNotice>}
       {blockers.length > 0 && (
         <div className="mt-8">
@@ -967,7 +1002,7 @@ function ProspectActions({ id, c, onDone }: { id: number; c: any; onDone: () => 
         <GateButton allowed={!sod} reason={sod} busy={busy} onClick={promote}>Promote to obligor</GateButton>
         <Button kind="ghost" busy={busy} onClick={drop}>Drop prospect…</Button>
       </div>
-      {refusal && <div className="mt-8"><RefusalNotice message={refusal} rule="CREATOR ≠ PROMOTER" /></div>}
+      {refusal && <div className="mt-8"><RefusalNotice message={refusal} rule={rule} /></div>}
     </div>
   );
 }
@@ -1179,7 +1214,7 @@ function DocumentsSection({ reference }: { reference: string }) {
 /** Focus `tab:<x>` values (contract §2.6) → the tab key. */
 const TAB_FOCUS: Record<string, string> = {
   kyc: "kyc", cdd: "kyc", profile: "profile", borrower: "profile", suggestions: "suggestions",
-  screening: "screening", ubo: "ubo", "external-ratings": "external-ratings", lifecycle: "lifecycle",
+  screening: "screening", ubo: "ubo", people: "people", "external-ratings": "external-ratings", lifecycle: "lifecycle",
   fetch: "fetch", documents: "documents", "external-data": "external-data",
 };
 
@@ -1584,7 +1619,9 @@ function Detail({ id, onChange }: { id: number; onChange: () => void }) {
   const signOff = (c: any) => act(() => counterparty.verifyKyc(id, actor), "KYC verified — CDD tier signed off", {
     confirm: {
       title: `Sign off CDD for ${c.legalName}?`,
-      body: `Signs off the ${c.cddTier ?? ""} CDD tier and verifies KYC under your name. A different human than the creator must sign.`,
+      body: channelMaker(c, "signoff")
+        ? `Signs off the ${c.cddTier ?? ""} CDD tier and verifies KYC under your name. A different human than the person who adopted it as its maker must sign.`
+        : `Signs off the ${c.cddTier ?? ""} CDD tier and verifies KYC under your name. A different human than the creator must sign.`,
       confirmLabel: "Sign off",
     },
   });
@@ -1667,7 +1704,13 @@ function Detail({ id, onChange }: { id: number; onChange: () => void }) {
     <AsyncState q={cp} what="the counterparty">
       {(c: any) => {
         // Completeness-driven sign-off gate (deterministic; combined with the SoD gate below).
-        const sod = sodReason(actor, { maker: c.createdBy, rule: "CREATOR ≠ SIGNER", makerRole: "creator" });
+        // Theme I: a counterparty a channel's intake created is signed off against its adopter, never its API client.
+        const viaChannel = channelMaker(c, "signoff");
+        const signRule = viaChannel ? "ADOPTER ≠ SIGNER" : "CREATOR ≠ SIGNER";
+        const sod = viaChannel
+          ? (viaChannel.adopter ? sodReason(actor, { maker: viaChannel.adopter, rule: signRule, makerRole: "adopter (maker)" })
+            : notAdoptedReason(viaChannel.channel, "signs off its CDD"))
+          : sodReason(actor, { maker: c.createdBy, rule: signRule, makerRole: "creator" });
         const signOffBlocked = !!completeness?.signOffBlocked;
         const labelForTab = (k: string) => {
           const t = (completeness?.tabs || []).find((x: any) => x.key === k || x.label === k);
@@ -1756,6 +1799,7 @@ function Detail({ id, onChange }: { id: number; onChange: () => void }) {
                   { key: "suggestions", label: "Suggestions" },
                   { key: "screening", label: `Screening${hitCount ? ` · ${hitCount}` : ""}` },
                   { key: "ubo", label: "UBO graph" },
+                  { key: "people", label: "People" },
                   { key: "external-ratings", label: "External ratings" },
                   { key: "lifecycle", label: "Lifecycle" },
                   { key: "fetch", label: "Data fetch" },
@@ -1768,7 +1812,7 @@ function Detail({ id, onChange }: { id: number; onChange: () => void }) {
 
             <div role="tabpanel" id={`tabpanel-${tab}`} aria-labelledby={`tab-${tab}`} className="stack">
               {tab === "kyc" && (
-                <Card title="KYC & CDD" right={<HumanBadge label="SoD · CREATOR ≠ SIGNER" />}>
+                <Card title="KYC & CDD" right={<HumanBadge label={`SoD · ${signRule}`} />}>
                   <KeyValue items={[
                     ["Record type", `${prospect ? "Prospect (draft lead)" : "Obligor"} · ${humanize(c.lifecycleStatus)}`],
                     ["CDD tier", (
@@ -1790,10 +1834,18 @@ function Detail({ id, onChange }: { id: number; onChange: () => void }) {
                   ) : (
                     <>
                       <div className="mt-12">
-                        <Notice kind="gate" lane="human" laneLabel="NAMED HUMAN DECIDES">
-                          Final CDD risk-tier sign-off is a named-human action: it needs a different human than the
-                          creator (segregation of duties) and is blocked while any screening hit ≥ MEDIUM is open.
-                        </Notice>
+                        {viaChannel ? (
+                          <Notice kind="gate" lane="human" laneLabel="NAMED HUMAN DECIDES">
+                            Final CDD risk-tier sign-off is a named-human action: it needs a different human than the
+                            person who adopted it as its maker ({viaChannel.adopter || "not adopted yet"}) (segregation
+                            of duties) and is blocked while any screening hit ≥ MEDIUM is open.
+                          </Notice>
+                        ) : (
+                          <Notice kind="gate" lane="human" laneLabel="NAMED HUMAN DECIDES">
+                            Final CDD risk-tier sign-off is a named-human action: it needs a different human than the
+                            creator (segregation of duties) and is blocked while any screening hit ≥ MEDIUM is open.
+                          </Notice>
+                        )}
                       </div>
                       <div className="btnrow mt-12">
                         <Button kind="subtle" busy={busy} onClick={() => { setTab("screening"); runScreening(); }}>Run screening</Button>
@@ -1804,7 +1856,7 @@ function Detail({ id, onChange }: { id: number; onChange: () => void }) {
                           {closed ? "Closed" : "Close relationship…"}
                         </Button>
                       </div>
-                      {refusal && <div className="mt-8"><RefusalNotice message={refusal} rule="CREATOR ≠ SIGNER" /></div>}
+                      {refusal && <div className="mt-8"><RefusalNotice message={refusal} rule={signRule} /></div>}
                     </>
                   )}
                 </Card>
@@ -2275,6 +2327,7 @@ function Detail({ id, onChange }: { id: number; onChange: () => void }) {
 
               {tab === "suggestions" && <ProfileSuggestions reference={c.reference} onAccept={applySuggestion} />}
               {tab === "external-ratings" && <CounterpartyExternalRatings cpRef={c.reference} />}
+              {tab === "people" && <IndividualsPanel cpId={id} />}
               {tab === "lifecycle" && <CounterpartyLifecycle id={id} c={c} onChange={reloadCore} />}
               {tab === "fetch" && <AutoFetch id={id} />}
               {tab === "documents" && <DocumentsSection reference={c.reference} />}

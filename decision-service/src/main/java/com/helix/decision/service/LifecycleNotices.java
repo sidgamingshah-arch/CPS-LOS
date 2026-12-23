@@ -1,5 +1,6 @@
 package com.helix.decision.service;
 
+import com.helix.common.actor.PrincipalKind;
 import com.helix.common.notify.LifecycleNoticeService;
 import com.helix.common.notify.LifecycleNoticeService.Notice;
 import com.helix.decision.entity.CollectionsCase;
@@ -177,10 +178,17 @@ public class LifecycleNotices {
         }
     }
 
+    /**
+     * The named people of an act, never a marker (COMMITTEE, {@code policy:<code>@<v>}) and never a principal that is a
+     * service by its name ({@code apiclient.*} — a channel's API client asking for an instant decision is the automated
+     * decision's {@code routedBy} — {@code system.*}, {@code engine.*}): an internal notice is a bank person's. The RM of
+     * record is added at delivery ({@link DecisionNoticeEnricher}).
+     */
     private static List<String> people(String... names) {
         List<String> out = new ArrayList<>();
         for (String n : names) {
-            if (n == null || n.isBlank() || "COMMITTEE".equalsIgnoreCase(n.strip())) continue;
+            if (n == null || n.isBlank() || "COMMITTEE".equalsIgnoreCase(n.strip()) || n.strip().startsWith("policy:")) continue;
+            if (PrincipalKind.byName(n) == PrincipalKind.SERVICE) continue;
             if (out.stream().noneMatch(x -> x.equalsIgnoreCase(n.strip()))) out.add(n.strip());
         }
         return out;

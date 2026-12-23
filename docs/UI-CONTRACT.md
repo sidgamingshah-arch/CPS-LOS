@@ -155,6 +155,8 @@ Evidence references are `File.tsx:line` from the four page audits, the backend-s
 
 **3.7 AI off-switch.** Every AI control checks `useAiCapability(key)` and hides, or renders disabled with "AI capability <key> is switched off — see AI Governance", when the capability is off. This covers Covenants intelligence (`covenant-intel`), Doc-intel, Commentary, the Copilot links on RoleDashboard (95, 381) and QuickLinks. Capability keys come from `CAPABILITY_CONTROLS` in `screens.ts` (keys of AiCapability.java: doc-intel, collateral-intel, rag-overlay, macro-impact, pricing-optimiser, pricing-exception, commentary, covenant-intel, cpt, group-suggest, copilot, model-scoring, financial-extraction, monte-carlo-projection, cad-doc-ai); each unit names its key explicitly (critic 19). Annexures' draft is client-gated on `commentary` only with the comment "client-side only — server does not enforce" (backend follow-up: an ANNEXURE capability). When `financial-extraction` or `model-scoring` is off, the module shows its built-in fallback and keeps the adopt / confirm gates. **`canOpen` / `NavLink` hide only a WHOLLY-AI screen** (Credit Intel) when its capability is off, plus screens outside the role scope (critic 18): Risk Lab, Pricing Lab, Document Intelligence, CPT and Proposal Commentary host human gates and figures of record, so they and every link to them stay reachable with only their AI controls disabled. Approving a toggle on AI Governance calls `ctx.refreshAi()`, so the claim "live immediately" (Governance.tsx:59) becomes true; saving on LLM Configuration does the same for the provider (`ctx.refreshLlm()`, also signalled by `llm.saveConfig` itself). **The Credit Intel launcher follows the same gate as its nav entry** (foundation): the dock and its FAB are mounted only while `canOpen("copilot")`, so switching `copilot` off removes them from every screen; and the launcher and dock header wear the AI colour only while `providerIsLive(ctx.llmProvider)` — on provider `none` they are neutral, like the PageHeader AI lane chip.
 
+**3.8 Automated decisions.** An outcome of the automated decision lane (BDB H.2 / H.3) and an indicative quote of it (H.7) are DETERMINISTIC · POLICY: a dual-signed AUTO_DECISION_POLICY evaluated by a fixed rule set, with no model. They carry `DeterministicBadge "DETERMINISTIC · POLICY <code> v<n>"` beside both signers (`authorisedBy`), never an AI badge or an AI tint, and never a HumanBadge on the outcome itself (no person decided it). The people's acts on an automated outcome — the override (a person with the authority the deal routes to now, never the RM of record or a signer of the policy, an approval only before CAD opens), the appeal of a decline by its RM, the release of the held applicant notice — are `GateButton`s inside the *Automated decline · people's review* / *Automated approval · people's review* card, each showing the server's `…/auto/gates` reason before the click, under a `HumanBadge "HUMAN GATE"`. An indicative quote is labelled **"Indicative — not a decision"** wherever its outcome is shown, its evidence items read **To be evidenced** (never a tick), and its print page is the server's escaped, CSP-first page opened through `printing.openHtmlWindow`. A rate on the monitoring screen states its numerator and denominator, or **Not stated**; a REFER a control produced (the kill switch, a retired reason code) is counted apart, and a REFER the lane's own check before an approval produced is broken out beside the refers.
+
 ---
 
 ## 4. Built-in modules: FinExtract, Auto-scoring and AI CAM are part of CPS
@@ -335,6 +337,47 @@ Three pages crash on a failed fetch (Cad:104-106, Perfection:114-116, Execution:
 - 10.3 **Classes that must not be used** (undefined or page-local duplicates): `table`, `tbl`, `grid2`, `err`, `clickable`, `doc-preview`, `helix-doc-preview`, `statgrid` (use StatGrid), `rowlink active/selected`, `p.prov/td.prov/div.prov`, `.label` outside a Stat, and the page-specific notes `ipnote-note scf-note asr-note ih-note srm-note escrow-note noting-note mon-artifact-note perf-gate exec-gate`. All of these become `<Notice>`. `.gate` is now produced only by `Notice kind="gate"`.
 - 10.4 Buttons: `white-space:nowrap`. A disabled button keeps its variant shape and dims; it never renders as a filled light-ocean pill that looks more prominent than enabled siblings (Deals/MIS pagers, RarocRollup "Apply scope"). Badges and chips: `nowrap`; long chips truncate with a title ("MODULE ONLINE", "AI CAM ONLINE" and "8 pending" wrap today). Segmented toggles use `Tabs`, never hand-built `btn/btn subtle` rows. AuditLog's actor-type toggle cannot show its selected state at all (AuditLog:107; styles.css:338-341).
 - 10.5 Dark theme is out of scope. Do not add `prefers-color-scheme` blocks in pages.
+
+---
+
+## 10A. Language and right to left
+
+Theme O (`docs/ARABIC-RTL.md`). The default language is the shipped UI byte for byte: every rule below acts only when
+the shown language is a non-default one, and the bidi rules only when it is right to left.
+
+- 10A.1 **Words.** Every label point already passes its text through `term()`; `term()` is NOMENCLATURE first, then
+  an EXACT whole-text lookup in the governed `UI_TRANSLATION` catalogue (the renamed text, then the shipped one), else
+  the renamed English. Never translate a word inside a sentence, and never add a second lookup. A NEW label point calls
+  `term()` (§11), so a translator can reach it; a new navigation label is reported by `npm run i18n:selftest` until the
+  catalogue holds it. Badges, status chips, provenance lanes and record codes stay untranslated (owner question 3).
+- 10A.2 **Direction.** The `LANGUAGE` record's `direction`, never the code, decides `<html dir>`. Layout uses CSS
+  logical properties (`margin-inline-start`, `inset-inline-end`, `text-align: start`, …) in `studio.css`,
+  `case-frame.css` and the shell and primitive rules of `styles.css`; a physical left / right (a sided property or value,
+  a four-value shorthand whose right and left differ, a `to left` / `to right` gradient in a mask or background) needs
+  an `/* rtl-ok: <why> */` marker or a baseline entry, and `npm run rtl:selftest` / `scripts/rtl-css-check.mjs` fails a
+  new one.
+- 10A.3 **Glyphs.** A direction glyph — the crumb `›`, the GovFlow / GovSplit arrows, a `→` link's arrow — takes the
+  ONE class `dir-glyph`, mirrored under `[dir="rtl"]`, ONLY while the shown language is right to left, and only through
+  `dirGlyph(cls)` (a `className`) or `<Fwd />` (a `→` link's arrow) from `ui.tsx` (inside `ui.tsx` a primitive's own
+  markup may write it behind `isRtl()`, as GovSplit's arrow does). In the default language the shipped
+  markup is unchanged (the bare `→`, the plain class), so a screen never writes `dir-glyph` literally;
+  `npm run i18n:selftest` fails a source file outside `ui.tsx` that does. A figure, logo, chart or status icon never
+  takes it.
+- 10A.4 **Bidi, only under right to left.** `Field` gives a native text control `dir="auto"` and a number / date /
+  email / tel control `dir="ltr"` (a control's own `dir` is kept); a `DataTable` text cell is `dir="auto"` and a
+  right-aligned cell `dir="ltr"` that still aligns to the page's end, like its header; a FIGURE sits in
+  `<bdi dir="ltr">` (`ltrFigure`) — a `ValueView` number, and a `Stat` / `KeyValue` value that is a number or a string
+  with a digit and no right-to-left letter — while text and elements keep the page's direction. Digits are Western and
+  dates Gregorian (owner question 2).
+- 10A.5 **Type.** `:lang(ar)` clears letter-spacing and `text-transform` (Arabic is joined and has no case); an element
+  marked `lang="en"` inside keeps its styling. The Arabic face is the bundled IBM Plex Sans Arabic, listed with its
+  sha256 in `src/assets/fonts/fonts-manifest.json` (`airgap_check.py` FONTS); never a font CDN.
+- 10A.6 **Exports.** Under right to left a table's print page is `<html lang dir="rtl">` with each figure cell's value in
+  `<bdi dir="ltr">` and each text cell `dir="auto"` (as on screen), its `.xlsx` sheets carry `rightToLeft="1"` and its
+  CSV starts with a UTF-8 BOM; in the default language all three are unchanged.
+- 10A.7 **The choice.** The account menu lists the active languages by `nativeLabel` (`aria-pressed`, through
+  `useAction`) and says "Illustrative translation" while the catalogue is illustrative. The choice is the person's own
+  preference (`/config/api/preferences/me`), read at sign-in; no screen is added for it.
 
 ---
 

@@ -384,6 +384,15 @@ public class CounterpartyService {
         // unknown creator — a record with no recorded creator (should not occur after the
         // audit-trail backfill) is refused rather than silently bypassing SoD.
         String creator = cp.getCreatedBy();
+        // Theme I: a channel prospect was created by the channel's API client, which no person can ever equal; its
+        // maker is the bank person who ADOPTED it, and it is not signed off before that adoption.
+        if (cp.getSourceChannel() != null && creator != null && creator.toLowerCase(java.util.Locale.ROOT).startsWith("apiclient.")) {
+            if (cp.getIntakeAdoptedBy() == null || cp.getIntakeAdoptedBy().isBlank()) {
+                throw ApiException.forbiddenAutonomy("This counterparty came in through the " + cp.getSourceChannel()
+                        + " channel: a bank person adopts it before its CDD sign-off");
+            }
+            creator = cp.getIntakeAdoptedBy();
+        }
         if (creator == null || creator.isBlank()) {
             throw ApiException.forbiddenAutonomy(
                     "Segregation of duties cannot be verified: this counterparty has no recorded creator; "
@@ -392,7 +401,7 @@ public class CounterpartyService {
         if (creator.equals(actor)) {
             throw ApiException.forbiddenAutonomy(
                     "Segregation of duties: the CDD risk-tier sign-off must be a different named human "
-                            + "than the counterparty's creator (" + creator + ")");
+                            + "than the counterparty's creator or adopter (" + creator + ")");
         }
         List<ScreeningHit> open = hits.findByCounterpartyIdOrderBySeverityDesc(id).stream()
                 .filter(h -> isBlockingDisposition(h.getDisposition()))

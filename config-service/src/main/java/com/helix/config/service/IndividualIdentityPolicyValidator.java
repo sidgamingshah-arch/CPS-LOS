@@ -1,0 +1,78 @@
+package com.helix.config.service;
+
+import com.helix.common.individual.IndividualIdentityPolicySchema;
+import com.helix.common.ingest.ExternalDataDomains;
+import com.helix.common.web.ApiException;
+import com.helix.common.web.HumanText;
+import com.helix.config.entity.MasterRecord;
+import org.springframework.stereotype.Component;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * The payload gate for {@code INDIVIDUAL_IDENTITY_POLICY} (Theme P), at maker submit and again at approval: the shared
+ * {@link IndividualIdentityPolicySchema}, then each online mapping against the ACTIVE {@code EXTERNAL_DATA_DOMAIN}
+ * record it names — the domain must exist, land as FACTS, declare the identifier as a REQUEST-sourced identifier type
+ * (a value entered with the request, never read from the counterparty master), and declare the match fact (and the
+ * expiry fact, when one is named). Refused 400, naming the record. A no-op for every other master type.
+ */
+@Component
+public class IndividualIdentityPolicyValidator {
+
+    private final MasterDataService masters;
+
+    public IndividualIdentityPolicyValidator(MasterDataService masters) {
+        this.masters = masters;
+    }
+
+    public void validate(String masterType, String recordKey, Map<String, Object> payload) {
+        if (masterType == null || !IndividualIdentityPolicySchema.TYPE.equalsIgnoreCase(masterType)) return;
+        List<String> errors = new ArrayList<>(IndividualIdentityPolicySchema.problems(recordKey, payload));
+        if (errors.isEmpty()) {
+            for (IndividualIdentityPolicySchema.OnlineCheck c : IndividualIdentityPolicySchema.onlineChecks(payload)) {
+                errors.addAll(domainProblems(c));
+            }
+        }
+        if (!errors.isEmpty()) {
+            throw ApiException.badRequest(masterType + " '" + recordKey + "': " + HumanText.list(errors));
+        }
+    }
+
+    private List<String> domainProblems(IndividualIdentityPolicySchema.OnlineCheck c) {
+        List<String> out = new ArrayList<>();
+        String at = "the online check of " + c.idType() + " names domain " + c.domain();
+        MasterRecord rec = masters.findActive(ExternalDataDomains.MASTER, c.domain()).orElse(null);
+        Map<String, Object> d = rec == null ? null : rec.getPayload();
+        if (d == null) {
+            out.add(at + ", which is not an active EXTERNAL_DATA_DOMAIN record");
+            return out;
+        }
+        if (!ExternalDataDomains.FACTS.equals(String.valueOf(d.get("landingConnector")))) {
+            out.add(at + ", which does not land as FACTS");
+        }
+        boolean requestId = false;
+        if (d.get("identifierTypes") instanceof List<?> ts) {
+            for (Object o : ts) {
+                if (o instanceof Map<?, ?> t && c.identifierKey().equals(String.valueOf(t.get("key")))
+                        && "REQUEST".equals(String.valueOf(t.get("source")))) {
+                    requestId = true;
+                }
+            }
+        }
+        if (!requestId) {
+            out.add(at + ", which does not declare '" + c.identifierKey() + "' as an identifier entered with the request "
+                    + "(source REQUEST)");
+        }
+        List<String> facts = new ArrayList<>();
+        if (d.get("facts") instanceof List<?> fs) {
+            for (Object o : fs) if (o instanceof Map<?, ?> f && f.get("key") != null) facts.add(String.valueOf(f.get("key")));
+        }
+        if (!facts.contains(c.matchFact())) out.add(at + ", which does not declare the match fact '" + c.matchFact() + "'");
+        if (c.expiryFact() != null && !facts.contains(c.expiryFact())) {
+            out.add(at + ", which does not declare the expiry fact '" + c.expiryFact() + "'");
+        }
+        return out;
+    }
+}

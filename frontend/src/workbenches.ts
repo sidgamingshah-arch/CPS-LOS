@@ -70,6 +70,8 @@ export const WORKBENCHES: readonly Workbench[] = [
       T("deals"), T("opportunities"), T("cpt"), T("ipnotes"), T("scf"),
       // A pre-deal calculator: priced with no case (plan correction 4).
       T("raroccase", "Quick price"),
+      // An indicative automated-decision quote, with no case (BDB H.7).
+      T("autodecisionquote", "Quick decision"),
       T("workspace", "Deal file"), T("workflowtracker", "Workflow & SLA"),
     ],
   },
@@ -124,7 +126,7 @@ export const WORKBENCHES: readonly Workbench[] = [
     ],
   },
   { key: "wb-ai", label: "AI Governance & Telemetry", rail: "AI Controls", tier: "Administration", tabs: [T("governance"), T("llmconfig"), T("llmusage"), T("autodecisionmonitor")] },
-  { key: "wb-integrations", label: "Integrations & Outbox", rail: "Interfaces", tier: "Administration", tabs: [T("integrationhub"), T("dataconnectors"), T("notifications"), T("apiusage")] },
+  { key: "wb-integrations", label: "Integrations & Outbox", rail: "Interfaces", tier: "Administration", tabs: [T("integrationhub"), T("channelintake"), T("dataconnectors"), T("notifications"), T("apiusage")] },
   { key: "wb-audit", label: "Audit & Data Protection", rail: "Audit & Privacy", tier: "Administration", tabs: [T("audit"), T("dataprotection"), T("accessreport")] },
 ];
 

@@ -35,6 +35,7 @@ import { lifecycleNeeded } from "../case-rules";
 import CopilotPanel from "../CopilotPanel";
 import { CalibrationChip } from "./CalibrationPreview";
 import InboundMailCard from "./InboundMailCard";
+import { ChannelReceivedCard } from "./ChannelReceivedCard";
 import { ThirdPartyReportsSummary } from "./ThirdPartyReports";
 import CollectionsCard from "./CollectionsCard";
 import { DecisionOutcome, outcomeLabel } from "./DecisionOutcome";
@@ -42,6 +43,7 @@ import { AutoDecisionLog, AutoDecisionProvenance, EligibilityCard } from "./Elig
 import { AutoDecisionReversalCard } from "./AutoDecisionGates";
 import { decideConsequence, ratingConfirmConsequence, routeConsequence, spreadConfirmConsequence } from "./gate-consequence";
 import { ExposureNormsTable, normsConsequence } from "./ExposureNorms";
+import { ShariaBoardCard } from "./ShariaBoardCard";
 import { currentGrade, currentGradeStat } from "./rating-grades";
 import { PerFacilityTable, capitalTraceItems, ratioPct } from "./engine-trace";
 import { ProposalCitations } from "./proposal-citations";
@@ -306,6 +308,7 @@ function WorkspaceBody({ reference, a, reloadApp, section, focusSeq }: {
       <section id="ws-lifecycle" className="ws-anchor">
         <LifecycleCard reference={reference} counterpartyRef={a.counterpartyRef} wf={wfView} steps={steps} nextStep={nextStep?.k} nextAction={nextAction}
           framed={framed} modulesFocused={focusName === "modules"} />
+        <ChannelReceivedCard reference={reference} sourceChannel={a.sourceChannel} sourceExternalRef={a.sourceExternalRef} />
       </section>
 
       <nav className="ws-jumpbar" aria-label="Deal sections">
@@ -353,6 +356,11 @@ function WorkspaceBody({ reference, a, reloadApp, section, focusSeq }: {
 
       <section id="ws-pricing" className="ws-anchor">
         <PricingCard reference={reference} deal={a} capital={capital} pricing={pricing} onChange={reload} />
+      </section>
+
+      <section id="ws-sharia" className="ws-anchor">
+        <ShariaBoardCard reference={reference} onChange={reload}
+          refreshKey={`${pricing?.id ?? ""}|${pricing?.acceptedBy ?? ""}|${(facs.data ?? []).map((f: any) => `${f.id}:${f.facilityType}:${f.amount}:${f.tenorMonths}:${(f.sublimits ?? []).length}`).join(",")}`} />
       </section>
 
       <section id="ws-eligibility" className="ws-anchor">

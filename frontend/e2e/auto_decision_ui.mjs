@@ -8,6 +8,10 @@
  *   2. The same deal as rm.user (the RM of record): Appeal… open, Override… blocked naming the RM rule.
  *   3. Jurisdictions & Rule Packs as model.risk.officer: a DECLINE_ONLY draft shows IMPACT PREVIEW NOT RECORDED and
  *      opens the automated-decision impact preview — DETERMINISTIC · POLICY, the agreement matrix, never an AI badge.
+ *   4. BDB week 3: the Deal Workspace of an AUTOMATED approval (made by scripts/_auto_approve_fixture.py): the
+ *      *Automated approval · people's review* card shows DETERMINISTIC · POLICY <code> v<n>, both signers, the
+ *      conditions and the QA state, Override… (only DECLINE / approve with conditions — never a plain approve) and
+ *      Release applicant notice…, no Appeal…, no AI badge; as rm.user (the RM of record) Override… is blocked.
  * The suite activates its own DECLINE_ONLY pack only for the route and restores OFF before it exits.
  * Usage: node e2e/auto_decision_ui.mjs [screenshot dir]   (Vite on :5173, gateway on :8080)
  */
@@ -145,6 +149,56 @@ const disabled = (page, label) => page.locator(`${CARD} button:has-text("${label
     !(await page.locator('[role="dialog"] button:has-text("Record that I reviewed it")').first().isDisabled()));
   await shot(page, "05-preview", '[role="dialog"]');
   await page.close();
+}
+// 4. an automated approval (BDB week 3)
+{
+  const { execFileSync } = await import("node:child_process");
+  const { fileURLToPath } = await import("node:url");
+  const fixture = fileURLToPath(new URL("../../scripts/_auto_approve_fixture.py", import.meta.url));
+  let fx = {};
+  try {
+    const out = execFileSync("python3", [fixture], { encoding: "utf8", timeout: 600000 }).trim().split("\n");
+    fx = JSON.parse(out[out.length - 1]);
+  } catch (e) { fx = { error: String(e?.stdout ?? e?.message ?? e).slice(-400) }; }
+  ok("fixture: an AUTOMATED approval", fx.decisionMode === "AUTOMATED" && /APPROVE/.test(fx.outcome ?? ""), JSON.stringify(fx));
+  if (fx.reference) {
+    const ACARD = ".card:has-text('Automated approval · people')";
+    const openA = async (who) => {
+      const page = await (await browser.newContext({ viewport: { width: 1440, height: 1000 } })).newPage();
+      await login(page, who);
+      await page.goto(`${BASE}/#/workspace/${encodeURIComponent(fx.reference)}`);
+      await page.waitForSelector(ACARD, { timeout: 30000 });
+      await page.waitForTimeout(1500);
+      return page;
+    };
+    const page = await openA("cro");
+    const txt = await page.locator(ACARD).innerText();
+    ok("the approval card reads DETERMINISTIC · POLICY <code> v<n> with both signers",
+      txt.toLowerCase().includes(`deterministic · policy ${fx.packCode} v`.toLowerCase()) && /policy\.betty/.test(txt) && /modelrisk\.carol/.test(txt), txt);
+    ok("...its conditions and its QA state", /Insurance of the financed assets/.test(txt) && /QA sample/.test(txt), txt);
+    ok("...Override… and Release applicant notice…, and no Appeal…",
+      /Override…/.test(txt) && /Release applicant notice…/.test(txt) && !/Appeal…/.test(txt), txt);
+    ok("...and no AI badge", !/AI · |AI-DRAFTED|AI ADVISORY/.test(txt), txt);
+    await shot(page, "06-approval-card", ACARD);
+    if (!(await page.locator(`${ACARD} button:has-text("Override")`).first().isDisabled())) {
+      await page.click(`${ACARD} button:has-text("Override")`);
+      await page.waitForSelector('[role="dialog"]', { timeout: 10000 });
+      const dlg = await page.locator('[role="dialog"]').innerText();
+      const opts = await page.locator('[role="dialog"] select option, [role="dialog"] [role="option"]').allInnerTexts().catch(() => []);
+      ok("the approval Override dialog offers a decline or an approval with conditions, never a plain approve",
+        /Override the automated approval/.test(dlg) && !opts.some((o) => /^Approve$/.test(o.trim())), `${dlg.slice(0, 300)} | ${opts.join(" / ")}`);
+      await shot(page, "07-approval-override-dialog", '[role="dialog"]');
+      await page.keyboard.press("Escape");
+    } else {
+      ok("cro may override the automated approval (Override… open)", false, txt);
+    }
+    await page.close();
+    const rm = await openA("rm.user");
+    const rtxt = await rm.locator(ACARD).innerText();
+    ok("rm.user (the RM of record): Override… is blocked naming the RM rule",
+      (await rm.locator(`${ACARD} button:has-text("Override")`).first().isDisabled()) && /RM of record/i.test(rtxt), rtxt);
+    await rm.close();
+  }
 }
 await browser.close();
 const failed = results.filter(([, c]) => !c).length;

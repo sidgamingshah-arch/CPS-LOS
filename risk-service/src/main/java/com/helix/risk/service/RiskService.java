@@ -1083,6 +1083,9 @@ public class RiskService {
 
     // ------------------------------------------------------------------ pricing
 
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private IslamicPricingService islamicPricing;
+
     @Transactional
     public PricingResult price(String reference, String actor) {
         RatingOfRecordService.OfRecord ofRecord = ratingOfRecord == null ? null : ratingOfRecord.resolve(reference);
@@ -1123,6 +1126,12 @@ public class RiskService {
             basis.put("lgd", rating.getLgd());
             basis.put("ead", rating.getEad());
             detail.put("ratingOfRecord", basis);
+        }
+        // Theme T2: an Islamic deal's profit-rate workings (detail.islamic), deterministic and additive: no Islamic
+        // facility adds nothing; a mixed deal or an unconfigured contract is a 409 before anything is saved.
+        if (islamicPricing != null) {
+            Map<String, Object> islamic = islamicPricing.block(reference, in, pricingPack, result.getRecommendedRate());
+            if (islamic != null) detail.put("islamic", islamic);
         }
         result.setDetail(detail);
 

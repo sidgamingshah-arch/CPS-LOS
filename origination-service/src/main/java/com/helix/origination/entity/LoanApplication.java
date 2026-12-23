@@ -78,6 +78,14 @@ public class LoanApplication {
     @Column(name = "scheme", length = 80)
     private String scheme;
 
+    /** Theme I: the CODE_VALUE/CHANNEL code the application came through (NULL = not stated). */
+    @Column(name = "source_channel", length = 40)
+    private String sourceChannel;
+
+    /** Theme I: the channel's own application reference — written only by the channel intake (NULL otherwise). */
+    @Column(name = "source_external_ref", length = 120)
+    private String sourceExternalRef;
+
     @Column(nullable = false, length = 30)
     private String status;             // Enums.ApplicationStatus name
 

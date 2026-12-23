@@ -31,6 +31,11 @@ public final class References {
         return "DSR-" + Year.now().getValue() + "-" + randomBlock(6);
     }
 
+    /** Theme P: a person in the individuals register (a UBO, guarantor or key person). */
+    public static String forIndividual() {
+        return "IND-" + randomBlock(8);
+    }
+
     private static String randomBlock(int len) {
         final String alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
         StringBuilder sb = new StringBuilder(len);

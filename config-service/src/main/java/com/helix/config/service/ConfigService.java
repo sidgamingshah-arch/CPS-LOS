@@ -256,6 +256,14 @@ public class ConfigService {
                         problems.size(), String.join("; ", problems)));
             }
         }
+        if ("PRICING".equalsIgnoreCase(type)) {
+            // Theme T2: the optional `islamic` block (profit-rate methods per contract); absent = nothing checked.
+            List<String> problems = com.helix.common.facility.IslamicPricingSchema.problems(payload);
+            if (!problems.isEmpty()) {
+                throw ApiException.badRequest("PRICING draft refused — %d islamic problem(s): %s".formatted(
+                        problems.size(), String.join("; ", problems)));
+            }
+        }
         return doCreateDraft(jurisdiction, type, code, payload, effectiveFrom, author, rationale, extra, null);
     }
 
@@ -269,6 +277,67 @@ public class ConfigService {
                 out.addAll(com.helix.common.policy.DealSelector.closedProblems(st.get("when"),
                         "stages[" + i + "]" + (key == null ? "" : "(" + key + ")") + ".when"));
             }
+            // Theme T: a stage's optional `approval` block declares the engine's vote action and its minimum quorum.
+            if (stages.get(i) instanceof Map<?, ?> st && st.containsKey("approval")) {
+                out.addAll(stageApprovalProblems(st, i));
+            }
+        }
+        return out;
+    }
+
+    /** The vote actions a stage's {@code approval.action} may declare (a closed list). */
+    static final List<String> STAGE_APPROVAL_ACTIONS = List.of(
+            com.helix.common.rbac.ProtectedAction.COMMITTEE_VOTE.name(),
+            com.helix.common.rbac.ProtectedAction.SHARIA_BOARD_VOTE.name());
+
+    /**
+     * Theme T: the authoring problems of one stage's {@code approval} block ({@code {action, minQuorum}}): the action is
+     * from {@link #STAGE_APPROVAL_ACTIONS}, a {@code SHARIA_BOARD_VOTE} quorum is at least 2 (any quorum at least 1), and
+     * the stage is not APPROVAL (the credit decision's own gate, convened per deal by the DoA matrix), is a humanGate and
+     * sits in no parallel group (a satisfied sibling join would retire the gate without its quorum).
+     */
+    static List<String> stageApprovalProblems(Map<?, ?> st, int i) {
+        List<String> out = new java.util.ArrayList<>();
+        Object key = st.get("key");
+        String at = "stages[" + i + "]" + (key == null ? "" : "(" + key + ")") + ".approval";
+        if (!(st.get("approval") instanceof Map<?, ?> a)) {
+            out.add(at + " must be an object {action, minQuorum}");
+            return out;
+        }
+        for (Object k : a.keySet()) {
+            if (!"action".equals(k) && !"minQuorum".equals(k)) {
+                out.add(at + "." + k + " is not an approval field (only action and minQuorum)");
+            }
+        }
+        Object action = a.get("action");
+        String act = action == null ? null : String.valueOf(action).trim();
+        if (act == null || act.isEmpty()) {
+            out.add(at + ".action is required (one of " + String.join(", ", STAGE_APPROVAL_ACTIONS) + ")");
+        } else if (!STAGE_APPROVAL_ACTIONS.contains(act)) {
+            out.add(at + ".action '" + act + "' is not a stage vote action (one of "
+                    + String.join(", ", STAGE_APPROVAL_ACTIONS) + ")");
+        }
+        Object mq = a.get("minQuorum");
+        if (!(mq instanceof Number n) || n.doubleValue() != Math.rint(n.doubleValue())) {
+            out.add(at + ".minQuorum is required and must be a whole number");
+        } else {
+            int q = n.intValue();
+            int floor = com.helix.common.rbac.ProtectedAction.SHARIA_BOARD_VOTE.name().equals(act) ? 2 : 1;
+            if (q < floor) {
+                out.add(at + ".minQuorum " + q + " is below " + floor + (floor == 2
+                        ? ": a Sharia board opinion needs at least two scholars" : ""));
+            }
+        }
+        String k = key == null ? "" : String.valueOf(key);
+        if ("APPROVAL".equals(k) || "APPROVAL".equals(String.valueOf(st.get("lifecycleRole")))) {
+            out.add(at + " is declared on the APPROVAL stage, whose gate the DoA matrix convenes per deal");
+        }
+        if (!Boolean.TRUE.equals(st.get("humanGate"))) {
+            out.add(at + " needs the stage to be a humanGate (humanGate: true): only people vote");
+        }
+        if (st.get("parallelGroup") != null) {
+            out.add(at + " is declared on a stage in parallel group '" + st.get("parallelGroup")
+                    + "': a satisfied sibling join would retire the gate without its quorum");
         }
         return out;
     }
@@ -618,6 +687,13 @@ public class ConfigService {
                         .formatted(problems.size(), String.join("; ", problems))));
             }
         }
+        if ("PRICING".equalsIgnoreCase(pack.getType())) {
+            List<String> problems = com.helix.common.facility.IslamicPricingSchema.problems(pack.getPayload());
+            if (!problems.isEmpty()) {
+                out.add(new Refusal(409, "PRICING sign-off refused — %d islamic problem(s): %s"
+                        .formatted(problems.size(), String.join("; ", problems))));
+            }
+        }
         boolean activating = c == Control.POLICY ? pack.getModelRiskSignedOffBy() != null
                 : pack.getPolicySignedOffBy() != null;
         if (activating) staleReason(pack).ifPresent(m -> out.add(new Refusal(409, m)));
@@ -629,6 +705,18 @@ public class ConfigService {
                     + "&version=" + pack.getVersion() + ", then POST /config/api/rulepacks/" + pack.getId()
                     + "/preview-ack). The preview is read-only."));
         }
+        // BDB week 3, lane b: the activating sign-off of an APPROVE_AND_DECLINE version — the activation fence (until
+        // automated approvals are enabled end to end) and the rollout order (owner decision 1).
+        if (activating && autoApproveMode(pack)) {
+            if (!AUTO_APPROVAL_ENABLED) {
+                out.add(new Refusal(409, "AUTO_APPROVAL_NOT_ENABLED: " + pack.getCode() + " v" + pack.getVersion()
+                        + " is an APPROVE_AND_DECLINE policy, and automated approvals are not enabled on this build"
+                        + " (their override, held applicant notice and write are not yet in place together) — it"
+                        + " cannot be activated. Use DECLINE_ONLY or SHADOW."));
+            }
+            String order = rolloutOrderReason(pack);
+            if (order != null) out.add(new Refusal(409, order));
+        }
         if (pdMap && c == Control.MODEL_RISK && !ActorIdentity.same(pack.getPreviewAckBy(), actor)) {
             out.add(new Refusal(409, "Model-risk sign-off of a RATING_PD_MAP needs the Calibration Impact Preview "
                     + "recorded by the signer: '" + actor + "' has not recorded it (read GET "
@@ -637,6 +725,66 @@ public class ConfigService {
                     + "and carries no outcome-based discriminatory evidence."));
         }
         return out;
+    }
+
+    /**
+     * BDB week 3, lane b: the activation fence (LIFTED: the override of an automated approval and its notice hold are built and green). While false, the activating sign-off of an APPROVE_AND_DECLINE version
+     * is 409 AUTO_APPROVAL_NOT_ENABLED (decision-service answers MODE_NOT_ENABLED for the mode as well). Lifted in ONE
+     * commit, together with decision-service's {@code AutoDecisionService.AUTO_APPROVAL_ENABLED}.
+     */
+    static final boolean AUTO_APPROVAL_ENABLED = true;
+
+    private static boolean autoApproveMode(RulePack pack) {
+        if (!com.helix.common.autodecision.AutoDecisionPolicyValidator.isAutoDecisionPolicy(pack.getType())) return false;
+        Object m = pack.getPayload() == null ? null : pack.getPayload().get("mode");
+        return m != null && com.helix.common.autodecision.AutoDecisionPolicyValidator.APPROVE_MODE
+                .equalsIgnoreCase(String.valueOf(m).trim());
+    }
+
+    /** The approving scheme codes of a pack payload (schemes with a non-empty approveWhen). */
+    @SuppressWarnings("unchecked")
+    static List<String> approvingSchemes(Map<String, Object> payload) {
+        List<String> out = new ArrayList<>();
+        if (payload == null || !(payload.get("schemes") instanceof List<?> list)) return out;
+        for (Object o : list) {
+            if (o instanceof Map<?, ?> s && s.get("approveWhen") instanceof List<?> aw && !aw.isEmpty()
+                    && s.get("code") != null) {
+                out.add(String.valueOf(s.get("code")).trim());
+            }
+        }
+        return out;
+    }
+
+    /**
+     * BDB week 3, owner decision 1 (SHADOW → DECLINE_ONLY → APPROVE_AND_DECLINE), read conservatively and enforced only
+     * for the step that starts approving: every approving scheme code must have run in an EARLIER, dual-signed
+     * DECLINE_ONLY version of the same pack (same jurisdiction and code, a lower version, both signatures recorded).
+     * Null when it did; else the refusal text.
+     */
+    @SuppressWarnings("unchecked")
+    String rolloutOrderReason(RulePack pack) {
+        List<String> approving = approvingSchemes(pack.getPayload());
+        java.util.Set<String> ranDeclineOnly = new java.util.HashSet<>();
+        for (RulePack earlier : rulePacks.findByJurisdictionAndTypeOrderByVersionDesc(pack.getJurisdiction(),
+                pack.getType())) {
+            if (earlier.getId().equals(pack.getId()) || !java.util.Objects.equals(earlier.getCode(), pack.getCode())
+                    || earlier.getVersion() >= pack.getVersion()) continue;
+            if (earlier.getPolicySignedOffBy() == null || earlier.getModelRiskSignedOffBy() == null) continue;
+            Map<String, Object> p = earlier.getPayload();
+            if (p == null || !"DECLINE_ONLY".equalsIgnoreCase(String.valueOf(p.get("mode")).trim())) continue;
+            if (!(p.get("schemes") instanceof List<?> list)) continue;
+            for (Object o : list) {
+                if (o instanceof Map<?, ?> s && s.get("code") != null) ranDeclineOnly.add(String.valueOf(s.get("code")).trim());
+            }
+        }
+        List<String> missing = approving.stream().filter(c -> !ranDeclineOnly.contains(c)).toList();
+        if (missing.isEmpty()) return null;
+        return "AUTO_DECISION_ROLLOUT_ORDER: " + pack.getCode() + " v" + pack.getVersion() + " would start approving "
+                + (missing.size() == 1 ? "scheme " : "schemes ") + com.helix.common.web.HumanText.list(missing)
+                + ", which never ran in an earlier dual-signed DECLINE_ONLY version of " + pack.getCode() + " in "
+                + pack.getJurisdiction() + " — the rollout is SHADOW → DECLINE_ONLY → APPROVE_AND_DECLINE, each a newly"
+                + " signed version. Activate a DECLINE_ONLY version with " + (missing.size() == 1 ? "it" : "them")
+                + " first.";
     }
 
     /**

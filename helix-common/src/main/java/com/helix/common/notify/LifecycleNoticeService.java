@@ -22,6 +22,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -62,6 +63,10 @@ public class LifecycleNoticeService {
     public static final String NOTICE_FAILED = "LIFECYCLE_NOTICE_FAILED";
     public static final String NOTICE_DELIVERED_LATE = "LIFECYCLE_NOTICE_DELIVERED_LATE";
     public static final String NOTICE_NO_INTERNAL = "LIFECYCLE_NOTICE_NO_INTERNAL";
+    /** Theme O: the applicant leg was sent in the default language although the preference names another. */
+    public static final String NOTICE_LANGUAGE_FALLBACK = "LIFECYCLE_NOTICE_LANGUAGE_FALLBACK";
+    /** {{customerReasonText}} as the renderer reads it: whitespace inside the braces allowed. */
+    private static final java.util.regex.Pattern REASON_PLACEHOLDER = java.util.regex.Pattern.compile("\\{\\{\\s*customerReasonText\\s*\\}\\}");
     public static final String SENDER = "system.notifications";
     /** Placeholder rendered when the act carries reason codes but no customer-facing text is governed for them. */
     public static final String REASON_TEXT_NOT_STATED = "[reason text not stated]";
@@ -269,14 +274,30 @@ public class LifecycleNoticeService {
 
     /** What one delivery will enqueue: the internal notice, then one per applicant channel. */
     private record Plan(Map<String, Object> vars, List<String> roles, List<String> recipients, String counterpartyRef,
-                        List<String[]> applicantLegs, String applicantOutcome, boolean applicantHeld) {
+                        List<String[]> applicantLegs, String applicantOutcome, boolean applicantHeld,
+                        LegLanguage legLanguage) {
         Plan withApplicantOutcome(String outcome) {
-            return new Plan(vars, roles, recipients, counterpartyRef, applicantLegs, outcome, applicantHeld);
+            return new Plan(vars, roles, recipients, counterpartyRef, applicantLegs, outcome, applicantHeld, legLanguage);
+        }
+    }
+
+    /**
+     * Theme O: the language the applicant legs are sent in, decided in {@link #resolve} (outside every transaction).
+     * {@code language} null = the default language, exactly as before; then {@code fallback} states why a language the
+     * preference named was not used (null when the preference named none, or named the default). Otherwise
+     * {@code templateKey} is the language's {@code <EVENT>_APPLICANT_<LANG>} template (read and found active) and
+     * {@code customerReasonText} the reason text in that language (null when the notice carries no reason code).
+     */
+    private record LegLanguage(String language, String templateKey, String customerReasonText, String fallback) {
+        static final LegLanguage DEFAULT = new LegLanguage(null, null, null, null);
+
+        static LegLanguage fallback(String why) {
+            return new LegLanguage(null, null, null, why);
         }
     }
 
     /** The only vars a customer-facing (applicant) notice may carry — never the rationale, decider, roles or conditions. */
-    static final List<String> APPLICANT_VARS = List.of("reference", "subjectRef", "counterpartyRef", "customerReasonText",
+    public static final List<String> APPLICANT_VARS = List.of("reference", "subjectRef", "counterpartyRef", "customerReasonText",
             "amount", "currency", "facilityRef", "settlementText");
 
     /** True when the customer-facing template is held and active; the engine's every-var fallback is never sent to one. */
@@ -334,6 +355,7 @@ public class LifecycleNoticeService {
         // The applicant leg: the route decides WHETHER, the governed preference decides HOW.
         List<String[]> legs = new ArrayList<>();
         String applicantOutcome;
+        String preferredLanguage = null;
         if (m == null) {
             applicantOutcome = "NOT_STATED: config-service is not configured for this service";
         } else {
@@ -359,6 +381,7 @@ public class LifecycleNoticeService {
                             sent.add(ch);
                         }
                     }
+                    preferredLanguage = pref.preference().language();
                     vars.put("applicantChannels", pref.preference().channels());
                     vars.put("applicantPreferenceVersion", pref.preference().version());
                     applicantOutcome = sent.isEmpty()
@@ -390,7 +413,54 @@ public class LifecycleNoticeService {
                 }
             }
         }
-        return new Plan(vars, List.copyOf(roles), List.copyOf(recipients), cpRef, legs, applicantOutcome, held);
+        // Theme O: the legs' language, decided here (masters are HTTP reads) and only when a leg names another one.
+        LegLanguage legLanguage = legs.isEmpty() || preferredLanguage == null ? LegLanguage.DEFAULT
+                : legLanguage(m, n, preferredLanguage, codes);
+        return new Plan(vars, List.copyOf(roles), List.copyOf(recipients), cpRef, legs, applicantOutcome, held,
+                legLanguage);
+    }
+
+    /**
+     * Theme O: the language the applicant is told in. The preference's language is used only when it is an ACTIVE,
+     * non-default {@code LANGUAGE}, its {@code <EVENT>_APPLICANT_<LANG>} template resolves, and every reason code on
+     * the notice states {@code customerTexts.<lang>}; otherwise the legs go in the default language exactly as before,
+     * with the reason stated. A notice never mixes languages. An unreadable LANGUAGE master throws (retried).
+     */
+    private LegLanguage legLanguage(NoticeMasterReader m, LifecycleNotice n, String code, List<String> codes) {
+        Optional<NoticeMasterReader.Language> read = m.language(code);
+        if (read == null) throw new IllegalStateException("config-service LANGUAGE could not be read");
+        if (read.isEmpty()) return LegLanguage.fallback("'" + code + "' is not an active Language");
+        NoticeMasterReader.Language lang = read.get();
+        if (lang.isDefault()) return LegLanguage.DEFAULT;
+        List<String> missing = new ArrayList<>();
+        String templateKey = n.getEventType() + "_APPLICANT_" + lang.code().toUpperCase(java.util.Locale.ROOT);
+        NotificationTemplateResolver t = resolver.getIfAvailable();
+        NotificationTemplateResolver.Template tpl = null;
+        try {
+            tpl = t == null ? null : t.template(templateKey, n.getJurisdiction()).orElse(null);
+        } catch (RuntimeException e) {
+            log.warn("applicant template {} could not be read: {}", templateKey, e.getMessage());
+        }
+        if (tpl == null) missing.add("no active " + templateKey + " template");
+        String reasonText = null;
+        if (!codes.isEmpty()) {
+            List<String> texts = new ArrayList<>();
+            List<String> without = new ArrayList<>();
+            for (String c : codes) {
+                String x = m.customerReasonText(c, lang.code()).orElse(null);
+                if (x == null) without.add(c);
+                else texts.add(x);
+            }
+            if (!without.isEmpty()) {
+                missing.add("no customerTexts." + lang.code() + " on " + String.join(", ", without));
+            } else {
+                reasonText = String.join("ARABIC".equalsIgnoreCase(lang.script()) ? "\u061B " : "; ", texts);
+            }
+        } else if (tpl != null && REASON_PLACEHOLDER.matcher(tpl.subject() + tpl.body()).find()) {
+            missing.add(templateKey + " quotes a reason but the notice names no reason code");
+        }
+        if (!missing.isEmpty()) return LegLanguage.fallback(String.join("; ", missing));
+        return new LegLanguage(lang.code(), templateKey, reasonText, null);
     }
 
     private LifecycleNotice enqueue(Long id, Plan plan) {
@@ -433,8 +503,12 @@ public class LifecycleNoticeService {
 
     /** The applicant legs of a plan, through the customer-facing template only; returns the plan with its outcome. */
     private Plan sendApplicantLegs(LifecycleNotice cur, Plan plan, List<String> ids) {
-        String applicantTemplate = cur.getEventType() + "_APPLICANT";
-        boolean applicantTemplateResolves = !plan.applicantLegs().isEmpty() && applicantTemplateHeld(applicantTemplate, cur.getJurisdiction());
+        // Theme O: a leg in another language uses the template resolve() already read (no master read in here).
+        LegLanguage lang = plan.legLanguage() == null ? LegLanguage.DEFAULT : plan.legLanguage();
+        boolean inLanguage = lang.templateKey() != null;
+        String applicantTemplate = inLanguage ? lang.templateKey() : cur.getEventType() + "_APPLICANT";
+        boolean applicantTemplateResolves = !plan.applicantLegs().isEmpty()
+                && (inLanguage || applicantTemplateHeld(applicantTemplate, cur.getJurisdiction()));
         if (!plan.applicantLegs().isEmpty() && !applicantTemplateResolves) {
             // Never fall back to the engine's "every var" body for a customer: that body would carry the internal
             // rationale and officer names. No template = no applicant leg, stated on the row.
@@ -445,12 +519,20 @@ public class LifecycleNoticeService {
             // Customer-facing fields only (allow-list): never the rationale, decider, roles, conditions or notStated.
             Map<String, Object> v = new LinkedHashMap<>();
             for (String k : APPLICANT_VARS) if (plan.vars().get(k) != null) v.put(k, plan.vars().get(k));
+            if (inLanguage && lang.customerReasonText() != null) v.put("customerReasonText", lang.customerReasonText());
             v.put("channel", leg[0]);
             Notification a = notifications.enqueueOnChannel(new NotificationService.Enqueue(cur.getEventType(),
-                    cur.getEventType() + "_APPLICANT", cur.getSubjectType(), cur.getSubjectRef(),
+                    applicantTemplate, cur.getSubjectType(), cur.getSubjectRef(),
                     cur.getDedupeKey() + "|applicant:" + leg[0], cur.getJurisdiction(), v, List.of("APPLICANT"),
                     List.of(leg[1])), SENDER, leg[0]);
             if (a != null && a.getId() != null) ids.add(String.valueOf(a.getId()));
+        }
+        if (applicantTemplateResolves && inLanguage) {
+            plan = plan.withApplicantOutcome(plan.applicantOutcome() + "; language: " + lang.language());
+        } else if (applicantTemplateResolves && lang.fallback() != null) {
+            plan = plan.withApplicantOutcome(plan.applicantOutcome() + "; language fallback: " + lang.fallback());
+            stamp(cur, NOTICE_LANGUAGE_FALLBACK, ("%s notice for %s: the applicant was told in the default language — %s")
+                    .formatted(cur.getEventType(), cur.getSubjectRef(), lang.fallback()));
         }
         return plan;
     }
@@ -496,7 +578,8 @@ public class LifecycleNoticeService {
         Plan plan = resolve(row, true);
         // Nothing to send now (no applicant channel resolves, or the customer-facing template cannot be read): the
         // legs stay HELD and the caller is told NOT_SENT, so the release can be retried — never recorded as sent.
-        String applicantTemplate = row.getEventType() + "_APPLICANT";
+        String applicantTemplate = plan.legLanguage() != null && plan.legLanguage().templateKey() != null
+                ? plan.legLanguage().templateKey() : row.getEventType() + "_APPLICANT";
         if (plan.applicantLegs().isEmpty() || !applicantTemplateHeld(applicantTemplate, row.getJurisdiction())) {
             out.put("outcome", "NOT_SENT");
             out.put("reason", plan.applicantLegs().isEmpty()

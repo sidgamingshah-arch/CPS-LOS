@@ -11,7 +11,10 @@
  *  - Monitoring: every rate states its numerator and denominator; no denominator reads Not stated, never 0. A deal a
  *    control referred (the kill switch, a retired or unreadable decline reason code) is not the policy's outcome: the
  *    server leaves it out of the rates and counts it apart. Override and appeal rates count the people's reversals of
- *    automated declines (BDB H.4) over the automated declines of the period.
+ *    automated declines (BDB H.4) over the automated declines of the period; the approval override rate counts the
+ *    overrides of automated approvals (BDB week 3) over the automated approvals. A REFER the lane's own check before an
+ *    approval produced (a standing decision, eligibility not ELIGIBLE, the DoA tier above the cap) is the lane's
+ *    behaviour, so it is counted in the refers and broken out beside them.
  */
 import { useMemo, useState } from "react";
 import { autoDecisionMonitor, type AutoDecisionRate } from "../api";
@@ -81,7 +84,23 @@ type OutcomeRow = {
   key: string; scheme: string; period?: string; volume: number; autoDeclines: number; refers: number;
   byControl?: number; declineRate?: AutoDecisionRate; referRate?: AutoDecisionRate; qaFlagRate?: AutoDecisionRate;
   overrideRate?: AutoDecisionRate; appealRate?: AutoDecisionRate;
+  // BDB week 3 (H.3): automated approvals, and the people's overrides of them.
+  autoApproves?: number; approveRate?: AutoDecisionRate; approvalOverrideRate?: AutoDecisionRate;
 };
+
+const CHECK_TEXT: Record<string, string> = {
+  STANDING_DECISION: "a standing decision", APPROVAL_ELIGIBILITY: "eligibility not ELIGIBLE",
+  APPROVAL_AUTHORITY: "the DoA tier above the cap", IN_PEOPLES_HANDS: "a person's round pending",
+};
+
+/** The lane's checks before an approval that sent a case to people: "2 · eligibility not ELIGIBLE 1, …", or None. */
+function ApprovalChecksText({ b }: { b?: { count?: number; byCheck?: Record<string, number>; basis?: string } | null }) {
+  if (!b || b.count == null) return <span className="muted">Not stated</span>;
+  if (b.count === 0) return <span className="muted" title={b.basis}>None</span>;
+  const parts = Object.entries(b.byCheck ?? {}).filter(([, n]) => n > 0)
+    .map(([k, n]) => `${CHECK_TEXT[k] ?? k.toLowerCase().replace(/_/g, " ")} ${n}`);
+  return <span title={b.basis}>{b.count}{parts.length ? ` · ${parts.join(", ")}` : ""}</span>;
+}
 
 export default function AutoDecisionMonitoring() {
   const { actor, roles } = useApp();
@@ -257,11 +276,13 @@ export default function AutoDecisionMonitoring() {
     for (const s of schemes) {
       out.push({ key: `${s.scheme}`, scheme: String(s.scheme), period: "All", volume: s.volume, autoDeclines: s.autoDeclines,
         refers: s.refers, byControl: s.referredByRegister?.count, declineRate: s.declineRate, referRate: s.referRate,
-        qaFlagRate: s.qa?.flagRate, overrideRate: s.overrides, appealRate: s.appeals });
+        qaFlagRate: s.qa?.flagRate, overrideRate: s.overrides, appealRate: s.appeals,
+        autoApproves: s.autoApproves, approveRate: s.approveRate, approvalOverrideRate: s.approvalOverrides });
       for (const p of s.periods ?? []) {
         out.push({ key: `${s.scheme}|${p.period}`, scheme: String(s.scheme), period: String(p.period), volume: p.volume,
           autoDeclines: p.autoDeclines, refers: p.refers, byControl: p.referredByRegister?.count, declineRate: p.declineRate,
-          referRate: p.referRate, overrideRate: p.overrides, appealRate: p.appeals });
+          referRate: p.referRate, overrideRate: p.overrides, appealRate: p.appeals,
+          autoApproves: p.autoApproves, approveRate: p.approveRate, approvalOverrideRate: p.approvalOverrides });
       }
     }
     return out;
@@ -271,11 +292,14 @@ export default function AutoDecisionMonitoring() {
     { key: "period", header: "Period", nowrap: true, value: (r) => r.period ?? "" },
     { key: "volume", header: "Evaluations", value: (r) => r.volume },
     { key: "autoDeclines", header: "Automated declines", value: (r) => r.autoDeclines },
+    { key: "autoApproves", header: "Automated approvals", value: (r) => (r.autoApproves == null ? "Not stated" : r.autoApproves) },
     { key: "refers", header: "Referred to people", value: (r) => r.refers },
     { key: "byControl", header: "Referred by a control", value: (r) => (r.byControl == null ? "Not stated" : r.byControl) },
     { key: "declineRate", header: "Decline rate", render: (r) => <RateText r={r.declineRate} />, value: (r) => r.declineRate?.value ?? "" },
+    { key: "approveRate", header: "Approval rate", render: (r) => <RateText r={r.approveRate} />, value: (r) => r.approveRate?.value ?? "" },
     { key: "referRate", header: "Refer rate", render: (r) => <RateText r={r.referRate} />, value: (r) => r.referRate?.value ?? "" },
-    { key: "overrideRate", header: "Override rate", render: (r) => <RateText r={r.overrideRate} />, value: (r) => r.overrideRate?.value ?? "" },
+    { key: "approvalOverrideRate", header: "Approval override rate", render: (r) => <RateText r={r.approvalOverrideRate} />, value: (r) => r.approvalOverrideRate?.value ?? "" },
+    { key: "overrideRate", header: "Override rate (declines)", render: (r) => <RateText r={r.overrideRate} />, value: (r) => r.overrideRate?.value ?? "" },
     { key: "appealRate", header: "Appeal rate", render: (r) => <RateText r={r.appealRate} />, value: (r) => r.appealRate?.value ?? "" },
     { key: "qaFlagRate", header: "QA flag rate", render: (r) => (r.period === "All" ? <RateText r={r.qaFlagRate} /> : <span className="muted">—</span>),
       value: (r) => r.qaFlagRate?.value ?? "" },
@@ -374,10 +398,14 @@ export default function AutoDecisionMonitoring() {
                 ["Evaluations", String(totals?.volume ?? 0)],
                 ["Referred by a control (not counted in the rates)", <RegisterText b={mon.data?.referredByRegister ?? totals?.referredByRegister} />],
                 ["Decline rate", <RateText r={totals?.declineRate} />],
+                ["Approval rate", <RateText r={totals?.approveRate} />],
                 ["Refer rate", <RateText r={totals?.referRate} />],
+                ["Referred by a lane check before an approval (counted in the refers)", <ApprovalChecksText b={mon.data?.approvalChecks ?? totals?.approvalChecks} />],
                 ["QA sampled", <RateText r={qa?.sampledShare} />],
                 ["QA flag rate", <RateText r={qa?.flagRate} />],
-                ["Override rate", <ReversalText r={mon.data?.overrides} />],
+                ["QA flag rate, automated approvals", <RateText r={mon.data?.qaByOutcome?.AUTO_APPROVE?.flagRate} />],
+                ["Override rate (declines)", <ReversalText r={mon.data?.overrides} />],
+                ["Override rate (approvals)", <ReversalText r={mon.data?.approvalOverrides} />],
                 ["Appeal rate", <ReversalText r={mon.data?.appeals} />],
                 [`Early delinquency, automated (${ed?.definition ?? ""})`, delinquency(ed?.automated)],
                 ["Early delinquency, decided by people", delinquency(ed?.human)],

@@ -110,7 +110,9 @@ def run(_provider):
 
     print("== 1. the validator refuses what may never decide (draft 400) ==")
     cases = [
-        ("APPROVE_AND_DECLINE", policy(mode="APPROVE_AND_DECLINE"), "APPROVE_AND_DECLINE"),
+        # BDB week 3: APPROVE_AND_DECLINE is 400 unless the approval rules hold (approveCaps, every evidence item,
+        # AUTO_APPROVE sampled) — this pack states none of them.
+        ("APPROVE_AND_DECLINE without the approval rules", policy(mode="APPROVE_AND_DECLINE"), "APPROVE_AND_DECLINE"),
         ("an advisory RAG input", policy(scheme={"declineWhen": [{"id": "R", "label": "r", "fact": "rag.score", "op": "GT",
                                                                     "value": 1, "reasonCode": "DR_CREDIT_POLICY"}]}), "advisory"),
         ("an Auto-scoring suggestion", policy(scheme={"declineWhen": [{"id": "A", "label": "a", "fact": "autoscoring.answer",

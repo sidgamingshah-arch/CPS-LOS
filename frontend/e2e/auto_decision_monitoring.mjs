@@ -76,11 +76,15 @@ try {
   const read = (await gw("GET", "/decision/api/auto-decision/monitoring")).data ?? {};
   const kv = await page.evaluate(() => Object.fromEntries(Array.from(document.querySelectorAll("#monitoring .kv .k"))
     .map((k) => [k.textContent?.trim() ?? "", k.nextElementSibling?.textContent?.trim() ?? ""])));
-  for (const [label, key] of [["Override rate", "overrides"], ["Appeal rate", "appeals"]]) {
+  // The screen names the two override rates apart (W3 lane b: automated approvals can be overridden too); each cell
+  // must render ITS server rate, so a swapped or missing cell fails.
+  for (const [label, key] of [["Override rate (declines)", "overrides"], ["Override rate (approvals)", "approvalOverrides"],
+    ["Appeal rate", "appeals"]]) {
     const x = read[key] ?? {}, cell = String(kv[label] ?? "");
     const ok = x.status === "NOT_STATED" ? cell.startsWith("Not stated") && !!x.reason && cell.includes(x.reason)
       : x.status === "STATED" && cell.includes(`${x.numerator} of ${x.denominator}`);
-    check(`${label} renders the server's rate (${x.status} ${x.numerator ?? ""} of ${x.denominator ?? ""})`, ok, { cell, x });
+    check(`${label} renders the server's rate (${x.status} ${x.numerator ?? ""} of ${x.denominator ?? ""})`, ok && !!cell,
+      JSON.stringify({ cell, status: x.status, numerator: x.numerator, denominator: x.denominator }));
   }
   check("no claim that the override / appeal records are not integrated", !/not integrated/i.test(facts.text), facts.text.slice(0, 400));
   const reg = read.referredByRegister ?? {}, regCell = String(kv["Referred by a control (not counted in the rates)"] ?? "");

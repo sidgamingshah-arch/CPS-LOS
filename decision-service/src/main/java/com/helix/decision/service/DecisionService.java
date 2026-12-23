@@ -280,6 +280,40 @@ public class DecisionService {
     }
 
     /**
+     * BDB week 3: the DoA tier an automated approval is checked against — the ordinary router, run dry on what the
+     * route read, on a COPY of the routing basis ({@link #resolveRoute} records eligibility / scoped level / norms on
+     * the basis it is handed, and the route's own basis must stay as it was). Asked for lazily by the automated lane,
+     * only for an APPROVE_AND_DECLINE pack whose evaluation says AUTO_APPROVE, so no other route runs it. A refusal
+     * (ELIGIBILITY_NOT_MET …) is answered as {@code refused}, never thrown: the lane REFERs it to people.
+     */
+    private Map<String, Object> dryApprovalTier(String reference, RouteReads reads) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        try {
+            RoutedExposure e = reads.exposure();
+            RoutedExposure copy = new RoutedExposure(e.amount(), e.dealExposure(), e.otherLiveExposure(),
+                    e.matrixCurrency(), new LinkedHashMap<>(e.basis()), e.siblingState(), e.envelope(), e.pipeline());
+            RouteResolution r = resolveRoute(reference, new RouteReads(reads.priorRow(), reads.prior(),
+                    reads.reversing(), reads.inputs(), reads.risk(), reads.spreadVersions(), reads.deviations(),
+                    reads.doaPack(), copy, reads.normsSection(), reads.dealFacts(), reads.eligibility()));
+            out.put("requiredAuthority", r.routing().requiredAuthority());
+            out.put("committee", r.routing().committee());
+            out.put("ruleApplied", r.routing().ruleApplied());
+            out.put("normLifted", r.norms().lifted());
+            out.put("normsBreached", r.norms().breached() == null ? List.of() : r.norms().breached());
+            out.put("doaPackCode", reads.doaPack().code());
+            out.put("doaPackVersion", reads.doaPack().version());
+            out.put("routedExposure", e.amount());
+            out.put("matrixCurrency", e.matrixCurrency());
+            out.put("dryRun", true);
+        } catch (RuntimeException ex) {
+            out.clear();
+            out.put("refused", String.valueOf(ex.getMessage()));
+            out.put("dryRun", true);
+        }
+        return out;
+    }
+
+    /**
      * What a route READ before it decides anything: every read and every refusal of {@link #routeUnlocked} up to the
      * automated lane, in the order they always ran. Forming it writes nothing anywhere.
      */
@@ -326,9 +360,15 @@ public class DecisionService {
         AutoDecisionService.Step auto = autoDecision == null || reversing ? AutoDecisionService.Step.REFER
                 : autoDecision.evaluate(new AutoDecisionService.RouteFacts(reference, inputs, risk, exposure.amount(),
                         exposure.matrixCurrency(), new ArrayList<>(dealFacts.facilityTypes()), deviations,
-                        reads.normsSection(), reads.eligibility(), exposure.basis(), reads.spreadVersions()), actor,
-                        takenOver);
+                        reads.normsSection(), reads.eligibility(), exposure.basis(), reads.spreadVersions(),
+                        () -> dryApprovalTier(reference, reads),
+                        exposure.envelope() == null ? null : exposure.envelope().facilities()), actor, takenOver);
         if (auto.decided() != null) return auto.decided();
+        AutomatedOnlyCall automatedOnly = AUTOMATED_ONLY.get();
+        if (automatedOnly != null) {
+            automatedOnly.evaluated = auto.evaluated();   // which evaluation the lane used (review fix a-r2-5)
+            return null;
+        }
         RouteResolution resolved = resolveRoute(reference, reads);
         DoaRouter.Routing routing = resolved.routing();
         boolean committeeClassEnforced = resolved.committeeClassEnforced();
@@ -473,6 +513,7 @@ public class DecisionService {
         // Theme K: the deal's configuration dimensions, for a DOA_MATRIX level scoped by segment / facility type /
         // scheme / sector / amount band (a pack with no scoped level routes exactly as before).
         com.helix.common.policy.DealSelector.Facts dealFacts = dealFacts(inputs, exposure);
+        shariaGate(reference, risk, exposure, dealFacts);
 
         // BDB H.1: origination's eligibility verdict, read strictly (502 on an outage). No applicable policy
         // (every shipped deployment: the seeded policies are inactive) leaves the route byte-identical.
@@ -575,6 +616,8 @@ public class DecisionService {
         routedDetail.put("committeeMode", routing.committee());
         routedDetail.put("quorumRequired", saved.getQuorumRequired());
         routedDetail.put("decisionMode", saved.getDecisionMode());
+        // W3 lane a: who routed, so a person's route after a channel REFER is named on the trail (additive key).
+        if (saved.getRoutedBy() != null) routedDetail.put("routedBy", saved.getRoutedBy());
         routedDetail.put("committeeClassEnforced", committeeClassEnforced);
         routedDetail.put("routedExposure", exposure.amount());
         routedDetail.put("dealExposure", exposure.dealExposure());
@@ -2139,11 +2182,103 @@ public class DecisionService {
         return decisions.findByStatusOrderByCreatedAtDesc("PENDING_APPROVAL");
     }
 
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private ShariaReviewService shariaReviews;
+
+    /**
+     * Theme T: the Sharia gate, inside {@link #readRoute} so it stops every route (automated, human, an H.4 override /
+     * appeal) before anything is written. No Islamic facility type returns at once: nothing read, nothing added, routing
+     * byte-identical. An Islamic deal routes only once the board APPROVED on the accepted price of record and the
+     * facilities routing just read (409 SHARIA_APPROVAL_REQUIRED / SHARIA_REJECTED / SHARIA_REVIEW_STALE /
+     * ISLAMIC_DEAL_MIXED; 502 when the engine's round cannot be read); then {@code routingBasis.sharia} records it.
+     */
+    private void shariaGate(String reference, RiskSummaryDto risk, RoutedExposure exposure,
+                            com.helix.common.policy.DealSelector.Facts dealFacts) {
+        if (shariaReviews == null) {
+            // Never wired in a shipped build; if it were absent, an Islamic deal is refused rather than routed unreviewed.
+            if (com.helix.common.facility.IslamicContract.composition(null, dealFacts.facilityTypes())
+                    != com.helix.common.facility.IslamicContract.Composition.NONE) {
+                throw ApiException.conflict("SHARIA_APPROVAL_REQUIRED: cannot route " + reference
+                        + " — the Sharia review service is not available, so an Islamic deal is not routed");
+            }
+            return;
+        }
+        Map<String, Object> block = shariaReviews.routeGate(reference, dealFacts.facilityTypes(),
+                risk == null ? null : risk.pricing(), exposure.envelope());
+        if (block != null) exposure.basis().put("sharia", block);
+    }
+
     private DecisionOutcome parseOutcome(String value) {
         try {
             return DecisionOutcome.valueOf(value.toUpperCase());
         } catch (IllegalArgumentException e) {
             throw ApiException.badRequest("Unknown outcome: " + value);
         }
+    }
+
+    /**
+     * BDB H.7: the request {@link #routeAutomatedOnly} is serving (set only for its call of {@link #routeUnlocked}). With
+     * it set, a route stops right after the automated lane: an automated decision is returned, and a REFER returns null
+     * with nothing past the lane written — no credit decision, approval-queue item, committee, workflow or lifecycle.
+     */
+    private static final ThreadLocal<AutomatedOnlyCall> AUTOMATED_ONLY = new ThreadLocal<>();
+
+    /** The call {@link #AUTOMATED_ONLY} marks; the route states on it which evaluation its automated lane used. */
+    private static final class AutomatedOnlyCall {
+        AutoDecisionService.Evaluated evaluated;
+    }
+
+    /**
+     * BDB H.7: a channel's instant decision — ONLY the automated lane, under the route lock exactly as {@link #initiate}
+     * takes it. Every refusal of the route's reads applies unchanged and the automated lane runs unchanged; a REFER
+     * returns null and routes nothing (the RM of record routes the deal as a person: the router of record is the SoD
+     * exclusion, so a channel never routes). SHADOW records no shadow row here (it is recorded on the person's route).
+     * An AUTOMATED result is considered for QA after the lock is released, as {@link #initiate} does — unless the lane
+     * handed back a decision that was already of record ({@link AutomatedOnly#existing}), which was considered when made.
+     */
+    public AutomatedOnly routeAutomatedOnly(String reference, String principal) {
+        com.helix.common.db.ClusterLock.Held held;
+        try {
+            held = clusterLock.acquire(routeLock, java.time.Duration.ofSeconds(ROUTE_LOCK_WAIT_SECONDS));
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw ApiException.conflict("ROUTING_BUSY: the instant decision of " + reference + " was interrupted while"
+                    + " waiting for another credit-decision route to finish; nothing was routed");
+        }
+        if (held == null) {
+            throw ApiException.conflict("ROUTING_BUSY: another credit-decision route has been in progress for over "
+                    + ROUTE_LOCK_WAIT_SECONDS + "s; " + reference + " was not routed");
+        }
+        CreditDecision routed;
+        boolean existing;
+        AutomatedOnlyCall call = new AutomatedOnlyCall();
+        try {
+            // Read under the lock: every write of a credit decision (a route, the automated lane) holds it, so a
+            // decision the lane hands back is a NEW one exactly when it is not among these.
+            java.util.Set<Long> before = new java.util.HashSet<>();
+            for (CreditDecision d : decisions.findByApplicationReferenceOrderByCreatedAtDesc(reference)) {
+                before.add(d.getId());
+            }
+            AUTOMATED_ONLY.set(call);
+            routed = routeUnlocked(reference, principal, null);
+            existing = routed != null && before.contains(routed.getId());
+        } finally {
+            AUTOMATED_ONLY.remove();
+            held.close();
+        }
+        if (autoDecisionQa != null && routed != null && !existing
+                && "AUTOMATED".equals(String.valueOf(routed.getDecisionMode()))) {
+            autoDecisionQa.consider(routed);
+        }
+        return new AutomatedOnly(routed, existing, routed == null ? call.evaluated : null);
+    }
+
+    /**
+     * BDB H.7: what {@link #routeAutomatedOnly} answers — the automated decision (null on REFER: nothing was routed),
+     * whether that decision was already of record before the call (the lane handed back an existing one, e.g. the same
+     * facts under the same pack: a repeat, never a new decision), and on a REFER the evaluation the lane itself used
+     * ({@code evaluated}: its pack, mode and REFER row; null when the lane read no pack) — review fix a-r2-5.
+     */
+    public record AutomatedOnly(CreditDecision decision, boolean existing, AutoDecisionService.Evaluated evaluated) {
     }
 }

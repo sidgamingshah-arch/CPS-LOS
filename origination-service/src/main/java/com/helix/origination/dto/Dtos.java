@@ -30,14 +30,17 @@ public final class Dtos {
             boolean secured,
             /** Theme K / H: the product scheme the deal is originated under (optional; scopes DOA levels, workflow
              *  stages, templates, eligibility and automated decisioning that name a scheme). */
-            String scheme) {
-        /** The pre-Theme-K shape (no scheme). */
+            String scheme,
+            /** Theme I: the CODE_VALUE/CHANNEL code the deal came through (optional; must be an ACTIVE code, else 400).
+             *  The server defaults nothing, and a person's create never carries the channel's external reference. */
+            String sourceChannel) {
+        /** The pre-Theme-K shape (no scheme, no channel). */
         public CreateApplicationRequest(Long counterpartyId, String counterpartyRef, String counterpartyName,
                                         String jurisdiction, String segment, String facilityType,
                                         double requestedAmount, String currency, int tenorMonths, String purpose,
                                         String collateralType, Double collateralValue, boolean secured) {
             this(counterpartyId, counterpartyRef, counterpartyName, jurisdiction, segment, facilityType,
-                    requestedAmount, currency, tenorMonths, purpose, collateralType, collateralValue, secured, null);
+                    requestedAmount, currency, tenorMonths, purpose, collateralType, collateralValue, secured, null, null);
         }
     }
 

@@ -42,6 +42,10 @@ public final class PiiMaskingPolicy {
         ids.add(identifier("EMIRATES_ID", "Emirates ID", List.of("emiratesId", "emiratesIdNumber"),
                 "^784-?[0-9]{4}-?[0-9]{7}-?[0-9]$", 4));
         ids.add(identifier("DIN", "Director Identification Number", List.of("din"), "^[0-9]{8}$", 4));
+        // Theme P: a person's Bahrain CPR, date of birth and nationality (the People list keys its columns so)
+        ids.add(identifier("CPR", "Bahrain CPR (personal number)", List.of("cpr", "cprNumber"), "^[0-9]{9}$", 3));
+        ids.add(identifier("DATE_OF_BIRTH", "Date of birth", List.of("dateOfBirth"), null, 0));
+        ids.add(identifier("NATIONALITY", "Nationality", List.of("nationality"), "^[A-Z]{2}$", 0));
         Map<String, Object> p = new LinkedHashMap<>();
         p.put("label", "PII masking in lists");
         p.put("identifiers", ids);

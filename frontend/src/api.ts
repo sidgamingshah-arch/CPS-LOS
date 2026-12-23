@@ -835,6 +835,31 @@ export const externalData = {
     call<any>(`/origination/api/external-data/counterparties/${encodeURIComponent(cpRef)}/${domain}/fetch`, "POST", body, actor),
 };
 
+// ---- Theme P: individuals (counterparty-service /api/individuals) ----
+// A person's reads need a named PERSON (X-Actor); the national ID is never returned in clear (the server masks it), and
+// the date of birth only to a holder of individual-maintain / individual-idv-verify. ID&V is deterministic: a document
+// check or the registry's answer, decided by a person other than its recorder.
+export const individuals = {
+  read: (ref: string, actor: string) => call<any>(`/counterparty/api/individuals/${encodeURIComponent(ref)}`, "GET", undefined, actor),
+  register: (body: any, actor: string) => call<any>("/counterparty/api/individuals", "POST", body, actor),
+  correct: (ref: string, body: any, actor: string) =>
+    call<any>(`/counterparty/api/individuals/${encodeURIComponent(ref)}`, "PUT", body, actor),
+  forCounterparty: (cpId: number, actor: string) =>
+    call<any[]>(`/counterparty/api/counterparties/${cpId}/individuals`, "GET", undefined, actor),
+  link: (cpId: number, body: { individualRef: string; role: string; designation?: string; uboNodeKey?: string; applicationRef?: string },
+    actor: string) => call<any>(`/counterparty/api/counterparties/${cpId}/individuals`, "POST", body, actor),
+  endRole: (cpId: number, roleId: number, reason: string, actor: string) =>
+    call<any>(`/counterparty/api/counterparties/${cpId}/individuals/roles/${roleId}/end`, "POST", { reason }, actor),
+  idvHistory: (ref: string, actor: string) =>
+    call<any>(`/counterparty/api/individuals/${encodeURIComponent(ref)}/idv`, "GET", undefined, actor),
+  idvManual: (ref: string, documentId: number, documentKind: string, actor: string) =>
+    call<any>(`/counterparty/api/individuals/${encodeURIComponent(ref)}/idv/manual`, "POST", { documentId, documentKind }, actor),
+  idvOnline: (ref: string, counterpartyId: number, actor: string) =>
+    call<any>(`/counterparty/api/individuals/${encodeURIComponent(ref)}/idv/online`, "POST", { counterpartyId }, actor),
+  idvDecide: (ref: string, checkId: number, verdict: "verify" | "reject", reason: string, actor: string) =>
+    call<any>(`/counterparty/api/individuals/${encodeURIComponent(ref)}/idv/${checkId}/${verdict}`, "POST", { reason }, actor),
+};
+
 // ---- E2: third-party report intelligence (origination-service) ----
 // Findings carry their page and verbatim quote; a model finding is kept only when its quote is on its page. A
 // person other than the analyst confirms or rejects; only a confirmed other-lender facility creates a record row.
@@ -1180,6 +1205,59 @@ export const optimiser = {
   pendingExceptions: () => call<any[]>("/risk/api/risk/pricing/exception/pending", "GET"),
   decideException: (id: number, body: any, actor: string) =>
     call<any>(`/risk/api/risk/pricing/exception/${id}/decision`, "POST", body, actor),
+};
+
+// ---- Theme T: the Sharia board's review of an Islamic deal (decision-service /api/sharia) ----
+/** The one verdict routing also reads; the screen renders it and never re-derives the rule. */
+export type ShariaOpinion = {
+  voter: string; outcome: "APPROVE" | "REJECT" | string; rationale?: string | null; conditions?: string[]; castAt?: string | null;
+};
+export type ShariaVerdict = {
+  applicationReference: string; stageKey: string;
+  status: "NOT_APPLICABLE" | "NOT_CONVENED" | "IN_REVIEW" | "APPROVED" | "REJECTED" | "STALE" | string;
+  refusal?: string | null; reason?: string | null; contract?: string | null; nature?: string | null;
+  facilityTypes?: string[]; roundNo?: number | null; quorum?: number | null; convenedBy?: string | null;
+  convenedAt?: string | null; pricingId?: number | null; pricingAcceptedBy?: string | null;
+  currentPricingId?: number | null; currentAcceptedBy?: string | null; structureFingerprint?: string | null;
+  currentStructureFingerprint?: string | null; opinions?: ShariaOpinion[]; approvals?: number; dissents?: number;
+  islamicWindowNote?: string | null; rmOfRecord?: string | null; rmOfRecordReason?: string | null;
+  /**
+   * Votes on this round's entry that do not count: ENGINE_ONLY (recorded on the workflow gate with no opinion through
+   * decision-service) or OTHER_PINS (an approval given on an earlier round, on another price of record or facilities).
+   */
+  uncountedEngineVotes?: Array<{
+    voter: string; outcome: string; castAt?: string | null; reason?: string | null;
+    basis?: "ENGINE_ONLY" | "OTHER_PINS" | string; givenInRound?: number | null;
+  }>;
+  /** A dissent recorded through decision-service that the workflow holds on another entry of the stage: it stands. */
+  standingDissents?: Array<{
+    voter: string; outcome?: string; rationale?: string | null; castAt?: string | null; entryStamp?: number | null;
+  }>;
+  /** A round the workflow voided (a send-back to or before the stage): stated, never counted; the board convenes again. */
+  voidedRound?: {
+    roundNo?: number | null; convenedBy?: string | null; opinions?: ShariaOpinion[]; liveStageStatus?: string | null;
+    /** The workflow's last convener of the stage's gate; on a re-entered stage only `reconveneOnlyBy` may convene. */
+    engineConvener?: string | null; reconveneOnlyBy?: string | null;
+    /** The stage is COMPLETE / SKIPPED on its current entry: the workflow opens no new round there. */
+    stageClosed?: boolean;
+    /** Approvals the workflow holds on the stage's current entry, given on an earlier round (counted only on the same pins). */
+    heldOnEntry?: Array<{
+      voter: string; outcome?: string; castAt?: string | null; givenInRound?: number | null; samePins?: boolean;
+      reason?: string | null;
+    }>;
+  } | null;
+  roundVoided?: boolean; engineStageStatus?: string | null;
+  /** Whether the deal's lifecycle carries the declared Sharia board stage (null: it could not be read). */
+  stageInFlow?: boolean | null; stageInFlowReason?: string | null;
+  /** NOT_STATED when the price of record could not be read (with the reason); never read as "moved". */
+  currentPricing?: string | null; currentPricingReason?: string | null;
+};
+export const sharia = {
+  verdict: (ref: string) => call<ShariaVerdict>(`/decision/api/sharia/${encodeURIComponent(ref)}`, "GET"),
+  convene: (ref: string, note: string, actor: string) =>
+    call<any>(`/decision/api/sharia/${encodeURIComponent(ref)}/convene`, "POST", { note }, actor),
+  opinion: (ref: string, body: { outcome: "APPROVE" | "REJECT"; rationale: string; conditions: string[] }, actor: string) =>
+    call<any>(`/decision/api/sharia/${encodeURIComponent(ref)}/opinions`, "POST", body, actor),
 };
 
 // ---- downstream export feeds (ERM · Finance/GL · CPR) ----
@@ -2283,6 +2361,12 @@ export const masters = {
     call<any>(`/config/api/masters/records/${id}/approve${comment ? `?comment=${encodeURIComponent(comment)}` : ""}`, "POST", undefined, actor),
   reject: (id: number, actor: string, comment?: string) =>
     call<any>(`/config/api/masters/records/${id}/reject${comment ? `?comment=${encodeURIComponent(comment)}` : ""}`, "POST", undefined, actor),
+};
+
+// ---- Theme O: the caller's own UI language (config-service /api/preferences/me; no path names another actor) ----
+export const preferences = {
+  me: (actor: string) => call<any>("/config/api/preferences/me", "GET", undefined, actor),
+  setLanguage: (language: string, actor: string) => call<any>("/config/api/preferences/me", "PUT", { language }, actor),
 };
 
 // ---- copilot ----
@@ -4207,6 +4291,29 @@ export const inboundMail = {
     call<any>(`/origination/api/inbound-mail/poll/${ref}`, "POST", undefined, actor),
 };
 
+// ---- channel intake (Theme I) + channel instant decision (H.7) ----
+// The bank's side only: the register, the documents verdict, cross-channel duplicates, adoption of a channel prospect
+// (a person holding originate; another person approves the obligor), and a channel decision's readiness / record.
+// Every read here is person-only (channel-intake-review); a channel's own API client cannot reach any of them.
+export const channelIntake = {
+  register: (actor: string) => call<any[]>("/origination/api/intake", "GET", undefined, actor),
+  verdict: (ref: string, actor: string) =>
+    call<any>(`/origination/api/applications/${encodeURIComponent(ref)}/intake`, "GET", undefined, actor),
+  duplicates: (ref: string, actor: string) =>
+    call<any>(`/origination/api/applications/${encodeURIComponent(ref)}/channel-duplicates`, "GET", undefined, actor),
+  adoption: (counterpartyId: number, actor: string) =>
+    call<any>(`/counterparty/api/initiation/intake/${counterpartyId}/adoption`, "GET", undefined, actor),
+  adopt: (counterpartyId: number, reason: string, actor: string) =>
+    call<any>(`/counterparty/api/initiation/intake/${counterpartyId}/adopt`, "POST", { reason }, actor),
+  correctDocumentType: (ref: string, documentId: number, documentType: string, reason: string, actor: string) =>
+    call<any>(`/origination/api/applications/${encodeURIComponent(ref)}/intake/documents/${documentId}/type`, "POST",
+      { documentType, reason }, actor),
+  readiness: (ref: string, actor: string) =>
+    call<any>(`/decision/api/channel-decisions/${encodeURIComponent(ref)}/readiness`, "GET", undefined, actor),
+  record: (ref: string, actor: string) =>
+    call<any>(`/decision/api/channel-decisions/${encodeURIComponent(ref)}/record`, "GET", undefined, actor),
+};
+
 // ---- collateral registry charge search (origination CollateralRegistryController) ----
 export const collateralRegistry = {
   mode: () => call<ConnectorMode>("/origination/api/collateral-registry/mode", "GET"),
@@ -4546,7 +4653,7 @@ export const reportingM = {
 
 // ---- BDB H.4 / H.6: override, appeal and applicant-notice release of an AUTOMATED decline; the impact preview.
 export interface AutoGate { allowed: boolean; reason: string | null }
-export interface AutoGates { applicationReference: string; automatedDecisionId: number | null; override: AutoGate; appeal: AutoGate; release: AutoGate }
+export interface AutoGates { applicationReference: string; automatedDecisionId: number | null; automatedOutcome?: string | null; lastAutomatedDecisionId?: number | null; lastAutomatedOutcome?: string | null; override: AutoGate; appeal: AutoGate; release: AutoGate }
 export const autoDecisionReversal = {
   gates: (ref: string, actor: string) =>
     call<AutoGates>(`/decision/api/decisions/${ref}/auto/gates?actor=${encodeURIComponent(actor)}`, "GET", undefined, actor),
@@ -4590,6 +4697,26 @@ export const autoDecisionMonitor = {
     call<any>(`/decision/api/auto-decision/control/resume-requests/${id}/approve`, "POST", { comment }, actor),
   rejectResume: (id: number, reason: string, actor: string) =>
     call<any>(`/decision/api/auto-decision/control/resume-requests/${id}/reject`, "POST", { reason }, actor),
+};
+
+// ---- BDB H.7: the INDICATIVE automated-decision quote (decision-service; DETERMINISTIC · POLICY, never a decision) ----
+export interface AutoDecisionQuoteBody {
+  jurisdiction: string; currency: string; amount: number; segment: string; scheme: string;
+  facilityType?: string; sector?: string; tenorMonths?: number; collateralValue?: number; secured?: boolean;
+  collateralType?: string; ratios?: Record<string, number>; rating?: { grade?: string; pd?: number }; subjectRef?: string;
+}
+export const autoDecisionQuote = {
+  /** The pack in force for a jurisdiction, its schemes and the facts a person may enter. */
+  context: (jurisdiction: string) =>
+    call<any>(`/decision/api/auto-decision/quote/context?jurisdiction=${encodeURIComponent(jurisdiction)}`, "GET"),
+  /** Record an indicative quote (append-only; never a credit decision). */
+  quote: (body: AutoDecisionQuoteBody, actor: string) => call<any>("/decision/api/auto-decision/quote", "POST", body, actor),
+  /** The caller's own quotes, newest first. */
+  mine: (actor: string) => call<any[]>("/decision/api/auto-decision/quotes", "GET", undefined, actor),
+  /** Re-run one of the caller's quotes under its pinned pack and eligibility records (writes nothing). */
+  replay: (id: number, actor: string) => call<any>(`/decision/api/auto-decision/quotes/${id}/replay`, "GET", undefined, actor),
+  /** The standalone print page (escaped, nonce CSP first), for printing.openHtmlWindow. */
+  printHtml: (id: number, actor: string) => fetchText(`/decision/api/auto-decision/quotes/${id}/print`, actor),
 };
 
 // ---- Theme R: user access & activity, sign-in lockouts, API clients (config-service) ----

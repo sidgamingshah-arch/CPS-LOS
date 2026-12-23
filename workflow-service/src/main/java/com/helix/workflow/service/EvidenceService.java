@@ -586,8 +586,13 @@ public class EvidenceService {
                 String mode = text(row, "decisionMode");
                 String kind = decidedByKind(row, by);
                 String kindOfEvidence = "DECLINE".equals(outcome) ? "CREDIT_DECISION_DECLINED" : act.name();
+                // BDB week 3: an AUTOMATED approval closes APPROVAL only through this narrow, re-fetched admission
+                // (closable): the row states its policy and its two distinct signers, who ride on the evidence as
+                // `maker`. The trail stays SYSTEM, attributed to policy:<code>@<v>.
+                String signers = automatedApprovalSigners(row, outcome);
+                if (signers != null) kindOfEvidence = AUTOMATED_APPROVAL_EVIDENCE;
                 return new ActEvidence(act, evidenceRef, new Ev(kindOfEvidence, evidenceRef,
-                        instant(row, "decidedAt"), by, kind, null), outcome, mode);
+                        instant(row, "decidedAt"), by, kind, signers), outcome, mode);
             }
             case CAD_COMPLETED, CAD_LIMIT_RELEASED -> {
                 long id = idOf(evidenceRef, "cad:");
@@ -625,11 +630,13 @@ public class EvidenceService {
                 for (JsonNode d : decisions.history(ref)) {
                     if (d.path("id").asLong(-2) == declined) row = d;
                 }
+                String reversedOutcome = row == null ? "" : row.path("outcome").asText("").toUpperCase(Locale.ROOT);
                 if (row == null || !"AUTOMATED".equalsIgnoreCase(text(row, "decisionMode"))
                         || !"DECIDED".equalsIgnoreCase(row.path("status").asText(""))
-                        || !"DECLINE".equalsIgnoreCase(row.path("outcome").asText(""))) {
+                        || !("DECLINE".equals(reversedOutcome) || "APPROVE".equals(reversedOutcome)
+                        || "CONDITIONAL_APPROVE".equals(reversedOutcome))) {
                     throw new EvidenceNotFound("reversal #" + id + " names decision #" + declined
-                            + ", which is not an AUTOMATED decline of " + ref);
+                            + ", which is not an AUTOMATED decline or approval of " + ref);
                 }
                 String status = rv.path("status").asText("");
                 if (act == Act.AUTO_DECISION_REVERSAL_FAILED && !"ROUTE_FAILED".equals(status)) {
@@ -637,8 +644,9 @@ public class EvidenceService {
                 }
                 String by = text(rv, "requestedBy");
                 // decisionMode carries the reversal's status: a ROUTE_FAILED reversal never reopens a lifecycle.
+                // BDB week 3: `maker` carries the reversed decision's outcome (DECLINE / APPROVE / CONDITIONAL_APPROVE).
                 return new ActEvidence(act, evidenceRef, new Ev(act.name(), evidenceRef, instant(rv, "createdAt"), by,
-                        kindName(by), null), "decision:" + declined, status);
+                        kindName(by), reversedOutcome), "decision:" + declined, status);
             }
             case APPLICATION_WITHDRAWN -> {
                 if (!("application:" + ref).equals(evidenceRef)) {
@@ -869,8 +877,10 @@ public class EvidenceService {
             if (best != null) {
                 String by = text(best, "decidedBy");
                 String kind = decidedByKind(best, by);
-                out.put(LifecycleRole.APPROVAL, new Ev(Act.CREDIT_DECISION_DECIDED.name(),
-                        "decision:" + best.path("id").asLong(), instant(best, "decidedAt"), by, kind, null));
+                String signers = automatedApprovalSigners(best, best.path("outcome").asText(""));
+                out.put(LifecycleRole.APPROVAL, new Ev(signers != null ? AUTOMATED_APPROVAL_EVIDENCE
+                        : Act.CREDIT_DECISION_DECIDED.name(), "decision:" + best.path("id").asLong(),
+                        instant(best, "decidedAt"), by, kind, signers));
             }
         }
         if (roles.contains(LifecycleRole.DOCUMENTATION) || roles.contains(LifecycleRole.LIMIT_SETUP_BOOKING)) {
@@ -950,6 +960,9 @@ public class EvidenceService {
                 }
             }
         }
+        // Review b-correctness-2: a failed reversal of an automated APPROVAL re-closes APPROVAL from that approval's own
+        // DECIDED evidence, re-read from decision-service here like any catch-up (see reopenUndone).
+        if (ae.act() == Act.AUTO_DECISION_REVERSAL_FAILED && approvalReversed(ae)) roles.add(LifecycleRole.APPROVAL);
         // 4. Catch-up evidence and the assignment masters, still outside any transaction (a 502 writes nothing).
         Map<LifecycleRole, Ev> fetched = fetchCatchUp(ref, roles, app);
         Map<String, List<com.helix.workflow.client.WorkflowMasterClient.MasterRecordDto>> masters =
@@ -994,7 +1007,7 @@ public class EvidenceService {
             return reopened(wf, all, ae, recordedBy, out);
         }
         if (act == Act.AUTO_DECISION_REVERSAL_FAILED) {
-            return reopenUndone(wf, all, ae, recordedBy, out);
+            return reopenUndone(wf, all, ae, recordedBy, out, fetched);
         }
         if (!"ACTIVE".equals(wf.getStatus())) {
             boolean redelivery = (act == Act.APPLICATION_WITHDRAWN && "WITHDRAWN".equals(wf.getStatus()))
@@ -1483,14 +1496,18 @@ public class EvidenceService {
         t.setKind("REOPENED");
         t.setActor(recordedBy);
         t.setActorType("SYSTEM");
+        boolean approvalReversed = "APPROVE".equals(ev.maker()) || "CONDITIONAL_APPROVE".equals(ev.maker());
         t.setNote("Reopened by " + ae.evidenceRef() + " (" + (ev.attributedTo() == null ? "not stated" : ev.attributedTo())
-                + "), reversing " + declinedBy + (wasDeclined ? "" : " (the decline had not reached the engine yet)"));
+                + "), reversing " + declinedBy + (approvalReversed ? " (an automated approval: APPROVAL and every later"
+                + " stage re-armed)" : wasDeclined ? "" : " (the decline had not reached the engine yet)"));
         transitions.save(t);
         Map<String, Object> d = evidenceDetail(wf.getCurrentStageKey(), ev, recordedBy);
         d.put("reverses", declinedBy);
         d.put("wasDeclined", wasDeclined);
+        d.put("reversedOutcome", ev.maker() == null ? "DECLINE" : ev.maker());
         audit.engine("WORKFLOW_REOPENED", "WorkflowInstance", wf.getApplicationReference(),
-                "Lifecycle reopened by " + ae.evidenceRef() + ", reversing the automated decline " + declinedBy, d);
+                "Lifecycle reopened by " + ae.evidenceRef() + ", reversing the automated "
+                        + (approvalReversed ? "approval " : "decline ") + declinedBy, d);
         out.effect = "REOPENED";
         return finish(out, wf, "EVIDENCED", wf.getCurrentStageKey());
     }
@@ -1501,14 +1518,24 @@ public class EvidenceService {
                         && t.getNote().contains(evidenceRef + " "));
     }
 
+    /** BDB week 3: the reversal's evidence names an automated APPROVAL (its {@code maker} is the reversed outcome). */
+    private static boolean approvalReversed(ActEvidence ae) {
+        String m = ae.ev() == null ? null : ae.ev().maker();
+        return "APPROVE".equals(m) || "CONDITIONAL_APPROVE".equals(m);
+    }
+
     /**
      * BDB H.4: the reversal reopened the lifecycle but its human route was then refused, so the automated decline is
      * still the decision of record: the instance returns to DECLINED (APPROVAL stays re-armed). Applied only while
      * nothing has entered APPROVAL since (a later reversal's route did) — otherwise NOT_APPLICABLE, nothing written.
+     * A failed reversal of an automated APPROVAL is {@link #approvalReopenUndone}.
      */
     private Applied reopenUndone(WorkflowInstance wf, List<WorkflowStageState> all, ActEvidence ae, String recordedBy,
-                                 Applied out) {
+                                 Applied out, Map<LifecycleRole, Ev> fetched) {
         String declinedBy = ae.outcome();
+        if (approvalReversed(ae)) {
+            return approvalReopenUndone(wf, all, ae, recordedBy, out, fetched);
+        }
         if ("DECLINED".equals(wf.getStatus())) return finish(out, wf, "ALREADY_EVIDENCED", null);
         if (!"ACTIVE".equals(wf.getStatus()) || !reopenedBy(wf, ae.evidenceRef())) {
             return finish(out, wf, "NOT_APPLICABLE", wf.getCurrentStageKey());
@@ -1544,6 +1571,57 @@ public class EvidenceService {
                         + " stands", d);
         out.effect = "DECLINED";
         return finish(out, wf, "EVIDENCED", null);
+    }
+
+    /**
+     * BDB week 3 (review b-correctness-2): a failed reversal of an automated APPROVAL never declines the lifecycle — the
+     * approval stands. Its {@code AUTO_DECISION_REVERSED} evidence re-armed APPROVAL and every later stage, so that
+     * approval's own DECIDED evidence now predates the re-arm and nothing would ever close APPROVAL again: the CAD
+     * case opened on the approval would meet a lifecycle stuck before DOCUMENTATION for good. This puts it back,
+     * append-only: APPROVAL is closed (EVIDENCED, the policy admission) from the approval's DECIDED evidence re-read
+     * from decision-service, and the cursor enters the next open stage. Its re-arm time is kept, so a late delivery of
+     * anything older stays stale. Applied only while the lifecycle is still as THIS reversal left it — ACTIVE, reopened
+     * by it, APPROVAL PENDING and re-armed no later than it, no gate open — and the approval re-read is still the one the
+     * reversal named and closable; otherwise NOT_APPLICABLE, nothing written (a later route entered APPROVAL, or a later
+     * reversal re-armed it). A re-delivery once APPROVAL is closed on that approval is ALREADY_EVIDENCED.
+     */
+    private Applied approvalReopenUndone(WorkflowInstance wf, List<WorkflowStageState> all, ActEvidence ae,
+                                         String recordedBy, Applied out, Map<LifecycleRole, Ev> fetched) {
+        String approvedBy = ae.outcome();   // "decision:<id>" of the automated approval the reversal named
+        WorkflowStageState approval = byRole(all, LifecycleRole.APPROVAL);
+        if (approval == null) return finish(out, wf, "NOT_APPLICABLE", wf.getCurrentStageKey());
+        if (isClosed(approval)) {
+            return finish(out, wf, approvedBy != null && approvedBy.equals(approval.getEvidenceRef())
+                    ? "ALREADY_EVIDENCED" : "NOT_APPLICABLE", approval.getStageKey());
+        }
+        Ev reversal = ae.ev();
+        Ev se = fetched == null ? null : fetched.get(LifecycleRole.APPROVAL);
+        boolean asLeft = "ACTIVE".equals(wf.getStatus()) && reopenedBy(wf, ae.evidenceRef())
+                && "PENDING".equals(approval.getStatus())
+                && (approval.getRearmedAt() == null || reversal.occurredAt() == null
+                    || !approval.getRearmedAt().isAfter(reversal.occurredAt()));
+        if (!asLeft || se == null || approvedBy == null || !approvedBy.equals(se.evidenceRef())
+                || engine.approvalGateOpen(approval) || !closable(approval, se)) {
+            return finish(out, wf, "NOT_APPLICABLE", approval.getStageKey());
+        }
+        closeEvidenced(wf, approval, se, recordedBy, out, se.attributedTo());
+        // The next stage is entered NOW (its SLA runs from the engine's re-entry, not from the approval's decidedAt).
+        Ev entry = new Ev(se.evidenceKind(), se.evidenceRef(), Instant.now(), se.attributedTo(), se.attributedToKind(),
+                se.maker());
+        placeCursor(wf, all, approval, true, entry, recordedBy, out);
+        wf.setLastEvidenceAct(ae.act().name());
+        wf.setLastEvidenceAt(Instant.now());
+        instances.save(wf);
+        out.changes++;
+        Map<String, Object> d = evidenceDetail(approval.getStageKey(), se, recordedBy);
+        d.put("approval", approvedBy);
+        d.put("reversal", ae.evidenceRef());
+        d.put("rearmedAt", approval.getRearmedAt() == null ? "" : approval.getRearmedAt().toString());
+        audit.engine("WORKFLOW_REOPEN_UNDONE", "WorkflowInstance", wf.getApplicationReference(),
+                "APPROVAL closed again on " + approvedBy + ": the route of " + ae.evidenceRef()
+                        + " was refused, so the automated approval stands", d);
+        out.effect = "APPROVAL_RESTORED";
+        return finish(out, wf, "EVIDENCED", approval.getStageKey());
     }
 
     private Applied withdrawn(WorkflowInstance wf, ActEvidence ae, String recordedBy, Applied out) {
@@ -1585,7 +1663,7 @@ public class EvidenceService {
      */
     static boolean closable(WorkflowStageState s, Ev ev) {
         boolean gated = s.isHumanGate() || "D".equalsIgnoreCase(s.getAutonomy());
-        if (gated && !"HUMAN".equals(ev.attributedToKind())) return false;
+        if (gated && !"HUMAN".equals(ev.attributedToKind()) && !automatedApprovalAdmitted(s, ev)) return false;
         boolean personAct = LifecycleRole.PRICING.name().equals(s.getLifecycleRole())
                 || LifecycleRole.CREDIT_PROPOSAL.name().equals(s.getLifecycleRole());
         if (personAct && (ev.attributedTo() == null || !"HUMAN".equals(ev.attributedToKind()))) return false;
@@ -1595,6 +1673,42 @@ public class EvidenceService {
             if (ev.maker() != null && ev.maker().equalsIgnoreCase(ev.attributedTo())) return false;
         }
         return true;
+    }
+
+    /** BDB week 3: the evidence kind of an admitted AUTOMATED approval (see {@link #automatedApprovalSigners}). */
+    static final String AUTOMATED_APPROVAL_EVIDENCE = "CREDIT_DECISION_DECIDED_BY_POLICY";
+
+    /**
+     * BDB week 3, lane b — the narrow admission: only the APPROVAL stage, only a DECIDED act re-fetched from decision
+     * whose row is an AUTOMATED APPROVE / CONDITIONAL_APPROVE stating its policy and two distinct signers. Every other
+     * humanGate / autonomy D stage is unchanged (a non-HUMAN act never closes it).
+     */
+    static boolean automatedApprovalAdmitted(WorkflowStageState s, Ev ev) {
+        return LifecycleRole.APPROVAL.name().equals(s.getLifecycleRole())
+                && AUTOMATED_APPROVAL_EVIDENCE.equals(ev.evidenceKind())
+                && "SYSTEM".equals(ev.attributedToKind())
+                && ev.attributedTo() != null && ev.attributedTo().startsWith("policy:")
+                && ev.maker() != null && !ev.maker().isBlank();
+    }
+
+    /**
+     * The two signers of an AUTOMATED approval row ("a, b"), or null when the row is not one: AUTOMATED, outcome APPROVE /
+     * CONDITIONAL_APPROVE, decidedBy {@code policy:<code>@<v>}, {@code decidedByPolicy} stated, and {@code authorisedBy}
+     * naming two distinct people.
+     */
+    static String automatedApprovalSigners(JsonNode row, String outcome) {
+        if (row == null || !"AUTOMATED".equalsIgnoreCase(text(row, "decisionMode"))) return null;
+        if (!"APPROVE".equals(outcome) && !"CONDITIONAL_APPROVE".equals(outcome)) return null;
+        String by = text(row, "decidedBy");
+        String policy = text(row, "decidedByPolicy");
+        String auth = text(row, "authorisedBy");
+        if (by == null || !by.startsWith("policy:") || policy == null || auth == null) return null;
+        List<String> people = new ArrayList<>();
+        for (String p : auth.split(",")) {
+            String t = p.strip();
+            if (!t.isEmpty() && people.stream().noneMatch(x -> x.equalsIgnoreCase(t))) people.add(t);
+        }
+        return people.size() >= 2 ? String.join(", ", people) : null;
     }
 
     /** 409 STAGE_BLOCKED (the orchestrator stamps WORKFLOW_EVIDENCE_REFUSED): a human hold is never overridden. */

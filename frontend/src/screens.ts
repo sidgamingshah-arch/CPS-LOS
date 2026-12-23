@@ -193,6 +193,9 @@ export const SCREENS: ScreenMeta[] = [
   S("raroccase", "RAROC Calculator", "Credit Analysis", GROUP_ASSESS, "record",
     "Price a transaction that has no deal yet, on the same deterministic engines.",
     "Standalone RAROC: price a transaction with no deal yet, using the same deterministic engines as the deal path. Attaching a case to a deal is human-gated."),
+  S("autodecisionquote", "Quick Decision", "Credit Analysis", GROUP_ASSESS, "record",
+    "Read what the automated-decision policy would do with a few entered facts — indicative, never a decision.",
+    "Indicative automated-decision quote (BDB H.7): the dual-signed AUTO_DECISION_POLICY in force run over facts a person enters, with every rule and cap result, the evidence a real deal must still show (to be evidenced, never entered) and the scheme's standard conditions. DETERMINISTIC · POLICY, no model. Recorded for the person who asked; it writes no decision, assessment, outbox row or notice."),
   S("risknotes", "Risk Notes", "Credit Analysis", GROUP_ASSESS, "record-deal",
     "Independent risk-function opinion: draft, submit, review and approve.",
     "Independent risk note: the risk function's opinion record, draft to submit to review to approve. The rating of record never moves."),
@@ -364,6 +367,9 @@ export const SCREENS: ScreenMeta[] = [
   S("integrationhub", "Integration Hub", "Administration", GROUP_CONFIG, "config",
     "Inbound connectors, outbound feeds and the append-only audit event stream.",
     "Integration Hub: inbound connectors (canonical ingestion), outbound feeds (symmetric export) and the append-only audit event stream. Read-only."),
+  S("channelintake", "Channel Intake", "Administration", GROUP_CONFIG, "config",
+    "Applications a sales channel delivered, the counterparty each resolved to and the prospects awaiting adoption.",
+    "Channel intake register (Theme I): every application an online journey, partner or API consumer delivered through the canonical intake — the channel and its reference, the application and its status, the counterparty it resolved to (an existing obligor, or a new prospect with no RM of record), possible name-only duplicates, document acceptance and adoption. One gate: Adopt as maker (a person holding originate); a different person then approves the obligor. Nothing here routes or decides."),
   S("apiusage", "API Usage", "Administration", GROUP_CONFIG, "config",
     "Requests, errors and latency per service and endpoint, and every service's API document.",
     "API usage (Theme L): per service and endpoint, requests, client and server errors, mean latency and the recent median / 95th percentile / max, read from each service's own authorised API (api-usage-read) — never the raw metrics endpoint, which is internal to the bank's monitoring. A service that could not be read is Not stated. Each instance counts since it started. Below, the gateway's index of every service's OpenAPI document. Read-only."),
@@ -634,7 +640,7 @@ export function isSyndicatedDeal(
  * Jurisdiction is never a code domain: it always comes from config.jurisdictions() via Select.
  */
 export const CODE_DOMAINS = [
-  "ADDRESS_TYPE", "BANKING_ARRANGEMENT", "BUREAU_NAME", "COLLATERAL_TYPE", "COUNTRY", "CRS_STATUS",
+  "ADDRESS_TYPE", "BANKING_ARRANGEMENT", "BUREAU_NAME", "CHANNEL", "COLLATERAL_TYPE", "COUNTRY", "CRS_STATUS",
   "CURRENCY", "CUSTOMER_RISK_CATEGORY", "DECISION_OUTCOME", "DEFAULTER_STATUS", "DOC_KIND",
   "FACILITY_TYPE", "FATCA_STATUS", "GRADE_SCALE", "HOLDER_CATEGORY", "INDUSTRY_CODE_TYPE",
   "LEGAL_FORM", "LIABILITY_TYPE", "LISTING_STATUS", "MSME_CATEGORY", "OVERRIDE_REASON",

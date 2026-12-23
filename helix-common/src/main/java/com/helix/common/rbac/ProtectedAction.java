@@ -181,6 +181,16 @@ public enum ProtectedAction {
      */
     ELIGIBILITY_OVERRIDE("eligibility-override", Set.of("CREDIT_OFFICER", "CREDIT_HEAD", "RM_HEAD")),
     /**
+     * Register or correct a person in the individuals register, link / end their role on a counterparty, and record a
+     * manual ID&amp;V document check (Theme P, counterparty-service {@code /api/individuals}). A named person only.
+     */
+    INDIVIDUAL_MAINTAIN("individual-maintain", Set.of("RM", "RM_HEAD", "ANALYST", "CREDIT_OPS", "COMPLIANCE")),
+    /**
+     * Verify or reject a person's ID&amp;V check (Theme P): a named person who neither recorded nor requested the check,
+     * on the person's latest PENDING_REVIEW check while the identity it pinned is unchanged.
+     */
+    INDIVIDUAL_IDV_VERIFY("individual-idv-verify", Set.of("COMPLIANCE", "CREDIT_OPS")),
+    /**
      * Send the deal to the bank's own rating system of record (roadmap D1, risk-service
      * {@code POST /api/risk/{ref}/external-rating/request}): the outbound request is built from CPS's records of
      * the deal through the governed field map, never re-keyed. HARD gate behind a person-only check; the request
@@ -323,6 +333,14 @@ public enum ProtectedAction {
      */
     API_USAGE_READ("api-usage-read", Set.of("ACCESS_ADMIN", "CREDIT_ADMIN", "CRO", "RISK_OFFICER", "COMPLIANCE")),
     /**
+     * Read the bank's side of the channel intake (Theme I / H.7): the intake register, an application's documents verdict,
+     * a channel decision's internal readiness and its record (with the internal outcome, missing items and refer reasons
+     * the channel is never shown). A SOFT gate keeps an identity recognised only outside first-line / credit / compliance
+     * out; every one of these reads is a PERSON's (a SERVICE or AI principal is refused before the gate). A read.
+     */
+    CHANNEL_INTAKE_REVIEW("channel-intake-review",
+            Set.of("RM", "RM_HEAD", "CREDIT_OPS", "CREDIT_OFFICER", "CREDIT_HEAD", "COMPLIANCE")),
+    /**
      * Run data protection (G3, counterparty-service {@code /api/privacy}): register and handle a data-subject request,
      * export a person's data across services, request a retention sweep (a dry run), propose an erasure. The MAKER of
      * every data-protection act. HARD gate, a HUMAN principal only.
@@ -353,6 +371,11 @@ public enum ProtectedAction {
      */
     AUTO_DECISION_QA_REVIEW("auto-decision-qa-review", Set.of("CREDIT_OFFICER", "CREDIT_HEAD")),
     /**
+     * Ask the automated decision lane for an INDICATIVE quote on entered figures (BDB week 3 H.7, decision-service
+     * {@code POST /api/auto-decision/quote}): a HUMAN principal only. A quote is recorded and never a decision.
+     */
+    AUTO_DECISION_QUOTE("auto-decision-quote", Set.of("RM", "RM_HEAD", "CREDIT_OFFICER", "CREDIT_HEAD")),
+    /**
      * Lift a built-in sign-in lockout (Theme R, config-service {@code POST /api/auth/lockouts/{username}/unlock}):
      * an access administrator, a HUMAN principal, never the locked account's own person, with a reason. Resolved
      * in-process by config-service.
@@ -373,7 +396,16 @@ public enum ProtectedAction {
      * Export a dataset with its declared identifiers TOKENISED (Theme R, counterparty-service
      * {@code /api/privacy/test-data/**}): for analytics and test data. A HUMAN principal.
      */
-    TOKENISED_EXPORT("tokenised-export", Set.of("DATA_PROTECTION_OFFICER", "COMPLIANCE"));
+    TOKENISED_EXPORT("tokenised-export", Set.of("DATA_PROTECTION_OFFICER", "COMPLIANCE")),
+    /**
+     * Cast a Sharia-board opinion on an Islamic deal (Theme T, decision-service {@code POST /api/sharia/{ref}/opinions},
+     * and the workflow engine's vote on a stage whose {@code approval.action} declares it). HARD gate, a HUMAN principal
+     * only, never the deal's RM of record and never the convener. Deliberately disjoint from {@link #COMMITTEE_VOTE}: a
+     * credit-committee member does not vote on the Sharia board, and a scholar does not vote on the credit committee.
+     * The shipped seed gives no one {@code SHARIA_BOARD}: a board member is a named person the bank adds through
+     * ACTOR_ROLE maker-checker.
+     */
+    SHARIA_BOARD_VOTE("sharia-board-vote", Set.of("SHARIA_BOARD"));
 
     private final String key;
     private final Set<String> allowedRoles;

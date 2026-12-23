@@ -108,16 +108,16 @@ console.log("\n== 1. stage map and registry partition ==");
 t("STAGE_ORDER equals case-stages STAGES order", JSON.stringify(R.STAGE_ORDER) === JSON.stringify(S.STAGES.map((x) => x.key)));
 t("stage labels agree between the two pure files", S.STAGES.every((x) => R.STAGE_LABELS[x.key] === x.label));
 const regKeys = REG.map((s) => s.key);
-// The five stage hubs are retired (docs/WORKBENCH-IA-PLAN.md W2): the registry holds the 89 screens alone (Theme M added the Asset Quality Dashboard, H.5 the Automated Decision Monitoring, Theme R the User Access & Activity report), and a hub key
+// The five stage hubs are retired (docs/WORKBENCH-IA-PLAN.md W2): the registry holds the 91 screens alone (Theme M added the Asset Quality Dashboard, H.5 the Automated Decision Monitoring, Theme R the User Access & Activity report, H.7 Quick Decision, Theme I the Channel Intake register), and a hub key
 // survives only as a redirect.
-t("the registry parses 89 screens and no stage hub", regKeys.length === 89 && !regKeys.some((k) => S.isHubKey(k) || k.startsWith("stage-")),
+t("the registry parses 91 screens and no stage hub", regKeys.length === 91 && !regKeys.some((k) => S.isHubKey(k) || k.startsWith("stage-")),
   `${regKeys.length} · hubs ${regKeys.filter((k) => k.startsWith("stage-")).join(", ")}`);
 t("every registry key appears in the registry exactly once", new Set(regKeys).size === regKeys.length);
 t("JOURNEY names exactly the registry keys (each once)", JSON.stringify([...regKeys].sort()) === JSON.stringify(Object.keys(S.JOURNEY).sort()),
   `missing ${regKeys.filter((k) => !(k in S.JOURNEY))} · extra ${Object.keys(S.JOURNEY).filter((k) => !regKeys.includes(k))}`);
 const count = (p) => regKeys.filter((k) => S.JOURNEY[k] === p).length;
-t("places: request 7 · evidence 13 · review 8 · release 8 · monitoring 7 · mywork 3 · modules 41 · shell 2",
-  [count("request"), count("evidence"), count("review"), count("release"), count("monitoring"), count("mywork"), count("modules"), count("shell")].join(",") === "7,13,8,8,7,3,41,2",
+t("places: request 7 · evidence 13 · review 8 · release 8 · monitoring 7 · mywork 3 · modules 43 · shell 2",
+  [count("request"), count("evidence"), count("review"), count("release"), count("monitoring"), count("mywork"), count("modules"), count("shell")].join(",") === "7,13,8,8,7,3,43,2",
   ["request", "evidence", "review", "release", "monitoring", "mywork", "modules", "shell"].map(count).join(","));
 t("43 stage-mapped keys (every stage tab and embed, and the case-wide keys)", S.stageMappedKeys().length === 43, String(S.stageMappedKeys().length));
 t("the five retired hubs map to their stages and are no registry key", JSON.stringify(Object.entries(S.RETIRED_HUBS)) === JSON.stringify(S.STAGES.map((x) => [`stage-${x.key}`, x.key]))

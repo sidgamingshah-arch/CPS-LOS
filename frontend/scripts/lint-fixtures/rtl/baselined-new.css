@@ -1,0 +1,3 @@
+/* Fixture (rtl-css-check --selftest): .old is in the baseline (passes), .new is not — must FAIL once. */
+.old { margin-left: 4px; }
+.new { border-right: 1px solid; }

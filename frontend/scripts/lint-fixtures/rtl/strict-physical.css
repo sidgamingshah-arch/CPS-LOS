@@ -1,0 +1,3 @@
+/* Fixture (rtl-css-check --selftest): one unmarked physical declaration in a strict sheet — must FAIL. */
+.fixture-a { margin-inline-start: 8px; padding-inline-end: 4px; }
+.fixture-b { margin-left: 8px; }

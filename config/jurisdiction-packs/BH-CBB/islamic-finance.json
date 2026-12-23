@@ -1,0 +1,44 @@
+{
+  "contract": "helix.jurisdiction-pack.islamic-finance/1",
+  "jurisdiction": "BH-CBB",
+  "illustrative": true,
+  "loaded": false,
+  "note": "Theme T. ILLUSTRATIVE Islamic-finance content for a bank in Bahrain: a Sharia-board stage for the BH-CBB WORKFLOW_DEFINITION and a profit-rate block for the BH-CBB PRICING pack. NOT loaded by any seeder and NOT active: a bank's Sharia supervisory board and credit-policy function review it, then submit each change as a NEW pack draft (POST /config/api/rulepacks) built on the pack in force; a policy signer and a DIFFERENT model-risk signer sign it. The board members themselves are named people the bank adds through ACTOR_ROLE maker-checker with the SHARIA_BOARD role (the shipped seed gives no one that role). The minimum quorum, the payment and rental frequencies and the residual value share below are illustrative, not a reading of any CBB or AAOIFI requirement.",
+  "packs": [
+    {
+      "type": "WORKFLOW_DEFINITION",
+      "tier": "T1",
+      "change": "INSERT_STAGE",
+      "insertAfter": "CREDIT_PROPOSAL",
+      "insertBefore": "APPROVAL",
+      "stage": {
+        "key": "SHARIA_REVIEW",
+        "label": "Sharia board review (Islamic facilities)",
+        "autonomy": "—",
+        "ai": false,
+        "humanGate": true,
+        "slaHours": 72,
+        "when": {"facilityTypes": ["MURABAHA", "IJARA", "MUSHARAKA"]},
+        "approval": {"action": "SHARIA_BOARD_VOTE", "minQuorum": 2}
+      },
+      "rationale": "Theme T: an Islamic deal is reviewed by at least two Sharia scholars (SHARIA_BOARD) after its price of record is accepted and before it routes for the credit decision. A conventional deal's flow is unchanged (the stage's `when` leaves it out)."
+    },
+    {
+      "type": "PRICING",
+      "tier": "T2",
+      "change": "ADD_BLOCK",
+      "key": "islamic",
+      "value": {
+        "rateLabel": "PROFIT_RATE",
+        "methods": {
+          "MURABAHA": {"method": "DEFERRED_SALE_ANNUITY", "paymentFrequencyMonths": 1},
+          "IJARA": {"method": "LEASE_RENTAL_ANNUITY", "rentalFrequencyMonths": 3, "residualValueShare": 0.10},
+          "MUSHARAKA": {"method": "EXPECTED_PROFIT_RATE"}
+        },
+        "illustrative": true,
+        "note": "The profit rate is the pack's recommended rate of record; these methods only work the schedule figures from it. A Musharaka's profit-sharing ratio is a contract term no governed record holds, so it reads Not stated."
+      },
+      "rationale": "Theme T2: deterministic profit-rate workings per Islamic contract, shown beside the unchanged price of record."
+    }
+  ]
+}

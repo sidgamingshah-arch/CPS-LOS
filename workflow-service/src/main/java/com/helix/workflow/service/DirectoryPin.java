@@ -88,7 +88,8 @@ public final class DirectoryPin {
     }
 
     /** The actions the engine's {@code requireRole} gates on. */
-    static final ProtectedAction[] GATED = {ProtectedAction.WORKFLOW_ADVANCE, ProtectedAction.COMMITTEE_VOTE};
+    static final ProtectedAction[] GATED = {ProtectedAction.WORKFLOW_ADVANCE, ProtectedAction.COMMITTEE_VOTE,
+            ProtectedAction.SHARIA_BOARD_VOTE};
 
     private static final ThreadLocal<Pin> CURRENT = new ThreadLocal<>();
 

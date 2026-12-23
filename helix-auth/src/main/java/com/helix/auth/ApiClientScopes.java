@@ -62,6 +62,9 @@ public final class ApiClientScopes {
             "* /config/api/access-report/**",
             "* /*/api/governance/**",
             "* /*/api/data-protection/**",
+            // Theme P: the person register — personal data, person-only reads and writes, the SERVICE-only facts door
+            "* /counterparty/api/individuals",
+            "* /counterparty/api/individuals/**",
             "* /*/api/sweeps/**",
             "* /*/api/tasks/mirror/**",
             // a person's work queue (an unassigned mirror task closes by dedupe key for any SERVICE principal)
@@ -142,7 +145,18 @@ public final class ApiClientScopes {
             "* /aicam/api/genai/**",
             "* /aicam/api/rules",
             "* /aicam/api/rules/**",
-            "* /aicam/api/cases/*/documents/retrieved");
+            "* /aicam/api/cases/*/documents/retrieved",
+            // Theme I (W3 lane a): the counterparty resolution door behind the channel intake (SERVICE-only, writers
+            // system.origination-service), the bank's channel-intake register, and the bank persons' readiness / record
+            // reads of a channel decision. The channel's own doors (POST /origination/api/intake/applications, GET
+            // /origination/api/intake/*/* and GET|POST /decision/api/channel-decisions/*) stay grantable.
+            "* /counterparty/api/initiation/intake/**",
+            "GET /origination/api/intake",
+            "GET /origination/api/applications/*/intake",
+            "GET /origination/api/applications/*/channel-duplicates",
+            "POST /origination/api/applications/*/intake/documents/*/type",
+            "GET /decision/api/channel-decisions/*/readiness",
+            "GET /decision/api/channel-decisions/*/record");
 
     private static final List<Scope> INTERNAL = INTERNAL_ONLY.stream().map(s -> parse(s, true)).toList();
 

@@ -248,4 +248,32 @@ public final class Canonical {
                              double relationshipValue, String primaryContactName, String primaryContactEmail,
                              List<String> productsHeld, String lifecycleStage, Provenance provenance) {
     }
+
+    /**
+     * Theme I: a channel's application intake ({@link SourceSystem#APPLICATION_INTAKE}, payload version
+     * {@code helix.intake/1}). CLOSED: an unknown key anywhere is refused (400). Business fields only — no individual's
+     * personal data (Theme P owns persons). {@link Customer}'s components carry {@code CreateCounterpartyRequest}'s own
+     * names and the application's carry {@code CreateApplicationRequest}'s, so each FIELD_POLICY form
+     * ({@code COUNTERPARTY_ONBOARDING}, {@code ORIGINATION_APPLICATION}) is enforced on them by component name.
+     */
+    public record ApplicationIntake(Customer customer, String facilityType, Double requestedAmount, String currency,
+                                    Integer tenorMonths, String purpose, String collateralType, Double collateralValue,
+                                    Boolean secured, String scheme, List<IntakeDocument> documents) {
+
+        /** The payload version an intake envelope must carry. */
+        public static final String PAYLOAD_VERSION = "helix.intake/1";
+
+        /**
+         * The business customer as the channel states it. {@code customerExternalRef} is the channel's own optional
+         * customer reference; it is the only identifier the channel gives that Helix keys on.
+         */
+        public record Customer(String legalName, String legalForm, String registrationNo, String pan, String gstin,
+                               String lei, String cin, String jurisdiction, String segment, String sector,
+                               String country, String customerExternalRef) {
+        }
+
+        /** One document, its bytes base64-encoded within the channel policy's caps. */
+        public record IntakeDocument(String fileName, String declaredType, String contentType, String contentBase64) {
+        }
+    }
 }
