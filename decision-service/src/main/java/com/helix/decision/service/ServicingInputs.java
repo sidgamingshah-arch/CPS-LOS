@@ -46,9 +46,13 @@ public class ServicingInputs {
         throw ApiException.notFound("No facility '" + facilityRef + "' on " + applicationReference);
     }
 
-    /** True when the facility is an Islamic contract (today's {@link IslamicContract#of}). */
+    /**
+     * The Islamic contract the facility is, or null. A gate, so it classifies STRICTLY ({@link IslamicContract#ofStrict}):
+     * a facility vocabulary that cannot be read is 502 {@code FACILITY_VOCABULARY_UNAVAILABLE}, never a conventional
+     * reading that would let a servicing act through on an Islamic facility.
+     */
     public IslamicContract islamic(FacilityViewDto f) {
-        return IslamicContract.of(facilityTypes, f.facilityType());
+        return IslamicContract.ofStrict(facilityTypes, f.facilityType());
     }
 
     /** 409 {@code SERVICING_ISLAMIC_NOT_SUPPORTED}: the Islamic schedule and servicing belong to Theme T. */
