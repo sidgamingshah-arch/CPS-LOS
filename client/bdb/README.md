@@ -16,6 +16,18 @@ The Bahrain jurisdiction pack itself (BH-CBB, BHD, Islamic finance, Arabic) is *
 on base as illustrative, unsigned and inactive (`docs/JURISDICTION-PACK-BH-CBB.md`). This overlay supplies the bank's own
 values, signers and switches through the same maker-checker acts any bank would use.
 
+## Base files reworded for the split
+
+The base relabel series (on `product/base`, after `aa72df5f`) took the client label out of comments, suite descriptions,
+four runtime strings and the documents. The documents it reworded beyond a label are listed here; each original stays
+readable with `git show aa72df5f:<path>`:
+
+- `docs/RFP-ROADMAP-PLAN.md`: kept here verbatim as `docs/BRD-ALIGNMENT-PLAN.md`.
+- `docs/PRODUCT-ROADMAP.md` and `docs/rfp/UBI-AI-UNDERWRITING-SCORECARD.md`: one line each.
+- The week-3 and week-4 briefs and handoffs (`docs/handoff/w3-brief-c.md`, `w3-brief-e.md`, `w3-lane-c.md`, `w3-lane-d.md`,
+  `w3-lane-e.md`, `w4-brief-a.md`, `w4-brief-c.md`, `w4-brief-e.md`, `w4-brief-f.md`, `w4-lane-c.md`, `w4-lane-d.md`):
+  titles, the Bahrain-specific open questions (kept here verbatim in `docs/OPEN-QUESTIONS.md`) and worked examples.
+
 ## Rules
 
 1. **Base flows forward only.** After every merged base PR (and at least weekly), run `git merge --no-ff product/base`
