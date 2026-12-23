@@ -164,6 +164,7 @@ def run():
         st, b = g("POST", f"{BASE}/{main}/facilities/{fm}/purchase", {"brokerCode": "STUB", "commodity": "COPPER"},
                   actor=None)
         check("[T2] a purchase with no X-Actor is 400", st == 400, f"{st} {msg(b)[:200]}")
+        hits_pre = len(stub.hits())
         st, b = purchase(main, fm, actor="rm.user")
         check("[T2] a person without the trade action (an RM) is 403", st == 403, f"{st} {msg(b)[:200]}")
         st, b = purchase(main, fm, actor=RM_OPS)
@@ -180,9 +181,22 @@ def run():
         st, b = purchase(main, fm)
         check("[T2] after the decision, before the CAD checklist: 409 MURABAHA_CAD_NOT_COMPLETE",
               st == 409 and "MURABAHA_CAD_NOT_COMPLETE" in msg(b), f"{st} {msg(b)[:200]}")
+        check("[T2] ...not one of the role / RM / sanction / contract / CAD refusals reached the broker (the stub's "
+              "call count is unchanged)", len(stub.hits()) == hits_pre, f"{hits_pre} -> {len(stub.hits())}")
         cases = {r: F.cad_completed(r) for r in (main, side, ijara, conv)}
         for r in (main, side, ijara, conv):
             F.build_tree(r)
+        hits_pre = len(stub.hits())
+        with F.db("decision") as db:
+            db.execute("UPDATE sharia_reviews SET pricing_id = pricing_id + 1000000 WHERE application_reference = ?",
+                       (main,))
+        st, b = purchase(main, fm)
+        with F.db("decision") as db:
+            db.execute("UPDATE sharia_reviews SET pricing_id = pricing_id - 1000000 WHERE application_reference = ?",
+                       (main,))
+        check("[T2] a purchase on a review that is not APPROVED (a pin moved, planted): 409 SHARIA_REVIEW_STALE, and "
+              "nothing reached the broker", st == 409 and "SHARIA_REVIEW_STALE" in msg(b)
+              and len(stub.hits()) == hits_pre, f"{st} {msg(b)[:240]}; hits {hits_pre} -> {len(stub.hits())}")
 
         print("\n-- [T2] the money waits for the sale --")
         st, b = F.limit_release(cases[main])
@@ -268,6 +282,13 @@ def run():
         check("[T2] an identical re-delivery is a replay: nothing new lands",
               st == 200 and len(steps(tid)) == n_steps
               and all(x.get("outcome") == "REPLAY" for x in b.get("landed") or []), f"{st} {msg(b)[:300]}")
+        stub.set("fine")
+        st, b = fetch(tid)
+        stub.set("normal")
+        check("[T2] a re-delivery of the same content at a finer precision than the step keeps (sub-millisecond time, "
+              "a seventh decimal) is a replay too, never a difference made by storage",
+              st == 200 and b.get("status") == "OWNED" and len(steps(tid)) == n_steps and (b.get("landed") or [])
+              and all(x.get("outcome") == "REPLAY" for x in b.get("landed") or []), f"{st} {msg(b)[:300]}")
 
         print("\n-- [T2] the sale --")
         st, b = sale(tid, early, actor=OPS)
@@ -312,6 +333,15 @@ def run():
         st, b = F.release_drawdown(did)
         check("[T2] a drawdown release before the sale: 409 MURABAHA_SALE_NOT_COMPLETED",
               st == 409 and "MURABAHA_SALE_NOT_COMPLETED" in msg(b), f"{st} {msg(b)[:300]}")
+        with F.db("decision") as db:
+            db.execute("UPDATE sharia_reviews SET pricing_id = pricing_id + 1000000 WHERE application_reference = ?",
+                       (main,))
+        st, b = sale(tid, good)
+        with F.db("decision") as db:
+            db.execute("UPDATE sharia_reviews SET pricing_id = pricing_id - 1000000 WHERE application_reference = ?",
+                       (main,))
+        check("[T2] a sale on a review that is not APPROVED (a pin moved, planted): 409 SHARIA_REVIEW_STALE",
+              st == 409 and "SHARIA_REVIEW_STALE" in msg(b), f"{st} {msg(b)[:240]}")
         priced = next(f for f in (F.risk_summary(main).get("pricing") or {}).get("detail", {}).get("islamic", {})
                       .get("facilities", []) if f.get("reference") == fm)
         st, b = sale(tid, good)
@@ -338,6 +368,13 @@ def run():
               and all(p.get("met") is True and p.get("source") for p in fv.get("preconditions") or []), msg(v)[:400])
         check("[T2] a conventional deal's read is NOT_APPLICABLE", view(conv).get("status") == "NOT_APPLICABLE",
               msg(view(conv))[:200])
+        stub.set("differ")
+        st, b = fetch(tid)
+        stub.set("normal")
+        check("[T2] a differing re-delivery after the sale is recorded (CONFIRMATION_DIFFERS) and the trade stays SOLD",
+              st == 200 and b.get("status") == "SOLD" and trade(tid).get("status") == "SOLD"
+              and "CONFIRMATION_DIFFERS" in steps(tid)
+              and any(x.get("outcome") == "DIFFERS" for x in b.get("landed") or []), f"{st} {msg(b)[:300]}")
 
         print("\n-- [T2] the broker misbehaves --")
         stub.set("slow")

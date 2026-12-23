@@ -170,6 +170,22 @@ def run():
         check("[T3] ...and its re-review before a DECIDED decision is 409 SHARIA_REREVIEW_BEFORE_DECISION naming the "
               "send-back", st == 409 and "SHARIA_REREVIEW_BEFORE_DECISION" in msg(b) and "send-back" in msg(b),
               f"{st} {msg(b)[:300]}")
+        with F.db("decision") as db:
+            pin1 = db.execute("SELECT concession_fingerprint FROM sharia_reviews WHERE application_reference = ? "
+                              "ORDER BY round_no DESC LIMIT 1", (undecided,)).fetchone()
+        st_sb, b_sb = F.send_back(undecided, "CREDIT_PROPOSAL")
+        v_sb = F.verdict(undecided)
+        check("[T3] ...the send-back it names, to before the stage, voids the STALE round (NOT_CONVENED, voidedRound)",
+              st_sb == 200 and v_sb.get("status") == "NOT_CONVENED" and (v_sb.get("voidedRound") or {}).get("roundNo"),
+              f"send-back {st_sb} {msg(b_sb)[:200]}; {msg(v_sb)[:300]}")
+        v_re = F.approve_board(undecided)
+        with F.db("decision") as db:
+            pin2 = db.execute("SELECT concession_fingerprint, round_no FROM sharia_reviews WHERE application_reference = ? "
+                              "ORDER BY round_no DESC LIMIT 1", (undecided,)).fetchone()
+        check("[T3] ...and the board re-convened on the workflow reaches APPROVED on fresh pins: the new round's "
+              "concession pin covers the approved concession (it differs from the voided round's)",
+              v_re.get("status") == "APPROVED" and pin2 is not None and pin2[0] and pin1 is not None
+              and pin2[0] != pin1[0], f"{msg(v_re)[:300]}; {pin1} -> {pin2}")
 
         print("\n-- [T3] an amendment of a Murabaha facility --")
         st, a1 = propose(main, fm, 18)
@@ -363,6 +379,7 @@ def run():
 
         print("\n-- [T3] a week-3 row that pinned no concessions --")
         w3 = decided_deal("RereviewWeek3")
+        before[w3] = figures(w3)   # before every Sharia act on it: the planted NULL pin and the concession
         with F.db("decision") as db:
             db.execute("UPDATE sharia_reviews SET concession_fingerprint = NULL WHERE application_reference = ?", (w3,))
         check("[T3] a week-3 row (no concession pin, planted) reads APPROVED while no concession is approved after it",
@@ -371,7 +388,6 @@ def run():
         v = F.verdict(w3)
         check("[T3] ...and STALE once one is approved after it was convened",
               v.get("status") == "STALE" and "pinned no concessions" in msg(v), msg(v)[:300])
-        before[w3] = figures(w3)
 
         print("\n-- [T3] the figures of record --")
         check("[T3] the rating, pricing and capital rows of every deal are byte-identical across every Sharia act",

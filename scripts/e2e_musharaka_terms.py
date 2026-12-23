@@ -142,6 +142,8 @@ def run():
               json.dumps(v)[:300])
         check("[T6] the stored pin with no confirmed term equals sharia-fingerprint/2 recomputed here from the envelope",
               stored_fingerprint(mus) == expected_fingerprint(mus), f"{stored_fingerprint(mus)} vs {expected_fingerprint(mus)}")
+        check("[T6] ...and so does the service's live fingerprint with no confirmed term",
+              F.verdict(mus).get("currentStructureFingerprint") == expected_fingerprint(mus), "")
         v2 = F.approve_board(mus2)
         check("[T6] ...and on the second Musharaka deal", v2.get("status") == "APPROVED"
               and stored_fingerprint(mus2) == expected_fingerprint(mus2), json.dumps(v2)[:200])
@@ -242,6 +244,9 @@ def run():
               "differs from it",
               stored_fingerprint(mus) == expected_fingerprint(mus)
               and expected_fingerprint(mus, live_terms) != stored_fingerprint(mus), "")
+        check("[T6] ...and the service's live fingerprint IS that /3 recomputed here over the confirmed term (not just "
+              "any value other than the /2)", v.get("currentStructureFingerprint") == expected_fingerprint(mus, live_terms),
+              f"{v.get('currentStructureFingerprint')} vs {expected_fingerprint(mus, live_terms)}")
         st, rb = F.route(mus)
         check("[T6] ...so routing the deal is 409 SHARIA_REVIEW_STALE", st == 409 and "SHARIA_REVIEW_STALE" in msg(rb),
               f"{st} {msg(rb)[:200]}")

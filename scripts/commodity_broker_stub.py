@@ -14,6 +14,8 @@ in decision-service (`/api/commodity-murabaha`) can be driven end to end. Its da
                                     reject           POST /orders answers REJECTED
                                     differ           the purchase confirmation re-delivered with another time and
                                                      certificate (a differing re-delivery)
+                                    fine             the normal answer at a finer precision than a landed step keeps
+                                                     (sub-millisecond time, a seventh decimal): the same content
                                     no_ownership     the purchase confirmation only
                                     future_ownership ownership stated one day after now
                                     wrong_amount     both confirmations at the order's amount + 1
@@ -166,6 +168,11 @@ class Stub:
                  "certificateRef": "WR-" + o["brokerOrderRef"], "owner": "THE BANK (illustrative buyer)"}
         if mode == "eicar":
             owner = dict(owner, owner=EICAR)
+        if mode == "fine":
+            def finer(c):
+                return dict(c, at=c["at"].replace("Z", ".000000400Z"), quantity=c["quantity"] + ".0000001",
+                            price=str(c["price"]) + ("0000001" if "." in str(c["price"]) else ".0000001"))
+            purchase, owner = finer(purchase), finer(owner)
         confs = [purchase] if mode == "no_ownership" else [purchase, owner]
         return {"brokerOrderRef": o["brokerOrderRef"], "clientOrderId": o["clientOrderId"], "confirmations": confs}
 

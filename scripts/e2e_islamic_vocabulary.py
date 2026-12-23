@@ -228,8 +228,10 @@ def run():
         st_v, b_v = g("GET", f"/decision/api/sharia/{ref2}", actor="credit.ops")
         st_c, b_c = convene(ref2)
         st_r, b_r = route(ref2)
-        check("[T1b] with config stopped, the aliased deal's verdict and convene are 502 FACILITY_VOCABULARY_UNAVAILABLE, "
-              "and its routing 502 — never read as conventional",
+        # Routing reads the DOA_MATRIX from config before the Sharia gate, so its 502 is not the vocabulary's: it only
+        # shows that nothing routes with config down. The classification's strictness is the verdict / convene half.
+        check("[T1b] with config stopped, the aliased deal's verdict and convene are 502 FACILITY_VOCABULARY_UNAVAILABLE "
+              "(never read as conventional), and nothing routes (502)",
               st_v == 502 and "FACILITY_VOCABULARY_UNAVAILABLE" in msg(b_v) and st_c == 502
               and "FACILITY_VOCABULARY_UNAVAILABLE" in msg(b_c) and st_r == 502,
               f"{st_v} {msg(b_v)[:200]}; {st_c} {msg(b_c)[:200]}; {st_r} {msg(b_r)[:200]}")

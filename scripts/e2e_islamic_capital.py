@@ -156,7 +156,13 @@ def run():
         F.rate_and_capital(mixed)
         deals = (conv1, conv2, mur, ija, mus, multi, ija2, mixed)
         before = {r: stored_capital(r) for r in deals}
+        priced = (conv1, mur, ija, mus)
+        for r in priced:
+            F.price_accept(r)
         rp_before = {r: rating_pricing(r) for r in deals}
+        check("[T5] four deals (a conventional, a Murabaha, an Ijara and a Musharaka) carry a price of record before any "
+              "block is signed, so the pricing half of the unchanged check below compares real rows",
+              all(json.loads(rp_before[r])["pricing"]["id"] is not None for r in priced), "")
         check("[T5] with no block, every deal (Islamic, conventional and mixed) is capitalised as before (no trace.islamic)",
               all(before[r].get("rwa") is not None and "islamic" not in (before[r].get("trace") or {}) for r in deals),
               json.dumps({r: (before[r].get("trace") or {}).get("islamic") for r in deals})[:300])

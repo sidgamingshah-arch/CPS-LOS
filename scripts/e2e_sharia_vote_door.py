@@ -40,6 +40,9 @@ def gate(ref, stage="SHARIA_REVIEW"):
     return gv if st == 200 and isinstance(gv, dict) else {}
 
 
+AI_SCHOLAR = "ai.sharia-scholar.e2e"
+
+
 def approvers(ref, stage="SHARIA_REVIEW"):
     return [a.get("approver") for a in gate(ref, stage).get("recordedApprovals") or []]
 
@@ -54,6 +57,8 @@ def run():
     try:
         F.setup()
         F.seed_actor(AI_AGENT, "An AI drafting agent (e2e)", ["AI_AGENT"])
+        # A non-person that DOES hold SHARIA_BOARD: only the principal-kind check can refuse it, not the role check.
+        F.seed_actor(AI_SCHOLAR, "An AI agent holding SHARIA_BOARD (e2e)", ["AI_AGENT", "SHARIA_BOARD"])
         for svc in ("decision", "workflow"):
             H.call(stack.url(svc), "POST", "/api/governance/rbac/cache/invalidate", actor="config.admin")
         F.sign_islamic_packs()
@@ -79,9 +84,14 @@ def run():
         check("[T1a] the listed recorder without onBehalfOf is 400", st == 400 and "onBehalfOf" in msg(b),
               f"{st} {msg(b)[:200]}")
         st, b = rec(ref, F.RECORDER, dict(body, onBehalfOf="system.e2e"))
-        check("[T1a] on behalf of a non-person it is 403", st == 403, f"{st} {msg(b)[:200]}")
+        check("[T1a] on behalf of a non-person it is 403 by the principal-kind check ('is not a person')",
+              st == 403 and "is not a person" in msg(b), f"{st} {msg(b)[:200]}")
         st, b = rec(ref, F.RECORDER, dict(body, onBehalfOf=AI_AGENT))
-        check("[T1a] on behalf of an AI agent it is 403", st == 403, f"{st} {msg(b)[:200]}")
+        check("[T1a] on behalf of an AI agent it is 403 by the principal-kind check ('is not a person')",
+              st == 403 and "is not a person" in msg(b), f"{st} {msg(b)[:200]}")
+        st, b = rec(ref, F.RECORDER, dict(body, onBehalfOf=AI_SCHOLAR))
+        check("[T1a] on behalf of an AI agent that HOLDS SHARIA_BOARD it is still 403 'is not a person' (the role "
+              "check cannot be what refuses it)", st == 403 and "is not a person" in msg(b), f"{st} {msg(b)[:200]}")
         st, b = rec(ref, F.RECORDER, dict(body, onBehalfOf="credit.officer"))
         check("[T1a] on behalf of a person without SHARIA_BOARD it is 403 (sharia-board-vote, checked on the scholar)",
               st == 403 and "sharia-board-vote" in msg(b), f"{st} {msg(b)[:200]}")

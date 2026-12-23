@@ -364,7 +364,7 @@ def run():
         fref = next((f.get("reference") for f in (g("GET", f"/origination/api/applications/{main_ref}/facilities")[1]
                                                     or []) if isinstance(f, dict)), None)
         st, b = g("POST", f"/decision/api/amendments/{main_ref}/propose",
-                  {"facilityRef": fref, "newAmount": 13_000_000, "reason": "increase"}, actor="rm.user")
+                  {"facilityRef": fref, "newTenorMonths": 30, "reason": "Theme T3 e2e: tenor"}, actor="rm.user")
         st2, b2 = (0, None)
         for approver in ("credit.officer", "credit.head", "cro"):
             st2, b2 = g("POST", f"/decision/api/amendments/{(b or {}).get('id')}/approve", {"comment": "T3"},
@@ -372,12 +372,11 @@ def run():
             if st2 != 403:
                 break
         st3, av = g("GET", f"/decision/api/sharia/{main_ref}/amendments/{(b or {}).get('id')}", actor="credit.ops")
-        # A 12M increase is committee-class, refused before the Sharia gate (COMMITTEE_CLASS_AMENDMENT); the Sharia
-        # gate's own 409 on an approvable amendment is e2e_sharia_rereview's.
+        # A tenor change is not committee-class, so the approval's 409 is the Sharia gate's own.
         check("[T3] an amendment touching the Murabaha facility proposes; it reads SHARIA_AMENDMENT_REVIEW_REQUIRED "
-              "and its approval is 409 (the board reviews it first)",
+              "and its approval is 409 SHARIA_AMENDMENT_REVIEW_REQUIRED (the board reviews it first)",
               st == 200 and st2 == 409 and st3 == 200 and (av or {}).get("refusal") == "SHARIA_AMENDMENT_REVIEW_REQUIRED"
-              and ("SHARIA_AMENDMENT_REVIEW_REQUIRED" in msg(b2) or "COMMITTEE_CLASS_AMENDMENT" in msg(b2)),
+              and "SHARIA_AMENDMENT_REVIEW_REQUIRED" in msg(b2),
               f"{st} {msg(b)[:200]}; {st2} {msg(b2)[:200]}; {st3} {msg(av)[:200]}")
         g("POST", f"/decision/api/amendments/{(b or {}).get('id')}/reject", {"reason": "e2e: not pursued"}, actor="cro")
 
