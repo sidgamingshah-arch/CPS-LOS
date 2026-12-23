@@ -5,22 +5,29 @@ Theme S F4 — one invalidate reaches every instance of the service (docs/DEPLOY
 Behind a load balancer `POST …/cache/invalidate` reaches ONE task. helix-common `ClusterCacheInvalidation` carries it
 to the service's OTHER instances over PostgreSQL LISTEN / NOTIFY. This suite boots a private PostgreSQL 16 cluster,
 config-service and TWO decision-service instances (A and B, HELIX_RBAC_CACHE_TTL_SECONDS=600 so the TTL cannot be what
-makes B fresh) and proves:
+makes B fresh; the CONTROLs are read more than 6 s after B's own read, past the 5 s default TTL, so they prove the 600 s
+override is in effect) and proves:
 
   1  both instances report cacheInvalidation mode LISTEN_NOTIFY, listening, the five caches
-  2  an ACTOR_ROLE grant approved through maker-checker; CONTROL: B still answers the stale roles; A's invalidate makes
-     B fresh within 5 s; one invalidate on A is exactly one notice (B received +1, A +0: nothing is re-published)
+  2  an ACTOR_ROLE grant approved through maker-checker; CONTROL: 6 s after B's read B still answers the stale roles;
+     A's invalidate makes B fresh within 5 s; one invalidate on A is exactly one notice (B received +1, A +0: nothing
+     is re-published)
   3  each of the other four endpoints on A raises B's applied[cache]
-  4  a config-service invalidate does not reach decision B (same service only)
-  5  pg_terminate_backend of B's listener; a role change and A's invalidate while B is down; B reconnects,
-     lastResyncAt moves and B is fresh
+  4  a config-service invalidate does not reach decision B (same service only); POSITIVE CONTROL: a psql LISTEN on the
+     channel saw config-service's notices, so B's flat counter is its filter, not a notice never sent
+  5  pg_terminate_backend of B's listener; a role change and A's invalidate while B is down; CONTROL: 6 s after B's read
+     B is still stale and still away; B reconnects, lastResyncAt moves, every cache's applied rises and B is fresh
   6  no ERROR line in A's or B's log
-  7  SQLite: a decision-service with HELIX_DB unset has no cacheInvalidation key and an unchanged invalidate body
+  7  a resync EXPIRES, never DROPS: covenant-intel disabled, a stage-bound template and a known actor read on B;
+     config-service STOPPED; B's listener terminated; B reconnects and resyncs; B still refuses covenant-intel, still
+     holds the template and still authorises the actor (each refresh failed and served the last copy, logged at WARN)
+  8  SQLite: a decision-service with HELIX_DB unset has no cacheInvalidation key and an unchanged invalidate body
 
 Private services on OS-assigned ports only. Without PostgreSQL binaries it SKIPS with a NOTE (exit 0).
 Run: python3 scripts/e2e_cache_invalidation_bus.py   (needs mvn -DskipTests clean package; PostgreSQL 16) ~3 min.
 """
 import os
+import re
 import subprocess
 import sys
 import time
@@ -83,6 +90,52 @@ def bus_pids(pg):
     return {r[0] for r in pg.rows(f"select pid from pg_stat_activity where application_name = '{BUS_APP}'")}
 
 
+class ChannelListener:
+    """A psql session LISTENing on the bus channel: what it was sent is printed after its next command."""
+
+    def __init__(self, pg):
+        exe = os.path.join(pg.bin, "psql") if os.path.exists(os.path.join(pg.bin, "psql")) else "psql"
+        self.p = subprocess.Popen([exe, "-h", "127.0.0.1", "-p", str(pg.port), "-U", pg.user, "-d", pg.database,
+                                   "-X", "-q", "-tA"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                  stderr=subprocess.STDOUT, text=True)
+        self.p.stdin.write("LISTEN helix_cache_invalidate;\nSELECT 'listening';\n")
+        self.p.stdin.flush()
+        self.ready = self.p.stdout.readline().strip() == "listening"
+
+    def payloads(self):
+        out, _ = self.p.communicate("SELECT 'done';\n\\q\n", timeout=20)
+        return re.findall(r'Asynchronous notification "helix_cache_invalidate" with payload "([^"]*)"', out or "")
+
+
+def log_lines(path):
+    with open(path, encoding="utf-8", errors="replace") as fh:
+        return fh.readlines()
+
+
+def extract_covenants(base):
+    return call(base, "POST", f"/api/covenants/intel/BUSPROBE-{SUF}/extract",
+                {"text": "The borrower shall maintain a DSCR of at least 1.25x, tested annually."},
+                actor="credit.officer")
+
+
+def capability_refused(res):
+    st, body = res
+    return st == 403 and "'covenant-intel' is disabled" in str(body)
+
+
+def stage_bound(base, key):
+    st, body = call(base, "GET", "/api/notifications/stage-bindings")
+    return st == 200 and any((b or {}).get("templateKey") == key for b in (body or []))
+
+
+def approve(cfg, master, key, payload):
+    st, rec = call(cfg, "POST", f"/api/masters/{master}", {"recordKey": key, "jurisdiction": None, "payload": payload},
+                   actor="config.admin")
+    assert st == 200, f"propose {master} {key}: {st} {rec}"
+    st, ok = call(cfg, "POST", f"/api/masters/records/{rec['id']}/approve", actor="config.checker")
+    assert st == 200, f"approve {master} {key}: {st} {ok}"
+
+
 def error_lines(path):
     try:
         with open(path, encoding="utf-8", errors="replace") as fh:
@@ -106,7 +159,7 @@ try:
     b_port = H.free_port()
     b_env = stack._env("decision")
     b_env["SERVER_PORT"] = str(b_port)
-    b_env["HELIX_CACHE_INVALIDATION_RECONNECT_INITIAL_MS"] = "6000"
+    b_env["HELIX_CACHE_INVALIDATION_RECONNECT_INITIAL_MS"] = "9000"  # longer than a 6 s control: still away at it
     b_env["HELIX_CACHE_INVALIDATION_PROBE_MS"] = "2000"
     b_env["HELIX_CACHE_INVALIDATION_PROBE_TIMEOUT_SECONDS"] = "3"
     b_log = os.path.join(stack.log_dir, "decision-b.log")
@@ -138,10 +191,11 @@ try:
     probe = f"bus.probe{SUF}"
     check("before the grant both instances know no roles for the probe", roles(A, probe) == [] and roles(B, probe) == [],
           f"A {roles(A, probe)} B {roles(B, probe)}")
+    t_read = time.time()
     grant(CFG, probe, ["CREDIT_OPS"])
-    time.sleep(1.5)
-    check("CONTROL: after the approval B still answers the STALE roles (its 600 s snapshot)", roles(B, probe) == [],
-          str(roles(B, probe)))
+    time.sleep(max(0.0, t_read + 6.5 - time.time()))
+    check(f"CONTROL: {time.time() - t_read:.1f} s after B's read (past the 5 s default TTL) B still answers the STALE "
+          "roles: its 600 s TTL is in effect", roles(B, probe) == [], str(roles(B, probe)))
     ra0, rb0 = bus(A)["received"], bus(B)["received"]
     st, body = call(A, "POST", "/api/governance/rbac/cache/invalidate")
     check("A's invalidate answers its unchanged body", st == 200 and body == {"invalidated": True,
@@ -172,10 +226,16 @@ try:
     check("config-service runs the bus too, with the two caches it serves",
           bool(s_cfg) and sorted(s_cfg.get("caches") or []) == ["llm-config", "notification-templates"], str(s_cfg))
     rb2 = bus(B)["received"]
+    lsn = ChannelListener(pg)
+    check("POSITIVE CONTROL: a psql session LISTENs on helix_cache_invalidate", lsn.ready)
     for path in ("/api/governance/llm/cache/invalidate", "/api/notifications/template-cache/invalidate"):
         st, _ = call(CFG, "POST", path)
         check(f"config-service {path} answers 200", st == 200)
     time.sleep(2.5)
+    seen = lsn.payloads()
+    sent = sorted(x.split("|")[1] for x in seen if x.startswith("config-service|"))
+    check("POSITIVE CONTROL: the channel carried config-service's two notices (config-service|llm-config|…, "
+          "config-service|notification-templates|…)", sent == ["llm-config", "notification-templates"], str(seen))
     check("decision B received nothing from config-service's invalidates (same service only)",
           bus(B)["received"] == rb2, f"{rb2} -> {bus(B)['received']}")
 
@@ -187,15 +247,21 @@ try:
     down = wait_for(lambda: bus(B)["listening"] is False, timeout=5.0)
     check("B reports listening false", bool(down), str(bus(B)))
     probe2 = f"bus.probe2{SUF}"
+    applied0 = dict(bus(B)["applied"])
+    t_read2 = time.time()
     check("B knows no roles for a second probe (warms its snapshot)", roles(B, probe2) == [], str(roles(B, probe2)))
     grant(CFG, probe2, ["CREDIT_OPS"])
     call(A, "POST", "/api/governance/rbac/cache/invalidate")
-    time.sleep(1.0)
-    check("CONTROL: while B is away it is still stale for the second probe", roles(B, probe2) == [] and
-          bus(B)["listening"] is False, f"{roles(B, probe2)} {bus(B)}")
+    time.sleep(max(0.0, t_read2 + 6.5 - time.time()))
+    check(f"CONTROL: {time.time() - t_read2:.1f} s after B's read (past the 5 s default TTL), while B is away, it is "
+          "still stale for the second probe", roles(B, probe2) == [] and bus(B)["listening"] is False,
+          f"{roles(B, probe2)} {bus(B)}")
     back = wait_for(lambda: bus(B)["listening"] and bus(B).get("lastResyncAt") != resync0 and bus(B), timeout=30)
     check("B reconnects, counts the reconnect and records lastResyncAt", bool(back)
           and back["reconnects"] > rc0 and back.get("lastResyncAt") not in (None, resync0), str(back))
+    check("the resync ran every cache's handler: applied rose for each of the five caches",
+          bool(back) and all((back.get("applied") or {}).get(c, 0) > applied0.get(c, 0) for c in CACHES),
+          f"{applied0} -> {(back or {}).get('applied')}")
     check("after the resync B is fresh for the second probe", roles(B, probe2) == ["CREDIT_OPS"], str(roles(B, probe2)))
     check("B holds one listener connection again", len(bus_pids(pg) - a_pids) == 1, str(bus_pids(pg)))
 
@@ -212,7 +278,7 @@ try:
     finally:
         os.kill(int(b_pid), 18)  # SIGCONT, then end the frozen backend
         pg.rows(f"select pg_terminate_backend({b_pid})")
-    back2 = wait_for(lambda: bus(B)["listening"] and len(bus_pids(pg) - a_pids - {b_pid}) == 1, timeout=30)
+    back2 = wait_for(lambda: bus(B)["listening"] and len(bus_pids(pg) - a_pids - {b_pid}) == 1, timeout=45)
     check("B listens again on a new connection", bool(back2), str(bus(B)))
 
     section("6. no ERROR line in either decision log")
@@ -222,6 +288,53 @@ try:
     warns = [ln for ln in open(b_log, encoding="utf-8", errors="replace") if "Cache invalidation bus" in ln
              and " WARN " in ln]
     check("B logged the lost connection at WARN", bool(warns))
+
+    section("7. a resync EXPIRES, never DROPS: config-service down across B's reconnect")
+    tpl = f"BUS_PROBE_{SUF}"
+    approve(CFG, "AI_GOVERNANCE", "covenant-intel", {"enabled": False, "description": "switched off by the cache-bus e2e"})
+    approve(CFG, "EMAIL_TEMPLATE", tpl, {"subject": "Bus probe", "body": "Bus probe {{reference}}",
+                                         "stage": f"BUS_STAGE_{SUF}"})
+    for path in ("/api/governance/ai/cache/invalidate", "/api/notifications/template-cache/invalidate"):
+        call(A, "POST", path)
+    check("B refuses covenant-intel after the governed switch-off (403, disabled)",
+          bool(wait_for(lambda: capability_refused(extract_covenants(B)), timeout=10)), str(extract_covenants(B)))
+    check("B holds the stage-bound probe template", bool(wait_for(lambda: stage_bound(B, tpl), timeout=10)))
+    check("B authorises the known actor (its roles)", roles(B, probe) == ["CREDIT_OPS"], str(roles(B, probe)))
+    cfg_proc = next(p for name, p in stack.procs if name == "config")
+    cfg_proc.terminate()
+    cfg_proc.wait(timeout=30)
+    check("config-service is STOPPED (no answer on its port)", call(CFG, "GET", "/actuator/health")[0] != 200)
+    mark = len(log_lines(b_log))
+    resync1 = bus(B).get("lastResyncAt")
+    applied1 = dict(bus(B)["applied"])
+    pids = bus_pids(pg) - a_pids
+    pg.rows(f"select pg_terminate_backend(pid) from pg_stat_activity where pid in ({','.join(pids) or '0'})")
+    back3 = wait_for(lambda: bus(B)["listening"] and bus(B).get("lastResyncAt") != resync1 and bus(B), timeout=45)
+    check("B reconnects and resyncs while config-service is down (lastResyncAt moves, applied rises for every cache)",
+          bool(back3) and all((back3.get("applied") or {}).get(c, 0) > applied1.get(c, 0) for c in CACHES),
+          f"{applied1} -> {(back3 or {}).get('applied')}")
+    check("after the resync B STILL authorises the known actor (the directory is served stale, not refused by the "
+          "posture)", roles(B, probe) == ["CREDIT_OPS"], str(roles(B, probe)))
+    check("after the resync B STILL refuses covenant-intel (a disabled capability stays disabled, never fail-open)",
+          capability_refused(extract_covenants(B)), str(extract_covenants(B)))
+    check("after the resync B STILL holds the stage-bound template (never an empty template list)",
+          stage_bound(B, tpl))
+    after = log_lines(b_log)[mark:]
+
+    def warned(text):
+        return any(" WARN " in ln and text in ln for ln in after)
+    check("the resync forced a refresh of B's 600 s directory, which failed and served the last copy (WARN 'ACTOR_ROLE "
+          "refresh failed … serving stale snapshot')", warned("ACTOR_ROLE refresh failed"), "".join(after[-20:]))
+    check("…and of AI_GOVERNANCE (WARN 'AI_GOVERNANCE refresh failed … serving stale snapshot')",
+          warned("AI_GOVERNANCE refresh failed"))
+    check("…and of EMAIL_TEMPLATE (WARN 'EMAIL_TEMPLATE refresh failed … serving stale')",
+          warned("EMAIL_TEMPLATE refresh failed"))
+    dropped = [ln for ln in after if any(f"{m} fetch failed and no snapshot" in ln
+                                         for m in ("ACTOR_ROLE", "AI_GOVERNANCE", "EMAIL_TEMPLATE"))]
+    check("no probed read found its cache dropped ('<master> fetch failed and no snapshot …' never logged)",
+          not dropped, "".join(dropped)[:600])
+    check("the cache bus logged nothing at ERROR across the outage",
+          not any(" ERROR " in ln and "Cache invalidation bus" in ln for ln in after))
 finally:
     for p in procs:
         p.terminate()
@@ -235,7 +348,7 @@ finally:
         pg.stop()
 
 try:
-    section("7. SQLite: no bus, unchanged bodies")
+    section("8. SQLite: no bus, unchanged bodies")
     sq = H.Stack(["decision"], {}, "s4bussqlite")
     sq.start()
     D = sq.url("decision")

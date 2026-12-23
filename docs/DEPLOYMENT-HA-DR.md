@@ -279,7 +279,7 @@ Run the drill quarterly; record the time from crash to the first successful writ
 | RATING_PD_MAP coverage scan | risk | once at startup | SAFE: read-only; each instance reports its own scan |
 | PD calibration / DoA matrix health | config | once at startup | SAFE: read-only warnings |
 | seeders and backfills | config, counterparty | at startup | SAFE: `StartupSerialiser` (`<service>.startup`) |
-| cache invalidation bus listener (Theme S F4) | every data service, PostgreSQL only | continuous (one daemon thread, `helix.cache.invalidation.bus`) | SAFE: one per JVM by design, on its own non-pooled connection (`application_name` `helix-cache-bus:<service>`); it only drops caches, never writes; a lost connection reconnects with backoff (WARN) and drops every registered cache once |
+| cache invalidation bus listener (Theme S F4) | every data service, PostgreSQL only | continuous (one daemon thread, `helix.cache.invalidation.bus`) | SAFE: one per JVM by design, on its own non-pooled connection (`application_name` `helix-cache-bus:<service>`); it only invalidates caches, never writes; a received notice runs that cache's own invalidate, and after every (re)LISTEN it EXPIRES every registered cache once, never drops it (the next read refreshes; a refresh that fails serves the last copy exactly as a lapsed TTL does, so a reconnect during a config-service outage never fails a disabled AI capability open, refuses a known actor or loses a held template); a lost connection reconnects with backoff (WARN), and the backoff is reset only once the new connection has answered its first probe |
 | EOD batch | limit | on demand (API) | SAFE: one `lockAll` over EVERY `limit-tree` key (ENG-04) — it waits for in-flight writes on any tree and single-tree writes wait for it; one global order, so it never deadlocks with them; a tree created after its key projection joins the next run |
 | escalation sweeps, CRILC, exports | decision, portfolio | on demand (API) | SAFE: idempotent per day under the export keys |
 
@@ -300,7 +300,7 @@ Run the drill quarterly; record the time from crash to the first successful writ
 
   | State | Class | TTL property (default) | Invalidate path | Verdict |
   |---|---|---|---|---|
-  | ACTOR_ROLE directory (roles, principal kind, posture) | helix-common `ActorDirectory` | `helix.rbac.cache-ttl-seconds` (5 s); posture `helix.rbac.posture-cache-ttl-seconds` (5 s) | `POST /api/governance/rbac/cache/invalidate` (cache `rbac`) | BUS (TTL-BOUNDED if a notice is lost: the listener resyncs every cache on reconnect) |
+  | ACTOR_ROLE directory (roles, principal kind, posture) | helix-common `ActorDirectory` | `helix.rbac.cache-ttl-seconds` (5 s); posture `helix.rbac.posture-cache-ttl-seconds` (5 s) | `POST /api/governance/rbac/cache/invalidate` (cache `rbac`) | BUS (TTL-BOUNDED if a notice is lost: the listener expires every cache on reconnect, keeping the last copy) |
   | AI_GOVERNANCE capability controls | helix-common `AiGovernanceClient` | `helix.ai-governance.cache-ttl-seconds` (5 s) | `POST /api/governance/ai/cache/invalidate` (`ai-governance`) | BUS |
   | FACILITY_TYPE_REGISTRY vocabulary | helix-common `FacilityTypeResolver` | `helix.facility-types.cache-ttl-seconds` (60 s) | `POST /api/facility-types/cache/invalidate` (`facility-types`) | BUS |
   | LLM_CONFIG overlay + LLM_EGRESS_ALLOWLIST approvals | helix-common `LlmConfigClient`, `LlmEgressPolicy` | `helix.llm.config-cache-ttl-ms` (10 s) | `POST /api/governance/llm/cache/invalidate` (`llm-config`) | BUS |

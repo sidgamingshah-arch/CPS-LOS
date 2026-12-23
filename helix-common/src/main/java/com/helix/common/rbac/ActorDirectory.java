@@ -392,6 +392,23 @@ public class ActorDirectory {
         if (d != null) snapshot = new Snapshot(d.records, Instant.EPOCH);
     }
 
+    /**
+     * EXPIRE the directory, action-role and posture snapshots, keeping each, whatever
+     * {@code helix.rbac.invalidate-keeps-stale} says: the next lookup re-reads them, and a re-read that fails serves the
+     * last copy exactly as a lapsed TTL does. The cache bus's resync after a (re)LISTEN uses this — a reconnect is an
+     * infrastructure event, not a governed change, so it must never hand every actor to the posture alone the way a
+     * dropping {@link #invalidate()} does during an outage. A notice echoing an operator's invalidate still runs
+     * {@link #invalidate()}.
+     */
+    public void expire() {
+        Snapshot d = snapshot;
+        if (d != null) snapshot = new Snapshot(d.records, Instant.EPOCH);
+        Snapshot a = actionRoleSnapshot;
+        if (a != null) actionRoleSnapshot = new Snapshot(a.records, Instant.EPOCH);
+        Snapshot p = postureSnapshot;
+        if (p != null) postureSnapshot = new Snapshot(p.records, Instant.EPOCH);
+    }
+
     public void invalidate() {
         if (invalidateKeepsStale) {
             Snapshot d = snapshot;

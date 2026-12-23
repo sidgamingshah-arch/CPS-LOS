@@ -27,8 +27,10 @@ public class ActorRbacCacheController {
         this.directory = directory;
         this.serviceName = serviceName;
         this.bus = bus;
-        // A received notice runs the LOCAL invalidate only, never this endpoint (it is not re-published).
-        bus.register("rbac", directory::invalidate);
+        // A received notice runs the LOCAL invalidate only, never this endpoint (it is not re-published). A resync
+        // after a (re)LISTEN only EXPIRES the directory, whatever helix.rbac.invalidate-keeps-stale says: a refresh
+        // that fails keeps serving it, so a reconnect never hands every actor to the posture alone.
+        bus.register("rbac", directory::invalidate, directory::expire);
     }
 
     @PostMapping("/api/governance/rbac/cache/invalidate")
