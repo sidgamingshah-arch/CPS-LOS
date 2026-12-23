@@ -586,6 +586,9 @@ def section_f():
                   st2 == 200 and canon(strip_time(a)) == canon(strip_time(b)), f"{st2}")
             check(f"private {label}: an explicit IN-RBI still answers IN-RBI",
                   st3 == 200 and isinstance(c, dict) and c.get("jurisdiction") == "IN-RBI", f"{st3} {str(c)[:200]}")
+            if label == "DOA ladder":
+                check("private DOA ladder: the AE-CBUAE tiers differ from IN-RBI's (the comparison is not vacuous)",
+                      canon(a.get("tiers")) != canon(c.get("tiers")))
         # -- presentation currency
         for jur, country, over, want in [("BH-CBB", "BH", {}, "BHD"), ("BH-CBB", "BH", {"presentationCurrency": "usd"}, "USD"),
                                          ("AE-CBUAE", "AE", {}, "AED"), ("IN-RBI", "IN", {}, "INR")]:
@@ -712,7 +715,9 @@ def main():
     st, pr = gw("POST", f"/risk/api/risk/{ref}/pricing", actor="rm.user")
     must(st, pr, "shared pricing")
     before = shared_snapshot(ref)
-    check("the probe deal's reads answer", all(v[0] == 200 for k, v in before.items() if k != "routing preview"),
+    check("the probe deal's reads answer (rating with capital and pricing, status, routing preview, book, FX)",
+          all(v[0] == 200 for v in before.values()) and before["rating"][1].get("capital") is not None
+          and before["rating"][1].get("pricing") is not None,
           str({k: v[0] for k, v in before.items()}))
     only = set(filter(None, os.environ.get("HELIX_DD_SECTIONS", "").upper().split(",")))  # a developer's narrowing
     for name, fn in (("B", section_b), ("C", section_c), ("D", section_d), ("E", section_e), ("F", section_f)):
