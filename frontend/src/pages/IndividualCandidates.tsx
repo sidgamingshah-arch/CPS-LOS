@@ -36,10 +36,13 @@ function AbsorbForm({ cpId, cand, onDone }: { cpId: number; cand: any; onDone: (
   const [ref, setRef] = useState("");
   const [role, setRole] = useState<string>(cand.suggestedRole && roles.includes(cand.suggestedRole) ? cand.suggestedRole : roles[0] ?? "");
   const [designation, setDesignation] = useState<string>(cand.suggestedDesignation ?? "");
+  // a UBO_NODE candidate carries its own node; a PROMOTER holder absorbed as UBO names the PERSON node of the graph
+  const [nodeKey, setNodeKey] = useState<string>("");
+  const needsNode = role === "UBO" && !cand.uboNodeKey;
   const submit = () => run(() => individuals.absorb({
     counterpartyId: cpId, sourceKind: cand.sourceKind, sourceKey: cand.sourceKey, individualRef: ref.trim(), role,
     designation: role === "KEY_PERSON" ? designation : undefined,
-    uboNodeKey: role === "UBO" ? cand.uboNodeKey ?? undefined : undefined,
+    uboNodeKey: role === "UBO" ? (cand.uboNodeKey ?? (nodeKey.trim() || undefined)) : undefined,
     applicationRef: cand.applicationRef ?? undefined,
   }, actor), { success: (r: any) => `${r.individualRef} linked as ${(ROLE_WORDS[r.role] ?? r.role).toLowerCase()}`, conflict: (m: string) => m, onDone });
   return (
@@ -51,6 +54,11 @@ function AbsorbForm({ cpId, cand, onDone }: { cpId: number; cand: any; onDone: (
         <Field label="Role" required>
           <Select value={role} onChange={setRole} options={roles.map((r) => ({ code: r, label: ROLE_WORDS[r] ?? r }))} />
         </Field>
+        {needsNode && (
+          <Field label="UBO graph node" required hint="The PERSON node's key in the counterparty's current UBO graph">
+            <input value={nodeKey} onChange={(e) => setNodeKey(e.target.value)} />
+          </Field>
+        )}
         {role === "KEY_PERSON" && (
           <Field label="Designation" required>
             <CodeSelect domain="PERSON_TYPE" value={designation} onChange={setDesignation} placeholder="Choose…"
@@ -60,16 +68,18 @@ function AbsorbForm({ cpId, cand, onDone }: { cpId: number; cand: any; onDone: (
       </div>
       {cand.mayBeEntity && <Notice kind="info" title="This holder may be an entity">Absorb it only when the holder is a natural person.</Notice>}
       <div className="row">
-        <Button busy={busy} disabled={!ref.trim() || !role || (role === "KEY_PERSON" && !designation)} onClick={submit}>Link person</Button>
+        <Button busy={busy} disabled={!ref.trim() || !role || (role === "KEY_PERSON" && !designation) || (needsNode && !nodeKey.trim())} onClick={submit}>Link person</Button>
       </div>
       {refusal && <RefusalNotice message={refusal} />}
     </div>
   );
 }
 
-export default function IndividualCandidates({ cpId, onLinked }: { cpId: number; onLinked: () => void }) {
+export default function IndividualCandidates({ cpId, onLinked, readCount = 0 }:
+  { cpId: number; onLinked: () => void; readCount?: number }) {
   const { actor, roles } = useApp();
-  const list = useAsync<any>(() => individuals.candidates(cpId, actor), [cpId, actor]);
+  // readCount: the panel bumps it whenever a person is linked or a role ended elsewhere, so the list is read again
+  const list = useAsync<any>(() => individuals.candidates(cpId, actor), [cpId, actor, readCount]);
   const { run, busy, refusal } = useAction();
   const [open, setOpen] = useState<string | null>(null);
   const mayMaintain = (roles ?? []).some((r) => MAINTAIN_ROLES.includes(r));
@@ -117,7 +127,7 @@ export default function IndividualCandidates({ cpId, onLinked }: { cpId: number;
             its candidates are not stated</DegradedNotice>))}
         <DataTable id={`cp-candidates-${cpId}`} rows={rows} loading={list.loading} rowKey={(c: any) => c.sourceKey} columns={cols} minimal />
         {selected && <AbsorbForm key={selected.sourceKey} cpId={cpId} cand={selected}
-          onDone={() => { setOpen(null); list.reload(); onLinked(); }} />}
+          onDone={() => { setOpen(null); onLinked(); }} />}
         {refusal && <RefusalNotice message={refusal} />}
       </div>
     </Card>

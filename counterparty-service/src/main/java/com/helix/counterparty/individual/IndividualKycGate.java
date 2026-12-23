@@ -100,6 +100,32 @@ public class IndividualKycGate {
      * existing 409 when the active policy fails its schema.
      */
     public Verdict evaluate(Counterparty cp) {
+        return evaluate(cp, null);
+    }
+
+    /** The strict policy read, or the refusal it met (so a caller can read it before its own transaction). */
+    record PolicyRead(ConfigMasterClient.MasterRecordDto rec, ApiException failure) {
+    }
+
+    PolicyRead readPolicy() {
+        try {
+            return new PolicyRead(config.activeStrict(IndividualIdentityPolicySchema.TYPE,
+                    IndividualIdentityPolicySchema.RECORD_KEY), null);
+        } catch (ApiException e) {
+            return new PolicyRead(null, e);
+        }
+    }
+
+    private boolean hasPeople(Long counterpartyId) {
+        for (IndividualRole r : roles.findByCounterpartyIdOrderByIdAsc(counterpartyId)) if (r.isActive()) return true;
+        for (UboNode n : uboNodes.findByCounterpartyId(counterpartyId)) {
+            if ("PERSON".equalsIgnoreCase(n.getNodeType()) && n.isUbo()) return true;
+        }
+        return false;
+    }
+
+    /** As {@link #evaluate(Counterparty)}, with the policy already read by the caller (null: read it here). */
+    Verdict evaluate(Counterparty cp, PolicyRead pre) {
         List<IndividualRole> active = new ArrayList<>();
         for (IndividualRole r : roles.findByCounterpartyIdOrderByIdAsc(cp.getId())) if (r.isActive()) active.add(r);
         List<UboNode> personNodes = new ArrayList<>();
@@ -111,14 +137,13 @@ public class IndividualKycGate {
             return new Verdict(NOT_APPLICABLE, "NO_PEOPLE", cp.getJurisdiction(), null, null, List.of(), List.of(), false,
                     List.of("the counterparty has no linked person and no PERSON UBO node, so the people gate was not read"));
         }
-        ConfigMasterClient.MasterRecordDto rec;
-        try {
-            rec = config.activeStrict(IndividualIdentityPolicySchema.TYPE, IndividualIdentityPolicySchema.RECORD_KEY);
-        } catch (ApiException e) {
+        PolicyRead read = pre != null ? pre : readPolicy();
+        if (read.failure() != null) {
             throw new ApiException(HttpStatus.BAD_GATEWAY, "KYC_PEOPLE_GATE_UNAVAILABLE: the individuals policy could not be "
                     + "read, so whether " + cp.getReference() + "'s people must be verified before sign-off is not known; "
-                    + "the sign-off is refused until it can be read (" + e.getMessage() + ")");
+                    + "the sign-off is refused until it can be read (" + read.failure().getMessage() + ")");
         }
+        ConfigMasterClient.MasterRecordDto rec = read.rec();
         if (rec == null || rec.payload() == null) {
             return new Verdict(NOT_CONFIGURED, "NO_ACTIVE_POLICY", cp.getJurisdiction(), null, null, List.of(), List.of(),
                     false, List.of("no INDIVIDUAL_IDENTITY_POLICY record is active, so no people gate is configured"));
@@ -253,9 +278,14 @@ public class IndividualKycGate {
     public Map<String, Object> readiness(Long counterpartyId, String actor) {
         String who = register.requirePerson(actor, "reading a counterparty's KYC people readiness");
         register.requireIdentityDocumentReader(who, "reading a counterparty's KYC people readiness");
+        // the policy is read BEFORE the read transaction (review D2): a slow config-service must not hold the
+        // connection. Only when the counterparty has people, as the sign-off reads it; a person linked in between is
+        // read inside (pre == null), the rare case
+        Long cpId = register.counterparty(counterpartyId).getId();
+        PolicyRead pre = Boolean.TRUE.equals(tx.execute(s -> hasPeople(cpId))) ? readPolicy() : null;
         return tx.execute(s -> {
             Counterparty cp = register.counterparty(counterpartyId);
-            Verdict v = evaluate(cp);
+            Verdict v = evaluate(cp, pre);
             Map<String, Object> out = new LinkedHashMap<>();
             out.put("counterpartyId", cp.getId());
             out.put("counterpartyRef", cp.getReference());

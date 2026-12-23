@@ -15,6 +15,8 @@
  *      The suite chooses that file as Chromium does from its file dialog: a change event only when the selection
  *      differs from what the input already holds.
  *
+ *   R. People → a PROMOTER holder absorbed as UBO names the UBO graph node before 'Link person' sends; the individuals
+ *      policy unread is stated as not shown on the screening card, never as 'not configured'.
  *   S. People → the person's screening chip (the server's state, verbatim) and the connected-exposure card: a group in two
  *      currencies states its basis and Not stated (never a 0 or a sum), and the groups are shown apart.
  *
@@ -246,6 +248,57 @@ try {
       && /its candidates are not stated/.test(text), text.slice(0, 600));
     R.check("no write was sent", log.filter((r) => r.method !== "GET" && r.method !== "OPTIONS").length === 0,
       JSON.stringify(log.filter((r) => r.method !== "GET").map((r) => r.path)));
+    R.check("no page error", errors.length === 0, errors.join(" | "));
+    await context.close();
+  }
+
+  /* ================================================================== R. review fixes: holder → UBO node; policy unread */
+  R.section("R. People: a PROMOTER holder absorbed as UBO names its node; an unread policy is never 'not configured'");
+  {
+    const context = await browser.newContext({ viewport: { width: 1400, height: 950 } });
+    const log = await fakeGateway(context, (req) => {
+      if (req.path === "/counterparty/api/counterparties/10/individuals" && req.method === "GET") {
+        return { json: [{ roleId: 4, individualRef: IND, fullName: "Noor Ahmed", role: "KEY_PERSON", active: true, nationality: "BH",
+          idType: "CPR", nationalIdMasked: "******123", idv: { state: "VERIFIED" } }] };
+      }
+      if (req.path === "/config/api/masters/INDIVIDUAL_IDENTITY_POLICY/DEFAULT") {
+        return { status: 502, json: { status: 502, message: "config-service could not be read (harness)" } };
+      }
+      if (req.path === "/counterparty/api/individuals/kyc-readiness") return { json: { gate: "OFF", persons: [], uboNodes: [], blocked: false, reasons: [] } };
+      if (req.path === "/counterparty/api/individuals/candidates") {
+        return { json: { counterpartyId: 10, sources: [{ sourceKind: "PROFILE_SHAREHOLDER", state: "READ" }],
+          candidates: [{ sourceKind: "PROFILE_SHAREHOLDER", sourceKey: "a".repeat(64), name: "Faisal Holder", state: "OPEN",
+            detail: "PROMOTER shareholder (may be an entity)", suggestedRole: "UBO", allowedRoles: ["UBO", "KEY_PERSON"],
+            uboNodeKey: null, mayBeEntity: true }] } };
+      }
+      if (req.path === "/counterparty/api/individuals/candidates/absorb" && req.method === "POST") {
+        return { json: { sourceKind: "PROFILE_SHAREHOLDER", sourceKey: "a".repeat(64), name: "Faisal Holder", state: "LINKED",
+          individualRef: IND, role: "UBO" } };
+      }
+      return undefined;
+    });
+    const page = await context.newPage();
+    const errors = []; page.on("pageerror", (e) => errors.push(String(e?.message ?? e)));
+    await page.goto(`${vite.base}/e2e/stackfree/harness-individuals.html?s=people&cp=10&actor=co.user&roles=COMPLIANCE`);
+    await page.waitForSelector('tr:has-text("Faisal Holder")', { timeout: 15000 });
+    await page.locator('tr:has-text("Faisal Holder") button:has-text("Link a person")').click();
+    const form = page.locator(".individual-absorb");
+    await form.waitFor({ timeout: 10000 });
+    await form.locator("input").first().fill(IND);
+    const linkBtn = form.locator('button:has-text("Link person")');
+    R.check("absorbing a PROMOTER holder as UBO asks for the UBO graph node, and 'Link person' waits for it",
+      (await form.locator('text=UBO graph node').count()) === 1 && await linkBtn.isDisabled(), await form.innerText());
+    await form.locator("input").nth(1).fill("P7");
+    await linkBtn.click();
+    await page.waitForTimeout(400);
+    const sent = bodyOf(posts(log, "/counterparty/api/individuals/candidates/absorb")[0]);
+    R.check("...given, ONE absorb is sent naming role UBO and that node", posts(log, "/counterparty/api/individuals/candidates/absorb").length === 1
+      && sent?.role === "UBO" && sent?.uboNodeKey === "P7", JSON.stringify(sent));
+    await page.locator(`tr:has-text("${IND}") button:has-text("ID&V")`).first().click();
+    await page.waitForTimeout(800);
+    const text = await page.locator("body").innerText();
+    R.check("the individuals policy unread: the screening card says it is not shown, never 'not configured'",
+      !/Per-person screening is not configured/.test(text) && /whether per-person screening is configured is not shown/.test(text), text.slice(0, 500));
     R.check("no page error", errors.length === 0, errors.join(" | "));
     await context.close();
   }

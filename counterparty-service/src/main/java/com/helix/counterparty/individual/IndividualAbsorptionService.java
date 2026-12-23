@@ -297,10 +297,11 @@ public class IndividualAbsorptionService {
     }
 
     /** The candidate under the lock, from a fresh read of its own source (a deal guarantor strictly: 502). */
-    private Source requireCandidate(Counterparty cp, String kind, String key) {
+    /** {@code guarantors}: origination's guarantors read by the caller BEFORE its transaction (null: read here). */
+    private Source requireCandidate(Counterparty cp, String kind, String key, SourceRead guarantors) {
         SourceRead read;
         if (DEAL_GUARANTOR.equals(kind)) {
-            read = dealGuarantors(cp);
+            read = guarantors != null ? guarantors : dealGuarantors(cp);
             if (!read.stated()) {
                 throw new ApiException(HttpStatus.BAD_GATEWAY, "INDIVIDUAL_CANDIDATES_UNAVAILABLE: " + read.reason()
                         + "; nothing was recorded");
@@ -341,11 +342,27 @@ public class IndividualAbsorptionService {
         Counterparty cp = register.counterparty(req.counterpartyId());
         Individual p = register.person(req.individualRef());
         String scope = "GUARANTOR".equals(role) && app != null ? app : IndividualRole.ALL;
+        // Every remote read happens BEFORE the locked write transaction (review D1), as the register's own link door
+        // does: origination's guarantors (strict, 502) and the link plan's PERSON_TYPE / deal-book checks. Inside the
+        // transaction only local reads remain: the candidate re-read from the profile / UBO graph (a guarantor against
+        // the strict read just made), the decision history, and a UBO link's graph check.
+        SourceRead guarantors = null;
+        if (DEAL_GUARANTOR.equals(kind)) {
+            guarantors = dealGuarantors(cp);
+            if (!guarantors.stated()) {
+                throw new ApiException(HttpStatus.BAD_GATEWAY, "INDIVIDUAL_CANDIDATES_UNAVAILABLE: " + guarantors.reason()
+                        + "; nothing was recorded");
+            }
+        }
+        IndividualService.LinkPlan prePlan = "UBO".equals(role) ? null : register.planLink(cp, p,
+                new IndividualService.LinkRequest(p.getReference(), role, req.designation(), null,
+                        "GUARANTOR".equals(role) ? app : null));
+        SourceRead guarantorRead = guarantors;
         Object[] result = tx.execute(s -> {
             keyedLock.lockAll(List.of(new KeyedLock.Key(ABSORPTION, cp.getId() + "|" + kind + "|" + key),
                     new KeyedLock.Key(IndividualService.ROLE, p.getId() + "|" + cp.getId() + "|" + role + "|" + scope)));
             Counterparty fresh = register.counterparty(cp.getId());
-            Source c = requireCandidate(fresh, kind, key);
+            Source c = requireCandidate(fresh, kind, key, guarantorRead);
             IndividualAbsorption last = latest(absorptions.findByCounterpartyIdAndSourceKindAndSourceKeyOrderByIdDesc(
                     fresh.getId(), kind, key), kind, key);
             if (last != null && !IndividualAbsorption.OPEN.equals(last.getOutcome())) throw decided(last, fresh.getReference());
@@ -360,8 +377,14 @@ public class IndividualAbsorptionService {
                 throw ApiException.badRequest("applicationRef must be the candidate's application (" + c.applicationRef() + ")");
             }
             Individual person = people.findById(p.getId()).orElseThrow(() -> ApiException.notFound("No person " + p.getReference()));
-            IndividualService.LinkPlan plan = register.planLink(fresh, person, new IndividualService.LinkRequest(
-                    person.getReference(), role, req.designation(), nodeKey, "GUARANTOR".equals(role) ? app : null));
+            if (person.getIdIndex() == null) {
+                throw ApiException.conflict("INDIVIDUAL_ANONYMISED: " + person.getReference()
+                        + " has been anonymised and cannot be linked");
+            }
+            if (!"UBO".equals(role) && nodeKey != null) throw ApiException.badRequest("uboNodeKey is given only for a UBO");
+            // a UBO link's checks are local (the graph); the others were planned before the transaction
+            IndividualService.LinkPlan plan = prePlan != null ? prePlan : register.planLink(fresh, person,
+                    new IndividualService.LinkRequest(person.getReference(), role, req.designation(), nodeKey, null));
             if (!plan.scope().equals(scope)) {
                 throw ApiException.conflict("INDIVIDUAL_CANDIDATE_CHANGED: the application's reference reads differently "
                         + "now; read the candidates again. Nothing was recorded");
@@ -407,10 +430,12 @@ public class IndividualAbsorptionService {
         String reason = req.reason() == null ? "" : req.reason().strip();
         if (reason.isEmpty()) throw ApiException.badRequest("a reason is required");
         Counterparty cp = register.counterparty(req.counterpartyId());
+        // origination is read before the locked transaction (review D1); 502 when it cannot be
+        SourceRead guarantors = DEAL_GUARANTOR.equals(kind) ? dealGuarantors(cp) : null;
         Object[] result = tx.execute(s -> {
             keyedLock.lock(ABSORPTION, cp.getId() + "|" + kind + "|" + key);
             Counterparty fresh = register.counterparty(cp.getId());
-            Source c = requireCandidate(fresh, kind, key);
+            Source c = requireCandidate(fresh, kind, key, guarantors);
             IndividualAbsorption last = latest(absorptions.findByCounterpartyIdAndSourceKindAndSourceKeyOrderByIdDesc(
                     fresh.getId(), kind, key), kind, key);
             String state = last == null ? IndividualAbsorption.OPEN : last.getOutcome();

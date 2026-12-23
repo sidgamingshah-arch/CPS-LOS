@@ -42,14 +42,19 @@ function ScreeningChip({ state }: { state?: string | null }) {
   return <StatusChip status={s} label={STATE_WORDS[s] ?? s.replace(/_/g, " ")} tone={stateTone(s)} />;
 }
 
-export default function IndividualScreening({ cpId, person, policy, onChange }:
-  { cpId: number; person: any; policy: any; onChange?: () => void }) {
+export default function IndividualScreening({ cpId, person, policy, policyRead, onChange }:
+  { cpId: number; person: any; policy: any; policyRead?: { loading?: boolean; error?: string | null }; onChange?: () => void }) {
   const { actor, roles } = useApp();
   const ref = person.individualRef ?? person.reference;
   const configured = !!policy?.screening;
   const read = useAsync<any>(() => (configured ? individuals.screening(ref, cpId, actor) : Promise.resolve(null)),
     [ref, cpId, actor, configured]);
   const { run, busy, refusal } = useAction();
+  // the policy not read yet, or not readable, is never "not configured" (review F4)
+  if (!configured && policyRead?.error) {
+    return <DegradedNotice source="Individuals policy" error={policyRead.error}>whether per-person screening is configured is not shown</DegradedNotice>;
+  }
+  if (!configured && policyRead?.loading) return null;
   if (!configured) {
     return <Notice kind="info" title="Per-person screening is not configured">
       The individuals policy names no screening domain, so people are screened only with their counterparty.</Notice>;

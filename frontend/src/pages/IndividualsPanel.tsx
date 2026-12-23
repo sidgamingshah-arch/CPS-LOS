@@ -278,13 +278,14 @@ export default function IndividualsPanel({ cpId }: { cpId: number }) {
   const mayMaintain = (roles ?? []).some((r) => MAINTAIN_ROLES.includes(r));
   const reason = "A person holding individual-maintain (RM, RM head, analyst, credit ops, compliance) maintains people";
   const readiness = useKycPeopleReadiness(cpId);
-  const changed = () => { list.reload(); readiness.reload(); };
+  const [candidatesRead, setCandidatesRead] = useState(0);
+  const changed = () => { list.reload(); readiness.reload(); setCandidatesRead((n) => n + 1); };
 
   const endRole = (r: any) => run((input) => individuals.endRole(cpId, r.roleId, String(input?.reason ?? ""), actor), {
     confirm: { title: `End ${r.individualRef}'s ${String(r.role).replace(/_/g, " ").toLowerCase()} role`, confirmLabel: "End role", tone: "danger",
       body: "The role is kept with who ended it, when and why; nothing is deleted.",
       fields: [{ name: "reason", label: "Reason", kind: "textarea", required: true }] },
-    success: "Role ended", reload: list.reload,
+    success: "Role ended", reload: changed,
   });
 
   const cols: Col<any>[] = [
@@ -327,10 +328,11 @@ export default function IndividualsPanel({ cpId }: { cpId: number }) {
         </div>
       </Card>
       <KycPeopleReadinessCard readiness={readiness} />
-      <IndividualCandidates cpId={cpId} onLinked={changed} />
+      <IndividualCandidates cpId={cpId} onLinked={changed} readCount={candidatesRead} />
       {/* keyed by person: another person's card starts empty (no file, kind, stored document or refusal carried over) */}
       {selected && <IdvHistory key={selected.individualRef ?? selected.reference} cpId={cpId} person={selected} policy={policy} onChange={changed} />}
-      {selected && <IndividualScreening key={`scr-${selected.individualRef ?? selected.reference}`} cpId={cpId} person={selected} policy={policy} onChange={changed} />}
+      {selected && <IndividualScreening key={`scr-${selected.individualRef ?? selected.reference}`} cpId={cpId} person={selected} policy={policy}
+        policyRead={{ loading: policyRec.loading, error: policyRec.error }} onChange={changed} />}
       {selected && <IndividualExposureCard key={`exp-${selected.individualRef ?? selected.reference}`} person={selected} />}
     </div>
   );

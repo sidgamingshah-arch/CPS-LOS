@@ -56,6 +56,12 @@ export function useKycPeopleReadiness(cpId: number | null | undefined): KycPeopl
     blockedReason = `Verify the counterparty's people before sign-off: ${(r.data.reasons ?? []).join("; ")}`;
   } else if (error && errorStatus === 502) {
     blockedReason = "Whether this counterparty's people must be verified before sign-off could not be read; the sign-off is refused until it can";
+  } else if (error && errorStatus !== 403) {
+    // any other failed read (an invalid policy 409, a directory outage, the network) is a reason too: the sign-off
+    // would meet the same refusal. Only a 403 (a reader without the roles) leaves the server's own answer as the gate
+    blockedReason = errorStatus === 409
+      ? `The people gate refuses for now: ${error}`
+      : "The counterparty's people readiness could not be read, so the sign-off may be refused; read it again before signing off";
   }
   const reload = () => { void queryClient.invalidateQueries({ queryKey: ["kyc-people-readiness", cpId ?? null] }); };
   return { data: r.data ?? null, loading: r.isFetching, error, errorStatus, blockedReason, reload };
