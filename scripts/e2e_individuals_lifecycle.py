@@ -11,19 +11,27 @@ config-service and origination-service go through fault proxies:
      echoed; a role without individual-maintain is 403 before the policy is consulted; restored, the field is optional;
   2. the KYC sign-off gate: OFF as shipped (sign-off 200, no peopleGate on the trail); the validator refuses a malformed
      gate (400); ON for BH-CBB: an unverified UBO is 409 naming the person and its state with the counterparty
-     byte-identical, verified it is 200 with the gate's detail on the trail; a PERSON UBO node no person is linked to is
-     409; an IN-RBI counterparty is not gated; a gate effective tomorrow is not yet in force; the readiness read agrees
-     every time, and is a person's (400 / 403);
-  3. on the private boot: a counterparty created before the effective date is not gated under NEW_COUNTERPARTIES; the
-     policy unreadable is 502 for a counterparty with people (gate ON and OFF alike) and 200 for one without; the deal
-     book unreadable makes the guarantor source NOT_STATED and its absorb 502, while a local source still absorbs;
+     byte-identical — with no check, with a recorded but undecided check (PENDING REVIEW), a REJECTED one and a STALE one
+     (the date of birth corrected behind a verified check) — and verified it is 200 with the gate's detail on the trail; a
+     PERSON UBO node no person is linked to is 409; an IN-RBI counterparty, a BH-CBB one with no people and a gate
+     effective tomorrow are not gated, and their KYC_VERIFIED detail carries no peopleGate; the readiness read agrees
+     every time, and is a person's (400; a SERVICE principal, an AI agent and a declared-SERVICE identity holding the
+     role 403 naming the kind);
+  3. on the private boot: a counterparty created before the effective date is not gated under NEW_COUNTERPARTIES (no
+     peopleGate on its trail); the policy unreadable is 502 for a counterparty with people (gate ON and OFF alike) and 200
+     for one without; the deal book unreadable makes the guarantor source NOT_STATED quoting the upstream's own reason and
+     its absorb 502, while a local source still absorbs;
   4. absorption: every source kind is listed (a PUBLIC shareholder and a counterparty guarantor are not), absorbed into a
-     role and LINKED; twenty parallel absorbs give one success and 19 x 409; dismiss needs a reason, a dismissed
-     candidate cannot be absorbed until reopened; an unknown / malformed key and a disallowed role are refused; the reads
-     and acts are a person's; no individuals row is created, and the profile, the UBO graph, the counterparty master and
-     the deal structure are byte-identical;
+     role and LINKED; the same person absorbed from a second candidate in the same role is 409
+     INDIVIDUAL_ROLE_ALREADY_ACTIVE (and in parallel one wins); twenty parallel absorbs of one candidate give one success
+     and 19 x 409; dismiss needs a reason, a dismissed candidate cannot be absorbed until reopened, its reasons are
+     encrypted at rest; a dismissed UBO node an ordinary link then names is no longer offered; an unknown / malformed key
+     and a disallowed role are refused; the reads and acts are a person's (no X-Actor 400; a SERVICE principal, an AI
+     agent holding RM and a declared-SERVICE identity holding RM 403 naming the kind); no individuals row is created, and
+     the profile, the UBO graph, the counterparty master and the deal structure are byte-identical;
   5. P1d: BH sits in COUNTRY right after QA; the running-bank procedure (docs/INDIVIDUALS.md §11) on a COUNTRY that lacks
-     it re-adds it maker != checker and lands on the fresh payload; the new-key records exist;
+     it re-adds it maker != checker and lands on the fresh payload (a shipped record missing is a FAIL, never a skip); the
+     new-key records exist;
   6. no clear national ID, date of birth or ID expiry in any new response, refusal or audit trail the suite read.
 On exit the suite restores the identity policy, FIELD_POLICY INDIVIDUAL and COUNTRY exactly as it found them.
 """
@@ -51,6 +59,9 @@ BH, IN = "BH-CBB", "IN-RBI"
 POLICY = "INDIVIDUAL_IDENTITY_POLICY"
 TODAY = datetime.datetime.now(datetime.timezone.utc).date()
 TTL_WAIT = 6.5              # the services cache FIELD_POLICY for 5 s
+AI_AGENT = f"ai.lifecycle.{SUF}"            # an AI agent holding RM and COMPLIANCE (review d-testhonesty-1)
+DECLARED = f"people.batch.{SUF}"            # an ordinary dotted name DECLARED SERVICE, holding RM and COMPLIANCE
+NON_PERSONS = ((AI_AGENT, "AI_AGENT"), (DECLARED, "SERVICE"))
 NEW = []                    # every body read from a NEW door (or a new refusal): the clear-value sweep
 CLEAR = []                  # every clear national ID, date of birth and ID expiry the suite sent
 
@@ -139,15 +150,30 @@ def master_snap(cp):
     return canon(c)
 
 
-def verify_person(ref):
+def record_check(ref):
+    """A manual ID&V check recorded on a stored ID document, NOT decided (PENDING_REVIEW)."""
     import base64
     body = {"subjectType": "Individual", "subjectRef": ref, "filename": "cpr_card.txt", "contentType": "text/plain",
             "contentBase64": base64.b64encode(f"CPR card for {ref}, front and back seen".encode()).decode()}
     doc = must(*call("POST", "/counterparty/api/documents", body, actor="analyst.user", new=False), f"ID document {ref}")
-    c = must(*call("POST", f"{IND}/{ref}/idv/manual", {"documentId": doc["id"], "documentKind": "ID_CARD"},
-                   actor="analyst.user", new=False), f"manual check {ref}")
+    return must(*call("POST", f"{IND}/{ref}/idv/manual", {"documentId": doc["id"], "documentKind": "ID_CARD"},
+                      actor="analyst.user", new=False), f"manual check {ref}")
+
+
+def verify_person(ref):
+    c = record_check(ref)
     must(*call("POST", f"{IND}/{ref}/idv/{c['id']}/verify", {"reason": "CPR card seen against the original"},
                actor="compliance.officer", new=False), f"verify {ref}")
+
+
+def no_people_gate(evs):
+    """True when there is a KYC_VERIFIED event and none carries a peopleGate detail (review d-testhonesty-10)."""
+    return bool(evs) and "peopleGate" not in json.dumps(evs)
+
+
+def kind_refused(st, b, kind):
+    """A 403 from the door's person rule (requirePerson), not from a missing role (review d-testhonesty-1)."""
+    return st == 403 and f"resolves as a {kind} principal" in msg(b)
 
 
 def readiness(cp, actor="compliance.officer"):
@@ -200,6 +226,21 @@ def decision(verb, cp, cand, reason, actor="rm.user"):
     if reason is not None:
         body["reason"] = reason
     return call("POST", f"{IND}/candidates/{verb}", body, actor=actor)
+
+
+def absorption_reasons(cp, source_key):
+    """The stored dismiss / reopen reasons of one candidate in the LIVE store, or None (review d-testhonesty-7)."""
+    if not os.path.exists(COUNTERPARTY_DB):
+        return None
+    conn = sqlite3.connect(f"file:{COUNTERPARTY_DB}?mode=ro", uri=True, timeout=30)
+    try:
+        if conn.execute("SELECT count(*) FROM counterparties WHERE reference = ?", (cp["reference"],)).fetchone()[0] != 1:
+            return None
+        return [r[0] for r in conn.execute(
+            "SELECT reason FROM individual_absorptions WHERE counterparty_id = ? AND source_key = ?"
+            " AND outcome IN ('DISMISSED', 'OPEN') ORDER BY id", (cp["id"], source_key))]
+    finally:
+        conn.close()
 
 
 def individuals_count(cp_ref):
@@ -332,6 +373,26 @@ def gate(state):
     check("ON: the sign-off with an unverified UBO -> 409 KYC_PEOPLE_NOT_VERIFIED naming the person",
           st == 409 and "KYC_PEOPLE_NOT_VERIFIED" in msg(b) and rb in msg(b), f"{st} {msg(b)[:300]}")
     check("...and the counterparty is byte-identical (no status moved)", master_snap(cp_u) == before, "")
+    # review d-testhonesty-2: every ID&V state short of VERIFIED blocks, not only "no check at all"
+    pending = record_check(rb)
+    for label, words in (("a recorded, undecided check", "is PENDING REVIEW"), ("a REJECTED check", "is REJECTED"),
+                         ("a STALE check (date of birth corrected behind a verified check)", "has a STALE check")):
+        if words == "is REJECTED":
+            must(*call("POST", f"{IND}/{rb}/idv/{pending['id']}/reject", {"reason": "the card photo is not the person"},
+                       actor="compliance.officer", new=False), f"reject check {pending['id']}")
+        elif words == "has a STALE check":
+            verify_person(rb)
+            dob = f"19{random.randint(50, 79)}-{random.randint(1, 12):02d}-{random.randint(10, 28)}"
+            CLEAR.append(dob)
+            must(*call("PUT", f"{IND}/{rb}", {"dateOfBirth": dob, "reason": "Date of birth mis-keyed at registration"},
+                       new=False), f"correct {rb}'s date of birth")
+        st, r = readiness(cp_u)
+        check(f"{label}: readiness blocked naming the person '{words}'", st == 200 and r.get("blocked") is True
+              and any(rb in x and words in x for x in r.get("reasons") or []), json.dumps(r)[:400])
+        st, b = sign_off(cp_u)
+        check(f"...and the sign-off -> 409 KYC_PEOPLE_NOT_VERIFIED naming '{words}'", st == 409
+              and "KYC_PEOPLE_NOT_VERIFIED" in msg(b) and words in msg(b), f"{st} {msg(b)[:300]}")
+    check("...the counterparty still byte-identical", master_snap(cp_u) == before, "")
     verify_person(rb)
     st, r = readiness(cp_u)
     check("verified: readiness IN_FORCE, not blocked, the person VERIFIED",
@@ -364,11 +425,16 @@ def gate(state):
           and r.get("gate") == "NOT_APPLICABLE" and r.get("basis") == "JURISDICTION_NOT_GATED", json.dumps(r)[:300])
     st, b = sign_off(cp_in)
     check("...and its sign-off with an unverified guarantor goes through (200)", st == 200, f"{st} {msg(b)[:200]}")
+    check("...its KYC_VERIFIED event carries no peopleGate detail (NOT_APPLICABLE is byte-identical)",
+          no_people_gate(kyc_events(cp_in)), "")
 
     cp_np = bh_party("GateNoPeople")
     st, r = readiness(cp_np)
     check("a BH-CBB counterparty with no people: NOT_APPLICABLE / NO_PEOPLE (the policy not read)",
           st == 200 and r.get("gate") == "NOT_APPLICABLE" and r.get("basis") == "NO_PEOPLE", json.dumps(r)[:300])
+    st, b = sign_off(cp_np)
+    check("...it signs off (200) and its KYC_VERIFIED event carries no peopleGate detail",
+          st == 200 and no_people_gate(kyc_events(cp_np)), f"{st} {msg(b)[:200]}")
 
     print("  readiness is a person's:")
     st, b = readiness(cp_n, actor=None)
@@ -376,7 +442,11 @@ def gate(state):
     st, b = readiness(cp_n, actor="credit.officer")
     check("a credit officer (neither individual-maintain nor individual-idv-verify) -> 403", st == 403, str(st))
     st, b = readiness(cp_n, actor="system.decision-service")
-    check("a SERVICE principal -> 403", st == 403, str(st))
+    check("a SERVICE principal -> 403 naming its kind", kind_refused(st, b, "SERVICE"), f"{st} {msg(b)[:200]}")
+    for who, kind in NON_PERSONS:
+        st, b = readiness(cp_n, actor=who)
+        check(f"a {kind} principal HOLDING RM and COMPLIANCE -> 403 naming its kind (the person rule, not a role)",
+              kind_refused(st, b, kind), f"{st} {msg(b)[:200]}")
     st, b = readiness(cp_n, actor="rm.user")
     check("the RM (individual-maintain) reads it", st == 200, str(st))
 
@@ -387,6 +457,7 @@ def gate(state):
           and r.get("basis") == "NOT_YET_EFFECTIVE", json.dumps(r)[:300])
     st, b = sign_off(cp_n)
     check("...and the blocked counterparty signs off (200)", st == 200, f"{st} {msg(b)[:200]}")
+    check("...its KYC_VERIFIED event carries no peopleGate detail", no_people_gate(kyc_events(cp_n)), "")
     return base
 
 
@@ -398,12 +469,16 @@ def absorption(state):
     prof = {"keyPersons": [
         {"personType": "DIRECTOR", "name": f"Ravi Kumar {SUF}", "designation": "DIRECTOR"},
         {"personType": "DIRECTOR", "name": f"Sunil Rao {SUF}", "designation": "DIRECTOR"},
-        {"personType": "KMP", "name": f"Kiran Shah {SUF}", "designation": "CFO"}],
+        {"personType": "KMP", "name": f"Kiran Shah {SUF}", "designation": "CFO"},
+        # two more directors: the parallel same-person pair (review d-testhonesty-9)
+        {"personType": "DIRECTOR", "name": f"Nadia Rao {SUF}", "designation": "DIRECTOR"},
+        {"personType": "DIRECTOR", "name": f"Imran Shah {SUF}", "designation": "DIRECTOR"}],
         "shareholding": [{"holderCategory": "PROMOTER", "holderName": f"Meena Kumar {SUF}", "percentage": 40},
                          {"holderCategory": "PUBLIC", "holderName": f"Public float {SUF}", "percentage": 60}]}
     cp = K.make_cp(f"Absorb{SUF[-4:]}", "rm.user", profile=prof, kyc=False)
     cp["country"] = "IN"
-    ubo_graph(cp, [("P1", f"Arjun Kumar {SUF}", 0.55)])
+    # P2: dismissed, then linked through the ordinary door (review d-correctness-2)
+    ubo_graph(cp, [("P1", f"Arjun Kumar {SUF}", 0.55), ("P2", f"Farah Kumar {SUF}", 0.2)])
     app = must(*call("POST", "/origination/api/applications", {
         "counterpartyId": cp["id"], "counterpartyRef": cp["reference"], "counterpartyName": cp["legalName"],
         "jurisdiction": IN, "segment": "MID_CORPORATE", "facilityType": "TERM_LOAN", "requestedAmount": 30_000_000,
@@ -434,7 +509,11 @@ def absorption(state):
     st, b = candidates(cp, actor="credit.officer")
     check("candidates: a role without individual-maintain -> 403", st == 403, str(st))
     st, b = candidates(cp, actor="system.origination-service")
-    check("candidates: a SERVICE principal -> 403", st == 403, str(st))
+    check("candidates: a SERVICE principal -> 403 naming its kind", kind_refused(st, b, "SERVICE"), f"{st} {msg(b)[:200]}")
+    for who, kind in NON_PERSONS:
+        st, b = candidates(cp, actor=who)
+        check(f"candidates: a {kind} principal HOLDING RM -> 403 naming its kind", kind_refused(st, b, kind),
+              f"{st} {msg(b)[:200]}")
     st, L = candidates(cp)
     srcs = {s.get("sourceKind"): s.get("state") for s in (L or {}).get("sources") or []}
     check("every source is READ", st == 200 and srcs == {"PROFILE_KEY_PERSON": "READ", "PROFILE_SHAREHOLDER": "READ",
@@ -443,10 +522,14 @@ def absorption(state):
     kp2 = cand_of(L, "PROFILE_KEY_PERSON", "Sunil Rao")
     kp3 = cand_of(L, "PROFILE_KEY_PERSON", "Kiran Shah")
     sh = cand_of(L, "PROFILE_SHAREHOLDER")
-    un = cand_of(L, "UBO_NODE")
+    un = cand_of(L, "UBO_NODE", "Arjun Kumar")
+    un2 = cand_of(L, "UBO_NODE", "Farah Kumar")
+    kp4 = cand_of(L, "PROFILE_KEY_PERSON", "Nadia Rao")
+    kp5 = cand_of(L, "PROFILE_KEY_PERSON", "Imran Shah")
     dg = cand_of(L, "DEAL_GUARANTOR")
-    check("one candidate per source: three key persons, the PROMOTER holder, the PERSON node, the person guarantor",
-          all((kp, kp2, kp3, sh, un, dg)) and all(c.get("state") == "OPEN" for c in (kp, kp2, kp3, sh, un, dg)),
+    check("one candidate per source: five key persons, the PROMOTER holder, two PERSON nodes, the person guarantor",
+          all((kp, kp2, kp3, kp4, kp5, sh, un, un2, dg))
+          and all(c.get("state") == "OPEN" for c in (kp, kp2, kp3, kp4, kp5, sh, un, un2, dg)),
           json.dumps((L or {}).get("candidates"))[:600])
     names = json.dumps((L or {}).get("candidates"))
     check("a PUBLIC shareholder and a guarantor that is a counterparty are not offered",
@@ -461,6 +544,8 @@ def absorption(state):
     refs = {k: register(person(n)) for k, n in (("kp", "Ravi Kumar"), ("kp2", "Sunil Rao"), ("sh", "Meena Kumar"),
                                                  ("un", "Arjun Kumar"), ("dg", "Leela Kumar"))}
     rk = register(person("Kiran Shah"))
+    rf = register(person("Farah Kumar"))
+    rp = register(person("Nadia Rao"))
     n0 = individuals_count(cp["reference"])
 
     st, b = absorb(cp, kp, refs["kp"], "GUARANTOR")
@@ -468,7 +553,13 @@ def absorption(state):
     st, b = absorb(cp, kp, refs["kp"], "KEY_PERSON", actor="credit.officer", designation="DIRECTOR")
     check("absorb by a role without individual-maintain -> 403", st == 403, str(st))
     st, b = absorb(cp, kp, refs["kp"], "KEY_PERSON", actor="system.decision-service", designation="DIRECTOR")
-    check("absorb by a SERVICE principal -> 403", st == 403, str(st))
+    check("absorb by a SERVICE principal -> 403 naming its kind", kind_refused(st, b, "SERVICE"), f"{st} {msg(b)[:200]}")
+    for who, kind in NON_PERSONS:
+        st, b = absorb(cp, kp, refs["kp"], "KEY_PERSON", actor=who, designation="DIRECTOR")
+        check(f"absorb by a {kind} principal HOLDING RM -> 403 naming its kind", kind_refused(st, b, kind),
+              f"{st} {msg(b)[:200]}")
+    st, b = absorb(cp, kp, refs["kp"], "KEY_PERSON", actor=None, designation="DIRECTOR")
+    check("absorb with no X-Actor -> 400", st == 400, f"{st} {msg(b)[:200]}")
     st, b = absorb(cp, dict(kp, sourceKey=secrets.token_hex(32)), refs["kp"], "KEY_PERSON", designation="DIRECTOR")
     check("an unknown candidate key -> 409 INDIVIDUAL_CANDIDATE_UNKNOWN", st == 409 and "INDIVIDUAL_CANDIDATE_UNKNOWN" in msg(b),
           f"{st} {msg(b)[:200]}")
@@ -499,6 +590,37 @@ def absorption(state):
     check("absorbing a LINKED candidate again -> 409 INDIVIDUAL_CANDIDATE_DECIDED",
           st == 409 and "INDIVIDUAL_CANDIDATE_DECIDED" in msg(b), f"{st} {msg(b)[:200]}")
 
+    def key_person_roles(ref):
+        _, ppl_ = call("GET", f"{CP}/{cp['id']}/individuals", new=False)
+        return sum(1 for r in ppl_ or [] if r.get("individualRef") == ref and r.get("role") == "KEY_PERSON" and r.get("active"))
+
+    def state_now(cand):
+        _, lst = candidates(cp)
+        return next((x.get("state") for x in (lst or {}).get("candidates") or [] if x.get("sourceKey") == cand["sourceKey"]), None)
+
+    # review d-testhonesty-9: the same person from a SECOND candidate in the same role (the role rule, not the candidate's)
+    st, b = absorb(cp, kp2, refs["kp"], "KEY_PERSON", designation="DIRECTOR")
+    check("the same person absorbed from a second candidate as KEY_PERSON -> 409 INDIVIDUAL_ROLE_ALREADY_ACTIVE",
+          st == 409 and "INDIVIDUAL_ROLE_ALREADY_ACTIVE" in msg(b), f"{st} {msg(b)[:200]}")
+    check("...that candidate is still OPEN, and the person holds exactly one active KEY_PERSON role",
+          state_now(kp2) == "OPEN" and key_person_roles(refs["kp"]) == 1, f"{state_now(kp2)} {key_person_roles(refs['kp'])}")
+
+    def into_rp(cand):
+        return K.call("POST", f"{IND}/candidates/absorb", {
+            "counterpartyId": cp["id"], "sourceKind": cand["sourceKind"], "sourceKey": cand["sourceKey"],
+            "individualRef": rp, "role": "KEY_PERSON", "designation": "DIRECTOR"}, actor="rm.user")
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as ex:
+        pair = list(ex.map(into_rp, (kp4, kp5)))
+    for _, b_ in pair:
+        NEW.append(json.dumps(b_, default=str))
+    codes = sorted(st_ for st_, _ in pair)
+    check("two candidates absorbed into ONE person in parallel: one 200, one 409 INDIVIDUAL_ROLE_ALREADY_ACTIVE",
+          codes == [200, 409] and any("INDIVIDUAL_ROLE_ALREADY_ACTIVE" in msg(b_) for st_, b_ in pair if st_ == 409),
+          str([(st_, msg(b_)[:120]) for st_, b_ in pair]))
+    check("...exactly one active KEY_PERSON role came of it; the loser is still OPEN",
+          key_person_roles(rp) == 1 and sorted([state_now(kp4), state_now(kp5)]) == ["LINKED", "OPEN"],
+          f"{key_person_roles(rp)} {state_now(kp4)} {state_now(kp5)}")
+
     def once(_):
         return K.call("POST", f"{IND}/candidates/absorb", {
             "counterpartyId": cp["id"], "sourceKind": kp2["sourceKind"], "sourceKey": kp2["sourceKey"],
@@ -520,6 +642,11 @@ def absorption(state):
     check("dismiss with a blank reason -> 400", st == 400, str(st))
     st, b = decision("dismiss", cp, kp3, "the CFO is not a person the bank must register", actor="credit.officer")
     check("dismiss by a role without individual-maintain -> 403", st == 403, str(st))
+    st, b = decision("dismiss", cp, kp3, "the CFO is not a person the bank must register", actor=None)
+    check("dismiss with no X-Actor -> 400", st == 400, f"{st} {msg(b)[:200]}")
+    for who, kind in (("system.origination-service", "SERVICE"),) + NON_PERSONS:
+        st, b = decision("dismiss", cp, kp3, "the CFO is not a person the bank must register", actor=who)
+        check(f"dismiss by a {kind} principal ({who}) -> 403 naming its kind", kind_refused(st, b, kind), f"{st} {msg(b)[:200]}")
     st, b = decision("dismiss", cp, kp3, "the CFO is not a person the bank must register")
     check("dismissed with a reason", st == 200 and (b or {}).get("state") == "DISMISSED", f"{st} {json.dumps(b)[:200]}")
     st, b = decision("dismiss", cp, kp3, "again")
@@ -534,15 +661,33 @@ def absorption(state):
           and c3.get("decidedAt"), json.dumps(c3)[:300])
     st, b = decision("reopen", cp, kp3, None)
     check("reopen with no reason -> 400", st == 400, str(st))
+    st, b = decision("reopen", cp, kp3, "the CFO signs the guarantee after all", actor=None)
+    check("reopen with no X-Actor -> 400", st == 400, f"{st} {msg(b)[:200]}")
+    for who, kind in (("system.origination-service", "SERVICE"),) + NON_PERSONS:
+        st, b = decision("reopen", cp, kp3, "the CFO signs the guarantee after all", actor=who)
+        check(f"reopen by a {kind} principal ({who}) -> 403 naming its kind", kind_refused(st, b, kind), f"{st} {msg(b)[:200]}")
     st, b = decision("reopen", cp, kp3, "the CFO signs the guarantee after all")
     check("reopened -> OPEN", st == 200 and (b or {}).get("state") == "OPEN", f"{st} {json.dumps(b)[:200]}")
     st, b = decision("reopen", cp, kp3, "again")
     check("reopening an OPEN candidate -> 409", st == 409, f"{st} {msg(b)[:200]}")
+    # review d-testhonesty-7: the dismiss / reopen reasons are encrypted on their rows (the live store, never a skip)
+    at_rest = absorption_reasons(cp, kp3["sourceKey"])
+    check("the dismiss and reopen reasons are stored, and neither in clear (encrypted at rest)",
+          at_rest is not None and len(at_rest) == 2 and all(r for r in at_rest)
+          and not any("the CFO" in r for r in at_rest), str(at_rest)[:300] if at_rest is not None else
+          f"{COUNTERPARTY_DB} is not the live store (absent, or without {cp['reference']}): export the stack's HELIX_DATA_DIR")
     st, b = decision("reopen", cp, kp, "undo")
     check("reopening a LINKED candidate -> 409 (an absorbed role is ended through the role, not here)",
           st == 409, f"{st} {msg(b)[:200]}")
     st, b = absorb(cp, kp3, rk, "KEY_PERSON", designation="KEY_MANAGEMENT")
     check("reopened, it absorbs", st == 200 and (b or {}).get("state") == "LINKED", f"{st} {msg(b)[:200]}")
+    # review d-correctness-2: a node an active UBO role names is not offered unless its LATEST decision here linked it
+    st, b = decision("dismiss", cp, un2, "a minority holder below the threshold")
+    check("the second PERSON node dismissed", st == 200 and (b or {}).get("state") == "DISMISSED", f"{st} {msg(b)[:200]}")
+    link(cp, rf, "UBO", uboNodeKey="P2")
+    check("...linked through the ordinary door afterwards, it is no longer offered (it is in the register)",
+          state_now(un2) is None, str(state_now(un2)))
+    check("...while the node absorbed here stays listed LINKED", state_now(un) == "LINKED", str(state_now(un)))
 
     n1 = individuals_count(cp["reference"])
     # an unreachable or stale store is a FAIL, never a skip: export the stack's HELIX_DATA_DIR to this run (review T5)
@@ -618,6 +763,10 @@ def private(state, base):
               st == 200 and r.get("basis") == "CREATED_BEFORE_EFFECTIVE_FROM", f"{st} {json.dumps(r)[:300]}")
         st, b = pcall(priv, "POST", f"/api/counterparties/{old['id']}/kyc/verify", actor="compliance.officer")
         check("...and it signs off with an unverified guarantor (200)", st == 200, f"{st} {msg(b)[:200]}")
+        _, evs = pcall(priv, "GET", f"/api/audit/subject?type=Counterparty&id={q(old['reference'])}")
+        check("...its KYC_VERIFIED event carries no peopleGate detail",
+              no_people_gate([e for e in evs or [] if isinstance(e, dict) and e.get("eventType") == "KYC_VERIFIED"]),
+              json.dumps(evs)[:300])
 
         withp = [party(f"PrivPeople{i}") for i in range(2)]
         for i, c in enumerate(withp):
@@ -628,8 +777,9 @@ def private(state, base):
         orig.fail(r".*")
         st, L = pcall(priv, "GET", f"/api/individuals/candidates?counterpartyId={withp[0]['id']}")
         src = next((s for s in (L or {}).get("sources") or [] if s.get("sourceKind") == "DEAL_GUARANTOR"), {})
-        check("origination unreadable: the deal-guarantor source is NOT_STATED with the reason, the others READ",
-              st == 200 and src.get("state") == "NOT_STATED" and "origination-service" in str(src.get("reason"))
+        # review d-conformance-2: the sentence quotes the upstream's own reason (the fault proxy's message)
+        check("origination unreadable: the deal-guarantor source is NOT_STATED quoting the upstream's reason, the others READ",
+              st == 200 and src.get("state") == "NOT_STATED" and "fault proxy: upstream unavailable" in str(src.get("reason"))
               and all(s.get("state") == "READ" for s in L.get("sources") or [] if s.get("sourceKind") != "DEAL_GUARANTOR"),
               f"{st} {json.dumps(L)[:400]}")
         pref = must(*pcall(priv, "POST", "/api/individuals", person("Priv Absorbed"), new=False),
@@ -637,8 +787,9 @@ def private(state, base):
         st, b = pcall(priv, "POST", "/api/individuals/candidates/absorb", {
             "counterpartyId": withp[0]["id"], "sourceKind": "DEAL_GUARANTOR", "sourceKey": secrets.token_hex(32),
             "individualRef": pref, "role": "GUARANTOR", "applicationRef": "APP-NONE"})
-        check("...a deal-guarantor absorb -> 502 INDIVIDUAL_CANDIDATES_UNAVAILABLE, nothing written",
-              st == 502 and "INDIVIDUAL_CANDIDATES_UNAVAILABLE" in msg(b), f"{st} {msg(b)[:200]}")
+        check("...a deal-guarantor absorb -> 502 INDIVIDUAL_CANDIDATES_UNAVAILABLE quoting it, nothing written",
+              st == 502 and "INDIVIDUAL_CANDIDATES_UNAVAILABLE" in msg(b)
+              and "fault proxy: upstream unavailable" in msg(b), f"{st} {msg(b)[:200]}")
         kpc = cand_of(L, "PROFILE_KEY_PERSON")
         st, b = pcall(priv, "POST", "/api/individuals/candidates/absorb", {
             "counterpartyId": withp[0]["id"], "sourceKind": kpc["sourceKind"], "sourceKey": kpc["sourceKey"],
@@ -731,8 +882,9 @@ def integrator(state):
     fresh = {}
     for mtype, key, _, _ in steps:
         rec = master_get(mtype, key)
+        # review d-testhonesty-6: every one of these is a shipped seed, so its absence is a FAIL, never a skip
+        check(f"{mtype}/{key} is held (a shipped seed)", rec is not None, "")
         if rec is None:
-            print(f"  SKIP  {mtype}/{key} is not held on this stack; its procedure step is NOT asserted")
             continue
         fresh[(mtype, key)] = copy.deepcopy(rec["payload"])
     state["procedure_fresh"] = fresh
@@ -806,6 +958,8 @@ def main():
     print(f"== e2e_individuals_lifecycle: Theme P week 4 — gate, absorption, field policy (gateway {K.GW}) ==")
     state = {}
     try:
+        IH.seed_principal(AI_AGENT, "People agent (regression)", ["AI_AGENT", "RM", "COMPLIANCE"])
+        IH.seed_principal(DECLARED, "People batch identity (regression)", ["RM", "COMPLIANCE"], kind="SERVICE")
         field_policy(state)
         base = gate(state)
         absorption(state)
