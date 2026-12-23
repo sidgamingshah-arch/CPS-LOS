@@ -11,6 +11,10 @@ import org.springframework.stereotype.Component;
 
 import java.lang.management.ManagementFactory;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 
 /**
  * Theme P (BDB week 3, lane d): the ILLUSTRATIVE {@code INDIVIDUAL_IDENTITY_POLICY/DEFAULT} — the accepted ID types
@@ -40,6 +44,32 @@ public class IndividualsSeeder implements CommandLineRunner {
             log.error("Could not seed shipped master {}/{} — leaving it absent", IndividualIdentityPolicySchema.TYPE,
                     IndividualIdentityPolicySchema.RECORD_KEY, e);
         }
+        // Theme P (week 4): the person form's FIELD_POLICY — its fields are the register request's components, with NO
+        // rule, so registration is unchanged until a bank authors one (maker-checker).
+        seed("FIELD_POLICY", "INDIVIDUAL", fieldsOf("fullName", "idType", "issuingCountry", "nationalId", "nationality",
+                "dateOfBirth", "idExpiry"));
+    }
+
+    /** Absent-only on type + key; a failure leaves that one record absent and never stops the boot. */
+    private void seed(String type, String key, Map<String, Object> payload) {
+        try {
+            masters.seedIfAbsent(type, key, null, payload, populatedBeforeThisBoot());
+        } catch (RuntimeException e) {
+            log.error("Could not seed shipped master {}/{} — leaving it absent", type, key, e);
+        }
+    }
+
+    /** A FIELD_POLICY field list with no rule on any field: {@code {fields: [{field: k}, ...]}}. */
+    private static Map<String, Object> fieldsOf(String... keys) {
+        List<Map<String, Object>> fields = new ArrayList<>();
+        for (String k : keys) {
+            Map<String, Object> f = new LinkedHashMap<>();
+            f.put("field", k);
+            fields.add(f);
+        }
+        Map<String, Object> p = new LinkedHashMap<>();
+        p.put("fields", fields);
+        return p;
     }
 
     /**

@@ -312,6 +312,12 @@ public class IndividualService {
         }
     }
 
+    /** The register door's caller rule, stated before the form's FIELD_POLICY is read (X-Actor 400, a person, the role). */
+    void requireRegistrant(String actor) {
+        String who = requirePerson(actor, "registering a person");
+        directory.require(who, ProtectedAction.INDIVIDUAL_MAINTAIN);
+    }
+
     public Map<String, Object> register(PersonRequest req, String actor) {
         String who = requirePerson(actor, "registering a person");
         directory.require(who, ProtectedAction.INDIVIDUAL_MAINTAIN);
@@ -598,6 +604,27 @@ public class IndividualService {
         if (!ROLES.contains(role)) throw ApiException.badRequest("role must be one of " + HumanText.list(ROLES));
         Counterparty cp = counterparty(counterpartyId);
         Individual p = person(req.individualRef());
+        LinkPlan plan = planLink(cp, p, req);
+        IndividualRole saved = tx.execute(s -> {
+            keyedLock.lock(ROLE, plan.roleLockKey(p, cp));
+            return saveLink(who, p, cp, plan);
+        });
+        return tx.execute(s -> roleView(saved, null));
+    }
+
+    /** A link's validated, normalised shape (Theme P week 4: shared by the register's link and absorption). */
+    record LinkPlan(String role, String designation, String uboNodeKey, String applicationRef, String scope) {
+
+        String roleLockKey(Individual p, Counterparty cp) {
+            return p.getId() + "|" + cp.getId() + "|" + role + "|" + scope;
+        }
+    }
+
+    /** The week-3 link rules (role, designation, UBO node in the graph, the deal in the counterparty's book). */
+    LinkPlan planLink(Counterparty cp, Individual p, LinkRequest req) {
+        String role = req.role() == null ? "" : req.role().strip().toUpperCase(Locale.ROOT);
+        if (!ROLES.contains(role)) throw ApiException.badRequest("role must be one of " + HumanText.list(ROLES));
+        Long counterpartyId = cp.getId();
         if (p.getIdIndex() == null) {
             throw ApiException.conflict("INDIVIDUAL_ANONYMISED: " + p.getReference() + " has been anonymised and cannot be linked");
         }
@@ -654,38 +681,40 @@ public class IndividualService {
             default -> {
             }
         }
-        String scope = app == null ? IndividualRole.ALL : app;
-        String d = designation;
-        String appRef = app;
-        IndividualRole saved = tx.execute(s -> {
-            keyedLock.lock(ROLE, p.getId() + "|" + cp.getId() + "|" + role + "|" + scope);
-            if (!roles.findByIndividualIdAndCounterpartyIdAndRoleAndApplicationScopeAndEndedAtIsNull(p.getId(), cp.getId(),
-                    role, scope).isEmpty()) {
-                throw ApiException.conflict("INDIVIDUAL_ROLE_ALREADY_ACTIVE: " + p.getReference() + " already holds an active "
-                        + role + " role on " + cp.getReference() + (appRef == null ? "" : " for " + appRef)
-                        + "; end it first, nothing was linked");
-            }
-            IndividualRole r = new IndividualRole();
-            r.setIndividualId(p.getId());
-            r.setIndividualRef(p.getReference());
-            r.setCounterpartyId(cp.getId());
-            r.setCounterpartyRef(cp.getReference());
-            r.setRole(role);
-            r.setDesignation(d);
-            r.setUboNodeKey(nodeKey);
-            r.setApplicationRef(appRef);
-            r.setApplicationScope(scope);
-            r.setCreatedBy(who);
-            r.setCreatedAt(Instant.now());
-            IndividualRole out = roles.save(r);
-            audit.human(who, "INDIVIDUAL_ROLE_LINKED", "Individual", p.getReference(),
-                    p.getReference() + " linked to " + cp.getReference() + " as " + role
-                            + (d == null ? "" : " (" + d + ")") + (appRef == null ? "" : " for " + appRef),
-                    detail("roleId", out.getId(), "counterpartyRef", cp.getReference(), "role", role,
-                            "designation", d, "uboNodeKey", nodeKey, "applicationRef", appRef));
-            return out;
-        });
-        return tx.execute(s -> roleView(saved, null));
+        return new LinkPlan(role, designation, nodeKey, app, app == null ? IndividualRole.ALL : app);
+    }
+
+    /** Inside the caller's transaction, AFTER it holds the role lock: one active role per scope, then the role row. */
+    IndividualRole saveLink(String who, Individual p, Counterparty cp, LinkPlan plan) {
+        String role = plan.role();
+        String d = plan.designation();
+        String nodeKey = plan.uboNodeKey();
+        String appRef = plan.applicationRef();
+        if (!roles.findByIndividualIdAndCounterpartyIdAndRoleAndApplicationScopeAndEndedAtIsNull(p.getId(), cp.getId(),
+                role, plan.scope()).isEmpty()) {
+            throw ApiException.conflict("INDIVIDUAL_ROLE_ALREADY_ACTIVE: " + p.getReference() + " already holds an active "
+                    + role + " role on " + cp.getReference() + (appRef == null ? "" : " for " + appRef)
+                    + "; end it first, nothing was linked");
+        }
+        IndividualRole r = new IndividualRole();
+        r.setIndividualId(p.getId());
+        r.setIndividualRef(p.getReference());
+        r.setCounterpartyId(cp.getId());
+        r.setCounterpartyRef(cp.getReference());
+        r.setRole(role);
+        r.setDesignation(d);
+        r.setUboNodeKey(nodeKey);
+        r.setApplicationRef(appRef);
+        r.setApplicationScope(plan.scope());
+        r.setCreatedBy(who);
+        r.setCreatedAt(Instant.now());
+        IndividualRole out = roles.save(r);
+        audit.human(who, "INDIVIDUAL_ROLE_LINKED", "Individual", p.getReference(),
+                p.getReference() + " linked to " + cp.getReference() + " as " + role
+                        + (d == null ? "" : " (" + d + ")") + (appRef == null ? "" : " for " + appRef),
+                detail("roleId", out.getId(), "counterpartyRef", cp.getReference(), "role", role,
+                        "designation", d, "uboNodeKey", nodeKey, "applicationRef", appRef));
+        return out;
     }
 
     public Map<String, Object> endRole(Long counterpartyId, Long roleId, ReasonRequest req, String actor) {

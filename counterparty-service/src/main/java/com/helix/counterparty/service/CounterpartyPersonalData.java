@@ -130,6 +130,34 @@ public class CounterpartyPersonalData implements PersonalDataCatalog {
                         + "at rest); the role, its counterparty and its dates stay",
                 "SELECT r.id AS dp_id, r2.counterparty_ref AS dp_ref FROM individual_roles r"
                         + " JOIN individual_roles r2 ON r2.individual_id = r.individual_id");
-        return List.of(ids, ubo, individuals, idv, roles);
+        // Theme P (week 4): decisions on absorption candidates. The only personal content is the dismiss / reopen reason
+        // (free text, encrypted at rest); a LINKED row names a person, matched by THEIR reference only. A row with no
+        // person follows its counterparty's relationship; a row naming a person follows the person's last relationship.
+        Map<String, String> absAnon = new LinkedHashMap<>();
+        absAnon.put("reason", "[ANONYMISED]");
+        Map<String, String> absMatch = new LinkedHashMap<>();
+        absMatch.put("INDIVIDUAL_REF", "individual_id = (SELECT i.id FROM individuals i WHERE i.reference = ?)");
+        String cpNotLive = "NOT EXISTS (SELECT 1 FROM counterparties c WHERE c.id = individual_absorptions.counterparty_id"
+                + " AND (c.lifecycle_status IS NULL OR c.lifecycle_status NOT IN ('CLOSED', 'DROPPED', 'DISCARDED')))";
+        Category absorptions = new Category(DataProtectionSeeds.INDIVIDUAL_ABSORPTIONS,
+                "Absorption decisions on people named elsewhere", "individual_absorptions", "id", null,
+                List.of("source_kind", "outcome", "application_ref", "reason", "decided_by", "decided_at"),
+                absAnon, "CASE WHEN individual_absorptions.individual_id IS NULL THEN (SELECT coalesce(c.last_activity_at,"
+                        + " c.updated_at, c.created_at) FROM counterparties c WHERE c.id = individual_absorptions.counterparty_id)"
+                        + " ELSE " + lastRelationship.formatted("a2.decided_at",
+                        "individual_absorptions a2 WHERE a2.id = individual_absorptions.id", "individual_absorptions.individual_id",
+                        "individual_absorptions.individual_id") + " END",
+                "((individual_absorptions.individual_id IS NULL AND " + cpNotLive + ") OR (individual_absorptions.individual_id"
+                        + " IS NOT NULL AND " + noLiveLink.formatted("individual_absorptions.individual_id") + "))",
+                "coalesce((SELECT i.reference FROM individuals i WHERE i.id = individual_absorptions.individual_id),"
+                        + " (SELECT c.reference FROM counterparties c WHERE c.id = individual_absorptions.counterparty_id))",
+                absMatch, false,
+                "Each decision to link, dismiss or reopen a person named in a profile, the UBO graph or a deal (the dismiss /"
+                        + " reopen reason, encrypted at rest); the source kind, outcome and dates stay",
+                "SELECT a.id AS dp_id, c.reference AS dp_ref FROM individual_absorptions a"
+                        + " JOIN counterparties c ON c.id = a.counterparty_id"
+                        + " UNION ALL SELECT a.id AS dp_id, r.counterparty_ref AS dp_ref FROM individual_absorptions a"
+                        + " JOIN individual_roles r ON r.individual_id = a.individual_id");
+        return List.of(ids, ubo, individuals, idv, roles, absorptions);
     }
 }

@@ -82,14 +82,45 @@ public final class IndividualIdentityPolicySchema {
     public record DocumentKind(String code, String label) {
     }
 
-    /** A parsed, valid policy. */
+    /**
+     * One entry of the optional {@code kycSignOffGate} list (Theme P, week 4): in the jurisdictions it names, a
+     * counterparty's CDD / KYC sign-off waits until every person holding one of {@code roles} on it reads VERIFIED and,
+     * with {@code requireUboCoverage}, every PERSON UBO node is linked to a person. {@code appliesTo}
+     * {@code NEW_COUNTERPARTIES} covers counterparties created on or after {@code effectiveFrom}; {@code ALL} covers
+     * every counterparty from that date. A jurisdiction is named by one entry only.
+     */
+    public record GateEntry(List<String> jurisdictions, String appliesTo, java.time.LocalDate effectiveFrom,
+                            List<String> roles, boolean requireUboCoverage) {
+    }
+
+    /** A parsed, valid policy. {@code kycSignOffGate} is empty when the record carries none (the gate is OFF). */
     public record Policy(Integer version, Map<String, IdType> idTypes, Map<String, DocumentKind> documentKinds,
-                         int validForDays, Map<String, OnlineCheck> onlineChecks, boolean onlineMatchNeedsReview) {
+                         int validForDays, Map<String, OnlineCheck> onlineChecks, boolean onlineMatchNeedsReview,
+                         List<GateEntry> kycSignOffGate) {
 
         public OnlineCheck onlineCheckFor(String idType) {
             return idType == null ? null : onlineChecks.get(idType.toUpperCase(Locale.ROOT));
         }
+
+        /** The gate entry naming this jurisdiction, or null. */
+        public GateEntry gateFor(String jurisdiction) {
+            if (jurisdiction == null) return null;
+            for (GateEntry g : kycSignOffGate) if (g.jurisdictions().contains(jurisdiction.strip())) return g;
+            return null;
+        }
     }
+
+    /** The {@code appliesTo} values of a gate entry (closed). */
+    public static final List<String> GATE_APPLIES_TO = List.of("NEW_COUNTERPARTIES", "ALL");
+
+    /** The roles a gate entry may name (closed; the individuals register's roles). */
+    public static final List<String> GATE_ROLES = List.of("UBO", "GUARANTOR", "KEY_PERSON");
+
+    /** The keys a gate entry may carry (closed: a key nothing enforces is refused, never silently accepted). */
+    static final Set<String> GATE_KEYS = Set.of("jurisdictions", "appliesTo", "effectiveFrom", "roles",
+            "requireUboCoverage");
+
+    private static final Pattern JURISDICTION = Pattern.compile("[A-Z0-9][A-Z0-9_-]{1,30}");
 
     /** Problems of one payload (empty = valid). */
     public static List<String> problems(String recordKey, Map<String, Object> payload) {
@@ -184,11 +215,84 @@ public final class IndividualIdentityPolicySchema {
                 }
             }
         }
+        gateProblems(payload.get("kycSignOffGate"), out);
         if (!Boolean.TRUE.equals(payload.get("onlineMatchNeedsReview"))) {
             out.add("onlineMatchNeedsReview must be true: a registry match is recorded for a second person's review "
                     + "(a match verifying on its own is an owner decision not taken in this release)");
         }
         return out;
+    }
+
+    /** The {@code kycSignOffGate} list's problems (absent = no gate, valid). */
+    private static void gateProblems(Object raw, List<String> out) {
+        if (raw == null) return;
+        if (!(raw instanceof List<?> entries)) {
+            out.add("kycSignOffGate must be a list of entries");
+            return;
+        }
+        Set<String> named = new HashSet<>();
+        for (int i = 0; i < entries.size(); i++) {
+            String path = "kycSignOffGate[" + i + "]";
+            if (!(entries.get(i) instanceof Map<?, ?> g)) {
+                out.add(path + " must be an object");
+                continue;
+            }
+            for (Object k : g.keySet()) {
+                if (!GATE_KEYS.contains(String.valueOf(k))) {
+                    out.add(path + "." + k + " is not a key of a gate entry (" + String.join(", ", new java.util.TreeSet<>(GATE_KEYS)) + ")");
+                }
+            }
+            if (!(g.get("jurisdictions") instanceof List<?> js) || js.isEmpty()) {
+                out.add(path + ".jurisdictions is required: a non-empty list of jurisdiction codes");
+            } else {
+                for (Object j : js) {
+                    String code = str(j);
+                    if (!JURISDICTION.matcher(code).matches()) out.add(path + ".jurisdictions holds '" + code + "', not a jurisdiction code");
+                    else if (!named.add(code)) out.add(path + ".jurisdictions names " + code + ", which another entry (or this one) already names");
+                }
+            }
+            if (g.get("appliesTo") == null) out.add(path + ".appliesTo is required (" + String.join(" or ", GATE_APPLIES_TO) + ")");
+            else if (!GATE_APPLIES_TO.contains(str(g.get("appliesTo")))) {
+                out.add(path + ".appliesTo must be " + String.join(" or ", GATE_APPLIES_TO));
+            }
+            if (g.get("effectiveFrom") == null) out.add(path + ".effectiveFrom is required (an ISO date, YYYY-MM-DD)");
+            else {
+                try {
+                    java.time.LocalDate.parse(str(g.get("effectiveFrom")));
+                } catch (java.time.format.DateTimeParseException e) {
+                    out.add(path + ".effectiveFrom must be an ISO date (YYYY-MM-DD)");
+                }
+            }
+            if (!(g.get("roles") instanceof List<?> rs) || rs.isEmpty()) {
+                out.add(path + ".roles is required: a non-empty list from " + String.join(", ", GATE_ROLES));
+            } else {
+                Set<String> seen = new HashSet<>();
+                for (Object r : rs) {
+                    String role = str(r);
+                    if (!GATE_ROLES.contains(role)) out.add(path + ".roles holds '" + role + "', not one of " + String.join(", ", GATE_ROLES));
+                    else if (!seen.add(role)) out.add(path + ".roles lists " + role + " twice");
+                }
+            }
+            if (!(g.get("requireUboCoverage") instanceof Boolean)) {
+                out.add(path + ".requireUboCoverage is required (true or false)");
+            }
+        }
+    }
+
+    /** The gate entries of a payload {@link #problems} found valid (empty when absent). */
+    static List<GateEntry> gateEntries(Object raw) {
+        List<GateEntry> out = new ArrayList<>();
+        if (!(raw instanceof List<?> entries)) return out;
+        for (Object o : entries) {
+            Map<?, ?> g = (Map<?, ?>) o;
+            List<String> js = new ArrayList<>();
+            for (Object j : (List<?>) g.get("jurisdictions")) js.add(str(j));
+            List<String> rs = new ArrayList<>();
+            for (Object r : (List<?>) g.get("roles")) rs.add(str(r));
+            out.add(new GateEntry(List.copyOf(js), str(g.get("appliesTo")), java.time.LocalDate.parse(str(g.get("effectiveFrom"))),
+                    List.copyOf(rs), Boolean.TRUE.equals(g.get("requireUboCoverage"))));
+        }
+        return List.copyOf(out);
     }
 
     /** The online mappings of a payload as parsed records (for the domain cross-check); empty when absent. */
@@ -223,7 +327,7 @@ public final class IndividualIdentityPolicySchema {
         Map<String, OnlineCheck> checks = new LinkedHashMap<>();
         for (OnlineCheck c : onlineChecks(payload)) checks.put(c.idType(), c);
         return new Policy(version, ids, kinds, ((Number) payload.get("validForDays")).intValue(), checks,
-                Boolean.TRUE.equals(payload.get("onlineMatchNeedsReview")));
+                Boolean.TRUE.equals(payload.get("onlineMatchNeedsReview")), gateEntries(payload.get("kycSignOffGate")));
     }
 
     /** The shipped ILLUSTRATIVE policy (config-service's IndividualsSeeder). */

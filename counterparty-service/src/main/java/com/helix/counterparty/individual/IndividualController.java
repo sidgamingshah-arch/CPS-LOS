@@ -24,15 +24,59 @@ public class IndividualController {
     private final IndividualService register;
     private final IndividualIdvService idv;
 
-    public IndividualController(IndividualService register, IndividualIdvService idv) {
+    private final IndividualKycGate kycGate;
+    private final IndividualAbsorptionService absorption;
+    private final org.springframework.beans.factory.ObjectProvider<com.helix.common.fieldpolicy.FieldPolicyService> fieldPolicy;
+
+    public IndividualController(IndividualService register, IndividualIdvService idv, IndividualKycGate kycGate,
+                                IndividualAbsorptionService absorption,
+                                org.springframework.beans.factory.ObjectProvider<com.helix.common.fieldpolicy.FieldPolicyService> fieldPolicy) {
         this.register = register;
         this.idv = idv;
+        this.kycGate = kycGate;
+        this.absorption = absorption;
+        this.fieldPolicy = fieldPolicy;
     }
 
     @PostMapping("/api/individuals")
     public Map<String, Object> register(@RequestBody(required = false) IndividualService.PersonRequest req,
                                         @RequestHeader(value = "X-Actor", required = false) String actor) {
+        // Theme P (week 4): the person form's FIELD_POLICY (INDIVIDUAL), after the caller is known to be a person who
+        // may register and before anything is written (a correction carries only the changed fields: not enforced)
+        register.requireRegistrant(actor);
+        com.helix.common.fieldpolicy.FieldPolicyService fp = fieldPolicy.getIfAvailable();
+        if (fp != null && req != null) fp.enforceRecord("INDIVIDUAL", req);
         return register.register(req, actor);
+    }
+
+    @GetMapping("/api/individuals/kyc-readiness")
+    public Map<String, Object> kycReadiness(@RequestParam(required = false) Long counterpartyId,
+                                            @RequestHeader(value = "X-Actor", required = false) String actor) {
+        return kycGate.readiness(counterpartyId, actor);
+    }
+
+    @GetMapping("/api/individuals/candidates")
+    public Map<String, Object> candidates(@RequestParam(required = false) Long counterpartyId,
+                                          @RequestHeader(value = "X-Actor", required = false) String actor) {
+        return absorption.candidates(counterpartyId, actor);
+    }
+
+    @PostMapping("/api/individuals/candidates/absorb")
+    public Map<String, Object> absorb(@RequestBody(required = false) IndividualAbsorptionService.AbsorbRequest req,
+                                      @RequestHeader(value = "X-Actor", required = false) String actor) {
+        return absorption.absorb(req, actor);
+    }
+
+    @PostMapping("/api/individuals/candidates/dismiss")
+    public Map<String, Object> dismiss(@RequestBody(required = false) IndividualAbsorptionService.DecisionRequest req,
+                                       @RequestHeader(value = "X-Actor", required = false) String actor) {
+        return absorption.dismiss(req, actor);
+    }
+
+    @PostMapping("/api/individuals/candidates/reopen")
+    public Map<String, Object> reopen(@RequestBody(required = false) IndividualAbsorptionService.DecisionRequest req,
+                                      @RequestHeader(value = "X-Actor", required = false) String actor) {
+        return absorption.reopen(req, actor);
     }
 
     @GetMapping("/api/individuals/eligibility-facts")
