@@ -36,6 +36,8 @@ Sections:
      400; a person, system.* or another API client 403; closed payload 400; unknown delivery 404 (evidence kept); an
      echo mismatch 409; an EICAR acknowledgement quarantined 409; the right client's ACK applies; a replay is a
      duplicate; terminal 409; NACK and DISCREPANT through the ingest; CBS_ACK_INGESTED SYSTEM
+ 13. Q6 the notice: one CBS_DELIVERY_FAILED per failure state reached (NACKED, PARTIAL, DISCREPANT, FAILED, REFUSED,
+     ANSWER_QUARANTINED), dedupe cbs:<id>:<status>:<attempt>, enqueued to LOAN_OPS, no applicant leg; none for ACKED
  11. the safety contract: exposures, ECL rows, limit trees, collaterals and every export envelope byte-identical; every
      ExportBatch still GENERATED; CBS_* events SYSTEM, the requeue HUMAN
 
@@ -674,6 +676,51 @@ def run(stack, stub, outside):
           len(ing) == 1 and ing[0].get("actorType") == "SYSTEM" and ACKER in json.dumps(ing[0])
           and "evidenceDocumentId" in json.dumps(ing[0]), H.canon(ing)[:400])
     C.async_rows = list(arows.values())
+
+    # ------------------------------------------------------------------ 13. Q6: the CBS_DELIVERY_FAILED notice
+    print("\n== 13. Q6: one CBS_DELIVERY_FAILED notice per failure state, to loan operations ==")
+    p_call("POST", "/api/notifications/lifecycle-notices/sweep", actor=OPS)
+
+    def notices_of(i):
+        st_n, rows = p_call("GET", f"/api/notifications/lifecycle-notices?subjectRef={i}&eventType=CBS_DELIVERY_FAILED")
+        return [r for r in (rows or []) if r.get("subjectType") == "CbsDelivery"]
+
+    expect = {"CBS_NACK": ["NACKED"], "CBS_PARTIAL": ["PARTIAL"], "CBS_DISCREPANT": ["DISCREPANT"],
+              "CBS_DOWN": ["FAILED"], "CBS_RECV_SYNC": ["FAILED"], "CBS_E302": ["REFUSED"],
+              "CBS_E400": ["REFUSED"], "CBS_EICAR": ["ANSWER_QUARANTINED"], "CBS_RETRY": [], "CBS_SLOW": None,
+              "CBS_ECHO": None, "CBS_BIG": None}
+    bad = []
+    for code, states in expect.items():
+        if states is None:
+            continue
+        rows = notices_of(row[code]["id"])
+        got = sorted(r["vars"].get("status") for r in rows)
+        if got != sorted(states):
+            bad.append(f"{code}: {got} (expected {states})")
+        for r in rows:
+            dk = r.get("dedupeKey") or ""
+            if not (dk.startswith(f"cbs:{row[code]['id']}:{r['vars'].get('status')}:") and r.get("recordedBy")
+                    == "system.cbs-delivery" and r.get("status") == "ENQUEUED" and r.get("notificationIds")):
+                bad.append(f"{code}: {dk} {r.get('status')} {r.get('lastError')} {r.get('notificationIds')}")
+            if r.get("applicantOutcome") not in (None, "NOT_ROUTED"):
+                bad.append(f"{code}: an applicant leg {r.get('applicantOutcome')}")
+    for r_ in main:
+        if notices_of(r_["id"]):
+            bad.append(f"an ACKED delivery {r_['id']} has a notice")
+    check("13a each failure state gave exactly one notice (dedupe cbs:<id>:<status>:<attempt>), enqueued, no "
+          "applicant leg; an ACKED or retrying delivery none", not bad, "; ".join(bad[:8]))
+    ar = {r["feed"]: r for r in C.async_rows} if getattr(C, "async_rows", None) else {}
+    an = [notices_of(ar[f]["id"]) for f in ar if f == "CORE_BANKING:COLLATERAL_REGISTER"]
+    check("13b a NACK through the acknowledgement ingest is noticed too",
+          an and len(an[0]) == 1 and an[0][0]["vars"].get("status") == "NACKED", H.canon(an)[:300])
+    st_t, tpl = H.call(stack.url("config"), "GET", "/api/masters/EMAIL_TEMPLATE")
+    st_r, rts = H.call(stack.url("config"), "GET", "/api/masters/NOTIFICATION_ROUTE")
+    t = next((x for x in (tpl or []) if x.get("recordKey") == "CBS_DELIVERY_FAILED"), None)
+    rr = next((x for x in (rts or []) if x.get("recordKey") == "CBS_DELIVERY_FAILED"), None)
+    check("13c the seeded template and route exist; the route names LOAN_OPS and no applicant leg",
+          t is not None and rr is not None and (rr.get("payload") or {}).get("roles") == ["LOAN_OPS"]
+          and not (rr.get("payload") or {}).get("applicant") and "CBS_DELIVERY_FAILED_APPLICANT" not in
+          {x.get("recordKey") for x in (tpl or [])}, H.canon(rr))
 
     # ------------------------------------------------------------------ 11. the safety contract
     print("\n== 11. the safety contract ==")
