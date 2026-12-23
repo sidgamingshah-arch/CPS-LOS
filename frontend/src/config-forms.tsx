@@ -226,6 +226,34 @@ export const MASTER_SCHEMAS: Record<string, MasterSchema> = {
       { name: "appliesTo", label: "Applies to", type: "text", hint: "e.g. PROPERTY" },
     ],
   },
+  DOC_CLAUSE_TEXT: {
+    keyHint: "<language>:<clause key>, e.g. ar:validity",
+    fields: [
+      { name: "language", label: "Language", type: "text", required: true, hint: "an active Language code" },
+      { name: "clauseKey", label: "Clause key", type: "text", required: true, hint: "the template's clause key, in lower case" },
+      { name: "title", label: "Title", type: "text", hint: "Required for any language but English; written in the language's script" },
+      { name: "variants", label: "Variants (first whose requires are all present wins)", type: "json", required: true,
+        hint: "A list of {requires: [...], body: \"…\"}; the last variant requires nothing; placeholders are {{borrower}}, {{amount}}, …; no < or >" },
+      { name: "labels", label: "Facility table labels", type: "json", mapValue: "str",
+        hint: "approved_facilities only: facility, type, amount, tenor, rate" },
+      { name: "illustrative", label: "Illustrative", type: "checkbox", default: false,
+        hint: "Tick until the bank's legal translators have reviewed it" },
+      { name: "active", label: "Active", type: "checkbox", default: true },
+    ],
+  },
+  DOCUMENT_LANGUAGE: {
+    keyHint: "the second language's code, e.g. ar",
+    fields: [
+      { name: "language", label: "Language", type: "text", required: true, hint: "an active Language other than English" },
+      { name: "templates", label: "Templates rendered in two columns", type: "json", required: true,
+        hint: "template key → {title: the title in the language}; every clause of each needs active text in it" },
+      { name: "labels", label: "Document labels", type: "json", mapValue: "str", required: true,
+        hint: "borrower, amount, tenor, months, footerTemplate, footerModel, governingNote — in the language's script" },
+      { name: "illustrative", label: "Illustrative", type: "checkbox", default: false },
+      { name: "active", label: "Active", type: "checkbox", default: false,
+        hint: "Off as shipped: while off, every document is in English only" },
+    ],
+  },
   SCORING_APPROVAL_POLICY: {
     keyHint: "policy key, e.g. default (jurisdiction-overridable)",
     fields: [

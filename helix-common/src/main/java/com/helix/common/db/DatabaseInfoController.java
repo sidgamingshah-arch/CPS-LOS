@@ -43,9 +43,11 @@ public class DatabaseInfoController {
     private final String service;
     private final String flywayLocations;
     private final String poolMax;
+    private final ObjectProvider<com.helix.common.cache.ClusterCacheInvalidation> cacheBus;
 
     public DatabaseInfoController(DatabaseVendor vendor, ObjectProvider<MigrationParity> parity,
                                   ObjectProvider<EntityManagerFactory> emf,
+                                  ObjectProvider<com.helix.common.cache.ClusterCacheInvalidation> cacheBus,
                                   @Value("${spring.application.name:unknown}") String service,
                                   @Value("${spring.flyway.locations:}") String flywayLocations,
                                   @Value("${spring.datasource.hikari.maximum-pool-size:}") String poolMax) {
@@ -55,6 +57,7 @@ public class DatabaseInfoController {
         this.service = service;
         this.flywayLocations = flywayLocations;
         this.poolMax = poolMax;
+        this.cacheBus = cacheBus;
     }
 
     @GetMapping("/database")
@@ -67,6 +70,10 @@ public class DatabaseInfoController {
         out.put("poolMaximum", poolMax.isBlank() ? null : poolMax);
         out.put("concurrencyGuards", vendor.isPostgres() ? "DATABASE_ADVISORY_LOCKS" : "SINGLE_WRITER_CONNECTION");
         out.put("keyedLockNamespaces", List.copyOf(KeyedLock.namespaces()));
+        // Theme S F4: the cluster cache-invalidation bus, on PostgreSQL only (no key on SQLite or with the bus off).
+        com.helix.common.cache.ClusterCacheInvalidation bus = cacheBus.getIfAvailable();
+        Map<String, Object> busStatus = bus == null ? null : bus.status();
+        if (busStatus != null) out.put("cacheInvalidation", busStatus);
         MigrationParity p = parity.getIfAvailable();
         if (p != null) {
             MigrationParity.Verdict v = p.current();

@@ -39,6 +39,22 @@ public enum ProtectedAction {
     /** Write-off proposal — approval is rank-checked against the DoA authority, not this set. */
     COLLECTIONS_WRITEOFF_PROPOSE("collections-writeoff-propose",
             Set.of("COLLECTIONS_OPS", "COLLECTIONS_HEAD", "CREDIT_OPS")),
+    /** Theme Q: propose a facility's repayment schedule of record (a DRAFT version; maker). */
+    SERVICING_SCHEDULE_PROPOSE("servicing-schedule-propose", Set.of("LOAN_OPS", "CREDIT_OPS")),
+    /** Theme Q: confirm or reject a DRAFT schedule version (checker; never its proposer). */
+    SERVICING_SCHEDULE_CONFIRM("servicing-schedule-confirm", Set.of("LOAN_OPS", "CREDIT_OPS")),
+    /** Theme Q: request a deterministic settlement quote on a facility (append-only, pinned). */
+    SETTLEMENT_QUOTE("settlement-quote", Set.of("LOAN_OPS", "CREDIT_OPS", "RM")),
+    /** Theme Q: request a facility's closure (maker; every readiness check must pass). */
+    FACILITY_CLOSURE_REQUEST("facility-closure-request", Set.of("LOAN_OPS", "CREDIT_OPS", "CAD_OPS")),
+    /** Theme Q: approve or reject a facility closure (checker; never its requester). */
+    FACILITY_CLOSURE_APPROVE("facility-closure-approve", Set.of("CAD_HEAD", "CREDIT_ADMIN", "CREDIT_HEAD")),
+    /** Theme Q: request the cancellation of an undrawn facility limit line (maker). */
+    LIMIT_CANCEL_REQUEST("limit-cancel-request", Set.of("CREDIT_OPS", "CAD_OPS")),
+    /** Theme Q: approve or reject a limit cancellation (checker; never its requester). */
+    LIMIT_CANCEL_APPROVE("limit-cancel-approve", Set.of("CAD_HEAD", "CREDIT_ADMIN", "CREDIT_HEAD")),
+    /** Theme Q: link a new facility to the facilities its restructure closes (a take-out). */
+    RESTRUCTURE_LINK("restructure-link", Set.of("RM", "CREDIT_OPS")),
     /** Execute a saved or inline ad-hoc report — read-only over the book. */
     REPORT_RUN("report-run",
             Set.of("RM", "CREDIT_OPS", "CREDIT_OFFICER", "CREDIT_HEAD", "RM_HEAD",
@@ -190,6 +206,8 @@ public enum ProtectedAction {
      * on the person's latest PENDING_REVIEW check while the identity it pinned is unchanged.
      */
     INDIVIDUAL_IDV_VERIFY("individual-idv-verify", Set.of("COMPLIANCE", "CREDIT_OPS")),
+    /** Theme P (week 4): a person's connected exposure — what they guarantee and what they own or run (HARD). */
+    INDIVIDUAL_EXPOSURE_READ("individual-exposure-read", Set.of("CREDIT_OFFICER", "CREDIT_HEAD", "RM_HEAD", "CRO", "COMPLIANCE")),
     /**
      * Send the deal to the bank's own rating system of record (roadmap D1, risk-service
      * {@code POST /api/risk/{ref}/external-rating/request}): the outbound request is built from CPS's records of
@@ -287,6 +305,12 @@ public enum ProtectedAction {
      */
     EXTERNAL_DATA_QUOTA_OVERRIDE("external-data-quota-override", Set.of("CREDIT_ADMIN", "CREDIT_HEAD", "CRO")),
     /**
+     * Operate the core-banking write-back outbox (Theme Q, portfolio-service {@code /api/cbs}): read the delivery rows,
+     * their attempts and the coverage, and requeue a REFUSED / FAILED / ANSWER_QUARANTINED delivery with a reason
+     * (person-only). Nothing it does writes a figure, a batch or a status of record.
+     */
+    CBS_DELIVERY_OPERATE("cbs-delivery-operate", Set.of("LOAN_OPS", "CREDIT_ADMIN")),
+    /**
      * Run third-party report intelligence over a stored report (E2, origination-service
      * {@code /api/applications/{ref}/third-party-reports}) and record a response to an observation. A first-line
      * act, so a SOFT gate ({@link ActorDirectory#requireRecognised}) behind a person-only check; extraction is
@@ -316,6 +340,14 @@ public enum ProtectedAction {
     TRANSLATION_VERIFY("translation-verify",
             Set.of("RM", "RM_HEAD", "ANALYST", "CREDIT_OPS", "CREDIT_OFFICER", "CREDIT_HEAD", "CAD_OPS", "CAD_HEAD",
                    "CREDIT_ADMIN", "COMPLIANCE", "LEGAL")),
+    /**
+     * Change the platform's DEFAULT language (Theme O week 4, config-service {@code /api/languages/default-switch}):
+     * the language a person with no preference sees and a counterparty whose preference names no language is written
+     * to. One person requests (with a reason), a DIFFERENT person approves or rejects; the approval moves both LANGUAGE
+     * records in one act. Person-only, held by access administration and compliance. It never changes the shipped
+     * language (the code's own text) and moves no figure or status.
+     */
+    LANGUAGE_DEFAULT_SWITCH("language-default-switch", Set.of("ACCESS_ADMIN", "COMPLIANCE")),
     /**
      * Ask a question across one deal's documents (E3, decision-service {@code /api/deal-documents/{ref}/ask}): cited
      * answers from the deal's own pages and tables, or an abstention. Every credit role; a SOFT gate keeps an identity
@@ -405,7 +437,28 @@ public enum ProtectedAction {
      * The shipped seed gives no one {@code SHARIA_BOARD}: a board member is a named person the bank adds through
      * ACTOR_ROLE maker-checker.
      */
-    SHARIA_BOARD_VOTE("sharia-board-vote", Set.of("SHARIA_BOARD"));
+    SHARIA_BOARD_VOTE("sharia-board-vote", Set.of("SHARIA_BOARD")),
+    /**
+     * Order, re-send, cancel and fetch the confirmations of a Murabaha's commodity purchase from a governed commodity
+     * broker (Theme T2, decision-service {@code /api/commodity-murabaha}). A HUMAN principal, never the deal's RM of
+     * record: the bank's treasury operations buy the commodity the bank then sells to the customer.
+     */
+    COMMODITY_MURABAHA_TRADE("commodity-murabaha-trade", Set.of("TREASURY_OPS")),
+    /**
+     * Record a Murabaha's sale of the commodity to the customer (Theme T2): only once the bank's ownership is confirmed,
+     * at the accepted price of record, on a served acceptance stored after ownership. A HUMAN principal, never the
+     * purchase's initiator and never the RM of record.
+     */
+    COMMODITY_MURABAHA_SELL("commodity-murabaha-sell", Set.of("CREDIT_OPS", "CAD_OPS")),
+    /**
+     * Enter an Islamic facility's contract term from a served document (Theme T6: the Musharaka profit-sharing ratio).
+     * A HUMAN principal; the term counts only once a different person confirms it ({@link #ISLAMIC_TERM_CONFIRM}).
+     */
+    ISLAMIC_TERM_ENTER("islamic-term-enter", Set.of("RM", "CREDIT_OPS")),
+    /**
+     * Confirm an entered Islamic contract term (Theme T6). A HUMAN principal, never the person who entered it.
+     */
+    ISLAMIC_TERM_CONFIRM("islamic-term-confirm", Set.of("CREDIT_OFFICER", "CREDIT_HEAD"));
 
     private final String key;
     private final Set<String> allowedRoles;

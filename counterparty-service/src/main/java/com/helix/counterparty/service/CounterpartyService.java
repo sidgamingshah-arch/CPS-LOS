@@ -369,6 +369,10 @@ public class CounterpartyService {
                 .orElseThrow(() -> ApiException.notFound("No counterparty: " + reference));
     }
 
+    /** Theme P (week 4): the KYC sign-off gate on people; optional, so a slice without the register signs off as before. */
+    @org.springframework.beans.factory.annotation.Autowired
+    private org.springframework.beans.factory.ObjectProvider<com.helix.counterparty.individual.IndividualKycGate> peopleGateProvider;
+
     /**
      * Final CDD risk-tier sign-off (PRD §1 HITL gate). Two conditions, both enforced here:
      * (1) maker≠checker — the named human who signs off must differ from the counterparty's
@@ -420,6 +424,9 @@ public class CounterpartyService {
                     "Cannot sign off CDD: mandatory borrower-profile tab(s) incomplete — "
                             + String.join(", ", completeness.blockingTabs()));
         }
+        // Theme P (week 4): the people gate of INDIVIDUAL_IDENTITY_POLICY (shipped OFF); null unless in force and passed.
+        com.helix.counterparty.individual.IndividualKycGate peopleGate = peopleGateProvider == null ? null : peopleGateProvider.getIfAvailable();
+        Map<String, Object> peopleGateDetail = peopleGate == null ? null : peopleGate.requireReady(cp, actor);
         cp.setKycStatus(KycStatus.VERIFIED.name());
         cp.setVerifiedBy(actor);
         Instant verifiedAt = Instant.now();
@@ -430,7 +437,7 @@ public class CounterpartyService {
                 .plusMonths(config.reKycMonths(cp.getJurisdiction(), cp.getCddTier())));
         audit.human(actor, "KYC_VERIFIED", "Counterparty", cp.getReference(),
                 "CDD risk tier %s signed off; KYC verified".formatted(cp.getCddTier()),
-                Map.of("cddTier", cp.getCddTier()));
+                peopleGateDetail == null ? Map.of("cddTier", cp.getCddTier()) : Map.of("cddTier", cp.getCddTier(), "peopleGate", peopleGateDetail));
         return repository.save(cp);
     }
 

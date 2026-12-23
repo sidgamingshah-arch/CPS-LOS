@@ -29,6 +29,10 @@ public class OriginationMasterClient {
     private final RestClient client;
     private final Map<String, CachedList> cache = new ConcurrentHashMap<>();
 
+    /** Theme T (review e-governance-4): classifies a FACILITY_TYPE value strictly; absent only without config-service. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.helix.common.facility.FacilityTypeResolver facilityTypes;
+
     public OriginationMasterClient(@Value("${helix.config-service.base-url}") String baseUrl) {
         this.client = HelixRestClients.build("origination.config", baseUrl);
     }
@@ -220,22 +224,61 @@ public class OriginationMasterClient {
 
     /**
      * Theme I: the codes of a CODE_VALUE domain, read FRESH and STRICTLY (an outage is 502, never an empty list) — for a
-     * check that refuses a value (a source channel). Empty when the domain is not authored.
+     * check that refuses a value (a source channel). Empty when the domain is not authored, and also when every value
+     * authored was withheld from an unscoped reader: a check that must tell the two apart reads
+     * {@link #codeValueUnscopedStrict}.
      */
     public List<String> codeValueCodesStrict(String domain) {
+        return codeValueUnscopedStrict(domain).codes();
+    }
+
+    /**
+     * Review e-r2-3: what an UNSCOPED reader (a channel's intake) may take from a CODE_VALUE domain (its codes), and
+     * how many active values the bank authored that this read withheld from it (scoped to jurisdictions, or an Islamic
+     * contract). An authored list withheld to nothing ({@code codes} empty, {@code withheld} above 0) is not "no list
+     * authored", which is {@code codes} empty with nothing withheld.
+     */
+    public record UnscopedCodes(List<String> codes, int withheld) { }
+
+    /** {@link #codeValueCodesStrict}'s read, with the count of authored values it withheld (review e-r2-3). */
+    public UnscopedCodes codeValueUnscopedStrict(String domain) {
         for (MasterRecordDto m : listActiveStrict("CODE_VALUE")) {
             if (m.recordKey() == null || !m.recordKey().equalsIgnoreCase(domain) || m.payload() == null) continue;
             if (!(m.payload().get("values") instanceof List<?> list)) continue;
             List<String> codes = new java.util.ArrayList<>();
+            int withheld = 0;
             for (Object o : list) {
                 if (o instanceof Map<?, ?> v && v.get("code") != null && !Boolean.FALSE.equals(v.get("active"))) {
+                    // Theme T (T1c): a value scoped to jurisdictions is offered only through the jurisdiction-aware
+                    // read, never to an unscoped reader (a channel's intake): skipped here.
+                    if (v.get("jurisdictions") instanceof List<?> js && !js.isEmpty()) {
+                        withheld++;
+                        continue;
+                    }
                     String code = String.valueOf(v.get("code")).trim();
                     if (!code.isEmpty()) codes.add(code);
                 }
             }
-            return List.copyOf(codes);
+            if ("FACILITY_TYPE".equalsIgnoreCase(domain) && !codes.isEmpty()) {
+                // Review e-governance-4 (defence in depth): an unscoped value that is an Islamic contract under the live
+                // vocabulary (read strictly: an outage is 502) is not offered to an unscoped reader either.
+                Map<String, com.helix.common.facility.IslamicContract> islamic =
+                        com.helix.common.facility.IslamicContract.classifyStrict(facilityTypes, codes);
+                int before = codes.size();
+                codes.removeIf(c -> islamic.get(c) != null);
+                withheld += before - codes.size();
+            }
+            return new UnscopedCodes(List.copyOf(codes), withheld);
         }
-        return List.of();
+        return new UnscopedCodes(List.of(), 0);
+    }
+
+    /**
+     * Review e-r2-3: the Islamic contract a facility type is under the live vocabulary, or null for a conventional
+     * one, read STRICTLY (an unreadable vocabulary is 502, never conventional).
+     */
+    public com.helix.common.facility.IslamicContract islamicContractStrict(String facilityType) {
+        return com.helix.common.facility.IslamicContract.ofStrict(facilityTypes, facilityType);
     }
 
     /**

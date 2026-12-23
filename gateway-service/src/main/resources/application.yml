@@ -233,11 +233,19 @@ spring:
                 # ENG-03: Auto-scoring makes one model call per question.
                 response-timeout: 300000
 
+# Only the probes. Spring Cloud Gateway's route-administration endpoint (/actuator/gateway/**: list, create, delete and
+# refresh routes) is never published: it is excluded from exposure AND its access is pinned to none, so no single
+# setting (an exposure include, or the endpoint's access / enabled flag) can publish it. Actuator handlers run before
+# route matching, so the authentication filter would never see a request to it (review 2026-12-23).
 management:
   endpoints:
     web:
       exposure:
-        include: health,info,gateway
+        include: health,info
+        exclude: gateway
+  endpoint:
+    gateway:
+      access: none
 
 # Theme L — API platform (docs/API-PLATFORM.md). The limits are separate global filters (RequestSizeLimitFilter,
 # RateLimitFilter) after the authentication filter; the shipped values are generous so nothing that runs today is

@@ -22,7 +22,8 @@ import java.time.Instant;
  */
 @Entity
 @Table(name = "sharia_reviews", indexes = {
-        @Index(name = "ux_sharia_reviews_round", columnList = "applicationReference, roundNo", unique = true)})
+        @Index(name = "ux_sharia_reviews_round", columnList = "applicationReference, roundNo", unique = true),
+        @Index(name = "idx_sharia_reviews_amendment", columnList = "amendmentId")})
 @Getter
 @Setter
 public class ShariaReview {
@@ -64,6 +65,20 @@ public class ShariaReview {
 
     /** The engine's entry stamp of the round this row convened (the round its votes belong to). */
     private Long entryStamp;
+
+    /**
+     * Theme T3: NULL = the LIFECYCLE round the workflow engine votes on (week 3); AMENDMENT (with {@link #amendmentId})
+     * or REREVIEW = a decision-local round after the credit decision, voted here.
+     */
+    @Column(length = 20)
+    private String kind;
+
+    /** Theme T3: the facility amendment an AMENDMENT round reviews. */
+    private Long amendmentId;
+
+    /** Theme T3: concession-fingerprint/1 over the APPROVED pricing concessions; NULL on a week-3 row. */
+    @Column(length = 80)
+    private String concessionFingerprint;
 
     @Column(length = 1000)
     private String note;

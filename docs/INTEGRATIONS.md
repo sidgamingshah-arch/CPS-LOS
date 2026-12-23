@@ -41,6 +41,7 @@ Ingestion.Result         { accepted, duplicate, source, idempotencyKey, canonica
 | `CORE_BANKING` | `CoreBankingPosition` | facilityRef, limit, drawn, undrawn, daysPastDue, conductScore, status |
 | `MARKET_DATA` | `MarketDataPoint` | instrument, asOf, value, unit |
 | `CORE_BANKING` | `AccountConduct` (D2) | counterpartyRef, accountRef, facilityRef, currency, periodStart / periodEnd / periodLabel, metrics[] { code (a governed `ACCOUNT_CONDUCT_METRIC`), value \| codeValue, unit } |
+| `CORE_BANKING` | `CbsAcknowledgement` (Theme Q, `helix.cbs.ack/1`) | endpointCode, deliveryId, idempotencyKey (the delivered batch's key, echoed), status (ACK / NACK), cbsReference, recordsAccepted, recordsRejected, errors[] — see §2f |
 | `INTERNAL_RATING_SYSTEM` | `ExternalGrade` (D1) | systemCode, applicationReference, requestId, externalRef, systemGrade (verbatim), mappedGrade (authored equivalence, null = UNMAPPED), pd / lgd (when the system publishes them), rationale, approvalStatus / approvedBy (the system's own), ratedAt, modelVersion |
 | hub domains (D3) | `ExternalData.Landing` | domain, status (FOUND / NO_RECORD), providerReference, asOf, data (the domain's canonical fields, values verbatim, money with its currency), summary, warnings — plus `HubProvenance` {provider, licence, fetchedAt, evidenceSha256, evidence document, callUid}. Sources `ACCOUNT_AGGREGATOR` and `LITIGATION_REGISTRY` are new; see §2d |
 | `AUTOSCORING` | `PdCalibration` | modelCode, revisionId, revision, revisionHash, calibrationHash, status (published), superseded / supersededBy / latestCalibrationHash, publishesPd, grades[] { grade, pd, minScore }, entityTypes, createdBy, publishedBy |
@@ -371,6 +372,32 @@ unapproved stub provider): `SCREENING_RT` (global), `BH_CR_REGISTRY`, `BH_CREDIT
   record id, provider, licence, provider reference, fetched-at, evidence sha256, mapping version). Only a NEW `POST /rate`
   reads; an existing rating never moves (`e2e_bahrain_pack`). Suites: `e2e_data_sources_config`, `e2e_bahrain_pack`.
 
+#### 2d-P. Person screening and eKYC (Theme P)
+
+A person (an individual on the register, `docs/INDIVIDUALS.md`) reaches a provider only through the hub, on a
+counterparty the person holds an active role on, as a named person holding `external-data-fetch`. Two kinds of call:
+
+| Call | Domain | Sent | Landed |
+|---|---|---|---|
+| Online ID&V `POST /counterparty/api/individuals/{ref}/idv/online` | the FACTS domain the individuals policy maps the person's ID type to (`onlineChecks`; CPR → `BH_EKYC` as seeded) | the clear ID as the request's identifier, nothing else of the person | a FACTS record; the check is PENDING_REVIEW for a second person on a match |
+| Per-person screening `POST /counterparty/api/individuals/{ref}/screening` | the SCREENING domain the policy's `screening` block names (`SCREENING_RT_PERSON` seeded, unapproved stub provider) | the name (and nationality); never the date of birth or the ID | hits OPEN on the counterparty's screening list, tagged with the hub record |
+
+Both are attributed to the call. An answer counts only when the hub landed it for this call or, for a screening,
+repeated the person's own current record or the unpinned record that the same person's latest refused screening on
+that counterparty named (the record an earlier screening of that person landed). Anything else is refused 409 and nothing is recorded. A screening row pins its own
+call's uid and evidence hash.
+
+A person-screening domain is marked `personScreening: true` on its `EXTERNAL_DATA_DOMAIN` record. The hub refuses it
+on its generic counterparty doors (`…/counterparties/{id}/{domain}/fetch`, `…/screening/realtime`) with 409
+`EXTERNAL_DATA_PERSON_SCREENING_DOOR` naming the individuals door, before anything is sent or logged, and the
+counterparty's panel does not list it. The individuals door refuses an unmarked domain (409
+`INDIVIDUAL_SCREENING_NOT_CONFIGURED`; the policy validator 400).
+
+A request identifier is never served from a stored record. Every hub rule holds unchanged: an approved provider, the
+DATA egress channel, quota, evidence in the DMS before parsing, routing fallback on an outage, and a 4xx stopping the
+chain. A new ID type's online check is four maker-checker records and no code (`docs/INDIVIDUALS.md` §10,
+`e2e_individuals_ekyc_config`).
+
 ### 2e. A sales channel's application → origination / counterparty / decision (Theme I + H.7, W3 lane a)
 
 A bank's online journey, a partner or an API consumer delivers a loan application through ONE canonical connector.
@@ -506,6 +533,133 @@ false); a notice store that cannot be read is IN_REVIEW, the reason on the bank'
 NOT_STATED with its source) and `GET …/{ref}/record`. Suites: `e2e_channel_instant_decision`,
 `e2e_channel_decision_safeguards`.
 
+### 2f. Export batches → the core banking system (Theme Q, CBS write-back, W4 lane b)
+
+**What travels.** Three existing-shape export batches of portfolio-service, each the day's first-call snapshot (one per
+feed and as-of day, `uq_export_idem`):
+
+| Feed (`<destination>:<feedType>`) | Generated by | Records |
+|---|---|---|
+| `CORE_BANKING:LIMIT_SANCTION` | `POST /portfolio/api/exports/limits` | `LimitLineRecord` — every node of every booked deal's sanctioned limit tree, quoted from limit-service |
+| `CORE_BANKING:COLLATERAL_REGISTER` (new) | `POST /portfolio/api/exports/collateral` (X-Actor required) | `CollateralLineRecord` — every collateral of every booked deal, quoted from origination's `GET /api/applications/{ref}/collaterals` (and `/facilities` to look a facility id up to its reference): values verbatim in origination's types, a collateral with no currency `null`, `facilityBasis` FACILITY / DEAL_LEVEL / UNRESOLVED; no free text (description, owner, location, insurer, counterparty name, climate fields). Any read failure, a 404 included, is 502 and no batch |
+| `FINANCE_GL:PROVISION_ENTRY` | `POST /portfolio/api/exports/finance-gl` | `FinanceProvisionEntry` — the provision of record per booked exposure |
+
+**Two keys before any byte leaves**, each maker-checker: an APPROVED, `enabled` `CBS_ENDPOINT/<CODE>` master record
+(helix-common `CbsEndpointPolicy`: closed schema at submit, bulk and approval, and again on every read — endpoint https,
+or http only to loopback; `host` = the endpoint's host; `feeds` ⊆ the three above; `enabled` and `deliverFromAsOf`
+required; `ackMode` SYNC | ASYNC; `timeoutMs` 500–30000, `maxAttempts` 1–50, `backoffBaseSeconds` 5–3600 doubling,
+capped at 6 h; `purpose`, `owner`) AND its exact host on the **CBS egress channel** (`HELIX_CBS_EGRESS_ALLOWED_HOSTS`,
+loopback by default, or an ACTIVE `LLM_EGRESS_ALLOWLIST` record naming `CBS`). The CBS channel is not DATA: an approval
+for one never opens the other. A CBS endpoint is ONE global record: a `CBS_ENDPOINT` naming a jurisdiction is 400 at
+submit, in bulk and at approval, and should two ACTIVE rows of one code exist anyway (or one on a jurisdiction), the
+read is `RECORD_AMBIGUOUS` naming the lines, none of them is used and every delivery of the code is held. The master
+engine has no retire act, so the extra line goes by a database change under the bank's change control (a DBA sets it
+INACTIVE; the held rows then resume by themselves), or the endpoint moves to a new code (its batches are enqueued afresh
+under that code from its own `deliverFromAsOf`, with the same keys; the old code's rows stay HELD and visible). No record ships, so delivery is OFF. No credential, signature or key is held by Helix:
+the CBS authenticates Helix at the network layer (mTLS at an internal relay, or a network secret on the host).
+
+**The delivery outbox** (portfolio `com.helix.portfolio.cbs`, tables `cbs_deliveries` / `cbs_delivery_attempts`).
+The `cbs-delivery-sweep` (60 s; `POST /portfolio/api/sweeps/cbs-delivery-sweep/run-now`, a person) reads the records
+strictly (an outage: `CBS_REGISTRY_UNAVAILABLE` on the trail, the pass answers `registryRead: false`, nothing sent
+and no row changed), enqueues every batch of a subscribed feed with `asOf >= deliverFromAsOf` (one row per endpoint and
+batch key, pinned to the sha256 of the stored `export_batches.envelope` text), and posts at most 20 due rows a pass.
+Each post is three steps: a short transaction that locks the row (`KeyedLock cbs-delivery`), re-reads it and the
+record (an earlier batch than a `deliverFromAsOf` moved later is HELD `BEFORE_DELIVER_FROM`, never sent), leases it
+(timeout + 60 s) and writes the attempt row `IN_FLIGHT`; the post with no transaction open; then a second short
+transaction that writes the attempt's outcome. A post whose answer was never recorded (the instance stopped inside the
+lease, or its mark failed) is recorded `OUTCOME_UNKNOWN` by the next claim after the lease, which then posts again with
+the same key and bytes (the CBS de-duplicates on `Idempotency-Key`); at `maxAttempts` with the last one unknown the row
+is `FAILED`, never posted again. An answer that arrives after an acknowledgement decided the row only completes its own
+attempt row ("already decided", audited `statusUnchanged: true`). An answer that arrives after its lease ran out
+overwrites nothing: the row stays `OUTCOME_UNKNOWN` (so the `maxAttempts` guard still holds), the answer is kept on it
+(reason `LATE_ANSWER <verdict>: …`, its HTTP status, sha256 and evidence document), `GET /deliveries/{id}` names it
+under `lateAnswers` (`decisive` for ACKED, PARTIAL, DISCREPANT, NACKED, AWAITING_ACK and REFUSED), and a decisive one is
+audited `CBS_DELIVERY_LATE_ANSWER` (SYSTEM, `statusUnchanged: true`). It is surfaced, never applied: a delivery FAILED
+meanwhile stays FAILED (a FAILED reason written after it names the late answer) and is recovered by a person's requeue.
+If the mark itself fails after the answer was stored, the attempt row is linked to the stored answer (evidence id,
+sha256, HTTP status) before the error is reported, so the `OUTCOME_UNKNOWN` the next claim records names that document
+(only while the row is still `IN_FLIGHT`: a row another instance recorded meanwhile gains a note naming the document,
+never applied).
+A post still `IN_FLIGHT` on a delivery an acknowledgement decided meanwhile (no claim reads that row again) is recorded
+`OUTCOME_UNKNOWN` by a pass once the longest possible lease (the 30 s timeout ceiling + 60 s) has passed since its
+claim; the delivery is not touched. The post:
+
+```
+POST <endpoint>
+Content-Type: application/json
+Idempotency-Key: <the batch's idempotencyKey>
+X-Helix-Contract: helix.cbs.delivery/1
+X-Helix-Payload-Sha256: <sha256 of the body>
+X-Helix-Endpoint: <CODE>
+X-Helix-Delivery-Id: <delivery id>
+
+<the stored envelope's bytes, verbatim>
+```
+
+The CBS answers `helix.cbs.ack/1`: `{status: ACK | NACK | RECEIVED, cbsReference, idempotencyKey (the echo),
+recordsAccepted, recordsRejected, errors[]}`. Redirects are never followed; at most 256 KB of an answer is read; every
+answer body is stored in the DMS (subject `CbsDelivery/<id>`) BEFORE it is parsed, and a quarantined one is
+`ANSWER_QUARANTINED` with nothing read.
+
+| CBS answer | Delivery status |
+|---|---|
+| 2xx ACK, echo matches, accepted = the batch's record count, rejected 0 | `ACKED` |
+| 2xx ACK with rejected > 0, counts reconcile | `PARTIAL` (errors kept) |
+| 2xx ACK whose counts do not reconcile | `DISCREPANT` (`CBS_ACK_COUNT_MISMATCH`) |
+| 2xx NACK | `NACKED` (errors kept; not requeueable) |
+| 2xx RECEIVED from an ASYNC endpoint | `AWAITING_ACK`; past `ackTimeoutHours` the read (and the coverage line) says `ackOverdue: true`, and a person may requeue it (below) |
+| 2xx RECEIVED from a SYNC endpoint, a wrong echo (`CBS_ACK_KEY_MISMATCH`), an unreadable or oversized 2xx | `PENDING` with backoff, `FAILED` after `maxAttempts` |
+| 3xx (`CBS_REDIRECT_NOT_FOLLOWED`), 4xx | `REFUSED` until a person requeues |
+| 5xx, timeout, connection refused | `PENDING` with backoff, `FAILED` after `maxAttempts` |
+| host off the CBS channel, record missing / invalid / disabled / `RECORD_AMBIGUOUS`, the batch before a `deliverFromAsOf` moved later (`BEFORE_DELIVER_FROM`) | `HELD` with the reason (`CBS_EGRESS_REFUSED` on a change of state); resumes by itself once the cause is gone |
+| the stored envelope no longer matches its pin | `BATCH_CHANGED` (nothing sent) |
+
+**The asynchronous acknowledgement** (an `ASYNC` endpoint):
+`POST /portfolio/api/cbs/acknowledgements/ingest/core-banking`, a canonical envelope `{source: CORE_BANKING, vendor,
+idempotencyKey, payloadVersion: "helix.cbs.ack/1", payload: {endpointCode, deliveryId, idempotencyKey (the batch key),
+status ACK | NACK, cbsReference, recordsAccepted, recordsRejected, errors[]}}`. The checks, in the order the code runs
+them:
+
+1. X-Actor missing 400; not an API client (a person, `system.*` or AI) 403 — nothing kept.
+2. An empty body 400; over `helix.portfolio.cbs-delivery.max-ack-bytes` (256 KB) 413 `PAYLOAD_TOO_LARGE` — nothing kept.
+3. The `CBS_ENDPOINT` records read strictly: an outage 502, nothing kept.
+4. The caller must be the `ackPrincipal` of SOME ASYNC endpoint, else 403 — nothing kept.
+5. The raw bytes are stored in the DMS (subject `CbsAcknowledgement/<client>`) before anything of them is read; a
+   quarantined one is 409 `CBS_ACK_QUARANTINED`, nothing read.
+6. The envelope (JSON, source `CORE_BANKING`, `payloadVersion`, its own `idempotencyKey`) and the closed payload: 400
+   (an unknown key included), the evidence kept.
+7. The guard key `CBS_ACK/<endpointCode>/<envelope idempotencyKey>` over 200 characters: 400.
+8. The caller must be the NAMED endpoint's own `ackPrincipal`: another endpoint's client is 403, the evidence kept.
+9. Under the guard and then the row's lock: a replay is the prior result (`duplicate: true`); a delivery that does not
+   exist or belongs to another endpoint is 404 `CBS_ACK_UNKNOWN_DELIVERY`; a terminal one 409
+   `CBS_ACK_ALREADY_TERMINAL`; one never posted (PENDING / HELD with no attempt row) 409 `CBS_ACK_NOT_AWAITING`; a
+   wrong echo 409 `CBS_ACK_KEY_MISMATCH` — nothing applied, the evidence kept.
+
+An acknowledgement is applied to an `AWAITING_ACK` row, and equally to a PENDING / HELD row that has been posted at
+least once: it may overtake the mark of its own `RECEIVED` answer, or follow a post that timed out here but reached the
+CBS. The ACK / NACK goes through the status table above, is the delivery's next attempt row (no HTTP status, the verdict
+as outcome, the sha256 of the bytes and the evidence document id, so `GET /deliveries/{id}` names the answer that
+decided it while the bytes stay under `CbsAcknowledgement/<client>`), and stamps `CBS_ACK_INGESTED` (SYSTEM, subject
+`CbsDelivery/<id>`, with the prior status and the attempt number). Lock order: `ingest` (the guard) then `cbs-delivery`.
+
+**A batch the CBS took after Helix gave up on it.** When the last allowed attempt times out (`FAILED`) or is recorded
+`OUTCOME_UNKNOWN` at `maxAttempts`, an acknowledgement that follows is refused 409 `CBS_ACK_ALREADY_TERMINAL` (kept as
+evidence under `CbsAcknowledgement/<client>`), and a late answer on the post itself is kept but not applied, though
+the CBS may have processed the batch. The remedy is a person's requeue (below): the same key and bytes are posted again,
+and the CBS, de-duplicating on `Idempotency-Key`, answers for the batch it already holds.
+
+Reads (`cbs-delivery-operate`: LOAN_OPS, CREDIT_ADMIN): `GET /portfolio/api/cbs/coverage?asOf=` (every endpoint ×
+subscribed feed: NOT_CONFIGURED, ENDPOINT_INVALID, ENDPOINT_DISABLED, BEFORE_DELIVER_FROM, NOT_GENERATED,
+NOT_YET_ENQUEUED, or the row's status — never a silent drop), `GET /portfolio/api/cbs/deliveries[?status=&endpoint=]`
+and `/{id}` (attempt history — `IN_FLIGHT`, each answer's outcome, `OUTCOME_UNKNOWN`, the acknowledgement rows — and
+evidence document ids, plus `lateAnswers` when an answer came after its attempt was recorded `OUTCOME_UNKNOWN`). `POST /portfolio/api/cbs/deliveries/{id}/requeue {reason}`: a named person holding
+`cbs-delivery-operate` (X-Actor 400, a SERVICE / AI principal 403), from REFUSED / FAILED / ANSWER_QUARANTINED, or an
+`AWAITING_ACK` row past its acknowledgement deadline (else 409 `CBS_DELIVERY_NOT_REQUEUEABLE`); the attempt count and
+the deadline reset, every earlier attempt is kept, the act is audited HUMAN with the status (and missed deadline) it came
+from, and the next pass posts the same key and bytes again. There is no "close" act: an overdue row stays visible
+(`ackOverdue`) until the CBS acknowledges it or a person requeues it. Nothing on this path writes an
+exposure, ECL row, limit, collateral, export batch or status (`e2e_cbs_writeback`).
+
 ### Wired adapter: Auto-scoring PD calibration → config-service
 
 Auto-scoring (`modules/autoscoring`, :8093) is the bank's own rating-model workbench: it AUTHORS and
@@ -547,6 +701,99 @@ live, and only as a dual-signed RATING_PD_MAP. risk-service stays the only engin
   container, so there the import is always the 502.
 - **Trail.** RULEPACK_DRAFTED / RULEPACK_PREVIEW_ACKNOWLEDGED / RULEPACK_SIGNOFF are HUMAN,
   RULEPACK_ACTIVATED is SYSTEM. Nothing on this path is AI.
+
+### 2g. A commodity broker → decision (Theme T)
+
+A Murabaha is a sale: the bank BUYS a commodity and SELLS it to the customer at cost plus a disclosed profit, paid on
+deferred terms. The bank may sell only what it owns, so Helix records the purchase, the broker's confirmation that
+ownership passed to the bank, and the sale, in that order, and the money waits for the sale.
+
+**Helix only pulls.** There is no inbound door: a person asks Helix to send an order and, later, to fetch its
+confirmations (`decision-service` `/api/commodity-murabaha/**`). An inbound confirmation door and a confirmation sweep
+are follow-ups.
+
+**Two keys, each maker-checker.**
+- The broker's `COMMODITY_BROKER/<code>` record: `{name, approved, baseUrl, host, buyerId, jurisdictions[],
+  commodities[], currencies[], contract: "helix.commodity-broker/1", licence, illustrative}`. config-service's
+  `IslamicFacilityMasterValidator` refuses it (400, every problem named) at submit and at approval: `host` must be the
+  base URL's exact host, the URL https (plain http only on loopback) with no credential, query or fragment, the three
+  lists non-empty (jurisdictions known profiles), and no secret-shaped key anywhere. **Nothing is seeded.**
+- The broker's host on the `BROKER` egress channel: an `LLM_EGRESS_ALLOWLIST` record naming `BROKER`, or the boot list
+  `helix.llm.egress.broker-allowed-hosts` (`HELIX_BROKER_EGRESS_ALLOWED_HOSTS`, loopback by default).
+
+A refusal before any byte leaves is a 409 and an audit event: `COMMODITY_BROKER_NOT_APPROVED`,
+`COMMODITY_BROKER_OUT_OF_SCOPE` (jurisdiction, commodity or currency), `COMMODITY_BROKER_EGRESS_REFUSED`
+(`BROKER_EGRESS_REFUSED`). The registry is read strictly (502). The client is `HelixRestClients`
+`decision.commodity-broker`: connect 3 s, the whole exchange 10 s, no redirect followed, at most 256 KiB read. No
+credential is sent (broker authentication is an open question; a real key would be the deployment's network secret).
+
+**The contract `helix.commodity-broker/1`.**
+- `POST {baseUrl}/orders {contract, clientOrderId, commodity, amount, currency, buyerId}` →
+  `{brokerOrderRef, status ACCEPTED | REJECTED, reason}`. `clientOrderId` is the idempotency key
+  `COMMODITY/<broker>/<ref>/<facilityRef>/<tradeNo>`: a re-send is the same order. `buyerId` is the broker record's
+  when the purchase is ordered, recorded with the trade (`ordered_buyer_id`, decision V99.8.312) and sent unchanged by
+  every re-send, whatever the record says since.
+- `GET {baseUrl}/orders/{brokerOrderRef}` → `{brokerOrderRef, clientOrderId, confirmations: [{type
+  PURCHASE_CONFIRMED | OWNERSHIP_TRANSFERRED, at, commodity, quantity, unit, price, currency, certificateRef, owner}]}`.
+  An OWNERSHIP_TRANSFERRED confirmation's `owner` is the order's `buyerId` (the one recorded with the trade; a trade
+  ordered before V99.8.312 recorded none and is compared with the broker record as it stands), and its `quantity` and
+  `unit` are the PURCHASE_CONFIRMED ones: ownership of the whole purchase passed to the bank.
+
+**What Helix does with an answer.**
+- Every answer's exact bytes go into decision-service's DMS first (E1, subject `CommodityTrade/<id>`), the order's
+  answer and the confirmations alike, and are parsed only when served. A quarantined order answer is read for nothing:
+  the trade is SEND_FAILED with the evidence on the step and the audit event `COMMODITY_EVIDENCE_QUARANTINED` (409); a
+  quarantined confirmations answer lands nothing (409 `COMMODITY_EVIDENCE_QUARANTINED`). The ORDER_ACCEPTED /
+  ORDER_REJECTED step carries the answer's document id and sha256.
+- An order answer that arrives after the trade moved on (a cancel committed while the order was in flight) is recorded,
+  not applied: an `ORDER_ANSWER_NOT_APPLIED` step with the broker's status, its order reference and the evidence, and
+  the audit event `COMMODITY_ORDER_ANSWER_NOT_APPLIED`; the trade keeps its status. Only a true duplicate (the same
+  answer already recorded) is a no-op. The caller is never told to re-send such a trade: a usable late answer is
+  answered with the trade view (200, as before), a quarantined or unusable one with 409
+  `COMMODITY_ORDER_ANSWER_NOT_APPLIED` naming the status the trade keeps, and no answer at all with 502
+  `COMMODITY_BROKER_UNAVAILABLE` saying the trade moved and is not re-sent.
+- Each confirmation lands once through the canonical connector and `IngestionGuard` (`SourceSystem.COMMODITY_BROKER`,
+  key `COMMODITY/<broker>/<brokerOrderRef>/<type>`). An identical re-delivery is a replay. A differing one, or a
+  confirmation whose commodity, price or currency is not the order's, is recorded as `CONFIRMATION_DIFFERS`, applies
+  nothing and freezes the trade. An OWNERSHIP_TRANSFERRED naming an owner other than the order's `buyerId`, or a
+  quantity / unit other than the landed purchase's, is `CONFIRMATION_DIFFERS` too. Ownership lands only after the
+  purchase is confirmed: the purchase is landed first whatever the answer's order, and an ownership with no purchase
+  confirmed waits (NOT_LANDED, it lands on a later fetch).
+- The trade is `commodity_trades` + the append-only `commodity_trade_steps` (decision V99.8.310): who, the server's
+  time, the broker's stated time, the figures, the evidence document and its sha256, the ingestion key.
+
+**The sequence and its gates** (X-Actor 400 on every act; each a person).
+1. Purchase (`commodity-murabaha-trade`, TREASURY_OPS; never the RM of record): a MURABAHA facility (strict
+   classification), an APPROVE / CONDITIONAL_APPROVE decision of record, an APPROVED Sharia verdict, a COMPLETED CAD
+   checklist, no open trade on the facility (`MURABAHA_FACILITY_REQUIRED`, `MURABAHA_NOT_SANCTIONED`, the verdict's
+   code, `MURABAHA_CAD_NOT_COMPLETE`, `MURABAHA_TRADE_OPEN`). The amount is the facility amount of record: under the
+   trade lock the purchase refuses a facility with a PROPOSED amendment (`MURABAHA_AMENDMENT_PENDING`) and re-reads the
+   amount (`MURABAHA_AMOUNT_MOVED`), and an amendment's approval and reject take the same lock before they read the
+   amendment, so a purchase and an amendment decision never interleave.
+   A re-send of an undelivered order re-runs the Murabaha classification, the decision of record, the Sharia approval
+   and the completed CAD checklist; a refusal sends nothing, is audited (`COMMODITY_RESEND_REFUSED`) and names the
+   cancel. It does not repeat the two amendment checks: while the trade is live no amendment of the facility can be
+   APPROVED (refused under the commodity-trade key, `MURABAHA_TRADE_EXISTS`), so the amount the order names cannot
+   move. (A proposal racing a purchase on PostgreSQL can still be recorded beside a live trade; its approval is
+   refused.)
+2. Confirmations (the same action).
+3. Sale (`commodity-murabaha-sell`, CREDIT_OPS / CAD_OPS; never the purchase's initiator or the RM of record): only after
+   OWNERSHIP_TRANSFERRED stated at or before now, never on a frozen trade, under an APPROVED verdict, at the accepted
+   price of record's `deferredSalePrice` whose cost is the confirmed purchase price, on a served DMS document of the
+   application stored after ownership was recorded (`MURABAHA_OWNERSHIP_NOT_CONFIRMED`,
+   `MURABAHA_CONFIRMATION_DIFFERS`, `MURABAHA_SALE_PRICE_NOT_STATED`, `MURABAHA_COST_MISMATCH`,
+   `MURABAHA_ACCEPTANCE_NOT_SERVED`, `MURABAHA_ACCEPTANCE_PRECEDES_OWNERSHIP`).
+4. Cancel (a reason), before ownership only (`MURABAHA_CANCEL_AFTER_OWNERSHIP`). Helix does not tell the broker.
+
+**The money.** CAD limit release and a drawdown release of an ISLAMIC deal need an APPROVED verdict, and a MURABAHA
+facility needs its sale (`MURABAHA_SALE_NOT_COMPLETED`, naming the facilities). A conventional deal is unchanged. A
+product processor's direct UTILISE at limit-service is not covered: the BH-CBB content recommends the limit pack's
+`release_required_for_utilisation: true`, and the question is the owner's.
+
+**The stub.** `scripts/commodity_broker_stub.py` (an OS-assigned port) speaks the contract with modes normal, reject,
+differ, no_ownership, future_ownership, wrong_amount, wrong_owner, partial_ownership, ownership_only, ownership_first,
+duplicate, fine, slow, delay, redirect, eicar, eicar_order and down. Nothing in it is a real broker's
+data. Suite: `e2e_commodity_murabaha`.
 
 ### Outbound read: Power BI (and any BI tool) → governed report datasets (`portfolio-service`, Theme M)
 

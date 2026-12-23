@@ -870,9 +870,29 @@ public class ChannelIntakeService {
         }
         // Code lists: the channel itself, and the facility type when the bank authored a FACILITY_TYPE list.
         channels.requireActiveChannel(channel);
-        List<String> facilityTypes = masters.codeValueCodesStrict("FACILITY_TYPE");
-        if (!facilityTypes.isEmpty() && facilityTypes.stream().noneMatch(f -> f.equalsIgnoreCase(in.facilityType().strip()))) {
-            throw ApiException.badRequest("facilityType '" + in.facilityType().strip() + "' is not in the FACILITY_TYPE list");
+        OriginationMasterClient.UnscopedCodes facilityTypes = masters.codeValueUnscopedStrict("FACILITY_TYPE");
+        if (!facilityTypes.codes().isEmpty()) {
+            // The list holds no Islamic value (the read withheld every one), so a type in it is conventional.
+            if (facilityTypes.codes().stream().noneMatch(f -> f.equalsIgnoreCase(in.facilityType().strip()))) {
+                throw ApiException.badRequest("facilityType '" + in.facilityType().strip()
+                        + "' is not in the FACILITY_TYPE list");
+            }
+        } else if (facilityTypes.withheld() > 0) {
+            // Review e-r2-3: an authored list a channel may take nothing from is not "no list authored" (fail closed).
+            throw ApiException.badRequest("facilityType '" + in.facilityType().strip() + "' is not in the FACILITY_TYPE"
+                    + " list: every value the bank authored is scoped to jurisdictions or an Islamic contract, and a"
+                    + " channel's intake takes none of them");
+        } else {
+            // Review e-r2-3: with no list authored, an Islamic type is still refused (classified strictly: 502 when the
+            // vocabulary cannot be read). A channel's intake takes only unscoped values, and an Islamic one is always
+            // scoped to its jurisdictions (ISLAMIC_TYPE_UNSCOPED), so no scope a channel reads admits it.
+            com.helix.common.facility.IslamicContract islamic =
+                    masters.islamicContractStrict(in.facilityType().strip());
+            if (islamic != null) {
+                throw ApiException.badRequest("facilityType '" + in.facilityType().strip() + "' is an Islamic contract ("
+                        + islamic + "): a channel's intake takes only the unscoped FACILITY_TYPE values, and an Islamic"
+                        + " value is always scoped to its jurisdictions");
+            }
         }
         // Documents within the policy's caps.
         List<IntakeDocument> docs = in.documents() == null ? List.of() : in.documents();

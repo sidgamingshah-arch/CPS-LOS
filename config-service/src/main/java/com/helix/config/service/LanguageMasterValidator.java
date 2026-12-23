@@ -1,7 +1,9 @@
 package com.helix.config.service;
 
 import com.helix.common.lang.LanguageDetector;
+import com.helix.common.lang.ShippedLanguage;
 import com.helix.common.notify.LifecycleNoticeService;
+import com.helix.common.policy.DocTemplateClauses;
 import com.helix.common.web.ApiException;
 import com.helix.config.entity.MasterRecord;
 import org.springframework.stereotype.Component;
@@ -29,13 +31,15 @@ import java.util.regex.Pattern;
  *       never from the code. Not the {@code TRANSLATION_LANGUAGE} code list (the E3 machine-translation targets):
  *       neither validates against the other.</li>
  *   <li>{@code UI_TRANSLATION} (record key {@code <lang>:<namespace>}): {@code entries} maps a shipped English text to
- *       its translation. The language must be an ACTIVE, non-default {@code LANGUAGE}; at most
+ *       its translation. The language must be an ACTIVE {@code LANGUAGE} other than the shipped one
+ *       ({@link ShippedLanguage}, whichever language is the default); at most
  *       {@value #MAX_ENTRIES} entries; no key or text over {@value #MAX_TEXT} characters; no {@code <}, {@code >} or
  *       {@code {{} in a text; each text in the language's script unless it equals its key (an acronym kept as is);
  *       and one source text translated by two ACTIVE records of one language is refused (the NOMENCLATURE rule).
  *       A retirement ({@code active: false}) may name a RETIRED language, so a translation never outlives its
  *       language unremovable; its text is still checked against that language's script.</li>
- *   <li>an {@code EMAIL_TEMPLATE} keyed {@code <EVENT>_APPLICANT_<LANG>}: the language a non-default {@code LANGUAGE},
+ *   <li>an {@code EMAIL_TEMPLATE} keyed {@code <EVENT>_APPLICANT_<LANG>}: the language a {@code LANGUAGE} other than
+ *       the shipped one,
  *       active or retired (a template has no retirement of its own, and it is used only while its language is active,
  *       so a retired language's wording can still be corrected); a subject and a body; only {@code {{vars}}} a
  *       customer-facing notice carries ({@link LifecycleNoticeService#APPLICANT_VARS} plus {@code channel}); the text
@@ -53,6 +57,26 @@ public class LanguageMasterValidator {
     public static final String LANGUAGE = "LANGUAGE";
     public static final String UI_TRANSLATION = "UI_TRANSLATION";
     public static final String EMAIL_TEMPLATE = "EMAIL_TEMPLATE";
+    public static final String DOC_CLAUSE_TEXT = "DOC_CLAUSE_TEXT";
+    public static final String DOCUMENT_LANGUAGE = "DOCUMENT_LANGUAGE";
+    public static final String TNC_MASTER = "TNC_MASTER";
+    public static final String DOC_TEMPLATE_MASTER = "DOC_TEMPLATE_MASTER";
+    /** The longest clause body, title or label a document master holds. */
+    public static final int MAX_CLAUSE_TEXT = 4000;
+    /** The variables a DOC_CLAUSE_TEXT variant may require (decision-service's presence tests). */
+    public static final Set<String> CLAUSE_REQUIRABLE = Set.of("borrower", "currency", "amount", "tenorMonths",
+            "grade", "rate", "raroc", "jurisdiction", "facilities", "conditions");
+    /** The placeholders a DOC_CLAUSE_TEXT body may name: the closed set decision-service renders. */
+    public static final Set<String> CLAUSE_PLACEHOLDERS = Set.of("borrower", "currency", "amount", "tenorMonths",
+            "grade", "rate", "raroc", "jurisdiction", "facilitiesTable", "conditionsList");
+    private static final Set<String> CLAUSE_KEYS = Set.of("language", "clauseKey", "title", "variants", "labels",
+            "illustrative", "active");
+    private static final Set<String> TABLE_LABELS = Set.of("facility", "type", "amount", "tenor", "rate");
+    private static final Set<String> DOC_LANGUAGE_KEYS = Set.of("language", "templates", "labels", "illustrative",
+            "active");
+    private static final List<String> DOC_LANGUAGE_LABELS = List.of("borrower", "amount", "tenor", "months",
+            "footerTemplate", "footerModel", "governingNote");
+    private static final Pattern CLAUSE_KEY = Pattern.compile("[a-z][a-z0-9_]{0,59}");
     public static final int MAX_ENTRIES = 500;
     public static final int MAX_TEXT = 200;
     private static final Pattern CODE = Pattern.compile("[a-z]{2}");
@@ -75,6 +99,22 @@ public class LanguageMasterValidator {
             Matcher m = APPLICANT_TEMPLATE.matcher(recordKey.strip());
             if (m.matches()) applicantTemplate(recordKey, m.group(1).toLowerCase(Locale.ROOT), p);
         }
+        else if (DOC_CLAUSE_TEXT.equalsIgnoreCase(masterType)) docClauseText(recordKey, p);
+        else if (DOCUMENT_LANGUAGE.equalsIgnoreCase(masterType)) documentLanguage(recordKey, p);
+        else if (TNC_MASTER.equalsIgnoreCase(masterType) && p.containsKey("texts")) tncTexts(recordKey, p);
+    }
+
+    /**
+     * Week-4 decision 8: {@code DOC_CLAUSE_TEXT} and {@code DOCUMENT_LANGUAGE} are global. Document generation reads
+     * only their jurisdiction-free rows, so a scoped record would be approved, counted as coverage and never rendered.
+     * 400 for a non-blank jurisdiction on either type, at submit and again at approval; a no-op for every other type.
+     */
+    public static void requireGlobal(String masterType, String recordKey, String jurisdiction) {
+        if (masterType == null || jurisdiction == null || jurisdiction.isBlank()) return;
+        if (!DOC_CLAUSE_TEXT.equalsIgnoreCase(masterType) && !DOCUMENT_LANGUAGE.equalsIgnoreCase(masterType)) return;
+        throw bad(masterType.toUpperCase(Locale.ROOT), recordKey, "a document's clause text and its second language are"
+                + " the same in every jurisdiction, so a record for jurisdiction '" + jurisdiction.strip() + "' would"
+                + " never be used — submit it with no jurisdiction");
     }
 
     // ------------------------------------------------------------------ the in-process reads other validators share
@@ -153,6 +193,10 @@ public class LanguageMasterValidator {
         if (mineDefault && !mineActive) {
             throw bad(LANGUAGE, key, "the default language cannot be retired (active: false)");
         }
+        if (ShippedLanguage.is(k) && !mineActive) {
+            throw bad(LANGUAGE, key, "'" + k + "' is the shipped language — the code's own text — and can never be"
+                    + " retired (active: false)");
+        }
         List<String> defaults = new ArrayList<>();
         if (mineDefault) defaults.add(k);
         for (MasterRecord r : masters.listActive(LANGUAGE)) {
@@ -163,10 +207,12 @@ public class LanguageMasterValidator {
             }
         }
         if (defaults.size() != 1) {
-            throw bad(LANGUAGE, key, defaults.isEmpty()
+            throw bad(LANGUAGE, key, (defaults.isEmpty()
                     ? "exactly one active default language must remain; this change would leave none"
                     : "exactly one active default language must remain; this change would make "
-                    + String.join(" and ", defaults) + " both the default");
+                    + String.join(" and ", defaults) + " both the default")
+                    + " — change the default through the default-language switch"
+                    + " (POST /config/api/languages/default-switch), which moves both records in one approved act");
         }
     }
 
@@ -192,8 +238,8 @@ public class LanguageMasterValidator {
         // otherwise be retired without leaving its translations ACTIVE and unremovable. Its text keeps its script check.
         boolean retiring = Boolean.FALSE.equals(p.get("active"));
         Map<String, Object> langRec = requireGoverned(UI_TRANSLATION, key, "language", lang, retiring);
-        if (Boolean.TRUE.equals(langRec.get("default"))) {
-            throw bad(UI_TRANSLATION, key, "'" + lang + "' is the default language: its text is the shipped text, so"
+        if (ShippedLanguage.is(lang)) {
+            throw bad(UI_TRANSLATION, key, "'" + lang + "' is the shipped language: its text is the shipped text, so"
                     + " it takes no translation (rename a term through NOMENCLATURE instead)");
         }
         String script = String.valueOf(langRec.get("script"));
@@ -247,8 +293,8 @@ public class LanguageMasterValidator {
         // Active or retired: an EMAIL_TEMPLATE has no retirement of its own and is used only while its language is
         // active (LifecycleNoticeService reads the ACTIVE language first), so a retired language's wording stays editable.
         Map<String, Object> langRec = requireGoverned(EMAIL_TEMPLATE, key, "the template's language", lang, true);
-        if (Boolean.TRUE.equals(langRec.get("default"))) {
-            throw bad(EMAIL_TEMPLATE, key, "'" + lang + "' is the default language: its customer template is the"
+        if (ShippedLanguage.is(lang)) {
+            throw bad(EMAIL_TEMPLATE, key, "'" + lang + "' is the shipped language: its customer template is the"
                     + " one keyed without a language suffix");
         }
         String script = String.valueOf(langRec.get("script"));
@@ -273,6 +319,239 @@ public class LanguageMasterValidator {
                 throw bad(EMAIL_TEMPLATE, key, f + " is not written in the " + script + " script of '" + lang + "'");
             }
         }
+    }
+
+    // ------------------------------------------------------------------ DOC_CLAUSE_TEXT <lang>:<clauseKey> (week 4)
+
+    private void docClauseText(String key, Map<String, Object> p) {
+        String t = DOC_CLAUSE_TEXT;
+        for (String k : p.keySet()) {
+            if (!CLAUSE_KEYS.contains(k)) {
+                throw bad(t, key, "unknown key '" + k + "' (allowed: " + String.join(", ", new java.util.TreeSet<>(CLAUSE_KEYS)) + ")");
+            }
+        }
+        String lang = p.get("language") instanceof String s ? s.strip() : "";
+        String clause = p.get("clauseKey") instanceof String s ? s.strip() : "";
+        if (!CODE.matcher(lang).matches()) throw bad(t, key, "language must be a lower-case language code");
+        if (!CLAUSE_KEY.matcher(clause).matches()) {
+            throw bad(t, key, "clauseKey must be lower-case letters, digits or '_' (e.g. sanction_summary)");
+        }
+        if (key == null || !key.strip().equals(lang + ":" + clause)) {
+            throw bad(t, key, "the record key must be <language>:<clauseKey> (" + lang + ":" + clause + ")");
+        }
+        flag(t, key, p, "illustrative");
+        flag(t, key, p, "active");
+        boolean retiring = Boolean.FALSE.equals(p.get("active"));
+        Map<String, Object> langRec = requireGoverned(t, key, "language", lang, retiring);
+        boolean shipped = com.helix.common.lang.ShippedLanguage.is(lang);
+        String script = String.valueOf(langRec.get("script"));
+        if (p.containsKey("title") || !shipped) clauseText(t, key, "title", p.get("title"), shipped, script, false);
+        if (!(p.get("variants") instanceof List<?> variants) || variants.isEmpty()) {
+            throw bad(t, key, "variants is required: [{requires: [...], body}], the first whose requires are all"
+                    + " present wins");
+        }
+        int i = 0;
+        for (Object o : variants) {
+            i++;
+            String where = "variant " + i;
+            if (!(o instanceof Map<?, ?> v)) throw bad(t, key, where + " must be an object {requires, body}");
+            for (Object k : v.keySet()) {
+                if (!"requires".equals(k) && !"body".equals(k)) {
+                    throw bad(t, key, where + " has an unknown key '" + k + "' (allowed: body, requires)");
+                }
+            }
+            List<?> req = v.get("requires") == null ? List.of() : v.get("requires") instanceof List<?> l ? l : null;
+            if (req == null) throw bad(t, key, where + ": requires must be a list of variable names");
+            for (Object r : req) {
+                if (!CLAUSE_REQUIRABLE.contains(String.valueOf(r))) {
+                    throw bad(t, key, where + " requires '" + r + "', which is not a document variable (allowed: "
+                            + String.join(", ", new java.util.TreeSet<>(CLAUSE_REQUIRABLE)) + ")");
+                }
+            }
+            if (i == variants.size() && !req.isEmpty()) {
+                throw bad(t, key, "the last variant must require nothing, so every document has a body");
+            }
+            clauseText(t, key, where + " body", v.get("body"), shipped, script, true);
+        }
+        // The facilities table's headers sit in the clause's own column: in a language other than the shipped one they
+        // must be stated, or the renderer would put the English headers in that column (a column never mixes languages).
+        boolean needsLabels = !shipped && !retiring && clause.equals("approved_facilities");
+        if (needsLabels && !p.containsKey("labels")) {
+            throw bad(t, key, "labels is required: the facilities table's headers in '" + lang + "' ("
+                    + String.join(", ", new java.util.TreeSet<>(TABLE_LABELS)) + ") — without them the table would carry"
+                    + " the English headers in the " + lang + " column");
+        }
+        if (p.containsKey("labels")) {
+            if (!clause.equals("approved_facilities")) {
+                throw bad(t, key, "labels are the facilities table headers: only approved_facilities takes them");
+            }
+            if (!(p.get("labels") instanceof Map<?, ?> lm) || !lm.keySet().equals(TABLE_LABELS)) {
+                throw bad(t, key, "labels must name exactly: " + String.join(", ", new java.util.TreeSet<>(TABLE_LABELS)));
+            }
+            for (Map.Entry<?, ?> e : lm.entrySet()) {
+                clauseText(t, key, "label '" + e.getKey() + "'", e.getValue(), shipped, script, false);
+            }
+        }
+        if (retiring && shipped) {
+            List<String> naming = templatesNaming(clause);
+            if (!naming.isEmpty()) {
+                throw bad(t, key, "the shipped text of '" + clause + "' cannot be retired while an active"
+                        + " DOC_TEMPLATE_MASTER names it (" + String.join(", ", naming) + ") — every English document"
+                        + " of that template would lose the clause");
+            }
+        }
+    }
+
+    /**
+     * A clause title / body / label: text, no markup ({@code <} / {@code >}), only the closed placeholders (a body
+     * only), and in a non-shipped language written in that language's script (figures and punctuation allowed).
+     */
+    private static void clauseText(String type, String key, String field, Object value, boolean shipped, String script,
+                                   boolean placeholders) {
+        if (!(value instanceof String s) || s.isBlank()) throw bad(type, key, field + " is required");
+        if (s.length() > MAX_CLAUSE_TEXT) throw bad(type, key, field + " is longer than " + MAX_CLAUSE_TEXT + " characters");
+        if (s.indexOf('<') >= 0 || s.indexOf('>') >= 0) {
+            throw bad(type, key, field + " may not contain < or > — clause text is text; **bold** is the only markup");
+        }
+        Matcher m = VAR.matcher(s);
+        while (m.find()) {
+            if (!placeholders || !CLAUSE_PLACEHOLDERS.contains(m.group(1))) {
+                throw bad(type, key, field + " names {{" + m.group(1) + "}}, which is not a document placeholder"
+                        + (placeholders ? " (allowed: " + String.join(", ", new java.util.TreeSet<>(CLAUSE_PLACEHOLDERS)) + ")"
+                        : " (a title or label takes none)"));
+            }
+        }
+        String words = VAR.matcher(s).replaceAll(" ");
+        if (words.contains("{{") || words.contains("}}")) {
+            throw bad(type, key, field + " holds a malformed placeholder — write {{name}}");
+        }
+        // A body that is only a placeholder (the facilities table) or figures has no letters to judge; any text it does
+        // hold must be in the language's script.
+        String found = LanguageDetector.dominantScript(words);
+        if (!shipped && found != null && !script.equals(found)) {
+            throw bad(type, key, field + " is not written in the " + script + " script");
+        }
+        if (!shipped && found == null && !placeholders) {
+            throw bad(type, key, field + " holds no text in the " + script + " script");
+        }
+    }
+
+    /** The ACTIVE DOC_TEMPLATE_MASTER records whose clauses (or a variant's) name {@code clauseKey}, sorted. */
+    private List<String> templatesNaming(String clauseKey) {
+        Set<String> out = new java.util.TreeSet<>();
+        for (MasterRecord r : masters.listActive(DOC_TEMPLATE_MASTER)) {
+            if (templateClauses(r.getPayload()).contains(clauseKey)) out.add(r.getRecordKey());
+        }
+        return List.copyOf(out);
+    }
+
+    /**
+     * Every clause key a template payload renders, lower-cased, in order: its own list — or, when it names none,
+     * {@link DocTemplateClauses#DEFAULT}, the list document generation renders then — and each variant's.
+     */
+    public static List<String> templateClauses(Map<String, Object> payload) {
+        Set<String> out = new LinkedHashSet<>();
+        Map<String, Object> pl = payload == null ? Map.of() : payload;
+        addClauses(out, pl.containsKey("clauses") ? pl.get("clauses") : DocTemplateClauses.DEFAULT);
+        if (pl.get("variants") instanceof List<?> vs) {
+            for (Object v : vs) if (v instanceof Map<?, ?> vm) addClauses(out, vm.get("clauses"));
+        }
+        return List.copyOf(out);
+    }
+
+    private static void addClauses(Set<String> out, Object list) {
+        if (list instanceof List<?> l) for (Object o : l) if (o != null) out.add(String.valueOf(o).toLowerCase(Locale.ROOT));
+    }
+
+    // ------------------------------------------------------------------ DOCUMENT_LANGUAGE <lang> (week 4)
+
+    private void documentLanguage(String key, Map<String, Object> p) {
+        String t = DOCUMENT_LANGUAGE;
+        for (String k : p.keySet()) {
+            if (!DOC_LANGUAGE_KEYS.contains(k)) {
+                throw bad(t, key, "unknown key '" + k + "' (allowed: " + String.join(", ", new java.util.TreeSet<>(DOC_LANGUAGE_KEYS)) + ")");
+            }
+        }
+        String lang = p.get("language") instanceof String s ? s.strip() : "";
+        if (!CODE.matcher(lang).matches() || key == null || !key.strip().equals(lang)) {
+            throw bad(t, key, "the record key must be the language code it opts in, and language must equal it");
+        }
+        if (com.helix.common.lang.ShippedLanguage.is(lang)) {
+            throw bad(t, key, "'" + lang + "' is the shipped language: every document is already written in it");
+        }
+        flag(t, key, p, "illustrative");
+        flag(t, key, p, "active");
+        boolean activating = Boolean.TRUE.equals(p.get("active"));
+        Map<String, Object> langRec = requireGoverned(t, key, "language", lang, !activating);
+        String script = String.valueOf(langRec.get("script"));
+        if (!"rtl".equalsIgnoreCase(String.valueOf(langRec.get("direction")))) {
+            throw bad(t, key, "'" + lang + "' is written left to right: the bilingual layout (English beside a second"
+                    + " column, figures isolated left to right) is built for a right-to-left language only");
+        }
+        if (!(p.get("templates") instanceof Map<?, ?> templates) || templates.isEmpty()) {
+            throw bad(t, key, "templates is required: {<TEMPLATE_KEY>: {title}}");
+        }
+        Map<String, MasterRecord> active = new LinkedHashMap<>();
+        for (MasterRecord r : masters.listActive(DOC_TEMPLATE_MASTER)) active.put(r.getRecordKey(), r);
+        Map<String, List<String>> clausesOf = new LinkedHashMap<>();
+        for (Map.Entry<?, ?> e : templates.entrySet()) {
+            String tk = String.valueOf(e.getKey());
+            MasterRecord tr = active.get(tk);
+            if (tr == null) throw bad(t, key, "template '" + tk + "' is not an active DOC_TEMPLATE_MASTER record");
+            if (!(e.getValue() instanceof Map<?, ?> tv) || tv.size() != 1 || !tv.containsKey("title")) {
+                throw bad(t, key, "template '" + tk + "' must be {title}");
+            }
+            clauseText(t, key, "template '" + tk + "' title", tv.get("title"), false, script, false);
+            clausesOf.put(tk, templateClauses(tr.getPayload()));
+        }
+        if (!(p.get("labels") instanceof Map<?, ?> labels) || !labels.keySet().equals(new LinkedHashSet<>(DOC_LANGUAGE_LABELS))) {
+            throw bad(t, key, "labels must name exactly: " + String.join(", ", DOC_LANGUAGE_LABELS));
+        }
+        for (String l : DOC_LANGUAGE_LABELS) clauseText(t, key, "label '" + l + "'", labels.get(l), false, script, false);
+        if (!activating) return;
+        Set<String> have = new java.util.HashSet<>();
+        for (MasterRecord r : masters.listActive(DOC_CLAUSE_TEXT)) {
+            Map<String, Object> rp = r.getPayload() == null ? Map.of() : r.getPayload();
+            // Global rows only, as decision-service's ClauseTexts reads them (a scoped row is never rendered).
+            if (r.getJurisdiction() != null && !r.getJurisdiction().isBlank()) continue;
+            if (r.getRecordKey() != null && !Boolean.FALSE.equals(rp.get("active"))) {
+                have.add(r.getRecordKey().toLowerCase(Locale.ROOT));
+            }
+        }
+        List<String> missing = new ArrayList<>();
+        clausesOf.forEach((tk, keys) -> {
+            for (String c : keys) if (!have.contains(lang + ":" + c)) missing.add(tk + "/" + c);
+        });
+        if (!missing.isEmpty()) {
+            throw bad(t, key, "cannot be active while these clauses have no active " + lang + ": DOC_CLAUSE_TEXT: "
+                    + String.join(", ", missing));
+        }
+    }
+
+    // ------------------------------------------------------------------ TNC_MASTER texts (week 4)
+
+    private void tncTexts(String key, Map<String, Object> p) {
+        if (!(p.get("texts") instanceof Map<?, ?> texts) || texts.isEmpty()) {
+            throw bad(TNC_MASTER, key, "texts must be {<language>: {title, body}}");
+        }
+        for (Map.Entry<?, ?> e : texts.entrySet()) {
+            String lang = String.valueOf(e.getKey());
+            if (!CODE.matcher(lang).matches()) throw bad(TNC_MASTER, key, "texts key '" + lang + "' is not a language code");
+            if (com.helix.common.lang.ShippedLanguage.is(lang)) {
+                throw bad(TNC_MASTER, key, "texts." + lang + ": the shipped text is the record's own text");
+            }
+            Map<String, Object> langRec = requireActive(TNC_MASTER, key, "texts language", lang);
+            if (!(e.getValue() instanceof Map<?, ?> tv) || !tv.keySet().equals(Set.of("title", "body"))) {
+                throw bad(TNC_MASTER, key, "texts." + lang + " must be exactly {title, body}");
+            }
+            String script = String.valueOf(langRec.get("script"));
+            clauseText(TNC_MASTER, key, "texts." + lang + ".title", tv.get("title"), false, script, false);
+            clauseText(TNC_MASTER, key, "texts." + lang + ".body", tv.get("body"), false, script, false);
+        }
+    }
+
+    private static void flag(String type, String key, Map<String, Object> p, String field) {
+        if (p.containsKey(field) && !(p.get(field) instanceof Boolean)) throw bad(type, key, field + " must be true or false");
     }
 
     // ------------------------------------------------------------------ helpers

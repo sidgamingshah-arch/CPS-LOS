@@ -3,12 +3,14 @@
 Air-gapped deployment self-check (G2, docs/DEPLOYMENT-AIR-GAPPED.md). Reports, check by check, whether a deployment's
 configuration lets anything leave the bank's network:
 
-  EGRESS_*        every boot egress allow-list (LLM / OCR / SCAN / DATA) names only loopback or a declared internal host
+  EGRESS_*        every boot egress allow-list (LLM / OCR / SCAN / DATA / CBS) names only loopback or a declared internal host
   LLM_BASE_URL    the model is `none`, or an OpenAI-compatible server on an internal host that IS on the LLM allow-list
                   (a provider with no base-url would use the vendor's public endpoint)
   OCR / SCAN      an `http` OCR or malware-scan provider points at an internal host on its channel's list
   CONNECTORS      every source-system connector base-url (CRM, bureau, registry, market data, rating agency, inbound
                   mail, S3, identity provider) is empty or internal; notifications stay in the outbox / an internal relay
+  DMS_S3_CREDENTIALS  the S3 document store's credentials: static keys (a NOTE: they belong in secrets) or the ECS task
+                  role read only from 169.254.170.2 or a loopback FULL_URI, never the instance metadata address
   MODULE_*        the built-in modules' outbound fetchers are off: AI CAM (model mock or internal, no SerpAPI, no
                   connector URL or proxy out), FinExtract (stub / internal model, no Azure OCR, no hosted document engine),
                   Auto-scoring (no direct vendor LLM, no web research)
@@ -20,6 +22,7 @@ configuration lets anything leave the bank's network:
                   inline <style> blocks are scanned like a stylesheet), every bundled woff2 is listed, and each family's licence file is present (--frontend-src to check a copy)
   LIVE_*          (with --stack) every running service's effective LLM lane and egress list, and the governed
                   LLM_EGRESS_ALLOWLIST / EXTERNAL_DATA_PROVIDER records, name no outside host
+  EGRESS_BROKER / LIVE_COMMODITY_BROKER  (Theme T2) the BROKER egress list and the approved COMMODITY_BROKER records name no outside host
 
 Usage:
   python3 scripts/airgap_check.py                         # this environment's variables + the repo's shipped config
@@ -137,7 +140,8 @@ def toml_section(path, section):
 
 def check_egress(env, internal, rep):
     for var, chan in (("HELIX_LLM_EGRESS_ALLOWED_HOSTS", "LLM"), ("HELIX_OCR_EGRESS_ALLOWED_HOSTS", "OCR"),
-                      ("HELIX_SCAN_EGRESS_ALLOWED_HOSTS", "SCAN"), ("HELIX_DATA_EGRESS_ALLOWED_HOSTS", "DATA")):
+                      ("HELIX_SCAN_EGRESS_ALLOWED_HOSTS", "SCAN"), ("HELIX_DATA_EGRESS_ALLOWED_HOSTS", "DATA"),
+                      ("HELIX_CBS_EGRESS_ALLOWED_HOSTS", "CBS")):
         listed = hosts(env.get(var, LOOPBACK_DEFAULT))
         outside = [h for h in listed if not is_loopback(h) and h not in internal]
         if outside:
@@ -149,7 +153,8 @@ def check_egress(env, internal, rep):
                     ", ".join(listed))
     return {chan: set(hosts(env.get(var, LOOPBACK_DEFAULT))) for var, chan in
             (("HELIX_LLM_EGRESS_ALLOWED_HOSTS", "LLM"), ("HELIX_OCR_EGRESS_ALLOWED_HOSTS", "OCR"),
-             ("HELIX_SCAN_EGRESS_ALLOWED_HOSTS", "SCAN"), ("HELIX_DATA_EGRESS_ALLOWED_HOSTS", "DATA"))}
+             ("HELIX_SCAN_EGRESS_ALLOWED_HOSTS", "SCAN"), ("HELIX_DATA_EGRESS_ALLOWED_HOSTS", "DATA"),
+             ("HELIX_CBS_EGRESS_ALLOWED_HOSTS", "CBS"))}
 
 
 def check_llm(env, internal, lists, rep):
@@ -196,6 +201,21 @@ def check_ocr_scan(env, internal, lists, rep):
         rep.add("SCAN", "PASS", f"malware scan provider {scan} makes no network call", "")
 
 
+def check_broker_egress(env, internal, rep):
+    """Theme T2: the BROKER channel's boot list (a commodity broker of a Murabaha) names only loopback or internal hosts."""
+    var = "HELIX_BROKER_EGRESS_ALLOWED_HOSTS"
+    listed = hosts(env.get(var, LOOPBACK_DEFAULT))
+    outside = [h for h in listed if not is_loopback(h) and h not in internal]
+    if outside:
+        rep.add("EGRESS_BROKER", "FAIL", "the BROKER egress allow-list names a host outside the bank",
+                f"{var}: {', '.join(outside)} (declare internal hosts with --internal-hosts)")
+    else:
+        extra = [h for h in listed if not is_loopback(h)]
+        rep.add("EGRESS_BROKER", "PASS", "the BROKER egress allow-list is loopback" + (" + internal hosts" if extra else " only"),
+                ", ".join(listed))
+    return {"BROKER": set(listed)}
+
+
 def check_connectors(env, internal, rep):
     bad, set_ = [], []
     for var, what in CONNECTOR_VARS:
@@ -219,6 +239,49 @@ def check_connectors(env, internal, rep):
         rep.add("COEDIT", "FAIL", "co-editing uses Microsoft Graph (a cloud service)", "HELIX_COEDIT_PROVIDER=graph")
     else:
         rep.add("COEDIT", "PASS", "co-editing makes no cloud call", "")
+
+
+def check_dms_credentials(env, internal, rep):
+    """F1: helix-common S3Credentials' closed rule, read from the deployment's variables (PASS / NOTE / FAIL)."""
+    store = (env.get("HELIX_DMS_STORE") or "filesystem").strip().lower()
+    if store != "s3":
+        rep.add("DMS_S3_CREDENTIALS", "PASS", f"the document store is {store}: no S3 credentials are read", "")
+        return
+    mode = (env.get("HELIX_DMS_S3_CREDENTIALS") or "static").strip().lower()
+    if mode == "static":
+        rep.add("DMS_S3_CREDENTIALS", "PASS", "the S3 store signs with static keys",
+                "NOTE: HELIX_DMS_S3_ACCESS_KEY / HELIX_DMS_S3_SECRET_KEY belong in the secret store, never in a file")
+        return
+    if mode != "task-role":
+        rep.add("DMS_S3_CREDENTIALS", "FAIL", f"HELIX_DMS_S3_CREDENTIALS is '{mode}', neither static nor task-role",
+                "the service refuses to boot (S3_CREDENTIALS_UNKNOWN)")
+        return
+    if (env.get("HELIX_DMS_S3_ACCESS_KEY") or "").strip() or (env.get("HELIX_DMS_S3_SECRET_KEY") or "").strip():
+        rep.add("DMS_S3_CREDENTIALS", "FAIL", "task-role credentials with a static key also set",
+                "the service refuses to boot (S3_CREDENTIALS_AMBIGUOUS): two credential sources are never mixed")
+        return
+    rel = (env.get("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI") or "").strip()
+    full = (env.get("AWS_CONTAINER_CREDENTIALS_FULL_URI") or "").strip()
+    if rel:
+        ok = rel.startswith("/") and not rel.startswith("//") and "@" not in rel and "\\" not in rel
+        rep.add("DMS_S3_CREDENTIALS", "PASS" if ok else "FAIL",
+                "the task role's credentials are read from the ECS endpoint 169.254.170.2" if ok
+                else "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI is not a path on 169.254.170.2", rel)
+        return
+    if full:
+        h = host_of(full) or ""
+        p = urllib.parse.urlsplit(full) if "://" in full else None
+        literal = re.fullmatch(r"127\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})", h)
+        # The same closed rule as S3Credentials.allowedFullUriHost: literal addresses only, never a name.
+        ok = (p is not None and p.scheme.lower() in ("http", "https") and "@" not in (p.netloc or "")
+              and (h in ("169.254.170.2", "::1") or bool(literal and all(int(x) <= 255 for x in literal.groups()))))
+        rep.add("DMS_S3_CREDENTIALS", "PASS" if ok else "FAIL",
+                f"the task role's credentials are read from {h or full}" if ok
+                else f"AWS_CONTAINER_CREDENTIALS_FULL_URI's host {h or full} is neither loopback nor 169.254.170.2",
+                "the instance metadata address 169.254.169.254 is never read")
+        return
+    rep.add("DMS_S3_CREDENTIALS", "PASS", "task-role credentials: the container credentials URI is set by ECS at run time",
+            "NOTE: neither AWS_CONTAINER_CREDENTIALS_* variable is in this file; ECS sets the relative URI")
 
 
 def check_modules(env, internal, rep):
@@ -318,7 +381,8 @@ def check_telemetry(env, rep):
             "the frontend ships an analytics library" if fe else "the frontend ships no analytics or error-reporting library",
             ", ".join(fe))
     exposed = []
-    for s in SERVICES:
+    # The gateway too (review 2026-12-23): its actuator once listed Spring Cloud Gateway's route-administration endpoint.
+    for s in SERVICES + ["gateway"]:
         p = os.path.join(ROOT, f"{s}-service", "src", "main", "resources", "application.yml")
         if not os.path.exists(p):
             continue
@@ -457,7 +521,7 @@ def check_live(stack, internal, rep):
                     problems.append(f"{chan} allow-list: {hx}")
         rep.add(f"LIVE_{s.upper()}", "FAIL" if problems else "PASS",
                 f"{s}-service: lane {(eff or {}).get('lane')}, provider {(eff or {}).get('provider')}", "; ".join(problems))
-    for mtype, field in (("LLM_EGRESS_ALLOWLIST", "host"), ("EXTERNAL_DATA_PROVIDER", "host")):
+    for mtype, field in (("LLM_EGRESS_ALLOWLIST", "host"), ("EXTERNAL_DATA_PROVIDER", "host"), ("CBS_ENDPOINT", "host")):
         try:
             recs = get_json(f"{base}/config/api/masters/{mtype}")
         except Exception as e:  # noqa: BLE001
@@ -468,20 +532,40 @@ def check_live(stack, internal, rep):
             p = (r or {}).get("payload") or {}
             if p.get("active") is False or (mtype == "EXTERNAL_DATA_PROVIDER" and not p.get("approved")):
                 continue
+            if mtype == "CBS_ENDPOINT" and p.get("enabled") is False:
+                continue
             hx = str(p.get(field) or host_of(p.get("endpoint")) or "").lower()
             if hx and not is_loopback(hx) and hx not in internal:
                 outside.append(f"{r.get('recordKey')}: {hx}")
         rep.add(f"LIVE_{mtype}", "FAIL" if outside else "PASS",
                 f"the governed {mtype} records name " + ("hosts outside the bank" if outside else "no outside host"),
                 "; ".join(outside))
+    # Theme T2: an APPROVED, active COMMODITY_BROKER record names its broker's host; it must be inside the bank too.
+    try:
+        recs = get_json(f"{base}/config/api/masters/COMMODITY_BROKER")
+        outside = []
+        for r in recs or []:
+            p = (r or {}).get("payload") or {}
+            if p.get("active") is False or p.get("approved") is not True:
+                continue
+            hx = str(p.get("host") or host_of(p.get("baseUrl")) or "").lower()
+            if hx and not is_loopback(hx) and hx not in internal:
+                outside.append(f"{r.get('recordKey')}: {hx}")
+        rep.add("LIVE_COMMODITY_BROKER", "FAIL" if outside else "PASS",
+                "the approved COMMODITY_BROKER records name " + ("hosts outside the bank" if outside else "no outside host"),
+                "; ".join(outside))
+    except Exception as e:  # noqa: BLE001
+        rep.add("LIVE_COMMODITY_BROKER", "WARN", "the governed COMMODITY_BROKER records could not be read", str(e)[:160])
 
 
 def run(env, internal, stack=None, frontend_src=None):
     rep = Report()
     lists = check_egress(env, internal, rep)
+    lists.update(check_broker_egress(env, internal, rep))
     check_llm(env, internal, lists, rep)
     check_ocr_scan(env, internal, lists, rep)
     check_connectors(env, internal, rep)
+    check_dms_credentials(env, internal, rep)
     check_modules(env, internal, rep)
     check_telemetry(env, rep)
     check_fonts(frontend_src, rep)

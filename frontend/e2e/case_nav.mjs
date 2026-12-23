@@ -971,7 +971,10 @@ if (on("links")) await guarded("links", async () => {
     check("...the toggle expands it to the stage's tiles, its full record and the \"Derived from\" line, and remembers the choice (helix.case.strip = open)",
       c1.stripSummary?.expanded === "true" && c1.stripSummary.tiles > 0 && !!c1.derived && pref === "open", JSON.stringify({ strip: c1.stripSummary, derived: !!c1.derived, pref }));
     await dc.page.click('.content [data-case-nav] [data-tab="docgen"]');
-    await dc.page.waitForFunction(() => document.querySelector(".content")?.getAttribute("data-view") === "docgen", null, { timeout: 15000 }).catch(() => {});
+    // the screen key changes before a lazily loaded screen has rendered its header (a fresh Vite transforms the chunk
+    // on first load), so wait for the header too, as goHash does
+    await dc.page.waitForFunction(() => document.querySelector(".content")?.getAttribute("data-view") === "docgen"
+      && !!document.querySelector(".content .page-header h1"), null, { timeout: 20000 }).catch(() => {});
     const c2 = await readCase(dc.page);
     check("...and it stays expanded on the stage's other screens (it is the frame's, not the page's), with the page's single h1",
       c2.view === "docgen" && c2.stripSummary?.expanded === "true" && c2.h1.length === 1, JSON.stringify({ view: c2.view, strip: c2.stripSummary, h1: c2.h1 }));

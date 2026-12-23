@@ -18,10 +18,21 @@ public class LlmConfigCacheController {
 
     private final LlmConfigClient configClient;
     private final LlmEgressPolicy egress;
+    private final com.helix.common.cache.ClusterCacheInvalidation bus;
 
-    public LlmConfigCacheController(LlmConfigClient configClient, LlmEgressPolicy egress) {
+    public LlmConfigCacheController(LlmConfigClient configClient, LlmEgressPolicy egress,
+                                    com.helix.common.cache.ClusterCacheInvalidation bus) {
         this.configClient = configClient;
         this.egress = egress;
+        this.bus = bus;
+        // Neither cache serves a stale copy on a failed refresh (the overlay falls back to the boot config, the
+        // master approvals to the boot egress list, exactly as when the TTL lapses), so a resync's expire is the same
+        // invalidate a notice runs.
+        Runnable local = () -> {
+            configClient.invalidate();
+            egress.invalidate();
+        };
+        bus.register("llm-config", local, local);
     }
 
     /** Drops the cached LLM_CONFIG overlay AND the cached LLM_EGRESS_ALLOWLIST approvals (Theme C2). */
@@ -29,6 +40,7 @@ public class LlmConfigCacheController {
     public Map<String, Object> invalidate() {
         configClient.invalidate();
         egress.invalidate();
+        bus.publish("llm-config");
         return Map.of("invalidated", true);
     }
 }

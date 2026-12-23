@@ -15,6 +15,11 @@
  *      The suite chooses that file as Chromium does from its file dialog: a change event only when the selection
  *      differs from what the input already holds.
  *
+ *   R. People → a PROMOTER holder absorbed as UBO names the UBO graph node before 'Link person' sends; the individuals
+ *      policy unread is stated as not shown on the screening card, never as 'not configured'.
+ *   S. People → the person's screening chip (the server's state, verbatim) and the connected-exposure card: a group in two
+ *      currencies states its basis and Not stated (never a 0 or a sum), and the groups are shown apart.
+ *
  *   node e2e/stackfree_individuals.mjs
  */
 import { startVite, launchBrowser, fakeGateway, reporter, until } from "./stackfree_common.mjs";
@@ -208,10 +213,153 @@ try {
     R.check("no page error on the People tab", errors.length === 0, errors.join(" | "));
     await context.close();
   }
+
+  /* ================================================================== L. the lifecycle cards when a read fails */
+  R.section("L. People: the KYC readiness and candidate cards when a read fails");
+  {
+    const context = await browser.newContext({ viewport: { width: 1400, height: 950 } });
+    const log = await fakeGateway(context, (req) => {
+      if (req.path === "/counterparty/api/counterparties/8/individuals" && req.method === "GET") {
+        return { json: [{ roleId: 2, individualRef: IND, fullName: "Noor Ahmed", role: "UBO", active: true, nationality: "BH",
+          idType: "CPR", nationalIdMasked: "******123", idv: { state: "NONE" } }] };
+      }
+      if (req.path === "/config/api/masters/INDIVIDUAL_IDENTITY_POLICY/DEFAULT") return { json: { recordKey: "DEFAULT", payload: {} } };
+      if (req.path === "/counterparty/api/individuals/kyc-readiness") {
+        return { status: 502, json: { status: 502, message: "KYC_PEOPLE_GATE_UNAVAILABLE: the individuals policy could not be read (harness)" } };
+      }
+      if (req.path === "/counterparty/api/individuals/candidates") {
+        return { json: { counterpartyId: 8, sources: [
+          { sourceKind: "PROFILE_KEY_PERSON", state: "READ", reason: null },
+          { sourceKind: "DEAL_GUARANTOR", state: "NOT_STATED", reason: "origination-service could not be read, so CP-0000888's deal guarantors are not stated" }],
+          candidates: [] } };
+      }
+      return undefined;
+    });
+    const page = await context.newPage();
+    const errors = []; page.on("pageerror", (e) => errors.push(String(e?.message ?? e)));
+    await page.goto(`${vite.base}/e2e/stackfree/harness-individuals.html?s=people&cp=8&actor=co.user&roles=COMPLIANCE`);
+    await page.waitForSelector(`tr:has-text("${IND}")`, { timeout: 15000 });
+    await page.waitForSelector("text=KYC people readiness", { timeout: 10000 }).catch(() => null);
+    const text = await page.locator("body").innerText();
+    R.check("the readiness read failing (502) is stated as unread, never as 'not gated' or 'ready'",
+      text.includes("KYC people readiness") && /not shown/.test(text) && !/The people gate does not apply/.test(text), text.slice(0, 400));
+    R.check("a candidate source that could not be read is stated as not stated with the reason, not as 'no candidates'",
+      /Deal structure · guarantor/.test(text) && text.includes("origination-service could not be read")
+      && /its candidates are not stated/.test(text), text.slice(0, 600));
+    R.check("no write was sent", log.filter((r) => r.method !== "GET" && r.method !== "OPTIONS").length === 0,
+      JSON.stringify(log.filter((r) => r.method !== "GET").map((r) => r.path)));
+    R.check("no page error", errors.length === 0, errors.join(" | "));
+    await context.close();
+  }
+
+  /* ================================================================== R. review fixes: holder → UBO node; policy unread */
+  R.section("R. People: a PROMOTER holder absorbed as UBO names its node; an unread policy is never 'not configured'");
+  {
+    const context = await browser.newContext({ viewport: { width: 1400, height: 950 } });
+    const log = await fakeGateway(context, (req) => {
+      if (req.path === "/counterparty/api/counterparties/10/individuals" && req.method === "GET") {
+        return { json: [{ roleId: 4, individualRef: IND, fullName: "Noor Ahmed", role: "KEY_PERSON", active: true, nationality: "BH",
+          idType: "CPR", nationalIdMasked: "******123", idv: { state: "VERIFIED" } }] };
+      }
+      if (req.path === "/config/api/masters/INDIVIDUAL_IDENTITY_POLICY/DEFAULT") {
+        return { status: 502, json: { status: 502, message: "config-service could not be read (harness)" } };
+      }
+      if (req.path === "/counterparty/api/individuals/kyc-readiness") return { json: { gate: "OFF", persons: [], uboNodes: [], blocked: false, reasons: [] } };
+      if (req.path === "/counterparty/api/individuals/candidates") {
+        return { json: { counterpartyId: 10, sources: [{ sourceKind: "PROFILE_SHAREHOLDER", state: "READ" }],
+          candidates: [{ sourceKind: "PROFILE_SHAREHOLDER", sourceKey: "a".repeat(64), name: "Faisal Holder", state: "OPEN",
+            detail: "PROMOTER shareholder (may be an entity)", suggestedRole: "UBO", allowedRoles: ["UBO", "KEY_PERSON"],
+            uboNodeKey: null, mayBeEntity: true }] } };
+      }
+      if (req.path === "/counterparty/api/individuals/candidates/absorb" && req.method === "POST") {
+        return { json: { sourceKind: "PROFILE_SHAREHOLDER", sourceKey: "a".repeat(64), name: "Faisal Holder", state: "LINKED",
+          individualRef: IND, role: "UBO" } };
+      }
+      return undefined;
+    });
+    const page = await context.newPage();
+    const errors = []; page.on("pageerror", (e) => errors.push(String(e?.message ?? e)));
+    await page.goto(`${vite.base}/e2e/stackfree/harness-individuals.html?s=people&cp=10&actor=co.user&roles=COMPLIANCE`);
+    await page.waitForSelector('tr:has-text("Faisal Holder")', { timeout: 15000 });
+    await page.locator('tr:has-text("Faisal Holder") button:has-text("Link a person")').click();
+    const form = page.locator(".individual-absorb");
+    await form.waitFor({ timeout: 10000 });
+    await form.locator("input").first().fill(IND);
+    const linkBtn = form.locator('button:has-text("Link person")');
+    R.check("absorbing a PROMOTER holder as UBO asks for the UBO graph node, and 'Link person' waits for it",
+      (await form.locator('text=UBO graph node').count()) === 1 && await linkBtn.isDisabled(), await form.innerText());
+    await form.locator("input").nth(1).fill("P7");
+    await linkBtn.click();
+    await page.waitForTimeout(400);
+    const sent = bodyOf(posts(log, "/counterparty/api/individuals/candidates/absorb")[0]);
+    R.check("...given, ONE absorb is sent naming role UBO and that node", posts(log, "/counterparty/api/individuals/candidates/absorb").length === 1
+      && sent?.role === "UBO" && sent?.uboNodeKey === "P7", JSON.stringify(sent));
+    await page.locator(`tr:has-text("${IND}") button:has-text("ID&V")`).first().click();
+    await page.waitForTimeout(800);
+    const text = await page.locator("body").innerText();
+    R.check("the individuals policy unread: the screening card says it is not shown, never 'not configured'",
+      !/Per-person screening is not configured/.test(text) && /whether per-person screening is configured is not shown/.test(text), text.slice(0, 500));
+    R.check("no page error", errors.length === 0, errors.join(" | "));
+    await context.close();
+  }
+
+  /* ================================================================== S. the screening chip and the exposure basis */
+  R.section("S. People: the person's screening chip and the connected-exposure basis");
+  {
+    const context = await browser.newContext({ viewport: { width: 1400, height: 950 } });
+    const log = await fakeGateway(context, (req) => {
+      if (req.path === "/counterparty/api/counterparties/9/individuals" && req.method === "GET") {
+        return { json: [{ roleId: 3, individualRef: IND, fullName: "Noor Ahmed", role: "KEY_PERSON", active: true, nationality: "BH",
+          idType: "CPR", nationalIdMasked: "******123", idv: { state: "VERIFIED" } }] };
+      }
+      if (req.path === "/config/api/masters/INDIVIDUAL_IDENTITY_POLICY/DEFAULT") {
+        return { json: { recordKey: "DEFAULT", payload: { screening: { domain: "SCREENING_RT_PERSON" } } } };
+      }
+      if (req.path === `/counterparty/api/individuals/${IND}/screening` && req.method === "GET") {
+        return { json: { screening: { state: "MATCH_OPEN", validUntil: "2027-06-30", openHits: 1 },
+          screenings: [{ id: 41, result: "POTENTIAL_MATCH", matchCount: 1, outcome: "LANDED", providerCode: "STUB",
+            subjectMasked: "N***d, **", recordedAt: "2026-12-22T09:00:00Z", requestedBy: "co.user", identityUnchanged: true }] } };
+      }
+      if (req.path === `/counterparty/api/individuals/${IND}/exposure`) {
+        return { json: { individualRef: IND, label: "EAD of active exposures of record (harness)", groupsAreNotAdded: true,
+          groups: [
+            { key: "GUARANTOR", exposureCount: 2, totalEad: null, totalsCurrency: null, basis: "FX_UNAVAILABLE",
+              warnings: ["two currencies and no governed rate, so no single figure is stated"],
+              exposures: [{ applicationReference: "APP-H1", counterpartyRef: CP, ead: 1000000, currency: "BHD" },
+                { applicationReference: "APP-H2", counterpartyRef: CP, ead: 2500000, currency: "USD" }] },
+            { key: "CONNECTED", exposureCount: 1, totalEad: 750000, totalsCurrency: "BHD", basis: "SINGLE_CURRENCY", warnings: [],
+              exposures: [{ applicationReference: "APP-H3", counterpartyRef: "CP-0000999", ead: 750000, currency: "BHD" }] }] } };
+      }
+      return undefined;
+    });
+    const page = await context.newPage();
+    const errors = []; page.on("pageerror", (e) => errors.push(String(e?.message ?? e)));
+    await page.goto(`${vite.base}/e2e/stackfree/harness-individuals.html?s=people&cp=9&actor=co.user&roles=COMPLIANCE`);
+    await page.waitForSelector(`tr:has-text("${IND}")`, { timeout: 15000 });
+    await page.locator(`tr:has-text("${IND}") button:has-text("ID&V")`).first().click();
+    await page.waitForSelector(`text=Screening · ${IND}`, { timeout: 10000 }).catch(() => null);
+    await page.waitForSelector(`text=Connected exposure · ${IND}`, { timeout: 10000 }).catch(() => null);
+    const scr = page.locator(".individual-screening").first();
+    R.check("the screening chip states the server's state (MATCH_OPEN, 'Match open') and the open match holds sign-off back",
+      (await scr.locator('[data-status="MATCH_OPEN"]').count()) === 1 && /Match open/.test(await scr.innerText())
+      && /holds this counterparty's KYC sign-off back/.test(await scr.innerText()), (await scr.innerText().catch(() => "")).slice(0, 300));
+    const exp = page.locator(".card", { has: page.locator(`h3:text-is("Connected exposure · ${IND}")`) }).first();
+    const et = await exp.innerText().catch(() => "");
+    R.check("the guarantor group in two currencies states its basis (fx unavailable) and Not stated, never a 0 or a sum",
+      /As guarantor/.test(et) && /fx unavailable/.test(et) && /Not stated/.test(et) && !/3,500,000|3500000/.test(et), et.slice(0, 500));
+    R.check("the connected group states its single-currency basis and its own figure", /As owner or key person/.test(et)
+      && /single currency/.test(et.slice(et.indexOf("As owner"))) && /BHD\s750/.test(et.slice(et.indexOf("As owner"))),
+      et.slice(et.indexOf("As owner"), et.indexOf("As owner") + 300));
+    R.check("the two groups are shown apart and never added", /never added/.test(et) && !/4,250,000|1,750,000|BHD\s1\.75/.test(et), et.slice(0, 500));
+    R.check("no write was sent", log.filter((r) => r.method !== "GET" && r.method !== "OPTIONS").length === 0,
+      JSON.stringify(log.filter((r) => r.method !== "GET").map((r) => r.path)));
+    R.check("no page error", errors.length === 0, errors.join(" | "));
+    await context.close();
+  }
 } catch (e) {
   R.check(`suite ran to the end (${e?.name})`, false, e?.stack || String(e));
 } finally {
   await browser?.close().catch(() => {});
   await vite.close();
 }
-process.exit(R.done(14) ? 0 : 1);
+process.exit(R.done(24) ? 0 : 1);

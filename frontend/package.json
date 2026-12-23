@@ -28,6 +28,7 @@
     "e2e:stackfree:chunks": "node e2e/stackfree_chunks.mjs",
     "e2e:stackfree:stepup": "node e2e/stackfree_step_up.mjs",
     "e2e:stackfree:islamic": "node e2e/stackfree_islamic_finance.mjs",
+    "e2e:stackfree:islamic-depth": "node e2e/stackfree_islamic_depth.mjs",
     "e2e:stackfree:individuals": "node e2e/stackfree_individuals.mjs"
   },
   "dependencies": {

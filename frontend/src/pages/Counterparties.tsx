@@ -14,6 +14,7 @@ import { sameActor, sodReason } from "../authz";
 import CounterpartyExternalRatings from "./CounterpartyExternalRatings";
 import ExternalDataPanel from "./ExternalDataPanel";
 import IndividualsPanel from "./IndividualsPanel";
+import { useKycPeopleReadiness } from "./KycPeopleReadiness";
 import CounterpartyLifecycle from "./CounterpartyLifecycle";
 import { isRmRole, sizeLabel, useOnboardingJurisdictions, useRmDirectory } from "./onboarding-shared";
 import { GapReportCard, IntegrityCell, useIntegrity } from "./doc-integrity";
@@ -1300,6 +1301,7 @@ function Detail({ id, onChange }: { id: number; onChange: () => void }) {
     }
   }, [graph.data, id]);
   const completeness = profileAsync.data?.completeness;
+  const peopleReadiness = useKycPeopleReadiness(id);
 
   // ---- resolved field-level policy (from the GET's `policy` block) ----
   // Build tab → field → {hidden, mandatory}. A field NOT listed defaults to visible + optional.
@@ -1324,7 +1326,7 @@ function Detail({ id, onChange }: { id: number; onChange: () => void }) {
   const reqMark = (tabKey: string, key: string): ReactNode =>
     isMand(tabKey, key) ? <> <StatusChip tone="warn" label="MANDATORY" /></> : null;
 
-  const reloadCore = () => { cp.reload(); hits.reload(); graph.reload(); owners.reload(); onChange(); };
+  const reloadCore = () => { cp.reload(); hits.reload(); graph.reload(); owners.reload(); peopleReadiness.reload(); onChange(); };
   const act = (fn: (input?: Record<string, string | boolean>) => Promise<any>, ok: string, extra: Parameters<typeof run>[1] = {}) =>
     run(fn, { success: ok, reload: reloadCore, ...extra });
   const patchNode = (i: number, patch: Partial<UboNode>) =>
@@ -1726,6 +1728,7 @@ function Detail({ id, onChange }: { id: number; onChange: () => void }) {
         const signReason = verified ? "KYC is already verified"
           : sod ? sod
           : signOffBlocked ? `Complete the mandatory profile tabs before sign-off: ${blockingLabels.join(", ")}`
+          : peopleReadiness.blockedReason ? peopleReadiness.blockedReason
           : null;
         const closed = c.lifecycleStatus === "CLOSED";
 

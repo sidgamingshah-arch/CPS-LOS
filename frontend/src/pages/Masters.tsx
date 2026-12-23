@@ -14,6 +14,7 @@ import {
   BulkUpload, JsonDiff, masterDecision, PayloadEditor, PayloadView, RationaleBox, schemaFor, shapeOf,
 } from "../config-forms";
 import { CP_MASTER, CpMasterEditor, CpPendingQueue, CpScreensPreview } from "./CpMasterEditor";
+import LanguageDefaultSwitchPanel from "./language-default-switch";
 
 /**
  * Generic master-data admin (PRD Master-Data engine + maker-checker SoD).
@@ -61,11 +62,14 @@ const TYPES: MasterType[] = [
   { key: "COVENANT_LIBRARY", label: "Covenant library", family: "Facilities, Collateral & Covenants" },
   { key: "CHARGE_AGENCY", label: "Charge agencies", family: "Facilities, Collateral & Covenants" },
   { key: "VALUATION_AGENCY", label: "Valuation agencies", family: "Facilities, Collateral & Covenants" },
+  { key: "SERVICING_POLICY", label: "Servicing policy", family: "Facilities, Collateral & Covenants" },
 
   { key: CP_MASTER, label: "CP templates (pre-disbursement conditions)", family: "Documents, CAD & CAM" },
   { key: "CHECKLIST_MASTER", label: "Documentation checklist", family: "Documents, CAD & CAM" },
   { key: "DOC_TEMPLATE_MASTER", label: "Doc templates", family: "Documents, CAD & CAM" },
   { key: "TNC_MASTER", label: "T&C master", family: "Documents, CAD & CAM" },
+  { key: "DOC_CLAUSE_TEXT", label: "Document clause text", family: "Documents, CAD & CAM" },
+  { key: "DOCUMENT_LANGUAGE", label: "Document languages", family: "Documents, CAD & CAM" },
   { key: "PROPOSAL_FORMAT", label: "Proposal formats (CAM)", family: "Documents, CAD & CAM" },
   { key: "ANNEXURE_TYPE", label: "CAM annexure types", family: "Documents, CAD & CAM" },
   { key: "NOTING_TYPE", label: "Noting types", family: "Documents, CAD & CAM" },
@@ -289,6 +293,7 @@ export default function Masters() {
         </>} />
 
       {focusNote && <Notice kind="warn">{focusNote}</Notice>}
+      {type === "LANGUAGE" && <LanguageDefaultSwitchPanel />}
 
       <Tabs active={tab} onChange={(k) => setTab(k as "records" | "pending")}
         tabs={[

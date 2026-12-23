@@ -115,7 +115,8 @@ public class UpstreamClient {
      */
     @JsonIgnoreProperties(ignoreUnknown = true)
     public record PricingDto(double recommendedRate, double raroc, double hurdleRaroc, boolean belowHurdle,
-                             Long id, String createdAt, String acceptedBy, String acceptedAt) {
+                             Long id, String createdAt, String acceptedBy, String acceptedAt,
+                             Map<String, Object> detail) {
     }
 
     @JsonIgnoreProperties(ignoreUnknown = true)
@@ -431,6 +432,51 @@ public class UpstreamClient {
             return risk.get().uri("/api/risk/{ref}", reference).retrieve().body(RiskSummaryDto.class);
         } catch (Exception e) {
             throw readFailure("risk-service", "risk summary for " + reference, e);
+        }
+    }
+
+    /** Theme T3: one pricing concession (risk-service {@code PricingException}) as the Sharia pins read it. */
+    @com.fasterxml.jackson.annotation.JsonIgnoreProperties(ignoreUnknown = true)
+    public record ConcessionDto(Long id, String status, Double proposedRate, String decidedAt) {
+    }
+
+    /**
+     * Theme T3: the deal's pricing concessions, read STRICTLY ({@code GET /api/risk/{ref}/pricing/exception}): an
+     * outage is the 502 naming it, never "no concession" (a Sharia pin is never read as unmoved on doubt).
+     */
+    public List<ConcessionDto> pricingConcessions(String reference) {
+        try {
+            ConcessionDto[] out = risk.get().uri("/api/risk/{ref}/pricing/exception", reference).retrieve()
+                    .body(ConcessionDto[].class);
+            return out == null ? List.of() : List.of(out);
+        } catch (Exception e) {
+            throw readFailure("risk-service", "pricing concessions for " + reference, e);
+        }
+    }
+
+    /** Theme T6: one confirmed Islamic contract term of record (today a Musharaka's profit-sharing ratio). */
+    @com.fasterxml.jackson.annotation.JsonIgnoreProperties(ignoreUnknown = true)
+    public record IslamicTermDto(Long id, Long facilityId, String facilityRef, String contract, String termKey,
+                                 java.math.BigDecimal bankShare, java.math.BigDecimal customerShare,
+                                 Long sourceDocumentId, String sourceSha256, String confirmedBy, String confirmedAt) {
+    }
+
+    @com.fasterxml.jackson.annotation.JsonIgnoreProperties(ignoreUnknown = true)
+    public record IslamicTermsDto(String applicationReference, List<IslamicTermDto> termsOfRecord) {
+    }
+
+    /**
+     * Theme T6: the deal's confirmed Islamic contract terms of record, read STRICTLY
+     * ({@code GET /api/applications/{ref}/islamic-terms}): an outage is the 502 naming it, never "no term" (a Sharia pin
+     * is never read as unmoved on doubt).
+     */
+    public List<IslamicTermDto> islamicTerms(String reference) {
+        try {
+            IslamicTermsDto out = origination.get().uri("/api/applications/{ref}/islamic-terms", reference).retrieve()
+                    .body(IslamicTermsDto.class);
+            return out == null || out.termsOfRecord() == null ? List.of() : out.termsOfRecord();
+        } catch (Exception e) {
+            throw readFailure("origination-service", "Islamic contract terms for " + reference, e);
         }
     }
 

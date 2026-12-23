@@ -90,6 +90,19 @@ public class ExportController {
     }
 
     /**
+     * COLLATERAL feed (Theme Q) — every collateral of every booked deal, quoted from origination-service and pushed to
+     * core banking's collateral register. X-Actor is required (400 when blank). 502 (no batch) if origination cannot
+     * be read for any booked deal.
+     */
+    @PostMapping("/collateral")
+    public ExportBatch collateral(@RequestHeader(value = "X-Actor", required = false) String actor) {
+        if (actor == null || actor.isBlank()) {
+            throw com.helix.common.web.ApiException.badRequest("X-Actor is required to generate the COLLATERAL feed");
+        }
+        return exports.generateCollateral(actor.strip());
+    }
+
+    /**
      * RAROC feed — the risk-adjusted-return figures of record per booked deal, quoted from
      * risk-service's authoritative pricing. 502 (no batch) if risk-service cannot be read.
      */

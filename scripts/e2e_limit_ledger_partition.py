@@ -22,6 +22,9 @@ Until ENG-04 every ledger / tree / EOD / country / FI write in limit-service too
      outstanding equal to the confirmed ledger; the country key is normalised (" sg " / "sg-mas" name the cap "SG")
   e2 maintenance (freeze) waits only on its own tree; 4 concurrent approvals of one FI transaction: one decides, one
      utilisation is booked, the department's gross OSUC rolls once
+  g  a UTILISE racing a limit cancellation (Theme Q): the cancellation's approval queued behind a UTILISE on the
+     same tree reads the line only after the lock — 409 LIMIT_UTILISED, the outstanding equal to the ledger, nothing
+     CLOSED (an entity read before the lock would hand back the undrawn line and close it over the draw)
   f  SQLite unchanged: limit-service with HELIX_DB unset boots, draws, replays a ref once and runs EOD
 
 SELF-CONTAINED: a private PostgreSQL 16 cluster (scripts/_pg_harness) on an OS-assigned port, a private config-service
@@ -367,6 +370,59 @@ try:
           f"({dept.get('grossOsuc')})",
           len(ok) == 1 and all(s == 409 for s, _ in out if s != 200) and fi_rows == "1"
           and abs((dept.get("grossOsuc") or 0) - 4_000_000) < 1, f"{[(s, (b or {}).get('message')) for s, b in out]} {dept}")
+
+    # ================================================================= g. a UTILISE racing a limit cancellation
+    section("g. a UTILISE racing a limit cancellation (Theme Q): the cancellation reads the line only after the lock")
+    cif_g = f"ENG04-G-{SUF}"
+    root_g, line_g = make_tree(cif_g, amount=100_000_000.0)
+    app_g, fac_g = f"ENG04-APP-{SUF}", f"FAC-G-{SUF}"
+    # A line names its deal and facility only when it is built from a deal (origination + decision), which this private
+    # stack does not run: the drill stamps the two identifying columns on its own line, in its own database.
+    pg.psql(pg.database, f"update limits.limit_nodes set application_ref = '{app_g}' where id = {root_g['id']}")
+    pg.psql(pg.database, f"update limits.limit_nodes set application_ref = '{app_g}', facility_ref = '{fac_g}' "
+                         f"where id = {line_g['id']}")
+    st, lcn = call(L, "POST", "/api/limits/cancellations", {"applicationRef": app_g, "facilityRef": fac_g,
+                                                             "reason": "ENG-04 drill"}, actor="credit.ops")
+    check("an undrawn facility line's cancellation is REQUESTED (credit.ops)",
+          st == 200 and (lcn or {}).get("status") == "REQUESTED", f"{st} {lcn}")
+    hold = Holder(pg, [tree_pair(root_g["id"])])
+    box = {}
+    g_ref = f"ENG04-G-{SUF}"
+    tu = threading.Thread(target=lambda: box.__setitem__("u", draw(cif_g, line_g["reference"], 5_000_000.0,
+                                                                   ref=g_ref)))
+    tu.start()
+    PG.wait_until(lambda: waiters() >= 1, timeout=15, step=0.2)
+    tcx = threading.Thread(target=lambda: box.__setitem__("c", call(
+        L, "POST", f"/api/limits/cancellations/{lcn['id']}/approve", {"reason": "ENG-04 drill"}, actor="credit.head",
+        timeout=120)))
+    tcx.start()
+    PG.wait_until(lambda: waiters() >= 2, timeout=15, step=0.2)
+    w_g = waiters()
+    queued = tu.is_alive() and tcx.is_alive()
+    hold.release()   # the first waiter (the UTILISE) is granted the tree key first
+    tu.join(timeout=60)
+    tcx.join(timeout=60)
+    st_u, r_u = box.get("u", (0, {}))
+    st_c, r_c = box.get("c", (0, {}))
+    check(f"with the tree held outside, a UTILISE of 5 000 000 queues first and the approval of the cancellation "
+          f"second ({w_g} ungranted); released, the UTILISE is confirmed",
+          queued and w_g >= 2 and st_u == 200 and (r_u or {}).get("success"), f"waiters={w_g} {st_u} {r_u}")
+    msg_c = str((r_c or {}).get("message"))
+    check("the approval that waited behind it is refused 409 LIMIT_UTILISED naming the 5 000 000 outstanding — it "
+          "read the line AFTER the lock, not the stale undrawn line it would have cached before it",
+          st_c == 409 and "LIMIT_UTILISED" in msg_c and "5000000" in msg_c and line_g["reference"] in msg_c,
+          f"{st_c} {r_c}")
+    after_g = node(line_g["reference"])
+    booked_g = ledger(f"limit_node_id = {line_g['id']}")
+    rootv_g = call(L, "GET", f"/api/limits/view?cif={H.q(cif_g)}")[1]
+    rootn_g = next(n for n in rootv_g["nodes"] if n["level"] == 0)
+    st, lcn_after = call(L, "GET", f"/api/limits/cancellations/{lcn['id']}")
+    check(f"the line stays {after_g.get('status')} with its outstanding equal to the confirmed ledger "
+          f"({after_g.get('outstanding')} = {booked_g}) and to the root's ({rootn_g.get('outstanding')}); the "
+          f"cancellation stays {lcn_after.get('status')} — no utilisation lost on a CLOSED line",
+          after_g.get("status") == "ACTIVE" and abs(after_g["outstanding"] - booked_g) < 1
+          and abs(booked_g - 5_000_000) < 1 and abs(rootn_g["outstanding"] - after_g["outstanding"]) < 1
+          and lcn_after.get("status") == "REQUESTED", f"{after_g} {booked_g} {rootn_g} {lcn_after}")
 
 except Exception as e:  # noqa: BLE001 — a drill that cannot run is a FAIL with its reason
     check("the PostgreSQL drill ran", False, f"{type(e).__name__}: {e}")

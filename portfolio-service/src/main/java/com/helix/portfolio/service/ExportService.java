@@ -6,6 +6,7 @@ import com.helix.common.audit.AuditService;
 import com.helix.common.notify.NotificationService;
 import com.helix.common.export.DownstreamSystem;
 import com.helix.common.export.Export;
+import com.helix.common.export.Export.CollateralLineRecord;
 import com.helix.common.export.Export.CprPortfolioLine;
 import com.helix.common.export.Export.CreditProposalRecord;
 import com.helix.common.export.Export.CrilcBorrowerLine;
@@ -16,7 +17,9 @@ import com.helix.common.export.Export.RarocRecord;
 import com.helix.common.export.Export.RatingRecord;
 import com.helix.common.web.ApiException;
 import com.helix.portfolio.client.DownstreamFeedClient;
+import com.helix.portfolio.client.DownstreamFeedClient.CollateralOfRecord;
 import com.helix.portfolio.client.DownstreamFeedClient.DecisionOfRecord;
+import com.helix.portfolio.client.DownstreamFeedClient.FacilityRef;
 import com.helix.portfolio.client.DownstreamFeedClient.LimitLine;
 import com.helix.portfolio.client.DownstreamFeedClient.ProposalOfRecord;
 import com.helix.portfolio.client.PortfolioUpstreamClient;
@@ -429,6 +432,59 @@ public class ExportService {
         recs.sort(Comparator.comparing(LimitLineRecord::applicationRef, nullsLastNatural()));
         return persistInOwnTx(
                 Export.Envelope.of(DownstreamSystem.CORE_BANKING, "LIMIT_SANCTION", key, VERSION, recs),
+                asOf, actor);
+    }
+
+    /**
+     * COLLATERAL feed (Theme Q) — one line per collateral of every booked deal, quoted from origination-service's own
+     * reads ({@code GET /api/applications/{ref}/collaterals}, and {@code /facilities} only to look a facility id up to
+     * its reference), pushed to core banking's collateral register. Idempotent per as-of day: the first call is the
+     * day's snapshot, as for LIMITS.
+     *
+     * <p>Every value is origination's, verbatim and in its own type ({@code marketValue} and {@code haircut} stay
+     * doubles; a collateral with no currency is null, never the deal's). {@code facilityBasis}: a null facility id is
+     * {@code DEAL_LEVEL}; an id the facilities read does not hold is {@code UNRESOLVED} with a null reference, never
+     * guessed. Free text that may be personal is never read (see {@link CollateralOfRecord}). Fails loud: any read
+     * failure, a 404 included, is 502 and no batch is persisted.</p>
+     */
+    public ExportBatch generateCollateral(String actor) {
+        String asOf = LocalDate.now().toString();
+        String key = "CORE_BANKING:COLLATERAL_REGISTER:" + asOf;
+        ExportBatch existing = batches.findByIdempotencyKey(key).orElse(null);
+        if (existing != null) return existing;
+
+        List<CollateralLineRecord> recs = new ArrayList<>();
+        for (ExposureRecord e : exposures.findAll()) {
+            String ref = e.getApplicationReference();
+            List<CollateralOfRecord> cols = feeds.collaterals(ref);              // 502 on any failure
+            if (cols.isEmpty()) continue;
+            Map<Long, String> facilityRefById = new HashMap<>();
+            for (FacilityRef f : feeds.facilities(ref)) {                       // 502 on any failure
+                if (f.id() != null) facilityRefById.put(f.id(), f.reference());
+            }
+            for (CollateralOfRecord c : cols) {
+                String basis;
+                String facilityRef = null;
+                if (c.facilityId() == null) {
+                    basis = "DEAL_LEVEL";
+                } else if (facilityRefById.containsKey(c.facilityId())) {
+                    basis = "FACILITY";
+                    facilityRef = facilityRefById.get(c.facilityId());
+                } else {
+                    basis = "UNRESOLVED";
+                }
+                recs.add(new CollateralLineRecord(c.id(), ref, e.getCounterpartyRef(), facilityRef, basis,
+                        c.collateralType(), c.currency(), c.marketValue(), c.valuationDate(), c.valuationSource(),
+                        c.haircut(), c.perfectionStatus(), c.perfectionDate(), c.chargeRanking(),
+                        c.priorChargeStatus(), c.registryAssetId(), c.instrumentRef(), c.instrumentQuantity(),
+                        c.insurancePolicyRef(), c.insuranceExpiry(), asOf));
+            }
+        }
+        // Stable order: by deal, then by origination's collateral id.
+        recs.sort(Comparator.comparing(CollateralLineRecord::applicationRef, nullsLastNatural())
+                .thenComparing(CollateralLineRecord::collateralId, Comparator.nullsLast(Comparator.naturalOrder())));
+        return persistInOwnTx(
+                Export.Envelope.of(DownstreamSystem.CORE_BANKING, "COLLATERAL_REGISTER", key, VERSION, recs),
                 asOf, actor);
     }
 

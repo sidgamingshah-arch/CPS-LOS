@@ -253,6 +253,91 @@ public class FacilityTypeResolver {
         }
     }
 
+    // ============================================================ strict classification (Theme T, T1b)
+
+    /** The refusal code of a strict read that could not be made. */
+    public static final String VOCABULARY_UNAVAILABLE = "FACILITY_VOCABULARY_UNAVAILABLE";
+
+    /**
+     * The canonical code of a facility type, read STRICTLY (Theme T, T1b): the value itself when it is canonical, the
+     * canonical code an alias declares, else null (unknown, or declared not a facility type). An Islamic contract
+     * literal ({@code MURABAHA} / {@code IJARA} / {@code MUSHARAKA}) is itself, with no read: an alias never shadows a
+     * canonical literal. A canonical code of a vocabulary loaded within the TTL needs no read either. Anything else
+     * costs ONE fresh read of the vocabulary (which refreshes the cache); an outage is 502
+     * {@link #VOCABULARY_UNAVAILABLE}, never the stale snapshot and never literal-only.
+     */
+    public String canonicalForStrict(String value) {
+        String v = norm(value);
+        if (v == null) return null;
+        return canonicalIn(strictVocabulary(List.of(v)), v);
+    }
+
+    /**
+     * The canonical code of every given value ({@link #canonicalForStrict}), with at most ONE fresh read for the whole
+     * set. The map is keyed by the normalised value; a value with no canonical code maps to null.
+     */
+    public Map<String, String> canonicalForStrict(java.util.Collection<String> values) {
+        List<String> vs = new ArrayList<>();
+        if (values != null) for (String x : values) {
+            String n = norm(x);
+            if (n != null && !vs.contains(n)) vs.add(n);
+        }
+        Vocabulary vocab = strictVocabulary(vs);
+        Map<String, String> out = new LinkedHashMap<>();
+        for (String v : vs) out.put(v, canonicalIn(vocab, v));
+        return out;
+    }
+
+    private static String canonicalIn(Vocabulary vocab, String v) {
+        if (IslamicContract.literal(v) != null) return v;
+        if (vocab == null) return null;
+        if (vocab.canonical().contains(v)) return v;
+        if (vocab.isNotFacilityType(v)) return null;
+        String canonical = vocab.aliases().get(v);
+        return canonical == null || canonical.equals(v) ? null : canonical;
+    }
+
+    /**
+     * The vocabulary a strict classification of {@code values} reads: none (null) when every value is an Islamic
+     * literal; the warm snapshot when every other value is canonical in a vocabulary read within the TTL; otherwise one
+     * fresh read, or the 502.
+     */
+    private Vocabulary strictVocabulary(List<String> values) {
+        Snapshot s = snapshot;
+        boolean warm = s != null && s.fetched() && s.until().isAfter(Instant.now());
+        boolean needRead = false;
+        for (String v : values) {
+            if (IslamicContract.literal(v) != null) continue;
+            if (warm && s.vocabulary().canonical().contains(v)) continue;
+            needRead = true;
+            break;
+        }
+        if (!needRead) return warm ? s.vocabulary() : null;
+        synchronized (refreshLock) {
+            Vocabulary fresh = fetch();
+            if (fresh == null) {
+                throw new com.helix.common.web.ApiException(org.springframework.http.HttpStatus.BAD_GATEWAY,
+                        VOCABULARY_UNAVAILABLE + ": the facility-type vocabulary (config-service " + MASTER_TYPE
+                        + " / /api/facility-types) could not be read, so " + com.helix.common.web.HumanText.list(values)
+                        + " cannot be classified as Islamic or conventional. An Islamic gate never falls back to a "
+                        + "cached or literal-only reading; nothing was done. Try again once config-service answers.");
+            }
+            snapshot = new Snapshot(fresh, Instant.now().plusSeconds(ttlSeconds), true);
+            return fresh;
+        }
+    }
+
+    /**
+     * The refusal a strict classification raises when no resolver is wired: a value that is not an Islamic literal
+     * cannot be classified without the vocabulary.
+     */
+    public static com.helix.common.web.ApiException unavailableWithoutResolver(java.util.Collection<String> values) {
+        return new com.helix.common.web.ApiException(org.springframework.http.HttpStatus.BAD_GATEWAY,
+                VOCABULARY_UNAVAILABLE + ": no facility-type vocabulary is wired in this service, so "
+                + com.helix.common.web.HumanText.list(values == null ? List.of() : new ArrayList<>(values))
+                + " cannot be classified as Islamic or conventional; nothing was done.");
+    }
+
     // ============================================================ vocabulary fetch + cache
 
     /** Fresh snapshot, else refresh, else the stale snapshot (outage), else literal-only. */

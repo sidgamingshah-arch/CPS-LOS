@@ -12,7 +12,6 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.server.ServerWebExchange;
 import reactor.core.publisher.Mono;
 
-import java.net.InetSocketAddress;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -92,12 +91,12 @@ public class RateLimitFilter implements GlobalFilter, Ordered {
         return addressPrincipal(req);
     }
 
-    /** The caller's socket address — behind a proxy, the proxy's (no forwarded header is trusted; docs/API-PLATFORM.md). */
+    /**
+     * The caller's address ({@link ClientAddress}): the socket peer, or — behind a proxy listed in
+     * {@code helix.gateway.trusted-proxies} — its last X-Forwarded-For entry (docs/API-PLATFORM.md).
+     */
     static String addressPrincipal(ServerHttpRequest req) {
-        InetSocketAddress remote = req.getRemoteAddress();
-        String addr = remote == null ? "unknown"
-                : remote.getAddress() != null ? remote.getAddress().getHostAddress() : remote.getHostString();
-        return "addr:" + addr;
+        return "addr:" + ClientAddress.of(req);
     }
 
     private void maybeSweep(long now) {

@@ -89,6 +89,19 @@ public class FacilityAmendmentService {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.helix.common.facility.FacilityTypeResolver facilityTypes;
 
+    /** Theme T3: the Sharia review of an amendment touching an Islamic facility (absent = refused, fail closed). */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.helix.decision.service.ShariaReviewService shariaReviews;
+
+    /** Theme T3: an amendment of an Islamic facility is approved only on its APPROVED Sharia round (409 otherwise). */
+    private void requireShariaAmendmentApproved(FacilityAmendment a) {
+        if (shariaReviews == null) {
+            throw ApiException.conflict("SHARIA_AMENDMENT_REVIEW_REQUIRED: the Sharia review of amendment #" + a.getId()
+                    + " cannot be read here; it stays PROPOSED");
+        }
+        shariaReviews.requireAmendmentApproved(a);
+    }
+
     @Transactional
     public FacilityAmendment propose(String applicationReference, String facilityRef,
                                      Double newAmount, Integer newTenorMonths,
@@ -126,21 +139,24 @@ public class FacilityAmendmentService {
         if (actor == null || actor.isBlank()) {
             throw ApiException.forbiddenAutonomy("A named human actor is required to propose an amendment");
         }
+        if (servicing != null) servicing.guardPropose(applicationReference, facilityRef);
         DealEnvelopeDto env = upstream.envelope(applicationReference);
         if (env == null) throw ApiException.notFound("No deal envelope for " + applicationReference);
         FacilityViewDto facility = findFacility(env, facilityRef);
         if (facility == null) {
             throw ApiException.badRequest("No facility '" + facilityRef + "' on " + applicationReference);
         }
-        // Theme T: an Islamic facility was reviewed by the Sharia board on its amount and tenor; amending it needs a
-        // re-review first, which is not available yet — refused before anything is read or written further.
+        // Theme T3: an Islamic facility's amendment is proposed, then reviewed by the Sharia board (an AMENDMENT round)
+        // before it is approved. Only a Murabaha whose commodity was ordered, bought or sold is refused here: its
+        // amount is the trade's.
         com.helix.common.facility.IslamicContract islamic =
-                com.helix.common.facility.IslamicContract.of(facilityTypes, facility.facilityType());
-        if (islamic != null) {
-            throw ApiException.conflict("SHARIA_REREVIEW_REQUIRED: facility " + facilityRef + " on "
-                    + applicationReference + " is a " + islamic.name() + " (a " + islamic.nature().toLowerCase()
-                    + "), reviewed by the Sharia board as it stands. An amendment needs a Sharia re-review, which is not "
-                    + "available yet; nothing was proposed");
+                com.helix.common.facility.IslamicContract.ofStrict(facilityTypes, facility.facilityType());
+        if (islamic == com.helix.common.facility.IslamicContract.MURABAHA) {
+            if (shariaReviews == null) {
+                throw ApiException.conflict("MURABAHA_TRADE_EXISTS: the commodity trades of " + facilityRef
+                        + " cannot be read here, so a Murabaha amendment is refused; nothing was proposed");
+            }
+            shariaReviews.requireNoLiveMurabahaTrade(applicationReference, facilityRef, "an amendment of the facility");
         }
         if (!repo.findByApplicationReferenceAndFacilityRefAndStatus(
                 applicationReference, facilityRef, "PROPOSED").isEmpty()) {
@@ -299,13 +315,26 @@ public class FacilityAmendmentService {
 
     // ============================================================ approve / reject
 
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private ServicingAmendmentService servicing;   // Theme Q: closure guard + servicing amendment types
+
+    /** Theme T2: the commodity purchase's own lock, which an amendment's approval and reject take first (e-r2-1). */
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.helix.common.db.KeyedLock keyedLock;
+
     @Transactional
     public FacilityAmendment approve(Long id, String comment, String actor) {
+        // Theme T2 (review e-correctness-2): an approval and a Murabaha's commodity purchase on the same facility are
+        // serialised on the purchase's lock, taken before anything here reads the trades: the purchase that commits
+        // first is seen by the approval's live-trade re-check, and an approval that commits first is seen by the
+        // purchase (a pending amendment, a moved amount). A facility no purchase can hold never contends for it.
+        // Review e-r2-1: the amendment itself is loaded only once the lock is held (lockFacilityOf).
+        lockFacilityOf(id);
         FacilityAmendment a = get(id);
         if (!"PROPOSED".equals(a.getStatus())) {
             throw ApiException.conflict("Amendment is " + a.getStatus());
         }
-        if (actor == null || actor.isBlank() || actor.equals(a.getProposedBy())) {
+        if (actor == null || actor.isBlank() || com.helix.common.actor.ActorIdentity.same(actor, a.getProposedBy())) {
             throw ApiException.forbiddenAutonomy(
                     "Amendment approver must be a named human different from the proposer ("
                     + a.getProposedBy() + ")");
@@ -324,10 +353,12 @@ public class FacilityAmendmentService {
                     + " reject it, or re-propose within a delegated individual tier");
         }
         requireAuthorityRank(actor, a.getRequiredAuthority(), a.getId());
+        requireShariaAmendmentApproved(a);
 
         // Apply to the systems of record — absolute targets, both retry-safe. Any
         // failure throws, rolls this transaction back, and leaves the amendment
         // PROPOSED for a clean retry.
+        if (servicing != null && servicing.handles(a)) return servicing.approveServicing(a, comment, actor);
         String amendmentRef = "AMD-" + a.getApplicationReference() + "-" + a.getId();
         Double proposedD = a.getProposedAmount() == null ? null : a.getProposedAmount().doubleValue();
         upstream.applyFacilityAmendment(a.getApplicationReference(), a.getFacilityRef(),
@@ -351,11 +382,18 @@ public class FacilityAmendmentService {
 
     @Transactional
     public FacilityAmendment reject(Long id, String reason, String actor) {
+        // Review e-r2-1: a reject takes the approval's lock first, so an approval and a reject of one amendment never
+        // both act on PROPOSED (the second reads the first's decision); the amendment is loaded once the lock is held.
+        lockFacilityOf(id);
         FacilityAmendment a = get(id);
+        // A servicing amendment is decided under the facility-servicing lock (approveServicing takes it first and
+        // re-reads the status as stored): the reject takes the same lock and re-reads, so a concurrent approval that
+        // committed first is seen and refused here, never overwritten.
+        if (servicing != null && servicing.handles(a)) a = servicing.lockForReject(a);
         if (!"PROPOSED".equals(a.getStatus())) {
             throw ApiException.conflict("Amendment is " + a.getStatus());
         }
-        if (actor == null || actor.isBlank() || actor.equals(a.getProposedBy())) {
+        if (actor == null || actor.isBlank() || com.helix.common.actor.ActorIdentity.same(actor, a.getProposedBy())) {
             throw ApiException.forbiddenAutonomy(
                     "Amendment rejecter must be a named human different from the proposer");
         }
@@ -369,10 +407,25 @@ public class FacilityAmendmentService {
         a.setDecidedAt(Instant.now());
         a.setDecisionComment(reason);
         FacilityAmendment saved = repo.save(a);
+        if (servicing != null) servicing.onRejected(saved, actor);
         audit.human(actor, "FACILITY_AMENDMENT_REJECTED", "FacilityAmendment", String.valueOf(id),
                 "Rejected %s on %s — %s".formatted(a.getAmendmentType(), a.getFacilityRef(), reason),
                 Map.of("facilityRef", a.getFacilityRef(), "reason", reason == null ? "" : reason));
         return saved;
+    }
+
+    /**
+     * Review e-r2-1: the decision lock of an amendment — the facility's {@code commodity-trade} key, which a Murabaha
+     * purchase takes too — as the first act of the deciding transaction. The facility is read as scalars (never the
+     * entity), the key taken, and only then may the caller load the amendment: a load before the lock would leave the
+     * managed instance read then in place, and the second of two decisions would act on its stale PROPOSED copy (G1).
+     * A missing amendment is the 404 {@link #get} answers.
+     */
+    private void lockFacilityOf(Long id) {
+        List<Object[]> facility = repo.facilityOf(id);
+        if (facility.isEmpty()) throw ApiException.notFound("No amendment: " + id);
+        keyedLock.lock(com.helix.decision.commodity.CommodityMurabahaService.LOCK,
+                facility.get(0)[0] + "|" + facility.get(0)[1]);
     }
 
     // ============================================================ reads

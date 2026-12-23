@@ -37,6 +37,8 @@ jobs:
           persist-credentials: false
       - name: Load suite self-test (percentiles, gates, targets file, reserved ports; no stack)
         run: python3 scripts/perf_load_suite.py --selftest
+      - name: Deploy templates lint (catalogue, every DEPLOYMENT-AWS criterion; self-test first)
+        run: python3 scripts/check_deploy_templates.py --selftest && python3 scripts/check_deploy_templates.py
 
   backend:
     runs-on: ubuntu-latest

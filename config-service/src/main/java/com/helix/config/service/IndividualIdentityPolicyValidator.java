@@ -34,10 +34,51 @@ public class IndividualIdentityPolicyValidator {
             for (IndividualIdentityPolicySchema.OnlineCheck c : IndividualIdentityPolicySchema.onlineChecks(payload)) {
                 errors.addAll(domainProblems(c));
             }
+            if (payload.get("screening") instanceof Map<?, ?> sc) errors.addAll(screeningDomainProblems(sc));
         }
         if (!errors.isEmpty()) {
             throw ApiException.badRequest(masterType + " '" + recordKey + "': " + HumanText.list(errors));
         }
+    }
+
+    /**
+     * Theme P week 4: the screening block names an ACTIVE SCREENING domain, marked {@code personScreening}, that declares
+     * the name key (and the nationality key, when one is named) as identifiers entered with the request.
+     */
+    private List<String> screeningDomainProblems(Map<?, ?> sc) {
+        List<String> out = new ArrayList<>();
+        String domain = String.valueOf(sc.get("domain"));
+        String at = "the screening block names domain " + domain;
+        MasterRecord rec = masters.findActive(ExternalDataDomains.MASTER, domain).orElse(null);
+        Map<String, Object> d = rec == null ? null : rec.getPayload();
+        if (d == null) {
+            out.add(at + ", which is not an active EXTERNAL_DATA_DOMAIN record");
+            return out;
+        }
+        if (!"SCREENING".equals(String.valueOf(d.get("landingConnector")))) {
+            out.add(at + ", which does not land through the screening connector (landingConnector SCREENING)");
+        }
+        if (!Boolean.TRUE.equals(d.get("personScreening"))) {
+            // review d-privacy-2: only a person-screening domain is fenced from the hub's generic counterparty doors
+            out.add(at + ", which is not marked personScreening: true (a person is screened only through a domain the "
+                    + "counterparty's external-data doors cannot ask)");
+        }
+        List<String> keys = new ArrayList<>();
+        keys.add(String.valueOf(sc.get("nameKey")));
+        if (sc.get("nationalityKey") != null) keys.add(String.valueOf(sc.get("nationalityKey")));
+        for (String k : keys) {
+            boolean declared = false;
+            if (d.get("identifierTypes") instanceof List<?> ts) {
+                for (Object o : ts) {
+                    if (o instanceof Map<?, ?> t && k.equals(String.valueOf(t.get("key")))
+                            && "REQUEST".equals(String.valueOf(t.get("source")))) {
+                        declared = true;
+                    }
+                }
+            }
+            if (!declared) out.add(at + ", which does not declare '" + k + "' as an identifier entered with the request (source REQUEST)");
+        }
+        return out;
     }
 
     private List<String> domainProblems(IndividualIdentityPolicySchema.OnlineCheck c) {

@@ -28,6 +28,21 @@ Two global filters of their own (`RequestSizeLimitFilter` order -90, `RateLimitF
 authentication filter (order -100), so an unauthenticated caller still gets 401 and the limits count against the
 verified principal. Neither reads or changes a credential.
 
+Before all of them, `PathNormalFormFilter` (a WebFilter at the highest precedence, so it runs before every handler mapping, the route lookup included,
+and before every global filter, in every posture) refuses with **400** `{"code":"PATH_NOT_NORMAL"}` and one plain sentence any
+raw path that is not in normal form: an empty segment, a `.` / `..` segment, a percent-encoded `/`, `\` or `.` at any depth
+(`%2F`, `%252F`, …), a backslash, or a `;` parameter on a module route. It applies on every module route and every route
+with a `-blocked` twin (as shipped `/config`, `/finextract`, `/aicam`, `/autoscoring`, read from the route table and logged
+at startup), because a literal `-blocked` predicate matches only the normal form while the module behind it decodes
+whatever it is sent (review 2026-12-23, `e2e_gateway_path_normal_form`). A route is a module route when its id ends
+`-module` (or contains `-module-`) or it strips `X-CPS-Roles`, and a blocked twin when its id ends `-blocked` or it
+answers a `SetStatus` itself; either signal is enough, and the gateway's `PathNormalFormScopeTest` fails the CI build on a
+shipped route that carries one without the other, or that forwards to an upstream other than the nine Java services
+without being a module route. Only routes bound from the gateway's configuration are read (nothing else ships a route). It is counted with route `none`. Other routes reach Java services:
+`StripPrefix` collapses an empty segment there and the service's own firewall refuses the encoded and dot spellings, so
+their existing answers are unchanged. The refusal is written before CORS processing, so a cross-origin browser sees it
+as a CORS failure rather than the sentence; no path the UI builds is ever refused.
+
 | Setting | Env | Shipped |
 |---|---|---|
 | `helix.gateway.limits.rate.enabled` | `HELIX_GATEWAY_LIMITS_RATE_ENABLED` | `true` |
@@ -48,12 +63,21 @@ verified principal. Neither reads or changes a credential.
   passes 10 000). At 50 000 buckets a NEW principal is counted on its caller address's bucket instead, so inventing a
   fresh `X-Actor` per request (PERMISSIVE) neither grows the table without bound nor escapes the limit past that point.
   Under PERMISSIVE the limit is advisory; under ENFORCED it is per verified subject. Under `oidc` / `ldap` the gateway
-  strips the client `X-Actor` before this filter, so every caller is keyed on the socket address: behind one load
-  balancer, all users share one bucket per route. Until the limiter keys on the verified token there, raise the
-  limits for those modes or rely on the load balancer's own limiting.
-- **No forwarded header is trusted.** An unauthenticated request (login, `/auth/mode`) is keyed on the socket address;
-  behind a load balancer every such caller shares the balancer's bucket. Keep the shipped generous capacity, or limit
-  login at the balancer, which sees the real client.
+  strips the client `X-Actor` before this filter, so every caller is keyed on its address (`ClientAddress`, next
+  bullet). Without `helix.gateway.trusted-proxies` that is the socket peer: behind one load balancer, all users share
+  one bucket per route, so for that case only raise the limits for those modes or rely on the load balancer's own
+  limiting. With the balancer's subnets listed (the AWS reference lists them) it is each caller's own client address.
+- **A forwarded header is trusted only from a listed proxy, one hop** (Theme S, F3; gateway `ClientAddress`). By
+  default (`helix.gateway.trusted-proxies` / `HELIX_GATEWAY_TRUSTED_PROXIES` empty) no forwarded header is trusted: an
+  unauthenticated request (login, `/auth/mode`) is keyed on the socket address, and behind a load balancer every such
+  caller shares the balancer's bucket. Listing the balancer's subnets (comma-separated CIDRs) makes the client address
+  the LAST `X-Forwarded-For` entry when the socket peer is inside one of them — the entry that balancer appended —
+  and only when it is an IPv4 / IPv6 literal (never a name, never a DNS lookup); a caller's own entries to its left
+  are ignored, and a peer outside the list is its own address. That one answer is the `X-Helix-Client-Address` the
+  sign-in log and config's per-address throttle read, the logout record and the address-keyed rate bucket. A `/0` or
+  a malformed CIDR refuses to boot (`GATEWAY_TRUSTED_PROXIES_INVALID`). The gateway still strips a caller's
+  `X-Helix-Client-*`. Keep `SERVER_FORWARD_HEADERS_STRATEGY=NONE` (the AWS reference sets it) so the platform's own
+  forwarded-header handling never rewrites the socket peer first.
 - **Size:** a declared `Content-Length` over the limit, or a chunked body once its bytes pass it, is **413**
   `{"code":"PAYLOAD_TOO_LARGE","message":"Request body … is larger than the N-byte limit on route …"}` before it reaches a
   service. For a chunked body the bytes up to the limit have already been streamed to the service when the 413 is

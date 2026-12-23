@@ -32,7 +32,7 @@ public class ShariaController {
     public record ConveneRequest(String note) {
     }
 
-    public record OpinionRequest(String outcome, String rationale, List<String> conditions) {
+    public record OpinionRequest(String outcome, String rationale, List<String> conditions, Integer roundNo) {
     }
 
     @GetMapping("/{reference}")
@@ -52,6 +52,28 @@ public class ShariaController {
                                        @RequestBody(required = false) OpinionRequest req,
                                        @RequestHeader(value = "X-Actor", required = false) String actor) {
         return sharia.opinion(reference, req == null ? null : req.outcome(), req == null ? null : req.rationale(),
-                req == null ? null : req.conditions(), actor);
+                req == null ? null : req.conditions(), req == null ? null : req.roundNo(), actor);
+    }
+
+    /** T3: an AMENDMENT round on a PROPOSED amendment touching an Islamic facility (decision-local, voted here). */
+    @PostMapping("/{reference}/amendments/{amendmentId}/convene")
+    public Map<String, Object> conveneAmendment(@PathVariable String reference, @PathVariable Long amendmentId,
+                                                @RequestBody(required = false) ConveneRequest req,
+                                                @RequestHeader(value = "X-Actor", required = false) String actor) {
+        return sharia.conveneAmendment(reference, amendmentId, req == null ? null : req.note(), actor);
+    }
+
+    /** T3: the amendment's own Sharia verdict (its latest round), beside the deal's. */
+    @GetMapping("/{reference}/amendments/{amendmentId}")
+    public Map<String, Object> amendmentVerdict(@PathVariable String reference, @PathVariable Long amendmentId) {
+        return sharia.amendmentVerdict(reference, amendmentId);
+    }
+
+    /** T3: a REREVIEW round of a STALE review after the credit decision (decision-local, voted here). */
+    @PostMapping("/{reference}/rereview")
+    public Map<String, Object> rereview(@PathVariable String reference,
+                                        @RequestBody(required = false) ConveneRequest req,
+                                        @RequestHeader(value = "X-Actor", required = false) String actor) {
+        return sharia.rereview(reference, req == null ? null : req.note(), actor);
     }
 }

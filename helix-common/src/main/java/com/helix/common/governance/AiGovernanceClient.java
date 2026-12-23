@@ -115,6 +115,16 @@ public class AiGovernanceClient {
     }
 
     /**
+     * Make the next lookup re-fetch while KEEPING the snapshot: a re-fetch that fails serves it stale, exactly as a
+     * lapsed TTL does, so a disabled capability stays disabled. The cache bus's resync after a (re)LISTEN — an
+     * infrastructure event, not a governed change — uses this, never {@link #invalidate}.
+     */
+    public void expire() {
+        Snapshot s = snapshot;
+        if (s != null) snapshot = new Snapshot(s.records, Instant.EPOCH, s.fetchedAt);
+    }
+
+    /**
      * The current AI_GOVERNANCE record list: fresh snapshot, else refresh, else the
      * stale snapshot (outage), else {@code null} (never fetched).
      */
@@ -134,8 +144,8 @@ public class AiGovernanceClient {
                         .uri("/api/masters/AI_GOVERNANCE")
                         .retrieve()
                         .body(List.class);
-                Snapshot fresh = new Snapshot(recs == null ? List.of() : recs,
-                        Instant.now().plusSeconds(ttlSeconds));
+                Instant at = Instant.now();
+                Snapshot fresh = new Snapshot(recs == null ? List.of() : recs, at.plusSeconds(ttlSeconds), at);
                 snapshot = fresh;
                 return fresh.records;
             } catch (Exception e) {
@@ -143,7 +153,7 @@ public class AiGovernanceClient {
                     // Serve stale rather than fail open/closed — a disabled capability
                     // stays disabled through a config-service outage.
                     log.warn("AI_GOVERNANCE refresh failed ({}); serving stale snapshot from {}",
-                            e.getMessage(), s.until.minusSeconds(ttlSeconds));
+                            e.getMessage(), s.fetchedAt);
                     return s.records;
                 }
                 log.warn("AI_GOVERNANCE fetch failed and no snapshot cached ({})", e.getMessage());
@@ -181,5 +191,5 @@ public class AiGovernanceClient {
         return true;
     }
 
-    private record Snapshot(List<Map<String, Object>> records, Instant until) { }
+    private record Snapshot(List<Map<String, Object>> records, Instant until, Instant fetchedAt) { }
 }

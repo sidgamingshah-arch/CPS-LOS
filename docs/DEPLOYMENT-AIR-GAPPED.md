@@ -18,9 +18,12 @@ Every path that could leave the bank, its shipped default, and what an air-gappe
 | LLM egress allow-list | `localhost,127.0.0.1,::1` | loopback + the internal model host only | `EGRESS_LLM` |
 | OCR (`helix.ocr.provider`) | `none` | `none`, `tesseract` (local binary), or `http` to an internal OCR host on `HELIX_OCR_EGRESS_ALLOWED_HOSTS` | `EGRESS_OCR`, `OCR` |
 | Malware scan (`helix.dms.scan.provider`) | `builtin` (EICAR / executable check, in process) | `builtin`, `command` (local scanner), or `http` to an internal scanner on `HELIX_SCAN_EGRESS_ALLOWED_HOSTS` | `EGRESS_SCAN`, `SCAN` |
+| Commodity brokers (Theme T2) | no `COMMODITY_BROKER` record seeded (none approved); `HELIX_BROKER_EGRESS_ALLOWED_HOSTS` loopback | keep unseeded, or approve only an internal relay on the BROKER channel | `EGRESS_BROKER`, `LIVE_COMMODITY_BROKER` |
 | External data connectors (D3) | providers shipped NOT approved; `HELIX_DATA_EGRESS_ALLOWED_HOSTS` loopback | keep unapproved, or approve only an internal relay | `EGRESS_DATA`, `LIVE_EXTERNAL_DATA_PROVIDER` |
+| Core-banking write-back (Theme Q) | no `CBS_ENDPOINT` record shipped (delivery OFF); `HELIX_CBS_EGRESS_ALLOWED_HOSTS` loopback; the CBS channel is separate from DATA | approve the CBS's internal relay as an enabled `CBS_ENDPOINT` AND put its exact host on the CBS channel (two keys, each maker-checker) | `EGRESS_CBS`, `LIVE_CBS_ENDPOINT` |
 | Source-system connectors (CRM, bureau, registry, market data, rating agency, inbound mail) | every base-url empty | empty, or internal hosts | `CONNECTORS` |
 | Document store | filesystem | filesystem, or an internal S3-compatible endpoint | `CONNECTORS` |
+| Document store credentials (`helix.dms.s3.credentials`) | `static` (unused while the store is filesystem) | `static` keys held in the secret store, or `task-role` read only from the ECS endpoint `169.254.170.2` (or a loopback `AWS_CONTAINER_CREDENTIALS_FULL_URI`); the instance metadata address is never read | `DMS_S3_CREDENTIALS` |
 | Identity provider | `helix.security.mode=none` (demo) | the bank's internal OIDC issuer / LDAP | `CONNECTORS` |
 | Notifications | `outbox` (stored, not sent) | `outbox`, or `smtp` / `sms` to an internal relay — never `graph` | `NOTIFY` |
 | Co-editing | no-op | no-op (`graph` is a cloud service) | `COEDIT` |
@@ -28,7 +31,7 @@ Every path that could leave the bank, its shipped default, and what an air-gappe
 | FinExtract module | `[llm] provider = "stub"`, `[ocr] engine = "stub"`, document engine URLs empty | `stub`, or `openai_compatible` with an internal `base_url`; OCR `stub` / `docling`; no Azure, no hosted engine | `MODULE_FINEXTRACT` |
 | Auto-scoring module | `AUTOSCORING_LLM=fixture`, `AUTOSCORING_SEARCH=none` | the same (its live mode calls a vendor directly; the OpenAI-compatible adapter is FOUR-PRODUCT-MERGE-PLAN §2 step 3) | `MODULE_AUTOSCORING` |
 | Telemetry export | none built in; actuator exposes `health,info` | the same; no `OTEL_*`, Zipkin, Sentry or Langfuse variable | `TELEMETRY_*` |
-| Fonts | every face bundled under `frontend/src/assets/fonts` (DM Sans, Manrope, IBM Plex Sans Arabic for Theme O), each listed in `fonts-manifest.json` with family, weight, subset, licence, source and sha256; no font CDN | the same; a replacement face is added to the manifest with its licence file | `FONTS` |
+| Fonts | every face bundled under `frontend/src/assets/fonts` (DM Sans, Manrope, IBM Plex Sans Arabic for Theme O), each listed in `fonts-manifest.json` with family, weight, subset, licence, source and sha256, and each a CycloneDX `file` component in `sbom/helix-frontend.cdx.json` (week 4); a bilingual document's print page embeds its Arabic face as a `data:` URI (CSP `font-src data:` only); no font CDN | the same; a replacement face is added to the manifest with its licence file, then `build_sbom.py --skip-maven` | `FONTS` |
 
 Runtime approvals are governed too: a host can be added to an egress channel only through a maker-checker
 `LLM_EGRESS_ALLOWLIST` record (one exact host, a channel, a purpose). In an air-gapped deployment approve only

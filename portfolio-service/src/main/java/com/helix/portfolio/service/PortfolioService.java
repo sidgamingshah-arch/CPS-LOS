@@ -134,12 +134,14 @@ public class PortfolioService {
         // drill-down counts match the staging card. Pack resolved once per jurisdiction; best-effort
         // (a compute failure leaves stage null and never fails the list).
         java.util.Map<String, RulePackDto> packByJur = new java.util.HashMap<>();
+        java.util.Map<String, StagingRules> stagingByJur = new java.util.HashMap<>();
         for (ExposureRecord e : all) {
             String jur = e.getJurisdiction() == null ? "" : e.getJurisdiction();
             try {
                 RulePackDto pack = packByJur.computeIfAbsent(jur,
                         k -> upstream.pack(e.getJurisdiction(), "PROVISIONING", fallbackProvisioning(e.getJurisdiction())));
-                e.setStage(eclEngine.compute(e, pack).getStage());
+                StagingRules staging = stagingByJur.computeIfAbsent(jur, k -> stagingRules(e.getJurisdiction()));
+                e.setStage(eclEngine.compute(e, pack, null, staging).getStage());
             } catch (Exception ex) {
                 e.setStage(null);
             }
@@ -159,17 +161,60 @@ public class PortfolioService {
     public EclResult computeEcl(String reference, String actor) {
         ExposureRecord e = exposure(reference);
         RulePackDto pack = upstream.pack(e.getJurisdiction(), "PROVISIONING", fallbackProvisioning(e.getJurisdiction()));
+        StagingRules staging = stagingRules(e.getJurisdiction());
+        if (StagingRules.INVALID.equals(staging.basis())) {
+            throw ApiException.conflict("NPA_STAGING_INVALID: the NPA_STAGING pack in force for "
+                    + e.getJurisdiction() + " (" + staging.packLabel() + ") does not pass the NPA staging schema, so "
+                    + "no ECL run is saved — " + staging.reason());
+        }
         PortfolioUpstreamClient.RestructureContextDto rc = upstream.restructureContext(reference);
         EclResult result = eclEngine.compute(e, pack,
-                new EclEngine.RestructureContext(rc.restructured(), rc.restructuredAt()));
+                new EclEngine.RestructureContext(rc.restructured(), rc.restructuredAt()), staging);
         EclResult saved = eclResults.save(result);
+        Map<String, Object> detail = new java.util.LinkedHashMap<>(Map.of("stage", saved.getStage(),
+                "ecl", saved.getEcl(), "reportedProvision", saved.getReportedProvision()));
+        if (staging.governed()) detail.put("stagingPack", staging.packLabel());
+        if (StagingRules.UNREADABLE.equals(staging.basis())) detail.put("stagingBasis", staging.basis());
         audit.engine("ECL_COMPUTED", "Application", reference,
                 "Stage %s, ECL %.0f, IRAC %.0f, reported %.0f (%s) per %s v%d".formatted(
                         saved.getStage(), saved.getEcl(), saved.getIracProvision(), saved.getReportedProvision(),
                         saved.getReportedProvisionPolicy(), pack.code(), pack.version()),
-                Map.of("stage", saved.getStage(), "ecl", saved.getEcl(),
+                staging.governed() || StagingRules.UNREADABLE.equals(staging.basis()) ? detail
+                        : Map.of("stage", saved.getStage(), "ecl", saved.getEcl(),
                         "reportedProvision", saved.getReportedProvision()));
         return saved;
+    }
+
+    /**
+     * Theme Q (Q3): the staging rules for a jurisdiction. No NPA_STAGING pack in force (config's 404) is the legacy
+     * PROVISIONING keys; a pack in force that passes the schema is its rules; an unreadable config is the keys,
+     * labelled; a pack that fails the schema is labelled INVALID (a saved run refuses it, a transient read stages on
+     * the keys).
+     */
+    public StagingRules stagingRules(String jurisdiction) {
+        PortfolioUpstreamClient.StagingPackRead read = upstream.stagingPack(jurisdiction);
+        return switch (read.outcome()) {
+            case "NONE" -> StagingRules.LEGACY;
+            case "FOUND" -> {
+                RulePackDto p = read.pack();
+                try {
+                    yield new StagingRules(StagingRules.NPA_STAGING, p.code(), p.version(),
+                            com.helix.common.provisioning.NpaStagingSchema.parse(p.payload()), null);
+                } catch (IllegalArgumentException bad) {
+                    log.warn("NPA_STAGING pack {} v{} in force for {} fails the schema: {}", p.code(), p.version(),
+                            jurisdiction, bad.getMessage());
+                    yield new StagingRules(StagingRules.INVALID, p.code(), p.version(), null, bad.getMessage());
+                }
+            }
+            default -> new StagingRules(StagingRules.UNREADABLE, null, null, null, read.reason());
+        };
+    }
+
+    /** Theme Q (Q3): every saved ECL run of a booked exposure, newest first. */
+    @Transactional(readOnly = true)
+    public List<EclResult> eclHistory(String reference) {
+        exposure(reference);
+        return eclResults.findByApplicationReferenceOrderByIdDesc(reference);
     }
 
     /**
@@ -180,6 +225,11 @@ public class PortfolioService {
      */
     public EclResult eclPreview(ExposureRecord e, RulePackDto pack) {
         return eclEngine.compute(e, pack);
+    }
+
+    /** Theme Q (Q3): as above, under the jurisdiction's staging rules ({@link #stagingRules}). */
+    public EclResult eclPreview(ExposureRecord e, RulePackDto pack, StagingRules staging) {
+        return eclEngine.compute(e, pack, null, staging);
     }
 
     /** Theme M: the jurisdiction's governed PROVISIONING pack (or its conservative built-in fallback). */
@@ -215,6 +265,7 @@ public class PortfolioService {
         Map<String, Double> provisionByCcy = new TreeMap<>();
         Map<String, Long> byStage = new TreeMap<>();
         Map<String, Map<String, Double>> provisionByStageCcy = new TreeMap<>();
+        Map<String, StagingRules> stagingByJur = new java.util.HashMap<>();
 
         for (ExposureRecord e : all) {
             String ccy = BookMoney.ccyOf(e);
@@ -222,7 +273,9 @@ public class PortfolioService {
             eadByCcy.merge(ccy, e.getEad(), Double::sum);
             rwaByCcy.merge(ccy, e.getRwa(), Double::sum);
             RulePackDto pack = upstream.pack(e.getJurisdiction(), "PROVISIONING", fallbackProvisioning(e.getJurisdiction()));
-            EclResult ecl = eclEngine.compute(e, pack);
+            StagingRules staging = stagingByJur.computeIfAbsent(String.valueOf(e.getJurisdiction()),
+                    k -> stagingRules(e.getJurisdiction()));
+            EclResult ecl = eclEngine.compute(e, pack, null, staging);
             provisionByCcy.merge(ccy, ecl.getReportedProvision(), Double::sum);
             byStage.merge(ecl.getStage(), 1L, Long::sum);
             provisionByStageCcy.computeIfAbsent(ecl.getStage(), k -> new TreeMap<>())

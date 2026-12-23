@@ -33,8 +33,13 @@ SKIPS the rest with a NOTE (exit 0).
        parallel routes split across TWO decision-service instances on one schema -> no interleaving
        a lock held OUTSIDE the JVMs (psql) blocks a route, an ownership claim and the outbox sweep until released;
           a held export key past its bound is a 409 BUSY with nothing written
-  6  the database-level backstop: a duplicate PENDING transfer / a duplicate notification key inserted straight into
-     PostgreSQL is refused by the G1 unique indexes
+       Theme T on one BH-CBB Islamic deal across both decision instances: 8 parallel Sharia convenes -> one round;
+          6 parallel opinions of one scholar -> one row; 6 parallel commodity purchases -> one trade; 6 parallel
+          re-review convenes -> one local round (the BH-CBB workflow and pricing lines restored after)
+       two approvals, then an approval and a reject, of ONE amendment queued on its facility's commodity-trade key
+          held from psql, one per decision instance -> each waits; released, one decision, the other 409 naming it
+  6  the database-level backstop: a duplicate PENDING transfer / a duplicate notification key / a duplicate Sharia
+     round / a duplicate one-time commodity step inserted straight into PostgreSQL is refused by the unique indexes
   7  the runtime twin rule: a service booted with a planted one-line-only migration REFUSES to start on the postgres
      profile (MIGRATION_PARITY), nothing migrated; and no SQL / driver error in any service log
   8  SQLite unchanged: HELIX_DB unset boots SQLite (vendor SQLITE, pool 1, db/migration, parity ok); HELIX_DB=oracle
@@ -741,6 +746,164 @@ try:
                    actor="config.admin")
     call(U("config"), "POST", f"/api/masters/records/{(er2 or {}).get('id')}/approve", actor="config.checker")
 
+    # 4j (BDB week 4, Theme T) the Sharia board and the commodity Murabaha under a race, across BOTH decision instances,
+    # on one Islamic (BH-CBB) deal built by scripts/_islamic_fixture.py through this stack's gateway.
+    import _islamic_fixture as F  # noqa: E402
+    import commodity_broker_stub as BRK  # noqa: E402
+    F.bind(stack, check)
+    F.setup()
+    wf_before, pr_before = F.active("WORKFLOW_DEFINITION"), F.active("PRICING")
+    F.sign_islamic_packs()
+    sref = F.islamic_deal(f"PgSharia{SUF}")
+    res = parallel(8, lambda i: call(UB if i % 2 else U("decision"), "POST", f"/api/sharia/{sref}/convene",
+                                     {"note": "G1 convene race"}, actor=F.CONVENER, timeout=200))
+    oks = [b for s_, b in res if s_ == 200]
+    lost = [msg(b) for s_, b in res if s_ == 409]
+    check(f"[T] 8 parallel convenes of one Islamic deal across two instances: ONE 200, the rest 409 "
+          f"SHARIA_ALREADY_CONVENED / SHARIA_CONVENE_BUSY, never a 5xx",
+          len(oks) == 1 and len(lost) == 7
+          and all("SHARIA_ALREADY_CONVENED" in (m or "") or "SHARIA_CONVENE_BUSY" in (m or "") for m in lost),
+          f"{[(s_, (msg(b) or '')[:120]) for s_, b in res if s_ != 200][:4]}")
+    n = pg.rows(f"select count(*) from decision.sharia_reviews where application_reference = '{sref}'")[0][0]
+    check("[T] decision.sharia_reviews holds ONE round for the deal", n == "1", f"rows={n}")
+    s1 = F.SCHOLARS[0]
+    res = parallel(6, lambda i: call(UB if i % 2 else U("decision"), "POST", f"/api/sharia/{sref}/opinions",
+                                     {"outcome": "APPROVE", "rationale": "G1 race: the structure is permissible.",
+                                      "conditions": []}, actor=s1, timeout=200))
+    n = pg.rows(f"select count(*) from decision.sharia_opinions where application_reference = '{sref}' "
+                f"and voter = '{s1}'")[0][0]
+    check(f"[T] one scholar's 6 parallel opinions: ONE opinion row ({n}), every caller 200 / 403 / 409, no 5xx",
+          n == "1" and all(s_ in (200, 403, 409) for s_, _ in res), f"{[(s_, (msg(b) or '')[:120]) for s_, b in res][:4]}")
+    F.must(*F.opine(sref, F.SCHOLARS[1]), "second opinion")
+    check("[T] the board APPROVED the deal on PostgreSQL", F.verdict(sref).get("status") == "APPROVED",
+          (msg(F.verdict(sref)) or "")[:200])
+    F.decide(sref)
+    F.cad_completed(sref)
+    F.seed_actor("ops.g1", "Treasury operations (G1)", ["TREASURY_OPS"])
+    for svc_ in ("decision",):
+        call(U(svc_), "POST", "/api/governance/rbac/cache/invalidate", actor="config.admin")
+        call(UB, "POST", "/api/governance/rbac/cache/invalidate", actor="config.admin")
+    stub = BRK.Stub()
+    try:
+        F.must(*F.master("COMMODITY_BROKER", "G1STUB", {
+            "name": "Illustrative commodity broker (stub)", "approved": True, "baseUrl": stub.base, "host": "127.0.0.1",
+            "buyerId": "BANK-G1", "jurisdictions": [F.BH], "commodities": ["COPPER"], "currencies": ["BHD"],
+            "contract": "helix.commodity-broker/1", "licence": "illustrative", "illustrative": True}), "G1 broker")
+        sfac = F.facility_refs(sref)[0]
+        res = parallel(6, lambda i: call(UB if i % 2 else U("decision"), "POST",
+                                         f"/api/commodity-murabaha/{sref}/facilities/{sfac}/purchase",
+                                         {"brokerCode": "G1STUB", "commodity": "COPPER", "note": "G1 race"},
+                                         actor="ops.g1", timeout=200))
+        n = pg.rows(f"select count(*) from decision.commodity_trades where application_reference = '{sref}'")[0][0]
+        check(f"[T2] 6 parallel purchases of one Murabaha facility across two instances: ONE trade ({n}), the rest "
+              f"409 MURABAHA_TRADE_OPEN, no 5xx",
+              n == "1" and len([1 for s_, _ in res if s_ == 200]) == 1
+              and all(s_ == 200 or (s_ == 409 and "MURABAHA_TRADE_OPEN" in (msg(b) or "")) for s_, b in res),
+              f"{[(s_, (msg(b) or '')[:120]) for s_, b in res if s_ != 200][:4]}")
+        F.must(*F.master("COMMODITY_BROKER", "G1STUB", {
+            "name": "Illustrative commodity broker (stub)", "approved": False, "baseUrl": stub.base, "host": "127.0.0.1",
+            "buyerId": "BANK-G1", "jurisdictions": [F.BH], "commodities": ["COPPER"], "currencies": ["BHD"],
+            "contract": "helix.commodity-broker/1", "licence": "illustrative", "illustrative": True}),
+            "G1 broker withdrawn")
+    finally:
+        stub.stop()
+    rate = (F.risk_summary(sref).get("pricing") or {}).get("recommendedRate")
+    F.must(*F.g("POST", f"/risk/api/risk/{sref}/pricing/exception",
+                {"proposedRate": round(float(rate) + 0.01, 6), "reason": "G1: a premium (auto-approved)"},
+                actor="rm.user"), "G1 concession")
+    check("[T3] an approved concession makes the decided deal's review STALE", F.verdict(sref).get("status") == "STALE",
+          (msg(F.verdict(sref)) or "")[:200])
+    res = parallel(6, lambda i: call(UB if i % 2 else U("decision"), "POST", f"/api/sharia/{sref}/rereview",
+                                     {"note": "G1 re-review race"}, actor=F.CONVENER, timeout=200))
+    n = pg.rows(f"select count(*) from decision.sharia_reviews where application_reference = '{sref}' "
+                f"and kind = 'REREVIEW'")[0][0]
+    check(f"[T3] 6 parallel re-review convenes across two instances: ONE local round ({n}), the rest 409 "
+          f"SHARIA_ROUND_OPEN / SHARIA_CONVENE_BUSY, no 5xx",
+          n == "1" and len([1 for s_, _ in res if s_ == 200]) == 1
+          and all(s_ == 200 or (s_ == 409 and ("SHARIA_ROUND_OPEN" in (msg(b) or "") or "SHARIA_CONVENE_BUSY" in (msg(b) or "")))
+                  for s_, b in res), f"{[(s_, (msg(b) or '')[:120]) for s_, b in res if s_ != 200][:4]}")
+    # restore: the BH-CBB WORKFLOW_DEFINITION and PRICING lines as they were before the Islamic versions (dual-signed)
+    restored = []
+    for ptype, prev in (("WORKFLOW_DEFINITION", wf_before), ("PRICING", pr_before)):
+        st_, d_ = F.draft(ptype, prev["code"], prev["payload"], "G1: restore the line after the Theme T race")
+        st2_, b_ = F.sign(d_) if st_ == 200 else (st_, d_)
+        restored.append((ptype, st_, st2_, bool((b_ or {}).get("active"))))
+    check("[T] the block restores the BH-CBB WORKFLOW_DEFINITION and PRICING lines it activated (dual-signed)",
+          all(r[1] == 200 and r[2] == 200 and r[3] for r in restored), str(restored))
+
+    # 4k (BDB week 4, Theme T2, review e-r2-1) the decisions of ONE amendment under its facility's commodity-trade key,
+    # across BOTH decision instances. The key is held from psql (as a Murabaha purchase on another instance would hold
+    # it) while the decisions queue on it; released, exactly one decides and the other reads the amendment as the winner
+    # stored it (409 'Amendment is <status>'), never a PROPOSED copy it loaded before the lock. A reject queues on the
+    # same key, so an approval and a reject of one amendment are one decision, never an approval over a REJECTED one.
+    cpm = H.make_counterparty(stack, f"G1 Amendment Race {SUF} Ltd", f"U27100MH2021PLC{SUF}")
+    mref = H.make_deal(stack, cpm["legalName"], "G1 amendment race", 60_000_000, cp=cpm)
+    st, _t = call(U("limit"), "POST", f"/api/limits/build/{mref}", actor="credit.ops")
+    check("[T2] the amendment race deal has a limit tree (built on PostgreSQL)", st == 200, f"{st} {msg(_t)}")
+    _s, mfacs = call(U("origination"), "GET", f"/api/applications/{mref}/facilities")
+    mfac = ((mfacs or [{}])[0] or {}).get("reference")
+    mkey = f"{jhash('commodity-trade')}, {jhash(f'{mref}|{mfac}')}"
+
+    def queued_decisions(label, decisions):
+        """POST each (base, path, body) as credit.officer while psql holds the facility's key; release; the answers."""
+        held_ = HeldLock(pg, mkey)
+        with cf.ThreadPoolExecutor(max_workers=len(decisions)) as ex:
+            futs = [ex.submit(call, b_, "POST", p_, body_, "credit.officer", 120) for b_, p_, body_ in decisions]
+            time.sleep(4)
+            waited_ = not any(f_.done() for f_ in futs)
+            held_.release()
+            res_ = [f_.result(timeout=120) for f_ in futs]
+        check(f"[T2] {label}: each one WAITS on the facility's commodity-trade key held from psql",
+              held_.held and waited_, f"held={held_.held} waited={waited_} {[(s_, msg(b_)) for s_, b_ in res_]}")
+        return res_
+
+    def facility_amount():
+        _s2, fs_ = call(U("origination"), "GET", f"/api/applications/{mref}/facilities")
+        return next((f_.get("amount") for f_ in (fs_ or []) if f_.get("reference") == mfac), None)
+
+    def decision_events(aid_):
+        return int(pg.rows("select count(*) from decision.audit_events where event_type in "
+                           "('FACILITY_AMENDMENT_APPROVED', 'FACILITY_AMENDMENT_REJECTED') and subject_type = "
+                           f"'FacilityAmendment' and subject_id = '{aid_}'")[0][0])
+
+    st, am1 = call(U("decision"), "POST", f"/api/amendments/{mref}/propose",
+                   {"facilityRef": mfac, "newAmount": 50_000_000, "reason": "G1 amendment race (decrease)"},
+                   actor="rm.user")
+    aid1 = (am1 or {}).get("id")
+    check("[T2] a decrease of the race deal's facility is PROPOSED on PostgreSQL",
+          st == 200 and (am1 or {}).get("status") == "PROPOSED", f"{st} {msg(am1)}")
+    res = queued_decisions("two approvals of one amendment, one per decision instance",
+                           [(U("decision"), f"/api/amendments/{aid1}/approve", {"comment": "G1 race (instance A)"}),
+                            (UB, f"/api/amendments/{aid1}/approve", {"comment": "G1 race (instance B)"})])
+    lost = [msg(b_) or "" for s_, b_ in res if s_ == 409]
+    row = pg.rows(f"select status from decision.facility_amendments where id = {aid1 or 0}")
+    check(f"[T2] released: ONE approval 200 and the other 409 'Amendment is APPROVED' (the winner's decision, read "
+          f"once the lock was held), ONE decision event ({decision_events(aid1)}), the amendment APPROVED ({row})",
+          sorted(s_ for s_, _ in res) == [200, 409] and len(lost) == 1 and "Amendment is APPROVED" in lost[0]
+          and decision_events(aid1) == 1 and row == [["APPROVED"]],
+          f"{[(s_, msg(b_)) for s_, b_ in res]}")
+    check("[T2] ...and the facility of record carries the amendment once (50,000,000)",
+          abs((facility_amount() or 0) - 50_000_000) < 1, str(facility_amount()))
+    st, am2 = call(U("decision"), "POST", f"/api/amendments/{mref}/propose",
+                   {"facilityRef": mfac, "newAmount": 45_000_000, "reason": "G1 amendment race (approve or reject)"},
+                   actor="rm.user")
+    aid2 = (am2 or {}).get("id")
+    check("[T2] a second decrease is PROPOSED", st == 200 and (am2 or {}).get("status") == "PROPOSED",
+          f"{st} {msg(am2)}")
+    res = queued_decisions("an approval (instance A) and a reject (instance B) of one amendment",
+                           [(U("decision"), f"/api/amendments/{aid2}/approve", {"comment": "G1 race approve"}),
+                            (UB, f"/api/amendments/{aid2}/reject", {"reason": "G1 race reject"})])
+    won = [kind for kind, (s_, _) in zip(("APPROVED", "REJECTED"), res) if s_ == 200]
+    lost = [msg(b_) or "" for s_, b_ in res if s_ == 409]
+    row = pg.rows(f"select status from decision.facility_amendments where id = {aid2 or 0}")
+    amount = facility_amount()
+    check(f"[T2] released: ONE decision ({won}), the other 409 naming it, ONE decision event "
+          f"({decision_events(aid2)}), the amendment as the winner stored it ({row}) and the facility of record "
+          f"amended only when it was approved ({amount})",
+          len(won) == 1 and len(lost) == 1 and f"Amendment is {won[0]}" in lost[0] and decision_events(aid2) == 1
+          and row == [[won[0]]] and abs((amount or 0) - (45_000_000 if won[0] == "APPROVED" else 50_000_000)) < 1,
+          f"{[(s_, msg(b_)) for s_, b_ in res]}")
+
     # ================================================================= 6. database backstop
     section("6. the database-level backstop: the G1 unique indexes refuse a duplicate written past the service")
     one_pending = pg.rows(f"select counterparty_id, to_rm from counterparty.ownership_assignments where "
@@ -761,6 +924,27 @@ try:
     except RuntimeError as e:
         refused = "uq_notify_idem" in str(e)
     check("a duplicate notification key inserted straight into PostgreSQL is refused by uq_notify_idem", refused)
+    try:
+        pg.psql(pg.database, "insert into decision.sharia_reviews (application_reference, round_no, stage_key, contract, "
+                             "quorum, convened_by, pricing_id, pricing_accepted_by, structure_fingerprint) select "
+                             "application_reference, round_no, stage_key, contract, quorum, 'g1.bypass', pricing_id, "
+                             f"pricing_accepted_by, structure_fingerprint from decision.sharia_reviews where "
+                             f"application_reference = '{sref}' and round_no = 1")
+        refused = False
+    except RuntimeError as e:
+        refused = "ux_sharia_reviews_round" in str(e)
+    check("[T] a duplicate (reference, round_no) inserted straight into PostgreSQL is refused by ux_sharia_reviews_round",
+          refused)
+    try:
+        pg.psql(pg.database, "insert into decision.commodity_trade_steps (trade_id, application_reference, step, actor, "
+                             "actor_type, recorded_at, once_key) select trade_id, application_reference, step, "
+                             "'g1.bypass', actor_type, now(), once_key from decision.commodity_trade_steps where "
+                             f"application_reference = '{sref}' and once_key is not null limit 1")
+        refused = False
+    except RuntimeError as e:
+        refused = "ux_commodity_trade_steps_once" in str(e)
+    check("[T2] a duplicate one-time step (once_key) inserted straight into PostgreSQL is refused by "
+          "ux_commodity_trade_steps_once", refused)
 
     # ================================================================= 7. runtime twin rule
     section("7. the runtime twin rule: a one-line-only migration refuses to boot on the postgres profile")

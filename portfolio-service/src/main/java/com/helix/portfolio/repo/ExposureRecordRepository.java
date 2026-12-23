@@ -10,4 +10,9 @@ public interface ExposureRecordRepository extends JpaRepository<ExposureRecord, 
     Optional<ExposureRecord> findByApplicationReference(String applicationReference);
 
     List<ExposureRecord> findByJurisdiction(String jurisdiction);
+
+    /** Theme P week 4: the connected-exposure door's reads (each group's counterparties and applications). */
+    List<ExposureRecord> findByCounterpartyRefIn(java.util.Collection<String> counterpartyRefs);
+
+    List<ExposureRecord> findByApplicationReferenceIn(java.util.Collection<String> applicationReferences);
 }

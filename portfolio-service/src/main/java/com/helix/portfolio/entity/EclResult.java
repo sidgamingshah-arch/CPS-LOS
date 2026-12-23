@@ -72,6 +72,18 @@ public class EclResult {
     private String provisioningPackCode;
     private int provisioningPackVersion;
 
+    /**
+     * Theme Q (Q3): the staging rules this row was computed under — PROVISIONING_KEYS, NPA_STAGING,
+     * NPA_STAGING_UNREADABLE or NPA_STAGING_INVALID — and, on the NPA_STAGING basis, the pack's code and version.
+     * Null on a row written before the pin existed ("not recorded").
+     */
+    @Column(name = "staging_basis", length = 40)
+    private String stagingBasis;
+    @Column(name = "staging_pack_code", length = 120)
+    private String stagingPackCode;
+    @Column(name = "staging_pack_version")
+    private Integer stagingPackVersion;
+
     @Convert(converter = JsonAttributeConverters.MapConverter.class)
     @Column(length = 8000)
     private Map<String, Object> trace;

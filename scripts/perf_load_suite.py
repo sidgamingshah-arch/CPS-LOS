@@ -20,9 +20,16 @@ each load level (nominal, then peak) closed-loop virtual users cycle through eve
 
 Gates (exit 1 when any fails):
   * per class and load level, each gated percentile within the class bound;
-  * zero 5xx and zero unexpected statuses (a 429 / 413 is unexpected and reported with the limit in force);
-  * correctness under load: the figures of the compute fixtures re-read afterwards equal the pre-run snapshot.
-The peak-over-nominal degradation is REPORTED, never gated.
+  * zero 5xx and zero unexpected statuses (a 429 / 413 is unexpected and reported with the limit in force; a status 0,
+    a connection error or timeout, is unexpected too and listed apart in the report);
+  * correctness under load: the figures of the compute fixtures re-read afterwards equal the pre-run snapshot;
+  * DEGRADATION (only when targets.json carries the optional `degradation` block, Theme S F7): per class,
+    peak p / max(nominal p, floorMs) <= maxPeakOverNominal at the block's percentile; a class with no sample at either
+    level fails. Without the block the gates are exactly the list above and the ratio is only reported.
+Reported, not gated: per-endpoint p50 / p90 / p95, and peak over nominal per class and percentile.
+
+The measured cluster is started DURABLE (fsync, synchronous_commit and full_page_writes on, overriding the test
+harness's defaults), and the report says so.
 
 Exit 0 pass, 1 a gate failed, 2 NOT RUN (no PostgreSQL binaries, or missing jars). The report goes to
 regression-reports/perf-<ts>/ (report.json + report.md): a reference measurement on this host, not a production
@@ -50,6 +57,8 @@ CONTRACT = "helix.perf.targets/1"
 RESERVED = set(range(8080, 8094)) | set(range(8101, 8111)) | {5173}
 JVM_FLAGS = ["-Xms1g", "-Xmx1g"]
 LABEL = "A reference measurement on this host, not a production capacity claim."
+# The measured cluster commits durably: later lines of postgresql.conf win over the harness's fsync-off defaults.
+DURABLE_CONF = "\n# perf_load_suite: durable commits for the measurement\nfsync = on\nsynchronous_commit = on\nfull_page_writes = on\n"
 SERVICES = ["config", "counterparty", "origination", "risk", "decision", "workflow", "limit", "portfolio", "gateway"]
 # Distinct principals per endpoint, rotated so no one principal x route bucket of the gateway carries the load.
 PRINCIPALS = {
@@ -131,6 +140,23 @@ def validate_targets(t):
     for name in classes:
         if not any(isinstance(e, dict) and e.get("class") == name for e in eps):
             out.append(f"class {name} has no endpoint mapped to it")
+    if "degradation" in t:
+        d = t["degradation"]
+        if not isinstance(d, dict):
+            out.append("degradation must be an object")
+        else:
+            p = d.get("percentile")
+            if not isinstance(p, (int, float)) or isinstance(p, bool) or not isinstance(ps, list) or p not in ps:
+                out.append("degradation.percentile must be one of the gated percentiles")
+            b = d.get("maxPeakOverNominal")
+            if not isinstance(b, (int, float)) or isinstance(b, bool) or b < 1:
+                out.append("degradation.maxPeakOverNominal must be a number >= 1")
+            f = d.get("floorMs", 0)
+            if not isinstance(f, (int, float)) or isinstance(f, bool) or f < 0:
+                out.append("degradation.floorMs must be a number >= 0")
+            extra = set(d) - {"percentile", "maxPeakOverNominal", "floorMs", "note"}
+            if extra:
+                out.append(f"degradation has unknown keys {sorted(extra)}")
     return out
 
 
@@ -162,6 +188,21 @@ def evaluate(targets, levels, correctness_ok):
     gates.append({"gate": "CORRECTNESS_UNDER_LOAD", "level": "after", "ok": bool(correctness_ok),
                   "detail": "the compute fixtures' figures re-read equal the pre-run snapshot" if correctness_ok
                   else "a figure moved under load"})
+    d = targets.get("degradation")
+    if isinstance(d, dict):
+        p, bound, floor = d["percentile"], d["maxPeakOverNominal"], d.get("floorMs", 0)
+        for cname in targets["classes"]:
+            a = percentile(((levels.get("nominal") or {}).get("samples") or {}).get(cname, []), p)
+            b = percentile(((levels.get("peak") or {}).get("samples") or {}).get(cname, []), p)
+            if a is None or b is None:
+                gates.append({"gate": "DEGRADATION", "level": "peak/nominal", "class": cname, "percentile": p,
+                              "valueMs": None, "boundMs": None, "ok": False,
+                              "detail": f"no successful sample at {'nominal' if a is None else 'peak'}"})
+                continue
+            ratio = b / max(a, floor) if max(a, floor) > 0 else math.inf
+            gates.append({"gate": "DEGRADATION", "level": "peak/nominal", "class": cname, "percentile": p,
+                          "ratio": round(ratio, 3), "bound": bound, "ok": ratio <= bound,
+                          "detail": f"p{p} {b:.0f} ms / max({a:.0f}, {floor}) ms = {ratio:.2f} vs {bound}"})
     return gates
 
 
@@ -176,6 +217,68 @@ def degradation(targets, levels):
             b = percentile(levels["peak"]["samples"].get(cname, []), p)
             out[f"{cname} p{p}"] = None if not a or b is None else round(b / a, 2)
     return out
+
+
+def connection_errors(statuses):
+    """Status 0: a connection error or timeout (H.call's 0), listed apart from HTTP statuses."""
+    return sum(n for s, n in statuses.items() if str(s) == "0")
+
+
+def endpoint_percentiles(by_endpoint):
+    """Per-endpoint p50 / p90 / p95 over successful samples (reported, never gated)."""
+    out = {}
+    for k, s in by_endpoint.items():
+        out[k] = {"samples": len(s), **{f"p{p}Ms": (None if percentile(s, p) is None else round(percentile(s, p), 1))
+                                        for p in (50, 90, 95)}}
+    return out
+
+
+CUT_GOLDEN = os.path.join(ROOT, "scripts", "fixtures", "perf_evaluate_cut_golden.json")
+
+
+def _shown(path):
+    return os.path.relpath(path, ROOT) if os.path.abspath(path).startswith(ROOT + os.sep) else path
+
+
+def cut_golden():
+    """The week-4 cut's evaluate() output over fixed inputs, vendored so no git history is needed (a shallow CI clone
+    has none). Generated once by running the cut's own evaluate() (f1cd787…:scripts/perf_load_suite.py) over each case.
+    Returns (cases, None), or (None, reason) when the file cannot be read: the caller FAILS on that, never passes."""
+    try:
+        with open(CUT_GOLDEN, encoding="utf-8") as fh:
+            g = json.load(fh)
+    except (OSError, ValueError) as e:
+        return None, f"{_shown(CUT_GOLDEN)} could not be read ({e})"
+    cases = g.get("cases") if isinstance(g, dict) and g.get("contract") == "helix.perf.evaluate-golden/1" else None
+    if not isinstance(cases, list) or not cases:
+        return None, f"{_shown(CUT_GOLDEN)} holds no golden cases"
+    for c in cases:
+        for lvl in c["levels"].values():   # [status, count] pairs: integer statuses, as the measured run keeps them
+            lvl["statuses"] = {s: n for s, n in lvl["statuses"]}
+    return cases, None
+
+
+def build_provenance():
+    """The source tree the run was made from: its commit and whether it had uncommitted changes to tracked files
+    (the jars are built from this tree). Not stated, with the reason, when git cannot say."""
+    try:
+        head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True, timeout=30)
+        dirty = subprocess.run(["git", "status", "--porcelain", "--untracked-files=no"], cwd=ROOT, capture_output=True,
+                               text=True, timeout=60)
+        if head.returncode != 0 or dirty.returncode != 0:
+            return {"commit": None, "dirty": None,
+                    "reason": (head.stderr or dirty.stderr).strip() or "git could not read the source tree"}
+        return {"commit": head.stdout.strip(), "dirty": bool(dirty.stdout.strip())}
+    except (OSError, subprocess.SubprocessError) as e:
+        return {"commit": None, "dirty": None, "reason": f"git could not be run ({e})"}
+
+
+def provenance_line(build):
+    b = build or {}
+    if not b.get("commit"):
+        return f"- Source tree: Not stated ({b.get('reason') or 'no build provenance recorded'})"
+    return (f"- Source tree: commit `{b['commit']}`"
+            + (" with uncommitted changes to tracked files (dirty)" if b.get("dirty") else " (clean)"))
 
 
 # ------------------------------------------------------------------ selftest
@@ -246,6 +349,70 @@ def selftest():
     ok("gates: a 5xx fails NO_5XX", not next(x for x in evaluate(t, five, True) if x["gate"] == "NO_5XX")["ok"])
     d = degradation(t, {"nominal": {"samples": {"A": [10, 20]}}, "peak": {"samples": {"A": [30, 40]}}})
     ok("degradation is peak over nominal per class and percentile", d == {"A p90": 2.0, "A p95": 2.0})
+    # ---- Theme S F7: the optional degradation gate
+    ok("the shipped targets file carries the degradation block (p95, 2.0, 50 ms)",
+       shipped.get("degradation", {}).get("percentile") == 95
+       and shipped["degradation"].get("maxPeakOverNominal") == 2.0 and shipped["degradation"].get("floorMs") == 50)
+    for mutate, frag in ((lambda d: d.update(maxPeakOverNominal=0.5), "maxPeakOverNominal"),
+                         (lambda d: d.update(maxPeakOverNominal="2"), "maxPeakOverNominal"),
+                         (lambda d: d.update(percentile=99), "gated percentiles"),
+                         (lambda d: d.update(floorMs=-1), "floorMs"),
+                         (lambda d: d.update(window=3), "unknown keys")):
+        b2 = json.loads(json.dumps(shipped))
+        mutate(b2["degradation"])
+        ok(f"a degradation block is refused naming '{frag}'", any(frag in x for x in validate_targets(b2)))
+    td = {"classes": {"A": {"boundMs": 1000}}, "percentiles": [90, 95],
+          "degradation": {"percentile": 95, "maxPeakOverNominal": 2.0, "floorMs": 50}}
+
+    def lv(nom, peak):
+        return {"nominal": {"samples": {"A": nom}, "statuses": {200: len(nom)}},
+                "peak": {"samples": {"A": peak}, "statuses": {200: len(peak)}}}
+    dg = lambda levels: [x for x in evaluate(td, levels, True) if x["gate"] == "DEGRADATION"]
+    ok("degradation gate: exactly 2.0x passes (at the bound)", [x["ok"] for x in dg(lv([100] * 20, [200] * 20))] == [True])
+    ok("degradation gate: 2.01x fails", [x["ok"] for x in dg(lv([100] * 20, [201] * 20))] == [False])
+    ok("degradation gate: the floor applies (nominal 10 ms, peak 100 ms is 100/50 = 2.0, passes)",
+       [x["ok"] for x in dg(lv([10] * 20, [100] * 20))] == [True])
+    ok("degradation gate: an empty peak level fails (never passes on nothing)", [x["ok"] for x in dg(lv([10] * 5, []))] == [False])
+    ok("degradation gate: an empty nominal level fails", [x["ok"] for x in dg(lv([], [10] * 5))] == [False])
+    base_levels = lv([100] * 20, [150] * 20)
+    without = evaluate(t, base_levels, True)
+    ok("no degradation block: no DEGRADATION gate, the cut's gate sequence",
+       all(x["gate"] != "DEGRADATION" for x in without)
+       and [x["gate"] for x in without] == ["LATENCY", "LATENCY", "NO_5XX", "NO_UNEXPECTED_STATUS", "LATENCY",
+                                             "LATENCY", "NO_5XX", "NO_UNEXPECTED_STATUS", "CORRECTNESS_UNDER_LOAD"])
+    golden, why = cut_golden()
+    ok("the week-4 cut's evaluate() golden is readable" + (f": {why}" if why else f" ({len(golden)} cases)"),
+       golden is not None)
+    for c in golden or []:
+        mine = evaluate(c["targets"], c["levels"], c["correctnessOk"])
+        ok(f"no degradation block, '{c['name']}': the gates are byte-identical to the cut's evaluate()",
+           json.dumps(mine) == json.dumps(c["gates"]))
+    ok("status 0 (a connection error) is an unexpected status and counted apart",
+       not next(x for x in evaluate(t, {"nominal": {"samples": {"A": [1]}, "statuses": {200: 1, 0: 1}}}, True)
+                if x["gate"] == "NO_UNEXPECTED_STATUS")["ok"] and connection_errors({200: 3, 0: 2, 503: 1}) == 2)
+    pe = endpoint_percentiles({"k": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]})
+    ok("per-endpoint percentiles are p50 / p90 / p95 (reported)", pe == {"k": {"samples": 10, "p50Ms": 5, "p90Ms": 9,
+                                                                             "p95Ms": 10}})
+    b = build_provenance()
+    ok("the build provenance is a 40-hex commit with a dirty flag, or Not stated with its reason",
+       (isinstance(b.get("commit"), str) and len(b["commit"]) == 40 and all(ch in "0123456789abcdef" for ch in b["commit"])
+        and isinstance(b.get("dirty"), bool)) or (b.get("commit") is None and bool(b.get("reason"))))
+    import contextlib
+    import io
+    import tempfile
+    with tempfile.TemporaryDirectory(prefix="perf-selftest-") as td, contextlib.redirect_stdout(io.StringIO()):
+        write_report({"label": "selftest", "at": "now", "host": {"node": "n", "platform": "p", "cpus": 1},
+                      "jvm": "j", "jvmFlags": [], "postgres": "pg", "postgresDurability": {}, "gatewayLimits": "g",
+                      "targets": {"classes": {}}, "levels": {}, "gates": [], "degradationPeakOverNominal": {},
+                      "passed": True}, td)
+        with open(os.path.join(td, "report.md"), encoding="utf-8") as fh:
+            md = fh.read()
+        with open(os.path.join(td, "report.json"), encoding="utf-8") as fh:
+            rj = json.load(fh)
+    ok("every report states the source tree it measured (report.md line and report.json 'build')",
+       provenance_line(b) in md.splitlines() and rj.get("build") == b)
+    ok("the measured cluster's extra configuration turns durable commits on",
+       all(f"{k} = on" in DURABLE_CONF for k in ("fsync", "synchronous_commit", "full_page_writes")))
     print(f"\nperf_load_suite selftest: {'PASS' if not fails else 'FAIL'} ({len(fails)} failed)")
     return 0 if not fails else 1
 
@@ -256,6 +423,7 @@ def run(args):
     import _ai_safety_harness as H
     import _pg_harness as PG
 
+    build = build_provenance()   # before anything is measured: the tree the jars under target/ were built from
     with open(TARGETS, encoding="utf-8") as fh:
         targets = json.load(fh)
     probs = validate_targets(targets)
@@ -288,7 +456,7 @@ def run(args):
                                  stderr=subprocess.STDOUT, cwd=ROOT)
             self.procs.append((svc, p))
 
-    pg = PG.PgCluster(label="perf").start()
+    pg = PG.PgCluster(label="perf").start(extra_conf=DURABLE_CONF)
     refuse_reserved(pg.port)
     env = {"HELIX_DB": "postgres", "HELIX_DB_URL": pg.jdbc_url, "HELIX_DB_USER": pg.user}
     stack = PerfStack(SERVICES, env, "perf")
@@ -348,6 +516,7 @@ def run(args):
         def level(name, L):
             conc, dur, warm = L["concurrency"], L["durationSeconds"], L.get("warmupSeconds", 0)
             samples, statuses, errors = {c: [] for c in targets["classes"]}, {}, []
+            by_endpoint = {e["key"]: [] for e in endpoints}
             lock = threading.Lock()
             start = time.time()
             measure_from, stop_at = start + warm, start + warm + dur
@@ -367,6 +536,7 @@ def run(args):
                             statuses[st] = statuses.get(st, 0) + 1
                             if st == 200:
                                 samples[e["class"]].append(ms)
+                                by_endpoint[e["key"]].append(ms)
                             elif len(errors) < 20:
                                 errors.append({"endpoint": e["key"], "status": st, "actor": actor,
                                                "message": str((b or {}).get("message") if isinstance(b, dict) else b)[:300]})
@@ -379,7 +549,7 @@ def run(args):
             for th in threads:
                 th.join()
             return {"concurrency": conc, "durationSeconds": dur, "warmupSeconds": warm, "samples": samples,
-                    "statuses": statuses, "errors": errors}
+                    "statuses": statuses, "errors": errors, "byEndpoint": by_endpoint}
 
         levels = {}
         for name in ("nominal", "peak"):
@@ -398,18 +568,21 @@ def run(args):
         jv = subprocess.run(["java", "-version"], capture_output=True, text=True).stderr.strip().splitlines()
         jv = [l for l in jv if not l.startswith("Picked up")]
         report = {
-            "label": LABEL,
+            "label": LABEL, "build": build,
             "at": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
             "host": {"node": platform.node(), "platform": platform.platform(), "cpus": os.cpu_count(),
                      "python": platform.python_version()},
             "jvm": jv[0] if jv else None, "jvmFlags": JVM_FLAGS, "postgres": pgver,
+            "postgresDurability": {k: pg.psql("postgres", f"show {k}").strip()
+                                   for k in ("fsync", "synchronous_commit", "full_page_writes")},
             "database": mode if st == 200 else None, "services": SERVICES,
             "gatewayLimits": "the shipped Theme L limits, unchanged (rate capacity 5000, refill 1000/s per principal and "
                              "route); virtual users rotate over distinct principals",
             "targets": targets,
             "levels": {n: {"concurrency": r["concurrency"], "durationSeconds": r["durationSeconds"],
                            "warmupSeconds": r["warmupSeconds"], "statuses": {str(k): v for k, v in r["statuses"].items()},
-                           "errors": r["errors"],
+                           "errors": r["errors"], "connectionErrors": connection_errors(r["statuses"]),
+                           "endpoints": endpoint_percentiles(r["byEndpoint"]),
                            "classes": {c: {"samples": len(s), "throughputPerSecond": round(len(s) / r["durationSeconds"], 2),
                                            **{f"p{p}Ms": (None if percentile(s, p) is None else round(percentile(s, p), 1))
                                               for p in [50] + targets["percentiles"]},
@@ -428,15 +601,19 @@ def run(args):
 
 
 def write_report(report, out_dir=None):
+    if not report.get("build"):
+        report["build"] = build_provenance()   # every report names the source tree it measured
     ts = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
     d = out_dir or os.path.join(ROOT, "regression-reports", f"perf-{ts}")
     os.makedirs(d, exist_ok=True)
     with open(os.path.join(d, "report.json"), "w", encoding="utf-8") as fh:
         json.dump(report, fh, indent=2, default=str)
     lines = [f"# Load measurement — {report['at']}", "", f"**{report['label']}**", "",
+             provenance_line(report.get("build")),
              f"- Host: {report['host']['node']} · {report['host']['platform']} · {report['host']['cpus']} CPUs",
              f"- JVM: {report['jvm']} · flags `{' '.join(report['jvmFlags'])}`",
-             f"- PostgreSQL: {report['postgres']} (private cluster, fsync off — a test cluster, see _pg_harness.py)",
+             f"- PostgreSQL: {report['postgres']} (private cluster; durability for the measurement: "
+             + ", ".join(f"{k} = {v}" for k, v in (report.get('postgresDurability') or {}).items()) + ")",
              f"- Gateway: {report['gatewayLimits']}", "",
              f"**Result: {'PASS' if report['passed'] else 'FAIL'}** (every gate below)", "",
              "| Level | Class | Samples | Throughput /s | p50 ms | p90 ms | p95 ms | Max ms | Bound ms |",
@@ -450,6 +627,13 @@ def write_report(report, out_dir=None):
     for g in report["gates"]:
         name = g["gate"] + (f" {g['class']} p{g['percentile']}" if g.get("class") else "")
         lines.append(f"| {name} | {g['level']} | {'PASS' if g['ok'] else 'FAIL'} | {g['detail']} |")
+    lines += ["", "Per endpoint (reported, not gated):", "", "| Level | Endpoint | Samples | p50 ms | p90 ms | p95 ms |",
+              "|---|---|---|---|---|---|"]
+    for lvl, r in report["levels"].items():
+        for k, e in (r.get("endpoints") or {}).items():
+            lines.append(f"| {lvl} | {k} | {e['samples']} | {e['p50Ms']} | {e['p90Ms']} | {e['p95Ms']} |")
+    lines += [""] + [f"- Connection errors or timeouts (status 0) at {lvl}: {r.get('connectionErrors', 0)}"
+                     for lvl, r in report["levels"].items()]
     lines += ["", "Peak over nominal (reported, not gated):", ""]
     for k, v in report["degradationPeakOverNominal"].items():
         lines.append(f"- {k}: {'Not stated' if v is None else f'{v}×'}")

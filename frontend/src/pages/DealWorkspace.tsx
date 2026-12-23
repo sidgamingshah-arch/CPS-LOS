@@ -38,12 +38,15 @@ import InboundMailCard from "./InboundMailCard";
 import { ChannelReceivedCard } from "./ChannelReceivedCard";
 import { ThirdPartyReportsSummary } from "./ThirdPartyReports";
 import CollectionsCard from "./CollectionsCard";
+import { ServicingCard } from "./ServicingCard";
 import { DecisionOutcome, outcomeLabel } from "./DecisionOutcome";
 import { AutoDecisionLog, AutoDecisionProvenance, EligibilityCard } from "./EligibilityCard";
 import { AutoDecisionReversalCard } from "./AutoDecisionGates";
 import { decideConsequence, ratingConfirmConsequence, routeConsequence, spreadConfirmConsequence } from "./gate-consequence";
 import { ExposureNormsTable, normsConsequence } from "./ExposureNorms";
 import { ShariaBoardCard } from "./ShariaBoardCard";
+import { CommodityMurabahaCard } from "./CommodityMurabahaCard";
+import { useDealJurisdiction } from "./deal-jurisdiction";
 import { currentGrade, currentGradeStat } from "./rating-grades";
 import { PerFacilityTable, capitalTraceItems, ratioPct } from "./engine-trace";
 import { ProposalCitations } from "./proposal-citations";
@@ -110,6 +113,7 @@ const WS_SECTIONS: { id: string; label: string }[] = [
   { id: "ws-proposal", label: "Proposal" },
   { id: "ws-booking", label: "Book & monitor" },
   { id: "ws-collections", label: "Collections" },
+  { id: "ws-servicing", label: "Servicing" },
 ];
 /**
  * focus `section:<name>[:<id>]` → anchor. `monitor` is the EWS disposition inside Book & monitor; `modules` opens the
@@ -121,6 +125,7 @@ const FOCUS_SECTION: Record<string, string> = {
   rating: "ws-rating", capital: "ws-capital", pricing: "ws-pricing", approval: "ws-approval",
   covenants: "ws-covenants", proposal: "ws-proposal", booking: "ws-booking", monitor: "ws-booking",
   collections: "ws-collections",
+  servicing: "ws-servicing",
 };
 const NEXT_ACTION: Record<string, { label: string; anchor: string }> = {
   Intake: { label: "Add facilities", anchor: "ws-facilities" },
@@ -361,6 +366,7 @@ function WorkspaceBody({ reference, a, reloadApp, section, focusSeq }: {
       <section id="ws-sharia" className="ws-anchor">
         <ShariaBoardCard reference={reference} onChange={reload}
           refreshKey={`${pricing?.id ?? ""}|${pricing?.acceptedBy ?? ""}|${(facs.data ?? []).map((f: any) => `${f.id}:${f.facilityType}:${f.amount}:${f.tenorMonths}:${(f.sublimits ?? []).length}`).join(",")}`} />
+        <CommodityMurabahaCard reference={reference} onChange={reload} refreshKey={`${pricing?.id ?? ""}|${pricing?.acceptedBy ?? ""}`} />
       </section>
 
       <section id="ws-eligibility" className="ws-anchor">
@@ -393,6 +399,10 @@ function WorkspaceBody({ reference, a, reloadApp, section, focusSeq }: {
 
       <section id="ws-collections" className="ws-anchor">
         <CollectionsCard reference={reference} deal={a} facilities={facs.data ?? []} focusCaseId={focusIdFor("collections")} focusSeq={focusSeq} />
+      </section>
+
+      <section id="ws-servicing" className="ws-anchor">
+        <ServicingCard reference={reference} facilities={facs.data ?? []} />
       </section>
 
       <Fold label="Show Credit Intel for this deal">
@@ -827,7 +837,7 @@ function FacilityModal({ reference, existing, currency, onClose, onDone }: {
       sub={existing ? "The amount cannot fall below what its sublimits allocate (server-enforced)." : undefined}
       footer={<><Button kind="ghost" onClick={onClose}>Cancel</Button><GateButton allowed={valid} reason={valid ? null : policyGaps.length ? `Required: ${policyGaps.join(", ")}` : "Type, amount, currency and tenor are required"} busy={act.busy} onClick={save}>{existing ? "Save facility" : "Add facility"}</GateButton></>}>
       <div className="form-grid">
-        <PolicyField policy={pol} name="facilityType" label="Facility type" required><CodeSelect domain="FACILITY_TYPE" value={v.facilityType} onChange={(x) => setV({ ...v, facilityType: x })} placeholder="Select" autoSingle={false} /></PolicyField>
+        <PolicyField policy={pol} name="facilityType" label="Facility type" required><CodeSelect domain="FACILITY_TYPE" value={v.facilityType} onChange={(x) => setV({ ...v, facilityType: x })} placeholder="Select" autoSingle={false} jurisdiction={useDealJurisdiction(reference)} /></PolicyField>
         <PolicyField policy={pol} name="amount" label="Amount" required><input type="number" min={0} value={v.amount} onChange={(e) => setV({ ...v, amount: e.target.value })} /></PolicyField>
         <PolicyField policy={pol} name="currency" label="Currency" required><CodeSelect domain="CURRENCY" value={v.currency} onChange={(x) => setV({ ...v, currency: x })} applyMasterDefault={false} autoSingle={false} disabled={!!existing} /></PolicyField>
         <PolicyField policy={pol} name="tenorMonths" label="Tenor (months)" required><input type="number" min={1} value={v.tenorMonths} onChange={(e) => setV({ ...v, tenorMonths: e.target.value })} /></PolicyField>

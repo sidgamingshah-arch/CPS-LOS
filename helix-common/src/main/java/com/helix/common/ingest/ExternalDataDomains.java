@@ -30,6 +30,9 @@ import java.util.regex.PatternSyntaxException;
  *   freshness?        — {servedFromRecord (default true; SCREENING false), maxRefreshDays? (caps the provider's)},
  *   facts?            — FACTS only: [{key, path, type: NUMBER | TEXT | DATE | BOOLEAN, required, label?}],
  *   jurisdictions?    — the jurisdiction codes the domain serves (absent = every jurisdiction),
+ *   personScreening?  — SCREENING only, every identifier entered with the request: the domain screens a registered
+ *                       PERSON and is asked only through the individuals screening door, never the hub's generic
+ *                       counterparty doors (Theme P; absent = false, so every other domain reads as before),
  *   illustrative?, note? }
  * </pre>
  *
@@ -98,7 +101,7 @@ public final class ExternalDataDomains {
     public record Spec(String code, String label, SourceSystem source, ExternalData.Owner owner, String connector,
                        List<String> identifiers, List<IdentifierType> identifierTypes, String path,
                        boolean servedFromRecord, Integer maxRefreshDays, List<Fact> facts, List<String> jurisdictions,
-                       boolean illustrative, int version, String maker, String checker) {
+                       boolean illustrative, int version, String maker, String checker, boolean personScreening) {
 
         /** The default request path on a provider's base URL. */
         public String defaultPath() {
@@ -151,6 +154,8 @@ public final class ExternalDataDomains {
             m.put("version", version);
             m.put("maker", maker);
             m.put("checker", checker);
+            // Theme P: stated only when set, so every other domain's view is byte-identical
+            if (personScreening) m.put("personScreening", true);
             return m;
         }
     }
@@ -375,9 +380,26 @@ public final class ExternalDataDomains {
         if (p.get("illustrative") != null && !(p.get("illustrative") instanceof Boolean)) {
             throw bad("payload.illustrative is true or false");
         }
+        // ---- person screening (Theme P): a domain only the individuals screening door may ask
+        if (p.get("personScreening") != null && !(p.get("personScreening") instanceof Boolean)) {
+            throw bad("payload.personScreening is true or false");
+        }
+        boolean personScreening = Boolean.TRUE.equals(p.get("personScreening"));
+        if (personScreening) {
+            if (!SCREENING.equals(connector)) {
+                throw bad("payload.personScreening applies only to a SCREENING domain (it screens a registered person)");
+            }
+            for (String k : identifiers) {
+                IdentifierType t = types.stream().filter(x -> x.key().equals(k)).findFirst().orElse(null);
+                if (t == null || !"REQUEST".equals(t.source())) {
+                    throw bad("a personScreening domain names the person only by identifiers entered with the request: '"
+                            + k + "' is not a declared identifier type with source REQUEST");
+                }
+            }
+        }
         return new Spec(key, label, source, owner, connector, List.copyOf(identifiers), List.copyOf(types), path, served,
                 maxRefresh, List.copyOf(facts), List.copyOf(jurisdictions), Boolean.TRUE.equals(p.get("illustrative")),
-                version, maker, checker);
+                version, maker, checker, personScreening);
     }
 
     // ------------------------------------------------------------------ helpers

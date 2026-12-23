@@ -11,12 +11,14 @@ G2 — the on-prem / air-gapped kit, STACK-FREE (no service is started, nothing 
   3. the AI-BOM lists every capability (E3's doc-translation / document-qa included) with its human gate, models by
      LABEL only — no cassette header's model identifier appears anywhere in it — every prompt site with a hash, the
      prompt-normaliser version the code declares, each cassette's provenance;
-  4. the frontend SBOM is CycloneDX 1.5 built from package-lock.json (every versioned package, a purl each);
+  4. the frontend SBOM is CycloneDX 1.5 built from package-lock.json (every versioned package, a purl each) plus
+     one file component per bundled font (fonts-manifest.json: sha256, licence, a version only where stated);
   5. the Maven reactor manages the CycloneDX plugin and never binds it to a phase (an offline build does not need it);
      the committed sbom/ files parse;
   6. docs/DEPLOYMENT-AIR-GAPPED.md states the posture table, the local model behind the boundary, GPU sizing with its
      assumptions, the offline build, the SBOM / AI-BOM and the self-check.
 """
+import hashlib
 import json
 import os
 import re
@@ -71,21 +73,36 @@ def main():
           rc == 0 and out.get("failed") == 0 and len(out.get("checks") or []) >= 15, json.dumps(out)[:300])
     ids = {c["check"] for c in out.get("checks") or []}
     check("...the report names the egress, model, OCR, scan, connector, module and telemetry checks",
-          {"EGRESS_LLM", "EGRESS_OCR", "EGRESS_SCAN", "EGRESS_DATA", "LLM_BASE_URL", "OCR", "SCAN", "CONNECTORS",
+          {"EGRESS_LLM", "EGRESS_OCR", "EGRESS_SCAN", "EGRESS_DATA", "EGRESS_CBS", "LLM_BASE_URL", "OCR", "SCAN", "CONNECTORS",
            "MODULE_AICAM", "MODULE_FINEXTRACT", "MODULE_AUTOSCORING", "TELEMETRY_ENV", "TELEMETRY_BUILD",
            "TELEMETRY_FRONTEND", "TELEMETRY_ACTUATOR", "FONTS"} <= ids, str(sorted(ids)))
+
+    check("...and the Theme T2 BROKER egress check (EGRESS_BROKER), passing on the shipped loopback default",
+          "EGRESS_BROKER" in ids and next((c for c in out.get("checks") or [] if c["check"] == "EGRESS_BROKER"),
+                                          {}).get("status") == "PASS", str(sorted(ids)))
 
     print("\n-- 2. each planted failure is named --")
     planted = [
         ({"HELIX_LLM_EGRESS_ALLOWED_HOSTS": "localhost,api.vendor.example"}, set(), "EGRESS_LLM"),
         ({"HELIX_OCR_EGRESS_ALLOWED_HOSTS": "127.0.0.1,ocr.cloud.example"}, set(), "EGRESS_OCR"),
         ({"HELIX_DATA_EGRESS_ALLOWED_HOSTS": "bureau.example.com"}, set(), "EGRESS_DATA"),
+        ({"HELIX_CBS_EGRESS_ALLOWED_HOSTS": "cbs.vendor.example"}, set(), "EGRESS_CBS"),
         ({"HELIX_LLM_PROVIDER": "openai"}, set(), "LLM_BASE_URL"),
         ({"HELIX_LLM_PROVIDER": "openai", "HELIX_LLM_BASE_URL": "http://llm.bank.internal:8000/v1"},
          {"llm.bank.internal"}, "LLM_BASE_URL"),
         ({"HELIX_OCR_PROVIDER": "http", "HELIX_OCR_HTTP_URL": "https://ocr.cloud.example/v1"}, set(), "OCR"),
+        ({"HELIX_BROKER_EGRESS_ALLOWED_HOSTS": "broker.example.com"}, set(), "EGRESS_BROKER"),
         ({"HELIX_DMS_SCAN_PROVIDER": "http", "HELIX_DMS_SCAN_HTTP_URL": "https://scan.cloud.example"}, set(), "SCAN"),
         ({"HELIX_BUREAU_BASE_URL": "https://bureau.example.com"}, set(), "CONNECTORS"),
+        ({"HELIX_DMS_STORE": "s3", "HELIX_DMS_S3_CREDENTIALS": "instance-profile"}, set(), "DMS_S3_CREDENTIALS"),
+        ({"HELIX_DMS_STORE": "s3", "HELIX_DMS_S3_CREDENTIALS": "task-role",
+          "AWS_CONTAINER_CREDENTIALS_FULL_URI": "http://10.0.0.5/creds"}, set(), "DMS_S3_CREDENTIALS"),
+        ({"HELIX_DMS_STORE": "s3", "HELIX_DMS_S3_CREDENTIALS": "task-role",
+          "AWS_CONTAINER_CREDENTIALS_FULL_URI": "http://127.evil.example/creds"}, set(), "DMS_S3_CREDENTIALS"),
+        ({"HELIX_DMS_STORE": "s3", "HELIX_DMS_S3_CREDENTIALS": "task-role",
+          "AWS_CONTAINER_CREDENTIALS_FULL_URI": "ftp://127.0.0.1/creds"}, set(), "DMS_S3_CREDENTIALS"),
+        ({"HELIX_DMS_STORE": "s3", "HELIX_DMS_S3_CREDENTIALS": "task-role", "HELIX_DMS_S3_ACCESS_KEY": "AKIAX",
+          "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI": "/v2/credentials/x"}, set(), "DMS_S3_CREDENTIALS"),
         ({"HELIX_NOTIFY_TRANSPORT": "graph"}, set(), "NOTIFY"),
         ({"HELIX_COEDIT_PROVIDER": "graph"}, set(), "COEDIT"),
         ({"CAM_CONNECTOR_SEARCH_PROVIDER": "serpapi"}, set(), "MODULE_AICAM"),
@@ -171,6 +188,22 @@ def main():
     rep = AC.run({}, set())
     check("...and the repository's own fonts are untouched (FONTS passes on the real tree)", status(rep, "FONTS") == "PASS", "")
 
+    # Theme S (F1): the S3 document store's credentials (lane f; its plants sit after the CONNECTORS plant).
+    check("DMS_S3_CREDENTIALS is reported and PASSes on the shipped defaults (filesystem store)",
+          status(rep, "DMS_S3_CREDENTIALS") == "PASS", "")
+    for env_, want in ((({"HELIX_DMS_STORE": "s3"}), "PASS"),
+                       ({"HELIX_DMS_STORE": "s3", "HELIX_DMS_S3_CREDENTIALS": "task-role",
+                         "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI": "/v2/credentials/abc"}, "PASS"),
+                       ({"HELIX_DMS_STORE": "s3", "HELIX_DMS_S3_CREDENTIALS": "task-role",
+                         "AWS_CONTAINER_CREDENTIALS_FULL_URI": "http://127.0.0.1:51679/creds"}, "PASS"),
+                       ({"HELIX_DMS_STORE": "s3", "HELIX_DMS_S3_CREDENTIALS": "task-role",
+                         "AWS_CONTAINER_CREDENTIALS_FULL_URI": "http://169.254.169.254/latest/meta-data/"}, "FAIL")):
+        check(f"DMS_S3_CREDENTIALS is {want} on {', '.join(f'{k}={v}' for k, v in env_.items())}",
+              status(AC.run(env_, set()), "DMS_S3_CREDENTIALS") == want, "")
+    st_rows = [r for r in AC.run({"HELIX_DMS_STORE": "s3"}, set()).rows if r["check"] == "DMS_S3_CREDENTIALS"]
+    check("...static keys carry the NOTE that they belong in secrets",
+          bool(st_rows) and "NOTE" in st_rows[0]["detail"], str(st_rows))
+
     print("\n-- 3. the AI-BOM --")
     bom = ai_bom.build()
     text = json.dumps(bom)
@@ -208,11 +241,31 @@ def main():
     fe = build_sbom.frontend_bom()
     lock = json.load(open(os.path.join(ROOT, "frontend", "package-lock.json")))
     versioned = [p for k, p in (lock.get("packages") or {}).items() if k and p.get("version")]
-    check("CycloneDX 1.5 from package-lock.json: one component per versioned package, each with a purl",
-          fe["bomFormat"] == "CycloneDX" and fe["specVersion"] == "1.5" and len(fe["components"]) == len(versioned)
-          and all(c["purl"].startswith("pkg:npm/") for c in fe["components"]), f"{len(fe['components'])} vs {len(versioned)}")
+    libs = [c for c in fe["components"] if c["type"] == "library"]
+    check("CycloneDX 1.5 from package-lock.json: one library component per versioned package, each with a purl",
+          fe["bomFormat"] == "CycloneDX" and fe["specVersion"] == "1.5" and len(libs) == len(versioned)
+          and all(c["purl"].startswith("pkg:npm/") for c in libs), f"{len(libs)} vs {len(versioned)}")
     check("...react is in it as a required (runtime) dependency", any(c["name"] == "react" and c["scope"] == "required"
-          for c in fe["components"]), "")
+          for c in libs), "")
+    # Theme O week 4: every bundled font is a `file` component carrying the manifest's sha256 and licence.
+    fman = json.load(open(build_sbom.FONTS_MANIFEST, encoding="utf-8"))
+    ffiles = {f["file"]: f for f in fman.get("files") or []}
+    fcomps = {c["name"]: c for c in fe["components"] if c["type"] == "file"}
+    check("...every bundled font (fonts-manifest.json) is a file component, and nothing else is",
+          set(fcomps) == set(ffiles) and len(fcomps) > 0
+          and len(fe["components"]) == len(libs) + len(fcomps), f"{sorted(set(ffiles) ^ set(fcomps))}")
+    on_disk = {}
+    for n in ffiles:
+        fp = os.path.join(os.path.dirname(build_sbom.FONTS_MANIFEST), n)
+        on_disk[n] = hashlib.sha256(open(fp, "rb").read()).hexdigest() if os.path.exists(fp) else None
+    check("...each with the file's own sha256 (recomputed from the bytes) and its licence by name, and no purl",
+          all(c.get("hashes") == [{"alg": "SHA-256", "content": on_disk[n]}]
+              and c.get("licenses") == [{"license": {"name": ffiles[n]["licence"]}}] and "purl" not in c
+              for n, c in fcomps.items()), "")
+    check("...a version only where the manifest states one (NOT STATED is left out, never guessed)",
+          all(("version" in c) == (ffiles[n].get("version") not in (None, "NOT STATED")) for n, c in fcomps.items()), "")
+    planted = build_sbom.font_components(os.path.join(ROOT, "no-such-manifest.json"))
+    check("...a missing manifest yields no font components (never an invented one)", planted == [], str(planted))
 
     print("\n-- 5. the Maven SBOM plugin and the committed BOMs --")
     pom = open(os.path.join(ROOT, "pom.xml")).read()

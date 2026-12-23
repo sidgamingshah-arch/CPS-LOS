@@ -281,6 +281,48 @@ public class FacilityTypeRegistry implements CommandLineRunner {
                         + "(canonical or alias) before any consumer keys config off it.");
     }
 
+    /**
+     * Theme T (review e-governance-4): the codes among {@code codes} that are an Islamic contract — a literal, or a
+     * canonical code / declared alias resolving to one under the vocabulary as it stands — with ONE vocabulary read.
+     * Returned as given.
+     */
+    public Set<String> islamicAmong(java.util.Collection<String> codes) {
+        Set<String> out = new LinkedHashSet<>();
+        if (codes == null) return out;
+        Vocabulary vocab = null;
+        for (String code : codes) {
+            String v = norm(code);
+            if (v == null) continue;
+            if (com.helix.common.facility.IslamicContract.literal(v) != null) {
+                out.add(code);
+                continue;
+            }
+            if (vocab == null) vocab = vocabulary();
+            String canonical = vocab.canonical().contains(v) ? v : vocab.aliases().get(v);
+            if (canonical != null && com.helix.common.facility.IslamicContract.literal(canonical) != null) out.add(code);
+        }
+        return out;
+    }
+
+    /**
+     * Theme T (review e-governance-4): the ACTIVE {@code CODE_VALUE FACILITY_TYPE} values that carry no
+     * {@code jurisdictions} — offered in every jurisdiction and to an unscoped reader — normalised (trimmed,
+     * upper-cased).
+     */
+    public Set<String> unscopedOfferedFacilityTypes() {
+        Set<String> out = new LinkedHashSet<>();
+        for (MasterRecord r : masters.listActive(CODE_VALUE)) {
+            if (!FACILITY_TYPE_DOMAIN.equalsIgnoreCase(r.getRecordKey()) || r.getPayload() == null) continue;
+            Set<String> scoped = CodeValueReader.jurisdictionsByCode(r.getPayload()).keySet();
+            for (CodeValueReader.Value v : CodeValueReader.values(r.getPayload())) {
+                if (scoped.contains(v.code())) continue;
+                String n = norm(v.code());
+                if (n != null) out.add(n);
+            }
+        }
+        return out;
+    }
+
     /** The whole vocabulary, joined to the masters, plus the reconciliation. */
     public Registry registry() {
         Vocabulary vocab = vocabulary();

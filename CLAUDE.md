@@ -72,7 +72,7 @@ maker-checker; etc.). When you add a new module, add a section to keep this cont
 | origination-service | 8083 | `/origination` | Applications, document classification, financial spreading with provenance, **structure / financials lock verdict** `GET /api/applications/{ref}/locks` (the write guards' own rule, one owner), **proposed facilities + sublimits + interchangeability**, collaterals, **specialised deal structures** (`/api/applications/{ref}/structure` — group / joint / dual-obligor / syndication / FI ICR / copy-from), **GenAI document intelligence** (`/api/doc-intel` — extract / confirm / normalise / translate / checks), **FinExtract adoption** (`/api/applications/{ref}/fin-extract` — the built-in FinExtract module on :8091 extracts the statement; CPS keeps a hashed advisory snapshot; a named human adopts it as ONE batch on a chosen basis, drafting an unconfirmed spread whose adopter cannot confirm it; Doc Intelligence is the labelled offline fallback), **collateral intelligence** (`/api/collateral-intel` — type-aware extraction per PROPERTY/VEHICLE/INSURANCE/TITLE/BOND/PG with missing-mandatory list, LTV-driven revaluation alerts with human apply-gate, and charge-Excel CSV export), **GSTN / Account Aggregator data** `/api/external-data/**` (D3: landed from the hub beside the spread), and **third-party report intelligence** `/api/applications/{ref}/third-party-reports/**` + `/api/third-party-reports/**` (E2: findings with page anchors from valuation / legal-title / stock-audit / inspection / LIE / other-lender sanction reports, cross-report comparisons and triangulation quoting both sides, confirm / reject by a person other than the analyst, the observation tracker, the multiple-banking record), **cross-lingual document AI** (E3: `/api/doc-intel/documents/{id}/pages` — per-page / per-block language and tables kept as rows and cells; `/translations` — a side-by-side, glossary-governed, deterministically-scored machine translation, original only with no model, verified by a person other than the requester; `/api/applications/{ref}/documents/corpus` — the read the Q&A retrieves over), and **channel application intake** `/api/intake/**` (Theme I: a sales channel's API client delivers a `helix.intake/1` envelope; the bank adopts the prospect; the channel reads statuses only) |
 | risk-service | 8084 | `/risk` | Scorecard rating (PD/LGD/EAD, notch-limited overrides), capital projection for RAROC, RAROC pricing, **advisory overlays** (`/api/risk/{ref}/rag`, `/macro-impact`), **pricing optimiser + concession-approval sub-workflow** (`/pricing/optimise`, `/pricing/exception`), **Auto-scoring answers** behind `POST /api/risk/{ref}/model/suggest` (the built-in Auto-scoring module on :8093 answers the qualitative questions a governed `AUTOSCORING_MAP` names, with verified citations; CPS keeps a hashed advisory snapshot; every other question is the built-in heuristic labelled BUILT_IN; adoption is a named human and the adopter cannot confirm), **calibration pins** (every rating stores the PD / LGD / scorecard pack code + version, model key + version and calibration source it was rated under; overrides and modifiers remap through the PINNED pack, never the currently active one) and the **Calibration Impact Preview** `GET /api/risk/calibration/preview?packCode=&version=` (read-only; the model-risk signer records it before a RATING_PD_MAP can activate), and the **facility assessment engines** `/api/assessments/{ref}` (Theme B1–B3: `preview` · `run` · `versions/{n}` · `versions/{n}/confirm` · `of-record`; one deterministic engine under the governed `ASSESSMENT_METHOD` pack — turnover, MPBF I / II, cash budget, the bank's cash-flow formula, packing credit, bill discounting, vendor / dealer, LC, BG, SBLC, term-loan DSCR with schedule options and stress — every run an append-only version pinned to its pack), and the **internal-rating-system adapter** (roadmap D1, `ExternalRatingController`: the bank's own rating system as the rating OF RECORD when the jurisdiction's `RATING_SYSTEM_OF_RECORD` says EXTERNAL_OF_RECORD — readiness against the governed `INTERNAL_RATING_FIELD_MAP`, the mapped outbound request with its request / response log, the grade ingested idempotently, maker-checker override / fallback, grade migration; `GET /api/risk/{ref}/rating-of-record`). All AI / overlay paths are advisory; the authoritative `PricingResult` is never mutated |
 | decision-service | 8085 | `/decision` | DoA approval, **case view** `GET /api/case/{ref}` (one read-only, fail-soft aggregation of the case state's facts), **client planning template** `/api/cpt` (AI-drafted, RM-confirmed: client overview · exposure rollup · cross-sell whitespace · 3-scenario wallet sizing · industry headwinds/tailwinds · completeness nudges; deterministic figures quoted verbatim), covenants + **tracking workflow** (`/api/covenants/tracking`) + **covenant intelligence** `/api/covenants/intel` (AI extraction of covenant defs/thresholds from CP free text → human-confirm materialises a real covenant; compliance-certificate assessment with taxonomy-mismatch + deterministic-recompute disagreement detection), credit proposal, **CAD** `/api/cad` (checklist from master, 2-level waiver/deviation, limit-release trigger), **MER** `/api/mer` (deferred docs, renewals, reminders, escalation sweep, DMS feed), **document generation** `/api/docs` (DOC_TEMPLATE / TNC clauses + clause surgery + human-confirm lock), **AI narrative commentary** `/api/commentary` (grounded section drafters, advisory), **group decisioning** `/api/decisions/groups/{ref}` (advisory rollup insights + combined credit proposal across every member, member figures unchanged), **AI CAM memo narrative** `/api/aicam/**` (Theme A: AI CAM drafts the narrative around CPS's figures package, sent with the deal's origination documents and its request type / relationship / industry — derived from origination data or sent empty with the reason, never invented; `proceed_with_gaps` is false by default (master `AICAM_MEMO_POLICY`), so missing required documents are a `NEEDS_INFORMATION` memo with prompts until a named person proceeds with a reason; a section failing a grounding / numeric / policy check imports `HELD` and is released (reason, releaser ≠ approver) or rewritten by a named person; an edit needs a reason and appends a MANUAL version (`aicam_narrative_versions`, the AI draft kept as v1, written to AI CAM too) with a word redline `/narratives/{id}/redline`; evidence with page / paragraph anchors `/narratives/{id}/evidence` and the document viewer; AI CAM's Word / PDF export `/applications/{ref}/memos/{id}/export.docx|pdf`, refused while a section is HELD), and the **memo template studio** `/api/aicam/studio/**` (AI CAM's templates / prompts / code lists, versions, diff, impact, submit / approve / reject / retire / rollback; writes need a person holding `memo-template-govern`, maker ≠ approver checked before the module's own), and the **policy and circular library** `/api/policy-library/**` (F1: versioned policies / circulars uploaded by a person holding `policy-library-govern` and published or rejected by a DIFFERENT one, earlier versions SUPERSEDED and kept, in force until the day before; `POST /ask` answers only from published, in-force documents — BM25 over page / section passages, the model (`policy-answer`) sees them fenced, every sentence must cite a retrieved passage and every figure be in it or the answer ABSTAINS, `provider: none` = the ranked passages with citations; `GET /policy-items` links AI CAM's testable policy items to the circulars they cite), the **decision memory** `/api/decision-memory/**` (F2: a derived index of past decisions, amendments and closures with the proposal version of record, conditions, deviations, covenants and memo narratives; `search` with filters + BM25, `entries/{key}`, `related` (group / promoter / UBO / guarantor / collateral), `precedents/{ref}` (the unchanged deterministic precedent retrieval, split approved / declined with the reasons recorded), deterministic `analytics` and its cited `analytics/narrative`, cited `ask` (`decision-memory-answer`) — all within the reader's scope: `decision-memory-bankwide` or `-own-book`), **company and industry intelligence** `/api/company-intel/**` (F3: a counterparty profile and a sector view assembled from the owners' reads, NOT_STATED where Helix holds nothing; a cited, advisory narrative (`company-intel`) reviewed by someone other than its requester), and **book next-best-action** `/api/opportunities/**` (F4: the RM's book scored on the governed `OPPORTUNITY_SCORING` master with every factor explained; TAKEN / DISMISSED with a reason, verified conversions, value-chain leads only when the policy allows them; never contacts anyone), and **questions across a deal's documents** `/api/deal-documents/{ref}/ask` (E3: BM25 over every block and machine translation of the deal's documents, `CitedAnswerCheck` — cited to document, page and block, or abstained), and **channel instant decisions** `/api/channel-decisions/{ref}` (H.7: the automated lane only, the channel shown only what the applicant would be told) |
-| portfolio-service | 8086 | `/portfolio` | ECL/IRAC, EWS, concentration, stress, **RAROC actual/projected tracking**, MIS incl. Customer-360 + Portfolio-360, **CAP** `/api/cap`, **downstream canonical export feeds** `/api/exports` (ERM / Finance-GL / CPR — idempotent ExportBatch per as-of day), **core-banking account conduct** `/api/portfolio/conduct` (roadmap D2: governed `ACCOUNT_CONDUCT_METRIC` values per obligor / account / period through the canonical ingest; the per-obligor read; EWS_TRIGGER records naming a `conductMetric` raise `CONDUCT_*` signals; the memo's `cps.account_conduct` section) |
+| portfolio-service | 8086 | `/portfolio` | ECL/IRAC, EWS, concentration, stress, **RAROC actual/projected tracking**, MIS incl. Customer-360 + Portfolio-360, **CAP** `/api/cap`, **downstream canonical export feeds** `/api/exports` (ERM / Finance-GL / CPR — idempotent ExportBatch per as-of day), **core-banking account conduct** `/api/portfolio/conduct` (roadmap D2: governed `ACCOUNT_CONDUCT_METRIC` values per obligor / account / period through the canonical ingest; the per-obligor read; EWS_TRIGGER records naming a `conductMetric` raise `CONDUCT_*` signals; the memo's `cps.account_conduct` section), **core-banking write-back** `/api/exports/collateral` + `/api/cbs/**` (Theme Q: the CBS delivery outbox, coverage, requeue, the asynchronous acknowledgement) and the **Staging Impact Preview** `/api/provisioning/staging/preview` |
 | copilot-service | 8087 | `/copilot` | Persona-scoped, grounded, non-binding conversational copilot (read-only fan-out) |
 | limit-service | 8088 | `/limits` | Multi-level limit tree (built from deal facilities/sublimits), fungibility roll-up, exposure norms, product-processor View/Validation/Utilisation APIs (UTILISE/RELEASE/RESERVE/REVERSAL, override, freeze), **exposure-norm evaluation** `POST /api/limits/norms/evaluate` (B4: read-only, deterministic; routing escalates on a breach), country + department limits, FI transaction workflow, **EOD batch** `/api/limits/eod` (FX refresh + sanctioned-amount revaluation + utilisation reconciliation, idempotent run history) |
 | gateway-service | 8080 | — | Spring Cloud Gateway; strips first path segment |
@@ -241,6 +241,112 @@ aggregations, the CAP workflow, and emits the canonical outbound feeds to ERM / 
   them verbatim (an undelivered metric is absent, never 0). EWS reads an `EWS_TRIGGER` with `conductMetric`; the memo
   renders `cps.account_conduct` (`p2_account_conduct` is CPS_FIGURES now). Nothing here moves an exposure, rating or price
   (`e2e_account_conduct`).
+- **The core banking system is written to only through the CBS outbox, only for an approved endpoint, and only on the
+  CBS channel** (Theme Q, portfolio `cbs/`, portfolio V1.280, `docs/INTEGRATIONS.md` §2f).
+  - **Two keys**, each maker-checker: an APPROVED, `enabled` `CBS_ENDPOINT` record (helix-common `CbsEndpointPolicy`,
+    closed; run by `MasterController.gate()` at submit, bulk and approval and again on every read — a record failing it
+    is HELD) and its exact host on the `CBS` egress channel (`HELIX_CBS_EGRESS_ALLOWED_HOSTS`, or an
+    `LLM_EGRESS_ALLOWLIST` record naming CBS; a DATA approval never opens CBS). A CBS endpoint is ONE global record: a
+    jurisdiction is 400 (`CbsEndpointPolicy.requireGlobal`), and two ACTIVE lines of one code, or one on a jurisdiction,
+    read `RECORD_AMBIGUOUS` and hold every delivery of the code. No record ships: delivery is OFF.
+  - **The cut-off.** `deliverFromAsOf` keeps an enabled endpoint from being flooded with history; it is re-read at every
+    claim, so moving it later HOLDS a batch already queued (`BEFORE_DELIVER_FROM`) and moving it back releases it.
+  - **The outbox.** The `cbs-delivery-sweep` reads the records strictly (an outage is `CBS_REGISTRY_UNAVAILABLE`,
+    nothing sent, no row changed), enqueues one `cbs_deliveries` row per (endpoint, batch key) under
+    `KeyedLock("cbs-delivery", …)`, pins the sha256 of the stored `export_batches.envelope` text verbatim and posts
+    those bytes with no transaction open, redirects never followed. The claim writes the attempt row `IN_FLIGHT` and
+    leases the row; a post whose answer was never recorded is `OUTCOME_UNKNOWN` at the first claim after the lease,
+    then posted again with the same `Idempotency-Key` (`FAILED` at `maxAttempts`, never posted beyond it). The mark
+    re-reads the row and never overwrites a status set meanwhile ("already decided", `statusUnchanged`) nor an
+    `OUTCOME_UNKNOWN` outcome: a late answer is kept on the row (`LATE_ANSWER <verdict>`), listed under `lateAnswers`
+    and, when decisive, audited `CBS_DELIVERY_LATE_ANSWER` — surfaced, never applied. An `IN_FLIGHT` row of a delivery
+    an acknowledgement decided is closed `OUTCOME_UNKNOWN` by a pass after the longest lease, the delivery untouched.
+    Every answer is DMS evidence checked for quarantine before it is parsed.
+  - **Never a silent drop.** `GET /portfolio/api/cbs/coverage` states every endpoint × feed. REFUSED (3xx / 4xx),
+    FAILED, ANSWER_QUARANTINED and an AWAITING_ACK past its deadline (`ackOverdue`) are requeued only by a named person
+    holding `cbs-delivery-operate`, with a reason; NACKED is terminal. There is no close act. A delivery FAILED by its
+    last attempt that the CBS did take (a late answer, or an acknowledgement refused 409 `CBS_ACK_ALREADY_TERMINAL`)
+    is recovered by that requeue: the same key and bytes, de-duplicated by the CBS.
+  - **The acknowledgement.** An ASYNC acknowledgement arrives only through
+    `POST /portfolio/api/cbs/acknowledgements/ingest/core-banking`, from the named endpoint's own `ackPrincipal`,
+    authorised and size-capped before any byte is kept. It applies to an AWAITING_ACK row or to a PENDING / HELD row
+    already posted (it may overtake the mark of its RECEIVED answer), and is the delivery's next attempt row with its
+    evidence.
+  - Nothing on this path writes an exposure, ECL row, limit, collateral, export batch or status (`e2e_cbs_writeback`).
+    The outbox's two-instance PostgreSQL proof is a follow-up in `e2e_postgres_profile`.
+- **NPA staging cuts are the `NPA_STAGING` pack, pinned on every ECL run** (Theme Q, helix-common `NpaStagingSchema`,
+  portfolio V1.281). With no pack in force the engine reads the PROVISIONING keys exactly as before
+  (`PROVISIONING_KEYS`). A valid pack in force stages on its rules, in the saved run (`NPA_STAGING` + code / version on
+  the row) and in the transient reads (the exposures list, the summary, the dashboard; these pass no restructure
+  context, so a restructured exposure reads unfloored there). An outage is labelled
+  `NPA_STAGING_UNREADABLE`; an invalid pack in force refuses the saved run 409 `NPA_STAGING_INVALID`. The seeded v1s are
+  UNSIGNED. The model-risk sign-off of an inactive version is 409 until that signer recorded the Staging Impact Preview
+  (`GET /portfolio/api/provisioning/staging/preview`; a truncated or incomplete preview is refused). While one is in
+  force, a PROVISIONING draft or sign-off moving a flat staging key is refused `STAGING_OVERLAP`. A new staging cut goes
+  in the pack's schema, never in `EclEngine`, with a probe preview in `e2e_npa_staging_pack` that moves it away from the
+  old literal.
+- **Servicing is governed, deterministic and closes in two acts** (Theme Q, decision `Servicing*` /
+  `SettlementQuoteService` / `FacilityClosureService`, limit `LimitCancellationService`, origination
+  `RestructureLinkService`; decision V99.8.270–274 and V99.8.330, limit V2.270, origination V106.270).
+  - **Policy.** `SERVICING_POLICY/DEFAULT` (helix-common `ServicingPolicy`, one validator at submit, approval and read)
+    holds the schedule vocabulary and the amendment types.
+    - A type is enabled only when it is in `ServicingPolicy.BUILT_TYPES` (SETTLEMENT, DEFERRAL, POSTPONEMENT; else 400
+      `SERVICING_TYPE_NOT_BUILT`). All ship disabled; never add a type ahead of its suite.
+    - Approval re-reads the policy (409 `SERVICING_TYPE_NOT_ENABLED` / `SERVICING_POLICY_MOVED`). An amendment's
+      approver and rejecter differ from its proposer by `ActorIdentity.same`.
+  - **Schedule of record.** `RepaymentScheduleEngine` (`servicing-schedule/1`, HALF_UP to minor units, no model). Maker
+    ≠ confirmer by `ActorIdentity.same` (trimmed, case-insensitive), both persons, and every change is a new version.
+    - An ORIGINAL version states a schedule, it never defers one (`requireBounds`, at propose and again at confirm): the
+      first instalment at most one period after today (409 `SCHEDULE_FIRST_DUE_TOO_LATE`); the last on or before the
+      first RELEASED drawdown's date + the facility's tenor (409 `SCHEDULE_PAST_MATURITY`; no release date is
+      `SCHEDULE_MATURITY_NOT_STATED`); over an ACTIVE version no longer period, no first instalment after the record's
+      next one, and no more principal left scheduled on any date from today than the record leaves plus what was
+      released since, beyond the engine's rounding allowance on that date `u × (s(k_t) + s(j_t))` (the rows of each
+      schedule due by `t`, the record's counted from its first row), `s(n) = ((1+r)^n − 1) / r` at the record's periodic
+      rate (409 `SCHEDULE_RECUT_DEFERS`, pointing to a DEFERRAL / POSTPONEMENT). When the re-cut's rate is the server's
+      CURRENT rate of record (a moved benchmark, a newly accepted price; no request carries a rate) and differs from the
+      record's, that test runs on the proposed terms recomputed at the record's rate — never skipped.
+    - A DEFERRAL / POSTPONEMENT re-cut is a DRAFT version stored at proposal and decided only through its amendment (409
+      `SCHEDULE_DECIDED_BY_AMENDMENT`).
+    - A POSTPONEMENT also moves the facility and limit tenor by absolute, retry-safe targets.
+  - **Settlement.** A settlement quote (`SQ-<id>`) is stated only on a current ledger (409
+    `SETTLEMENT_ARREARS_NOT_STATED`): the outstanding at most the scheduled balance, and the interest CONFIRMED on
+    repayments value-dated after the schedule's `interestFrom` at least its interest due — interest paid before the
+    schedule never masks an unpaid instalment. It is re-verified by fingerprint at proposal and approval. Its print is a
+    person's act (a SERVICE / AI principal is 403; the render is audited HUMAN). A SETTLEMENT waives only accrued
+    interest / the fee, is lifted to the concession's own tier (converted into the DOA_MATRIX currency at
+    limit-service's governed FX), and moves nothing.
+  - **Closure.**
+    - A facility closes only through `FacilityClosureService` (REPAID; SETTLED on an APPROVED settlement; RESTRUCTURED
+      when an ACTIVE origination restructure link names it, its take-out facility is still on the new deal
+      (`RESTRUCTURE_TAKEOUT_MISSING`) and the new deal is sanctioned — a linked facility closes no other way).
+    - Readiness names every blocker with its source; requester ≠ approver.
+    - The limit leaves the book only through limit-service's SERVICE door. Approve and reject of one closure share
+      `ClusterLock decision.facility-closure-decide/<ref>/<fac>`, and a reject is 409 `CLOSURE_LIMIT_ALREADY_CANCELLED`
+      once limit-service holds a CANCELLED cancellation sourced from the closure (the approval is re-run; the door is
+      idempotent on the closure ref; the refusal names the blockers the approval meets now).
+    - A door call answered 502 (outage, timeout, 5xx; its client reads 45 s) is in doubt: the closure is marked
+      `limitInDoubtAt` and a reject is 409 `CLOSURE_LIMIT_IN_DOUBT` until
+      `helix.servicing.closure.limit-in-doubt-seconds` (120) have passed, then decided by the strict read; a completed
+      approval or reject clears the mark. A door refusal (4xx) marks nothing.
+    - REPAID / SETTLED record one `LIFECYCLE_SETTLED`.
+  - **Status.** `GET /decision/api/servicing/{ref}` states per facility `servicingStatus` CLOSED / CLOSURE_REQUESTED
+    from the closure of record, else `LIMIT_CANCELLED` (with `limitCancellationRef`) when the limit line is CLOSED, else
+    OPEN; `limitStatus` is read fail-soft (`NO_LIMIT_NODE`, or `NOT_STATED` with its reason).
+  - **Guards.**
+    - Every servicing write calls `FacilityServicingState.requireOpen` first INSIDE its transaction
+      (`KeyedLock("facility-servicing", "<ref>/<fac>")`, then the closure re-read) — schedule propose AND confirm
+      included. So do the approve AND reject of a servicing amendment; a new servicing write does the same.
+    - A CLOSED limit node refuses utilise / reserve / status / extend / resync, and a sub-limit under it or under any
+      CLOSED ancestor (409 `LIMIT_CLOSED`). `LimitCancellationService` takes its ENG-04 keys from scalar projections
+      only (`idOfFacility`, `rootIdOfFacility`) and reads nodes after `lockAll`.
+    - A facility an ACTIVE restructure link names on either side is never removed (409 `RESTRUCTURE_LINKED_FACILITY`);
+      the link and the removal share the `restructure-link` key `takeout/<ref>/<fac>`, built from the records' own
+      references (a link stores those, never the path's spelling).
+  - **Suites:** `e2e_repayment_simulator`, `e2e_servicing_schedule`, `e2e_limit_cancel`, `e2e_facility_closure`,
+    `e2e_servicing_amendments`, `e2e_restructure_link`, `e2e_limit_ledger_partition` (g),
+    `frontend/e2e/servicing_ui.mjs`. The fixture books each deal's exposure and ECL, so a figures-of-record snapshot
+    never compares two 404s.
 - **Credit-decision routing is on the deal total, and committee-class authority is a real committee.**
   `DecisionService.initiate` routes on the sum of main-line facilities (sublimits / interchangeable
   groups count once, inside their parent) at their CURRENT amounts, plus the obligor's other live
@@ -310,7 +416,15 @@ aggregations, the CAP workflow, and emits the canonical outbound feeds to ERM / 
   allowlist (default loopback, any port; no credentials); a NEW request header the UI sends must be added to
   `allowedHeaders`. Only `/actuator/health`, `/actuator/health/**` and `/actuator/info` are open on the services.
   `docker-compose.yml` publishes only the gateway and the UI; `docker-compose.debug.yml` binds the services to
-  loopback.
+  loopback. In both postures `PathNormalFormFilter` (a WebFilter, before any route is chosen) refuses a raw path that is
+  not in normal form (an empty or dot segment, an encoded `/` `\` `.` at any depth, a backslash, a `;` on a module
+  route) with 400 `PATH_NOT_NORMAL` on every module route (id `-module`, or it strips `X-CPS-Roles`) and every route
+  with a `-blocked` twin (id `-blocked`, or a `SetStatus` route), read from the route table, because a literal
+  `-blocked` predicate matches only the normal form; a new block or module route carries both signals, and
+  a route to an upstream that is not one of the nine Java services must be a module route (`PathNormalFormScopeTest`
+  fails the CI build otherwise; the local `-DskipTests` build does not run it). The gateway's actuator never publishes the route-admin endpoint
+  (`management.endpoint.gateway.access: none`), and an unknown or blank `helix.security.mode` refuses to boot everywhere
+  (`SECURITY_MODE_UNKNOWN`, helix-auth `SecurityModes`; `e2e_gateway_path_normal_form`).
 - **"Is this a person?" is the principal KIND, not the name** (P0-3c). helix-common
   `ActorDirectory.principalKind` (config-service resolves the same rule in-process): the
   `system` / `engine` name rule, then the ACTOR_ROLE record's declared `payload.principalKind`, then the
@@ -489,7 +603,8 @@ aggregations, the CAP workflow, and emits the canonical outbound feeds to ERM / 
   A NEW outbound path must be added to the posture table and to `airgap_check.py` (`e2e_airgap_check` plants each
   failure). SBOM / AI-BOM: `scripts/build_sbom.py` (the CycloneDX plugin is managed, never bound to a phase — an offline
   build must not need it); the AI-BOM lists model LABELS only and a hash per prompt site — regenerate `sbom/` when a
-  prompt or a dependency changes.
+  prompt or a dependency changes. Each bundled font is a CycloneDX `file` component in `sbom/helix-frontend.cdx.json`
+  (`build_sbom.py`); regenerate when a font changes.
 - **Personal data is declared by its owner, acted on only on a second person's approval, and the trail is never in
   scope** (G3, helix-common `privacy/`, counterparty `/api/privacy`). A service declares its categories in code
   (`PersonalDataCatalog`: table, export / anonymise columns, retention clock, eligibility, subject link) — never from a
@@ -521,6 +636,22 @@ aggregations, the CAP workflow, and emits the canonical outbound feeds to ERM / 
   helix-common `DocumentReadGuards` — only by a person holding `individual-maintain` / `individual-idv-verify`; an
   RBAC outage refuses (the posture's refusal, or 503), never a false 403 or a silently filtered list.
   `e2e_individuals`, `e2e_individuals_privacy`, `individuals_ui`.
+  **People across the lifecycle** (Theme P week 4, counterparty V109.300 / V109.301). The KYC sign-off people gate is
+  the policy's optional `kycSignOffGate` (shipped absent = OFF; `IndividualKycGate` is the one rule behind the sign-off
+  and `GET …/individuals/kyc-readiness`): in force, every person with an active gated role reads VERIFIED (and, with
+  `requireScreening`, CLEAR or DISPOSED) and every PERSON UBO node is linked, else 409 `KYC_PEOPLE_NOT_VERIFIED` naming
+  references and states only; the policy is not read for a counterparty without people, and is fail closed (502) for
+  one with people. People named elsewhere (profile key persons, PROMOTER holders, PERSON UBO nodes, non-counterparty
+  deal guarantors) are absorption CANDIDATES: a named person links an already-registered individual through the
+  ordinary link rule, never a new person, never an edit to the source; remote reads run before the locked transaction.
+  Per-person screening goes only through the policy's SCREENING domain (name + nationality, never the date of birth),
+  counts only when attributable to the call and only for the counterparty asked. ID-expiry reminders
+  (`idExpiryReminders`, OFF as shipped) are lifecycle notices with no applicant leg, name or date. A person's connected
+  exposure is EAD of ACTIVE exposures per group (GUARANTOR / CONNECTED), one currency with a basis, never summed, read
+  from portfolio's SERVICE-only `POST /api/portfolio/exposures/connected` (on INTERNAL_ONLY). A new eKYC ID type is
+  configuration (domain + providers + routing + mapping), not code. `e2e_individuals_lifecycle`,
+  `e2e_individuals_screening`, `e2e_individuals_exposure_expiry`, `e2e_individuals_ekyc_config`,
+  `individuals_lifecycle_ui`.
 - **Ports 8091-8093 and 8101-8110 belong to the built-in modules** (FinExtract, AI CAM and its ten
   services, Auto-scoring). A suite that boots a private service must bind an OS-assigned free port
   (see `_free_port()` in `e2e_customer_portal.py`), never a fixed one in that range.
@@ -600,19 +731,49 @@ aggregations, the CAP workflow, and emits the canonical outbound feeds to ERM / 
   - **`term()`.** NOMENCLATURE first, then an exact whole-text lookup, else English. A NEW label point calls `term()`;
     never add a second lookup.
   - **Right to left only.** Bidi (Field `dir`, DataTable cell `dir`, `ltrFigure` on figures) applies only under RTL.
-    Layout uses logical CSS (`npm run rtl:selftest`; a physical side needs `/* rtl-ok: <why> */` in a strict sheet
-    or the shrink-only baseline). A direction glyph takes the ONE class `dir-glyph` only under RTL, through
+    Layout uses logical CSS (`npm run rtl:selftest`; a physical side needs `/* rtl-ok: <why> */` on its line (every
+    sheet is strict; `rtl-css-baseline.json` must stay empty — an entry fails the check). A direction glyph takes the ONE class `dir-glyph` only under RTL, through
     `dirGlyph(cls)` / `<Fwd />`; a screen never writes it literally, only `ui.tsx`'s own primitives may, behind
     `isRtl()` (`npm run i18n:selftest`, run by CI).
   - **Fonts.** A new font goes in `src/assets/fonts/fonts-manifest.json` with its sha256 and licence
     (`airgap_check.py` FONTS).
   - **Preference.** The person's language is `GET/PUT /config/api/preferences/me`: a person, `KeyedLock`
     `user-preference`, `USER_LANGUAGE_SET`.
-  - **Applicant notices.** The applicant leg uses `<EVENT>_APPLICANT_<LANG>` only when the counterparty's
-    `APPLICANT_CHANNEL_PREFERENCE.language` is a non-default language, the template resolves and every reason code
-    states `customerTexts.<lang>`. Otherwise it uses the default language, `; language fallback: …` on the row, and
-    `LIFECYCLE_NOTICE_LANGUAGE_FALLBACK`.
-  - **Tests.** `e2e_arabic_rtl`, `frontend/e2e/arabic_rtl_ui.mjs`.
+  - **Shipped vs default (week 4).** The SHIPPED language is `en`, the code's own text (helix-common
+    `ShippedLanguage`, frontend `SHIPPED_LANGUAGE`): never translated, never retired, and the shipped UI byte for byte
+    whatever the default is. Every language rule (catalogue lookup, bidi, `dir-glyph`, the export variants, the
+    validators' "not the shipped language") tests the SHIPPED language, never `isDefault`. The DEFAULT is the LANGUAGE
+    record marked default and moves ONLY through `POST /config/api/languages/default-switch` (request → a DIFFERENT
+    holder of `LANGUAGE_DEFAULT_SWITCH` (ACCESS_ADMIN, COMPLIANCE) approves; no X-Actor 400, a non-person 403; one
+    PENDING switch; STALE / PENDING_RECORDS 409), which rewrites both LANGUAGE records in one transaction under
+    `master-records`/`all`. A single-record default change is refused. With `en` as the default the UI is the shipped UI
+    byte for byte. A notice leg / document with no preference is decided against the governed default
+    (`NoticeMasterReader.defaultLanguageCode()`, throws when unreadable, so the notice retries). A seeder validates only
+    a record it is about to insert.
+  - **Applicant notices.** The applicant leg uses `<EVENT>_APPLICANT_<LANG>` only when its language (the counterparty's
+    `APPLICANT_CHANNEL_PREFERENCE.language`, else the governed default) is not the shipped language, the template
+    resolves and every reason code states `customerTexts.<lang>`. Otherwise it is sent in the shipped `en`
+    (`<EVENT>_APPLICANT`): a fallback row ends `; language fallback: <why>; language: en`, and
+    `LIFECYCLE_NOTICE_LANGUAGE_FALLBACK` reads "told in the shipped language (en)" — the language actually sent.
+  - **Customer documents are governed text.** Clause text is `DOC_CLAUSE_TEXT` `<lang>:<clauseKey>`, global: a record
+    of it or of `DOCUMENT_LANGUAGE` with a jurisdiction is 400 (submit and approval). The `en:` records are the
+    pre-week-4 Java output byte for byte (`scripts/fixtures/docgen_golden_en.json`); a template naming no clauses renders
+    helix-common `DocTemplateClauses.DEFAULT`, which the retirement guard counts too. A non-shipped
+    `approved_facilities` states `labels`. A template is bilingual only while an ACTIVE `DOCUMENT_LANGUAGE/<lang>`
+    (right-to-left languages only; shipped `ar` inactive) lists it; then the counterparty's preference, else the
+    default. Missing text = English only with `languageNote`; an unreadable master 502 `DOCUMENT_LANGUAGE_UNREADABLE`.
+    English edits mark the counterpart stale; confirm 409 `BILINGUAL_TEXT_INCOMPLETE`; Word / Excel 409
+    `BILINGUAL_FORMAT_NOT_SUPPORTED`. The print page embeds its face as `data:` (CSP `font-src data:`). A person's clause
+    text is never parsed as HTML in the app.
+  - **Every sheet is strict.** `rtl-css-check.mjs` walks every `*.css` under `frontend/src` and checks each as strict
+    whatever the baseline lists; a baseline entry fails the check, naming the sheet. A deliberate physical side carries
+    `rtl-ok` beside a `[dir="rtl"]` mirror. `frontend/e2e/rtl_ltr_parity.mjs` proves ltr unchanged since the cut
+    (re-capture with `--capture` at a cut).
+  - **Catalogue.** New screens get a NEW `ar:<namespace>` (never extend a shipped one), pinned as a group in
+    `i18n-pinned-labels.json`; only texts that reach `term()`, none held twice. A text written outside a label point
+    stays English; `node frontend/scripts/i18n-unreached-texts.mjs` lists them per screen and component.
+  - **Tests.** `e2e_arabic_rtl`, `e2e_language_default_switch`, `e2e_arabic_notices`, `e2e_bilingual_documents`,
+    `frontend/e2e/arabic_rtl_ui.mjs`, `frontend/e2e/arabic_docs_ui.mjs`, `frontend/e2e/rtl_ltr_parity.mjs`.
 - **Print / PDF pages run in the APP's origin.** The frontend opens them as blob URLs (`printing.openHtmlWindow`),
   and a blob inherits its creator's origin, so script there could read the signed-in user's token. Every value woven
   into document HTML is HTML-escaped (`DocGenService.h`, `CreditProposalService` builder, `CompanyRating` `esc`), and
@@ -780,8 +941,9 @@ aggregations, the CAP workflow, and emits the canonical outbound feeds to ERM / 
   - A WORKFLOW_DEFINITION stage may declare `approval: {action, minQuorum ≥ 2}` (draft 400, sign-off 409). The engine
     then checks that action on the gate, never COMMITTEE_VOTE.
   - Convene: a person with WORKFLOW_ADVANCE, after the price is accepted, under `ClusterLock decision.sharia-convene`.
-  - Opinion: `SHARIA_BOARD_VOTE`, never the RM of record or the convener. A vote cast directly on the engine is
-    `uncountedEngineVotes`, never counted.
+  - Opinion: `SHARIA_BOARD_VOTE`, never the RM of record or the convener. A vote cast directly on the engine is 403
+    `SHARIA_VOTE_THROUGH_DECISION_ONLY` (T1a); a week-3 engine-only row still reads `uncountedEngineVotes`, never
+    counted.
   - A send-back to or before the stage voids the round (the engine's entry stamp moved), a STALE one too:
     NOT_CONVENED with `voidedRound`, opinions 409 `SHARIA_ROUND_VOIDED`, and convene opens the next round on fresh
     pins (on a re-entered stage only the engine's last convener, `voidedRound.reconveneOnlyBy`). A projection is
@@ -793,17 +955,83 @@ aggregations, the CAP workflow, and emits the canonical outbound feeds to ERM / 
   - The verdict reads risk strictly once a round exists (an outage is 502, never STALE); an act whose read-back fails
     answers NOT_STATED with the act as recorded.
   - The round pins the accepted pricing id and `sharia-fingerprint/2` (facilities + sublimits); either moving is
-    STALE. REJECTED beats STALE. An amendment touching an Islamic facility is 409 `SHARIA_REREVIEW_REQUIRED`.
+    STALE. REJECTED beats STALE. An amendment touching an Islamic facility proposes; it is approved only on its own
+    APPROVED decision-local round (409 `SHARIA_AMENDMENT_REVIEW_REQUIRED`).
   - The seed grants no one SHARIA_BOARD.
   - `DealStructure.islamic` (the Islamic-window flag) is a note, not a trigger. `e2e_islamic_finance`.
 - **Islamic profit-rate pricing is a figure beside the price, never a second price** (Theme T2). A PRICING pack's optional
   `islamic` block (helix-common `IslamicPricingSchema`; draft 400, sign-off 409, engine) adds `detail.islamic` with
   `profitRate == recommendedRate` and the Murabaha installment / profit / sale price or Ijara rental, rounded HALF_UP to
-  the currency's minor units. The Musharaka ratio is Not stated. `recommendedRate`, `raroc`, `breakdown` and capital
-  are byte-identical; a conventional deal carries no `detail.islamic`.
+  the currency's minor units. The Musharaka ratio is Not stated until a CONFIRMED T6 term states it with its source.
+  `recommendedRate`, `raroc`, `breakdown` and capital are byte-identical; a conventional deal carries no
+  `detail.islamic`.
+- **A Sharia vote reaches the engine only through decision-service** (Theme T1a, workflow V1.310). On a stage declaring
+  `approval.action: SHARIA_BOARD_VOTE` the engine records a vote only from a principal on
+  `helix.workflow.sharia-vote.recorders` that is a declared SERVICE, `onBehalfOf` a named PERSON holding the action
+  (`recorded_by` kept); anything else is 403 `SHARIA_VOTE_THROUGH_DECISION_ONLY`. A committee stage takes no
+  `onBehalfOf` (400). Every Islamic gate classifies STRICTLY (`IslamicContract.ofStrict` / `compositionStrict`: an
+  unreadable vocabulary is 502, never conventional); pricing stays cached. An Islamic CODE_VALUE value must carry
+  `jurisdictions`, and so must a value a FACILITY_TYPE_REGISTRY alias would make Islamic (400 `ISLAMIC_TYPE_UNSCOPED`
+  at submit and approve, on either record); the unscoped read and origination's strict read drop any value that
+  classifies as Islamic, and channel intake never sees a scoped value: an authored FACILITY_TYPE list withheld to
+  nothing refuses every type, and an Islamic type is refused even with no list. `e2e_sharia_vote_door`,
+  `e2e_islamic_vocabulary`.
+- **A Murabaha's commodity is bought and sold only through the broker adapter, and the money waits for the sale**
+  (Theme T2, decision `commodity/`, V99.8.310, V99.8.312). A broker is called only with an APPROVED record AND its
+  exact host on the BROKER egress channel. Every broker answer (the order's and the confirmations) goes into the DMS
+  before it is parsed, and a quarantined one is read for nothing; an order answer arriving after the trade moved on
+  (a cancel in flight) is an `ORDER_ANSWER_NOT_APPLIED` step, never dropped, and the caller is never told to re-send
+  that trade. The order's `buyerId` is recorded with the trade and sent unchanged by every re-send. A confirmation
+  lands once (a replay is compared at the stored precision); a differing one (commodity, price, currency, an owner
+  other than the `buyerId` the order named, a quantity other than the purchase's) freezes the trade, never relabels
+  a SOLD one; ownership lands only after the purchase. Purchase: decided, Sharia APPROVED, CAD complete, under
+  `KeyedLock("commodity-trade", ref|facility)`, refused over a PROPOSED amendment (409 `MURABAHA_AMENDMENT_PENDING`)
+  or a moved amount (409 `MURABAHA_AMOUNT_MOVED`); an amendment's approval and reject take the same key first, its
+  key read as scalars before the amendment is. A re-send re-runs the Murabaha, decision of record, Sharia approval
+  and CAD checks (a refusal sends nothing, `COMMODITY_RESEND_REFUSED`); while the trade is live no amendment of the
+  facility can be approved (refused under the key), so the amount the order names cannot move. Sale: confirmed
+  ownership, a person other than the purchaser and the RM, priced from the accepted deferred sale price. `ShariaMoneyGate` holds CAD limit release and drawdown release. The
+  test-only purchase pause (`helix.commodity.purchase-test-pause-enabled`) is set only on a suite's private boot.
+  `e2e_commodity_murabaha` (on `scripts/commodity_broker_stub.py`).
+- **After the credit decision a Sharia round is decision-local** (Theme T3, V99.8.311): AMENDMENT or REREVIEW rows,
+  one open per deal, pinned to the price, the post-amendment fingerprint and the concessions, convened ONLY over a
+  DECIDED decision (409 `SHARIA_REREVIEW_BEFORE_DECISION`; before it a STALE or voided review is re-reviewed through a
+  send-back, and a local round blocks the lifecycle convene only once the deal is DECIDED). An Islamic amendment is
+  approved only on its own APPROVED round and with no live Murabaha trade; an amendment's dissent stands (never
+  re-convened); a re-review's dissent rejects the deal. `e2e_sharia_rereview`.
+- **Islamic capital is an optional CAPITAL_SA `islamic` block** (Theme T5, `IslamicCapitalSchema`); absent =
+  byte-identical. **The Musharaka ratio is an entered, two-person term** (Theme T6, origination V106.310): stated only
+  from a CONFIRMED term with its source, read strictly by pricing; a confirmed term moves the fingerprint to
+  `sharia-fingerprint/3` (else `/2`). Losses are never a term. `e2e_islamic_capital`, `e2e_musharaka_terms`.
 - **`scripts/perf_load_suite.py` is a reference measurement, not a regression suite** (Theme S2). It runs on a private
   PostgreSQL + `PerfStack` (own JVM flags, OS-assigned ports) with targets from `config/perf/targets.json`. It is NOT
   in `run_regression.py`. CI runs `--selftest` only (`deploy-perf-static`). Exit 2 = not run.
+- **On AWS, the S3 credential is the task role, and only the container endpoint supplies it** (Theme S F1).
+  `helix.dms.s3.credentials` `static` (default) | `task-role`. Task-role reads only the ECS credentials endpoint
+  (`169.254.170.2`, or a loopback FULL_URI literal; never IMDS, never a hostname) and is never mixed with static keys
+  (`S3_CREDENTIALS_AMBIGUOUS`); its client is `urlConnection().noProxy().noRedirects()`. `helix.dms.s3.key-prefix`
+  scopes each service to `<bucket>/<service>/*`. `airgap_check.py` `DMS_S3_CREDENTIALS` mirrors the rule.
+  `e2e_s3_document_store` uses `scripts/s3_stub.py`.
+- **The gateway trusts X-Forwarded-For only from listed proxies, one hop** (F3). `helix.gateway.trusted-proxies` (CIDRs,
+  empty = the header is ignored). The client address for the rate limiter, the login throttle and
+  `X-Helix-Client-Address` comes only from `ClientAddress`. Never read XFF anywhere else. `e2e_gateway_trusted_proxy`.
+- **`deploy/aws` is linted offline, and a `.tf` file the lint does not cover is not allowed** (F2).
+  `scripts/check_deploy_templates.py` (CI, with `--selftest`) checks `services.json` against the repo and the Terraform
+  against `docs/DEPLOYMENT-AWS.md`'s criteria (C/N/E/D/S/P/R/L). A new service is added to `services.json`. A new
+  criterion gets a check id, a selftest plant and a doc row. IAM stays inline, Sid'd and wildcard-free. The lint reads
+  the shapes §2 names, not AWS: §4 lists what it does not check.
+- **A per-instance cache invalidated by an API call goes on the bus** (F4). On PostgreSQL,
+  `ClusterCacheInvalidation.register(cache, invalidate, expire)` and `publish(cache)` reach every instance of the same
+  service (`helix.cache.invalidation.bus` auto | off). A received notice runs `invalidate`; every (re)LISTEN runs
+  `expire`, which must keep the last copy so that a failed refresh still serves it. A NEW cache with an invalidate
+  endpoint registers both. A NEW in-JVM state is added to HA-DR §8's table with its class. `e2e_cache_invalidation_bus`.
+- **A built-in module runs behind its single-writer guard** (F5). Each module image's CMD is
+  `module_single_writer.py --store <volume> --wait-seconds 180 -- <command>`. A second writer exits 75
+  `MODULE_STORE_HELD`; a lock error that is not contention exits 71 `MODULE_STORE_LOCK_UNSUPPORTED` at once. Keep
+  the guard's store equal to the VOLUME, the EFS mount and the module's data paths (lint S7).
+  `e2e_module_single_writer`.
+- **The load suite gates degradation** (F7). `config/perf/targets.json` `degradation` (peak p95 / max(nominal p95,
+  floor) ≤ bound) is configuration. A measured run states its durability settings.
 - **A lifecycle act notifies through its notice row, never inline** (Theme J, helix-common `notify/LifecycleNoticeService`,
   every service's `lifecycle_notices`).
   - **Recording.** The act calls `record(Notice)` in its own transaction: one row, idempotent on `event|subject|dedupe`, no HTTP.

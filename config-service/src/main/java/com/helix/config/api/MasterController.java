@@ -123,6 +123,9 @@ public class MasterController {
         // summing to 100, thresholds in range, a conduct / EWS penalty with its severities, ordered bands, a plain
         // true / false value-chain lead switch.
         if (opportunityScoring != null) opportunityScoring.validate(masterType, recordKey, payload);
+        // Theme Q: SERVICING_POLICY (schedule methods / caps, the servicing amendment switches — only a built type may be
+        // enabled — the settlement waivers, never PRINCIPAL, and the quote's day count, fee and window).
+        com.helix.common.facility.ServicingPolicy.validate(masterType, recordKey, payload);
         // D3 / E2: EXTERNAL_DATA_PROVIDER (domain, licence, coverage, quota, unit cost, refresh policy, approved, the
         // exact host the DATA egress channel must also approve), EXTERNAL_DATA_ROUTING (the governed fallback order of
         // a domain's providers) and REPORT_INTEL_POLICY (third-party report variance thresholds).
@@ -149,6 +152,7 @@ public class MasterController {
         // API_CLIENT (a client's owner, route scopes, rate tier and expiry; never a secret).
         if (security != null) security.validate(masterType, recordKey, payload);
         com.helix.common.ingest.ChannelIntakePolicy.validate(masterType, recordKey, payload);
+        com.helix.common.export.CbsEndpointPolicy.validate(masterType, recordKey, payload);
     }
 
     @GetMapping("/{type}")

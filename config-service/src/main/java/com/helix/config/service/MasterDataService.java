@@ -90,6 +90,10 @@ public class MasterDataService {
         keyedLock.lock("master-records", "all");   // G1: version line + one ACTIVE per line are check-then-act
         // Identity first: a named maker always, and a governed one for the governance-control types.
         requireMaker(masterType, recordKey, maker);
+        // Theme O week 4: clause text and the document-language opt-in are global (400 for a jurisdiction).
+        LanguageMasterValidator.requireGlobal(masterType, recordKey, jurisdiction);
+        // Theme Q: a CBS_ENDPOINT is one global record (400 for a jurisdiction; the outbox reads one line per code).
+        com.helix.common.export.CbsEndpointPolicy.requireGlobal(masterType, recordKey, jurisdiction);
         // Normalise blank → null so a record's stored jurisdiction matches the scope it
         // was versioned under (the IsNull helpers treat blank as the default line).
         String jur = normaliseJurisdiction(jurisdiction);
@@ -155,6 +159,8 @@ public class MasterDataService {
         // check-then-act across records. The controller's gate read them before this lock, so two approvals at the same
         // moment could both pass it; they are read again here, under the lock (a no-op for every other type).
         new LanguageMasterValidator(this).validate(m.getMasterType(), m.getRecordKey(), m.getPayload());
+        LanguageMasterValidator.requireGlobal(m.getMasterType(), m.getRecordKey(), m.getJurisdiction());
+        com.helix.common.export.CbsEndpointPolicy.requireGlobal(m.getMasterType(), m.getRecordKey(), m.getJurisdiction());
         // Supersede ONLY the prior ACTIVE record of the same (type, key, jurisdiction) scope.
         // A jurisdiction override and the null-jurisdiction default are independent lines:
         // approving an override must not deactivate the default (and vice-versa).
@@ -194,6 +200,71 @@ public class MasterDataService {
         audit.human(checker, "MASTER_REJECTED", "Master:" + m.getMasterType(), m.getRecordKey(),
                 "Rejected %s/%s v%d".formatted(m.getMasterType(), m.getRecordKey(), m.getVersion()), Map.of());
         return repo.save(m);
+    }
+
+    /**
+     * Theme O week 4: applies an APPROVED default-language switch — the ONLY path that moves LANGUAGE's {@code default}
+     * flag (a single-record flip is refused by {@link LanguageMasterValidator}). Called by
+     * {@link LanguageDefaultSwitchService#approve} inside its transaction, after it took the {@code master-records} lock
+     * and re-checked the pins. Each record's next version is its prior payload verbatim with {@code default} flipped
+     * (maker = the requester, checker = the approver); the prior versions go INACTIVE; each gets a
+     * {@code MASTER_APPROVED} naming {@code switchId}; then the pair's end state is validated (exactly one active
+     * default, the target). Returns {from, to} as now ACTIVE.
+     */
+    List<MasterRecord> applyLanguageDefaultSwitch(MasterRecord from, MasterRecord to, String requester, String approver,
+                                                  long switchId, String comment) {
+        List<MasterRecord> out = new java.util.ArrayList<>();
+        for (MasterRecord prior : List.of(from, to)) {
+            boolean becomesDefault = prior == to;
+            Map<String, Object> payload = new java.util.LinkedHashMap<>(prior.getPayload() == null ? Map.of() : prior.getPayload());
+            payload.put("default", becomesDefault);
+            int version = versionsFor(prior.getMasterType(), prior.getRecordKey(), prior.getJurisdiction())
+                    .stream().mapToInt(MasterRecord::getVersion).max().orElse(0) + 1;
+            prior.setStatus(INACTIVE);
+            repo.save(prior);
+            MasterRecord m = new MasterRecord();
+            m.setMasterType(prior.getMasterType());
+            m.setRecordKey(prior.getRecordKey());
+            m.setJurisdiction(prior.getJurisdiction());
+            m.setPayload(payload);
+            m.setStatus(ACTIVE);
+            m.setVersion(version);
+            m.setMaker(requester);
+            m.setMakerAt(Instant.now());
+            m.setChecker(approver);
+            m.setCheckerAt(Instant.now());
+            m.setComment("default-language switch " + switchId + (comment == null || comment.isBlank() ? "" : " — " + comment.strip()));
+            MasterRecord saved = repo.save(m);
+            audit.human(approver, "MASTER_APPROVED", "Master:" + m.getMasterType(), m.getRecordKey(),
+                    "Approved %s/%s v%d (default-language switch %d)".formatted(m.getMasterType(), m.getRecordKey(),
+                            m.getVersion(), switchId),
+                    Map.of("masterType", m.getMasterType(), "recordKey", m.getRecordKey(), "switchId", switchId,
+                            "default", becomesDefault));
+            out.add(saved);
+        }
+        List<String> defaults = new java.util.ArrayList<>();
+        for (MasterRecord r : listActive(LanguageMasterValidator.LANGUAGE)) {
+            Map<String, Object> p = r.getPayload() == null ? Map.of() : r.getPayload();
+            if (Boolean.TRUE.equals(p.get("default")) && !Boolean.FALSE.equals(p.get("active"))) defaults.add(r.getRecordKey());
+        }
+        if (!defaults.equals(List.of(to.getRecordKey()))) {
+            throw new IllegalStateException("default-language switch " + switchId + " would leave the active defaults "
+                    + defaults + ", not exactly [" + to.getRecordKey() + "]");
+        }
+        LanguageMasterValidator v = new LanguageMasterValidator(this);
+        for (MasterRecord r : out) v.validate(r.getMasterType(), r.getRecordKey(), r.getPayload());
+        return out;
+    }
+
+    /**
+     * Theme O week 4: whether {@link #seedIfAbsent} would leave (type, key, jurisdiction) alone — a version of it
+     * reached ACTIVE at some point (ACTIVE now, or INACTIVE), the same presence rule. A seeder asks this first and
+     * validates only what it is about to insert: a delivered record is governed now, and its shipped payload need not
+     * pass the gate any more (LANGUAGE/en {@code default: true} once a default-language switch moved the default).
+     */
+    public boolean delivered(String masterType, String recordKey, String jurisdiction) {
+        return versionsFor(masterType.toUpperCase(), recordKey, normaliseJurisdiction(jurisdiction)).stream()
+                .anyMatch(m -> ACTIVE.equals(m.getStatus()) || INACTIVE.equals(m.getStatus()));
     }
 
     /** Seeds an already-approved record (used by the platform seeder). */

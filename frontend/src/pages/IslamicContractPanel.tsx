@@ -12,7 +12,8 @@ import { Card, DataTable, DeterministicBadge, KeyValue, Notice, type Col } from 
 type IslamicFacility = {
   reference?: string | null; facilityType?: string | null; contract?: string; method?: string; currency?: string | null;
   minorUnits?: number | null; status?: string; reason?: string | null; notStated?: string[];
-  inputs?: Record<string, unknown>; figures?: Record<string, number | string | null>; workings?: string | null;
+  profitSharingRatioSource?: { termId?: number; sourceDocumentId?: number; enteredBy?: string; confirmedBy?: string } | null;
+  inputs?: Record<string, unknown>; figures?: Record<string, unknown>; workings?: string | null;
 };
 export type IslamicBlock = {
   contract?: string; nature?: string; rateLabel?: string; packCode?: string; packVersion?: number;
@@ -50,6 +51,14 @@ function percent(v: unknown): string {
   return v === null || v === undefined || !Number.isFinite(n) ? "Not stated" : `${(n * 100).toFixed(2)}%`;
 }
 
+/** T6: a Musharaka's confirmed profit-sharing ratio ({bank, customer}) as text; anything else is Not stated. */
+export function ratioText(v: unknown): string {
+  if (!v || typeof v !== "object") return "Not stated";
+  const r = v as { bank?: unknown; customer?: unknown };
+  const b = percent(r.bank), c = percent(r.customer);
+  return b === "Not stated" || c === "Not stated" ? "Not stated" : `Bank ${b} · Customer ${c}`;
+}
+
 type FigureRow = { key: string; facility: string; label: string; value: string };
 
 export function IslamicContractPanel({ block }: { block: IslamicBlock | null | undefined }) {
@@ -61,7 +70,7 @@ export function IslamicContractPanel({ block }: { block: IslamicBlock | null | u
     Object.entries(f.figures ?? {}).forEach(([k, v]) => {
       rows.push({
         key: `${i}-${k}`, facility: name, label: FIGURE_LABELS[k] ?? k,
-        value: k === "profitSharingRatio" ? (v == null ? "Not stated" : percent(v)) : statedAmount(v, f.currency, f.minorUnits),
+        value: k === "profitSharingRatio" ? ratioText(v) : statedAmount(v, f.currency, f.minorUnits),
       });
     });
   });
@@ -84,6 +93,13 @@ export function IslamicContractPanel({ block }: { block: IslamicBlock | null | u
           <div key={`m-${i}`} className="muted small">
             {(f.reference || f.facilityType || `Facility ${i + 1}`)}: {METHOD_LABELS[f.method ?? ""] ?? f.method ?? "Not stated"}
             {f.workings ? ` — ${f.workings}` : ""}
+          </div>
+        ))}
+        {facilities.filter((f) => f.profitSharingRatioSource).map((f, i) => (
+          <div key={`src-${i}`} className="muted small" data-ratio-source="">
+            {`${f.reference || f.facilityType || `Facility ${i + 1}`}: profit-sharing ratio from document #${
+              f.profitSharingRatioSource?.sourceDocumentId ?? "?"}, entered by ${f.profitSharingRatioSource?.enteredBy ?? "Not stated"
+            }, confirmed by ${f.profitSharingRatioSource?.confirmedBy ?? "Not stated"}`}
           </div>
         ))}
         {facilities.filter((f) => f.status === "NOT_STATED" && f.reason).map((f, i) => (

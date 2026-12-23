@@ -1,7 +1,7 @@
 {
  "bomFormat": "Helix-AI-BOM",
  "specVersion": "1",
- "generatedAt": "2026-12-21T16:44:32+00:00",
+ "generatedAt": "2026-12-23T16:31:06+00:00",
  "generatedFrom": "the repository's own configuration (scripts/ai_bom.py); no model identifier is recorded",
  "boundary": {
   "client": "helix-common GovernedLlmClient (the one LLM boundary: fence, egress allow-list, answer screen, ledger)",
@@ -295,7 +295,7 @@
     "capabilities": [
      "docgen-clause"
     ],
-    "sha256": "0300615e911c3033e07f43da6b608d67c9f045ad9cdc717e73b511564893f900",
+    "sha256": "f1df66a2c73ded087a6384f3c37888958092ab2beee81e9ae21998ccafb6e580",
     "fencesDocuments": true
    },
    {
@@ -374,7 +374,7 @@
      "doc-classify",
      "spreading-extract"
     ],
-    "sha256": "2c7f68237c2b5eedc3875d43c882760223462067bf95572e70f16479546e0acf",
+    "sha256": "946744f44c43af20c3cdf641eb3a9346eab372bcd32e5b0623ecb05587f50fe6",
     "fencesDocuments": false
    },
    {

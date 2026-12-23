@@ -7,6 +7,7 @@
     "HEAVY_COMPUTE": {"boundMs": 5000, "label": "Heavy compute"}
   },
   "percentiles": [90, 95],
+  "degradation": {"percentile": 95, "maxPeakOverNominal": 2.0, "floorMs": 50, "note": "Theme S F7: per class, peak p95 / max(nominal p95, 50 ms) must stay within 2.0. The bound is a delivery-team default, an open question for the bank."},
   "load": {
     "nominal": {"concurrency": 4, "durationSeconds": 60, "warmupSeconds": 15},
     "peak": {"concurrency": 12, "durationSeconds": 60, "warmupSeconds": 10}

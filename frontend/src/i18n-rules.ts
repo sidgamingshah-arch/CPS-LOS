@@ -8,7 +8,7 @@
  * {language, namespace, entries: {"<shipped text>": "<translation>"}, illustrative}).
  *
  * The lookup is EXACT and WHOLE-TEXT: the renamed text first (NOMENCLATURE), then the shipped text, else the renamed
- * English. A word is never substituted inside a sentence — that would produce mixed-language text. In the default
+ * English. A word is never substituted inside a sentence — that would produce mixed-language text. In the shipped
  * language nothing is looked up, so `term()` is byte-identical to the rename alone.
  *
  * Not the `TRANSLATION_LANGUAGE` code list (the E3 machine-translation targets): a different set, read only by the
@@ -21,6 +21,18 @@ export type Language = {
 };
 
 export type Catalogue = { entries: Map<string, string>; illustrative: boolean };
+
+/**
+ * The SHIPPED language: the code's own text (helix-common `lang/ShippedLanguage`). Never looked up and never laid out
+ * right to left. Not the same as the DEFAULT language, which is governed (the default-language switch) and is what a
+ * person with no preference sees.
+ */
+export const SHIPPED_LANGUAGE = "en";
+
+/** True when `lang` is the shipped language (pure). */
+export function isShipped(lang: Pick<Language, "code"> | null | undefined): boolean {
+  return !!lang && lang.code === SHIPPED_LANGUAGE;
+}
 
 const CODE = /^[a-z]{2}$/;
 
@@ -67,6 +79,20 @@ export function compileCatalogue(records: any[], code: string | null): Catalogue
   return entries.size ? { entries, illustrative } : null;
 }
 
+/**
+ * The catalogue the SHOWN language is translated through (pure): none while it is the shipped language, a compiled one
+ * for any other — the governed default included. Decided by `isShipped`, never by `isDefault` (week 4: after a
+ * default-language switch the default is not the shipped text).
+ */
+export function catalogueFor(records: any[], lang: Language | null): Catalogue | null {
+  return lang && !isShipped(lang) ? compileCatalogue(records, lang.code) : null;
+}
+
+/** Whether the bidi wrappers render (pure): the shown language is right to left and not the shipped one, default or not. */
+export function isRtlLanguage(lang: Language | null): boolean {
+  return !!lang && lang.direction === "rtl" && !isShipped(lang);
+}
+
 /** The exact whole-text lookup: the renamed text, then the shipped text, else the renamed text unchanged (pure). */
 export function translate(cat: Catalogue | null, renamed: string, shipped: string): string {
   if (!cat || !renamed) return renamed;
@@ -89,7 +115,7 @@ export function pickLanguage(langs: Language[], candidates: Array<string | null 
 
 /** The `<html>` attributes a language asks for: under rtl `lang` + `dir`; otherwise the page's own `lang`, no `dir`. */
 export function htmlAttributes(lang: Language | null, initialLang: string): { lang: string; dir: string | null } {
-  if (!lang || lang.isDefault) return { lang: initialLang, dir: null };
+  if (!lang || isShipped(lang)) return { lang: initialLang, dir: null };
   return { lang: lang.code, dir: lang.direction === "rtl" ? "rtl" : null };
 }
 

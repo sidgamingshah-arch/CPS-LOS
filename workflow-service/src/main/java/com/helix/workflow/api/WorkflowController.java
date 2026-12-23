@@ -73,7 +73,7 @@ public class WorkflowController {
      * canonical outcome enum, so a caller cannot tally a DECLINE toward a quorum.
      */
     public record ApprovalRequest(String outcome, String approverRole, String rationale,
-                                  List<String> conditions, String note, String actorType) {
+                                  List<String> conditions, String note, String actorType, String onBehalfOf) {
     }
 
     @PostMapping("/instances")
@@ -227,7 +227,7 @@ public class WorkflowController {
         }
         actorTypes.rejectUnprovenClaim(body.actorType(), actor);
         return engine.recordApproval(applicationReference, stageKey, body.outcome(),
-                body.approverRole(), body.rationale(), body.conditions(), body.note(), actor);
+                body.approverRole(), body.rationale(), body.conditions(), body.note(), actor, body.onBehalfOf());
     }
 
     @GetMapping("/instances/{ref}/approval-gates/{key}")

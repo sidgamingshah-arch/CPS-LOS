@@ -137,4 +137,22 @@ public final class Export {
                               double expectedLoss, double capitalCharge, double costOfFundsAmount,
                               double opexAmount, double ead, String currency, String asOf) {
     }
+
+    /**
+     * COLLATERAL feed (Theme Q) — one line per collateral of a booked deal, quoted from origination-service's own
+     * reads, pushed to core banking so its collateral register holds exactly the Helix security. Every value is
+     * origination's, in its own type, never rounded or converted: a collateral with no currency is {@code null} (never
+     * the deal's), and {@code facilityBasis} states how {@code facilityRef} was read — {@code FACILITY} (the facility
+     * id was found in the deal's facilities read), {@code DEAL_LEVEL} (no facility id: the collateral pools to the
+     * deal) or {@code UNRESOLVED} (an id the facilities read does not hold; {@code facilityRef} null, never guessed).
+     * Free text that may be personal (description, owner, location, insurer, counterparty name) is never carried.
+     */
+    public record CollateralLineRecord(Long collateralId, String applicationRef, String obligorRef, String facilityRef,
+                                       String facilityBasis, String collateralType, String currency,
+                                       double marketValue, String valuationDate, String valuationSource,
+                                       double haircut, String perfectionStatus, String perfectionDate,
+                                       Integer chargeRanking, String priorChargeStatus, String registryAssetId,
+                                       String instrumentRef, Double instrumentQuantity, String insurancePolicyRef,
+                                       String insuranceExpiry, String asOf) {
+    }
 }
