@@ -306,6 +306,7 @@ def run(stack, stub, outside):
         ("BAD_HTTP", payload("http://cbs.bank.example/x", "cbs.bank.example"), "https"),
         ("BAD_HTTP127", payload("http://127.evil.example/x", "127.evil.example"), "https"),
         ("BAD_HTTP127B", payload("http://127.0.0.1.evil.example/x", "127.0.0.1.evil.example"), "https"),
+        ("BAD_TRAILDOT", payload("http://localhost./x", "localhost"), "must not end with a dot"),
         ("BAD_USERINFO", payload("https://u:p@cbs.bank.example/x", "cbs.bank.example"), "user name"),
         ("BAD_QUERY", payload("https://cbs.bank.example/x?a=1", "cbs.bank.example"), "query"),
         ("BAD_FRAGMENT", payload("https://cbs.bank.example/x#f", "cbs.bank.example"), "fragment"),
@@ -340,7 +341,7 @@ def run(stack, stub, outside):
     check(f"3a every rule is refused 400 at submit, naming the problem ({len(bad_cases)} cases)", not fails,
           "; ".join(fails[:6]))
     st, r = H.call(cfg, "POST", "/api/masters/CBS_ENDPOINT/bulk",
-                   [{"recordKey": "BULK_OK", "payload": good}, {"recordKey": "BULK_BAD", "payload": bad_cases[8][1]}],
+                   [{"recordKey": "BULK_OK", "payload": good}, {"recordKey": "BULK_BAD", "payload": next(c[1] for c in bad_cases if c[0] == "BAD_HOST")}],
                    actor=MAKER)
     check("3b a bulk upsert with one bad row is refused 400 as a whole", st == 400, f"{st} {r}")
     rec = must(*submit("SELF_APPROVED", good), "submit SELF_APPROVED")
@@ -776,8 +777,9 @@ def main():
     try:
         stack.start()
         run(stack, stub, outside)
-    except Abort:
-        pass
+    except Abort as a:
+        # every abort is a FAIL, whether or not a failed check preceded it
+        check(f"the suite ran to completion (aborted at: {a})", False, "")
     except Exception as e:  # noqa: BLE001
         import traceback
         traceback.print_exc()

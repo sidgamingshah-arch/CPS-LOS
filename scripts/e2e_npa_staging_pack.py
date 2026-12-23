@@ -215,6 +215,26 @@ def run(stack):
     st, rd = c("GET", f"/api/rulepacks/{seeded['IN-RBI']['id']}/readiness", actor=POLICY)
     check("the seeded IN-RBI v1 passes the sign-off re-check (readiness lists no schema refusal)",
           st == 200 and "NPA_STAGING sign-off refused" not in json.dumps(rd), f"{st} {str(rd)[:400]}")
+    # ...and the sign-off re-check itself: no API stores a draft that fails the schema, so a valid BH-CBB draft's
+    # stored payload is broken in config's own database, then signed
+    import sqlite3
+    bh = must(*draft("BH-CBB", base, "cbb_npa_staging_e2e_broken"), "BH-CBB draft to break")
+    con = sqlite3.connect(os.path.join(stack.data_dir, "config.db"), timeout=30)
+    try:
+        bp = json.loads(con.execute("select payload from rule_packs where id = ?", (bh["id"],)).fetchone()[0])
+        bp["eclStaging"]["stage2Dpd"] = 120
+        con.execute("update rule_packs set payload = ? where id = ?", (json.dumps(bp), bh["id"]))
+        con.commit()
+    finally:
+        con.close()
+    st, b = sign(bh["id"], "policy", POLICY)
+    check("a draft that fails the schema is refused 409 at sign-off, naming the broken ordering",
+          st == 409 and "NPA_STAGING sign-off refused" in str(b) and "stage2Dpd <= stage3Dpd" in str(b),
+          f"{st} {str(b)[:300]}")
+    st, hb = c("GET", "/api/rulepacks/history?jurisdiction=BH-CBB&type=NPA_STAGING")
+    row = next((x for x in (hb or []) if x.get("id") == bh["id"]), {})
+    check("...and it stays inactive with no policy signature",
+          st == 200 and row and not row.get("active") and not row.get("policySignedOffBy"), f"{st} {str(row)[:300]}")
 
     print("== 3. the book, with no pack in force: PROVISIONING_KEYS ==")
     REFS = []
@@ -488,6 +508,35 @@ def run(stack):
               st == 200 and not bad, f"{st} {'; '.join(bad)} {str(pv)[:200] if st != 200 else ''}")
     st2, a5 = active("IN-RBI")
     check("...and no probe moved the pack in force (v2)", a5.get("version") == 2, str(a5.get("version")))
+
+    print("== 5e. a preview that could not read an input is INCOMPLETE and cannot be acknowledged ==")
+    inc = must(*draft("IN-RBI", mutate(v2pl, "restructure.holdMonths", 24), "rbi_npa_staging_incomplete"),
+               "incomplete-probe draft")
+    dec_proc = next(pp for s_, pp in stack.procs if s_ == "decision")
+    dec_proc.terminate()
+    try:
+        dec_proc.wait(timeout=20)
+    except Exception:
+        dec_proc.kill()
+    stack.procs = [(s_, pp) for s_, pp in stack.procs if s_ != "decision"]
+    time.sleep(1)
+    try:
+        st, pvi = preview("rbi_npa_staging_incomplete", inc["version"])
+        outs = (pvi or {}).get("upstreamOutages") or []
+        check("with decision-service down the preview still answers, saying incomplete and naming the failed read",
+              st == 200 and pvi.get("incomplete") is True and pvi.get("truncated") is False and outs
+              and "decision-service" in str(outs[0].get("reason")), f"{st} {str(pvi)[:400]}")
+        st, b = ack(inc["id"])
+        check("its acknowledgement is 409 PREVIEW_INCOMPLETE, nothing recorded",
+              st == 409 and "PREVIEW_INCOMPLETE" in str(b), f"{st} {str(b)[:300]}")
+    finally:
+        stack._spawn("decision")
+        check("[setup] decision-service restarted", H.wait_health(stack.ports["decision"]), "")
+    st, pvc = preview("rbi_npa_staging_incomplete", inc["version"])
+    check("with decision-service back the same preview is complete (incomplete false, no outage)",
+          st == 200 and pvc.get("incomplete") is False and pvc.get("upstreamOutages") == [], f"{st} {str(pvc)[:300]}")
+    st, b = ack(inc["id"])
+    check("...and is acknowledged", st == 200, f"{st} {str(b)[:300]}")
 
     print("== 5c. a truncated preview cannot be acknowledged ==")
     REFS_EXTRA = book("IN-RBI", "NPA IN extra", 40, 10, None)

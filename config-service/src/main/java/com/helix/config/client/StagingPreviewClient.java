@@ -74,7 +74,21 @@ public class StagingPreviewClient {
                     + " evaluated " + parsed.get("exposuresEvaluated") + " of " + parsed.get("exposuresInScope")
                     + " booked exposures (its cap), so it is incomplete and nothing was recorded.");
         }
+        if (parsed != null && !Boolean.FALSE.equals(parsed.get("incomplete"))) {
+            // an outage during the preview (or a preview that does not state its completeness) is not evidence of
+            // a complete comparison, so it is never recorded as the signer's ack
+            throw ApiException.conflict("PREVIEW_INCOMPLETE: the staging impact preview of " + packCode + " v"
+                    + version + " could not read every input it compares (" + outageText(parsed.get("upstreamOutages"))
+                    + "), so it is incomplete and nothing was recorded. Retry once the source is reachable.");
+        }
         return body;
+    }
+
+    private static String outageText(Object outages) {
+        if (!(outages instanceof java.util.List<?> l) || l.isEmpty()) return "its completeness was not stated";
+        Object first = l.get(0);
+        String reason = first instanceof Map<?, ?> m ? String.valueOf(m.get("reason")) : String.valueOf(first);
+        return l.size() + (l.size() == 1 ? " read failed" : " reads failed") + "; the first: " + reason;
     }
 
     private ApiException unreachable(String packCode, int version, Exception e) {

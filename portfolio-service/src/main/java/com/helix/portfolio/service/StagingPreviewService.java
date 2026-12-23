@@ -81,8 +81,24 @@ public class StagingPreviewService {
         List<Map<String, Object>> moved = new ArrayList<>();
         Map<String, Map<String, Double>> sums = new TreeMap<>();
         int unchanged = 0;
+        // the restructure context is read STRICTLY: an exposure whose context could not be read is still computed
+        // (as not restructured, as the saved run would read it), but the preview says so and is INCOMPLETE, so its
+        // ack is refused (PREVIEW_INCOMPLETE) rather than standing as evidence of a complete comparison
+        List<Map<String, Object>> outages = new ArrayList<>();
         for (ExposureRecord e : book) {
-            PortfolioUpstreamClient.RestructureContextDto rc = upstream.restructureContext(e.getApplicationReference());
+            PortfolioUpstreamClient.RestructureContextDto rc;
+            try {
+                rc = upstream.restructureContextStrict(e.getApplicationReference());
+            } catch (PortfolioUpstreamClient.UpstreamUnavailable down) {
+                rc = new PortfolioUpstreamClient.RestructureContextDto(false, null);
+                if (outages.size() < 20) {
+                    Map<String, Object> o = new LinkedHashMap<>();
+                    o.put("applicationReference", e.getApplicationReference());
+                    o.put("read", "restructure context (decision-service collections)");
+                    o.put("reason", down.getMessage());
+                    outages.add(o);
+                }
+            }
             EclEngine.RestructureContext ctx = new EclEngine.RestructureContext(rc.restructured(), rc.restructuredAt());
             EclResult now = engine.compute(e, prov, ctx, inForce);
             EclResult then = engine.compute(e, prov, ctx, candidate);
@@ -142,6 +158,8 @@ public class StagingPreviewService {
         out.put("exposuresEvaluated", book.size());
         out.put("maxExposures", cap);
         out.put("truncated", truncated);
+        out.put("incomplete", !outages.isEmpty());
+        out.put("upstreamOutages", outages);
         out.put("movedCount", moved.size());
         out.put("unchangedCount", unchanged);
         out.put("moved", moved);

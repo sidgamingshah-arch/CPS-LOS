@@ -287,8 +287,25 @@ public class PortfolioUpstreamClient {
      */
     public RestructureContextDto restructureContext(String reference) {
         try {
+            return restructureFrom(getList("decision", "/api/collections?reference={r}", reference));
+        } catch (Exception e) {
+            log.warn("decision-service restructure context unavailable for {} ({})", reference, e.getMessage());
+            return new RestructureContextDto(false, null);
+        }
+    }
+
+    /**
+     * Theme Q (Q5): the same restructure read, STRICT — an outage throws {@link UpstreamUnavailable} instead of
+     * reading as "not restructured", so a caller that must state its completeness (the Staging Impact Preview) can.
+     */
+    public RestructureContextDto restructureContextStrict(String reference) {
+        return restructureFrom(getListOrThrow("decision", "/api/collections?reference={r}", reference));
+    }
+
+    private static RestructureContextDto restructureFrom(List<Map<String, Object>> cases) {
+        {
             java.time.Instant latest = null;
-            for (Map<String, Object> c : getList("decision", "/api/collections?reference={r}", reference)) {
+            for (Map<String, Object> c : cases) {
                 if (!"RESTRUCTURED".equals(String.valueOf(c.get("status")))) continue;
                 Object ts = c.get("restructuredAt");
                 if (ts == null) continue;
@@ -301,9 +318,6 @@ public class PortfolioUpstreamClient {
                 }
             }
             return new RestructureContextDto(latest != null, latest);
-        } catch (Exception e) {
-            log.warn("decision-service restructure context unavailable for {} ({})", reference, e.getMessage());
-            return new RestructureContextDto(false, null);
         }
     }
 

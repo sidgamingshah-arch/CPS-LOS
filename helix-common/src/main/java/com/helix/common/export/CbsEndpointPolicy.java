@@ -103,6 +103,10 @@ public record CbsEndpointPolicy(String code, String endpoint, String host, List<
                 endpointHost = u.getHost() == null ? null : LlmEgressPolicy.normalise(u.getHost());
                 if (endpointHost == null || endpointHost.isBlank()) {
                     out.add("endpoint '" + endpoint + "' names no host");
+                } else if (u.getHost().endsWith(".")) {
+                    // a trailing dot is stripped by the egress normaliser but not by the resolver, so the name that
+                    // was checked ("localhost") would not be the name that is called ("localhost.", looked up in DNS)
+                    out.add("endpoint host '" + u.getHost() + "' must not end with a dot");
                 } else if (scheme.equals("http")) {
                     if (!isLoopback(endpointHost)) {
                         out.add("endpoint must use https; plain http is allowed only to a loopback host");
