@@ -1,0 +1,25 @@
+{
+  "contract": "helix.perf.targets/1",
+  "note": "Theme S2. Response-time targets for scripts/perf_load_suite.py. The class bounds are the BDB RFP's response-time classes as read by the delivery team; which BRD line maps to which endpoint is an open question for the bank, and the endpoint map below is a default. Percentiles are nearest-rank over every successful sample of the class at one load level.",
+  "classes": {
+    "INTERACTIVE_READ": {"boundMs": 2000, "label": "Interactive read"},
+    "TRANSACTION_WRITE": {"boundMs": 3000, "label": "Transaction write"},
+    "HEAVY_COMPUTE": {"boundMs": 5000, "label": "Heavy compute"}
+  },
+  "percentiles": [90, 95],
+  "degradation": {"percentile": 95, "maxPeakOverNominal": 2.0, "floorMs": 50, "note": "Theme S F7: per class, peak p95 / max(nominal p95, 50 ms) must stay within 2.0. The bound is a delivery-team default, an open question for the bank."},
+  "load": {
+    "nominal": {"concurrency": 4, "durationSeconds": 60, "warmupSeconds": 15},
+    "peak": {"concurrency": 12, "durationSeconds": 60, "warmupSeconds": 10}
+  },
+  "endpoints": [
+    {"key": "case-view", "class": "INTERACTIVE_READ", "method": "GET", "path": "/decision/api/case/{ref}"},
+    {"key": "risk-summary", "class": "INTERACTIVE_READ", "method": "GET", "path": "/risk/api/risk/{ref}"},
+    {"key": "application", "class": "INTERACTIVE_READ", "method": "GET", "path": "/origination/api/applications/{ref}"},
+    {"key": "create-application", "class": "TRANSACTION_WRITE", "method": "POST", "path": "/origination/api/applications"},
+    {"key": "add-facility", "class": "TRANSACTION_WRITE", "method": "POST", "path": "/origination/api/applications/{ref}/facilities"},
+    {"key": "rate", "class": "HEAVY_COMPUTE", "method": "POST", "path": "/risk/api/risk/{ref}/rate"},
+    {"key": "capital", "class": "HEAVY_COMPUTE", "method": "POST", "path": "/risk/api/risk/{ref}/capital"},
+    {"key": "pricing", "class": "HEAVY_COMPUTE", "method": "POST", "path": "/risk/api/risk/{ref}/pricing"}
+  ]
+}

@@ -1,0 +1,228 @@
+# BDB fast build, week 3, lane c: brief
+
+Read `docs/handoff/w3-brief-common.md` first; its rules bind this lane.
+
+**Lane c: Theme O Arabic and right-to-left, a thin slice that is real end to end on one path.**
+Branch `claude/bdb-w3-c-arabic-rtl`. Migration block `230`–`239`. Handoff `docs/handoff/w3-lane-c.md`.
+
+Scope: plan Theme O (§4.5-d/i/j). The lane builds on these existing pieces:
+- frontend `nomenclature.ts` / `nomenclature-rules.ts` (`term()` and its label points in `ui.tsx`, `App.tsx`, `case-frame.tsx`, `workbench-tabs.tsx`, `policy-field.tsx`), the Studio skin (`studio.css`, `case-frame.css`, `styles.css`), the bundled fonts under `src/assets/fonts/`, and `branding.ts`'s `<html>` writes;
+- helix-common `LifecycleNoticeService` / `NoticeMasterReader` / `NotificationTemplateResolver` (the `<EVENT>_APPLICANT` leg, `APPLICANT_VARS`, the H.4 `releaseApplicant`), `ReasonCodes` and `lang/LanguageDetector`;
+- config `MasterController.gate()`, `NotificationGovernanceValidator`, `DecisioningMasterValidator`, `NomenclatureValidator` (the pattern to copy), `LifecycleNotificationSeeder`, `DecisioningSeeder` and `security/AccessAdminAuthority.requirePerson`.
+
+**The path, and the definition of done.** A credit officer whose language is Arabic signs in.
+- The shell and two screens render in Arabic, right to left, in the bundled Arabic face: Counterparties' onboarding form (`PolicyField` → `Field`) and the Deal Pipeline (`deals`, a `DataTable`).
+- An Arabic legal name typed at onboarding shows correctly in the pipeline.
+- The counterparty's governed preference says Arabic, so its decision notice comes from the Arabic `EMAIL_TEMPLATE`, with the Arabic `DECLINE_REASON` text. This covers a person's approval, conditional approval or decline, and an automated decline once its H.4 hold is released.
+  - An automated APPROVAL is lane b's work this week.
+  - The language is decided per notice whatever the event, so it applies to that approval once merged. The integrator's merged run checks it.
+- Every figure on the path is the same string in both languages.
+- **In the default language the DOM is identical to today.** This holds with no language chosen and with `en` chosen.
+  - The DOM keeps the same elements, attributes and text: no added `dir`, no `<bdi>`, and `<html>` exactly as `index.html` writes it.
+  - The stylesheets change (logical properties), but they compute to the same layout in ltr.
+  - Default-language exports and notices are byte-identical.
+
+- **Languages are governed data.** A new `LANGUAGE` master in config (maker-checker), validated by a new `LanguageMasterValidator`.
+  - Key: ISO 639-1 in lower case.
+  - Payload: `{label, nativeLabel, direction: ltr|rtl, script, default, active}`.
+  - Validator rules: exactly one active default, and the default cannot be retired.
+  - Seeds: `en` (default, ltr) and `ar` (rtl, script `ARABIC`).
+  - The direction is read from this record, never from `code == "ar"`.
+  - **`LANGUAGE` is not the `TRANSLATION_LANGUAGE` code list.**
+    - That list is a CODE_VALUE domain of 14 codes (`en`, `ar`, `hi` … `ur`, seeded in `MasterSeeder`): the E3 machine-translation targets. Only the target pickers in `pages/DocIntel.tsx` and `pages/doc-translation.tsx` read it.
+    - `LANGUAGE` neither validates against it nor replaces it. It is a different set: the languages the UI and customer notices are offered in. It carries direction, script and the default, which a code value cannot.
+    - Both use lower-case ISO 639 codes, and `TRANSLATION_LANGUAGE` is unchanged (owner question 8).
+  - **Wiring in `MasterController`.** Each lane has its own anchor, so merges are mechanical; gate order has no effect.
+    - The field (`@Autowired(required = false)` plus `private com.helix.config.service.LanguageMasterValidator language;`) goes directly after the `reportSchedules` field, before the `security` field's `@Autowired` line.
+    - The call (`if (language != null) language.validate(masterType, recordKey, payload);` with a one-line comment) goes directly after the `reportSchedules.validate(...)` line, before the `// Theme R: LOGIN_POLICY …` comment.
+    - Lane a takes the slots after the `security` field and after the `security.validate(...)` line. The unchanged Theme R comment and security call stay between the two lanes.
+    - Nothing else in the controller changes.
+  - **The other two validators read `LANGUAGE` in-process.** `DecisioningMasterValidator` already holds `MasterDataService`. `NotificationGovernanceValidator` has none, so it gains one by constructor injection.
+- **The UI catalogue is a governed master too.** A new `UI_TRANSLATION` master.
+  - Key `<lang>:<namespace>`; payload `{language, namespace, entries: {"<shipped text>": "<translation>"}, illustrative}`.
+  - The validator refuses:
+    - a language that is not an ACTIVE, non-default `LANGUAGE`;
+    - more than 500 entries;
+    - a key or text over 200 characters;
+    - `<`, `>` or `{{` in a text;
+    - a text not in the language's script (LanguageDetector's script ranges), unless the text equals its key (an acronym kept as is);
+    - one source text translated by two ACTIVE records of the same language (the NomenclatureValidator rule).
+  - Seeds come from ONE resource, `config-service/src/main/resources/i18n/ui-translation-ar.json`, through a NEW `LanguageSeeder`. Do not edit `MasterSeeder`: lane e edits it.
+  - Namespaces seeded: `ar:shell`, `ar:common`, `ar:onboarding`, `ar:pipeline`. Every record carries `illustrative: true` until the bank's translator replaces it under maker-checker.
+  - No model writes or suggests a translation. The E3 `doc-translation` capability is never called for UI or template text.
+- **The i18n layer over `term()`.** Add `frontend/src/i18n-rules.ts` (pure) and `i18n.ts` (state), following `nomenclature.ts`:
+  - `masters.list("LANGUAGE")` and `masters.list("UI_TRANSLATION")` are read at sign-in and on focus. The last read is kept in localStorage for the first paint only. A failed read keeps what is shown.
+  - `term(text)` becomes three steps: the NOMENCLATURE rename; then an EXACT whole-text lookup (the renamed text first, then the shipped text); else the renamed English.
+  - Never substitute words inside a sentence: that produces mixed-language text.
+  - A language change re-renders every `useNomenclature()` subscriber through the same listeners. Do not add a second hook at the call sites.
+  - Route the shell strings that do not yet pass through `term()` through it in `App.tsx`: Quick access, All screens, By case / By module, Logout, the mode-bar sentence and the account menu.
+  - In the default language `term()` must be byte-identical. `nomenclature:selftest` and `nomenclature_ui.mjs` stay green.
+  - `api.ts`: the new `preferences` namespace goes directly after the `masters` namespace (before `copilot`), never at the end of the file.
+  - No new screen, so `screens.ts`, `screen-loaders.ts`, `case-stages.ts`, `workbenches.ts` and `CODE_DOMAINS` are not touched.
+- **Per-user preference.** A new config-service table `user_preferences` (`V2.230`, both lines). No path names another actor: a caller reads and writes only their own row.
+  - `GET /config/api/preferences/me` answers `{actor, language, direction, source: USER|DEFAULT}`.
+  - `PUT /config/api/preferences/me {language}`:
+    - a missing X-Actor is 400, and a non-person is 403 `forbiddenAutonomy` (`AccessAdminAuthority.requirePerson`);
+    - a language that is not an ACTIVE `LANGUAGE` is 400, naming the active list;
+    - the upsert is locked: the namespace is a static constant, `static final String LOCK = KeyedLock.register("user-preference")`, and `keyedLock.lock(LOCK, actor)` is the FIRST statement of the transaction;
+    - a unique index `uq_user_preferences_actor` sits on BOTH migration lines;
+    - audited as `USER_LANGUAGE_SET` (human).
+  - The UI applies the preference at sign-in. A per-actor localStorage copy is kept for the first paint only.
+  - Conservative default: the sign-in page uses this browser's last language, else the default. The open `GET /config/api/security/mode` answer is NOT widened.
+  - `docs/DEPLOYMENT-HA-DR.md` §4 gets one row, directly after the Theme M `report-schedule` row: "one preference row per actor · config `PreferenceService` · `KeyedLock` `user-preference` + `uq_user_preferences_actor` (V2.230, both lines) · `e2e_arabic_rtl` (concurrent PUTs: one row)". Lane c does not edit `e2e_postgres_profile.py`: its schema-parity pass already covers the new table.
+- **Per-counterparty preference.** An optional `language` key on `APPLICANT_CHANNEL_PREFERENCE`.
+  - Validated in `NotificationGovernanceValidator`: an ACTIVE `LANGUAGE`.
+  - Absent means the default language, byte-identical to today.
+  - Add a `language` text field to its `config-forms.tsx` schema, directly after `phone`. Hint: "an active Language code, e.g. ar; empty = the default". The server validates it; `LANGUAGE` is not a CODE_VALUE domain, so no `CodeSelect`.
+  - **Why it is not a counterparty-service column.**
+    - Lanes a (channel intake) and d (individuals) both edit counterparty-service this week, and lane c makes no change there at all.
+    - This record is already where "how the applicant is addressed" lives.
+- **Arabic applicant notices (the server half of the path).** In helix-common `LifecycleNoticeService`:
+  - The applicant leg uses `<EVENT>_APPLICANT_<LANG>` (e.g. `LIFECYCLE_DECLINED_APPLICANT_AR`) only when all three hold:
+    - the preference names a non-default language;
+    - that template resolves;
+    - every reason code on the notice states `customerTexts.<lang>`.
+  - Otherwise the leg is sent in the default language exactly as today. `applicantOutcome` gets `; language fallback: <what was missing>` and `LIFECYCLE_NOTICE_LANGUAGE_FALLBACK` is stamped (engine). A notice never mixes languages.
+  - **Conservative default; owner question:** fall back to the default language rather than hold or not send.
+  - **Where the language is decided.**
+    - Decide it in `resolve()`, outside any transaction (the masters are HTTP reads), and carry it on the `Plan`.
+    - The Plan also carries the leg's language-specific `customerReasonText`. The internal notice's `vars` keep the default-language text.
+    - `sendApplicantLegs` passes the `_<LANG>` template key and the overlaid vars, and adds no master read inside the enqueue transaction.
+    - The H.4 path (`releaseApplicant` → `resolve(row, true)`) decides the language again at release.
+  - **These stay unchanged:** the internal notice (default language), the dedupe key `…|applicant:<channel>` (so a language change never sends twice), the NOT_STATED rules and the H.4 hold.
+  - **Edits shared with lane a.**
+    - `APPLICANT_VARS` becomes `public static final`, needed by the config-side validator. Lane c owns this change. Lane a makes the byte-identical one-token edit, so the merge resolves trivially.
+    - Lane c is the ONLY lane that edits `Plan`, `resolve()`, `sendApplicantLegs` and `releaseApplicant` this week; lane a does not touch them.
+    - The diff is in helix-common, so build with `mvn -DskipTests -Dmaven.compiler.release=21 clean package`. Before the regression, check that the deployed jar carries the change, using the CLAUDE.md `javap` recipe.
+  - `DECLINE_REASON` gains an optional `customerTexts: {<lang>: text}`:
+    - `ReasonCodes.problems` checks the shape: a language-code key, non-blank text, at most 400 characters, no markup;
+    - `DecisioningMasterValidator` checks that the language is ACTIVE;
+    - `NoticeMasterReader` gains a language-aware customer-text read;
+    - Arabic texts are joined with `؛ `.
+  - `LanguageMasterValidator` checks an `EMAIL_TEMPLATE` keyed `*_APPLICANT_<LANG>`:
+    - a subject and a body;
+    - only `{{vars}}` from `APPLICANT_VARS` plus `channel`;
+    - text in the language's script.
+  - Seeds, all illustrative:
+    - `LanguageSeeder`: `LIFECYCLE_APPROVED_APPLICANT_AR`, `LIFECYCLE_CONDITIONALLY_APPROVED_APPLICANT_AR` and `LIFECYCLE_DECLINED_APPLICANT_AR`.
+    - `DecisioningSeeder`: an additive argument on the existing `decline(...)` helper and its eight calls carries `customerTexts.ar`. Nothing else in `DecisioningSeeder` changes. This reaches fresh databases only (`seedIfAbsent`). An existing deployment falls back to English until a person authors the texts; state this.
+    - Every other event falls back, stated.
+  - `{{amount}}`, `{{currency}}` and `{{reference}}` render verbatim: Western digits, no locale formatting. **Owner question:** Arabic-Indic digits.
+- **Customer-facing documents are NOT in week 3. Say why in the handoff.**
+  - The sanction letter's clause bodies are Java strings in `DocGenService.renderTemplateClause`: a code branch, not a governed template.
+  - The print CSP (`default-src 'none'`) loads no bundled face.
+  - Moving those bodies into `DOC_TEMPLATE_MASTER` / `TNC_MASTER` and adding an Arabic variant is week 4. **Owner question:** a bilingual or an Arabic-only sanction letter.
+  - What lane c adds to exports, only when the UI language is RTL:
+    - `table-export.ts` print page: `<html lang dir>`;
+    - xlsx: `sheetView rightToLeft="1"`;
+    - CSV: a UTF-8 BOM.
+  - Exports in the default language stay byte-identical (`export:selftest` unchanged).
+- **Right to left in the Studio skin.**
+  - `i18n.ts` sets `<html lang dir>` from the `LANGUAGE` record when the active language is rtl. Switching back removes `dir` and restores `lang="en"`. `index.html` keeps `lang="en"` for the first paint.
+  - Convert to logical properties (`margin-/padding-/border-inline-*`, `inset-inline-*`, `text-align: start|end`):
+    - all of `studio.css` and `case-frame.css`;
+    - in `styles.css`, only the rules the path uses: the shell and the `ui.tsx` primitives (Field, DataTable, PageHeader, Tabs, StatusChip, KeyValue, Stat, dialogs, toasts, EntityPicker, menus).
+  - Physical left/right lines counted at cc5694a with a simple grep (the check's own count is authoritative):
+    - `styles.css` 107, `case-frame.css` 18, `studio.css` 13;
+    - not converted, listed for week 4: `config-value-editor.css` 5, `pages/hub-layout.css` 3, `pages/hub-post.css` 2, `pages/hub-pre.css` 1, `case-header.css` 0.
+    - Do not reformat untouched rules.
+  - `DataTable` `align: "right"` now means the end side.
+  - `:lang(ar)` resets letter-spacing and `text-transform`: spacing breaks Arabic joining.
+  - Direction glyphs mirror under `[dir="rtl"]` through one class: the crumb `›`, the GovFlow / GovSplit arrows, the stepper and `→` links. Never a figure, logo, chart or status icon.
+  - **Add `frontend/scripts/rtl-css-check.mjs` (`npm run rtl:selftest`).**
+    - In `studio.css` and `case-frame.css` it fails any physical left/right declaration unless the line carries `/* rtl-ok: <reason> */`.
+    - In `styles.css` it fails any physical declaration that is not in the pinned baseline `frontend/scripts/rtl-css-baseline.json` (selector + property). The baseline is the week-4 list and may only shrink.
+    - Fixtures plant one failure of each kind.
+    - So a physical declaration that another lane adds to these three sheets fails after the merge.
+  - **Integrator note for the other four briefs:** "no new physical left/right in `studio.css`, `case-frame.css` or `styles.css`; use logical properties". At the merge, `rtl:selftest` names any that slip in, and the integrator converts them.
+- **Bidi on inputs and cells, only while the active language is rtl.** In an ltr language none of this is rendered: no `dir`, no `<bdi>`.
+  - `Field` already clones its control:
+    - a native text `<input>` or `<textarea>` without its own `dir` gets `dir="auto"`;
+    - number / date / email / tel inputs get `dir="ltr"`.
+  - `DataTable`: text cells get `dir="auto"`; `align: "right"` (figure) cells get `dir="ltr"`.
+  - `ValueView` figures, `Stat` and `KeyValue` values render inside `<bdi dir="ltr">`.
+  - The same `useNomenclature()` re-render applies them on a language change and removes them on the switch back.
+  - Formatting stays on `api.ts` `fmt`'s fixed locales (en-IN / en-US / en-GB).
+  - Dates stay Gregorian, as today. **Owner question:** Arabic month names / Hijri.
+- **Bundled Arabic face.**
+  - One OFL face; the default is IBM Plex Sans Arabic 400 / 500 / 600 / 700, Arabic-subset woff2.
+  - Vendor it under `frontend/src/assets/fonts/` with its OFL text. Never an npm dependency, never a CDN.
+  - **Font manifest.** Add `frontend/src/assets/fonts/fonts-manifest.json`. Each woff2 gets: family, weight, subset, licence file, upstream source (project + release or package@version) and sha256.
+    - Back-fill the existing DM Sans and Manrope files too. Today they carry only their OFL text, with no source or hash.
+    - Their hashes come from the committed bytes, and their source from what their OFL text names.
+    - A version that cannot be established is `NOT STATED`, never guessed.
+  - `@font-face` with the Arabic `unicode-range`, appended to the Studio font stacks so Latin keeps DM Sans / Manrope.
+  - **`airgap_check.py` gains a FONTS check.**
+    - Every `@font-face src` under `frontend/src` is a local relative URL to a file listed in the manifest with a matching sha256.
+    - `index.html` links no remote stylesheet or font.
+    - It takes `--frontend-src <dir>` (default `frontend/src`), so `e2e_airgap_check.py` plants a remote `src` and a hash mismatch in a temp copy, never in the tree.
+    - Add a Fonts row after the Telemetry export row of `docs/DEPLOYMENT-AIR-GAPPED.md` §1, and `FONTS` to §6's list.
+  - `build_sbom.py` is not changed. Listing vendored fonts in the frontend SBOM is on the week-4 list.
+- **UI.** No new screen.
+  - The account menu (`UserMenu` in `App.tsx`) gains a Language group:
+    - one button per active `LANGUAGE` (`nativeLabel`, `aria-pressed`), through `useAction`;
+    - an "illustrative translation" note while any active `UI_TRANSLATION` record of that language says so.
+  - **Master Data entries.**
+    - `Masters.tsx`: `LANGUAGE` and `UI_TRANSLATION` rows go inside the Reference / Generic family, directly after `BRANDING` and before `VENDOR_MASTER` (not at the family tail).
+    - `Masters.tsx`: a `loadI18n(true)` reload line goes directly after the `BRANDING` reload line in the approve handler.
+    - `config-forms.tsx`: the two schemas go directly after `BRANDING`'s, before `FIELD_POLICY`. `entries` is `type: "json", mapValue: "str"` in the structured editor, never raw JSON.
+    - Lane c owns any layout change to `Masters.tsx` / `config-forms.tsx`; none is planned. The other lanes add rows only.
+  - Not translated in week 3, stated in the handoff: screens off the path, server refusal text (shown with `dir=auto` under rtl), status chips, charts and the customer RFI portal.
+  - Provenance badges (AI · ADVISORY, DETERMINISTIC · POLICY, UNCHANGED) stay as shipped because they are contract-bound. **Owner question.**
+- **Shared files and generated files.**
+  - `scripts/run_regression.py`: insert `e2e_arabic_rtl` directly after the `e2e_reporting_exports` entry, never at the tail. `e2e_lifecycle_rekyc` must stay LAST.
+  - `docs/UI-CONTRACT.md`: the RTL rules go in a NEW `## 10A. Language and right to left` section between §10 Styling and §11 Terminology. Its enforcement lines go inside §10A, not in §15 (lane b edits this file too).
+  - `frontend/package.json`: `i18n:selftest` and `rtl:selftest` go directly after `export:selftest`.
+  - **CI.** `.github/workflows/ci.yml` is lane e's this week, and lane c does not edit it.
+    - The handoff asks the integrator to add `npm run i18n:selftest` and `npm run rtl:selftest` to the frontend "Self-tests" step, after `npm run screens:selftest`.
+    - Lane c runs both locally.
+  - **Generated files.** Lane c adds no HTTP client, prompt or package dependency.
+    - It runs `gen_http_client_inventory.py --check` and `build_sbom.py` locally only to verify.
+    - It commits no change to `docs/HTTP-CLIENT-INVENTORY.md` or `sbom/`. The integrator regenerates both after the merge.
+- **Docs.** Add the §10A RTL rules to `docs/UI-CONTRACT.md`. Write `docs/ARABIC-RTL.md`:
+  - what is translated, what is illustrative and what the bank supplies;
+  - how `LANGUAGE` relates to `TRANSLATION_LANGUAGE`;
+  - the week-4 list: the remaining physical declarations, the sheets not converted, documents, digits / calendar, and fonts in the SBOM.
+- **e2e: `scripts/e2e_arabic_rtl.py`** (registered after `e2e_reporting_exports`). With `HELIX_I18N_UI=1` it also runs the browser suite, as `e2e_reporting_exports` does with `HELIX_REPORTING_UI`. It covers:
+  - Validators: `LANGUAGE`, `UI_TRANSLATION`, the `_AR` template and `customerTexts` refusals (400, naming the record), and maker ≠ checker (403).
+  - Preferences:
+    - the default answer; set `ar`; read it back;
+    - X-Actor missing is 400, and an inactive or unknown language is 400;
+    - a SERVICE / AI principal is 403;
+    - two concurrent PUTs leave one row;
+    - an unknown preference `language` is 400.
+  - The notice path, using `_knowledge_harness` `make_cp` / `make_deal` / `route_and_decide`:
+    - an `ar` counterparty's DECLINE by a person, with a reason code that has Arabic text, gives exactly one applicant notification:
+      - templateKey `LIFECYCLE_DECLINED_APPLICANT_AR`;
+      - `renderedSubject` / `renderedBody` equal to the Arabic template rendered with the Arabic reason text;
+      - the reference byte-identical;
+    - APPROVED gives `_AR`;
+    - a reason code with no Arabic text gives the default-language notice, the fallback stated and the audit event;
+    - a counterparty with no language gives exactly the `e2e_lifecycle_notifications` expectation;
+    - the internal notice is in the default language;
+    - a re-sweep adds nothing;
+    - an automated DECLINE (the H.4 hold), once released, sends the Arabic leg.
+  - Nothing of record moved: `figures_of_record` is byte-identical, and the touched subjects carry no AI-typed audit event.
+- **Browser suite: `frontend/e2e/arabic_rtl_ui.mjs`.** A stack-free part (a private Vite on an OS-assigned port and a fake gateway, through `stackfree_common.mjs`) and a `--stack` part. It asserts:
+  - `html[lang=ar][dir=rtl]`, and the sidebar on the inline-start (right) side by bounding box;
+  - the shell and onboarding labels in Arabic, with their English gone;
+  - an Arabic legal-name input computes `direction: rtl`, and a number input stays ltr;
+  - a pipeline money cell's text equals its English rendering and is ltr;
+  - the Arabic face is loaded (`document.fonts.check`), and no request went to a non-local origin;
+  - the preference survives a reload and a new browser context;
+  - switching back to English restores the shell text byte for byte, `<html>` loses `dir`, and the page has no `<bdi>` and no `[dir]` attribute that the English build did not render.
+- **Selftests and existing suites.**
+  - `npm run i18n:selftest`: the rules, plus coverage of the shell / screen / workbench / stage labels pinned at this branch's cut. A label added later (by another lane) is REPORTED, not failed.
+  - `npm run rtl:selftest`.
+  - `nomenclature_ui.mjs`, `browser_smoke.mjs` and `ui_contract_sweep.mjs` stay green in English (its M1 sidebar baseline included).
+  - `e2e_lifecycle_notifications`, `e2e_auto_decision_override` and `e2e_airgap_check` stay green.
+
+**Owner questions to record (with the default taken):**
+1. A customer notice whose Arabic text is missing falls back to the default language. Not held, not withheld.
+2. Western digits and Gregorian dates; a figure is the same string in both languages.
+3. Provenance badges and status chips stay untranslated in week 3.
+4. The sanction letter, in week 4: bilingual or Arabic-only.
+5. One platform default language (`en`), no per-jurisdiction default; Bahrain could want `ar`.
+6. Arabic customer templates go through ordinary maker-checker. Is a Compliance second approver needed?
+7. No separate Arabic legal-name field. One name field typed in either script, shown with `dir=auto` under rtl.
+8. `LANGUAGE` (UI and customer-notice languages) and the `TRANSLATION_LANGUAGE` code list (machine-translation targets) stay separate in week 3. Should week 4 fold one into the other?

@@ -7,26 +7,45 @@ lives here, as **data and documents only**. No file outside `client/bdb/` differ
 
 | Path | What it holds |
 |---|---|
-| `docs/BRD-ALIGNMENT-PLAN.md` | The BRD alignment plan, copied verbatim from `docs/RFP-ROADMAP-PLAN.md` at `aa72df5f` (the week-4 tip). On base that document is rewritten in neutral, any-bank wording. |
-| `docs/OPEN-QUESTIONS.md` | The Bahrain-specific open questions from the week-3 and week-4 briefs and handoffs, verbatim, each with its source `path:line`. |
-| `overlay/` *(coming)* | A `helix.overlay/1` manifest: the ordered, governed steps that turn the standard product into the BDB configuration, and copies of the content it applies. `scripts/apply_overlay.py` on base runs it, and it arrives with UBI week U1 lane a. |
-| `suites/` *(coming)* | `e2e_bdb_overlay.py`: it applies the overlay to a private stack and proves the result. |
+| `OPEN-QUESTIONS.md` | The Bahrain-specific questions, eleven of them, each quoted verbatim from `aa72df5f` with its `path:line`. |
+| `docs/` | Verbatim copies, at the same relative path, of every base document the relabel rewrote beyond a label or whose label marked it as a BDB record (listed below, with sha256). |
+| `overlay/` *(coming)* | A `helix.overlay/1` manifest: the ordered, governed steps that turn the standard product into the BDB configuration, and copies of the content it applies. `scripts/apply_overlay.py` on base runs it; it arrives with UBI week U1 lane a. |
+| `scripts/` *(coming)* | `e2e_bdb_overlay_posture.py`: it applies the overlay to a private stack and proves the result. |
 
 The Bahrain jurisdiction pack itself (BH-CBB, BHD, Islamic finance, Arabic) is **product**, not client content. It ships
 on base as illustrative, unsigned and inactive (`docs/JURISDICTION-PACK-BH-CBB.md`). This overlay supplies the bank's own
 values, signers and switches through the same maker-checker acts any bank would use.
 
-## Base files reworded for the split
+## Verbatim copies (source at `aa72df5f`, the week-4 tip)
 
-The base relabel series (on `product/base`, after `aa72df5f`) took the client label out of comments, suite descriptions,
-four runtime strings and the documents. The documents it reworded beyond a label are listed here; each original stays
-readable with `git show aa72df5f:<path>`:
+The base relabel series (on `product/base`, after `aa72df5f`) takes the client label out of comments, suite
+descriptions, four runtime strings and the documents. Bahrain wording is product content (the BH-CBB jurisdiction) and
+stays on base. The files below are kept here exactly as they stood, so this branch never depends on base history:
 
-- `docs/RFP-ROADMAP-PLAN.md`: kept here verbatim as `docs/BRD-ALIGNMENT-PLAN.md`.
-- `docs/PRODUCT-ROADMAP.md` and `docs/rfp/UBI-AI-UNDERWRITING-SCORECARD.md`: one line each.
-- The week-3 and week-4 briefs and handoffs (`docs/handoff/w3-brief-c.md`, `w3-brief-e.md`, `w3-lane-c.md`, `w3-lane-d.md`,
-  `w3-lane-e.md`, `w4-brief-a.md`, `w4-brief-c.md`, `w4-brief-e.md`, `w4-brief-f.md`, `w4-lane-c.md`, `w4-lane-d.md`):
-  titles, the Bahrain-specific open questions (kept here verbatim in `docs/OPEN-QUESTIONS.md`) and worked examples.
+| Source | Copy | sha256 (first 16) |
+|---|---|---|
+| `docs/PRODUCT-ROADMAP.md` | `docs/PRODUCT-ROADMAP.md` | `4f576098ceb81e05` |
+| `docs/RFP-ROADMAP-PLAN.md` | `docs/RFP-ROADMAP-PLAN.md` | `800823dcd23aade6` |
+| `config/perf/targets.json` | `docs/config/perf/targets.json` | `3fdbc8b3de4e030c` |
+| `docs/handoff/lane-a.md` | `docs/handoff/lane-a.md` | `5e90eb5c16e9a490` |
+| `docs/handoff/w2-lane-b.md` | `docs/handoff/w2-lane-b.md` | `d86522ce1e794638` |
+| `docs/handoff/w3-brief-a.md` | `docs/handoff/w3-brief-a.md` | `02429ffce080601d` |
+| `docs/handoff/w3-brief-b.md` | `docs/handoff/w3-brief-b.md` | `68889fdcfaddba13` |
+| `docs/handoff/w3-brief-c.md` | `docs/handoff/w3-brief-c.md` | `c7aa65dd86682f7c` |
+| `docs/handoff/w3-brief-common.md` | `docs/handoff/w3-brief-common.md` | `2134f3046edefd9b` |
+| `docs/handoff/w3-brief-d.md` | `docs/handoff/w3-brief-d.md` | `436c51edbb0d1c0c` |
+| `docs/handoff/w3-brief-e.md` | `docs/handoff/w3-brief-e.md` | `0c6508c78ac2963e` |
+| `docs/handoff/w3-lane-b.md` | `docs/handoff/w3-lane-b.md` | `d0af084759ec41de` |
+| `docs/handoff/w4-brief-a.md` | `docs/handoff/w4-brief-a.md` | `d3e43ad20bdee35c` |
+| `docs/handoff/w4-brief-b.md` | `docs/handoff/w4-brief-b.md` | `e0d0c213304ed694` |
+| `docs/handoff/w4-brief-c.md` | `docs/handoff/w4-brief-c.md` | `42b6123b7431d879` |
+| `docs/handoff/w4-brief-common.md` | `docs/handoff/w4-brief-common.md` | `27f79f600a9d5bb2` |
+| `docs/handoff/w4-brief-d.md` | `docs/handoff/w4-brief-d.md` | `11c590bcbfeb7c46` |
+| `docs/handoff/w4-brief-e.md` | `docs/handoff/w4-brief-e.md` | `09572b7b3d45c023` |
+| `docs/handoff/w4-brief-f.md` | `docs/handoff/w4-brief-f.md` | `f128095483f42e60` |
+| `docs/handoff/w4-lane-a.md` | `docs/handoff/w4-lane-a.md` | `d5ccdd9eeeb1de88` |
+
+Each copy was written with `git show aa72df5f:<source> > <copy>` and checked with `cmp`.
 
 ## Rules
 
