@@ -231,6 +231,12 @@ and whether the role is still active) or `DISMISSED` (with who, when and why).
   (409 `INDIVIDUAL_CANDIDATE_CHANGED`).
 - Under `KeyedLock("individual-absorption")` plus the role lock, twenty parallel absorbs give one link and 19 × 409.
 - A deal guarantor while the deal book cannot be read is 502 `INDIVIDUAL_CANDIDATES_UNAVAILABLE`.
+- A PROMOTER holder absorbed as UBO names the PERSON node of the graph (`uboNodeKey`); the People tab asks for it.
+- Every remote read (origination's guarantors, the PERSON_TYPE codes, the deal book) is made BEFORE the locked write
+  transaction, as the ordinary link door does; inside it only the profile, the UBO graph and the decision history are
+  re-read. A guarantor is checked against the strict read made just before the lock.
+- A LINKED candidate whose role was ended stays LINKED here; the person (or another) is linked again through the
+  ordinary link door, which names the node or application directly.
 
 **Dismiss and reopen.** `…/candidates/dismiss` and `…/candidates/reopen {counterpartyId, sourceKind, sourceKey,
 reason}`:
