@@ -186,11 +186,6 @@ public class PortfolioController {
         return portfolio.scanRun(reference, actor);
     }
 
-    @PostMapping("/ews/run-all")
-    public List<EwsService.ScanRun> scanRunAll(@RequestHeader(value = "X-Actor", required = false) String actor) {
-        return portfolio.scanRunAll(actor);
-    }
-
     /** Monitoring loop: EWS scan + auto-escalate severe signals into a collections case. */
     @PostMapping("/monitoring/sweep/{reference}")
     public PortfolioService.SweepResult monitorSweep(@PathVariable String reference,

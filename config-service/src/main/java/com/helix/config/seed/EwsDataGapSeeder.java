@@ -15,8 +15,8 @@ import java.util.Map;
 
 /**
  * U1e: the ILLUSTRATIVE {@code EWS_TRIGGER/RATIO_DATA_GAP}, seeded DISABLED. When a bank enables it (maker-checker), the
- * early-warning scan raises one {@code RATIO_DATA_GAP} flag (MEDIUM) for an exposure whose NET_LEVERAGE or DSCR is absent
- * from the deal's latest credit inputs. Disabled, it changes no signal: the scan only states such a ratio
+ * early-warning scan raises one {@code RATIO_DATA_GAP} flag (MEDIUM) for an exposure whose NET_LEVERAGE or DSCR rule was
+ * NOT_EVALUATED (the ratio is not a figure). Disabled, it changes no signal: the scan only states such a ratio
  * NOT_EVALUATED. Absent-only on type + key, as {@link ServicingSeeder} seeds; a delivery into a store that held master
  * records before this boot is audited, a first install is not.
  */
@@ -42,8 +42,9 @@ public class EwsDataGapSeeder implements CommandLineRunner {
         p.put("criticality", "MEDIUM");
         p.put("nature", "LAGGING");
         p.put("illustrative", true);
-        p.put("description", "Flags an exposure whose NET_LEVERAGE or DSCR is absent from the deal's latest credit inputs, "
-                + "so the early-warning ratio rules could not be evaluated. Shipped disabled.");
+        p.put("description", "Flags an exposure whose NET_LEVERAGE or DSCR is not a figure (absent from the deal's latest "
+                + "credit inputs, computed over no financial period, or a fallback value), so the early-warning ratio rule "
+                + "was not evaluated. Shipped disabled.");
         return p;
     }
 

@@ -443,16 +443,6 @@ public class PortfolioService {
         return ews.scanRun(exposure(reference));
     }
 
-    /** U1e: {@link #scanRun} for every booked exposure. */
-    @Transactional
-    public List<EwsService.ScanRun> scanRunAll(String actor) {
-        List<EwsService.ScanRun> all = new ArrayList<>();
-        for (ExposureRecord e : exposures.findAll()) {
-            all.add(ews.scanRun(e));
-        }
-        return all;
-    }
-
     @Transactional
     public List<com.helix.portfolio.entity.EwsSignal> scanAll(String actor) {
         List<com.helix.portfolio.entity.EwsSignal> all = new ArrayList<>();
