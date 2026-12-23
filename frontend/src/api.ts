@@ -2316,6 +2316,30 @@ export const amendments = {
   history: (ref: string) => call<any[]>(`/decision/api/amendments/${ref}`, "GET"),
 };
 
+// ---- Theme Q servicing: schedule of record, simulator, closure, limit cancel, settlement, restructure links ----
+const svc = (ref: string, fac: string) =>
+  `/decision/api/servicing/${encodeURIComponent(ref)}/facilities/${encodeURIComponent(fac)}`;
+const simQuery = (params: Record<string, string | number | undefined | null>) => {
+  const q = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) if (v != null && String(v).trim() !== "") q.set(k, String(v));
+  return q.toString();
+};
+export const servicing = {
+  status: (ref: string) => call<any>(`/decision/api/servicing/${encodeURIComponent(ref)}`, "GET"),
+  simulate: (params: Record<string, string | number | undefined | null>) =>
+    call<any>(`/decision/api/servicing/simulate?${simQuery(params)}`, "GET"),
+  simulatePrintHtml: (params: Record<string, string | number | undefined | null>, actor: string) =>
+    fetchText(`/decision/api/servicing/simulate/print?${simQuery(params)}`, actor),
+  schedules: (ref: string, fac: string) => call<any[]>(`${svc(ref, fac)}/schedules`, "GET"),
+  scheduleOfRecord: (ref: string, fac: string) => call<any>(`${svc(ref, fac)}/schedule-of-record`, "GET"),
+  proposeSchedule: (ref: string, fac: string, body: any, actor: string) =>
+    call<any>(`${svc(ref, fac)}/schedules`, "POST", body, actor),
+  confirmSchedule: (id: number, actor: string) =>
+    call<any>(`/decision/api/servicing/schedules/${id}/confirm`, "POST", {}, actor),
+  rejectSchedule: (id: number, reason: string, actor: string) =>
+    call<any>(`/decision/api/servicing/schedules/${id}/reject`, "POST", { reason }, actor),
+};
+
 // ---- client planning template (CPT) ----
 export const cpt = {
   generate: (ref: string, body: any, actor: string) =>

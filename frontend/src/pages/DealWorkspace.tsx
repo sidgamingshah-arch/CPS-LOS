@@ -38,6 +38,7 @@ import InboundMailCard from "./InboundMailCard";
 import { ChannelReceivedCard } from "./ChannelReceivedCard";
 import { ThirdPartyReportsSummary } from "./ThirdPartyReports";
 import CollectionsCard from "./CollectionsCard";
+import { ServicingCard } from "./ServicingCard";
 import { DecisionOutcome, outcomeLabel } from "./DecisionOutcome";
 import { AutoDecisionLog, AutoDecisionProvenance, EligibilityCard } from "./EligibilityCard";
 import { AutoDecisionReversalCard } from "./AutoDecisionGates";
@@ -110,6 +111,7 @@ const WS_SECTIONS: { id: string; label: string }[] = [
   { id: "ws-proposal", label: "Proposal" },
   { id: "ws-booking", label: "Book & monitor" },
   { id: "ws-collections", label: "Collections" },
+  { id: "ws-servicing", label: "Servicing" },
 ];
 /**
  * focus `section:<name>[:<id>]` → anchor. `monitor` is the EWS disposition inside Book & monitor; `modules` opens the
@@ -121,6 +123,7 @@ const FOCUS_SECTION: Record<string, string> = {
   rating: "ws-rating", capital: "ws-capital", pricing: "ws-pricing", approval: "ws-approval",
   covenants: "ws-covenants", proposal: "ws-proposal", booking: "ws-booking", monitor: "ws-booking",
   collections: "ws-collections",
+  servicing: "ws-servicing",
 };
 const NEXT_ACTION: Record<string, { label: string; anchor: string }> = {
   Intake: { label: "Add facilities", anchor: "ws-facilities" },
@@ -393,6 +396,10 @@ function WorkspaceBody({ reference, a, reloadApp, section, focusSeq }: {
 
       <section id="ws-collections" className="ws-anchor">
         <CollectionsCard reference={reference} deal={a} facilities={facs.data ?? []} focusCaseId={focusIdFor("collections")} focusSeq={focusSeq} />
+      </section>
+
+      <section id="ws-servicing" className="ws-anchor">
+        <ServicingCard reference={reference} facilities={facs.data ?? []} />
       </section>
 
       <Fold label="Show Credit Intel for this deal">
