@@ -3,8 +3,7 @@
 These are features to add to Helix for the market, not for one bid.
 
 **Where the requirements come from:**
-- what large banks now ask for in AI-assisted corporate credit RFPs — the UBI RFP is one example
-  (`docs/rfp/UBI-AI-UNDERWRITING-SCORECARD.md`);
+- what large banks now ask for in AI-assisted corporate credit RFPs;
 - the gaps the scorecard found;
 - the four-product decisions in `docs/ALIGNMENT-DECISIONS.md`.
 
@@ -168,7 +167,7 @@ windowed "last N days ending now", not cut at the period's end.
 
 | # | Feature | What it does | Size | Horizon |
 |---|---|---|---|---|
-| D1 | **Internal-rating-system adapter** | A generic contract for a bank's own rating system of record (for example ICON at UBI): complete-data gating, schema mapping, ingesting the grade and rationale, override flags, request / response log. Helix's scorecard becomes the challenger view | M | Next |
+| D1 | **Internal-rating-system adapter** | A generic contract for a bank's own rating system of record (for example a bank's in-house rating system): complete-data gating, schema mapping, ingesting the grade and rationale, override flags, request / response log. Helix's scorecard becomes the challenger view | M | Next |
 | D2 | **Core-banking account-conduct feed** | Utilisation, overdrawals, cheque / ECS returns, LC / BG devolvement, SMA history, account turnover. It feeds memos (A5), early warnings and projection vs actual | M | Next |
 | D3 | **External data connector hub** | MCA, bureau (CIBIL / CRILC), GSTN, Account Aggregator, litigation, ratings and news, under a provider registry: licence, quota, cost, refresh monitoring, fallback, evidence retention. Approved providers only | L | Later |
 
@@ -318,9 +317,9 @@ here, `helix.data-protection.dsr-due-days`) against the DPDP Rules as notified; 
 (`PII_MASKING_POLICY.unmaskedRoles`); (4) whether ARCHIVE should move rows to a separate archive store (today the act log
 is the archive register and the row stays in place); (5) the model to serve on-prem and its GPU budget.
 
-## Batch 6 — from the LOS BRD (Bahrain, 2026-12): `docs/RFP-ROADMAP-PLAN.md`
+## Batch 6 — from a bank LOS RFP (2026-12): `docs/RFP-ROADMAP-PLAN.md`
 
-The RFP alignment (211 lines) turned into product: **Theme H automated decisioning** (eligibility engine, a dual-signed
+An RFP alignment turned into product: **Theme H automated decisioning** (eligibility engine, a dual-signed
 `AUTO_DECISION_POLICY`, the automated approve / decline / refer path with pins, override and appeal, QA sampling,
 monitoring and a kill switch, shadow mode and an impact preview before activation, instant decisions in the calculator
 and the channels), and Themes I–U: channels and intake, lifecycle and SLA notifications, configuration dimensions and

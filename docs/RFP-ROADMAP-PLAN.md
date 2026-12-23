@@ -1,18 +1,16 @@
-# Roadmap batch 6 — what the LOS BRD (Bahrain, 2026-12) asks for, as product
+# Roadmap batch 6 — what bank LOS RFPs ask for (2026-12), as product
 
-**Source.** A 211-line alignment of the LOS business-requirements document (sections 3.1 to 7) against the Helix code
-base, each line rated with its evidence (summary: 32 met, 14 configurable, 91 partial, 26 adapter, 11 deployment,
-3 by-design-different, 29 gap, 5 vendor). This plan takes the lines that recur in bank RFPs and turns them into
-product. Section numbers below (§3.1.10 …) are the BRD's.
+**Source.** An alignment of a bank's LOS business requirements against the Helix code base, each line rated with its
+evidence. This plan takes the lines that recur in bank RFPs and turns them into product.
 
 **How lines were sorted.**
 
 | Kind of line | Where it goes |
 |---|---|
 | Recurs across bank RFPs, or cheap on the existing foundation | **This roadmap** (Themes H to U) |
-| One bank's or one country's systems (WATHIQ, MOIC Sijilat, BCRB, Tamkeen, the bank's digital channels, AML engine, CBS) | **Implementation adapters**, built on Theme U so a new source is configuration, not code |
+| One bank's or one country's systems (a country's registries and bureaus, the bank's digital channels, AML engine, CBS) | **Implementation adapters**, built on Theme U so a new source is configuration, not code |
 | Organisational or contractual (certifications, escrow, support SLAs, UX designer, pen-test) | **The bid response** |
-| Outside an origination system (the bank's own balance sheet, income and cash-flow statements, §3.4.1–3.4.3) | **Not built**; Helix keeps its credit-portfolio share (composition, provisions, RAROC) |
+| Outside an origination system (the bank's own balance sheet, income and cash-flow statements) | **Not built**; Helix keeps its credit-portfolio share (composition, provisions, RAROC) |
 
 Sizes and horizons are the ones in `docs/PRODUCT-ROADMAP.md` (S ≤ 1 round, M 2–3, L 4+; Now = next quarter, Next =
 3–6 months, Later = 6–12 months).
@@ -37,10 +35,6 @@ an automated decision is attributable, reproducible, reversible by a person and 
 ---
 
 ## Theme H — Automated decisioning (the centrepiece)
-
-**BRD lines it closes:** §3.1.7-h eligibility, §3.1.10-a automated approve / decline, §3.1.10-e report on automated
-declines, §3.1.12-b instant approval from the calculator, §3.1.13-a/b real-time decision rules, §3.1.2-b and §3.1.3-c
-business / individual eligibility, §3.4.7 applications decided automatically with reasons.
 
 ### H.0 The rules of the automated lane (the invariants the e2e asserts)
 
@@ -148,22 +142,20 @@ business / individual eligibility, §3.4.7 applications decided automatically wi
 
 ### H.7 Instant decisions in the calculator and the channels — M, Next (needs Theme I)
 
-- **Calculator** (§3.1.12): `POST /decision/api/auto-decision/quote` evaluates eligibility + policy on entered figures
+- **Calculator**: `POST /decision/api/auto-decision/quote` evaluates eligibility + policy on entered figures
   in quote mode — an indicative outcome, recorded as a quote, never a decision; printable.
-- **Channel intake** (§3.1.13): an application arriving through Theme I's intake API gets a synchronous outcome
+- **Channel intake**: an application arriving through Theme I's intake API gets a synchronous outcome
   (AUTO_APPROVE / AUTO_DECLINE / REFER with reasons) once the evidence it needs is present; otherwise REFER with what
   is missing. Latency budget stated and tested.
 
 ### H.8 Reporting — S, Next
 
 - An `AUTO_DECISIONS` report-builder dataset (scheme, outcome, rule, reasons, pins, overrides, appeals); automated
-  decisions in the decision memory with their reasons (§3.1.10-e, §3.4.7).
+  decisions in the decision memory with their reasons.
 
 ---
 
 ## Theme I — Channels and intake — M, Next
-
-§3.1.8, §3.1.14, §3.3.3-a, §3.4.7, §4.1-g, §5 (3rd-party platforms).
 
 - `source_channel` (CODE_VALUE `CHANNEL`: BRANCH, ONLINE, PARTNER, API …) and `external_ref` on applications and
   counterparties (migration pairs); a pipeline column and filter.
@@ -178,8 +170,6 @@ business / individual eligibility, §3.4.7 applications decided automatically wi
 
 ## Theme J — Notifications wired to the lifecycle and SLAs — S–M, Now
 
-§3.1.9, §3.1.10-c, §3.1.14-c, §3.2.2-a/f, §3.3.3-c/e, §3.3.4-d.
-
 - Lifecycle events (routed, returned, decided — approve / decline / conditional, withdrawn, disbursed, closed,
   written off, settled) enqueue `NotificationService` messages from the lifecycle outbox, routed by
   `NOTIFICATION_ROUTE`, worded by `EMAIL_TEMPLATE`.
@@ -192,8 +182,6 @@ business / individual eligibility, §3.4.7 applications decided automatically wi
 
 ## Theme K — Configuration dimensions and reason codes — M, Now
 
-§3.1.4-a/b/c, §3.1.10-b/c/d, §3.1.11-d, §3.2.1-e, §3.3.1-d.
-
 - Optional `segment` / `facilityType` / `scheme` / amount-band keys on `DOA_MATRIX` levels (first match wins).
 - A per-stage `when` predicate in `WORKFLOW_DEFINITION` (product, amount band, scheme) evaluated when the flow is
   created — this is also how a **site visit** stage is triggered by rule (entry hook creates the PLANT_VISIT artifact).
@@ -205,16 +193,12 @@ business / individual eligibility, §3.4.7 applications decided automatically wi
 
 ## Theme L — API platform and observability — S–M, Now
 
-§4.7-c/f/g, §7-f/h/s/t.
-
 - springdoc OpenAPI in helix-common (`/v3/api-docs` per service, aggregated at the gateway).
 - Gateway rate limiting (per principal and route, configurable) and request size limits; 429 with a reason.
 - Micrometer + Prometheus registry; gateway `http.server.requests`; an API usage / error / latency view.
 - Client-credentials (OAuth2) for third-party API clients, scoped to routes.
 
 ## Theme M — Reporting and exports — M, Next
-
-§3.3.3-d, §3.4.4-a/e, §3.4.5, §3.4.6, §3.4.8, §4.5-g/k/q.
 
 - Excel (SpreadsheetML / xlsx) and PDF / print on every DataTable and dashboard.
 - Report-builder datasets: pipeline, tasks / SLA, collateral and insurance validity, MER, decisions, compliance-rule
@@ -224,49 +208,47 @@ business / individual eligibility, §3.4.7 applications decided automatically wi
 
 ## Theme N — Branding — S, Now
 
-§3.3.1-e, §4.5-c. A `BRANDING` master (product name, logo, palette tokens) applied to the Studio skin's `:root`
+A `BRANDING` master (product name, logo, palette tokens) applied to the Studio skin's `:root`
 tokens at boot; maker-checker; nomenclature already renames terms.
 
 ## Theme O — Arabic and right-to-left — L, Later
 
-§4.5-d/i/j. An i18n layer over the existing label points (`term()`), `dir="rtl"` and logical CSS properties in the
+An i18n layer over the existing label points (`term()`), `dir="rtl"` and logical CSS properties in the
 Studio skin, a bundled Arabic face (offline-safe), `dir="auto"` on inputs and cells, language preference per user and
 per counterparty, Arabic templates for customer-facing documents and notices.
 
 ## Theme P — Individuals: business owners and guarantors — M–L, Later
 
-§3.1.3, §3.1.5-a. Person records for UBOs / guarantors / key persons with national ID, nationality, date of birth and
+Person records for UBOs / guarantors / key persons with national ID, nationality, date of birth and
 ID expiry (encrypted, in the G3 catalogue); a per-person ID&V record (manual with document, or online through a
 channel connector); per-person eligibility through H.1; an eKYC connector pattern on Theme U.
 
 ## Theme Q — Servicing and core-banking write-back — L, Later
 
-§3.2.1, §3.1.12-c, §3.3.4-c, §5 CBS. Deferral / postponement / settlement as amendment types over a stored schedule
+Deferral / postponement / settlement as amendment types over a stored schedule
 override; a settlement quote and facility closure; limit cancel; restructure linkage to the facilities it closes;
 a stateless pre-sanction repayment simulator with print; delivery of export batches (limits, collateral, GL) to the
 CBS through an outbound adapter; NPA staging cuts moved into a pack.
 
 ## Theme R — Security hardening — M, Next
 
-§7. MFA / step-up through the identity provider for sensitive acts; login audit, lockout and a capped token
+MFA / step-up through the identity provider for sensitive acts; login audit, lockout and a capped token
 lifetime on the built-in login; SAST (CodeQL / Semgrep), dependency audit and a ZAP baseline in CI; password-protected
 PDF export of sensitive documents; CAPTCHA on any external surface; tokenisation of identifiers for analytics / test
 data; a user access and activity report.
 
 ## Theme S — AWS deployment and performance — M, Later
 
-§4.2, §4.6. Helm / ECS and Terraform reference for AWS (RDS PostgreSQL Multi-AZ, S3 DMS, ALB, WAF); HA for the built-in
-modules and caches; a k6 / Gatling suite on the PostgreSQL profile with p90 / p95 gates for the BRD's 2 s / 3 s / 5 s
+Helm / ECS and Terraform reference for AWS (RDS PostgreSQL Multi-AZ, S3 DMS, ALB, WAF); HA for the built-in
+modules and caches; a k6 / Gatling suite on the PostgreSQL profile with p90 / p95 gates for a bank's 2 s / 3 s / 5 s
 targets and peak degradation.
 
 ## Theme T — Islamic finance — M, Later
 
-§5 commodity booking. Murabaha / Ijara / Musharaka facility types in `FACILITY_MASTER` with profit-rate pricing in
+Murabaha / Ijara / Musharaka facility types in `FACILITY_MASTER` with profit-rate pricing in
 the RAROC pack, Sharia-board approval as a configurable workflow stage, and a commodity-broker adapter.
 
 ## Theme U — Data sources as configuration, and jurisdiction packs — M, Next
-
-§3.1.2-a, §3.1.3-a, §3.1.5-b, §3.1.7-c, §4.4-a, §5.
 
 - The external-data hub's domain list becomes a governed master (`EXTERNAL_DATA_DOMAIN`: identifier types, landing
   connector, evidence rules) instead of a code enum, so a country's registry, eKYC, bureau or AML screening source
@@ -282,7 +264,7 @@ the RAROC pack, Sharia-board approval as a configurable workflow stage, and a co
 
 | Horizon | Items | Why first |
 |---|---|---|
-| **Now** | H.1 eligibility · H.2 policy pack · H.3 automated path (SHADOW and DECLINE_ONLY first) · J notifications · K configuration dimensions + reason codes · L API platform · N branding | The most-cited BRD gaps; H needs K's reason codes and J's notices; all build on existing engines |
+| **Now** | H.1 eligibility · H.2 policy pack · H.3 automated path (SHADOW and DECLINE_ONLY first) · J notifications · K configuration dimensions + reason codes · L API platform · N branding | The most-cited RFP gaps; H needs K's reason codes and J's notices; all build on existing engines |
 | **Next** | H.4 override / appeal · H.5 monitoring + kill switch · H.6 impact preview · H.7 calculator + channel decisions · H.8 reporting · I channels + intake · M reporting · R security · U data sources + Bahrain pack | APPROVE_AND_DECLINE is switched on only once H.4–H.6 exist; H.7 needs I |
 | **Later** | O Arabic / RTL · P individuals · Q servicing + CBS write-back · S AWS + performance · T Islamic finance | Larger builds that open new segments |
 

@@ -1,6 +1,6 @@
 # Deploying Helix on AWS
 
-Theme S (BDB RFP). This page states what an AWS deployment of Helix must satisfy, as acceptance criteria a reviewer
+Theme S. This page states what an AWS deployment of Helix must satisfy, as acceptance criteria a reviewer
 can check against any template, and describes the reference that ships under `deploy/aws/`. It builds on
 `docs/DEPLOYMENT-HA-DR.md` (the PostgreSQL profile, the HA invariants of §4, what is not HA yet in §8) and
 `docs/DEPLOYMENT-AIR-GAPPED.md` (the egress posture).

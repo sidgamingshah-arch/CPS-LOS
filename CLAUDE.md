@@ -823,7 +823,7 @@ aggregations, the CAP workflow, and emits the canonical outbound feeds to ERM / 
   JsonAttributeConverters.MapConverter.class)` + a sized `@Column(length = ...)`. Use
   `StringListConverter` for `List<String>`. Anything more complex needs a converter or a
   child entity.
-- **Reason codes, scoped DOA levels, stage `when`, template variants are optional overlay keys** (BDB Theme K). The
+- **Reason codes, scoped DOA levels, stage `when`, template variants are optional overlay keys** (Theme K). The
   `DECLINE_REASON` / `RETURN_REASON` / `AMENDMENT_REASON` masters validate an optional `reasonCode` on decide (DECLINE
   only), send-back and amendments. A DOA_MATRIX level, a WORKFLOW_DEFINITION stage `when` and a DOC_TEMPLATE_MASTER
   `variants[].when` use ONE selector (helix-common `DealSelector`; stage / variant selectors are CLOSED — an unknown key
@@ -834,7 +834,7 @@ aggregations, the CAP workflow, and emits the canonical outbound feeds to ERM / 
   `ELIGIBILITY_POLICY` (schema in helix-common `EligibilityPolicySchema`), append-only `eligibility_assessments`, 409
   `ELIGIBILITY_NOT_MET`; a SOFT override needs `eligibility-override`, a person, never the RM of record, a current
   fingerprint. `e2e_eligibility`.
-- **The automated decision lane declines, and approves only under APPROVE_AND_DECLINE** (H.2/H.3, BDB week 3).
+- **The automated decision lane declines, and approves only under APPROVE_AND_DECLINE** (H.2/H.3, week 3).
   - **The pack.** `AUTO_DECISION_POLICY` (validator: OFF / SHADOW / DECLINE_ONLY / APPROVE_AND_DECLINE, closed vocabulary, advisory sources refused) runs inside `DecisionService.initiate` before DoA routing, under the route lock + `KeyedLock("auto-decision", ref)`.
   - **What an approving scheme states.** Every evidence item plus `pricingAccepted` / `noDeviations`, `approveCaps {maxAmount, maxTenorMonths, maxPd, maxAuthority}` (never committee-class), at most 20 `standardConditions`, and `AUTO_APPROVE` in `qaSampleOutcomes`.
   - **Activation.** An APPROVE_AND_DECLINE version activates only when every approving scheme ran in an earlier dual-signed DECLINE_ONLY version of the same line (409 `AUTO_DECISION_ROLLOUT_ORDER`).

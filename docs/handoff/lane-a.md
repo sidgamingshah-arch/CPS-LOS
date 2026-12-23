@@ -1,4 +1,4 @@
-# Lane A handoff — BDB week 1: configurable dimensions, eligibility, automated decisioning
+# Lane A handoff — week 1: configurable dimensions, eligibility, automated decisioning
 
 Branch `claude/bdb-w1-a-autodecision` (base `main` @ 497f5c0). No pull request opened, nothing merged.
 
@@ -177,7 +177,7 @@ Independent review (code-reviewer subagent, given the diff only). Fixed: scoped 
 
 ## 7. Proposed CLAUDE.md text (not applied — CLAUDE.md is out of lane)
 
-> - **Reason codes, scoped DOA levels, stage `when`, template variants are optional overlay keys** (BDB Theme K). The
+> - **Reason codes, scoped DOA levels, stage `when`, template variants are optional overlay keys** (Theme K). The
 >   `DECLINE_REASON` / `RETURN_REASON` / `AMENDMENT_REASON` masters validate an optional `reasonCode` on decide (DECLINE
 >   only), send-back and amendments. A DOA_MATRIX level, a WORKFLOW_DEFINITION stage `when` and a DOC_TEMPLATE_MASTER
 >   `variants[].when` use ONE selector (helix-common `DealSelector`; stage / variant selectors are CLOSED — an unknown key
@@ -197,6 +197,6 @@ Independent review (code-reviewer subagent, given the diff only). Fixed: scoped 
 
 ---
 
-ASSUMPTIONS: JDK 21 build with release 21 on the command line is representative of the release-25 CI build. The seeded ILLUSTRATIVE thresholds are placeholders for BDB's own.
+ASSUMPTIONS: JDK 21 build with release 21 on the command line is representative of the release-25 CI build. The seeded ILLUSTRATIVE thresholds are placeholders for a bank's own.
 UNVERIFIED ITEMS: e2e_postgres_profile section 4i (written, not run).
 OPEN QUESTIONS: see §5.
