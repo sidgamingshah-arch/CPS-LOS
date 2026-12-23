@@ -40,7 +40,9 @@ import json
 import os
 import shutil
 import signal
+import random
 import socket
+import sqlite3
 import subprocess
 import tempfile
 import threading
@@ -558,6 +560,22 @@ try:
         time.sleep(1)
     S.check("6d: a private decision-service came up (limit-service behind the proxy)", up)
     if up:
+        # The private database numbers its closures from 1, and the shared limit-service has already cancelled lines
+        # under the shared stack's FCL-1, FCL-2, ... (the door is idempotent on the closure reference). One REJECTED
+        # row far above both numberings moves the private closures' references clear of every reference the shared
+        # stack can have issued; REJECTED keeps it out of the open-closure index, and no read here touches it.
+        floor = 900_000_000 + random.randrange(90_000_000)
+        try:
+            with sqlite3.connect(os.path.join(pdata, "decision.db"), timeout=30) as db:
+                db.execute("INSERT INTO facility_closures (id, closure_ref, application_reference, facility_ref,"
+                           " reason, status, requested_by, requested_at) VALUES (?, ?, 'E2E-FLOOR', 'E2E-FLOOR',"
+                           " 'REPAID', 'REJECTED', 'e2e', ?)", (floor, f"FCL-{floor}", int(time.time() * 1000)))
+            floored = True
+        except Exception as e:
+            floored = False
+            print("   floor row:", e)
+        S.check("6d: the private closures are numbered above the shared stack's (floor row written)", floored)
+    if up and floored:
         # ---- late: limit-service cancels after the approval was answered 502
         L = build_deal(S, "FCL", draw=None)
         cl = S.must(*pcall("POST", f"/api/servicing/{L['ref']}/facilities/{L['fref']}/closure", {"reason": "REPAID"},
@@ -582,8 +600,8 @@ try:
         node, lcns = line_state(L)
         mine = [x for x in lcns if x.get("source") == "FACILITY_CLOSURE" and x.get("sourceRef") == cl["closureRef"]]
         S.check("L: precondition: the request held back reached limit-service, which cancelled the line under the"
-                " closure", PROXY["late"] == [200] and node.get("status") == "CLOSED" and len(mine) == 1,
-                (PROXY["late"], node.get("status"), mine))
+                " closure", PROXY["late"] == [200] and node.get("status") == "CLOSED" and len(mine) == 1
+                and cl["id"] > floor, (PROXY["late"], node.get("status"), mine, cl["id"]))
         time.sleep(max(0, IN_DOUBT_S + 1 - LATE_S))
         st, b = pcall("POST", f"/api/servicing/closures/{cl['id']}/reject", {"reason": "changed our mind"})
         S.check("L: after the window the reject reads limit-service: 409 CLOSURE_LIMIT_ALREADY_CANCELLED", st == 409
