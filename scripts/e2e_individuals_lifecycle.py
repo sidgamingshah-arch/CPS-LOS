@@ -667,36 +667,92 @@ def private(state, base):
 
 # ---------------------------------------------------------------- 5. P1d
 
+# the running-bank procedure's lists (docs/INDIVIDUALS.md §11): what a deployment seeded before Theme P lacks
+PROCEDURE_PII = [("CPR", "Bahrain CPR (personal number)", ["cpr", "cprNumber"], "^[0-9]{9}$", 3),
+                 ("DATE_OF_BIRTH", "Date of birth", ["dateOfBirth"], None, 0),
+                 ("NATIONALITY", "Nationality", ["nationality"], "^[A-Z]{2}$", 0)]
+PROCEDURE_CATEGORIES = ["INDIVIDUALS", "INDIVIDUAL_IDV_CHECKS", "INDIVIDUAL_ROLES", "INDIVIDUAL_ABSORPTIONS"]
+PROCEDURE_NEW_KEYS = [("FIELD_POLICY", "INDIVIDUAL"), (POLICY, "DEFAULT"), ("RETENTION_RULE", "INDIVIDUALS"),
+                      ("RETENTION_RULE", "INDIVIDUAL_IDV_CHECKS"), ("RETENTION_RULE", "INDIVIDUAL_ROLES"),
+                      ("RETENTION_RULE", "INDIVIDUAL_ABSORPTIONS")]
+
+
+def country_add(cur, fresh):
+    """Step 1: insert {BH, Bahrain} directly after QA."""
+    vals = cur["values"]
+    if any(v.get("code") == "BH" for v in vals):
+        return cur
+    qa = next(i for i, v in enumerate(vals) if v.get("code") == "QA")
+    vals.insert(qa + 1, copy.deepcopy(next(v for v in fresh["values"] if v.get("code") == "BH")))
+    return cur
+
+
+def pii_add(cur, fresh):
+    """Step 2: append CPR, DATE_OF_BIRTH, NATIONALITY exactly as PiiMaskingPolicy.defaults() states them."""
+    have = {i.get("kind") for i in cur["identifiers"]}
+    for kind, label, fields, pattern, keep in PROCEDURE_PII:
+        if kind not in have:
+            cur["identifiers"].append({"kind": kind, "label": label, "fields": list(fields), "pattern": pattern,
+                                       "keepLast": keep})
+    return cur
+
+
+def purpose_add(cur, fresh):
+    """Step 3: append the individual categories, in the documented order."""
+    for c in PROCEDURE_CATEGORIES:
+        if c not in cur["dataCategories"]:
+            cur["dataCategories"].append(c)
+    return cur
+
+
 def integrator(state):
     print("\n-- 5. BH in COUNTRY and the running-bank procedure --")
-    rec = master_get("CODE_VALUE", "COUNTRY")
-    fresh = copy.deepcopy((rec or {}).get("payload") or {})
-    state["country"] = copy.deepcopy(fresh)
-    codes = [v.get("code") for v in fresh.get("values") or []]
+    steps = [("CODE_VALUE", "COUNTRY", lambda p: dict(p, values=[v for v in p["values"] if v.get("code") != "BH"]), country_add),
+             ("PII_MASKING_POLICY", "DEFAULT", lambda p: dict(p, identifiers=[i for i in p["identifiers"]
+                                                                              if i.get("kind") not in {k[0] for k in PROCEDURE_PII}]), pii_add),
+             ("PROCESSING_PURPOSE", "KYC_AML", lambda p: dict(p, dataCategories=[c for c in p["dataCategories"]
+                                                                                if c not in PROCEDURE_CATEGORIES]), purpose_add),
+             ("PROCESSING_PURPOSE", "CREDIT_APPRAISAL", lambda p: dict(p, dataCategories=[c for c in p["dataCategories"]
+                                                                                         if c not in PROCEDURE_CATEGORIES]), purpose_add)]
+    fresh = {}
+    for mtype, key, _, _ in steps:
+        rec = master_get(mtype, key)
+        if rec is None:
+            print(f"  SKIP  {mtype}/{key} is not held on this stack; its procedure step is NOT asserted")
+            continue
+        fresh[(mtype, key)] = copy.deepcopy(rec["payload"])
+    state["procedure_fresh"] = fresh
+    state["procedure_changed"] = set()
+    c = fresh.get(("CODE_VALUE", "COUNTRY"))
+    codes = [v.get("code") for v in (c or {}).get("values") or []]
     check("COUNTRY offers BH (Bahrain) directly after QA", "BH" in codes and "QA" in codes
           and codes.index("BH") == codes.index("QA") + 1
-          and next(v for v in fresh["values"] if v.get("code") == "BH").get("label") == "Bahrain", str(codes))
-    # a running bank seeded before week 4: COUNTRY is held, so the absent-only seed does not add BH
-    older = copy.deepcopy(fresh)
-    older["values"] = [v for v in older["values"] if v.get("code") != "BH"]
-    st, _ = approve("CODE_VALUE", "COUNTRY", older)
-    check("simulated running bank: COUNTRY without BH (as a deployment seeded before week 4 holds it)", st == 200, str(st))
-    state["country_changed"] = True
-    # the procedure (docs/INDIVIDUALS.md §11): read the active record, insert BH after QA, maker submits, checker approves
-    cur = copy.deepcopy(master_get("CODE_VALUE", "COUNTRY")["payload"])
-    vals = cur["values"]
-    qa = next(i for i, v in enumerate(vals) if v.get("code") == "QA")
-    bh = next(v for v in fresh["values"] if v.get("code") == "BH")
-    vals.insert(qa + 1, copy.deepcopy(bh))
-    st, b = approve("CODE_VALUE", "COUNTRY", cur, maker="config.admin", checker="config.admin")
-    check("the procedure's approval by its own maker is refused", st in (403, 409), f"{st} {msg(b)[:200]}")
-    st, _ = approve("CODE_VALUE", "COUNTRY", cur)
-    check("...maker != checker, it is approved", st == 200, str(st))
-    now = master_get("CODE_VALUE", "COUNTRY")["payload"]
-    check("the procedure lands COUNTRY exactly on the fresh-deployment payload", canon(now) == canon(fresh), "")
-    state["country_changed"] = canon(now) != canon(fresh)
-    for mtype, key in (("FIELD_POLICY", "INDIVIDUAL"), (POLICY, "DEFAULT")):
-        check(f"the new-key record {mtype}/{key} is held (seeded absent-only on any deployment)",
+          and next(v for v in c["values"] if v.get("code") == "BH").get("label") == "Bahrain", str(codes))
+    for mtype, key, remove, add in steps:
+        if (mtype, key) not in fresh:
+            continue
+        older = remove(copy.deepcopy(fresh[(mtype, key)]))
+        st, b = approve(mtype, key, older)
+        check(f"simulated pre-Theme-P install: {mtype}/{key} without the Theme P items", st == 200, f"{st} {msg(b)[:200]}")
+        if st == 200:
+            state["procedure_changed"].add((mtype, key))
+    st, b = approve("CODE_VALUE", "COUNTRY", country_add(copy.deepcopy(master_get("CODE_VALUE", "COUNTRY")["payload"]),
+                                                          fresh[("CODE_VALUE", "COUNTRY")]),
+                    maker="config.admin", checker="config.admin")
+    check("a procedure step approved by its own maker is refused", st in (403, 409), f"{st} {msg(b)[:200]}")
+    for mtype, key, _, add in steps:
+        if (mtype, key) not in fresh:
+            continue
+        cur = copy.deepcopy(master_get(mtype, key)["payload"])
+        st, b = approve(mtype, key, add(cur, fresh[(mtype, key)]))
+        now = (master_get(mtype, key) or {}).get("payload")
+        same = canon(now) == canon(fresh[(mtype, key)])
+        check(f"procedure step {mtype}/{key}: maker != checker, landing exactly on the fresh-install payload",
+              st == 200 and same, f"{st} {msg(b)[:200]}")
+        if same:
+            state["procedure_changed"].discard((mtype, key))
+    for mtype, key in PROCEDURE_NEW_KEYS:
+        check(f"step 4: the new-key record {mtype}/{key} is held (seeded absent-only on restart)",
               master_get(mtype, key) is not None, "")
 
 
@@ -716,9 +772,9 @@ def cleanup(state):
     if state.get("field_policy") is not None and not state.get("field_policy_restored"):
         st = approve("FIELD_POLICY", "INDIVIDUAL", state["field_policy"])[0]
         check("cleanup: FIELD_POLICY INDIVIDUAL restored", st == 200, str(st))
-    if state.get("country") is not None and state.get("country_changed"):
-        st = approve("CODE_VALUE", "COUNTRY", state["country"])[0]
-        check("cleanup: COUNTRY restored", st == 200, str(st))
+    for mtype, key in sorted(state.get("procedure_changed") or ()):
+        st = approve(mtype, key, state["procedure_fresh"][(mtype, key)])[0]
+        check(f"cleanup: {mtype}/{key} restored to the fresh-install payload", st == 200, str(st))
 
 
 def main():

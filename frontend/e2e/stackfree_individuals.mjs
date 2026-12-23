@@ -208,10 +208,48 @@ try {
     R.check("no page error on the People tab", errors.length === 0, errors.join(" | "));
     await context.close();
   }
+
+  /* ================================================================== L. the lifecycle cards when a read fails */
+  R.section("L. People: the KYC readiness and candidate cards when a read fails");
+  {
+    const context = await browser.newContext({ viewport: { width: 1400, height: 950 } });
+    const log = await fakeGateway(context, (req) => {
+      if (req.path === "/counterparty/api/counterparties/8/individuals" && req.method === "GET") {
+        return { json: [{ roleId: 2, individualRef: IND, fullName: "Noor Ahmed", role: "UBO", active: true, nationality: "BH",
+          idType: "CPR", nationalIdMasked: "******123", idv: { state: "NONE" } }] };
+      }
+      if (req.path === "/config/api/masters/INDIVIDUAL_IDENTITY_POLICY/DEFAULT") return { json: { recordKey: "DEFAULT", payload: {} } };
+      if (req.path === "/counterparty/api/individuals/kyc-readiness") {
+        return { status: 502, json: { status: 502, message: "KYC_PEOPLE_GATE_UNAVAILABLE: the individuals policy could not be read (harness)" } };
+      }
+      if (req.path === "/counterparty/api/individuals/candidates") {
+        return { json: { counterpartyId: 8, sources: [
+          { sourceKind: "PROFILE_KEY_PERSON", state: "READ", reason: null },
+          { sourceKind: "DEAL_GUARANTOR", state: "NOT_STATED", reason: "origination-service could not be read, so CP-0000888's deal guarantors are not stated" }],
+          candidates: [] } };
+      }
+      return undefined;
+    });
+    const page = await context.newPage();
+    const errors = []; page.on("pageerror", (e) => errors.push(String(e?.message ?? e)));
+    await page.goto(`${vite.base}/e2e/stackfree/harness-individuals.html?s=people&cp=8&actor=co.user&roles=COMPLIANCE`);
+    await page.waitForSelector(`tr:has-text("${IND}")`, { timeout: 15000 });
+    await page.waitForSelector("text=KYC people readiness", { timeout: 10000 }).catch(() => null);
+    const text = await page.locator("body").innerText();
+    R.check("the readiness read failing (502) is stated as unread, never as 'not gated' or 'ready'",
+      text.includes("KYC people readiness") && /not shown/.test(text) && !/The people gate does not apply/.test(text), text.slice(0, 400));
+    R.check("a candidate source that could not be read is stated as not stated with the reason, not as 'no candidates'",
+      /Deal structure · guarantor/.test(text) && text.includes("origination-service could not be read")
+      && /its candidates are not stated/.test(text), text.slice(0, 600));
+    R.check("no write was sent", log.filter((r) => r.method !== "GET" && r.method !== "OPTIONS").length === 0,
+      JSON.stringify(log.filter((r) => r.method !== "GET").map((r) => r.path)));
+    R.check("no page error", errors.length === 0, errors.join(" | "));
+    await context.close();
+  }
 } catch (e) {
   R.check(`suite ran to the end (${e?.name})`, false, e?.stack || String(e));
 } finally {
   await browser?.close().catch(() => {});
   await vite.close();
 }
-process.exit(R.done(14) ? 0 : 1);
+process.exit(R.done(18) ? 0 : 1);

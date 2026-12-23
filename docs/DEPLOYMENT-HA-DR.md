@@ -137,6 +137,7 @@ answer **409**, never 500 (`GlobalExceptionHandler`, matched on SQLSTATE only, s
 | one person per identity (ID type, issuing country, national ID) | Theme P `IndividualService.register` / `correct` (counterparty) | `KeyedLock` `individual-identity` `<idType>\|<country>\|<keyed match index>` (never the value) + unique `uq_individuals_identity` (and `uq_individuals_reference`) on both lines | 20 parallel registrations = 1 + 19 × 409 (`e2e_individuals`) |
 | one active role per (person, counterparty, role, application) | Theme P `IndividualService.link` / `endRole` | `KeyedLock` `individual-role` + partial unique `uq_individual_role_active` `WHERE ended_at IS NULL` on both lines | a duplicate active link 409 (`e2e_individuals`) |
 | an ID&V check is recorded / decided against the identity it was taken on | Theme P `IndividualIdvService` (manual, online, verify / reject) | `KeyedLock` `individual-idv` `<person ref>` first in the write transaction; the fingerprint re-read under it (STALE 409); the online call runs OUTSIDE the transaction | a correction during the call is STALE, nothing recorded |
+| a candidate named elsewhere (profile key person / PROMOTER holder / PERSON UBO node / deal guarantor) is absorbed, dismissed or reopened at most once per decision | Theme P week 4 `IndividualAbsorptionService` | `KeyedLock.lockAll` `individual-absorption` `<counterparty id>|<kind>|<source key>` + `individual-role` (absorb only) first in the write transaction; the candidate re-read under it (the deal book read before, OUTSIDE it); the latest decision row decides | twenty parallel absorbs: one link, 19 × 409; a dismiss racing an absorb leaves one decision |
 | a decision-memory entry is upserted by its key | F2 `DecisionMemoryIndexer` | `KeyedLock` per entry key (`idx_dm_entry_key` was unique already: the loser waits instead of a 409) | — |
 | a value-chain lead is proposed once per (source, relation, name) | F4 `OpportunityService` | the duplicate check repeated inside the write transaction under a per-source `KeyedLock` (it ran before the transaction: a race on SQLite too, now closed on both) | — |
 | a conditional sign-off / acceptance | `markAccepted`, `markSignedOff` | already atomic (`UPDATE … WHERE … IS NULL`): safe as is | — |
@@ -204,6 +205,7 @@ second decision gets today. On SQLite the lock is a no-op and nothing changes:
 | rating confirm | risk `RiskService.confirmRating` | `rating-confirm` (per deal) |
 | F3 company-narrative review | `CompanyIntelService.review` | `company-intel-narrative` |
 | F4 value-chain lead decision, conversion, opportunity action | `OpportunityService` | `value-chain-lead-decision`, `opportunity-action`, `opportunity` |
+| Theme P week 4 candidate absorb / dismiss / reopen | `IndividualAbsorptionService` | `individual-absorption`, `individual-role` |
 | FX proposal approve / reject | limit `FxService` | `fx-proposal`, then the table lock `fx-table` |
 
 `e2e_postgres_profile` races two committee approvers on one PENDING concession (one 200, one 409, one decision event).
