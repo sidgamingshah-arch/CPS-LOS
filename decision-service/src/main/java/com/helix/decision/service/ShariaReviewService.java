@@ -40,7 +40,7 @@ import java.util.Objects;
 import java.util.Set;
 
 /**
- * Theme T (BDB week 3): the Sharia-board review of an Islamic deal, and the ONE verdict routing and the UI share.
+ * Theme T (week 3): the Sharia-board review of an Islamic deal, and the ONE verdict routing and the UI share.
  *
  * <p>The board is a configurable WORKFLOW_DEFINITION stage ({@code SHARIA_REVIEW}, {@code approval: {action:
  * SHARIA_BOARD_VOTE, minQuorum: 2}}). The workflow engine's round on that stage is the vote of record: convening opens

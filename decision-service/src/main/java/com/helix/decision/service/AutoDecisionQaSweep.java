@@ -10,7 +10,7 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
- * BDB H.5 — the QA sampling catch-up on a schedule: every AUTOMATED decision not yet considered is sampled (the same
+ * H.5 — the QA sampling catch-up on a schedule: every AUTOMATED decision not yet considered is sampled (the same
  * deterministic rule as at decision time), and a sampled decision whose review WorkItem could not be opened is retried.
  * Runs through {@link ScheduledSweepRunner} (ClusterLock.runIfFree: one instance per tick); {@code POST
  * /api/sweeps/auto-decision-qa/run-now} is a named person's act through the same lock.

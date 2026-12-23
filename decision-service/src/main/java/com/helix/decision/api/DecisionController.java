@@ -67,7 +67,7 @@ public class DecisionController {
         queue.onRouted(routed, actor);
         // Then the lifecycle: origination derives PENDING_APPROVAL from the history, workflow evidences the
         // route. The body stays the CreditDecision; the result is the header (and LIFECYCLE_SYNC_FAILED).
-        // BDB H.3: a route the automated policy declined comes back DECIDED — its DECIDED rows are delivered now
+        // H.3: a route the automated policy declined comes back DECIDED — its DECIDED rows are delivered now
         // (no approval-queue item was ever created for it, so there is none to close).
         lifecycleHeader(response, routed != null && "DECIDED".equals(routed.getStatus())
                 ? lifecycle.onDecided(routed) : lifecycle.onRouted(routed));

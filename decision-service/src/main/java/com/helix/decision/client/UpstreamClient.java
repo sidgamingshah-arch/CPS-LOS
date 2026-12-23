@@ -382,7 +382,7 @@ public class UpstreamClient {
         }
     }
 
-    /** BDB H.1: origination's eligibility verdict (read-only, evaluated afresh). 404 passes through, else 502. */
+    /** H.1: origination's eligibility verdict (read-only, evaluated afresh). 404 passes through, else 502. */
     @SuppressWarnings("unchecked")
     public Map<String, Object> eligibilityVerdict(String reference) {
         try {

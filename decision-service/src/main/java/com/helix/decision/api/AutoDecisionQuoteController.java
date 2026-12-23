@@ -16,7 +16,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * BDB week 3, lane b (H.7) — the INDICATIVE quote of the automated decision lane. A quote is recorded and never a
+ * Week 3, lane b (H.7) — the INDICATIVE quote of the automated decision lane. A quote is recorded and never a
  * credit decision; it writes nothing but its own row and its audit event.
  */
 @RestController

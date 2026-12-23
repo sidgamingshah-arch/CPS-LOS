@@ -188,14 +188,14 @@ public class CreditDecision {
     private Map<String, Object> pins;
 
     /**
-     * BDB H.4: the AUTOMATED decline this human route supersedes (an override or an appeal of it). The automated row is
+     * H.4: the AUTOMATED decline this human route supersedes (an override or an appeal of it). The automated row is
      * never edited: both rows are kept, this one names it. NULL on every other row.
      */
     @Column(name = "supersedes_decision_id")
     @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
     private Long supersedesDecisionId;
 
-    /** BDB H.4: the override / appeal ({@code auto_decision_reversals.id}) that routed this row. NULL otherwise. */
+    /** H.4: the override / appeal ({@code auto_decision_reversals.id}) that routed this row. NULL otherwise. */
     @Column(name = "auto_reversal_id")
     @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
     private Long autoReversalId;

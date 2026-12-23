@@ -34,7 +34,7 @@ import java.util.Set;
  * nothing is written. Gated by {@link ReportSourceGate} (REPORT_DATASET_BANKWIDE): portfolio-service calls as its
  * declared reader and narrows the rows to the human reader's scope itself.
  *
- * <p>BDB H.4: each automated-decision EVALUATION row states the OVERRIDE and APPEAL reversals recorded against its
+ * <p>H.4: each automated-decision EVALUATION row states the OVERRIDE and APPEAL reversals recorded against its
  * decision ({@code auto_decision_reversals}, keyed by the decision id: status, routed decision, requested time); a row
  * with no automated decision (a REFER, a SHADOW) has nothing to reverse ({@code reversible} false). The DECISIONS rows
  * carry {@code supersedesDecisionId} / {@code autoReversalId} and flag an AUTOMATED decline a later row supersedes, the
@@ -44,7 +44,7 @@ import java.util.Set;
 @RequestMapping("/api/report-sources")
 public class ReportSourceController {
 
-    static final String REVERSAL_BASIS = "auto_decision_reversals recorded against the automated decision (BDB H.4),"
+    static final String REVERSAL_BASIS = "auto_decision_reversals recorded against the automated decision (H.4),"
             + " oldest first; a ROUTE_FAILED reversal's route was refused, so the automated decline stands";
 
     private final CreditDecisionRepository decisions;

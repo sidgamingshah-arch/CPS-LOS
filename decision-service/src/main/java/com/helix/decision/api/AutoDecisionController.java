@@ -10,7 +10,7 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
- * BDB H.3 — the automated decision path's READS. There is deliberately no write here: an automated decision
+ * H.3 — the automated decision path's READS. There is deliberately no write here: an automated decision
  * happens only inside routing ({@code POST /api/decisions/{ref}/route}), under a dual-signed policy, and the
  * human decide endpoint is untouched. Replay re-evaluates a stored evaluation under its pinned pack version
  * and writes nothing.
@@ -28,7 +28,7 @@ public class AutoDecisionController {
     }
 
     /**
-     * BDB H.6: the impact preview of a candidate AUTO_DECISION_POLICY version over the decision memory's past cases
+     * H.6: the impact preview of a candidate AUTO_DECISION_POLICY version over the decision memory's past cases
      * (bank-wide). READ-ONLY. The model-risk signer records it ({@code POST /config/api/rulepacks/{id}/preview-ack})
      * before any version that decides anything can activate. The run is bounded by a time budget; a run it cut short
      * answers {@code truncated: true} with {@code casesEvaluated} / {@code casesNotEvaluated}, and config-service

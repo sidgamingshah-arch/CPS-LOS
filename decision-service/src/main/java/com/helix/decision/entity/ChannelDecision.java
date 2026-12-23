@@ -17,7 +17,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * BDB H.7: one channel's request for an instant decision (decision V99.8.210). APPEND-ONLY. Refs and codes only — never a
+ * H.7: one channel's request for an instant decision (decision V99.8.210). APPEND-ONLY. Refs and codes only — never a
  * name, an identifier or a free-text customer field — so it holds no personal data and needs no PersonalDataCatalog
  * entry. {@code internalOutcome} is the bank's (AUTO_DECLINE / AUTO_APPROVE / REFER / REPLAYED / OFF / BUSY / ERROR);
  * the channel is shown only {@code channelView}.

@@ -9,7 +9,7 @@ import org.springframework.web.bind.annotation.RestController;
 import java.util.Map;
 
 /**
- * TEST-ONLY (BDB H.5): makes the kill-switch read fail as an outage, so a suite can prove an unreadable
+ * TEST-ONLY (H.5): makes the kill-switch read fail as an outage, so a suite can prove an unreadable
  * AUTO_DECISION_CONTROL REFERs; and (week 3) refuses one override / appeal route after its workflow reopen. The endpoint does not exist unless {@code helix.auto-decision.control.test-fault-enabled}
  * is true (default false; scripts/run-all.sh enables it for the local stack only).
  */

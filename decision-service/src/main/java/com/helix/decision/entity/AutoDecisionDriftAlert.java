@@ -18,7 +18,7 @@ import java.time.Instant;
 import java.util.Map;
 
 /**
- * BDB H.5 — one drift alert: an automated lane's metric outside its pack's {@code driftThresholds} over a window.
+ * H.5 — one drift alert: an automated lane's metric outside its pack's {@code driftThresholds} over a window.
  * Append-only and idempotent on {@code dedupeKey} ({@code drift:<pack>:<scheme>:<metric>:<windowEnd>}): a window is
  * alerted once however often the sweep runs. The alert is a notice and an audit event; it changes nothing.
  */

@@ -16,7 +16,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Theme O (BDB week 4, lane c): the Arabic face a bilingual document's print page embeds under its nonce CSP
+ * Theme O (week 4, lane c): the Arabic face a bilingual document's print page embeds under its nonce CSP
  * ({@code font-src data:}). The files are the frontend's ONE vendored copy, put on the classpath under
  * {@code print-fonts/} by the decision-service pom with {@code fonts-manifest.json}; each is loaded once, its sha256
  * checked against the manifest, and its base64 cached. A missing or mismatched file makes a bilingual print 503
