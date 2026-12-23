@@ -42,8 +42,8 @@ public class IndividualIdentityPolicyValidator {
     }
 
     /**
-     * Theme P week 4: the screening block names an ACTIVE SCREENING domain that declares the name key (and the
-     * nationality key, when one is named) as identifiers entered with the request.
+     * Theme P week 4: the screening block names an ACTIVE SCREENING domain, marked {@code personScreening}, that declares
+     * the name key (and the nationality key, when one is named) as identifiers entered with the request.
      */
     private List<String> screeningDomainProblems(Map<?, ?> sc) {
         List<String> out = new ArrayList<>();
@@ -57,6 +57,11 @@ public class IndividualIdentityPolicyValidator {
         }
         if (!"SCREENING".equals(String.valueOf(d.get("landingConnector")))) {
             out.add(at + ", which does not land through the screening connector (landingConnector SCREENING)");
+        }
+        if (!Boolean.TRUE.equals(d.get("personScreening"))) {
+            // review d-privacy-2: only a person-screening domain is fenced from the hub's generic counterparty doors
+            out.add(at + ", which is not marked personScreening: true (a person is screened only through a domain the "
+                    + "counterparty's external-data doors cannot ask)");
         }
         List<String> keys = new ArrayList<>();
         keys.add(String.valueOf(sc.get("nameKey")));

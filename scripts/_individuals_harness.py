@@ -9,6 +9,7 @@ Shared fixtures for the Theme P week-4 suites (lane d):
                       every request verbatim; a path matching one of its fault patterns answers 503 instead, so a suite
                       can take ONE read away (the individuals policy, origination's structures, portfolio's door)
                       without taking the rest of the upstream down (the RBAC directory keeps answering).
+  seed_principal      a non-person principal (AI agent, or declared SERVICE) holding the roles a door needs.
   PrivateCounterparty a counterparty-service JVM of its own (OS-assigned port, its own HELIX_DATA_DIR) with every
                       *_SERVICE_URL pinned: to a FaultProxy where the suite asks, else to the shared stack's service.
                       It never binds 8080-8093 or 8101-8110. A boot failure raises (the suite records a FAIL).
@@ -188,3 +189,19 @@ def wait_until(pred, timeout=30, every=1.0):
             return True
         time.sleep(every)
     return pred()
+
+
+def seed_principal(key, display, roles, kind=None):
+    """A non-person principal that HOLDS a door's role (review d-testhonesty-1): an AI agent (the AI_AGENT role) or an
+    identity DECLARED SERVICE (payload.principalKind) with an ordinary dotted name. Its refusal can then only come from
+    the door's person rule, never from a missing role. Maker-checker, then every service's RBAC cache invalidated."""
+    import _knowledge_harness as K
+    payload = {"displayName": display, "roles": list(roles)}
+    if kind:
+        payload["principalKind"] = kind
+    st, rec = K.call("POST", "/config/api/masters/ACTOR_ROLE", {"recordKey": key, "jurisdiction": None, "payload": payload},
+                     actor="config.admin")
+    rec = K.must(st, rec, f"submit ACTOR_ROLE {key}")
+    K.must(*K.call("POST", f"/config/api/masters/records/{rec['id']}/approve", actor="config.checker"),
+           f"approve ACTOR_ROLE {key}")
+    K.invalidate_rbac()

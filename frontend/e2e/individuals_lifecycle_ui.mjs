@@ -10,11 +10,21 @@
  *   2. on KYC & CDD, "Sign off CDD / Verify KYC" is blocked and names the same reason before the click;
  *   3. "People named elsewhere" lists the key person OPEN; linking a registered person through it turns the row LINKED
  *      (the server's own answer) and adds the role to the People table;
+ *   3b. "Register this person" on a candidate row opens the register form with the candidate's name prefilled (no ID);
+ *      registering it opens the absorb form on the new reference ("Absorb into IND-…"), and absorbing turns the row
+ *      LINKED to that person, as the server says — review d-conformance-1;
  *   4. dismissing a candidate asks for a reason and keeps it listed as DISMISSED;
+ *   4b. with the policy's screening block approved and STUB_SCREENING_RT_PERSON pointed at the contract stub
+ *      (scripts/external_data_stub.py on an OS-assigned loopback port, approved by maker-checker; both restored on exit
+ *      and read back), "Screen person" on a key person's card asks for confirmation, the screening lands, and the
+ *      card's chip shows the server's state with its label and tone (CLEAR · "Clear" · ok) — review d-conformance-3;
  *   5. with FIELD_POLICY INDIVIDUAL authored to require nationality (restored on exit), the register form names the
  *      bank's label and keeps "Register person" disabled until it is given;
  *   6. no clear national ID or date of birth on the page.
  */
+import { spawn } from "node:child_process";
+import { createInterface } from "node:readline";
+import { fileURLToPath } from "node:url";
 import { BASE, launch, login, gw } from "./e2e_common.mjs";
 
 const MAKER = "master.maker", CHECKER = "master.checker";
@@ -40,7 +50,27 @@ const today = new Date().toISOString().slice(0, 10);
 
 const pol0 = must(await gw("GET", "/config/api/masters/INDIVIDUAL_IDENTITY_POLICY/DEFAULT"), "identity policy").payload;
 const fp0 = must(await gw("GET", "/config/api/masters/FIELD_POLICY/INDIVIDUAL"), "field policy").payload;
-let gateOn = false, fpChanged = false;
+const PROVIDER = "STUB_SCREENING_RT_PERSON";
+const prov0 = must(await gw("GET", `/config/api/masters/EXTERNAL_DATA_PROVIDER/${PROVIDER}`), "person-screening provider").payload;
+let gateOn = false, fpChanged = false, provChanged = false, stubProc = null;
+
+/** The contract stub on an OS-assigned port, answering the person domain with a clean result (the screening suite's
+ *  canned answer); resolves to its base URL. */
+function startStub() {
+  const scripts = fileURLToPath(new URL("../../scripts", import.meta.url));
+  const code = [
+    "import sys, time", `sys.path.insert(0, ${JSON.stringify(scripts)})`, "import external_data_stub as XS",
+    "XS.EXTRA['screening_rt_person'] = lambda subject, mode: {'screenedName': subject.get('personName') or 'Unknown',"
+      + " 'lists': ['UN', 'OFAC', 'EU', 'LOCAL'], 'matches': []}",
+    "s = XS.Stub()", "print(s.base, flush=True)", "while True: time.sleep(3600)",
+  ].join("\n");
+  stubProc = spawn("python3", ["-I", "-c", code], { stdio: ["ignore", "pipe", "inherit"] });
+  return new Promise((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error("the contract stub did not start")), 15000);
+    createInterface({ input: stubProc.stdout }).once("line", (l) => { clearTimeout(t); resolve(l.trim()); });
+    stubProc.once("exit", (c) => { clearTimeout(t); reject(new Error(`the contract stub exited (${c})`)); });
+  });
+}
 const { browser } = await launch();
 try {
   await approve("INDIVIDUAL_IDENTITY_POLICY", "DEFAULT", { ...structuredClone(pol0), kycSignOffGate: [{
@@ -56,7 +86,8 @@ try {
   must(await gw("PUT", `/counterparty/api/counterparties/${cp.id}/profile`, {
     incorporationDate: "2012-04-01", ownershipType: "PRIVATE", customerRiskCategory: "MEDIUM",
     keyPersons: [{ personType: "DIRECTOR", name: `Salman Faraj ${SUF}`, designation: "DIRECTOR" },
-      { personType: "DIRECTOR", name: `Huda Isa ${SUF}`, designation: "DIRECTOR" }],
+      { personType: "DIRECTOR", name: `Huda Isa ${SUF}`, designation: "DIRECTOR" },
+      { personType: "DIRECTOR", name: `Rashid Kamal ${SUF}`, designation: "DIRECTOR" }],
   }, "rm.user"), "profile");
   must(await gw("POST", `/counterparty/api/counterparties/${cp.id}/ubo`, {
     nodes: [{ key: "ROOT", name: cp.legalName, type: "ROOT", country: "BH", confidence: 1 },
@@ -142,6 +173,39 @@ try {
     srvExp.status === 200 && !!conn && /As owner or key person/.test(expText)
     && expText.includes(String(conn.basis ?? "").replace(/_/g, " ").toLowerCase()), `${srvExp.status} ${JSON.stringify(conn)} | ${expText.slice(0, 300)}`);
 
+  console.log("== 3b. registering a person from a candidate row, then absorbing it ==");
+  const row3 = cc.locator(`tr:has-text("Rashid Kamal ${SUF}")`);
+  await row3.waitFor({ timeout: 20000 });
+  await row3.locator('button:has-text("Register this person")').click();
+  const rstack = cc.locator(".individual-candidate-register");
+  await rstack.waitFor({ timeout: 10000 });
+  check("'Register this person' opens the register form, the candidate's name prefilled and no ID",
+    (await rstack.locator("input").first().inputValue()) === `Rashid Kamal ${SUF}`
+    && (await rstack.locator('input[autocomplete="off"]').inputValue()) === "", "");
+  await rstack.locator("select").first().selectOption("CPR");
+  clear.push(String(rand(100000000, 999999999)));
+  await rstack.locator('input[autocomplete="off"]').fill(clear[clear.length - 1]);
+  await rstack.locator('input[maxlength="2"]').nth(1).fill("BH");
+  await rstack.locator('button:has-text("Register person")').click();
+  const absorbBtn = cc.locator('.individual-absorb button:has-text("Absorb into")');
+  await absorbBtn.waitFor({ timeout: 15000 }).catch(() => null);
+  const newRef = /Absorb into (\S+)/.exec((await absorbBtn.innerText().catch(() => "")) || "")?.[1] ?? null;
+  const form3 = cc.locator(".individual-absorb");
+  const desig3 = form3.locator("select").nth(1);
+  if (await desig3.count()) {
+    if (!(await desig3.inputValue())) await desig3.selectOption("DIRECTOR");
+  }
+  if (newRef) await absorbBtn.click();
+  await cc.locator(`tr:has-text("Rashid Kamal ${SUF}") [data-status="LINKED"]`).waitFor({ timeout: 20000 }).catch(() => null);
+  const after3 = await gw("GET", `/counterparty/api/individuals/candidates?counterpartyId=${cp.id}`, undefined, "compliance.officer");
+  const srv3 = (after3.data?.candidates ?? []).find((c) => String(c.name).includes("Rashid Kamal"));
+  const reg3 = newRef ? await gw("GET", `/counterparty/api/individuals/${encodeURIComponent(newRef)}`, undefined, "compliance.officer") : null;
+  check("...registered, the absorb form opens on the new reference, and absorbing turns the row LINKED to it (server)",
+    !!newRef && srv3?.state === "LINKED" && srv3?.individualRef === newRef && reg3?.status === 200
+    && reg3.data?.fullName === `Rashid Kamal ${SUF}`
+    && (await cc.locator(`tr:has-text("Rashid Kamal ${SUF}") [data-status="LINKED"]`).count()) === 1,
+    `${newRef} ${JSON.stringify(srv3)}`);
+
   console.log("== 4. dismissing a candidate ==");
   const row2 = cc.locator(`tr:has-text("Huda Isa ${SUF}")`);
   await row2.locator('button:has-text("Dismiss")').click();
@@ -155,6 +219,58 @@ try {
   check("the candidate is kept as DISMISSED with its reason",
     (await cc.locator(`tr:has-text("Huda Isa ${SUF}") [data-status="DISMISSED"]`).count()) === 1
     && (await cc.locator(`tr:has-text("Huda Isa ${SUF}")`).innerText()).includes("Not a person the bank must register"), "");
+
+  console.log("== 4b. screening a person: the chip is the server's state ==");
+  const stubBase = await startStub();
+  await approve("INDIVIDUAL_IDENTITY_POLICY", "DEFAULT", { ...structuredClone(pol0), kycSignOffGate: [{
+    jurisdictions: ["BH-CBB"], appliesTo: "NEW_COUNTERPARTIES", effectiveFrom: today, roles: ["UBO", "GUARANTOR"],
+    requireUboCoverage: true }], screening: { domain: "SCREENING_RT_PERSON", nameKey: "personName",
+    nationalityKey: "nationality", validForDays: 365 } });
+  await approve("EXTERNAL_DATA_PROVIDER", PROVIDER, { ...structuredClone(prov0), baseUrl: `${stubBase}/pscrui`,
+    host: "127.0.0.1", licenceReference: "SUITE-LIC-PSCRUI", coverage: "Global lists (suite)", approved: true });
+  provChanged = true;
+  // the domain's personName pattern takes letters only: a person whose name carries no run digits
+  const TAG = SUF.replace(/\d/g, (d) => "abcdefghij"[Number(d)]);
+  clear.push(String(rand(100000000, 999999999)));
+  dobs.push(`19${rand(50, 79)}-0${rand(1, 9)}-1${rand(0, 9)}`);
+  const sp = must(await gw("POST", "/counterparty/api/individuals", { fullName: `Yusuf Hamdan${TAG}`, idType: "CPR",
+    issuingCountry: "BH", nationalId: clear.at(-1), nationality: "BH", dateOfBirth: dobs.at(-1), idExpiry: "2034-03-31" }, "rm.user"),
+  "register the person to screen");
+  must(await gw("POST", `/counterparty/api/counterparties/${cp.id}/individuals`, { individualRef: sp.reference,
+    role: "KEY_PERSON", designation: "DIRECTOR" }, "rm.user"), "link the person to screen");
+  await sleep(1000);
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await tab("People");
+  const kpRow = page.locator(`tr:has-text("${sp.reference}")`).first();
+  await kpRow.waitFor({ timeout: 20000 });
+  await kpRow.locator('button:has-text("ID&V")').click();
+  const scard = page.locator(".card", { has: page.locator(`h3:text-is("Screening · ${sp.reference}")`) }).first();
+  await scard.waitFor({ timeout: 20000 });
+  check("before: the chip says not screened (NONE)", (await scard.locator('.status-chip[data-status="NONE"]').count()) === 1,
+    await scard.innerText());
+  await scard.locator('button:has-text("Screen person")').click();
+  const sdlg = page.locator('[role="dialog"]');
+  await sdlg.waitFor({ timeout: 10000 });
+  check("'Screen person' asks for confirmation, saying the date of birth is never sent",
+    /date of birth is never sent/i.test(await sdlg.innerText()), "");
+  await sdlg.locator('button:has-text("Screen")').last().click();
+  await scard.locator('.status-chip[data-status="CLEAR"]').waitFor({ timeout: 30000 }).catch(() => null);
+  const srvScr = await gw("GET", `/counterparty/api/individuals/${encodeURIComponent(sp.reference)}/screening?counterpartyId=${cp.id}`,
+    undefined, "compliance.officer");
+  const chip = scard.locator('.status-chip[data-status]').first();
+  const chipState = await chip.getAttribute("data-status").catch(() => null);
+  const chipClass = (await chip.getAttribute("class").catch(() => "")) ?? "";
+  const chipText = (await chip.innerText().catch(() => "")).trim();
+  check("the screening landed: the chip is the server's state with its label and tone (CLEAR · Clear · ok)",
+    srvScr.status === 200 && srvScr.data?.screening?.state === "CLEAR" && chipState === "CLEAR"
+    && /\bok\b/.test(chipClass) && chipText === "Clear",
+    `${srvScr.status} ${srvScr.data?.screening?.state} | ${chipState} | ${chipClass} | ${chipText}`);
+  check("...the card lists the recorded screening, asked on a masked subject",
+    srvScr.data?.screenings?.length === 1 && (await scard.innerText()).includes(String(srvScr.data.screenings[0].subjectMasked ?? "\u0000")),
+    JSON.stringify(srvScr.data?.screenings?.[0] ?? null).slice(0, 200));
+  const sbody = await page.locator("body").innerText();
+  check("...no clear national ID or date of birth on the page", !clear.some((c) => sbody.includes(c))
+    && !dobs.some((d) => sbody.includes(d)), "");
 
   console.log("== 5. FIELD_POLICY INDIVIDUAL on the register form ==");
   const fp = structuredClone(fp0);
@@ -216,6 +332,8 @@ try {
   // the register form under this suite's rule (individuals_ui did, once, right after this suite)
   if (fpChanged) await sleep(6500);
   if (gateOn) await restore("INDIVIDUAL_IDENTITY_POLICY", "DEFAULT", pol0, "the individuals policy");
+  if (provChanged) await restore("EXTERNAL_DATA_PROVIDER", PROVIDER, prov0, "the person-screening stub provider");
+  if (stubProc) stubProc.kill();
   await browser.close();
 }
 console.log(`\nindividuals_lifecycle_ui: ${pass} passed, ${fail} failed`);

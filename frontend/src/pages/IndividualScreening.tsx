@@ -76,6 +76,7 @@ export default function IndividualScreening({ cpId, person, policy, policyRead, 
     { key: "id", header: "Screening", render: (r) => <span className="ref">#{r.id}</span> },
     { key: "result", header: "Result", render: (r) => <span className="stack"><span>{r.result === "CLEAR" ? "No hit" : `${r.matchCount} hit(s)`}</span>
       {r.outcome === "REPEATED_CURRENT" && <span className="muted small">the provider repeated the current record</span>}
+      {r.outcome === "ADOPTED_CURRENT" && <span className="muted small">the provider repeated the record an earlier, refused screening of this person landed</span>}
       {r.identityUnchanged === false && <span className="small">⚠ the identity was corrected since</span>}</span> },
     { key: "providerCode", header: "Provider", render: (r) => <span className="stack"><span>{r.providerCode ?? "—"}</span>
       <span className="muted small">asked on {r.subjectMasked ?? "—"}</span></span> },

@@ -296,6 +296,9 @@ public class ExternalDataViews {
             // Theme U: a jurisdiction-scoped domain (a country's registry, bureau, eKYC) is shown only for its own
             // jurisdiction's counterparties; an unscoped domain for every counterparty, as before.
             if (!d.serves(cp.getJurisdiction())) continue;
+            // Theme P (review d-privacy-2): a person-screening domain is asked only through the individuals screening
+            // door, so the counterparty's panel never offers it
+            if (d.personScreening()) continue;
             Map<String, Object> m = new LinkedHashMap<>();
             m.put("domain", d.code());
             m.put("label", d.label());

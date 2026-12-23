@@ -8,15 +8,19 @@ config-service and portfolio-service go through fault proxies:
   1. exposure: two IN-RBI counterparties with deals booked in INR and USD; a person who guarantees ONE application of
      the first and is a key person of the second reads two groups — GUARANTOR (that application only, INR) and
      CONNECTED (the second's book, USD) — never added together, each figure equal to portfolio's own exposure record;
-     a guarantor of the whole relationship reads the counterparty's whole book; no role = no group, no portfolio read;
-     X-Actor 400, an RM 403, a SERVICE principal 403; a person on the portfolio door 403 and a SERVICE outside its
-     callers 403; a malformed reporting currency 400; portfolio unreadable (private boot) 502
-     INDIVIDUAL_EXPOSURE_UNAVAILABLE; the read audited; exposures byte-identical;
+     a guarantor of the whole relationship reads the counterparty's whole book; a person guaranteeing one application
+     AND the whole relationship reads that application once (exposureCount 2, total = the two EADs); no role = no group,
+     no portfolio read; X-Actor 400, an RM 403, a SERVICE principal, an AI agent and a declared-SERVICE identity holding
+     CREDIT_OFFICER 403 naming the kind; a person on the portfolio door 403 and a SERVICE outside its callers 403; a
+     malformed reporting currency 400; portfolio unreadable (private boot) 502 INDIVIDUAL_EXPOSURE_UNAVAILABLE; the read
+     audited with no figure on the trail; exposures byte-identical;
   2. the ID-expiry sweep: OFF as shipped (NOT_CONFIGURED, nothing recorded); a malformed idExpiryReminders block 400 at
      submit; ON (30 days): one INDIVIDUAL_ID_EXPIRING and one INDIVIDUAL_ID_EXPIRED, none for an ID far from expiry or a
      person linked only to a CLOSED counterparty; run twice, still one each; a corrected expiry is a new notice; the
-     vars are exactly the declared ones with the masked ID only, the RM of record addressed; the person rows and the
-     counterparty masters byte-identical; the policy unreadable (private boot) makes the run FAILED, nothing sent;
+     vars are exactly the declared ones with the masked ID only, the RM of record addressed; the person rows (their ID&V
+     state included) and every ID&V check history — two of the people hold a VERIFIED check — byte-identical after
+     every run, and the counterparty masters too; the policy unreadable (private boot) makes the run FAILED, nothing
+     sent;
   3. no clear national ID, date of birth or ID expiry in any new response, refusal, notice or audit trail read.
 On exit the suite restores the identity policy exactly as it found it.
 """
@@ -42,6 +46,8 @@ DOOR = "/api/portfolio/exposures/connected"
 TODAY = datetime.datetime.now(datetime.timezone.utc).date()
 NEW = []
 CLEAR = []
+AI_AGENT = f"ai.exposure.{SUF}"          # an AI agent holding CREDIT_OFFICER (review d-testhonesty-1)
+DECLARED = f"exposure.batch.{SUF}"     # an ordinary dotted name DECLARED SERVICE, holding CREDIT_OFFICER
 VARS = {"individualRef", "roleText", "idType", "nationalIdMasked", "state", "daysBefore", "counterpartyRef",
         "counterpartyName"}
 
@@ -148,11 +154,28 @@ def sweep_now(actor="compliance.officer"):
 
 
 def person_row(ref):
+    # the ID&V block is KEPT (review d-testhonesty-4): the sweep writes no check and moves no state
     st, b = call("GET", f"{IND}/{ref}", actor="compliance.officer", new=False)
     b = dict(b or {})
-    for k in ("idv", "updatedAt"):
-        b.pop(k, None)
+    b.pop("updatedAt", None)
     return canon(b)
+
+
+def idv_row(ref):
+    """The person's whole ID&V check history, as the person door reads it."""
+    st, b = call("GET", f"{IND}/{ref}/idv", actor="compliance.officer", new=False)
+    return canon(must(st, b, f"ID&V history {ref}"))
+
+
+def verify_person(ref):
+    import base64
+    body = {"subjectType": "Individual", "subjectRef": ref, "filename": "cpr_card.txt", "contentType": "text/plain",
+            "contentBase64": base64.b64encode(f"CPR card for {ref}, front and back seen".encode()).decode()}
+    doc = must(*call("POST", "/counterparty/api/documents", body, actor="analyst.user", new=False), f"ID document {ref}")
+    c = must(*call("POST", f"{IND}/{ref}/idv/manual", {"documentId": doc["id"], "documentKind": "ID_CARD"},
+                   actor="analyst.user", new=False), f"manual check {ref}")
+    must(*call("POST", f"{IND}/{ref}/idv/{c['id']}/verify", {"reason": "CPR card seen against the original"},
+               actor="compliance.officer", new=False), f"verify {ref}")
 
 
 def master_snap(cp):
@@ -206,6 +229,16 @@ def exposure(state):
           st == 200 and g2.get("key") == "GUARANTOR" and sorted(e["applicationReference"] for e in g2.get("exposures", []))
           == sorted([a1, a2]) and abs((g2.get("totalEad") or -1) - round(e_a1["ead"] + e_a2["ead"], 2)) < 0.02,
           json.dumps(r2)[:400])
+    # review d-testhonesty-8: one person reaching a1 through BOTH lists of the GUARANTOR group
+    pb = register(person("Both Ways Guarantor", day(900)))
+    link(cp_a, pb, "GUARANTOR", applicationRef=a1)
+    link(cp_a, pb, "GUARANTOR")
+    st, rb = read(pb)
+    gb = next((x for x in (rb or {}).get("groups") or [] if x.get("key") == "GUARANTOR"), {})
+    apps = [e.get("applicationReference") for e in gb.get("exposures") or []]
+    check("a guarantor of a1 AND of the whole relationship: a1 counted once (exposureCount 2, total = ead(a1) + ead(a2))",
+          st == 200 and apps.count(a1) == 1 and sorted(apps) == sorted([a1, a2]) and gb.get("exposureCount") == 2
+          and abs((gb.get("totalEad") or -1) - round(e_a1["ead"] + e_a2["ead"], 2)) < 0.02, json.dumps(rb)[:500])
     p3 = register(person("No Role Person", day(900)))
     st, r3 = read(p3)
     check("a person with no active role: no group, nothing read from portfolio", st == 200 and r3.get("groups") == []
@@ -222,7 +255,12 @@ def exposure(state):
     st, b = read(p, actor="rm.user")
     check("an RM (no individual-exposure-read) -> 403", st == 403, f"{st} {msg(b)[:200]}")
     st, b = read(p, actor="system.suite")
-    check("a SERVICE principal -> 403", st == 403, f"{st} {msg(b)[:200]}")
+    check("a SERVICE principal -> 403 naming its kind", st == 403 and "resolves as a SERVICE principal" in msg(b),
+          f"{st} {msg(b)[:200]}")
+    for who, kind in ((AI_AGENT, "AI_AGENT"), (DECLARED, "SERVICE")):
+        st, b = read(p, actor=who)
+        check(f"a {kind} principal HOLDING CREDIT_OFFICER -> 403 naming its kind (the person rule, not a role)",
+              st == 403 and f"resolves as a {kind} principal" in msg(b), f"{st} {msg(b)[:200]}")
     for who in ("compliance.officer", "credit.officer"):
         st, b = call("POST", f"/portfolio{DOOR}", {"groups": [{"key": "X", "counterpartyRefs": [cp_a["reference"]]}]},
                      actor=who)
@@ -234,6 +272,13 @@ def exposure(state):
     NEW.append(json.dumps(ev, default=str))
     check("every read is audited INDIVIDUAL_EXPOSURE_READ naming the reader", len(ev) >= 2
           and any(e.get("actor") == "credit.officer" for e in ev), json.dumps(ev)[:300])
+    figure_keys = {"ead", "totalEad", "eadByCurrency", "amount", "exposures", "totals"}
+    every = ev + [e for r_ in (p2, pb) for e in K.audit("counterparty", "Individual", r_)
+                  if e.get("eventType") == "INDIVIDUAL_EXPOSURE_READ"]
+    check("...and no INDIVIDUAL_EXPOSURE_READ detail carries a figure (no ead / totalEad / eadByCurrency / amount key)",
+          every and not any(figure_keys & set((e.get("detail") or {}).keys()) for e in every)
+          and not any(str(round(e_a1["ead"], 2)) in json.dumps(e.get("detail")) for e in every),
+          json.dumps([e.get("detail") for e in every])[:400])
     check("exposures of record byte-identical after every read", all_exposures() == ex_before, "")
     check("limit-service's view of both counterparties byte-identical after every read", limits_view() == lim_before, "")
     state["cp_a"] = cp_a
@@ -259,7 +304,19 @@ def expiry(state):
     link(cp_x, closed_only, "KEY_PERSON", designation="DIRECTOR")
     must(*call("POST", f"{CP}/{cp_x['id']}/close", {"reason": "lane d e2e: relationship exited"},
                actor="rm.user", new=False), "close counterparty X")
+    # review d-testhonesty-4: two people hold a VERIFIED check, so a sweep that expired or rewrote checks would show
+    for ref in (soon, far):
+        verify_person(ref)
     rows_before = {r: person_row(r) for r in (soon, gone, far, closed_only)}
+    idv_before = {r: idv_row(r) for r in (soon, gone, far, closed_only)}
+    check("non-vacuity: the snapshots hold the two VERIFIED checks",
+          all('"VERIFIED"' in rows_before[r] and '"VERIFIED"' in idv_before[r] for r in (soon, far)), "")
+
+    def unmoved(when):
+        check(f"{when}: every person row (ID&V state included) and every ID&V check history byte-identical",
+              all(person_row(r) == rows_before[r] for r in rows_before)
+              and all(idv_row(r) == idv_before[r] for r in idv_before),
+              str([r for r in rows_before if person_row(r) != rows_before[r] or idv_row(r) != idv_before[r]]))
     masters_before = {c["id"]: master_snap(c) for c in (cp_e, cp_x)}
 
     st, b = sweep_now()
@@ -268,6 +325,7 @@ def expiry(state):
           st == 200 and b.get("outcome") == "RAN" and res.get("state") == "NOT_CONFIGURED"
           and res.get("noticesRecorded") == 0, json.dumps(b)[:300])
     check("...no notice for any of the suite's people", all(not notices(r) for r in (soon, gone, far, closed_only)), "")
+    unmoved("after the OFF run")
     st, b = call("POST", SWEEP, actor="system.suite")
     check("run-now is a named person's act (a SERVICE principal 403)", st == 403, f"{st} {msg(b)[:200]}")
     for why, block in (("daysBefore 0", {"daysBefore": 0}), ("daysBefore 366", {"daysBefore": 366}),
@@ -287,6 +345,7 @@ def expiry(state):
     res = b.get("result") or {}
     check("ON: the run RAN, CONFIGURED, 30 days", st == 200 and b.get("outcome") == "RAN"
           and res.get("state") == "CONFIGURED" and res.get("daysBefore") == 30, json.dumps(b)[:300])
+    unmoved("after the first ON run")
     n_soon, n_gone = notices(soon), notices(gone)
     check("one INDIVIDUAL_ID_EXPIRING for the ID expiring in 10 days (two roles on one counterparty: one notice)",
           len(n_soon) == 1 and n_soon[0].get("eventType") == "INDIVIDUAL_ID_EXPIRING", json.dumps(n_soon)[:400])
@@ -309,12 +368,16 @@ def expiry(state):
     check("run again: still exactly one notice each (already held)", st == 200 and len(notices(soon)) == 1
           and len(notices(gone)) == 1 and (b.get("result") or {}).get("noticesRecorded") == 0
           and (b.get("result") or {}).get("noticesAlreadyHeld", 0) >= 2, json.dumps(b.get("result"))[:300])
+    unmoved("after the second ON run")
     exp2 = day(20)
     CLEAR.append(exp2)
     must(*call("PUT", f"{IND}/{soon}", {"idExpiry": exp2, "reason": "Expiry mis-keyed at registration"}, new=False),
          "correct the expiry")
+    # the correction itself moves the person (and makes the verified check STALE): snapshot again, then run
     rows_before[soon] = person_row(soon)
+    idv_before[soon] = idv_row(soon)
     sweep_now()
+    unmoved("after the run following the correction")
     check("a corrected expiry is a new notice (two rows, distinct dedupe keys)",
           len(notices(soon)) == 2 and len({n.get("dedupeKey") for n in notices(soon)}) == 2, json.dumps(notices(soon))[:400])
     check("the person rows are byte-identical after every run (the sweep moves nothing)",
@@ -399,6 +462,8 @@ def main():
     print(f"== e2e_individuals_exposure_expiry: Theme P week 4 — exposure and ID-expiry reminders (gateway {K.GW}) ==")
     state = {}
     try:
+        IH.seed_principal(AI_AGENT, "Exposure agent (regression)", ["AI_AGENT", "CREDIT_OFFICER"])
+        IH.seed_principal(DECLARED, "Exposure batch identity (regression)", ["CREDIT_OFFICER"], kind="SERVICE")
         exposure(state)
         expiry(state)
         private(state)

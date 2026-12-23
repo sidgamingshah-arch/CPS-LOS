@@ -65,11 +65,18 @@ function share(r: any) {
   return <span className="stack"><span>{(Number(r.uboEffectiveOwnership) * 100).toFixed(2)}%</span><DeterministicBadge label="UBO GRAPH" /></span>;
 }
 
-function RegisterForm({ policy, onDone, onLink }: { policy: any; onDone: (ref: string) => void; onLink: (ref: string) => void }) {
+/**
+ * The register door's form. From a "People named elsewhere" row (`initialName` and `linkWord` set, review
+ * d-conformance-1) the candidate's name is prefilled, shown and editable, never an ID; a registration, or the 409 naming
+ * the reference the identity is already held under, then leads to absorbing that reference into the candidate.
+ */
+function RegisterForm({ policy, onDone, onLink, initialName, linkWord = "Link" }: {
+  policy: any; onDone: (ref: string) => void; onLink: (ref: string) => void; initialName?: string; linkWord?: string;
+}) {
   const { actor } = useApp();
   const { run, busy, refusal } = useAction();
   const types: any[] = policy?.idTypes ?? [];
-  const [f, setF] = useState<Record<string, string>>({ idType: "", issuingCountry: "" });
+  const [f, setF] = useState<Record<string, string>>({ idType: "", issuingCountry: "", ...(initialName ? { fullName: initialName } : {}) });
   const [dup, setDup] = useState<string | null>(null);
   const set = (k: string) => (e: any) => setF({ ...f, [k]: typeof e === "string" ? e : e.target.value });
   const type = types.find((t) => t.code === f.idType);
@@ -111,8 +118,8 @@ function RegisterForm({ policy, onDone, onLink }: { policy: any; onDone: (ref: s
       </div>
       {dup && (
         <Notice kind="warn" title="This person is already registered">
-          <span className="row">One identity is one record: link {dup} instead.
-            <Button size="sm" onClick={() => onLink(dup)}>Link {dup}</Button></span>
+          <span className="row">One identity is one record: {linkWord.toLowerCase()} {dup} instead.
+            <Button size="sm" onClick={() => onLink(dup)}>{linkWord} {dup}</Button></span>
         </Notice>
       )}
       {refusal && <RefusalNotice message={refusal} />}
@@ -328,7 +335,9 @@ export default function IndividualsPanel({ cpId }: { cpId: number }) {
         </div>
       </Card>
       <KycPeopleReadinessCard readiness={readiness} />
-      <IndividualCandidates cpId={cpId} onLinked={changed} readCount={candidatesRead} />
+      <IndividualCandidates cpId={cpId} onLinked={changed} readCount={candidatesRead}
+        renderRegister={(name, onRegistered) => <RegisterForm policy={policy} initialName={name} linkWord="Absorb into"
+          onDone={onRegistered} onLink={onRegistered} />} />
       {/* keyed by person: another person's card starts empty (no file, kind, stored document or refusal carried over) */}
       {selected && <IdvHistory key={selected.individualRef ?? selected.reference} cpId={cpId} person={selected} policy={policy} onChange={changed} />}
       {selected && <IndividualScreening key={`scr-${selected.individualRef ?? selected.reference}`} cpId={cpId} person={selected} policy={policy}

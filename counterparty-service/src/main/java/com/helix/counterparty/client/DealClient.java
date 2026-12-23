@@ -45,8 +45,12 @@ public class DealClient {
     /**
      * @param available false when origination-service could not be read (NOT "the obligor has no
      *                  deals" — that is {@code available=true} with an empty list)
+     * @param reason    when not available, the upstream's own reason ({@code UpstreamErrors.reason}); else null
      */
-    public record Book(boolean available, List<DealView> deals) {
+    public record Book(boolean available, List<DealView> deals, String reason) {
+        public Book(boolean available, List<DealView> deals) {
+            this(available, deals, null);
+        }
     }
 
     /** Theme P (week 4): one participant of a deal's specialised structure (origination's {@code DealParticipant}). */
@@ -95,7 +99,7 @@ public class DealClient {
             log.warn("origination-service deal book unavailable for {} ({}) — segment reclassification "
                     + "approval will be refused rather than leaving deals unflagged",
                     counterpartyRef, e.getMessage());
-            return new Book(false, List.of());
+            return new Book(false, List.of(), com.helix.common.web.UpstreamErrors.reason("origination-service", e));
         }
     }
 }

@@ -149,9 +149,15 @@ public class ExternalDataHub {
 
     /** Fetch and LAND a counterparty-owned domain (MCA, CIBIL, CRILC, LITIGATION, RATING, NEWS). */
     public Map<String, Object> fetch(Long counterpartyId, String domainRaw, FetchRequest req, String actor) {
+        return fetch(counterpartyId, domainRaw, req, actor, false);
+    }
+
+    private Map<String, Object> fetch(Long counterpartyId, String domainRaw, FetchRequest req, String actor,
+                                      boolean personDoor) {
         String who = requirePerson(actor, "fetching external data");
         directory.require(who, ProtectedAction.EXTERNAL_DATA_FETCH);
         Spec domain = domain(domainRaw);
+        personScreeningFence(domain, personDoor);
         if (domain.owner() != ExternalData.Owner.COUNTERPARTY) {
             throw ApiException.badRequest("EXTERNAL_DATA_OWNED_ELSEWHERE: " + domain.label() + " lands in origination-service"
                     + " beside the spread — fetch it with POST /origination/api/external-data/counterparties/{ref}/"
@@ -204,6 +210,22 @@ public class ExternalDataHub {
      */
     public Map<String, Object> realtimeScreening(Long counterpartyId, String domainRaw, String providerCode,
                                                  String applicationRef, Map<String, String> identifiers, String actor) {
+        return realtimeScreening(counterpartyId, domainRaw, providerCode, applicationRef, identifiers, actor, false);
+    }
+
+    /**
+     * Theme P: the individuals screening door's own entry (IndividualScreeningService ONLY — no controller maps it). The
+     * same real-time screening, for a {@code personScreening} domain; every hub rule applies unchanged. Any other domain
+     * is refused here, so a person is never screened through a domain the generic doors could also reach.
+     */
+    public Map<String, Object> realtimeScreeningOfPerson(Long counterpartyId, String domainRaw, String providerCode,
+                                                         Map<String, String> identifiers, String actor) {
+        return realtimeScreening(counterpartyId, domainRaw, providerCode, null, identifiers, actor, true);
+    }
+
+    private Map<String, Object> realtimeScreening(Long counterpartyId, String domainRaw, String providerCode,
+                                                  String applicationRef, Map<String, String> identifiers, String actor,
+                                                  boolean personDoor) {
         String who = requirePerson(actor, "requesting real-time screening");
         directory.require(who, ProtectedAction.EXTERNAL_DATA_FETCH);
         Spec d = domain(domainRaw == null || domainRaw.isBlank() ? "SCREENING_RT" : domainRaw);
@@ -211,11 +233,18 @@ public class ExternalDataHub {
             throw ApiException.badRequest("EXTERNAL_DATA_NOT_SCREENING: " + d.label() + " does not land through the screening"
                     + " connector; real-time screening asks a domain whose landingConnector is SCREENING");
         }
+        personScreeningFence(d, personDoor);
+        if (personDoor && !d.personScreening()) {
+            throw ApiException.conflict("EXTERNAL_DATA_NOT_PERSON_SCREENING: " + d.label() + " is not a person-screening "
+                    + "domain (personScreening), so the hub's generic doors can reach it too; a person is screened only "
+                    + "through a domain they cannot. Nothing was sent");
+        }
         Counterparty cp = counterparties.findById(counterpartyId)
                 .orElseThrow(() -> ApiException.notFound("No counterparty " + counterpartyId));
         Map<String, Object> out;
         try {
-            out = fetch(counterpartyId, d.code(), new FetchRequest(providerCode, true, applicationRef, null, null, identifiers), who);
+            out = fetch(counterpartyId, d.code(), new FetchRequest(providerCode, true, applicationRef, null, null, identifiers),
+                    who, personDoor);
         } catch (ApiException e) {
             if (e.getStatus() == HttpStatus.CONFLICT || e.getStatus() == HttpStatus.BAD_GATEWAY) {
                 screeningNotPerformed(cp, d, who, e.getMessage());
@@ -241,6 +270,20 @@ public class ExternalDataHub {
         }
         out.put("screening", sc);
         return out;
+    }
+
+    /**
+     * Theme P (review d-privacy-2): a person-screening domain sends a name typed for a registered person, so the generic
+     * counterparty doors (fetch, real-time screening) never ask it — only the individuals screening door, which checks the
+     * person, their active role on the counterparty, the lock and the attribution. Refused 409 before anything is sent or
+     * written; every other domain passes unchanged.
+     */
+    private static void personScreeningFence(Spec d, boolean personDoor) {
+        if (d.personScreening() && !personDoor) {
+            throw ApiException.conflict("EXTERNAL_DATA_PERSON_SCREENING_DOOR: " + d.label() + " screens a registered person; "
+                    + "ask it through POST /counterparty/api/individuals/{ref}/screening (a person linked to the "
+                    + "counterparty), never the counterparty's external-data doors. Nothing was sent");
+        }
     }
 
     private void screeningNotPerformed(Counterparty cp, Spec d, String who, String reason) {
