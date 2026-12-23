@@ -1,0 +1,5 @@
+[
+  {"type": "ACTION_ROLE", "key": "charge-waiver-propose", "reason": "U2 lane e: written by MasterSeeder's ProtectedAction loop for CHARGE_WAIVER_PROPOSE; ActorDirectory reads it to gate who may propose a charge waiver (RM, RM_HEAD, CREDIT_OFFICER, CREDIT_HEAD)."},
+  {"type": "ACTION_ROLE", "key": "charge-waiver-approve", "reason": "U2 lane e: written by MasterSeeder's ProtectedAction loop for CHARGE_WAIVER_APPROVE; ActorDirectory reads it to gate who may approve or reject a charge waiver (CREDIT_OFFICER, CREDIT_HEAD)."},
+  {"type": "DOC_CLAUSE_TEXT", "key": "en:charges_schedule", "reason": "U2 lane e: the optional English charges clause, ACTIVE and illustrative; read only by a DOC_TEMPLATE_MASTER that names charges_schedule, and no shipped template does."}
+]
