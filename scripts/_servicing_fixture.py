@@ -18,7 +18,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from decimal import Decimal, ROUND_HALF_UP, getcontext
-from datetime import date
+from datetime import date, datetime, timezone
 
 GW = "http://localhost:8080"
 getcontext().prec = 34          # DECIMAL128's 34 digits, as the engine computes
@@ -272,6 +272,12 @@ def minor_units(ccy):
 
 def q(v, minor):
     return v.quantize(Decimal(1).scaleb(-minor), rounding=ROUND_HALF_UP)
+
+
+def utc_today():
+    """The server's today: every servicing bound (first due, maturity, interestFrom, a quote's date) is on the UTC
+    date, so a host ahead of or behind UTC must not compute its dates from its own local date."""
+    return datetime.now(timezone.utc).date()
 
 
 def add_months(d, n):

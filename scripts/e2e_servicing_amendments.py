@@ -60,12 +60,13 @@ import uuid
 from datetime import date, timedelta
 from decimal import Decimal
 
-from _servicing_fixture import (Suite, add_months, build_deal, call, msg, policy, q, repay, set_policy, snapshot)
+from _servicing_fixture import (Suite, add_months, build_deal, call, msg, policy, q, repay, set_policy, snapshot,
+                                utc_today)
 import json
 
 S = Suite("e2e_servicing_amendments")
 SV = "/decision/api/servicing"
-TODAY = date.today()
+TODAY = utc_today()          # the server's day: every bound and quote date is on the UTC date
 RANK = {"RM_HEAD": 1, "CREDIT_OFFICER": 2, "CREDIT_COMMITTEE": 3, "CRO": 3, "BOARD_COMMITTEE": 4}
 
 

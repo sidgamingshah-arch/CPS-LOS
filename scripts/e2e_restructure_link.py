@@ -27,10 +27,10 @@ repaid by an ordinary repayment (nothing is transferred).
 import copy
 import json
 import threading
-from datetime import date, timedelta
+from datetime import timedelta
 
 from _servicing_fixture import (Suite, add_months, build_deal, call, cancel_deltas, drawdown, limit_nodes, msg, policy,
-                               repay, set_policy, snapshot, SPREAD)
+                               repay, set_policy, snapshot, utc_today, SPREAD)
 
 S = Suite("e2e_restructure_link")
 SV = "/decision/api/servicing"
@@ -203,7 +203,7 @@ drawdown(S, OLDS["ref"], OLDS["fref"], 4_000_000, "OLDS drawdown")
 CPS_ = call("GET", f"{OR}/applications/{OLDS['ref']}")[1]
 NEWS = new_app(CPS_)
 st, v = call("POST", f"{SV}/{OLDS['ref']}/facilities/{OLDS['fref']}/schedules",
-             {"method": "EMI", "frequency": "MONTHLY", "firstDueDate": add_months(date.today(), 1).isoformat(),
+             {"method": "EMI", "frequency": "MONTHLY", "firstDueDate": add_months(utc_today(), 1).isoformat(),
               "tenorMonths": 24}, actor="loan.ops")
 v = S.must(st, v, "OLDS schedule propose")
 S.must(*call("POST", f"{SV}/schedules/{v['id']}/confirm", actor="loan.checker"), "OLDS schedule confirm")
@@ -213,7 +213,7 @@ on["settlement"]["enabled"] = True
 set_policy(S, on, "enable SETTLEMENT for the linked-settlement check")
 try:
     sq = S.must(*call("POST", f"{SV}/{OLDS['ref']}/facilities/{OLDS['fref']}/settlement-quotes",
-                      {"settlementDate": (date.today() + timedelta(days=2)).isoformat()}, actor="loan.ops"), "OLDS quote")
+                      {"settlementDate": (utc_today() + timedelta(days=2)).isoformat()}, actor="loan.ops"), "OLDS quote")
     S.check("precondition: the quote accrues interest to waive", float(sq["accruedInterest"]) > 0, sq)
     sa = S.must(*call("POST", f"{SV}/{OLDS['ref']}/facilities/{OLDS['fref']}/amendments",
                       {"type": "SETTLEMENT", "reasonCode": "AR_SETTLEMENT", "reason": "settlement before the take-out",

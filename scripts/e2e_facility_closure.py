@@ -33,10 +33,9 @@ Theme Q A2 (BDB week 4, lane a): facility closure for reason REPAID — e2e thro
 import threading
 import time
 import uuid
-from datetime import date
 
 from _servicing_fixture import (Suite, add_months, build_deal, call, cancel_deltas, drawdown, limit_nodes, msg, repay,
-                                snapshot)
+                                snapshot, utc_today)
 
 S = Suite("e2e_facility_closure")
 SV = "/decision/api/servicing"
@@ -182,7 +181,7 @@ S.check("a drawdown request -> 409 FACILITY_CLOSURE_PENDING", st == 409 and "FAC
 st, b = call("POST", f"/decision/api/amendments/{ref}/propose", {"facilityRef": fref, "newTenorMonths": 72,
              "reason": "x"}, actor="rm.user")
 S.check("an amendment propose -> 409 FACILITY_CLOSURE_PENDING", st == 409 and "FACILITY_CLOSURE_PENDING" in msg(b), (st, b))
-first_due = add_months(date.today(), 1).isoformat()
+first_due = add_months(utc_today(), 1).isoformat()     # the server's (UTC) day
 schedules_before = call("GET", f"{SV}/{ref}/facilities/{fref}/schedules")[1]
 st, b = call("POST", f"{SV}/{ref}/facilities/{fref}/schedules", {"method": "EMI", "frequency": "MONTHLY",
              "firstDueDate": first_due}, actor="loan.ops")
