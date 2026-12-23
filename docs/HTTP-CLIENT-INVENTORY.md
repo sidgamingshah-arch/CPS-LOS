@@ -72,7 +72,7 @@ A name shared by several classes (e.g. `risk.config`) is one override key for al
 | `origination.ocr-http` | 120 s — client default [code] | an OCR service reads every page of a scanned document before it answers |
 | `risk.autoscoring` | 180 s — `helix.autoscoring.read-timeout-seconds` (default) [seconds] | with a live model the Auto-scoring module makes one model call per qualitative question |
 
-## Clients (187 construction sites, 161 names)
+## Clients (188 construction sites, 162 names)
 
 Values are those applied when nothing overrides them (levels 2-5 above).
 
@@ -129,6 +129,7 @@ Values are those applied when nothing overrides them (levels 2-5 above).
 | `decision.case-read.risk` | decision-service | `com/helix/decision/client/CaseReadClient.java` | JDK | 3 s — client default [code] | 10 s — client default [code] |
 | `decision.case-read.workflow` | decision-service | `com/helix/decision/client/CaseReadClient.java` | JDK | 3 s — client default [code] | 10 s — client default [code] |
 | `decision.channel-decision-origination` | decision-service | `com/helix/decision/service/ChannelDecisionService.java` | JDK | 5 s — service default [`helix.http.*`: Duration, bare number = ms] | 30 s — service default [`helix.http.*`: Duration, bare number = ms] |
+| `decision.charges.config` | decision-service | `com/helix/decision/charges/ChargesService.java` | JDK | 3 s — client default [code] | 8 s — client default [code] |
 | `decision.commodity-broker` | decision-service | `com/helix/decision/commodity/CommodityBrokerHttp.java` | JDK_HTTP_CLIENT | 3 s — client default [code] | per request: 10 s per broker exchange, whole exchange incl. body (CommodityBrokerHttp.EXCHANGE) |
 | `decision.config` | decision-service | `com/helix/decision/client/AnnexureTypeMasterClient.java` | JDK | 5 s — service default [`helix.http.*`: Duration, bare number = ms] | 30 s — service default [`helix.http.*`: Duration, bare number = ms] |
 | `decision.config` | decision-service | `com/helix/decision/client/UpstreamClient.java` | JDK | 5 s — service default [`helix.http.*`: Duration, bare number = ms] | 30 s — service default [`helix.http.*`: Duration, bare number = ms] |

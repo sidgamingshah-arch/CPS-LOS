@@ -515,7 +515,7 @@ public class ChargesService {
             rows = config.get().uri("/api/masters/{t}", type).retrieve().body(List.class);
             if (rows == null) throw new IllegalStateException("config-service answered no list");
         } catch (RuntimeException e) {
-            throw new ApiException(HttpStatus.BAD_GATEWAY, UpstreamErrors.reason("config-service", e)
+            throw new ApiException(HttpStatus.BAD_GATEWAY, "config-service: " + UpstreamErrors.reason("config-service", e)
                     + " — the " + type + " master cannot be read, so no charge is stated");
         }
         return rows;
