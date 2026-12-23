@@ -844,7 +844,9 @@ public class ShariaReviewService {
             // The latest round is judged by the one verdict rule, under the lock and against the engine's live stage,
             // so two convenings never both see it voided.
             ShariaReview newest = reviews.findFirstByApplicationReferenceOrderByRoundNoDesc(reference).orElse(null);
-            if (newest != null && isLocal(newest)) {
+            // A local round blocks the workflow's convene only once the deal holds a DECIDED credit decision (review
+            // e-correctness-1): before it the week-3 path stays open (a local round is convened only after it).
+            if (newest != null && isLocal(newest) && decidedDecision(reference) != null) {
                 throw ApiException.conflict("SHARIA_ALREADY_CONVENED: the Sharia board of " + reference + " already "
                         + "reviews the deal after its credit decision (round " + newest.getRoundNo() + ", "
                         + newest.getKind() + "). After the decision a round is convened through the re-review or an "
@@ -1153,6 +1155,26 @@ public class ShariaReviewService {
     /** A decision-local round (AMENDMENT / REREVIEW); NULL or LIFECYCLE is the engine's round (week 3). */
     static boolean isLocal(ShariaReview r) {
         return r != null && r.getKind() != null && !r.getKind().isBlank() && !"LIFECYCLE".equalsIgnoreCase(r.getKind());
+    }
+
+    /** The deal's latest credit decision when it is DECIDED, else null (a decision-local round exists only after it). */
+    private com.helix.decision.entity.CreditDecision decidedDecision(String reference) {
+        com.helix.decision.entity.CreditDecision d =
+                decisions.findFirstByApplicationReferenceOrderByCreatedAtDesc(reference).orElse(null);
+        return d != null && "DECIDED".equals(d.getStatus()) ? d : null;
+    }
+
+    /** 409 SHARIA_REREVIEW_BEFORE_DECISION unless the deal's latest credit decision is DECIDED (re-review, amendment). */
+    private void requireDecided(String reference, String act) {
+        if (decidedDecision(reference) != null) return;
+        com.helix.decision.entity.CreditDecision d =
+                decisions.findFirstByApplicationReferenceOrderByCreatedAtDesc(reference).orElse(null);
+        throw ApiException.conflict("SHARIA_REREVIEW_BEFORE_DECISION: " + reference + " has "
+                + (d == null ? "no credit decision" : "credit decision #" + d.getId() + " " + d.getStatus())
+                + (act == null ? "" : ", and " + act + " is convened only after a DECIDED one")
+                + ". Before the decision a STALE or voided review is re-reviewed through a send-back of the "
+                + "workflow to or before the " + STAGE_KEY + " stage and the board's convene on the workflow. "
+                + "Nothing was convened");
     }
 
     private ShariaReview latestLifecycle(String reference) {
@@ -1555,13 +1577,17 @@ public class ShariaReviewService {
     }
 
     /**
-     * T3: convene an AMENDMENT round — a person holding WORKFLOW_ADVANCE, on a PROPOSED amendment touching an Islamic
+     * T3: convene an AMENDMENT round — a person holding WORKFLOW_ADVANCE, only after a DECIDED credit decision (409
+     * SHARIA_REREVIEW_BEFORE_DECISION, as the re-review), on a PROPOSED amendment touching an Islamic
      * facility (strict), a deal verdict APPROVED, and no live commodity trade on a Murabaha facility. Pins the price of
      * record, the fingerprint of the live envelope with the proposed amount / tenor substituted, and the concessions.
      */
     public Map<String, Object> conveneAmendment(String reference, Long amendmentId, String note, String actor) {
         String who = requireConvener(actor, "convening the Sharia board on an amendment");
         com.helix.decision.entity.FacilityAmendment a = amendmentOf(reference, amendmentId);
+        // A decision-local round opens only after a DECIDED credit decision, as a re-review does (review
+        // e-correctness-1): before it the workflow's convene is the only path, so a local round never strands it.
+        requireDecided(reference, "the Sharia board's review of amendment #" + a.getId());
         if (!"PROPOSED".equals(a.getStatus())) {
             throw ApiException.conflict("SHARIA_AMENDMENT_CLOSED: amendment #" + a.getId() + " of " + reference + " is "
                     + a.getStatus() + "; the Sharia board reviews a PROPOSED amendment only. Nothing was convened");
@@ -1621,15 +1647,7 @@ public class ShariaReviewService {
                     + "nothing for the Sharia board to re-review");
         }
         if (c == IslamicContract.Composition.MIXED) throw mixed(reference, types);
-        com.helix.decision.entity.CreditDecision d =
-                decisions.findFirstByApplicationReferenceOrderByCreatedAtDesc(reference).orElse(null);
-        if (d == null || !"DECIDED".equals(d.getStatus())) {
-            throw ApiException.conflict("SHARIA_REREVIEW_BEFORE_DECISION: " + reference + " has "
-                    + (d == null ? "no credit decision" : "credit decision #" + d.getId() + " " + d.getStatus())
-                    + ". Before the decision a STALE or voided review is re-reviewed through a send-back of the "
-                    + "workflow to or before the " + STAGE_KEY + " stage and the board's convene on the workflow. "
-                    + "Nothing was convened");
-        }
+        requireDecided(reference, null);
         PricingDto pricing = pricingOrNull(reference);
         Map<String, Object> open = openLocalRound(reference, env, pricing, new Pins(reference));
         if (open != null) throw roundOpen(reference, open);
