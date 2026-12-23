@@ -8,14 +8,15 @@
  * sign-in; a per-actor localStorage copy is kept for the first paint only. Before sign-in the page uses this
  * browser's last language, else the default.
  *
- * In the default language nothing changes: `term()` returns the renamed text, `<html>` keeps exactly what
- * index.html wrote, and no bidi attribute or `<bdi>` is rendered (`isRtl()` is false).
+ * In the shipped language (`en`, the shipped default) nothing changes: `term()` returns the renamed text, `<html>`
+ * keeps exactly what index.html wrote, and no bidi attribute or `<bdi>` is rendered (`isRtl()` is false). A default
+ * switched to another language is translated and laid out like any other non-shipped language.
  */
 import { masters, preferences } from "./api";
 import { setTranslator } from "./nomenclature";
 import { queryClient } from "./query";
 import {
-  compileCatalogue, htmlAttributes, isShipped, languagesFrom, pickLanguage, translate, type Catalogue, type Language,
+  catalogueFor, htmlAttributes, isRtlLanguage, languagesFrom, pickLanguage, translate, type Catalogue, type Language,
 } from "./i18n-rules";
 
 export { controlDir, isShipped, SHIPPED_LANGUAGE } from "./i18n-rules";
@@ -74,7 +75,7 @@ let wanted: string | null = null;
 function show(code: string | null) {
   if (code) wanted = code;
   const next = pickLanguage(languages, [wanted]);
-  const nextCat = next && !isShipped(next) ? compileCatalogue(translationRecords, next.code) : null;
+  const nextCat = catalogueFor(translationRecords, next);
   // ui-contract-allow no-raw-json: a change signature compared in memory, never a read view
   const sig = `${next?.code ?? ""}|${next?.direction ?? ""}|${nextCat ? JSON.stringify([...nextCat.entries]) : ""}`;
   active = next;
@@ -95,10 +96,10 @@ function show(code: string | null) {
 
 /** True while the active language is right to left (the bidi wrappers render only then). */
 export function isRtl(): boolean {
-  return active?.direction === "rtl" && !isShipped(active);
+  return isRtlLanguage(active);
 }
 
-/** The language shown (null = the default / shipped one). */
+/** The language shown (null = none known yet: the shipped text). */
 export function activeLanguage(): Language | null {
   return active;
 }

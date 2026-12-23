@@ -12,7 +12,8 @@ spaced customer-reason placeholder, through the gateway.
   3. The spaced placeholder. A probe language `zy` (never `zz`, which e2e_arabic_rtl retires) with a probe
      LIFECYCLE_DECLINED_APPLICANT_ZY that quotes `{{ customerReasonText }}` WITH spaces:
        a. a reason code with customerTexts.zy: its text stands in the placeholder's place, no `{{` left;
-       b. a code without one: the default language, `; language fallback: …`, LIFECYCLE_NOTICE_LANGUAGE_FALLBACK;
+       b. a code without one: the shipped language (en), `; language fallback: …; language: en`,
+          LIFECYCLE_NOTICE_LANGUAGE_FALLBACK naming the shipped language;
        c. no reason code: the "quotes a reason but the notice names no reason code" fallback (fails if
           REASON_PLACEHOLDER loses its \\s*).
      Then the same three with an UNSPACED control template.
@@ -255,15 +256,17 @@ def section_placeholder():
                   and body == f"Probe decline of {ref}: {zy_text} (probe)." and "{{" not in body,
                   {"keys": [m.get("templateKey") for m in mail], "body": body})
             ref, mail, out, stamp = probe_case(cp, variant, key, without, en_text)
-            check(f"[{variant}] b. a code without customerTexts.zy: the default-language template",
+            check(f"[{variant}] b. a code without customerTexts.zy: the shipped-language template",
                   len(mail) == 1 and mail[0].get("templateKey") == "LIFECYCLE_DECLINED_APPLICANT",
                   [m.get("templateKey") for m in mail])
-            check(f"[{variant}] ...the row says '; language fallback: no customerTexts.zy on' the code",
-                  f"language fallback: no customerTexts.{PROBE} on {without}" in out, out)
-            check(f"[{variant}] ...and LIFECYCLE_NOTICE_LANGUAGE_FALLBACK, by the engine", len(stamp) == 1
-                  and str(stamp[0].get("actorType")) == "SYSTEM", stamp)
+            check(f"[{variant}] ...the row says '; language fallback: no customerTexts.zy on' the code, then names en",
+                  f"language fallback: no customerTexts.{PROBE} on {without}" in out and out.endswith("; language: en"),
+                  out)
+            check(f"[{variant}] ...and LIFECYCLE_NOTICE_LANGUAGE_FALLBACK, by the engine, naming the shipped language",
+                  len(stamp) == 1 and str(stamp[0].get("actorType")) == "SYSTEM"
+                  and "told in the shipped language (en)" in str(stamp[0].get("summary")), stamp)
             ref, mail, out, stamp = probe_case(cp, variant, key, None, None)
-            check(f"[{variant}] c. no reason code: the default-language template", len(mail) == 1
+            check(f"[{variant}] c. no reason code: the shipped-language template", len(mail) == 1
                   and mail[0].get("templateKey") == "LIFECYCLE_DECLINED_APPLICANT", [m.get("templateKey") for m in mail])
             check(f"[{variant}] ...because the template quotes a reason but the notice names no reason code",
                   f"{key} quotes a reason but the notice names no reason code" in out, out)

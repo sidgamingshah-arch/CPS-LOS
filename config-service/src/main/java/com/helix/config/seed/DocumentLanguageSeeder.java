@@ -29,8 +29,8 @@ import java.util.Map;
  *       are OFF as shipped.</li>
  * </ul>
  *
- * Every seed is run through {@link LanguageMasterValidator} first: a shipped record the gate would refuse is logged and
- * left absent, never seeded around the gate. No model wrote or suggested any of the text.
+ * Every seed not yet delivered is run through {@link LanguageMasterValidator} first: a shipped record the gate would
+ * refuse is logged and left absent, never seeded around the gate. No model wrote or suggested any of the text.
  */
 @Component
 @Order(25)
@@ -99,6 +99,12 @@ public class DocumentLanguageSeeder implements CommandLineRunner {
 
     private void seed(String type, String key, Map<String, Object> payload) {
         try {
+            // Already delivered: seedIfAbsent would do nothing, and the record is governed now — validating the shipped
+            // payload against it would only log a false "leaving it absent" (e.g. LANGUAGE/en after a default switch).
+            if (masters.delivered(type, key, null)) {
+                log.debug("Shipped master {}/{} is already delivered — not re-validated", type, key);
+                return;
+            }
             validator.validate(type, key, payload);
             masters.seedIfAbsent(type, key, null, payload, rollout);
         } catch (RuntimeException e) {

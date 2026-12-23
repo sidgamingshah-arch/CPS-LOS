@@ -195,8 +195,7 @@ public class DocGenService {
         Map<String, Object> variant = selectVariant(templateKey, template.payload(), env);
         Map<String, Object> clauseSource = variant != null ? variant : template.payload();
         List<String> clauseKeys = (List<String>) clauseSource.getOrDefault("clauses",
-                template.payload().getOrDefault("clauses",
-                        List.of("definitions", "facility", "interest", "covenants", "events_of_default")));
+                template.payload().getOrDefault("clauses", com.helix.common.policy.DocTemplateClauses.DEFAULT));
         String sourceLabel = variant != null
                 ? "template:" + templateKey + "#" + variant.get("id") : "template:" + templateKey;
         List<String> order = new ArrayList<>();

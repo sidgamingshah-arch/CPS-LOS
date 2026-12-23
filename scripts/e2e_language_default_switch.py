@@ -11,13 +11,16 @@ DIFFERENT person approves, and both LANGUAGE records move in one act.
      an inactive target 409 LANGUAGE_NOT_ACTIVE, the default itself 409 LANGUAGE_ALREADY_DEFAULT, a pending LANGUAGE
      record 409 LANGUAGE_SWITCH_PENDING_RECORDS.
   3. Concurrent requests leave exactly one PENDING (409 LANGUAGE_SWITCH_PENDING for the other).
-  4. Approve / reject refusals: the requester 403, no role 403, a moved pin 409 LANGUAGE_SWITCH_STALE (nothing
-     changes), a pending LANGUAGE record 409, a short reject comment 400; a decided switch 409 NOT_PENDING.
+  4. Approve / reject refusals: no X-Actor 400, a system principal 403 (not a person), the requester 403, no role 403,
+     a moved pin 409 LANGUAGE_SWITCH_STALE (nothing changes), a pending LANGUAGE record 409, a short reject comment
+     400; a decided switch 409 NOT_PENDING.
   5. Apply: two new ACTIVE versions in one act (prior payload with `default` flipped, maker = requester, checker =
      approver), exactly one default, two MASTER_APPROVED naming the switchId, LANGUAGE_DEFAULT_SWITCH_APPLIED.
   6. Under default ar: preferences/me for a person with no preference is ar (DEFAULT); ar texts are still accepted and
      en texts still refused (shipped); en can never be retired; a counterparty preference with no language gets the
-     _AR applicant notice, the internal notice in English.
+     _AR applicant notice, the internal notice in English; a leg that cannot be built in ar (a DECLINE with no reason
+     code) is sent through the shipped English template, and the row and LIFECYCLE_NOTICE_LANGUAGE_FALLBACK name en,
+     the language actually sent — never "the default language", which is ar now.
   7. The switch back through the act: the LANGUAGE payloads, the preference read and the notice are as before; the
      figures of record are unchanged and no AI event.
 The finally restores en as the default through the act (a loud FAIL if it cannot).
@@ -101,9 +104,9 @@ def arabic(text):
     return bool(letters) and sum(1 for c in letters if "\u0600" <= c <= "\u06ff") * 2 > len(letters)
 
 
-def decide_approve(ref):
+def decide(ref, outcome="APPROVE", rationale="Within appetite."):
     d = must(*call("POST", f"/decision/api/decisions/{ref}/route", actor="credit.ops"), f"route {ref}")
-    body = {"outcome": "APPROVE", "role": d.get("requiredAuthority"), "rationale": "Within appetite.", "conditions": []}
+    body = {"outcome": outcome, "role": d.get("requiredAuthority"), "rationale": rationale, "conditions": []}
     if not d.get("committeeMode"):
         out = must(*call("POST", f"/decision/api/decisions/{ref}/decide", body, actor="cro"), f"decide {ref}")
     else:
@@ -119,7 +122,7 @@ def decide_approve(ref):
 def applicant_mail(cp, want_key):
     """A deal on `cp` decided APPROVE: (ok, detail) — one applicant mail through `want_key`, byte for byte."""
     ref = H.make_deal(cp)
-    decide_approve(ref)
+    decide(ref)
     rows = wait_mail(ref, "LIFECYCLE_APPROVED")
     mail = [n for n in rows if "APPLICANT" in (n.get("recipientRoles") or [])]
     inn = [n for n in rows if "APPLICANT" not in (n.get("recipientRoles") or [])]
@@ -130,6 +133,18 @@ def applicant_mail(cp, want_key):
     internal_en = bool(inn) and all(n.get("templateKey") == "LIFECYCLE_APPROVED" and not arabic(n.get("renderedBody"))
                                     for n in inn)
     return ok, internal_en, mail, {"templateKey": [m.get("templateKey") for m in mail], "got": got, "want": want}
+
+
+def notice_rows(ref, event, timeout=60):
+    """The lifecycle notice rows of `ref` for `event`, once every one is ENQUEUED (delivered to the outbox)."""
+    rows = []
+    for _ in range(timeout * 2):
+        st, got = call("GET", f"/decision/api/notifications/lifecycle-notices?subjectRef={q(ref)}")
+        rows = [r for r in (got if st == 200 and isinstance(got, list) else []) if r.get("eventType") == event]
+        if rows and all(r.get("status") == "ENQUEUED" for r in rows):
+            return rows
+        time.sleep(0.5)
+    return rows
 
 
 def switch_list():
@@ -234,6 +249,16 @@ def section_decide_refusals(s1):
     sid = s1["id"]
     requester = s1["requestedBy"]
     other = APP
+    # The decide side refuses an unnamed caller (400) and a non-person (403) exactly as the request side does.
+    refusal("approving with no X-Actor", call("POST", f"{SW}/{sid}/approve", {}, actor=None), 400, "X-Actor")
+    refusal("rejecting with no X-Actor", call("POST", f"{SW}/{sid}/reject",
+                                              {"comment": "Not now: the Arabic catalogue is still illustrative."},
+                                              actor=None), 400, "X-Actor")
+    refusal("a system principal approving", approve(sid, actor="system.engine"), 403, "not a person")
+    refusal("a system principal rejecting", reject(sid, actor="system.engine"), 403, "not a person")
+    now = [s for s in switch_list()["switches"] if s["id"] == sid]
+    check("...after those refusals the switch is still PENDING and en is still the default",
+          len(now) == 1 and now[0].get("status") == "PENDING" and default_code() == "en", (now, default_code()))
     refusal("the requester approving", approve(sid, actor=requester), 403, "different person")
     refusal("the requester rejecting", reject(sid, actor=requester), 403, "different person")
     refusal("a person without the action approving (rm.user)", approve(sid, actor="rm.user"), 403, None)
@@ -330,6 +355,26 @@ def section_under_ar(cp_none):
     check("a counterparty preference with NO language gets LIFECYCLE_APPROVED_APPLICANT_AR, byte for byte",
           ok and mail and arabic(mail[0].get("renderedBody")), det)
     check("...the internal notice stays in English", internal_en, det)
+    # A leg that cannot be built in ar falls back to the SHIPPED language's template (unsuffixed, English), and the
+    # record names that language. A DECLINE with no reason code: LIFECYCLE_DECLINED_APPLICANT_AR quotes a reason.
+    ref = H.make_deal(cp_none)
+    decide(ref, "DECLINE", "Outside appetite.")
+    rows = notice_rows(ref, "LIFECYCLE_DECLINED")
+    mail = [n for n in wait_mail(ref, "LIFECYCLE_DECLINED") if "APPLICANT" in (n.get("recipientRoles") or [])]
+    why = "LIFECYCLE_DECLINED_APPLICANT_AR quotes a reason but the notice names no reason code"
+    check("a DECLINE with no reason code under default ar: one applicant mail through the shipped"
+          " LIFECYCLE_DECLINED_APPLICANT, in English", len(mail) == 1
+          and mail[0].get("templateKey") == "LIFECYCLE_DECLINED_APPLICANT" and not arabic(mail[0].get("renderedBody")),
+          [(m.get("templateKey"), str(m.get("renderedBody"))[:80]) for m in mail])
+    out = str(rows[0].get("applicantOutcome")) if rows else ""
+    check("...the row states the fallback and the language sent: en, the shipped one",
+          out.endswith(f"; language fallback: {why}; language: en"), out)
+    stamp = [e for e in H.audit("decision", (rows[0].get("subjectType") if rows else "CreditDecision"), ref)
+             if e.get("eventType") == "LIFECYCLE_NOTICE_LANGUAGE_FALLBACK"]
+    want = f"LIFECYCLE_DECLINED notice for {ref}: the applicant was told in the shipped language (en) — {why}"
+    check("...and LIFECYCLE_NOTICE_LANGUAGE_FALLBACK (engine) says the applicant was told in the shipped language (en),"
+          " not 'the default language' (ar now)", len(stamp) == 1 and stamp[0].get("summary") == want
+          and str(stamp[0].get("actorType")) == "SYSTEM", [(e.get("summary"), e.get("actorType")) for e in stamp])
 
 
 def section_back(before_payloads, cp_none):

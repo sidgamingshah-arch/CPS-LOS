@@ -342,8 +342,12 @@ Three pages crash on a failed fetch (Cad:104-106, Perfection:114-116, Execution:
 
 ## 10A. Language and right to left
 
-Theme O (`docs/ARABIC-RTL.md`). The default language is the shipped UI byte for byte: every rule below acts only when
-the shown language is a non-default one, and the bidi rules only when it is right to left.
+Theme O (`docs/ARABIC-RTL.md`). Two things are kept apart: the SHIPPED language (`en`, the code's own text, fixed in
+code) and the governed DEFAULT (the `LANGUAGE` record with `default: true`, moved only by the maker-checker
+default-language switch). The shipped language is the shipped UI byte for byte, whatever the default is: every rule
+below acts only when the shown language is not the shipped one, and the bidi rules only when it is right to left. The
+default decides only what a person with no preference is shown; with `en` as the default the UI is the shipped UI
+byte for byte.
 
 - 10A.1 **Words.** Every label point already passes its text through `term()`; `term()` is NOMENCLATURE first, then
   an EXACT whole-text lookup in the governed `UI_TRANSLATION` catalogue (the renamed text, then the shipped one), else
@@ -354,12 +358,12 @@ the shown language is a non-default one, and the bidi rules only when it is righ
   logical properties (`margin-inline-start`, `inset-inline-end`, `text-align: start`, …) in `studio.css`,
   `case-frame.css` and the shell and primitive rules of `styles.css`; a physical left / right (a sided property or value,
   a four-value shorthand whose right and left differ, a `to left` / `to right` gradient in a mask or background) needs
-  an `/* rtl-ok: <why> */` marker or a baseline entry, and `npm run rtl:selftest` / `scripts/rtl-css-check.mjs` fails a
-  new one.
+  an `/* rtl-ok: <why> */` marker on its line, and `npm run rtl:selftest` / `scripts/rtl-css-check.mjs` fails one
+  without (every sheet is strict; a baseline entry exempts nothing, §10A.8).
 - 10A.3 **Glyphs.** A direction glyph — the crumb `›`, the GovFlow / GovSplit arrows, a `→` link's arrow — takes the
   ONE class `dir-glyph`, mirrored under `[dir="rtl"]`, ONLY while the shown language is right to left, and only through
   `dirGlyph(cls)` (a `className`) or `<Fwd />` (a `→` link's arrow) from `ui.tsx` (inside `ui.tsx` a primitive's own
-  markup may write it behind `isRtl()`, as GovSplit's arrow does). In the default language the shipped
+  markup may write it behind `isRtl()`, as GovSplit's arrow does). Outside right to left the shipped
   markup is unchanged (the bare `→`, the plain class), so a screen never writes `dir-glyph` literally;
   `npm run i18n:selftest` fails a source file outside `ui.tsx` that does. A figure, logo, chart or status icon never
   takes it.
@@ -374,12 +378,13 @@ the shown language is a non-default one, and the bidi rules only when it is righ
   sha256 in `src/assets/fonts/fonts-manifest.json` (`airgap_check.py` FONTS); never a font CDN.
 - 10A.6 **Exports.** Under right to left a table's print page is `<html lang dir="rtl">` with each figure cell's value in
   `<bdi dir="ltr">` and each text cell `dir="auto"` (as on screen), its `.xlsx` sheets carry `rightToLeft="1"` and its
-  CSV starts with a UTF-8 BOM; in the default language all three are unchanged.
+  CSV starts with a UTF-8 BOM; outside right to left all three are unchanged.
 - 10A.7 **The choice.** The account menu lists the active languages by `nativeLabel` (`aria-pressed`, through
   `useAction`) and says "Illustrative translation" while the catalogue is illustrative. The choice is the person's own
   preference (`/config/api/preferences/me`), read at sign-in; no screen is added for it.
 - 10A.8 **Every sheet is strict (week 4).** `scripts/rtl-css-check.mjs` reads every `*.css` under `src` by walking the
-  folder, so a new sheet is strict the day it lands, and `rtl-css-baseline.json` is empty. A deliberate physical side
+  folder, so a new sheet is strict the day it lands, and `rtl-css-baseline.json` is empty: a sheet listed there is
+  still strict, and the check fails, naming the sheet, while the baseline lists any entry. A deliberate physical side
   (an edge fade, a scroll shadow) carries `/* rtl-ok: <why> */` and sits beside its `[dir="rtl"]` mirror, also marked.
   `e2e/rtl_ltr_parity.mjs` shows left to right byte-identical to the cut and right to left the mirror.
 - 10A.9 **The default language is governed (week 4).** The shipped language is `en`, the code's own text

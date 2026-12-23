@@ -90,6 +90,8 @@ public class MasterDataService {
         keyedLock.lock("master-records", "all");   // G1: version line + one ACTIVE per line are check-then-act
         // Identity first: a named maker always, and a governed one for the governance-control types.
         requireMaker(masterType, recordKey, maker);
+        // Theme O week 4: clause text and the document-language opt-in are global (400 for a jurisdiction).
+        LanguageMasterValidator.requireGlobal(masterType, recordKey, jurisdiction);
         // Normalise blank → null so a record's stored jurisdiction matches the scope it
         // was versioned under (the IsNull helpers treat blank as the default line).
         String jur = normaliseJurisdiction(jurisdiction);
@@ -155,6 +157,7 @@ public class MasterDataService {
         // check-then-act across records. The controller's gate read them before this lock, so two approvals at the same
         // moment could both pass it; they are read again here, under the lock (a no-op for every other type).
         new LanguageMasterValidator(this).validate(m.getMasterType(), m.getRecordKey(), m.getPayload());
+        LanguageMasterValidator.requireGlobal(m.getMasterType(), m.getRecordKey(), m.getJurisdiction());
         // Supersede ONLY the prior ACTIVE record of the same (type, key, jurisdiction) scope.
         // A jurisdiction override and the null-jurisdiction default are independent lines:
         // approving an override must not deactivate the default (and vice-versa).
@@ -248,6 +251,17 @@ public class MasterDataService {
         LanguageMasterValidator v = new LanguageMasterValidator(this);
         for (MasterRecord r : out) v.validate(r.getMasterType(), r.getRecordKey(), r.getPayload());
         return out;
+    }
+
+    /**
+     * Theme O week 4: whether {@link #seedIfAbsent} would leave (type, key, jurisdiction) alone — a version of it
+     * reached ACTIVE at some point (ACTIVE now, or INACTIVE), the same presence rule. A seeder asks this first and
+     * validates only what it is about to insert: a delivered record is governed now, and its shipped payload need not
+     * pass the gate any more (LANGUAGE/en {@code default: true} once a default-language switch moved the default).
+     */
+    public boolean delivered(String masterType, String recordKey, String jurisdiction) {
+        return versionsFor(masterType.toUpperCase(), recordKey, normaliseJurisdiction(jurisdiction)).stream()
+                .anyMatch(m -> ACTIVE.equals(m.getStatus()) || INACTIVE.equals(m.getStatus()));
     }
 
     /** Seeds an already-approved record (used by the platform seeder). */

@@ -11,7 +11,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
-  compileCatalogue, controlDir, defaultCode, htmlAttributes, isShipped, languagesFrom, pickLanguage, SHIPPED_LANGUAGE, translate,
+  catalogueFor, compileCatalogue, controlDir, defaultCode, htmlAttributes, isRtlLanguage, isShipped, languagesFrom,
+  pickLanguage, SHIPPED_LANGUAGE, translate,
 } from "../src/i18n-rules.ts";
 import { printHtml, printHtmlSections } from "../src/table-export.ts";
 
@@ -72,6 +73,21 @@ eq("translate: renamed missing → shipped", translate(cat, "Sign out", "Logout"
 eq("translate: missing → the renamed English", translate(cat, "Status", "Status"), "Status");
 eq("translate: exact whole text, never a word inside a sentence", translate(cat, "Logout now", "Logout now"), "Logout now");
 eq("translate: no catalogue (default language) → unchanged", translate(null, "Logout", "Logout"), "Logout");
+// Theme O week 4 (review): what i18n.ts show() / isRtl() decide, by SHIPPED, never by isDefault. Under a switched
+// default a person with no preference gets the Arabic catalogue and the bidi wrappers; English, no longer the default,
+// still gets neither. Under the shipped default nothing changes.
+const shownSwitched = pickLanguage(SWITCHED, [null]);
+eq("catalogueFor: the switched default ar is translated through its catalogue",
+  catalogueFor(CAT, shownSwitched)?.entries.get("Logout") ?? null, "تسجيل الخروج");
+eq("isRtlLanguage: the switched default ar lays out right to left", isRtlLanguage(shownSwitched), true);
+eq("catalogueFor: en under the switched default (shipped, not the default) has none",
+  catalogueFor(CAT, pickLanguage(SWITCHED, ["en"])), null);
+eq("isRtlLanguage: en under the switched default is left to right", isRtlLanguage(pickLanguage(SWITCHED, ["en"])), false);
+eq("catalogueFor: the shipped default en has none", catalogueFor(CAT, pickLanguage(langs, [null])), null);
+eq("isRtlLanguage: the shipped default en is left to right", isRtlLanguage(pickLanguage(langs, [null])), false);
+eq("catalogueFor / isRtlLanguage: a chosen non-default ar", [catalogueFor(CAT, pickLanguage(langs, ["ar"]))?.entries.size ?? 0,
+  isRtlLanguage(pickLanguage(langs, ["ar"]))], [2, true]);
+eq("catalogueFor / isRtlLanguage: no language known", [catalogueFor(CAT, null), isRtlLanguage(null)], [null, false]);
 eq("controlDir: text", controlDir("input", "text"), "auto");
 eq("controlDir: default type", controlDir("input", undefined), "auto");
 eq("controlDir: number", controlDir("input", "number"), "ltr");

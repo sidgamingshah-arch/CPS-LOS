@@ -6,7 +6,8 @@
  * (`scripts/e2e_bilingual_documents.py --ui-fixture`): a decided deal whose counterparty prefers Arabic, with
  * DOCUMENT_LANGUAGE/ar switched ON, a bilingual sanction-letter DRAFT and its validity clause edited in English so its
  * Arabic text is marked to review. `--ui-restore` switches DOCUMENT_LANGUAGE/ar back OFF in the finally, whatever
- * happened.
+ * happened: the fixture itself runs inside that try, and restores DOCUMENT_LANGUAGE/ar itself when a step fails after
+ * switching it on.
  *
  * Document half:
  *   - Document Generation shows the languages line, the preview in two columns (lang=en ltr / lang=ar rtl), the
@@ -19,8 +20,8 @@
  *
  * Switch half (Masters › LANGUAGE): A (config.admin) requests making Arabic the default on screen; A's approve gate
  * is disabled with the SoD reason; B (compliance.officer, who holds the action but has no Master Data screen) rejects
- * it and requests it instead; A approves B's request on screen; a person with no preference of their own then signs in to <html lang="ar" dir="rtl">; the finally
- * switches back to English through the act.
+ * it and requests it instead; A approves B's request on screen; a person with no preference of their own then signs in to <html lang="ar" dir="rtl">,
+ * the shell's own labels in Arabic and its direction glyphs mirrored; the finally switches back to English through the act.
  */
 import { execFileSync } from "child_process";
 import path from "path";
@@ -41,12 +42,18 @@ function py(flag) {
 
 async function docsHalf() {
   R.section("A. Document Generation on a bilingual draft");
-  const fx = py("--ui-fixture");
-  R.check("the API fixture built an opted-in deal with a bilingual draft", !!fx?.ref && !!fx?.docId, JSON.stringify(fx));
-  if (!fx) return;
-  const { browser, context, page } = await launch();
-  const offOrigin = [];
+  // The fixture switches DOCUMENT_LANGUAGE/ar ON before any of its own steps can fail, so it runs INSIDE the try whose
+  // finally runs --ui-restore: a fixture that fails half-way still leaves the shared stack as it found it.
+  let browser = null;
   try {
+    let fx = null, why = "";
+    try { fx = py("--ui-fixture"); } catch (e) { why = String(e?.message ?? e).slice(0, 300); }
+    R.check("the API fixture built an opted-in deal with a bilingual draft", !!fx?.ref && !!fx?.docId, why || JSON.stringify(fx));
+    if (!fx) return;
+    const launched = await launch();
+    browser = launched.browser;
+    const { context, page } = launched;
+    const offOrigin = [];
     await context.addInitScript(() => { window.print = () => { window.__printed = (window.__printed ?? 0) + 1; }; });
     await login(page, VIEWER);
     await page.goto(`${BASE}/#/docgen/${fx.ref}?focus=doc:${fx.docId}`, { waitUntil: "domcontentloaded" });
@@ -166,7 +173,7 @@ async function docsHalf() {
     R.check("the print page is two columns too", pr.arCols > 3, String(pr.arCols));
     R.check("no request left the app's origin", offOrigin.length === 0, offOrigin.slice(0, 3).join(" "));
   } finally {
-    await browser.close();
+    if (browser) await browser.close().catch(() => {});
     try { py("--ui-restore"); R.check("restore: DOCUMENT_LANGUAGE/ar switched back off", true); } catch (e) {
       R.check("restore: DOCUMENT_LANGUAGE/ar switched back off", false, String(e?.message ?? e).slice(0, 300));
     }
@@ -251,6 +258,22 @@ async function switchHalf() {
       const rtl = await c.page.waitForFunction(() => document.documentElement.getAttribute("dir") === "rtl"
         && document.documentElement.lang === "ar", null, { timeout: 20000 }).then(() => true, () => false);
       R.check(`a person with no preference (${nobody}) gets <html lang="ar" dir="rtl">`, rtl);
+      // Review (week 4): <html> alone does not prove the switch. i18n.ts picks the catalogue and decides isRtl() by the
+      // SHIPPED language, never by isDefault; were either decided by isDefault, the default ar would keep English labels
+      // and no bidi. So: the shell's own label is the live ar catalogue's, and a direction glyph takes dir-glyph.
+      const tr = await gw("GET", "/config/api/masters/UI_TRANSLATION", undefined, A);
+      let mine = null;
+      for (const r of Array.isArray(tr.data) ? tr.data : []) {
+        const p = r?.payload;
+        if (!p || p.active === false || String(p.language ?? "").toLowerCase() !== "ar") continue;
+        if (typeof p.entries?.["My Workspace"] === "string") { mine = p.entries["My Workspace"]; break; }
+      }
+      const translated = !!mine && mine !== "My Workspace" && await c.page.waitForFunction((t) => document.body.innerText.includes(t),
+        mine, { timeout: 15000 }).then(() => true, () => false);
+      R.check("...and the shell is in Arabic: 'My Workspace' shows as the ar catalogue's text", translated, mine ?? "no ar text held");
+      const glyph = await c.page.waitForFunction(() => !!document.querySelector(".crumb-sep.dir-glyph"), null, { timeout: 15000 })
+        .then(() => true, () => false);
+      R.check("...and is laid out right to left: the crumb's direction glyph takes dir-glyph (isRtl() is true)", glyph);
     }
   } catch (e) {
     R.check("the switch half ran to the end", false, String(e?.message ?? e).slice(0, 300));
@@ -260,6 +283,9 @@ async function switchHalf() {
   }
 }
 
-await docsHalf();
+// A failure in the document half is a failed check, never a reason to skip the switch half (or its restore).
+try { await docsHalf(); } catch (e) {
+  R.check("the document half ran to the end", false, String(e?.message ?? e).slice(0, 300));
+}
 await switchHalf();
 process.exit(R.done(31) ? 0 : 1);

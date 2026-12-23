@@ -156,7 +156,7 @@ public class NoticeMasterReader {
 
     /**
      * Theme O: the customer-facing text of a reason code in {@code language} ({@code customerTexts.<lang>}), empty when
-     * the governed list states none (or cannot be read — the caller then falls back to the default language).
+     * the governed list states none (or cannot be read — the caller then falls back to the shipped language).
      */
     public Optional<String> customerReasonText(String code, String language) {
         if (code == null || code.isBlank() || language == null || language.isBlank()) return Optional.empty();
