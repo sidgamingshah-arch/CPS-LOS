@@ -11,7 +11,8 @@ every acceptance criterion of docs/DEPLOYMENT-AWS.md against the template:
   N1-N5  network          E1-E6  entry point          D1-D7  data
   S1-S8  services         P1     pins                 R1     residency (no cross-region copy)
   L1     every resource / data type in the tree is one this lint knows, every file under deploy/aws is one it reads
-         (no override file, no *.tf.json, no block declared twice; `terraform init`'s .terraform/ is skipped)
+         (no override file, no *.tf.json, no block declared twice, no name starting with "." that Terraform would
+         ignore; `terraform init`'s .terraform/ is skipped and .terraform.lock.hcl accepted)
   L2     every criterion id in the document's tables has a check here, and every check id is in the document
 
 A criterion attribute must be a LITERAL in the template: `multi_az = var.x` fails, so an invariant can never be
@@ -553,6 +554,13 @@ class Tree:
             p = os.path.join(self.deploy, name)
             if name == ".terraform" and os.path.isdir(p):
                 continue    # `terraform init`'s working directory (providers, the backend cache), never configuration
+            if name.startswith(".") and not (name == ".terraform.lock.hcl" and os.path.isfile(p)):
+                # Terraform ignores a file whose name starts with "." (as it does one ending "~", refused below), so a
+                # block in it would be checked here and never applied: refused, and not parsed.
+                self.f("L1", p, 1, f"{name}: no name starting with '.' under deploy/aws (Terraform ignores the file, "
+                                   "so a block in it would satisfy this lint and never be applied); only "
+                                   "terraform init's .terraform/ and .terraform.lock.hcl")
+                continue
             if name.endswith(".tf") and os.path.isfile(p) and (name == "override.tf" or name.endswith("_override.tf")):
                 self.f("L1", p, 1, f"{name}: no override file (Terraform merges it over the blocks it names, so the "
                                    "blocks this lint checks would not be the ones applied)")
@@ -1657,6 +1665,20 @@ def _resub(path, pattern, repl):
     return f
 
 
+def _move(src, pattern, dst):
+    """Cut the block `pattern` matches out of src and write it, alone, to dst (both under deploy/aws)."""
+    def f(root):
+        p = os.path.join(root, "deploy", "aws", src)
+        s = open(p, encoding="utf-8").read()
+        m = re.search(pattern, s, re.S)
+        if not m:
+            raise AssertionError(f"selftest plant: {pattern!r} not in {src}")
+        open(p, "w", encoding="utf-8").write(s[:m.start()] + s[m.end():])
+        with open(os.path.join(root, "deploy", "aws", dst), "w", encoding="utf-8") as fh:
+            fh.write(m.group(0))
+    return f
+
+
 PLANTS = {
     "C1": _sub("scripts/run-all.sh", "[limit-service]=8088", "[limit-service]=8098"),
     "C2": _cat(lambda s: s["copilot-service"].pop("memory")),
@@ -1804,6 +1826,11 @@ EXTRA_PLANTS = [
      _add("deploy/aws/kms.tf", '\nresource "aws_kms_alias" "main" {\n  name          = "alias/other"\n'
                                '  target_key_id = aws_kms_key.main.key_id\n}\n')),
     ("L1", "a directory beside the reference", _write(("deploy/aws/extra/main.tf", "# not read\n"))),
+    # new-d-559 (integration review round 2): Terraform ignores a name starting with "." or ending "~", so a
+    # block moved into one would satisfy the lint and never be applied.
+    ("L1", "a checked block moved to a dot-prefixed file Terraform ignores",
+     _move("efs.tf", r'# Only that module.s task role may mount.*?\n  \}\)\n\}\n', ".efs-policy.tf")),
+    ("L1", "an editor backup Terraform ignores", _write(("deploy/aws/s3.tf~", "# an editor's backup\n"))),
 ]
 
 # Shapes the lint must ACCEPT (zero findings): the bank's backend.tf and `terraform init`'s working files.
