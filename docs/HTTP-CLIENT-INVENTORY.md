@@ -171,7 +171,7 @@ Values are those applied when nothing overrides them (levels 2-5 above).
 | `common.oidc-jwks` | helix-common | `com/helix/common/security/HelixSecurityConfig.java` | URL_CONNECTION | 5 s — service default [`helix.http.*`: Duration, bare number = ms] | 30 s — service default [`helix.http.*`: Duration, bare number = ms] |
 | `common.privacy-config-masters` | helix-common | `com/helix/common/privacy/ConfigMasters.java` | JDK | 2 s — client default [code] | 8 s — client default [code] |
 | `common.s3-document-store` | helix-common | `com/helix/common/dms/S3DocumentStore.java` | URL_CONNECTION | 5 s — service default [`helix.http.*`: Duration, bare number = ms] | 60 s — client default [code] |
-| `common.s3-task-role-credentials` | helix-common | `com/helix/common/dms/S3Credentials.java` | JDK | 1 s — client default [code] | 2 s — client default [code] |
+| `common.s3-task-role-credentials` | helix-common | `com/helix/common/dms/S3Credentials.java` | URL_CONNECTION | 1 s — client default [code] | 2 s — client default [code] |
 | `common.sms-transport` | helix-common | `com/helix/common/notify/SmsTransport.java` | JDK | 5 s — service default [`helix.http.*`: Duration, bare number = ms] | 30 s — service default [`helix.http.*`: Duration, bare number = ms] |
 | `common.step-up-policy` | helix-common | `com/helix/common/security/StepUpGuard.java` | JDK | 2 s — client default [code] | 3 s — client default [code] |
 | `common.task-client` | helix-common | `com/helix/common/workflow/TaskClient.java` | URL_CONNECTION | 3 s — `helix.workflow-service.connect-timeout-ms` (default) [milliseconds] | 10 s — `helix.workflow-service.read-timeout-ms` (default) [milliseconds] |
