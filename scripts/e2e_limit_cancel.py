@@ -312,7 +312,7 @@ st, mok = call("POST", f"{C}/{mreq['id']}/approve", {"reason": "agreed"}, actor=
 mok = S.must(st, mok, "M: approve")
 S.check("CANCELLED; the released reservation is the sublimit's 1,000,000, counted once",
         mok["status"] == "CANCELLED" and round(float(mok["releasedReserved"] or 0), 2) == 1_000_000.0, mok)
-S.check("both the WC line and its BG sublimit are CLOSED", set(mok["closedNodes"].split(","))
+S.check("both the WC line and its BG sublimit are CLOSED", set(mok["closedNodes"])
         == {wc_node["reference"], bg["reference"]}, mok["closedNodes"])
 m_root_after, m_after = root_of(M["ref"])
 S.check("the root keeps the sibling's 2,000,000 reservation (the sublimit's is not taken off twice)",
