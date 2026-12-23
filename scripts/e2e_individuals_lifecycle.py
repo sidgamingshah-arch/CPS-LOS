@@ -11,8 +11,10 @@ config-service and origination-service go through fault proxies:
      echoed; a role without individual-maintain is 403 before the policy is consulted; restored, the field is optional;
   2. the KYC sign-off gate: OFF as shipped (sign-off 200, no peopleGate on the trail); the validator refuses a malformed
      gate (400); ON for BH-CBB: an unverified UBO is 409 naming the person and its state with the counterparty
-     byte-identical — with no check, with a recorded but undecided check (PENDING REVIEW), a REJECTED one and a STALE one
-     (the date of birth corrected behind a verified check) — and verified it is 200 with the gate's detail on the trail; a
+     byte-identical — with no check, with a recorded but undecided check (PENDING REVIEW), a REJECTED one, a STALE one
+     (the date of birth corrected behind a verified check), an online check the registry answered NO MATCH (BH_EKYC's
+     stub provider pointed at the contract stub on an OS-assigned port, restored as found on exit) and a verification
+     past the ID's expiry (EXPIRED) — and verified it is 200 with the gate's detail on the trail; a
      PERSON UBO node no person is linked to is 409; an IN-RBI counterparty, a BH-CBB one with no people and a gate
      effective tomorrow are not gated, and their KYC_VERIFIED detail carries no peopleGate; the readiness read agrees
      every time, and is a person's (400; a SERVICE principal, an AI agent and a declared-SERVICE identity holding the
@@ -33,7 +35,8 @@ config-service and origination-service go through fault proxies:
      it re-adds it maker != checker and lands on the fresh payload (a shipped record missing is a FAIL, never a skip); the
      new-key records exist;
   6. no clear national ID, date of birth or ID expiry in any new response, refusal or audit trail the suite read.
-On exit the suite restores the identity policy, FIELD_POLICY INDIVIDUAL and COUNTRY exactly as it found them.
+On exit the suite restores the identity policy, FIELD_POLICY INDIVIDUAL, COUNTRY and STUB_BH_EKYC exactly as it found
+them.
 """
 import concurrent.futures
 import copy
@@ -49,6 +52,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _knowledge_harness as K  # noqa: E402
 import _individuals_harness as IH  # noqa: E402
+import external_data_stub as XS  # noqa: E402
 from _knowledge_harness import check, must, msg, q, canon, SUF  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -59,6 +63,8 @@ BH, IN = "BH-CBB", "IN-RBI"
 POLICY = "INDIVIDUAL_IDENTITY_POLICY"
 TODAY = datetime.datetime.now(datetime.timezone.utc).date()
 TTL_WAIT = 6.5              # the services cache FIELD_POLICY for 5 s
+EKYC_PROVIDER = "STUB_BH_EKYC"
+EKYC_PREFIX = "lcekyc"      # this suite's path on the contract stub (review round 2, d-testhonesty-2 follow-up)
 AI_AGENT = f"ai.lifecycle.{SUF}"            # an AI agent holding RM and COMPLIANCE (review d-testhonesty-1)
 DECLARED = f"people.batch.{SUF}"            # an ordinary dotted name DECLARED SERVICE, holding RM and COMPLIANCE
 NON_PERSONS = ((AI_AGENT, "AI_AGENT"), (DECLARED, "SERVICE"))
@@ -373,11 +379,42 @@ def gate(state):
     check("ON: the sign-off with an unverified UBO -> 409 KYC_PEOPLE_NOT_VERIFIED naming the person",
           st == 409 and "KYC_PEOPLE_NOT_VERIFIED" in msg(b) and rb in msg(b), f"{st} {msg(b)[:300]}")
     check("...and the counterparty is byte-identical (no status moved)", master_snap(cp_u) == before, "")
-    # review d-testhonesty-2: every ID&V state short of VERIFIED blocks, not only "no check at all"
+    # review d-testhonesty-2: every ID&V state short of VERIFIED blocks, not only "no check at all"; round 2 adds the
+    # two states a check reaches without a person deciding against it: NO MATCH at the registry and EXPIRED
+    stub = XS.Stub()
+    state["ekyc_stub"] = stub
+    prov = master_get("EXTERNAL_DATA_PROVIDER", EKYC_PROVIDER)
+    state["ekyc_provider"] = copy.deepcopy((prov or {}).get("payload"))
+    check(f"{EKYC_PROVIDER} is held (a shipped seed)", prov is not None, "")
+    st, _ = approve("EXTERNAL_DATA_PROVIDER", EKYC_PROVIDER,
+                    dict(state["ekyc_provider"] or {}, baseUrl=f"{stub.base}/{EKYC_PREFIX}", host="127.0.0.1",
+                         licenceReference=f"LIC-LIFECYCLE-{SUF}", coverage="Bahrain residents (suite)", approved=True))
+    state["ekyc_changed"] = True
+    check(f"{EKYC_PROVIDER} approved onto the contract stub (OS-assigned port) by maker-checker", st == 200, str(st))
     pending = record_check(rb)
     for label, words in (("a recorded, undecided check", "is PENDING REVIEW"), ("a REJECTED check", "is REJECTED"),
-                         ("a STALE check (date of birth corrected behind a verified check)", "has a STALE check")):
-        if words == "is REJECTED":
+                         ("a STALE check (date of birth corrected behind a verified check)", "has a STALE check"),
+                         ("an online check the registry answered NO MATCH", "is NO MATCH at the registry"),
+                         ("a verification past the ID's expiry", "has an EXPIRED verification")):
+        if words == "is NO MATCH at the registry":
+            stub.set(EKYC_PREFIX, mode="adverse")
+            n_hits = len(stub.hits(EKYC_PREFIX))
+            st, oc = call("POST", f"{IND}/{rb}/idv/online", {"counterpartyId": cp_u["id"]}, actor="analyst.user")
+            stub.set(EKYC_PREFIX, mode="ok")
+            check("...the online check is a stated NO_MATCH, asked of the stub once", st == 200
+                  and (oc or {}).get("status") == "NO_MATCH" and (oc or {}).get("method") == "ONLINE"
+                  and len(stub.hits(EKYC_PREFIX)) == n_hits + 1, f"{st} {json.dumps(oc)[:300]}")
+        elif words == "has an EXPIRED verification":
+            # the ID expired ten days ago: a check verified now is valid only until that day, so it reads EXPIRED
+            past = (TODAY - datetime.timedelta(days=10)).isoformat()
+            CLEAR.append(past)
+            must(*call("PUT", f"{IND}/{rb}", {"idExpiry": past, "reason": "ID expiry mis-keyed at registration"},
+                       new=False), f"correct {rb}'s ID expiry")
+            verify_person(rb)
+            st, pr = call("GET", f"{IND}/{rb}", actor="compliance.officer", new=False)
+            check("...the person's check is VERIFIED but reads EXPIRED", st == 200
+                  and ((pr or {}).get("idv") or {}).get("state") == "EXPIRED", json.dumps((pr or {}).get("idv"))[:300])
+        elif words == "is REJECTED":
             must(*call("POST", f"{IND}/{rb}/idv/{pending['id']}/reject", {"reason": "the card photo is not the person"},
                        actor="compliance.officer", new=False), f"reject check {pending['id']}")
         elif words == "has a STALE check":
@@ -393,6 +430,10 @@ def gate(state):
         check(f"...and the sign-off -> 409 KYC_PEOPLE_NOT_VERIFIED naming '{words}'", st == 409
               and "KYC_PEOPLE_NOT_VERIFIED" in msg(b) and words in msg(b), f"{st} {msg(b)[:300]}")
     check("...the counterparty still byte-identical", master_snap(cp_u) == before, "")
+    renewed = (TODAY + datetime.timedelta(days=3 * 365)).isoformat()
+    CLEAR.append(renewed)
+    must(*call("PUT", f"{IND}/{rb}", {"idExpiry": renewed, "reason": "Renewed ID card seen"}, new=False),
+         f"record {rb}'s renewed ID expiry")
     verify_person(rb)
     st, r = readiness(cp_u)
     check("verified: readiness IN_FORCE, not blocked, the person VERIFIED",
@@ -943,6 +984,11 @@ def sweep():
 
 
 def cleanup(state):
+    if state.get("ekyc_changed") and state.get("ekyc_provider") is not None:
+        st = approve("EXTERNAL_DATA_PROVIDER", EKYC_PROVIDER, state["ekyc_provider"])[0]
+        check(f"cleanup: {EKYC_PROVIDER} restored as found", st == 200, str(st))
+    if state.get("ekyc_stub") is not None:
+        state["ekyc_stub"].stop()
     if state.get("policy") is not None:
         st = approve(POLICY, "DEFAULT", state["policy"])[0]
         check("cleanup: the individuals policy restored as found (no gate)", st == 200, str(st))

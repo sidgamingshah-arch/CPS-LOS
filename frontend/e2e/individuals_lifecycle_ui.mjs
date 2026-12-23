@@ -13,6 +13,9 @@
  *   3b. "Register this person" on a candidate row opens the register form with the candidate's name prefilled (no ID);
  *      registering it opens the absorb form on the new reference ("Absorb into IND-…"), and absorbing turns the row
  *      LINKED to that person, as the server says — review d-conformance-1;
+ *   3c. registering an identity the register already holds is the server's 409: the notice names the held reference
+ *      (never the clear ID) and offers "Absorb into IND-…"; that opens the absorb form on the HELD reference, and
+ *      absorbing turns the row LINKED to it, as the server says — review round 2 (the 409 branch of d-conformance-1);
  *   4. dismissing a candidate asks for a reason and keeps it listed as DISMISSED;
  *   4b. with the policy's screening block approved and STUB_SCREENING_RT_PERSON pointed at the contract stub
  *      (scripts/external_data_stub.py on an OS-assigned loopback port, approved by maker-checker; both restored on exit
@@ -87,7 +90,8 @@ try {
     incorporationDate: "2012-04-01", ownershipType: "PRIVATE", customerRiskCategory: "MEDIUM",
     keyPersons: [{ personType: "DIRECTOR", name: `Salman Faraj ${SUF}`, designation: "DIRECTOR" },
       { personType: "DIRECTOR", name: `Huda Isa ${SUF}`, designation: "DIRECTOR" },
-      { personType: "DIRECTOR", name: `Rashid Kamal ${SUF}`, designation: "DIRECTOR" }],
+      { personType: "DIRECTOR", name: `Rashid Kamal ${SUF}`, designation: "DIRECTOR" },
+      { personType: "DIRECTOR", name: `Noura Hamad ${SUF}`, designation: "DIRECTOR" }],
   }, "rm.user"), "profile");
   must(await gw("POST", `/counterparty/api/counterparties/${cp.id}/ubo`, {
     nodes: [{ key: "ROOT", name: cp.legalName, type: "ROOT", country: "BH", confidence: 1 },
@@ -206,6 +210,45 @@ try {
     && (await cc.locator(`tr:has-text("Rashid Kamal ${SUF}") [data-status="LINKED"]`).count()) === 1,
     `${newRef} ${JSON.stringify(srv3)}`);
 
+  console.log("== 3c. registering an identity already held: the 409 leads to absorbing the HELD reference ==");
+  clear.push(String(rand(100000000, 999999999)));
+  dobs.push(`19${rand(50, 79)}-0${rand(1, 9)}-1${rand(0, 9)}`);
+  const held = must(await gw("POST", "/counterparty/api/individuals", { fullName: `Noura Hamad ${SUF}`, idType: "CPR",
+    issuingCountry: "BH", nationalId: clear.at(-1), nationality: "BH", dateOfBirth: dobs.at(-1), idExpiry: "2035-03-31" }, "rm.user"),
+  "register the person already held");
+  const row4 = cc.locator(`tr:has-text("Noura Hamad ${SUF}")`);
+  await row4.waitFor({ timeout: 20000 });
+  await row4.locator('button:has-text("Register this person")').click();
+  const rstack4 = cc.locator(".individual-candidate-register");
+  await rstack4.waitFor({ timeout: 10000 });
+  await rstack4.locator("select").first().selectOption("CPR");
+  await rstack4.locator('input[autocomplete="off"]').fill(clear.at(-1));
+  await rstack4.locator('input[maxlength="2"]').nth(1).fill("BH");
+  await rstack4.locator('button:has-text("Register person")').click();
+  const dupBtn = rstack4.locator(`button:has-text("Absorb into ${held.reference}")`);
+  await dupBtn.waitFor({ timeout: 15000 }).catch(() => null);
+  const dupText = await rstack4.innerText().catch(() => "");
+  check("the same identity again: the server's 409, a notice naming the HELD reference and offering 'Absorb into' it (no clear ID)",
+    (await dupBtn.count()) === 1 && /already registered/i.test(dupText) && dupText.includes(held.reference)
+    && !dupText.includes(clear.at(-1)), dupText.slice(0, 400));
+  if (await dupBtn.count()) await dupBtn.click();
+  const absorb4 = cc.locator(`.individual-absorb button:has-text("Absorb into ${held.reference}")`);
+  await absorb4.waitFor({ timeout: 15000 }).catch(() => null);
+  const form4 = cc.locator(".individual-absorb");
+  check("...the absorb form opens on the held reference", (await absorb4.count()) === 1
+    && (await form4.locator("input").first().inputValue().catch(() => "")) === held.reference, "");
+  const desig4 = form4.locator("select").nth(1);
+  if (await desig4.count()) {
+    if (!(await desig4.inputValue())) await desig4.selectOption("DIRECTOR");
+  }
+  if (await absorb4.count()) await absorb4.click();
+  await cc.locator(`tr:has-text("Noura Hamad ${SUF}") [data-status="LINKED"]`).waitFor({ timeout: 20000 }).catch(() => null);
+  const after4 = await gw("GET", `/counterparty/api/individuals/candidates?counterpartyId=${cp.id}`, undefined, "compliance.officer");
+  const srv4 = (after4.data?.candidates ?? []).find((c) => String(c.name).includes("Noura Hamad"));
+  check("...absorbing turns the row LINKED to the held person (server)", srv4?.state === "LINKED"
+    && srv4?.individualRef === held.reference
+    && (await cc.locator(`tr:has-text("Noura Hamad ${SUF}") [data-status="LINKED"]`).count()) === 1, JSON.stringify(srv4));
+
   console.log("== 4. dismissing a candidate ==");
   const row2 = cc.locator(`tr:has-text("Huda Isa ${SUF}")`);
   await row2.locator('button:has-text("Dismiss")').click();
@@ -246,6 +289,8 @@ try {
   await kpRow.locator('button:has-text("ID&V")').click();
   const scard = page.locator(".card", { has: page.locator(`h3:text-is("Screening · ${sp.reference}")`) }).first();
   await scard.waitFor({ timeout: 20000 });
+  // the card renders before its screening read answers ("Loading"): wait for the chip, then read it
+  await scard.locator('.status-chip[data-status]').first().waitFor({ timeout: 20000 }).catch(() => null);
   check("before: the chip says not screened (NONE)", (await scard.locator('.status-chip[data-status="NONE"]').count()) === 1,
     await scard.innerText());
   await scard.locator('button:has-text("Screen person")').click();

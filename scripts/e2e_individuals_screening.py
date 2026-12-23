@@ -26,6 +26,10 @@ Through the gateway on the shared stack, against the contract stub (scripts/exte
   5b. a screening refused STALE (the date of birth corrected while the call was in flight) leaves its landed record
      CURRENT and unpinned; screening the person again is ADOPTED_CURRENT on that record (the stub answered, the hub said
      DUPLICATE), the row pinning the new call, and a further repeat is REPEATED_CURRENT;
+  5c. (round 2) two people of ONE composite masked subject on one counterparty, under the canned answer: the first's
+     screening is refused STALE, its refusal naming the record it landed and that record's landing call; the second's
+     DUPLICATE of that record is 409 UNATTRIBUTABLE (a masked subject is not a person), nothing recorded; the first's
+     re-screen is ADOPTED_CURRENT pinning its own call; the second's repeat stays 409 UNATTRIBUTABLE;
   6. the provider down: 502, no row; with the people gate's requireScreening in force, a name correction makes the
      screening STALE and the gate blocks (readiness and a 409 sign-off); screened again, the gate passes; the read is a
      person's (X-Actor 400, a SERVICE principal and an AI agent holding the role 403, a credit officer 403);
@@ -499,6 +503,73 @@ def run(stub, state):
     check("a further repeat is REPEATED_CURRENT (the record is now this person's own)",
           st == 200 and (b or {}).get("outcome") == "REPEATED_CURRENT" and b.get("hubRecordId") == orphan,
           f"{st} {json.dumps(b)[:300]}")
+
+    print("\n-- 5c. a refused screening's record is bound to the PERSON it was refused for (review round 2) --")
+    stub.set(PREFIX, mode="ok", reference=f"CASE2-{SUF}")
+    FIXED["name"] = "Canned Answer Subject"
+    cp_f = bh_party("ScrF")
+    # as in 5: same length, same last three letters, same nationality — the composite masks are equal
+    p7 = register(person("Salem", f"Nasiri{TAG}qz"))
+    p8 = register(person("Kamal", f"Basiri{TAG}qz"))
+    link(cp_f, p7)
+    link(cp_f, p8)
+    stub.set(PREFIX, delay=3)
+    held = {}
+
+    def in_flight_p7():
+        held["r"] = screen(p7, cp_f)
+    th = threading.Thread(target=in_flight_p7)
+    th.start()
+    time.sleep(1.2)
+    new_dob = f"19{random.randint(50, 79)}-{random.randint(1, 12):02d}-{random.randint(10, 28)}"
+    CLEAR.append(new_dob)
+    st_c, b_c = call("PUT", f"{IND}/{p7}", {"dateOfBirth": new_dob, "reason": "Date of birth mis-keyed at registration"},
+                     new=False)
+    th.join(30)
+    stub.set(PREFIX, delay=0)
+    check("p7: a date-of-birth correction while its screening call is in flight (200)", st_c == 200,
+          f"{st_c} {msg(b_c)[:200]}")
+    st, b = held.get("r", (0, None))
+    check("...p7's screening -> 409 INDIVIDUAL_SCREENING_STALE", st == 409 and "INDIVIDUAL_SCREENING_STALE" in msg(b),
+          f"{st} {msg(b)[:300]}")
+    landed7 = last_call(cp_f)
+    orphan7 = landed7.get("recordId")
+    check("...the hub LANDED a record for p7's call, which nothing pins", landed7.get("outcome") == "OK"
+          and landed7.get("duplicate") is False and orphan7 and rows_of(p7, cp_f) == [], json.dumps(landed7)[:300])
+    stale7 = [e for e in events(p7, "INDIVIDUAL_SCREENING_NOT_PERFORMED") if (e.get("detail") or {}).get("code") == "STALE"]
+    d7 = (stale7[0].get("detail") or {}) if stale7 else {}
+    check("...p7's STALE refusal names the record it left and that record's landing call",
+          len(stale7) == 1 and d7.get("hubRecordId") == orphan7 and d7.get("landingCallUid") == landed7.get("callUid")
+          and d7.get("counterpartyRef") == cp_f["reference"], json.dumps(stale7)[:400])
+    n_req = len(stub.hits(PREFIX))
+    st, b = screen(p8, cp_f)
+    dup8 = last_call(cp_f)
+    check("p8 (same masked subject, same counterparty, same answer) -> 409 INDIVIDUAL_SCREENING_UNATTRIBUTABLE "
+          "(before the fix: ADOPTED_CURRENT on p7's record)", st == 409 and "INDIVIDUAL_SCREENING_UNATTRIBUTABLE" in msg(b)
+          and "not left by this person's latest refused screening" in msg(b), f"{st} {msg(b)[:300]}")
+    check("...the stub answered and the hub said DUPLICATE of p7's record", len(stub.hits(PREFIX)) == n_req + 1
+          and dup8.get("duplicate") is True and dup8.get("recordId") == orphan7, json.dumps(dup8)[:300])
+    check("...nothing recorded for p8", rows_of(p8, cp_f) == [] and state_of(p8, cp_f) == "NONE", "")
+    ev = events(p8, "INDIVIDUAL_SCREENING_NOT_PERFORMED")
+    check("...audited NOT_PERFORMED with code UNATTRIBUTABLE, naming no record left behind",
+          any((e.get("detail") or {}).get("code") == "UNATTRIBUTABLE" for e in ev)
+          and not any("landingCallUid" in (e.get("detail") or {}) for e in ev), json.dumps(ev)[:300])
+    n_req = len(stub.hits(PREFIX))
+    st, b = screen(p7, cp_f)
+    again7 = last_call(cp_f)
+    check("p7 screened again: ADOPTED_CURRENT on its own refused screening's record, CLEAR",
+          st == 200 and (b or {}).get("outcome") == "ADOPTED_CURRENT" and b.get("hubRecordId") == orphan7
+          and (b.get("screening") or {}).get("state") == "CLEAR", f"{st} {json.dumps(b)[:400]}")
+    check("...the row pins p7's new call and its evidence (not the landing call, not p8's)",
+          len(stub.hits(PREFIX)) == n_req + 1 and again7.get("duplicate") is True
+          and (b or {}).get("callUid") == again7.get("callUid") and b.get("callUid") not in (landed7.get("callUid"),
+                                                                                             dup8.get("callUid"))
+          and b.get("evidenceSha256") == again7.get("responseSha256"), f"{(b or {}).get('callUid')} {json.dumps(again7)[:200]}")
+    st, b = screen(p8, cp_f)
+    check("p8's repeat of that record, now p7's, stays 409 UNATTRIBUTABLE", st == 409
+          and "INDIVIDUAL_SCREENING_UNATTRIBUTABLE" in msg(b) and rows_of(p8, cp_f) == [], f"{st} {msg(b)[:300]}")
+    FIXED["name"] = None
+    stub.set(PREFIX, reference="")
 
     print("\n-- 6. the provider down; a name correction --")
     stub.set(PREFIX, mode="down")
