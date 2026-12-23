@@ -73,16 +73,13 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _ai_safety_harness as H  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-BH = "BH-CBB"
-POLICY, MRM = "policy.betty", "modelrisk.carol"
-TODAY = datetime.date.today().isoformat()
-SUF = str(int(time.time()))[-6:]
-PACK_TYPES = ["CAPITAL_SA", "ECRA_MAPPING", "RATING_PD_MAP", "SCORECARD", "LGD_MAP", "PROVISIONING", "DOA_MATRIX",
-              "GROUP_GRADE", "CDD_TIERS", "EXPOSURE_LIMITS", "CONCENTRATION_LIMITS", "PRICING", "WORKFLOW_DEFINITION",
-              "ASSESSMENT_METHOD", "AUTO_DECISION_POLICY"]
-SCHOLARS = ["sharia.amina", "sharia.bilal", "sharia.chaudhry", "sharia.only"]
-CONVENER = "sharia.convener"      # CREDIT_OPS + SHARIA_BOARD: may convene, and is still refused a vote as convener
-RM_SCHOLAR = "sharia.rm"          # RM + SHARIA_BOARD: the RM of record of the main deal, refused a vote as such
+import _islamic_fixture as F  # noqa: E402
+from _islamic_fixture import (  # noqa: E402,F401
+    BH, POLICY, MRM, TODAY, SUF, PACK_TYPES, SCHOLARS, CONVENER, RM_SCHOLAR, msg, g, must, history, active, sign,
+    draft, config_db, set_pack_payload, set_master_payload, master, seed_actor, bh_periods, make_party, make_app,
+    rate_and_capital, price, risk_summary, accept, price_accept, stages, verdict, convene, opine, route, send_back,
+    PAUSE, opine_held, release_held, opinion_event, pricing_id, sharia_basis, engine_vote, stop_service, figures, dec,
+    q3, annuity, murabaha, ijara, same_figures, setup)
 
 R = H.Results()
 STACK = None
@@ -90,331 +87,6 @@ STACK = None
 
 def check(name, cond, detail=""):
     R.check(name, cond, detail)
-
-
-def msg(b):
-    if isinstance(b, dict):
-        return str(b.get("message") or b.get("error") or b.get("detail") or json.dumps(b, default=str))
-    return json.dumps(b, default=str)
-
-
-def g(method, path, body=None, actor="analyst.user"):
-    return H.call(STACK.url("gateway"), method, path, body, actor=actor, timeout=120)
-
-
-def must(st, b, what):
-    if st != 200:
-        raise RuntimeError(f"{what}: {st} {msg(b)[:400]}")
-    return b
-
-
-# ------------------------------------------------------------------ config helpers
-
-def history(ptype):
-    st, h = g("GET", f"/config/api/rulepacks/history?jurisdiction={BH}&type={ptype}", actor=None)
-    return h if st == 200 and isinstance(h, list) else []
-
-
-def active(ptype):
-    st, p = g("GET", f"/config/api/rulepacks?jurisdiction={BH}&type={ptype}", actor=None)
-    return p if st == 200 and isinstance(p, dict) else None
-
-
-def sign(pack):
-    pid = pack["id"]
-    if not pack.get("policySignedOffBy"):
-        st, b = g("POST", f"/config/api/rulepacks/{pid}/signoff?control=policy", actor=POLICY)
-        if st != 200:
-            return st, b
-    if pack.get("type") == "RATING_PD_MAP":
-        st, b = g("POST", f"/config/api/rulepacks/{pid}/preview-ack", actor=MRM)
-        if st not in (200, 404, 405):
-            return st, b
-    return g("POST", f"/config/api/rulepacks/{pid}/signoff?control=model-risk", actor=MRM)
-
-
-def draft(ptype, code, payload, rationale):
-    return g("POST", "/config/api/rulepacks", {"jurisdiction": BH, "type": ptype, "code": code, "payload": payload,
-                                               "effectiveFrom": TODAY, "rationale": rationale}, actor="config.admin")
-
-
-def config_db():
-    return sqlite3.connect(os.path.join(STACK.data_dir, "config.db"), timeout=30)
-
-
-def set_pack_payload(pack_id, payload):
-    """Test-only: rewrite a DRAFT's stored payload, to prove the sign-off re-runs the schema (409) on a payload the
-    draft gate would never have let in."""
-    with config_db() as db:
-        db.execute("UPDATE rule_packs SET payload = ? WHERE id = ?", (json.dumps(payload), pack_id))
-
-
-def set_master_payload(rec_id, payload):
-    with config_db() as db:
-        db.execute("UPDATE master_records SET payload = ? WHERE id = ?", (json.dumps(payload), rec_id))
-
-
-def master(mtype, key, payload, approve=True):
-    st, rec = g("POST", f"/config/api/masters/{mtype}", {"recordKey": key, "jurisdiction": None, "payload": payload},
-                actor="config.admin")
-    if st != 200 or not approve:
-        return st, rec
-    return g("POST", f"/config/api/masters/records/{rec.get('id')}/approve", actor="config.checker")
-
-
-def seed_actor(key, display, roles):
-    must(*master("ACTOR_ROLE", key, {"displayName": display, "roles": roles}), f"ACTOR_ROLE {key}")
-
-
-# ------------------------------------------------------------------ deal helpers
-
-def bh_periods(scale):
-    out = H.periods(scale=scale)
-    for p in out:
-        p["currency"] = "BHD"
-        p["gaap"] = "IFRS"
-    return out
-
-
-def make_party(tag, rm="rm.user"):
-    body = {"legalName": f"{tag} {SUF} W.L.L.", "legalForm": "PRIVATE_LTD", "registrationNo": f"{tag[:4].upper()}{SUF}",
-            "jurisdiction": BH, "segment": "MID_CORPORATE", "sector": "STEEL", "country": "BH",
-            "presentationCurrency": "BHD", "listedEntity": False, "regulatedFi": False, "pep": False,
-            "adverseMedia": False, "highRiskJurisdiction": False, "complexOwnership": False, "rmId": rm}
-    cp = must(*g("POST", "/counterparty/api/counterparties", body, actor="rm.user"), f"counterparty {tag}")
-    g("PUT", f"/counterparty/api/counterparties/{cp['id']}/profile",
-      {"incorporationDate": "2012-04-01", "ownershipType": "PRIVATE", "customerRiskCategory": "MEDIUM"}, actor="rm.user")
-    g("POST", f"/counterparty/api/counterparties/{cp['id']}/kyc/verify", actor="compliance.officer")
-    return cp
-
-
-def make_app(cp, ftype, amount, tenor=60, scale=0.01):
-    app = must(*g("POST", "/origination/api/applications", {
-        "counterpartyId": cp["id"], "counterpartyRef": cp["reference"], "counterpartyName": cp["legalName"],
-        "jurisdiction": BH, "segment": "MID_CORPORATE", "facilityType": ftype, "requestedAmount": amount,
-        "currency": "BHD", "tenorMonths": tenor, "purpose": "Working capital (commodity purchase)",
-        "collateralType": "PROPERTY", "collateralValue": int(amount * 0.8), "secured": True}, actor="rm.user"),
-        f"application {ftype}")
-    ref = app["reference"]
-    must(*g("POST", f"/origination/api/applications/{ref}/spread", {"periods": bh_periods(scale)},
-            actor="analyst.user"), "spread")
-    must(*g("POST", f"/origination/api/applications/{ref}/spread/confirm", actor="credit.officer"), "confirm spread")
-    return ref
-
-
-def rate_and_capital(ref):
-    must(*g("POST", f"/risk/api/risk/{ref}/rate", actor="analyst.user"), f"rate {ref}")
-    must(*g("POST", f"/risk/api/risk/{ref}/rating/confirm", actor="credit.officer"), f"confirm rating {ref}")
-    must(*g("POST", f"/risk/api/risk/{ref}/capital", actor="credit.ops"), f"capital {ref}")
-
-
-def price(ref):
-    return g("POST", f"/risk/api/risk/{ref}/pricing", actor="rm.user")
-
-
-def risk_summary(ref):
-    st, rs = g("GET", f"/risk/api/risk/{ref}")
-    return rs if st == 200 and isinstance(rs, dict) else {}
-
-
-def accept(ref):
-    pid = (risk_summary(ref).get("pricing") or {}).get("id")
-    return g("POST", f"/risk/api/risk/{ref}/pricing/accept", {"pricingId": pid}, actor="credit.officer")
-
-
-def price_accept(ref):
-    must(*price(ref), f"pricing {ref}")
-    must(*accept(ref), f"accept pricing {ref}")
-
-
-def stages(ref):
-    st, v = g("GET", f"/workflow/api/workflow/instances/{ref}", actor="credit.ops")
-    return [s.get("stageKey") for s in (v or {}).get("stages") or []] if st == 200 else [], (v or {})
-
-
-def verdict(ref):
-    st, v = g("GET", f"/decision/api/sharia/{ref}", actor="credit.ops")
-    return v if st == 200 and isinstance(v, dict) else {"_status": st, "_body": v}
-
-
-def convene(ref, actor=CONVENER):
-    return g("POST", f"/decision/api/sharia/{ref}/convene", {"note": "e2e_islamic_finance: board convened"}, actor=actor)
-
-
-def opine(ref, actor, outcome="APPROVE", rationale="The contract structure is permissible.", conditions=None):
-    return g("POST", f"/decision/api/sharia/{ref}/opinions",
-             {"outcome": outcome, "rationale": rationale, "conditions": conditions or []}, actor=actor)
-
-
-def route(ref):
-    return g("POST", f"/decision/api/decisions/{ref}/route", actor="credit.ops")
-
-
-def send_back(ref, to_stage):
-    return g("POST", f"/workflow/api/workflow/instances/{ref}/send-back",
-             {"toStageKey": to_stage, "note": "e2e_islamic_finance: rework"}, actor="credit.officer")
-
-
-PAUSE = "/api/sharia/_test/opinion-pause"
-
-
-def opine_held(ref, actor, outcome="APPROVE", rationale="The contract structure is permissible."):
-    """Start a REAL opinion() that decision's test-only pause (helix.sharia.opinion-test-pause-enabled, set on this
-    private boot only) holds after every check and before its engine write. Returns once it is held."""
-    st, b = H.call(STACK.url("decision"), "POST", f"{PAUSE}?reference={ref}", actor="config.admin")
-    must(st, b, f"arm the opinion pause on {ref}")
-    box = {}
-    t = threading.Thread(target=lambda: box.update(res=opine(ref, actor, outcome, rationale)), daemon=True)
-    t.start()
-    deadline = time.time() + 30
-    while time.time() < deadline:
-        st, b = H.call(STACK.url("decision"), "GET", f"{PAUSE}?reference={ref}", actor=None)
-        if st == 200 and (b or {}).get("holding") is True:
-            return t, box
-        if not t.is_alive():
-            raise RuntimeError(f"the opinion of {actor} on {ref} returned before it was held: {box.get('res')}")
-        time.sleep(0.2)
-    raise RuntimeError(f"the opinion of {actor} on {ref} was not held within 30 s")
-
-
-def release_held(ref, t, box):
-    """Let the held opinion go on to its engine write; its (status, body)."""
-    must(*H.call(STACK.url("decision"), "POST", f"{PAUSE}/release?reference={ref}", actor="config.admin"),
-         f"release the opinion pause on {ref}")
-    t.join(timeout=90)
-    return box.get("res") or (0, {"error": "the held opinion did not return"})
-
-
-def opinion_event(ref, voter):
-    """The latest SHARIA_OPINION_RECORDED audit event of `voter` on `ref` (decision-service's trail)."""
-    for e in H.audit(STACK, "decision", "ShariaReview", ref):
-        if e.get("eventType") == "SHARIA_OPINION_RECORDED" and str(e.get("actor", "")).lower() == voter.lower():
-            return e
-    return {}
-
-
-def pricing_id(ref):
-    return (risk_summary(ref).get("pricing") or {}).get("id")
-
-
-def sharia_basis(d):
-    basis = (d or {}).get("routingBasis") or {}
-    if isinstance(basis, str):
-        basis = json.loads(basis)
-    return basis.get("sharia") or {}
-
-
-def engine_vote(ref, actor, outcome):
-    """A vote cast straight on the engine's SHARIA_REVIEW gate: (status, the engine's approval id of `actor`)."""
-    st, gv = g("POST", f"/workflow/api/workflow/instances/{ref}/approval-gates/SHARIA_REVIEW/record",
-               {"outcome": outcome, "rationale": "e2e: the engine write of a raced opinion"}, actor=actor)
-    ids = [a.get("id") for a in (gv or {}).get("recordedApprovals") or [] if isinstance(a, dict)
-           and str(a.get("approver", "")).lower() == actor.lower()] if st == 200 else []
-    return st, (ids[-1] if ids else None)
-
-
-def stop_service(name):
-    """Stop one service of the private stack (the suite's last section: nothing after it needs the service)."""
-    for svc, p in STACK.procs:
-        if svc == name:
-            p.terminate()
-            try:
-                p.wait(timeout=20)
-            except Exception:
-                p.kill()
-
-
-def figures(ref):
-    rs = risk_summary(ref)
-    rating, pricing, capital = rs.get("rating") or {}, rs.get("pricing") or {}, rs.get("capital") or {}
-    return H.canon({"rating": {k: rating.get(k) for k in ("id", "finalGrade", "modelGrade", "pd", "lgd", "ead",
-                                                          "confirmed", "pdPackCode", "pdPackVersion")},
-                    "pricing": {k: pricing.get(k) for k in ("id", "recommendedRate", "raroc", "expectedLoss",
-                                                            "breakdown", "detail", "acceptedBy")},
-                    "capital": {k: capital.get(k) for k in ("id", "rwa", "capitalRequired")}})
-
-
-# ------------------------------------------------------------------ independent T2 arithmetic
-
-def dec(x):
-    return Decimal(repr(float(x)))
-
-
-def q3(x):
-    return x.quantize(Decimal("0.001"), rounding=ROUND_HALF_UP)
-
-
-def annuity(pv, fv, r, n):
-    if r == 0.0:
-        return (pv - fv) / n
-    return (pv - fv / (1 + r) ** n) * r / (1 - (1 + r) ** -n)
-
-
-def murabaha(cost, rate, tenor, freq):
-    n, r = tenor // freq, rate * freq / 12.0
-    inst = q3(dec(annuity(cost, 0.0, r, n)))
-    profit = q3(inst * n - dec(cost))
-    return {"installment": inst, "totalProfit": profit, "deferredSalePrice": q3(dec(cost)) + profit}
-
-
-def ijara(cost, rate, tenor, freq, share):
-    n, r = tenor // freq, rate * freq / 12.0
-    residual = cost * share
-    rental = q3(dec(annuity(cost, residual, r, n)))
-    rv = q3(dec(residual))
-    return {"rental": rental, "residualValue": rv, "totalRentals": rental * n,
-            "totalProfit": q3(rental * n + rv - dec(cost))}
-
-
-def same_figures(stated, expected):
-    out = []
-    for k, v in expected.items():
-        s = stated.get(k)
-        if s is None or q3(Decimal(str(s))) != q3(v):
-            out.append(f"{k}: stated {s}, recomputed {v}")
-    return out
-
-
-# ------------------------------------------------------------------ the suite
-
-def setup():
-    print("\n-- setup: the BH-CBB packs signed as e2e_bahrain_pack signs them --")
-    st, fx = g("GET", "/limits/api/limits/eod/fx", actor=None)
-    rates = (fx or {}).get("rates") or {}
-    if "BHD" not in rates:
-        usd = rates.get("USD")
-        st, pr = g("POST", "/limits/api/limits/eod/fx/proposals",
-                   {"currency": "BHD", "rate": round(usd * 2.6596, 4) if usd else 221.0,
-                    "reason": "Theme T: BHD for the BH-CBB pack (illustrative rate)"}, actor="treasury.ops")
-        must(st, pr, "BHD FX proposal")
-        must(*g("POST", f"/limits/api/limits/eod/fx/proposals/{pr.get('id')}/approve", {"note": "Theme T"},
-                actor="ops.checker"), "BHD FX approval")
-    failures = []
-    for t in PACK_TYPES:
-        p = (history(t) or [None])[0]
-        if p is None:
-            failures.append(f"{t}: no pack")
-            continue
-        if p.get("active"):
-            continue
-        s, b = sign(p)
-        if s != 200 or not (b or {}).get("active"):
-            failures.append(f"{t}: {s} {msg(b)[:200]}")
-    check("setup: every BH-CBB pack activates on a policy and a model-risk signature", not failures, "; ".join(failures))
-
-    print("\n-- setup: the Sharia-board members, through ACTOR_ROLE maker-checker --")
-    st, roles = g("GET", "/config/api/masters/ACTOR_ROLE", actor=None)
-    holders = [r.get("recordKey") for r in (roles or []) if isinstance(r, dict)
-               and "SHARIA_BOARD" in ((r.get("payload") or {}).get("roles") or [])]
-    check("setup: the shipped seed gives no one SHARIA_BOARD (a board member is a named person the bank adds)",
-          st == 200 and not holders, str(holders))
-    for s in SCHOLARS:
-        seed_actor(s, f"Sharia scholar {s.split('.')[1].title()} (e2e)", ["SHARIA_BOARD"])
-    seed_actor(CONVENER, "Credit operations, also a Sharia scholar (e2e)", ["CREDIT_OPS", "SHARIA_BOARD"])
-    seed_actor(RM_SCHOLAR, "RM, also a Sharia scholar (e2e)", ["RM", "SHARIA_BOARD"])
-    for svc in ("decision", "workflow"):
-        H.call(STACK.url(svc), "POST", "/api/governance/rbac/cache/invalidate", actor="config.admin")
-    check("setup: six named people hold SHARIA_BOARD after maker-checker", True)
 
 
 def t1_masters():
@@ -527,6 +199,7 @@ def run():
     STACK = H.Stack(["config", "counterparty", "origination", "risk", "decision", "workflow", "limit", "gateway"],
                     {}, "islamic", per_service_env={"decision": {"HELIX_SHARIA_OPINION_TEST_PAUSE_ENABLED": "true"}}
                     ).start()
+    F.bind(STACK, check)
     try:
         setup()
         t1_masters()
@@ -798,8 +471,14 @@ def run():
         gates = f"/workflow/api/workflow/instances/{dir_ref}/approval-gates"
         rec = f"{gates}/SHARIA_REVIEW/record"
         st, b = g("POST", rec, {"outcome": "APPROVE", "rationale": "committee member on the Sharia stage"}, actor="cro")
-        check("[T1] a committee-only member (cro) straight on the engine's SHARIA_REVIEW gate is 403 (the declared "
-              "action sharia-board-vote)", st == 403 and "sharia-board-vote" in msg(b), f"{st} {msg(b)[:300]}")
+        check("[T1] a committee-only member (cro) straight on the engine's SHARIA_REVIEW gate is 403 "
+              "SHARIA_VOTE_THROUGH_DECISION_ONLY (week 4: the engine takes a Sharia vote only through decision-service)",
+              st == 403 and "SHARIA_VOTE_THROUGH_DECISION_ONLY" in msg(b), f"{st} {msg(b)[:300]}")
+        st, b = g("POST", rec, {"outcome": "APPROVE", "rationale": "committee member on the Sharia stage",
+                                "onBehalfOf": "cro"}, actor=F.RECORDER)
+        check("[T1] ...and recorded on behalf of cro by decision-service's principal it is 403 (the declared action "
+              "sharia-board-vote, checked on the scholar)", st == 403 and "sharia-board-vote" in msg(b),
+              f"{st} {msg(b)[:300]}")
         st, b = g("POST", gates, {"stageKey": "SHARIA_REVIEW", "quorum": 1, "excludedActor": None,
                                   "note": "e2e: below the declared minimum"}, actor=CONVENER)
         check("[T1] the engine refuses to open the SHARIA_REVIEW gate below its declared minimum quorum (409)",
@@ -808,14 +487,26 @@ def run():
                                       "note": "e2e: the convener re-arms the empty round without the exclusion"},
                       actor=CONVENER)
         st0, b0 = opine(dir_ref, SCHOLARS[0])
+        refused = {}
+        for who in (CONVENER, RM_SCHOLAR, SCHOLARS[3]):
+            st_d, b_d = g("POST", rec, {"outcome": "APPROVE"}, actor=who)
+            refused[who] = st_d if st_d != 403 or "SHARIA_VOTE_THROUGH_DECISION_ONLY" in msg(b_d) else -403
+        st_g0, gate0 = g("GET", f"{gates}/SHARIA_REVIEW", actor="credit.ops")
+        check("[T1] week 4: votes cast straight on the engine's SHARIA_REVIEW gate (the convener, the RM of record, a "
+              "scholar) are each 403 SHARIA_VOTE_THROUGH_DECISION_ONLY and write nothing",
+              all(v_ == 403 for v_ in refused.values())
+              and [a.get("approver") for a in (gate0 or {}).get("recordedApprovals") or []] == [SCHOLARS[0]],
+              f"{refused}; {msg(gate0)[:300]}")
+        # Engine-only votes (no decision projection) planted the one way the engine takes them now: the recorder on
+        # the person's behalf. They stand for a week-3 direct vote and for a raced engine write.
         direct = {}
         for who in (CONVENER, RM_SCHOLAR, SCHOLARS[3]):
-            direct[who] = g("POST", rec, {"outcome": "APPROVE"}, actor=who)[0]
+            direct[who] = F.engine_vote(dir_ref, who, "APPROVE")[0]
         st_g, gate = g("GET", f"{gates}/SHARIA_REVIEW", actor="credit.ops")
         v = verdict(dir_ref)
         unc = [u.get("voter") for u in v.get("uncountedEngineVotes") or []]
-        check("[T1] votes cast straight on the engine (the convener after re-arming the round without the exclusion, "
-              "the RM of record, a scholar) are listed, never counted, even when they meet the engine's own quorum",
+        check("[T1] engine-only votes (the convener after re-arming the round without the exclusion, the RM of record, "
+              "a scholar; no decision opinion) are listed, never counted, even when they meet the engine's own quorum",
               st_r == 200 and st0 == 200 and all(s_ == 200 for s_ in direct.values())
               and (gate or {}).get("stageStatus") == "COMPLETE" and v.get("status") == "IN_REVIEW"
               and v.get("approvals") == 1 and v.get("approvers") == [SCHOLARS[0]]
