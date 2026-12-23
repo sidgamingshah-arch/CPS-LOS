@@ -479,9 +479,22 @@ class _LimitProxy(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
-    def _handle(self):
+    def _body(self):
+        if "chunked" in (self.headers.get("Transfer-Encoding") or "").lower():    # the JDK client streams its JSON
+            out = b""
+            while True:
+                size = int(self.rfile.readline().strip().split(b";")[0] or b"0", 16)
+                if size == 0:
+                    while self.rfile.readline() not in (b"\r\n", b"\n", b""):
+                        pass
+                    return out
+                out += self.rfile.read(size)
+                self.rfile.readline()
         n = int(self.headers.get("Content-Length") or 0)
-        body = self.rfile.read(n) if n else None
+        return self.rfile.read(n) if n else None
+
+    def _handle(self):
+        body = self._body()
         hdrs = {k: v for k, v in self.headers.items() if k.lower() in ("x-actor", "content-type", "accept")}
         door = self.command == "POST" and self.path.startswith("/api/limits/cancellations/facility-closure")
         if door and PROXY["mode"] in ("late", "drop"):
