@@ -402,6 +402,14 @@ def run_c(stack):
     check("...extraction method OCR_TESSERACT with no ocrLanguages (the shipped record is inactive)",
           det.get("extractionMethod") == "OCR_TESSERACT" and "ocrLanguages" not in det, str(det))
 
+    # Item 5 (rendering a scanned PDF page by page) is cut: today a scanned PDF's bytes go to tesseract as they are,
+    # and tesseract cannot read a PDF. The real binary's answer is the existing no-output note, never invented text.
+    st, d = H.upload(orig, ref, "scanned_statement.pdf", blank_pdf(), content_type="application/pdf", declared="OTHER")
+    pdet = last_upload_detail(stack, ref)
+    check("a scanned (image-only) PDF through the real tesseract: today's no-output note, no text",
+          st == 200 and "Tesseract returned no output" in (pdet.get("extractionNote") or "")
+          and not ((d or {}).get("extractedText") or "").strip(), f"{st} {pdet}")
+
     def pooled(rows, metric):
         n = sum(r[metric][0] for r in rows)
         d = sum(r[metric][1] for r in rows)
