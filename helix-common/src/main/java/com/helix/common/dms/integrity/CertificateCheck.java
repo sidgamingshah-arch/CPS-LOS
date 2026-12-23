@@ -1,9 +1,13 @@
 package com.helix.common.dms.integrity;
 
+import com.helix.common.audit.AuditService;
+import com.helix.common.llm.LlmEgressPolicy;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
+import java.time.Duration;
 import java.time.Year;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -26,7 +30,12 @@ import java.util.regex.Pattern;
  *   <li>A document that reads as a CA certificate ("chartered accountant(s)" with "certif…" and a membership number,
  *       or "ICAI") but carries no UDIN is a finding: certificates issued without one are not accepted by lenders.</li>
  *   <li>With no provider every UDIN is NOT VERIFIED — said so, never implied verified.</li>
+ *   <li>U2c: {@code helix.dms.udin.provider=http} asks an internal verification relay
+ *       ({@link HttpCertificateVerifier}) whose host must be on the SCAN egress channel. Its lookups for one document
+ *       share ONE time budget (the resolved read timeout): the check runs inside the store's transaction, so a slow
+ *       relay can hold it for at most that long; a UDIN left when the budget is spent is NOT VERIFIED with no call.</li>
  * </ul>
+ * <p>Provider order: a bank's own {@link CertificateVerifier} bean, then {@code http}, then {@code stub}, then none.</p>
  */
 @Component
 public class CertificateCheck {
@@ -39,9 +48,37 @@ public class CertificateCheck {
 
     private final CertificateVerifier verifier;
 
+    @Autowired
     public CertificateCheck(@Value("${helix.dms.udin.provider:${HELIX_DMS_UDIN_PROVIDER:none}}") String provider,
                             @Value("${helix.dms.udin.stub-known:${HELIX_DMS_UDIN_STUB_KNOWN:}}") String stubKnown,
-                            ObjectProvider<CertificateVerifier> bank) {
+                            @Value("${helix.dms.udin.http-url:${HELIX_DMS_UDIN_HTTP_URL:}}") String httpUrl,
+                            @Value("${helix.dms.udin.timeout-ms:${HELIX_DMS_UDIN_TIMEOUT_MS:5000}}") long timeoutMs,
+                            ObjectProvider<CertificateVerifier> bank,
+                            ObjectProvider<LlmEgressPolicy> egress,
+                            ObjectProvider<AuditService> audit) {
+        CertificateVerifier own = bank == null ? null : bank.getIfAvailable();
+        String p = provider == null ? "none" : provider.trim().toLowerCase(Locale.ROOT);
+        if (own != null) {
+            this.verifier = own;
+        } else if ("http".equals(p)) {
+            LlmEgressPolicy policy = egress == null ? LlmEgressPolicy.bootOnly() : egress.getIfAvailable(LlmEgressPolicy::bootOnly);
+            this.verifier = new HttpCertificateVerifier(httpUrl, timeoutMs, policy, d -> {
+                AuditService a = audit == null ? null : audit.getIfAvailable();
+                if (a == null) return;
+                Map<String, Object> detail = new LinkedHashMap<>();
+                detail.put("channel", "SCAN");
+                detail.put("host", d.host());
+                detail.put("bytesSent", 0);
+                a.engine("UDIN_EGRESS_REFUSED", "AiSafety", d.host() == null ? "udin" : d.host(),
+                        "Refused a UDIN verification call: " + d.reason(), detail);
+            });
+        } else {
+            this.verifier = "stub".equals(p) ? new ContractStub(stubKnown) : new NoProvider();
+        }
+    }
+
+    /** The pre-U2c shape (tools compiled against it): no {@code http} provider. */
+    public CertificateCheck(String provider, String stubKnown, ObjectProvider<CertificateVerifier> bank) {
         CertificateVerifier own = bank == null ? null : bank.getIfAvailable();
         String p = provider == null ? "none" : provider.trim().toLowerCase(Locale.ROOT);
         this.verifier = own != null ? own : "stub".equals(p) ? new ContractStub(stubKnown) : new NoProvider();
@@ -52,6 +89,7 @@ public class CertificateCheck {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("provider", verifier.provider());
         m.put("label", verifier.label());
+        if (verifier instanceof HttpCertificateVerifier h) m.put("host", h.host());
         return m;
     }
 
@@ -79,6 +117,9 @@ public class CertificateCheck {
             return out;
         }
         int thisYear = Year.now().getValue() % 100;
+        // U2c: one time budget for every relay lookup of this document (decision 6), taken when the check starts.
+        HttpCertificateVerifier relay = verifier instanceof HttpCertificateVerifier h ? h : null;
+        long deadlineNanos = relay == null ? 0L : System.nanoTime() + relay.budget().toNanos();
         for (String u : udins) {
             String yy = u.substring(0, 2);
             String member = u.substring(2, 8);
@@ -107,13 +148,15 @@ public class CertificateCheck {
             }
             CertificateVerifier.Verification v;
             try {
-                v = verifier.verify(u, member);
+                v = relay == null ? verifier.verify(u, member)
+                        : relay.verify(u, member, Duration.ofNanos(deadlineNanos - System.nanoTime()));
             } catch (Exception e) {
                 v = new CertificateVerifier.Verification(CertificateVerifier.Outcome.NOT_VERIFIED, verifier.provider(),
                         verifier.label(), "The verification provider failed: " + e.getMessage());
             }
             ev.put("verifier", v.label());
             ev.put("verifierProvider", v.provider());
+            if (relay != null) ev.put("verifierHost", relay.host());
             if (v.detail() != null) ev.put("verifierDetail", v.detail());
             switch (v.outcome()) {
                 case VERIFIED -> out.add(IntegrityFindingDraft.of("CERTIFICATE", "UDIN_VERIFIED", "INFO",
