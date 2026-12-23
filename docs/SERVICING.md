@@ -99,10 +99,14 @@ REPAID), **A3** (settlement quote, SETTLEMENT amendment, closure SETTLED), **A4*
     MONTHLY does not.
     - **The rounding allowance** (integration review a-r2-1). An EMI re-levelled on the same terms re-spreads the
       record's rounding residue, so its balances can sit a few minor units above the record's without deferring
-      anything. The allowance is `u × (s(N_record) + s(N_proposed))`, rounded up to the minor unit `u`, where
-      `s(n) = ((1+r)^n − 1) / r` (`n` when `r` = 0) at the record's periodic rate and each schedule's row count. It is
-      at least one minor unit per row of either schedule and grows only as rounding compounds; a deferral moves
-      principal by whole instalments, far above it. The refusal states the allowance.
+      anything. The allowance is set PER DATE: on date `t` it is `u × (s(k_t) + s(j_t))`, rounded up to the minor unit
+      `u`, where `k_t` is the record's rows due by `t` (counted from its first row), `j_t` the re-cut's rows due by `t`,
+      and `s(n) = ((1+r)^n − 1) / r` (`n` when `r` = 0) at the record's periodic rate. It is one minor unit per row of
+      either schedule due by then, grown only as rounding compounds, so on a re-cut's first due date it is two minor
+      units. An allowance sized by every row of both schedules (the round-2 rule) would admit an interest-only month on
+      a small balance (INR 100 at 10 % over 60 months: a 1-month moratorium leaves 1.29 more on its first date, under a
+      whole-schedule allowance of 1.55). Measured against the engine, a same-terms re-level stays within about half of
+      the per-date allowance on every date. The refusal states the date's allowance and the rows behind it.
     - **A moved rate of record is not a deferral.** When the re-cut's rate is the server's CURRENT rate of record (the
       FLOATING facility's benchmark + spread, read now from the governed `BENCHMARK` master, or a newly ACCEPTED price)
       and differs from the ACTIVE version's rate, a higher rate re-levels every balance upward without deferring

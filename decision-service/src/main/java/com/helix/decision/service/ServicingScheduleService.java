@@ -316,7 +316,8 @@ public class ServicingScheduleService {
      *   <li>{@code SCHEDULE_RECUT_DEFERS}, over the ACTIVE version {@code active}: a longer period; a first instalment
      *       after the record's next instalment due on or after today; or, on today or any due date of either schedule
      *       from today, a scheduled principal balance above the record's (the record's balance plus the principal
-     *       released since it was computed) by more than the engine's {@link #roundingAllowance}. When the rate of
+     *       released since it was computed) by more than the engine's {@link #roundingAllowance} for the rows of each
+     *       schedule due by that date. When the rate of
      *       record has moved since the record (the re-cut's rate, always the server's, differs from the record's), the
      *       re-cut's terms are tested at the record's rate.</li>
      * </ol>
@@ -380,25 +381,35 @@ public class ServicingScheduleService {
         RepaymentScheduleEngine.Schedule terms = !rateMoved ? s : RepaymentScheduleEngine.compute(
                 new RepaymentScheduleEngine.Inputs(s.principal(), s.currency(), recordRate, s.method(), s.frequency(),
                         s.tenorMonths(), s.moratoriumMonths(), s.firstDueDate()));
-        BigDecimal allowance = roundingAllowance(recordRate, rec.size(),
-                RepaymentScheduleEngine.periodMonths(active.getFrequency()), terms.rows().size(), terms.periodMonths(),
-                terms.minorUnits());
+        int recordPeriod = RepaymentScheduleEngine.periodMonths(active.getFrequency());
         java.util.TreeSet<LocalDate> dates = new java.util.TreeSet<>();
         dates.add(today);
         for (RepaymentScheduleRow r : rec) if (!r.getDueDate().isBefore(today)) dates.add(r.getDueDate());
         for (RepaymentScheduleEngine.Row r : terms.rows()) if (!r.dueDate().isBefore(today)) dates.add(r.dueDate());
         for (LocalDate t : dates) {
             BigDecimal proposed = terms.principal();
-            for (RepaymentScheduleEngine.Row r : terms.rows()) if (!r.dueDate().isAfter(t)) proposed = r.closing();
+            int proposedRows = 0;
+            for (RepaymentScheduleEngine.Row r : terms.rows()) {
+                if (!r.dueDate().isAfter(t)) { proposed = r.closing(); proposedRows++; }
+            }
             BigDecimal record = active.getPrincipal();
-            for (RepaymentScheduleRow r : rec) if (!r.getDueDate().isAfter(t)) record = r.getClosing();
+            int recordRows = 0;
+            for (RepaymentScheduleRow r : rec) {
+                if (!r.getDueDate().isAfter(t)) { record = r.getClosing(); recordRows++; }
+            }
             BigDecimal allowed = record.add(releasedSince);
+            // The allowance on t is what the rounding of the rows due BY t can carry (the record's counted from its
+            // first row, the re-cut's from its own), never the whole schedules': a flat allowance sized by every row
+            // would let an interest-only month (a deferral of that month's principal) through on a small balance.
+            BigDecimal allowance = roundingAllowance(recordRate, recordRows, recordPeriod, proposedRows,
+                    terms.periodMonths(), terms.minorUnits());
             if (proposed.compareTo(allowed.add(allowance)) > 0) {
                 throw ApiException.conflict("SCHEDULE_RECUT_DEFERS: on " + t + " the proposed schedule leaves "
                         + proposed.toPlainString() + " " + s.currency() + " of principal scheduled, above the "
                         + allowed.toPlainString() + " the record leaves (" + record.toPlainString()
                         + (releasedSince.signum() == 0 ? "" : " plus " + releasedSince.toPlainString() + " released since")
-                        + ") by more than the engine's rounding allowance of " + allowance.toPlainString()
+                        + ") by more than the engine's rounding allowance on that date of " + allowance.toPlainString()
+                        + " (" + recordRows + " record and " + proposedRows + " re-cut instalments due by then)"
                         + (!rateMoved ? "" : "; the proposed terms are tested at the record's rate of "
                         + recordRate.toPlainString() + ", the rate of record having moved to "
                         + s.annualRate().stripTrailingZeros().toPlainString())
@@ -408,10 +419,12 @@ public class ServicingScheduleService {
     }
 
     /**
-     * What the engine's rounding alone can move between two level-payment schedules of one balance at one rate: one
-     * minor unit per row of each, carried at the periodic rate (a rounded level payment's half unit, and each row's
-     * rounded interest, compound until the last row absorbs them). A same-terms re-level of a record paid on schedule
-     * stays within about half of it; a plan that leaves more principal than that is a deferral.
+     * What the engine's rounding alone can move, by one date, between two level-payment schedules of one balance at
+     * one rate: one minor unit per row of each due by that date (the record's counted from its first row, the
+     * re-cut's from its own), carried at the periodic rate (a rounded level payment's half unit, and each row's rounded
+     * interest, compound until the last row absorbs them). A same-terms re-level of a record paid on schedule stays
+     * within about half of it on every date; a plan that leaves more principal than that on any date is a deferral —
+     * an interest-only month included, since its first date's allowance is two minor units.
      */
     static BigDecimal roundingAllowance(BigDecimal annualRate, int recordRows, int recordPeriod, int proposedRows,
                                         int proposedPeriod, int minor) {

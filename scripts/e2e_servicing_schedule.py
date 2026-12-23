@@ -29,7 +29,10 @@ Theme Q (BDB week 4, lane a) — the repayment SCHEDULE OF RECORD, e2e through t
      - a FLOATING facility (a private BENCHMARK record, moved through its maker-checker): after the benchmark rises the
        same terms at the new rate of record leave far more than the allowance above the record, yet defer nothing, so
        they are tested at the record's rate: 200, confirmed; a BULLET and a longer moratorium at the new rate are still
-       409 SCHEDULE_RECUT_DEFERS, naming the record's rate, nothing written.
+       409 SCHEDULE_RECUT_DEFERS, naming the record's rate, nothing written;
+     - the allowance is set per date (the rows of each schedule due by it): an INR 100 60-month EMI of record and a
+       re-cut with one month of interest-only moratorium (same first and last due dates) is 409 SCHEDULE_RECUT_DEFERS
+       on its first due date, though it is under an allowance sized by every row of both schedules.
   Every date bound is computed on the server's day (UTC), never the host's local date.
 """
 import threading
@@ -338,8 +341,10 @@ print("\n== 9. A re-cut that defers nothing is admitted; one that defers is not 
 
 
 def allowance(rate, rec_rows, prop_rows, minor=2):
-    """ServicingScheduleService.roundingAllowance for two MONTHLY schedules: one minor unit per row of each, carried at
-    the periodic rate, rounded up to minor units."""
+    """ServicingScheduleService.roundingAllowance for two MONTHLY schedules: one minor unit per row of each counted,
+    carried at the periodic rate, rounded up to minor units. requireBounds counts, on each date, the rows of each
+    schedule due by that date (the record's from its first row); `rec_rows` / `prop_rows` = whole schedules give the
+    round-2 flat allowance, which the per-date one replaced."""
     unit = Decimal(1).scaleb(-minor)
     r = Decimal(str(rate)) / 12
 
@@ -368,6 +373,25 @@ def excess(rec_principal, rec_rows, prop_principal, prop_rows):
     return worst
 
 
+def per_date(rate, rec_principal, rec_rows, prop_principal, prop_rows):
+    """[(date, excess, allowance on that date)] on today and every due date from today of either schedule, as
+    requireBounds reads them: the allowance counts the rows of each schedule due by the date."""
+    dates = {TODAY} | {date.fromisoformat(r["dueDate"]) for r in list(rec_rows) + list(prop_rows)
+                       if date.fromisoformat(r["dueDate"]) >= TODAY}
+    out = []
+    for t in sorted(dates):
+        prop, j = Decimal(str(prop_principal)), 0
+        for r in prop_rows:
+            if date.fromisoformat(r["dueDate"]) <= t:
+                prop, j = Decimal(str(r["closing"])), j + 1
+        rec, k = Decimal(str(rec_principal)), 0
+        for r in rec_rows:
+            if date.fromisoformat(r["dueDate"]) <= t:
+                rec, k = Decimal(str(r["closing"])), k + 1
+        out.append((t, prop - rec, allowance(rate, k, j)))
+    return out
+
+
 # (a) The same rate: a level-payment re-cut over a record paid on schedule. Its first instalment is the record's next
 # (10 days out), its last the record's last, its period the record's; only the rounding of the re-levelled payment
 # differs, and on many rates and tenors it leaves a few paise more principal than the record on some date.
@@ -394,9 +418,11 @@ S.check(f"precondition: at this deal's rate ({rrate}) a same-terms EMI re-level 
         " more principal than the record on some date (so the exact comparison refused it)", pick is not None, rrate)
 if pick:
     n, k, rec_exp, out, rl_exp, ex, on = pick
-    allow = allowance(rrate, n, n - k)
-    S.check(f"... by {ex} INR on {on}, within the engine's rounding allowance ({allow} INR for {n} + {n - k} rows)",
-            0 < ex <= allow, (ex, allow))
+    dated = per_date(rrate, P, rec_exp, out, rl_exp)
+    allow = next(a for t, e, a in dated if t == on)
+    over = [(t, e, a) for t, e, a in dated if e > a]
+    S.check(f"... by {ex} INR on {on}, within the engine's rounding allowance on that date ({allow} INR), and within"
+            " the allowance on every other date too", 0 < ex <= allow and not over, (ex, allow, over[:3]))
     st, vrec = propose(rref, rfac, {"method": "EMI", "frequency": "MONTHLY", "tenorMonths": n, "moratoriumMonths": 0,
                                     "firstDueDate": add_months(NEXT, -k).isoformat()})
     vrec = S.must(st, vrec, f"propose the record ({n} rows, the first {k} month(s) ago)")
@@ -417,6 +443,38 @@ if pick:
         st, b = call("POST", f"{SV}/schedules/{vrl['id']}/confirm", actor="loan.checker")
         S.check("... and a second person confirms it (the bounds again at confirm): ACTIVE",
                 st == 200 and b["status"] == "ACTIVE", f"{st} {b}")
+
+# (c) The allowance is set per date (integration, after round 2): a 1-month interest-only moratorium on a small balance
+# defers that month's principal, which is above the two minor units its first date allows, though under an allowance
+# sized by every row of both schedules. INR 100, a 60-month EMI of record, the re-cut with the same first and last due
+# dates and period and one month of moratorium.
+SM = build_deal(S, "SCHS", amount=50_000_000, draw=100)
+smref, smfac = SM["ref"], SM["fref"]
+smrate = Decimal(str(call("GET", f"/risk/api/risk/{smref}")[1]["pricing"]["recommendedRate"]))
+SMALL = {"method": "EMI", "frequency": "MONTHLY", "firstDueDate": FIRST, "tenorMonths": 60, "moratoriumMonths": 0}
+sm_rec = recompute(100, "INR", smrate, "EMI", "MONTHLY", 60, 0, date.fromisoformat(FIRST))
+sm_mor = recompute(100, "INR", smrate, "EMI", "MONTHLY", 60, 1, date.fromisoformat(FIRST))
+sm_dated = per_date(smrate, 100, sm_rec, 100, sm_mor)
+sm_first = next((t, e, a) for t, e, a in sm_dated if t == date.fromisoformat(FIRST))
+sm_flat = allowance(smrate, 60, 60)
+S.check(f"precondition: at this deal's rate ({smrate}) the 1-month moratorium leaves {sm_first[1]} INR more principal"
+        f" than the record on its first due date, above that date's allowance ({sm_first[2]} INR, one record and one"
+        f" re-cut row) yet under the flat whole-schedule allowance ({sm_flat} INR) the round-2 rule applied",
+        sm_first[1] > sm_first[2] and sm_first[1] <= sm_flat and max(e for _, e, _ in sm_dated) <= sm_flat,
+        (sm_first, sm_flat))
+st, vsm = propose(smref, smfac, SMALL)
+vsm = S.must(st, vsm, "propose the INR 100 60-month EMI of record")
+ok, why = rows_equal(vsm["rows"], sm_rec)
+S.check("... its rows equal the recompute", ok, why)
+S.must(*call("POST", f"{SV}/schedules/{vsm['id']}/confirm", actor="loan.checker"), "confirm the INR 100 record")
+n_sm = len(call("GET", f"{SV}/{smref}/facilities/{smfac}/schedules")[1])
+st, b = propose(smref, smfac, dict(SMALL, moratoriumMonths=1), actor="credit.ops")
+S.check(f"the 1-month moratorium re-cut (same first and last due dates, same period) defers: 409"
+        f" SCHEDULE_RECUT_DEFERS on {FIRST}, stating that date's allowance ({sm_first[2]}) and the rows behind it",
+        st == 409 and "SCHEDULE_RECUT_DEFERS" in msg(b) and f"on {FIRST}" in msg(b)
+        and f"allowance on that date of {sm_first[2]}" in msg(b)
+        and "(1 record and 1 re-cut instalments due by then)" in msg(b) and "DEFERRAL" in msg(b), f"{st} {msg(b)[:500]}")
+S.check("... and nothing was written", len(call("GET", f"{SV}/{smref}/facilities/{smfac}/schedules")[1]) == n_sm, "")
 
 # (b) A FLOATING facility on a private benchmark: the rate of record moves with the BENCHMARK master.
 BCODE = "SVB" + uuid.uuid4().hex[:6].upper()
