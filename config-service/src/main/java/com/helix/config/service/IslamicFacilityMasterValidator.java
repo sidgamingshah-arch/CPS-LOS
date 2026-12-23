@@ -85,7 +85,9 @@ public class IslamicFacilityMasterValidator {
      *       TERM_LOAN);</li>
      *   <li>an alias of an Islamic type targets that canonical code, listed as canonical in the same record
      *       ({@code ISLAMIC_ALIAS_TARGET_NOT_CANONICAL}; an alias of an alias is refused the same way);</li>
-     *   <li>a canonical code is never also an alias key ({@code CANONICAL_ALIASED}).</li>
+     *   <li>a canonical code is never also an alias key ({@code CANONICAL_ALIASED});</li>
+     *   <li>an alias of an Islamic contract never names an ACTIVE {@code CODE_VALUE FACILITY_TYPE} value that carries
+     *       no jurisdictions ({@code ISLAMIC_TYPE_UNSCOPED}, as {@link #validateCodeValue} refuses that value itself).</li>
      * </ul>
      */
     void validateRegistry(String recordKey, Map<String, Object> payload) {
@@ -106,6 +108,7 @@ public class IslamicFacilityMasterValidator {
             }
         }
         List<String> problems = new ArrayList<>();
+        Set<String> unscoped = null;
         for (Map.Entry<String, String> e : aliases.entrySet()) {
             String a = e.getKey();
             String target = e.getValue();
@@ -127,6 +130,16 @@ public class IslamicFacilityMasterValidator {
                 problems.add("ISLAMIC_ALIAS_TARGET_NOT_CANONICAL: the alias " + a + " is of the Islamic contract "
                         + islamic.name() + ", so it must target " + islamic.name() + " itself, listed as canonical in "
                         + "this record (it targets " + target + ")");
+            }
+            // Review e-governance-4: the alias would make an offered FACILITY_TYPE value that carries no jurisdictions
+            // an Islamic contract, offered in every jurisdiction and to a channel. The value is scoped first (T1c).
+            if (islamic != null) {
+                if (unscoped == null) unscoped = registry.unscopedOfferedFacilityTypes();
+                if (unscoped.contains(a)) {
+                    problems.add("ISLAMIC_TYPE_UNSCOPED: the alias " + a + " makes the CODE_VALUE FACILITY_TYPE value "
+                            + a + " the Islamic contract " + islamic.name() + ", and that value carries no "
+                            + "jurisdictions; scope it (jurisdictions: [..]) before the alias is declared");
+                }
             }
         }
         if (!problems.isEmpty()) {

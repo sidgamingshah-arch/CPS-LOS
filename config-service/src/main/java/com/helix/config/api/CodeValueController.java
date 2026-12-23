@@ -32,6 +32,10 @@ public class CodeValueController {
 
     private final MasterDataService masters;
 
+    /** Theme T (review e-governance-4): classifies a FACILITY_TYPE value in-process; optional so a slice boots without it. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.helix.config.service.FacilityTypeRegistry facilityTypes;
+
     public CodeValueController(MasterDataService masters) {
         this.masters = masters;
     }
@@ -78,9 +82,20 @@ public class CodeValueController {
         List<CodeValue> values = new ArrayList<>();
         Map<String, List<String>> scoped = CodeValueReader.jurisdictionsByCode(payload);
         String jur = jurisdiction == null || jurisdiction.isBlank() ? null : jurisdiction.trim();
+        // Review e-governance-4 (defence in depth): an unscoped FACILITY_TYPE value that is an Islamic contract under the
+        // vocabulary as it stands is offered nowhere — an Islamic type is offered only where a jurisdiction enables it.
+        java.util.Set<String> islamicUnscoped = java.util.Set.of();
+        if ("FACILITY_TYPE".equalsIgnoreCase(domain) && facilityTypes != null) {
+            List<String> unscoped = new ArrayList<>();
+            for (CodeValueReader.Value v : CodeValueReader.values(payload)) {
+                if (!scoped.containsKey(v.code())) unscoped.add(v.code());
+            }
+            islamicUnscoped = facilityTypes.islamicAmong(unscoped);
+        }
         for (CodeValueReader.Value v : CodeValueReader.values(payload)) {
             List<String> only = scoped.get(v.code());
             if (only != null && (jur == null || only.stream().noneMatch(jur::equalsIgnoreCase))) continue;
+            if (only == null && islamicUnscoped.contains(v.code())) continue;
             values.add(new CodeValue(v.code(), v.label(), v.score(), v.sortOrder(),
                     v.isDefault() ? Boolean.TRUE : null));
         }
