@@ -116,6 +116,12 @@ const TYPES: MasterType[] = [
   { key: "FIELD_ACCESS", label: "Field access by role", family: "Workflow & RBAC",
     note: "Configuration only. Field-level visibility per role (read / write / hidden) is recorded here; the screens do not apply it yet, and server enforcement is not yet wired." },
   { key: "USER_HIERARCHY", label: "User hierarchy", family: "Workflow & RBAC" },
+  // Org hierarchy I (U1): the ordered org levels (labels renamed through NOMENCLATURE) and the org units. A deal's branch
+  // and a counterparty's home branch name a BRANCH-level unit; nothing routes, pools, lists or scopes on them yet.
+  { key: "ORG_STRUCTURE", label: "Org structure (levels)", family: "Workflow & RBAC",
+    note: "One record, DEFAULT: the ordered levels from head office down, BRANCH among them. A level in use keeps its position." },
+  { key: "ORG_UNIT", label: "Org units", family: "Workflow & RBAC",
+    note: "One record per unit: one head office, every other unit under an active parent one level up. Recorded on deals and counterparties only; nothing routes on it yet." },
   { key: "GOVERNANCE_POSTURE", label: "RBAC governance posture", family: "Workflow & RBAC" },
 
   { key: "EMAIL_TEMPLATE", label: "Email templates", family: "Notifications" },

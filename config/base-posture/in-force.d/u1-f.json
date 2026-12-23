@@ -1,0 +1,18 @@
+{
+  "lane": "f",
+  "description": "Org hierarchy I (week U1): seeds added ACTIVE and read by a running path.",
+  "inForce": [
+    {
+      "masterType": "ORG_STRUCTURE",
+      "recordKey": "DEFAULT",
+      "illustrative": true,
+      "reason": "The org levels every ORG_UNIT is placed against (config OrgStructureValidator) and that the create forms' branch fields are checked at; illustrative HO / ZONE / REGION / BRANCH, renamed through NOMENCLATURE. Nothing routes, pools, lists or scopes on a level in U1."
+    },
+    {
+      "masterType": "ORG_UNIT",
+      "recordKey": "HO",
+      "illustrative": true,
+      "reason": "The one root unit (head office) a bank's units hang from. It is not a branch, so no deal or counterparty can record it as one; nothing routes, pools, lists or scopes on it in U1."
+    }
+  ]
+}
