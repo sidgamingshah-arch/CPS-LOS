@@ -550,14 +550,24 @@ or http only to loopback; `host` = the endpoint's host; `feeds` ⊆ the three ab
 required; `ackMode` SYNC | ASYNC; `timeoutMs` 500–30000, `maxAttempts` 1–50, `backoffBaseSeconds` 5–3600 doubling,
 capped at 6 h; `purpose`, `owner`) AND its exact host on the **CBS egress channel** (`HELIX_CBS_EGRESS_ALLOWED_HOSTS`,
 loopback by default, or an ACTIVE `LLM_EGRESS_ALLOWLIST` record naming `CBS`). The CBS channel is not DATA: an approval
-for one never opens the other. No record ships, so delivery is OFF. No credential, signature or key is held by Helix:
+for one never opens the other. A CBS endpoint is ONE global record: a `CBS_ENDPOINT` naming a jurisdiction is 400 at
+submit, in bulk and at approval, and should two ACTIVE rows of one code exist anyway (or one on a jurisdiction), the
+read is `RECORD_AMBIGUOUS` naming the lines, none of them is used and every delivery of the code is held. No record ships, so delivery is OFF. No credential, signature or key is held by Helix:
 the CBS authenticates Helix at the network layer (mTLS at an internal relay, or a network secret on the host).
 
 **The delivery outbox** (portfolio `com.helix.portfolio.cbs`, tables `cbs_deliveries` / `cbs_delivery_attempts`).
 The `cbs-delivery-sweep` (60 s; `POST /portfolio/api/sweeps/cbs-delivery-sweep/run-now`, a person) reads the records
-strictly (an outage: `CBS_REGISTRY_UNAVAILABLE`, nothing sent), enqueues every batch of a subscribed feed with
-`asOf >= deliverFromAsOf` (one row per endpoint and batch key, pinned to the sha256 of the stored
-`export_batches.envelope` text), and posts at most 20 due rows a pass:
+strictly (an outage: `CBS_REGISTRY_UNAVAILABLE` on the trail, the pass answers `registryRead: false`, nothing sent
+and no row changed), enqueues every batch of a subscribed feed with `asOf >= deliverFromAsOf` (one row per endpoint and
+batch key, pinned to the sha256 of the stored `export_batches.envelope` text), and posts at most 20 due rows a pass.
+Each post is three steps: a short transaction that locks the row (`KeyedLock cbs-delivery`), re-reads it and the
+record (an earlier batch than a `deliverFromAsOf` moved later is HELD `BEFORE_DELIVER_FROM`, never sent), leases it
+(timeout + 60 s) and writes the attempt row `IN_FLIGHT`; the post with no transaction open; then a second short
+transaction that writes the attempt's outcome. A post whose answer was never recorded (the instance stopped inside the
+lease) is recorded `OUTCOME_UNKNOWN` by the next claim after the lease, which then posts again with the same key and
+bytes (the CBS de-duplicates on `Idempotency-Key`); at `maxAttempts` with the last one unknown the row is `FAILED`.
+An answer recorded after its lease ran out, or after an acknowledgement decided the row, only completes its own attempt
+row (`LATE` / "already decided", audited `statusUnchanged: true`): it never overwrites the status. The post:
 
 ```
 POST <endpoint>
@@ -582,32 +592,51 @@ answer body is stored in the DMS (subject `CbsDelivery/<id>`) BEFORE it is parse
 | 2xx ACK with rejected > 0, counts reconcile | `PARTIAL` (errors kept) |
 | 2xx ACK whose counts do not reconcile | `DISCREPANT` (`CBS_ACK_COUNT_MISMATCH`) |
 | 2xx NACK | `NACKED` (errors kept; not requeueable) |
-| 2xx RECEIVED from an ASYNC endpoint | `AWAITING_ACK`; past `ackTimeoutHours` the read says `ackOverdue: true` |
+| 2xx RECEIVED from an ASYNC endpoint | `AWAITING_ACK`; past `ackTimeoutHours` the read (and the coverage line) says `ackOverdue: true`, and a person may requeue it (below) |
 | 2xx RECEIVED from a SYNC endpoint, a wrong echo (`CBS_ACK_KEY_MISMATCH`), an unreadable or oversized 2xx | `PENDING` with backoff, `FAILED` after `maxAttempts` |
 | 3xx (`CBS_REDIRECT_NOT_FOLLOWED`), 4xx | `REFUSED` until a person requeues |
 | 5xx, timeout, connection refused | `PENDING` with backoff, `FAILED` after `maxAttempts` |
-| host off the CBS channel, record missing / invalid / disabled | `HELD` with the reason (`CBS_EGRESS_REFUSED` on a change of state); resumes by itself |
+| host off the CBS channel, record missing / invalid / disabled / `RECORD_AMBIGUOUS`, the batch before a `deliverFromAsOf` moved later (`BEFORE_DELIVER_FROM`) | `HELD` with the reason (`CBS_EGRESS_REFUSED` on a change of state); resumes by itself once the cause is gone |
 | the stored envelope no longer matches its pin | `BATCH_CHANGED` (nothing sent) |
 
-**The asynchronous acknowledgement** (an `ASYNC` endpoint, after its `RECEIVED`):
+**The asynchronous acknowledgement** (an `ASYNC` endpoint):
 `POST /portfolio/api/cbs/acknowledgements/ingest/core-banking`, a canonical envelope `{source: CORE_BANKING, vendor,
 idempotencyKey, payloadVersion: "helix.cbs.ack/1", payload: {endpointCode, deliveryId, idempotencyKey (the batch key),
-status ACK | NACK, cbsReference, recordsAccepted, recordsRejected, errors[]}}` (closed: an unknown key is 400). The
-X-Actor must be an API client (a person, `system.*` or AI: 403 before anything is kept); the raw bytes are stored in
-the DMS FIRST (subject `CbsAcknowledgement/<client>`; quarantined = 409 `CBS_ACK_QUARANTINED`, nothing read); then the
-caller must be the endpoint's own `ackPrincipal` (403 otherwise). The guard key is
-`CBS_ACK/<endpointCode>/<envelope idempotencyKey>` (at most 200 characters, else 400); a replay is the prior result
-(`duplicate: true`). An unknown delivery is 404 `CBS_ACK_UNKNOWN_DELIVERY`, a terminal one 409
-`CBS_ACK_ALREADY_TERMINAL`, one not AWAITING_ACK 409 `CBS_ACK_NOT_AWAITING`, a wrong echo 409 `CBS_ACK_KEY_MISMATCH`
-— nothing applied, the evidence kept. Otherwise the ACK / NACK goes through the status table above and stamps
-`CBS_ACK_INGESTED` (SYSTEM) with the evidence document. Lock order: `ingest` (the guard) then `cbs-delivery`.
+status ACK | NACK, cbsReference, recordsAccepted, recordsRejected, errors[]}}`. The checks, in the order the code runs
+them:
+
+1. X-Actor missing 400; not an API client (a person, `system.*` or AI) 403 — nothing kept.
+2. An empty body 400; over `helix.portfolio.cbs-delivery.max-ack-bytes` (256 KB) 413 `PAYLOAD_TOO_LARGE` — nothing kept.
+3. The `CBS_ENDPOINT` records read strictly: an outage 502, nothing kept.
+4. The caller must be the `ackPrincipal` of SOME ASYNC endpoint, else 403 — nothing kept.
+5. The raw bytes are stored in the DMS (subject `CbsAcknowledgement/<client>`) before anything of them is read; a
+   quarantined one is 409 `CBS_ACK_QUARANTINED`, nothing read.
+6. The envelope (JSON, source `CORE_BANKING`, `payloadVersion`, its own `idempotencyKey`) and the closed payload: 400
+   (an unknown key included), the evidence kept.
+7. The guard key `CBS_ACK/<endpointCode>/<envelope idempotencyKey>` over 200 characters: 400.
+8. The caller must be the NAMED endpoint's own `ackPrincipal`: another endpoint's client is 403, the evidence kept.
+9. Under the guard and then the row's lock: a replay is the prior result (`duplicate: true`); a delivery that does not
+   exist or belongs to another endpoint is 404 `CBS_ACK_UNKNOWN_DELIVERY`; a terminal one 409
+   `CBS_ACK_ALREADY_TERMINAL`; one never posted (PENDING / HELD with no attempt row) 409 `CBS_ACK_NOT_AWAITING`; a
+   wrong echo 409 `CBS_ACK_KEY_MISMATCH` — nothing applied, the evidence kept.
+
+An acknowledgement is applied to an `AWAITING_ACK` row, and equally to a PENDING / HELD row that has been posted at
+least once: it may overtake the mark of its own `RECEIVED` answer, or follow a post that timed out here but reached the
+CBS. The ACK / NACK goes through the status table above, is the delivery's next attempt row (no HTTP status, the verdict
+as outcome, the sha256 of the bytes and the evidence document id, so `GET /deliveries/{id}` names the answer that
+decided it while the bytes stay under `CbsAcknowledgement/<client>`), and stamps `CBS_ACK_INGESTED` (SYSTEM, subject
+`CbsDelivery/<id>`, with the prior status and the attempt number). Lock order: `ingest` (the guard) then `cbs-delivery`.
 
 Reads (`cbs-delivery-operate`: LOAN_OPS, CREDIT_ADMIN): `GET /portfolio/api/cbs/coverage?asOf=` (every endpoint ×
 subscribed feed: NOT_CONFIGURED, ENDPOINT_INVALID, ENDPOINT_DISABLED, BEFORE_DELIVER_FROM, NOT_GENERATED,
 NOT_YET_ENQUEUED, or the row's status — never a silent drop), `GET /portfolio/api/cbs/deliveries[?status=&endpoint=]`
-and `/{id}` (attempts and evidence document ids). `POST /portfolio/api/cbs/deliveries/{id}/requeue {reason}`: a named
-person holding `cbs-delivery-operate`, from REFUSED / FAILED / ANSWER_QUARANTINED only (else 409
-`CBS_DELIVERY_NOT_REQUEUEABLE`); the attempt count resets, every earlier attempt is kept. Nothing on this path writes an
+and `/{id}` (attempt history — `IN_FLIGHT`, each answer's outcome, `OUTCOME_UNKNOWN`, the acknowledgement rows — and
+evidence document ids). `POST /portfolio/api/cbs/deliveries/{id}/requeue {reason}`: a named person holding
+`cbs-delivery-operate` (X-Actor 400, a SERVICE / AI principal 403), from REFUSED / FAILED / ANSWER_QUARANTINED, or an
+`AWAITING_ACK` row past its acknowledgement deadline (else 409 `CBS_DELIVERY_NOT_REQUEUEABLE`); the attempt count and
+the deadline reset, every earlier attempt is kept, the act is audited HUMAN with the status (and missed deadline) it came
+from, and the next pass posts the same key and bytes again. There is no "close" act: an overdue row stays visible
+(`ackOverdue`) until the CBS acknowledges it or a person requeues it. Nothing on this path writes an
 exposure, ECL row, limit, collateral, export batch or status (`e2e_cbs_writeback`).
 
 ### Wired adapter: Auto-scoring PD calibration → config-service

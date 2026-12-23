@@ -92,6 +92,8 @@ public class MasterDataService {
         requireMaker(masterType, recordKey, maker);
         // Theme O week 4: clause text and the document-language opt-in are global (400 for a jurisdiction).
         LanguageMasterValidator.requireGlobal(masterType, recordKey, jurisdiction);
+        // Theme Q: a CBS_ENDPOINT is one global record (400 for a jurisdiction; the outbox reads one line per code).
+        com.helix.common.export.CbsEndpointPolicy.requireGlobal(masterType, recordKey, jurisdiction);
         // Normalise blank → null so a record's stored jurisdiction matches the scope it
         // was versioned under (the IsNull helpers treat blank as the default line).
         String jur = normaliseJurisdiction(jurisdiction);
@@ -158,6 +160,7 @@ public class MasterDataService {
         // moment could both pass it; they are read again here, under the lock (a no-op for every other type).
         new LanguageMasterValidator(this).validate(m.getMasterType(), m.getRecordKey(), m.getPayload());
         LanguageMasterValidator.requireGlobal(m.getMasterType(), m.getRecordKey(), m.getJurisdiction());
+        com.helix.common.export.CbsEndpointPolicy.requireGlobal(m.getMasterType(), m.getRecordKey(), m.getJurisdiction());
         // Supersede ONLY the prior ACTIVE record of the same (type, key, jurisdiction) scope.
         // A jurisdiction override and the null-jurisdiction default are independent lines:
         // approving an override must not deactivate the default (and vice-versa).
