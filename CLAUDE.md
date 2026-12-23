@@ -285,6 +285,68 @@ aggregations, the CAP workflow, and emits the canonical outbound feeds to ERM / 
   force, a PROVISIONING draft or sign-off moving a flat staging key is refused `STAGING_OVERLAP`. A new staging cut goes
   in the pack's schema, never in `EclEngine`, with a probe preview in `e2e_npa_staging_pack` that moves it away from the
   old literal.
+- **Servicing is governed, deterministic and closes in two acts** (Theme Q, decision `Servicing*` /
+  `SettlementQuoteService` / `FacilityClosureService`, limit `LimitCancellationService`, origination
+  `RestructureLinkService`; decision V99.8.270–274 and V99.8.330, limit V2.270, origination V106.270).
+  - **Policy.** `SERVICING_POLICY/DEFAULT` (helix-common `ServicingPolicy`, one validator at submit, approval and read)
+    holds the schedule vocabulary and the amendment types.
+    - A type is enabled only when it is in `ServicingPolicy.BUILT_TYPES` (SETTLEMENT, DEFERRAL, POSTPONEMENT; else 400
+      `SERVICING_TYPE_NOT_BUILT`). All ship disabled; never add a type ahead of its suite.
+    - Approval re-reads the policy (409 `SERVICING_TYPE_NOT_ENABLED` / `SERVICING_POLICY_MOVED`). An amendment's
+      approver and rejecter differ from its proposer by `ActorIdentity.same`.
+  - **Schedule of record.** `RepaymentScheduleEngine` (`servicing-schedule/1`, HALF_UP to minor units, no model). Maker
+    ≠ confirmer by `ActorIdentity.same` (trimmed, case-insensitive), both persons, and every change is a new version.
+    - An ORIGINAL version states a schedule, it never defers one (`requireBounds`, at propose and again at confirm): the
+      first instalment at most one period after today (409 `SCHEDULE_FIRST_DUE_TOO_LATE`); the last on or before the
+      first RELEASED drawdown's date + the facility's tenor (409 `SCHEDULE_PAST_MATURITY`; no release date is
+      `SCHEDULE_MATURITY_NOT_STATED`); over an ACTIVE version no longer period, no first instalment after the record's
+      next one, and no more principal left scheduled on any date from today than the record leaves plus what was
+      released since, beyond the engine's rounding allowance on that date `u × (s(k_t) + s(j_t))` (the rows of each
+      schedule due by `t`, the record's counted from its first row), `s(n) = ((1+r)^n − 1) / r` at the record's periodic
+      rate (409 `SCHEDULE_RECUT_DEFERS`, pointing to a DEFERRAL / POSTPONEMENT). When the re-cut's rate is the server's
+      CURRENT rate of record (a moved benchmark, a newly accepted price; no request carries a rate) and differs from the
+      record's, that test runs on the proposed terms recomputed at the record's rate — never skipped.
+    - A DEFERRAL / POSTPONEMENT re-cut is a DRAFT version stored at proposal and decided only through its amendment (409
+      `SCHEDULE_DECIDED_BY_AMENDMENT`).
+    - A POSTPONEMENT also moves the facility and limit tenor by absolute, retry-safe targets.
+  - **Settlement.** A settlement quote (`SQ-<id>`) is stated only on a current ledger (409
+    `SETTLEMENT_ARREARS_NOT_STATED`): the outstanding at most the scheduled balance, and the interest CONFIRMED on
+    repayments value-dated after the schedule's `interestFrom` at least its interest due — interest paid before the
+    schedule never masks an unpaid instalment. It is re-verified by fingerprint at proposal and approval. Its print is a
+    person's act (a SERVICE / AI principal is 403; the render is audited HUMAN). A SETTLEMENT waives only accrued
+    interest / the fee, is lifted to the concession's own tier (converted into the DOA_MATRIX currency at
+    limit-service's governed FX), and moves nothing.
+  - **Closure.**
+    - A facility closes only through `FacilityClosureService` (REPAID; SETTLED on an APPROVED settlement; RESTRUCTURED
+      when an ACTIVE origination restructure link names it, its take-out facility is still on the new deal
+      (`RESTRUCTURE_TAKEOUT_MISSING`) and the new deal is sanctioned — a linked facility closes no other way).
+    - Readiness names every blocker with its source; requester ≠ approver.
+    - The limit leaves the book only through limit-service's SERVICE door. Approve and reject of one closure share
+      `ClusterLock decision.facility-closure-decide/<ref>/<fac>`, and a reject is 409 `CLOSURE_LIMIT_ALREADY_CANCELLED`
+      once limit-service holds a CANCELLED cancellation sourced from the closure (the approval is re-run; the door is
+      idempotent on the closure ref; the refusal names the blockers the approval meets now).
+    - A door call answered 502 (outage, timeout, 5xx; its client reads 45 s) is in doubt: the closure is marked
+      `limitInDoubtAt` and a reject is 409 `CLOSURE_LIMIT_IN_DOUBT` until
+      `helix.servicing.closure.limit-in-doubt-seconds` (120) have passed, then decided by the strict read; a completed
+      approval or reject clears the mark. A door refusal (4xx) marks nothing.
+    - REPAID / SETTLED record one `LIFECYCLE_SETTLED`.
+  - **Status.** `GET /decision/api/servicing/{ref}` states per facility `servicingStatus` CLOSED / CLOSURE_REQUESTED
+    from the closure of record, else `LIMIT_CANCELLED` (with `limitCancellationRef`) when the limit line is CLOSED, else
+    OPEN; `limitStatus` is read fail-soft (`NO_LIMIT_NODE`, or `NOT_STATED` with its reason).
+  - **Guards.**
+    - Every servicing write calls `FacilityServicingState.requireOpen` first INSIDE its transaction
+      (`KeyedLock("facility-servicing", "<ref>/<fac>")`, then the closure re-read) — schedule propose AND confirm
+      included. So do the approve AND reject of a servicing amendment; a new servicing write does the same.
+    - A CLOSED limit node refuses utilise / reserve / status / extend / resync, and a sub-limit under it or under any
+      CLOSED ancestor (409 `LIMIT_CLOSED`). `LimitCancellationService` takes its ENG-04 keys from scalar projections
+      only (`idOfFacility`, `rootIdOfFacility`) and reads nodes after `lockAll`.
+    - A facility an ACTIVE restructure link names on either side is never removed (409 `RESTRUCTURE_LINKED_FACILITY`);
+      the link and the removal share the `restructure-link` key `takeout/<ref>/<fac>`, built from the records' own
+      references (a link stores those, never the path's spelling).
+  - **Suites:** `e2e_repayment_simulator`, `e2e_servicing_schedule`, `e2e_limit_cancel`, `e2e_facility_closure`,
+    `e2e_servicing_amendments`, `e2e_restructure_link`, `e2e_limit_ledger_partition` (g),
+    `frontend/e2e/servicing_ui.mjs`. The fixture books each deal's exposure and ECL, so a figures-of-record snapshot
+    never compares two 404s.
 - **Credit-decision routing is on the deal total, and committee-class authority is a real committee.**
   `DecisionService.initiate` routes on the sum of main-line facilities (sublimits / interchangeable
   groups count once, inside their parent) at their CURRENT amounts, plus the obligor's other live
