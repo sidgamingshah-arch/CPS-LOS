@@ -683,14 +683,26 @@ credential is sent (broker authentication is an open question; a real key would 
   `COMMODITY/<broker>/<ref>/<facilityRef>/<tradeNo>`: a re-send is the same order.
 - `GET {baseUrl}/orders/{brokerOrderRef}` → `{brokerOrderRef, clientOrderId, confirmations: [{type
   PURCHASE_CONFIRMED | OWNERSHIP_TRANSFERRED, at, commodity, quantity, unit, price, currency, certificateRef, owner}]}`.
+  An OWNERSHIP_TRANSFERRED confirmation's `owner` is the order's `buyerId` (the broker record's), and its `quantity` and
+  `unit` are the PURCHASE_CONFIRMED ones: ownership of the whole purchase passed to the bank.
 
 **What Helix does with an answer.**
-- The confirmations' exact bytes go into decision-service's DMS first (E1, subject `CommodityTrade/<id>`). A
-  quarantined answer lands nothing (409 `COMMODITY_EVIDENCE_QUARANTINED`).
+- Every answer's exact bytes go into decision-service's DMS first (E1, subject `CommodityTrade/<id>`), the order's
+  answer and the confirmations alike, and are parsed only when served. A quarantined order answer is read for nothing:
+  the trade is SEND_FAILED with the evidence on the step and the audit event `COMMODITY_EVIDENCE_QUARANTINED` (409); a
+  quarantined confirmations answer lands nothing (409 `COMMODITY_EVIDENCE_QUARANTINED`). The ORDER_ACCEPTED /
+  ORDER_REJECTED step carries the answer's document id and sha256.
+- An order answer that arrives after the trade moved on (a cancel committed while the order was in flight) is recorded,
+  not applied: an `ORDER_ANSWER_NOT_APPLIED` step with the broker's status, its order reference and the evidence, and
+  the audit event `COMMODITY_ORDER_ANSWER_NOT_APPLIED`; the trade keeps its status. Only a true duplicate (the same
+  answer already recorded) is a no-op.
 - Each confirmation lands once through the canonical connector and `IngestionGuard` (`SourceSystem.COMMODITY_BROKER`,
   key `COMMODITY/<broker>/<brokerOrderRef>/<type>`). An identical re-delivery is a replay. A differing one, or a
   confirmation whose commodity, price or currency is not the order's, is recorded as `CONFIRMATION_DIFFERS`, applies
-  nothing and freezes the trade.
+  nothing and freezes the trade. An OWNERSHIP_TRANSFERRED naming an owner other than the order's `buyerId`, or a
+  quantity / unit other than the landed purchase's, is `CONFIRMATION_DIFFERS` too. Ownership lands only after the
+  purchase is confirmed: the purchase is landed first whatever the answer's order, and an ownership with no purchase
+  confirmed waits (NOT_LANDED, it lands on a later fetch).
 - The trade is `commodity_trades` + the append-only `commodity_trade_steps` (decision V99.8.310): who, the server's
   time, the broker's stated time, the figures, the evidence document and its sha256, the ingestion key.
 
@@ -698,7 +710,11 @@ credential is sent (broker authentication is an open question; a real key would 
 1. Purchase (`commodity-murabaha-trade`, TREASURY_OPS; never the RM of record): a MURABAHA facility (strict
    classification), an APPROVE / CONDITIONAL_APPROVE decision of record, an APPROVED Sharia verdict, a COMPLETED CAD
    checklist, no open trade on the facility (`MURABAHA_FACILITY_REQUIRED`, `MURABAHA_NOT_SANCTIONED`, the verdict's
-   code, `MURABAHA_CAD_NOT_COMPLETE`, `MURABAHA_TRADE_OPEN`). The amount is the facility amount of record.
+   code, `MURABAHA_CAD_NOT_COMPLETE`, `MURABAHA_TRADE_OPEN`). The amount is the facility amount of record: under the
+   trade lock the purchase refuses a facility with a PROPOSED amendment (`MURABAHA_AMENDMENT_PENDING`) and re-reads the
+   amount (`MURABAHA_AMOUNT_MOVED`), and an amendment's approval takes the same lock, so the two never interleave.
+   A re-send of an undelivered order re-runs every one of these preconditions; a refusal sends nothing, is audited
+   (`COMMODITY_RESEND_REFUSED`) and names the cancel.
 2. Confirmations (the same action).
 3. Sale (`commodity-murabaha-sell`, CREDIT_OPS / CAD_OPS; never the purchase's initiator or the RM of record): only after
    OWNERSHIP_TRANSFERRED stated at or before now, never on a frozen trade, under an APPROVED verdict, at the accepted
@@ -714,7 +730,8 @@ product processor's direct UTILISE at limit-service is not covered: the BH-CBB c
 `release_required_for_utilisation: true`, and the question is the owner's.
 
 **The stub.** `scripts/commodity_broker_stub.py` (an OS-assigned port) speaks the contract with modes normal, reject,
-differ, no_ownership, future_ownership, wrong_amount, slow, redirect, eicar and down. Nothing in it is a real broker's
+differ, no_ownership, future_ownership, wrong_amount, wrong_owner, partial_ownership, ownership_only, ownership_first,
+duplicate, fine, slow, delay, redirect, eicar, eicar_order and down. Nothing in it is a real broker's
 data. Suite: `e2e_commodity_murabaha`.
 
 ### Outbound read: Power BI (and any BI tool) → governed report datasets (`portfolio-service`, Theme M)
