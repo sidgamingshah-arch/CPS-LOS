@@ -27,7 +27,17 @@ them (`SERVICING_TYPE_NOT_BUILT`), so no switch is ON ahead of its safety net. B
 ## 2. Commits
 
 ```
-COMMITS
+5225dabe Theme Q A2: e2e_limit_cancel reads closedNodes as the list it is
+1e751e29 Theme Q A1/A2: review fixes — own-share reservation release, closure decide lock, engine tenor ceiling, UI gates, stronger suites
+8e61c93e Theme Q A1/A2: servicing browser suite, simulator reads the flat answer, SERVICING.md, HA-DR rows, inventory
+5f3b9c34 Theme Q A2: facility closure and limit cancellation in the Servicing card
+23b16384 Theme Q A2: e2e_facility_closure, closure guards take the facility-servicing lock, both suites registered
+71837574 Theme Q A2: e2e_limit_cancel
+ab23badb Theme Q A2: limit cancellation (limit V2.270) …; facility closure REPAID (decision V99.8.271) …
+33dd2d04 Theme Q A1: Servicing card, repayment simulator, Pricing Lab mount, SERVICING_POLICY in Masters
+99f7f21a Theme Q A1: e2e_repayment_simulator and e2e_servicing_schedule, the shared servicing fixture
+324e36df Theme Q A1: servicing policy, schedule engine, schedule of record and simulator (backend)
+(then this handoff)
 ```
 
 ## 3. Migrations
@@ -43,7 +53,25 @@ servicing versions above the floor that the follow-up may take.
 
 ## 4. Verification
 
-VERIFICATION
+| Check | Result |
+|---|---|
+| `mvn -DskipTests -Dmaven.compiler.release=21 clean package` | BUILD SUCCESS, both before and after the review fixes |
+| Full `run_regression.py`, fresh `HELIX_DATA_DIR`, `run-all.sh` | **218 suites, 16,949 passed, 0 failed** (Overall PASS, 52 min). The week-3 head ran 214 suites and 16,714 assertions; the four new suites are included. This run used the jars built at `8e61c93e`, before the review fixes. |
+| After the review fixes: clean package, a second fresh `HELIX_DATA_DIR`, `run-all.sh`, then the four servicing suites | `e2e_repayment_simulator` 73/0 · `e2e_servicing_schedule` 53/0 · `e2e_limit_cancel` 77/0 · `e2e_facility_closure` 69/0 |
+| Frontend: `npm ci`, `tsc --noEmit`, `vite build`, `ui-contract-lint --strict` (170 files) | OK, OK, OK, 0 violations |
+| Every `npm run *:selftest` (case, work, nomenclature, workbench, lint, screens, session, export, i18n, rtl) | all exit 0 |
+| `frontend/e2e/servicing_ui.mjs` (fixed build) | 28 passed, 0 failed |
+| `frontend/e2e/browser_smoke.mjs` (fixed build) | 46 passed, 0 failed, 0 non-benign console errors |
+| `frontend/e2e/ui_contract_sweep.mjs` (fixed build, after `contract_fixtures.mjs`) | 89 routes × 2 widths, 2,914 assertions, 0 failed |
+| `check_migration_parity` · `check_http_client_timeouts` · `check_pinned_supply_chain` · `airgap_check` · `gen_http_client_inventory --check` | OK · OK · OK · 19 checks, 0 failed · up to date |
+| `e2e_flyway_migration.py --service limit-service --version 2.270 --base <populated dir>` | **34 passed, 0 failed.** The base is a data dir built by the cut's own jar (worktree at `f1cd787`, limit at V2.120) and populated through its API (3 trees, 9 nodes). Every pre-existing column of every row is byte-identical; the three new columns are NULL on legacy rows; the full jar boots over it (schema self-check 24/24). |
+
+Not run, and why:
+- The decision-service harness run for V99.8.271 was not done. The migration creates one new table and touches no existing one, and the brief's decision run targets V99.8.273, which is A3 and was not built.
+- The full regression was not repeated on the fixed jars. The fixes touch only lane a's own services (`LimitCancellationService`, `FacilityClosureService`, `RepaymentScheduleEngine`), two screens and lane a's suites. No helix-common change. The affected suites were re-run, as the brief asks.
+- No PostgreSQL run (see §7).
+- `build_sbom.py` was not re-run: no prompt, prompt-site file or dependency changed.
+- No failure needed proving pre-existing against the cut.
 
 ## 5. Independent review
 
