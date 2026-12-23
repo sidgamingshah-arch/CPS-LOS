@@ -164,9 +164,10 @@ public class IndividualAbsorptionService {
             if (!"PERSON".equalsIgnoreCase(n.getNodeType())) continue;
             String key = sourceKey(cp.getId(), UBO_NODE, n.getNodeKey());
             boolean named = active.stream().anyMatch(r -> "UBO".equals(r.getRole()) && n.getNodeKey().equals(r.getUboNodeKey()));
-            boolean absorbed = decided.stream().anyMatch(a -> UBO_NODE.equals(a.getSourceKind()) && key.equals(a.getSourceKey()));
-            // a node an ordinary link already names is in the register; one linked (or decided) here stays listed
-            if (named && !absorbed) continue;
+            IndividualAbsorption last = latest(decided, UBO_NODE, key);
+            // a node an active UBO role already names is in the register and is not offered, whatever was dismissed or
+            // reopened before; only one whose LATEST decision here linked it stays listed, as LINKED (review d-correctness-2)
+            if (named && (last == null || !IndividualAbsorption.LINKED.equals(last.getOutcome()))) continue;
             nodes.add(new Source(UBO_NODE, key, n.getName(), "UBO node " + n.getNodeKey() + (n.isUbo() ? " (beneficial owner)" : ""),
                     "UBO", allowedRoles(UBO_NODE), null, n.getNodeKey(), null, false));
         }
@@ -188,7 +189,9 @@ public class IndividualAbsorptionService {
     SourceRead dealGuarantors(Counterparty cp) {
         DealClient.Book book = deals.forCounterparty(cp.getReference());
         if (!book.available()) {
-            return new SourceRead(DEAL_GUARANTOR, false, "origination-service could not be read, so "
+            // the upstream's own reason (review d-conformance-2), as the structure read below quotes it
+            return new SourceRead(DEAL_GUARANTOR, false, "the deal book of " + cp.getReference() + " could not be read ("
+                    + (book.reason() == null ? "origination-service did not answer" : book.reason()) + "), so "
                     + cp.getReference() + "'s deal guarantors are not stated", List.of());
         }
         List<Source> out = new ArrayList<>();
@@ -268,12 +271,23 @@ public class IndividualAbsorptionService {
         m.put("state", last == null ? IndividualAbsorption.OPEN : last.getOutcome());
         if (last != null) {
             if (IndividualAbsorption.LINKED.equals(last.getOutcome())) {
-                m.put("individualRef", last.getIndividualId() == null ? null
-                        : people.findById(last.getIndividualId()).map(Individual::getReference).orElse(null));
-                IndividualRole role = last.getRoleId() == null ? null : roles.findById(last.getRoleId()).orElse(null);
-                m.put("roleId", last.getRoleId());
-                m.put("role", role == null ? null : role.getRole());
-                m.put("roleActive", role != null && role.isActive());
+                Individual linked = last.getIndividualId() == null ? null : people.findById(last.getIndividualId()).orElse(null);
+                if (linked != null && linked.getIdIndex() == null) {
+                    // review d-privacy-1: the person was anonymised (G3). The source still names someone, so the row
+                    // never ties that name back to the erased register entry: reference, role and role id are withheld.
+                    m.put("individualRef", null);
+                    m.put("roleId", null);
+                    m.put("role", null);
+                    m.put("roleActive", null);
+                    m.put("personAnonymised", true);
+                    m.put("note", "linked to a person who has since been anonymised; the reference and role are withheld");
+                } else {
+                    m.put("individualRef", linked == null ? null : linked.getReference());
+                    IndividualRole role = last.getRoleId() == null ? null : roles.findById(last.getRoleId()).orElse(null);
+                    m.put("roleId", last.getRoleId());
+                    m.put("role", role == null ? null : role.getRole());
+                    m.put("roleActive", role != null && role.isActive());
+                }
             }
             if (IndividualAbsorption.DISMISSED.equals(last.getOutcome())) m.put("reason", last.getReason());
             m.put("decidedBy", last.getDecidedBy());
@@ -404,7 +418,10 @@ public class IndividualAbsorptionService {
             audit.human(who, "INDIVIDUAL_CANDIDATE_LINKED", "Individual", person.getReference(),
                     "A " + kind + " candidate of " + fresh.getReference() + " absorbed: " + person.getReference()
                             + " linked as " + plan.role(),
-                    IndividualService.detail("counterpartyRef", fresh.getReference(), "sourceKind", kind, "sourceKey", key,
+                    // no sourceKey on the PERSON's trail (review d-privacy-1): the trail is never in G3 scope, and a keyed
+                    // fingerprint of the source's name kept beside Individual/<ref> would re-tie an anonymised person to
+                    // it for good; absorptionId names the row
+                    IndividualService.detail("counterpartyRef", fresh.getReference(), "sourceKind", kind,
                             "absorptionId", saved.getId(), "roleId", linked.getId(), "role", plan.role(),
                             "applicationRef", plan.applicationRef(), "uboNodeKey", plan.uboNodeKey()));
             return new Object[]{c, saved};
