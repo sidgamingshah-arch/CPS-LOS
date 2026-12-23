@@ -94,6 +94,8 @@ const TYPES: MasterType[] = [
   { key: "FTP_CURVE", label: "FTP curves", family: "Pricing & Funding" },
   { key: "FX_RATE", label: "FX rates", family: "Pricing & Funding" },
   { key: "SYNDICATION_FEE_MASTER", label: "Syndication fees", family: "Pricing & Funding" },
+  { key: "CHARGE_SCHEDULE", label: "Charges schedule (per facility)", family: "Pricing & Funding" },
+  { key: "TAX_RATE", label: "Tax rates (on charges)", family: "Pricing & Funding" },
   { key: "RAROC_BENCHMARK", label: "RAROC · benchmarks", family: "Pricing & Funding" },
   { key: "RAROC_FTP", label: "RAROC · FTP", family: "Pricing & Funding" },
   { key: "RAROC_CCF", label: "RAROC · CCF", family: "Pricing & Funding" },

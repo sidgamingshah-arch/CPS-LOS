@@ -119,6 +119,9 @@ public class MasterController {
         // DOCUMENT_VALIDITY_RULE decides when a valuation report is stale, an insurance policy expired or a sanction
         // letter lapsed (E1 gap report): a basis, its day count and the labels its date is read beside are required.
         if (validityRules != null) validityRules.validate(masterType, recordKey, payload);
+        // U2 lane e: CHARGE_SCHEDULE (flat / % of the facility amount / slab, min / max, tax code, a segment / facility
+        // type `when`) and TAX_RATE (a rate in [0, 1)); closed keys, money always with its currency.
+        com.helix.common.charges.ChargeSchedulePolicy.validate(masterType, recordKey, payload);
         // OPPORTUNITY_SCORING weighs the RM book's next-best-action factors (F4): known factors only, positive weights
         // summing to 100, thresholds in range, a conduct / EWS penalty with its severities, ordered bands, a plain
         // true / false value-chain lead switch.
