@@ -115,7 +115,8 @@ public class UpstreamClient {
      */
     @JsonIgnoreProperties(ignoreUnknown = true)
     public record PricingDto(double recommendedRate, double raroc, double hurdleRaroc, boolean belowHurdle,
-                             Long id, String createdAt, String acceptedBy, String acceptedAt) {
+                             Long id, String createdAt, String acceptedBy, String acceptedAt,
+                             Map<String, Object> detail) {
     }
 
     @JsonIgnoreProperties(ignoreUnknown = true)

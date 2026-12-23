@@ -135,7 +135,7 @@ public class FacilityAmendmentService {
         // Theme T: an Islamic facility was reviewed by the Sharia board on its amount and tenor; amending it needs a
         // re-review first, which is not available yet — refused before anything is read or written further.
         com.helix.common.facility.IslamicContract islamic =
-                com.helix.common.facility.IslamicContract.of(facilityTypes, facility.facilityType());
+                com.helix.common.facility.IslamicContract.ofStrict(facilityTypes, facility.facilityType());
         if (islamic != null) {
             throw ApiException.conflict("SHARIA_REREVIEW_REQUIRED: facility " + facilityRef + " on "
                     + applicationReference + " is a " + islamic.name() + " (a " + islamic.nature().toLowerCase()

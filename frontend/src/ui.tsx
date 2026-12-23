@@ -2092,6 +2092,7 @@ export function Select({
 export function CodeSelect({
   domain, value, onChange, placeholder, autoSingle = true, disabled, ariaLabel, id, className, filter,
   applyMasterDefault = true,
+  jurisdiction,
 }: {
   domain: string;
   value: string;
@@ -2110,8 +2111,10 @@ export function CodeSelect({
    * pre-filled kind would be treated as ground truth at 0.99 and suppress review (critic 7).
    */
   applyMasterDefault?: boolean;
+  /** Theme T: the jurisdiction whose scoped values are offered too (an Islamic type only where it is enabled). */
+  jurisdiction?: string;
 }) {
-  const values = useCodes(domain);
+  const values = useCodes(domain, jurisdiction);
   const shown = filter ? values.filter((v) => filter(v.code, v.label)) : values;
   const opts = shown.map((v) => ({ code: v.code, label: v.label }));
   const codesKey = opts.map((o) => o.code).join("|");

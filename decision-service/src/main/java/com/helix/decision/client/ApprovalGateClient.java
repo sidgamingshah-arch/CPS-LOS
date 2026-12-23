@@ -71,7 +71,7 @@ public class ApprovalGateClient {
     public record ApprovalDto(Long id, String stageKey, long entryStamp, String approver,
                               String approverType, String approverRole, String outcome,
                               boolean approving, String rationale, List<String> conditions,
-                              String castAt) {
+                              String castAt, String recordedBy) {
     }
 
     /**
@@ -139,6 +139,32 @@ public class ApprovalGateClient {
                 .body(body).retrieve().body(GateView.class),
                 "record an approval on " + stageKey + " for " + reference);
     }
+
+    /**
+     * Theme T (T1a): record a Sharia board vote on behalf of the named scholar. The engine takes a vote on a stage
+     * declared SHARIA_BOARD_VOTE only from this service's principal ({@code system.decision-service}, on its
+     * {@code helix.workflow.sharia-vote.recorders} list) with {@code onBehalfOf}; it then checks the scholar (a person,
+     * the SHARIA_BOARD role, its step-up against the propagated header, the excluded convener, one vote per person) and
+     * stores approver = the scholar, recorded_by = this service. Committees keep {@link #recordApproval}.
+     */
+    public GateView recordApprovalOnBehalf(String reference, String stageKey, String outcome, String approverRole,
+                                           String rationale, List<String> conditions, String scholar) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("outcome", outcome);
+        body.put("approverRole", approverRole);
+        body.put("rationale", rationale);
+        body.put("conditions", conditions);
+        body.put("onBehalfOf", scholar);
+        return call(() -> workflow.post()
+                .uri("/api/workflow/instances/{r}/approval-gates/{k}/record", reference, stageKey)
+                .header("X-Actor", SHARIA_VOTE_RECORDER)
+                .headers(StepUpGuard::propagate)   // Theme R: the engine re-checks the scholar's step-up
+                .body(body).retrieve().body(GateView.class),
+                "record a Sharia board opinion on " + stageKey + " for " + reference);
+    }
+
+    /** The principal decision-service records a Sharia vote as (the engine's default recorder list names it). */
+    public static final String SHARIA_VOTE_RECORDER = "system.decision-service";
 
     public GateView gate(String reference, String stageKey) {
         return read(() -> workflow.get()

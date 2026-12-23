@@ -229,6 +229,9 @@ public class OriginationMasterClient {
             List<String> codes = new java.util.ArrayList<>();
             for (Object o : list) {
                 if (o instanceof Map<?, ?> v && v.get("code") != null && !Boolean.FALSE.equals(v.get("active"))) {
+                    // Theme T (T1c): a value scoped to jurisdictions is offered only through the jurisdiction-aware
+                    // read, never to an unscoped reader (a channel's intake): skipped here.
+                    if (v.get("jurisdictions") instanceof List<?> js && !js.isEmpty()) continue;
                     String code = String.valueOf(v.get("code")).trim();
                     if (!code.isEmpty()) codes.add(code);
                 }

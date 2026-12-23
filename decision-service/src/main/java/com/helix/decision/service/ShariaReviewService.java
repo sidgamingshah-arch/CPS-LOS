@@ -111,13 +111,60 @@ public class ShariaReviewService {
 
     // ================================================================ classification
 
-    /** NONE · ISLAMIC · MIXED, through the cached, fail-soft facility-type resolver (literal-only on a cold outage). */
+    /**
+     * NONE · ISLAMIC · MIXED, classified STRICTLY (Theme T, T1b): an Islamic literal or a canonical code in a warm
+     * vocabulary needs no read; anything else is one fresh read of the vocabulary, and an outage is 502
+     * {@code FACILITY_VOCABULARY_UNAVAILABLE} — an Islamic gate is never read as conventional on doubt.
+     */
     public IslamicContract.Composition composition(Collection<String> types) {
-        return IslamicContract.composition(facilityTypes, types);
+        return IslamicContract.compositionStrict(facilityTypes, types);
     }
 
     private Set<IslamicContract> contracts(Collection<String> types) {
-        return IslamicContract.ofAll(facilityTypes, types);
+        return IslamicContract.ofAllStrict(facilityTypes, types);
+    }
+
+    /** The contract one facility type is, strictly (502 on an outage). */
+    public IslamicContract contractOf(String type) {
+        return IslamicContract.ofStrict(facilityTypes, type);
+    }
+
+    /**
+     * T1b: pricing classifies through the cached resolver (a price is not a gate), so a convene checks that the
+     * accepted price of record priced every facility as the contract the strict read finds. A price with no
+     * {@code detail.islamic}, a facility it did not price, or a facility it priced as another contract is 409
+     * SHARIA_PRICING_NOT_ISLAMIC: the remedy is to re-price, accept and convene. Null when the price agrees.
+     */
+    @SuppressWarnings("unchecked")
+    static String pricingDisagreement(PricingDto pricing, DealEnvelopeDto env,
+                                      java.util.function.Function<String, IslamicContract> strict) {
+        Object isl = pricing == null || pricing.detail() == null ? null : pricing.detail().get("islamic");
+        if (!(isl instanceof Map<?, ?> im) || !(im.get("facilities") instanceof List<?> priced) || priced.isEmpty()) {
+            return "the price of record carries no Islamic profit-rate workings (detail.islamic): it was priced as a "
+                    + "conventional deal";
+        }
+        List<String> problems = new ArrayList<>();
+        Set<String> pricedRefs = new LinkedHashSet<>();
+        for (Object o : priced) {
+            if (!(o instanceof Map<?, ?> f)) continue;
+            String ref = f.get("reference") == null ? null : String.valueOf(f.get("reference"));
+            if (ref != null) pricedRefs.add(ref);
+            String type = f.get("facilityType") == null ? null : String.valueOf(f.get("facilityType"));
+            IslamicContract c = strict.apply(type);
+            String pricedAs = f.get("contract") == null ? null : String.valueOf(f.get("contract"));
+            if (c == null || !c.name().equals(pricedAs)) {
+                problems.add((ref == null ? "the deal" : ref) + " (" + type + ") was priced as " + pricedAs
+                        + " but classifies as " + (c == null ? "conventional" : c.name()));
+            }
+        }
+        if (env != null && env.facilities() != null) {
+            for (FacilityViewDto fv : env.facilities()) {
+                if (fv.reference() != null && !pricedRefs.isEmpty() && !pricedRefs.contains(fv.reference())) {
+                    problems.add(fv.reference() + " is not in the price of record's Islamic workings");
+                }
+            }
+        }
+        return problems.isEmpty() ? null : String.join("; ", problems);
     }
 
     /**
@@ -675,6 +722,13 @@ public class ShariaReviewService {
             throw ApiException.conflict("SHARIA_PRICING_NOT_ACCEPTED: the Sharia board reviews the price of record, and "
                     + reference + " has none accepted yet. A named RM or credit officer accepts the pricing first.");
         }
+        String disagreement = pricingDisagreement(pricing, env, this::contractOf);
+        if (disagreement != null) {
+            throw ApiException.conflict("SHARIA_PRICING_NOT_ISLAMIC: the Sharia board reviews the price of record #"
+                    + pricing.id() + " of " + reference + ", and it does not price the facilities as the contracts they "
+                    + "are: " + disagreement + ". Re-price the deal, accept the new price and convene again; nothing was "
+                    + "convened");
+        }
         ApprovalGateClient.GateView stage;
         try {
             stage = gates.gate(reference, STAGE_KEY);
@@ -910,8 +964,9 @@ public class ShariaReviewService {
         // deal's opinion here, after every check and before the engine write, so a suite can re-enter the stage in
         // between and prove the projection rule on the real path.
         if (testPause != null) testPause.holdIfArmed(reference);
-        ApprovalGateClient.GateView g = gates.recordApproval(reference, STAGE_KEY, engineOutcome, "SHARIA_BOARD",
-                rationale.strip(), conds, who);
+        // T1a: through the engine's one door for a Sharia vote, as this service on the scholar's behalf.
+        ApprovalGateClient.GateView g = gates.recordApprovalOnBehalf(reference, STAGE_KEY, engineOutcome,
+                "SHARIA_BOARD", rationale.strip(), conds, who);
         Long engineId = null;
         if (g != null) {
             for (ApprovalGateClient.ApprovalDto a : g.approvalsOrEmpty()) {

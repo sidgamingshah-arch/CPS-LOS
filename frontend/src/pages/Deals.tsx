@@ -305,6 +305,7 @@ function NewDealModal({ cps, cpLoading, initialCp, onClose, onCreated }: {
           </Field>
           <PolicyField policy={policy} name="facilityType" label="Facility type" required error={errs.facilityType ?? null}>
             <CodeSelect domain="FACILITY_TYPE" value={f.facilityType} placeholder="Select…"
+              jurisdiction={cps.find((c) => String(c.id) === effectiveCp)?.jurisdiction}
               onChange={(v) => set({ facilityType: v })} />
           </PolicyField>
           <PolicyField policy={policy} name="requestedAmount" label="Requested amount" required error={errs.requestedAmount ?? null}>

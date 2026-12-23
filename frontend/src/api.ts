@@ -2620,7 +2620,7 @@ export const assessments = {
 export type CodeValue ={ code: string; label: string; score?: number; sortOrder?: number; isDefault?: boolean };
 export type CodeValueSet = { domain: string; label: string; values: CodeValue[] };
 export const codeValues = {
-  get: (domain: string) => call<CodeValueSet>(`/config/api/code-values/${domain}`, "GET"),
+  get: (domain: string, jurisdiction?: string) => call<CodeValueSet>(`/config/api/code-values/${domain}${jurisdiction ? `?jurisdiction=${encodeURIComponent(jurisdiction)}` : ""}`, "GET"),
   all: () => call<CodeValueSet[]>("/config/api/code-values", "GET"),
 };
 
