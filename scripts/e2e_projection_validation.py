@@ -330,12 +330,19 @@ def main():
                                                               **{ship["lines"][0]["lineClass"]: -0.1})),
          "at least 0"),
     ]
+    def reject_if_accepted(st, b):
+        # A refusal that did not happen must not leave a pending record behind on the shared stack.
+        if st == 200 and isinstance(b, dict) and b.get("id"):
+            call("POST", f"/config/api/masters/records/{b['id']}/reject?comment=e2e", actor="config.checker")
+
     for label, payload, needle in bad_cases:
         st, b = submit(payload)
         check(f"the validator refuses {label} (400 naming it)", st == 400 and needle in msg(b), f"{st} {msg(b)}")
+        reject_if_accepted(st, b)
     st, b = call("POST", f"/config/api/masters/{TYPE}",
                  {"recordKey": "OTHER", "jurisdiction": None, "payload": ship}, actor="config.admin")
     check("a record key other than DEFAULT is refused (400)", st == 400 and "DEFAULT" in msg(b), f"{st} {msg(b)}")
+    reject_if_accepted(st, b)
     st, b = submit(ship)
     check("the seeded payload re-submitted unchanged (active:false included) is accepted",
           st == 200 and b.get("status") == "PENDING_APPROVAL", f"{st} {msg(b)}")
