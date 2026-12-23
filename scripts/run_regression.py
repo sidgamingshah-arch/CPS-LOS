@@ -298,6 +298,10 @@ SUITES = [
     ("e2e_islamic_capital",  "Theme T T5, the optional CAPITAL_SA islamic block (its own private stack): the schema refused at draft (400) and again at sign-off (409); signing it moves no stored capital row; a conventional deal (one facility and two) byte-identical across the version that adds it and a Murabaha's figures unchanged (COUNTERPARTY); an Ijara's residual value share at its own weight with no collateral on it and a Musharaka's EQUITY weight with no collateral mitigation recomputed independently on the single and per-facility paths; a mixed deal 409 ISLAMIC_DEAL_MIXED and a contract the block does not name 409 ISLAMIC_CAPITAL_NOT_CONFIGURED, nothing saved; removing the block returns every deal to the engine figure; rating and pricing rows untouched"),
     ("e2e_musharaka_terms",  "Theme T T6, a Musharaka's profit-sharing ratio as an entered and confirmed term (its own private stack): entry needs X-Actor (400), ISLAMIC_TERM_ENTER and a person (403), a MUSHARAKA facility (409 MUSHARAKA_FACILITY_REQUIRED), shares in (0, 1) to four decimals summing to 1, no loss-sharing key and a known term (400), a served document of the application as its source (409 ISLAMIC_TERM_SOURCE_NOT_SERVED), and the structure lock (409 STRUCTURE_LOCKED once routed), writing nothing on a refusal; confirm by a different person holding ISLAMIC_TERM_CONFIRM, the latest ENTERED row only, a newer confirmed entry superseding the earlier; pricing NOT_STATED word for word before, the ratio stated with its source after, the price itself byte-identical; the Sharia pin /2 byte-identical with no term and STALE once a term is confirmed after the approval; the terms read failing is 502 for a Musharaka only; figures of record byte-identical"),
     ("e2e_bahrain_pack",     "The CBB / Bahrain pack and bureau scorecard inputs (Theme U, through the gateway + the contract stub): the BH-CBB profile and one illustrative v1 per pack type delivered INACTIVE and UNSIGNED; BHD enters FX maker-checker, the DoA matrix refused until it does; an AI signer and a single person signing both controls refused; every pack activates on a policy + model-risk signature (PD map after its preview); the PDPL data-protection content passes the G3 gate (left unapproved); a BH-CBB deal onboarded, rated (pinned to the BH packs), capitalised, priced and routed on the BHD DoA matrix with its exposure norms; a BUREAU scorecard factor (SCORECARD_BUREAU_INPUT) is 409 INPUTS_MISSING with no fact and on NO_RECORD, pins the landed fact (value, record, provider, evidence hash), and a later bureau answer never moves an existing rating; IN-RBI and AE-CBUAE figures of record and active packs byte-identical; cleanup restores the scorecard and re-routes the bureau domain to its stub"),
+    ("e2e_base_posture",     "The base posture audit (U1a, read-only): every seeded master record and rule pack classified by its SEEDED version (IN_FORCE / SHIPPED_OFF / ILLUSTRATIVE / JURISDICTION_SCOPED); every IN_FORCE item declared with a reason in config/base-posture/in-force.d; LANGUAGE {en, ar} with en the default and DOCUMENT_LANGUAGE/ar inactive; no Islamic FACILITY_TYPE value, no SHARIA_BOARD grant, no COMMODITY_BROKER, no approved EXTERNAL_DATA_PROVIDER; every BH-CBB pack unsigned and inactive; JURISDICTION_AVAILABILITY hides AE-CBUAE and BH-CBB; PASSPORT first in the identity policy; every switch CLAUDE.md says ships OFF read off its own record (an unreadable switch FAILS); no seeded payload matches a deny pattern"),
+    ("e2e_jurisdiction_availability", "JURISDICTION_AVAILABILITY (U1a): the governed onboarding flag, global only (a jurisdiction is 400 on submit and bulk), {onboarding: boolean} exactly (unknown profile / non-boolean / extra key / missing key 400), maker = checker 403; seeded AE-CBUAE and BH-CBB {onboarding:false}; a maker-checker toggle of BH-CBB appears in the list and is restored; the seeded payloads pass the validator through the API"),
+    ("e2e_reason_text_languages", "Reason-text languages (U1a): after a LANGUAGE is retired, an existing DECLINE_REASON may keep or correct its text in that language (script still checked); a language key the live record does not carry, or a NEW record carrying it, is still refused (not an active Language); an unknown language 400; the seeded reason codes carry customerTexts.ar"),
+    ("e2e_overlay_applier",  "The overlay tool scripts/apply_overlay.py (helix.overlay/1, U1a) on a private ENFORCED stack: --plan writes nothing; role checks refuse the wrong person before any write; --actor refused under ENFORCED; --check drift until every master is ACTIVE and every pack signed; a bank-added value survives list-add; the tool's stale check and read-back; idempotent re-run; production stage refuses illustrative content; a BH-CBB patch drafts v2 over the unsigned v1 and the stale guard keeps v1 inactive; after / stages; IN-RBI and AE-CBUAE pack canon byte-identical"),
     ("e2e_individuals",      "Individuals (Theme P, through the gateway + the contract stub): register X-Actor 400, a SERVICE / AI principal and a role without individual-maintain 403, a mis-shaped ID 400 not echoed; reads are a person's (a service 403; the date of birth only for maintain / verify holders, never on a list); one person per identity (a re-registration 409 naming the reference, 20 in parallel = 1 + 19 x 409, the KeyedLock namespaces listed); UBO / KEY_PERSON (PERSON_TYPE, BENEFICIAL_OWNER 400) / GUARANTOR roles, one person on a BH-CBB and an IN-RBI counterparty, a duplicate active link 409, an ended role kept; manual ID&V (recorder / non-person 403, EICAR and another subject 409, a corrected date of birth STALE); online ID&V on BH_EKYC (unapproved 409 with zero stub hits, MATCH pending review, same-tail CPRs under one reference never mis-attributed, adverse NO_MATCH, down 502, IN-RBI 409); the SERVICE-only facts door; per-person H.1 eligibility (INCOMPLETE, NOT_ELIGIBLE, routes; a policy without person rules unchanged); G3 inventory / masked export / erasure refused; no clear ID in any response, trail, hub row or at rest; masters, UBO graph and figures byte-identical"),
     ("e2e_individuals_privacy", "Individuals review fixes (Theme P, through the gateway; it switches counterparty-service's test-only ACTOR_ROLE outage on and off again, so it needs run-all.sh's HELIX_RBAC_SIMULATE_OUTAGE_ENABLED, and it runs that case only under the fail-closed RBAC posture, a NOTE otherwise): a hub ERASURE names the person by INDIVIDUAL_REF alone and is assessed, refused (KYC obligation with its basis and end date; a live linked counterparty) and kept from FULFILLED (409 ERASURE_REFUSED_IN_PART) over every subject it names; a SUBJECT legal hold on a counterparty holds its linked people (erasure assessment, forecast sweep, the executor's re-check after approval) and a hold elsewhere does not; an ACCESS export by counterparty carries no linked person, by person that person only; role-end and reject reasons stay on their rows, the trail says only that one was given; an ID expiry / nationality correction makes a VERIFIED check STALE (no idvVerified); a document rejected on integrity review blocks verify (409) and un-verifies a check; Individual documents 400 / 403 to no X-Actor, a SERVICE name, another person and a real API client token, a subjectType=Individual listing 403, left out of other listings, other subjects unchanged; their integrity reads guarded like the bytes (/{id}/integrity 400 / 403 with no filename or evidence, ?ids= / ?subjectRef= filtered, subjectType=Individual and its gap report 403, another person's disposition 403 before it acts with the finding still OPEN); the gap report by subjectRef lists the person's governed insurance policy for a verifier and a maintainer and, for another person, nothing, with withheldDocuments equal to that count and no CPR or filename; during the simulated directory outage a maintainer's read and a listing holding identity documents are the posture's own refusal, never a false 'holds neither' 403 or a silently filtered 200 (another subject's listing 200, the read 200 once the outage is off); a SOFT person rule failed by two people is one exception; with the rules shortened for the run (restored) the person is anonymised on a second person's approval, FULFILLED, their pending check 409 INDIVIDUAL_ANONYMISED and STALE, the role end reason anonymised, a role that never ended stating no end reason; an absorbed person anonymised reads LINKED with no reference or role and no source key on the trail; the live counterparty byte-identical"),
     ("e2e_individuals_lifecycle", "People across the lifecycle (Theme P week 4, through the gateway, plus one private counterparty-service on an OS-assigned port whose config-service and origination-service go through fault proxies): FIELD_POLICY INDIVIDUAL served with its seven fields and no rule, an authored required field refused 400 under the bank's label (403 first for a role without individual-maintain), restored optional; the KYC sign-off people gate OFF as shipped (sign-off 200, no peopleGate on the trail), malformed gates 400 at submit, ON for BH-CBB an unverified UBO 409 KYC_PEOPLE_NOT_VERIFIED naming the person with the counterparty byte-identical, PENDING REVIEW, REJECTED, STALE, NO MATCH (an online check on BH_EKYC's stub provider pointed at the contract stub on an OS-assigned port, restored as found) and EXPIRED (verified past the ID's expiry) checks each blocked and 409 naming the state, verified 200 with the gate detail on the trail, an unlinked PERSON UBO node 409, IN-RBI and a no-people counterparty not gated (no peopleGate on their trail), effective tomorrow not in force, created before the effective date not gated, the policy unreadable 502 with people (gate ON and OFF) and 200 without, readiness 400 / 403 and agreeing every time; every new door 403 naming the kind to an AI agent and a declared SERVICE principal that hold its roles; absorption of profile key persons, PROMOTER holders, PERSON UBO nodes and deal guarantors (a PUBLIC holder and a counterparty guarantor not offered) into roles, twenty parallel absorbs 1 + 19 x 409, one person absorbed from a second candidate (serially and in parallel) 409 INDIVIDUAL_ROLE_ALREADY_ACTIVE with one role, dismiss / reopen with a reason (encrypted at rest, X-Actor 400, non-persons 403), a dismissed named UBO node dropped from the list, unknown / malformed key and disallowed role refused, the deal book unreadable NOT_STATED and its absorb 502, both quoting the upstream's reason; no individuals row created, profile / UBO graph / master / deal structure byte-identical; BH after QA in COUNTRY and the running-bank procedure (docs/INDIVIDUALS.md §11) maker != checker landing on the fresh payload, a missing shipped master a FAIL; no clear ID, date of birth or expiry in any new response or trail"),
@@ -320,6 +324,56 @@ SUITES = [
     ("e2e_lifecycle_rekyc",  "Lifecycle terminal states + re-KYC sweep (D9): CLOSED reachable via a governed close transition (audited, idempotent); deterministic re-KYC sweep flips VERIFIED->RE_KYC_DUE past the CDD-tier interval (tier-differentiated from CDD_TIERS), SYSTEM-audited + advisory notification; fresh obligor untouched. Runs LAST (its as-of sweep touches the shared book)"),
 ]
 
+# ---- Client suite hook (U1a, docs/OVERLAYS.md) --------------------------------------------------------
+# On a client branch, client/<name>/regression.json lists that client's suites, each
+# {name, script, description}. They run after every base suite and before e2e_lifecycle_rekyc, which
+# stays LAST. A name that collides with a base suite, or a script outside client/<name>/, is exit 2.
+# With no client/ directory, SUITES and every output are byte-identical.
+SUITE_SOURCE = {name: "base" for name, _ in SUITES}
+CLIENT_SCRIPTS = {}
+
+
+def _load_client_suites():
+    files = sorted((ROOT / "client").glob("*/regression.json")) if (ROOT / "client").is_dir() else []
+    added = []
+    for f in files:
+        client = f.parent.name
+        src = f"client/{client}/regression.json"
+        try:
+            entries = json.loads(f.read_text())
+        except ValueError as e:
+            print(f"{src}: does not parse ({e})")
+            sys.exit(2)
+        if not isinstance(entries, list):
+            print(f"{src}: expected a list of {{name, script, description}}")
+            sys.exit(2)
+        root = (ROOT / "client" / client).resolve()
+        for e in entries:
+            if not isinstance(e, dict) or not all(isinstance(e.get(k), str) and e.get(k) for k in ("name", "script", "description")):
+                print(f"{src}: every entry needs a name, a script and a description")
+                sys.exit(2)
+            name = e["name"]
+            if name in SUITE_SOURCE:
+                print(f"{src}: suite {name} collides with a {SUITE_SOURCE[name]} suite")
+                sys.exit(2)
+            script = (ROOT / e["script"]).resolve()
+            if root not in script.parents:
+                print(f"{src}: suite {name}'s script {e['script']} is outside client/{client}/")
+                sys.exit(2)
+            SUITE_SOURCE[name] = src
+            CLIENT_SCRIPTS[name] = script
+            added.append((name, e["description"]))
+    if added:
+        last = SUITES.pop()
+        SUITES.extend(added)
+        SUITES.append(last)
+    if not SUITES or SUITES[-1][0] != "e2e_lifecycle_rekyc":
+        print("SUITES: e2e_lifecycle_rekyc must run LAST (its as-of sweep touches the shared book)")
+        sys.exit(2)
+
+
+_load_client_suites()
+
 RESULT_RE = re.compile(r"(\d+)\s+passed\s*,\s*(\d+)\s+failed\b", re.IGNORECASE)
 # Suites count their own assertions via lines like "  PASS  …" / "  FAIL  …".
 # This is the universal fallback when a suite doesn't print a summary line.
@@ -336,7 +390,7 @@ def http_json(path):
 
 
 def run_suite(name, env=None):
-    script = ROOT / "scripts" / f"{name}.py"
+    script = CLIENT_SCRIPTS.get(name) or ROOT / "scripts" / f"{name}.py"
     t0 = time.time()
     proc = subprocess.run(
         [sys.executable, str(script)],
@@ -683,6 +737,13 @@ def run_lane(mode, cassette_dir):
 
 
 def main():
+    # --list: print every suite with its source (base or client/<name>/regression.json); runs nothing.
+    if "--list" in sys.argv:
+        for name, _ in SUITES:
+            print(f"{name}\t{SUITE_SOURCE[name]}")
+        print(f"{len(SUITES)} suites")
+        return
+
     # --lane recorded|record [--cassette-dir DIR]: the recorded-provider lane (KNOWN-DEFECTS D5).
     # `--lane none` (or no flag) is the ordinary full gate, unchanged.
     lane = _arg("--lane", "none")

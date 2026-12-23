@@ -1,0 +1,289 @@
+{
+  "contract": "helix.content-policy/1",
+  "deny": [
+    {
+      "pattern": "\\bBDB\\b",
+      "why": "client label; case-sensitive, so lower-case branch refs such as claude/bdb-* (identifiers) do not match"
+    },
+    {
+      "pattern": "\\bUBI\\b",
+      "why": "client label; case-sensitive"
+    }
+  ],
+  "ownerSupplied": {
+    "legalNames": [],
+    "domains": [],
+    "note": "Exact legal names and e-mail / web domains, added by the owner (Q3). Each is matched case-sensitively as a whole phrase. Never a short word: 'Union Bank' is a fixture name at scripts/e2e_icr_country_review.py:268, e2e_syndication.py:76 and e2e_syndication_im.py:203."
+  },
+  "excludeLines": [
+    "data:[A-Za-z0-9.+-]+/[A-Za-z0-9.+-]+;base64,",
+    "[A-Za-z0-9+/]{200,}",
+    "\"integrity\": \"sha(256|384|512)-[A-Za-z0-9+/=]+\""
+  ],
+  "allow": [
+    {
+      "path": "config-service/src/main/resources/db/migration-postgres/V2.160__h5_auto_decision_control.sql",
+      "why": "applied migration: name and checksum immutable"
+    },
+    {
+      "path": "config-service/src/main/resources/db/migration/V2.160__h5_auto_decision_control.sql",
+      "why": "applied migration: name and checksum immutable"
+    },
+    {
+      "path": "config-service/src/main/resources/db/migration-postgres/V2.190__r_login_security.sql",
+      "why": "applied migration: name and checksum immutable"
+    },
+    {
+      "path": "config-service/src/main/resources/db/migration/V2.190__r_login_security.sql",
+      "why": "applied migration: name and checksum immutable"
+    },
+    {
+      "path": "config-service/src/main/resources/db/migration-postgres/V2.230__o_user_preferences.sql",
+      "why": "applied migration: name and checksum immutable"
+    },
+    {
+      "path": "config-service/src/main/resources/db/migration/V2.230__o_user_preferences.sql",
+      "why": "applied migration: name and checksum immutable"
+    },
+    {
+      "path": "config-service/src/main/resources/db/migration-postgres/V2.290__o_language_default_switches.sql",
+      "why": "applied migration: name and checksum immutable"
+    },
+    {
+      "path": "config-service/src/main/resources/db/migration/V2.290__o_language_default_switches.sql",
+      "why": "applied migration: name and checksum immutable"
+    },
+    {
+      "path": "counterparty-service/src/main/resources/db/migration-postgres/V109.180__u_external_data_subject.sql",
+      "why": "applied migration: name and checksum immutable"
+    },
+    {
+      "path": "counterparty-service/src/main/resources/db/migration/V109.180__u_external_data_subject.sql",
+      "why": "applied migration: name and checksum immutable"
+    },
+    {
+      "path": "counterparty-service/src/main/resources/db/migration-postgres/V109.240__p_individuals.sql",
+      "why": "applied migration: name and checksum immutable"
+    },
+    {
+      "path": "counterparty-service/src/main/resources/db/migration/V109.240__p_individuals.sql",
+      "why": "applied migration: name and checksum immutable"
+    },
+    {
+      "path": "counterparty-service/src/main/resources/db/migration-postgres/V109.300__p_people_absorption.sql",
+      "why": "applied migration: name and checksum immutable"
+    },
+    {
+      "path": "counterparty-service/src/main/resources/db/migration/V109.300__p_people_absorption.sql",
+      "why": "applied migration: name and checksum immutable"
+    },
+    {
+      "path": "counterparty-service/src/main/resources/db/migration-postgres/V109.301__p_people_screening.sql",
+      "why": "applied migration: name and checksum immutable"
+    },
+    {
+      "path": "counterparty-service/src/main/resources/db/migration/V109.301__p_people_screening.sql",
+      "why": "applied migration: name and checksum immutable"
+    },
+    {
+      "path": "decision-service/src/main/resources/db/migration-postgres/V99.8.110__bdb_reason_codes_auto_decisions.sql",
+      "why": "applied migration: name and checksum immutable"
+    },
+    {
+      "path": "decision-service/src/main/resources/db/migration/V99.8.110__bdb_reason_codes_auto_decisions.sql",
+      "why": "applied migration: name and checksum immutable"
+    },
+    {
+      "path": "decision-service/src/main/resources/db/migration-postgres/V99.8.150__h4_auto_decision_override_appeal.sql",
+      "why": "applied migration: name and checksum immutable"
+    },
+    {
+      "path": "decision-service/src/main/resources/db/migration/V99.8.150__h4_auto_decision_override_appeal.sql",
+      "why": "applied migration: name and checksum immutable"
+    },
+    {
+      "path": "decision-service/src/main/resources/db/migration-postgres/V99.8.160__h5_auto_decision_monitoring.sql",
+      "why": "applied migration: name and checksum immutable"
+    },
+    {
+      "path": "decision-service/src/main/resources/db/migration/V99.8.160__h5_auto_decision_monitoring.sql",
+      "why": "applied migration: name and checksum immutable"
+    },
+    {
+      "path": "decision-service/src/main/resources/db/migration-postgres/V99.8.210__h7_channel_decisions.sql",
+      "why": "applied migration: name and checksum immutable"
+    },
+    {
+      "path": "decision-service/src/main/resources/db/migration/V99.8.210__h7_channel_decisions.sql",
+      "why": "applied migration: name and checksum immutable"
+    },
+    {
+      "path": "decision-service/src/main/resources/db/migration-postgres/V99.8.220__w3b_auto_decision_quotes.sql",
+      "why": "applied migration: name and checksum immutable"
+    },
+    {
+      "path": "decision-service/src/main/resources/db/migration/V99.8.220__w3b_auto_decision_quotes.sql",
+      "why": "applied migration: name and checksum immutable"
+    },
+    {
+      "path": "decision-service/src/main/resources/db/migration-postgres/V99.8.250__t_sharia_reviews.sql",
+      "why": "applied migration: name and checksum immutable"
+    },
+    {
+      "path": "decision-service/src/main/resources/db/migration/V99.8.250__t_sharia_reviews.sql",
+      "why": "applied migration: name and checksum immutable"
+    },
+    {
+      "path": "decision-service/src/main/resources/db/migration-postgres/V99.8.260__h7_channel_decision_repeat.sql",
+      "why": "applied migration: name and checksum immutable"
+    },
+    {
+      "path": "decision-service/src/main/resources/db/migration/V99.8.260__h7_channel_decision_repeat.sql",
+      "why": "applied migration: name and checksum immutable"
+    },
+    {
+      "path": "decision-service/src/main/resources/db/migration-postgres/V99.8.270__q_repayment_schedules.sql",
+      "why": "applied migration: name and checksum immutable"
+    },
+    {
+      "path": "decision-service/src/main/resources/db/migration/V99.8.270__q_repayment_schedules.sql",
+      "why": "applied migration: name and checksum immutable"
+    },
+    {
+      "path": "decision-service/src/main/resources/db/migration-postgres/V99.8.271__q_facility_closures.sql",
+      "why": "applied migration: name and checksum immutable"
+    },
+    {
+      "path": "decision-service/src/main/resources/db/migration/V99.8.271__q_facility_closures.sql",
+      "why": "applied migration: name and checksum immutable"
+    },
+    {
+      "path": "decision-service/src/main/resources/db/migration-postgres/V99.8.272__q_settlement_quotes.sql",
+      "why": "applied migration: name and checksum immutable"
+    },
+    {
+      "path": "decision-service/src/main/resources/db/migration/V99.8.272__q_settlement_quotes.sql",
+      "why": "applied migration: name and checksum immutable"
+    },
+    {
+      "path": "decision-service/src/main/resources/db/migration-postgres/V99.8.273__q_servicing_amendment_terms.sql",
+      "why": "applied migration: name and checksum immutable"
+    },
+    {
+      "path": "decision-service/src/main/resources/db/migration/V99.8.273__q_servicing_amendment_terms.sql",
+      "why": "applied migration: name and checksum immutable"
+    },
+    {
+      "path": "decision-service/src/main/resources/db/migration-postgres/V99.8.274__q_closure_restructure_link.sql",
+      "why": "applied migration: name and checksum immutable"
+    },
+    {
+      "path": "decision-service/src/main/resources/db/migration/V99.8.274__q_closure_restructure_link.sql",
+      "why": "applied migration: name and checksum immutable"
+    },
+    {
+      "path": "decision-service/src/main/resources/db/migration-postgres/V99.8.290__o_document_languages.sql",
+      "why": "applied migration: name and checksum immutable"
+    },
+    {
+      "path": "decision-service/src/main/resources/db/migration/V99.8.290__o_document_languages.sql",
+      "why": "applied migration: name and checksum immutable"
+    },
+    {
+      "path": "decision-service/src/main/resources/db/migration-postgres/V99.8.310__t_commodity_murabaha.sql",
+      "why": "applied migration: name and checksum immutable"
+    },
+    {
+      "path": "decision-service/src/main/resources/db/migration/V99.8.310__t_commodity_murabaha.sql",
+      "why": "applied migration: name and checksum immutable"
+    },
+    {
+      "path": "decision-service/src/main/resources/db/migration-postgres/V99.8.311__t_sharia_rereview.sql",
+      "why": "applied migration: name and checksum immutable"
+    },
+    {
+      "path": "decision-service/src/main/resources/db/migration/V99.8.311__t_sharia_rereview.sql",
+      "why": "applied migration: name and checksum immutable"
+    },
+    {
+      "path": "decision-service/src/main/resources/db/migration-postgres/V99.8.312__t_commodity_ordered_buyer.sql",
+      "why": "applied migration: name and checksum immutable"
+    },
+    {
+      "path": "decision-service/src/main/resources/db/migration/V99.8.312__t_commodity_ordered_buyer.sql",
+      "why": "applied migration: name and checksum immutable"
+    },
+    {
+      "path": "decision-service/src/main/resources/db/migration-postgres/V99.8.330__q_closure_limit_in_doubt.sql",
+      "why": "applied migration: name and checksum immutable"
+    },
+    {
+      "path": "decision-service/src/main/resources/db/migration/V99.8.330__q_closure_limit_in_doubt.sql",
+      "why": "applied migration: name and checksum immutable"
+    },
+    {
+      "path": "limit-service/src/main/resources/db/migration-postgres/V2.270__q_limit_cancellations.sql",
+      "why": "applied migration: name and checksum immutable"
+    },
+    {
+      "path": "limit-service/src/main/resources/db/migration/V2.270__q_limit_cancellations.sql",
+      "why": "applied migration: name and checksum immutable"
+    },
+    {
+      "path": "origination-service/src/main/resources/db/migration-postgres/V106.110__bdb_scheme_eligibility.sql",
+      "why": "applied migration: name and checksum immutable"
+    },
+    {
+      "path": "origination-service/src/main/resources/db/migration/V106.110__bdb_scheme_eligibility.sql",
+      "why": "applied migration: name and checksum immutable"
+    },
+    {
+      "path": "origination-service/src/main/resources/db/migration-postgres/V106.270__q_restructure_links.sql",
+      "why": "applied migration: name and checksum immutable"
+    },
+    {
+      "path": "origination-service/src/main/resources/db/migration/V106.270__q_restructure_links.sql",
+      "why": "applied migration: name and checksum immutable"
+    },
+    {
+      "path": "origination-service/src/main/resources/db/migration-postgres/V106.310__t_islamic_terms.sql",
+      "why": "applied migration: name and checksum immutable"
+    },
+    {
+      "path": "origination-service/src/main/resources/db/migration/V106.310__t_islamic_terms.sql",
+      "why": "applied migration: name and checksum immutable"
+    },
+    {
+      "path": "workflow-service/src/main/resources/db/migration-postgres/V1.250__t_stage_approval_action.sql",
+      "why": "applied migration: name and checksum immutable"
+    },
+    {
+      "path": "workflow-service/src/main/resources/db/migration/V1.250__t_stage_approval_action.sql",
+      "why": "applied migration: name and checksum immutable"
+    },
+    {
+      "path": "workflow-service/src/main/resources/db/migration-postgres/V1.310__t_sharia_vote_recorder.sql",
+      "why": "applied migration: name and checksum immutable"
+    },
+    {
+      "path": "workflow-service/src/main/resources/db/migration/V1.310__t_sharia_vote_recorder.sql",
+      "why": "applied migration: name and checksum immutable"
+    },
+    {
+      "path": "regression-reports/**",
+      "why": "recorded runs"
+    },
+    {
+      "path": "docs/handoff/*-perf/report.json",
+      "why": "recorded runs"
+    },
+    {
+      "path": "docs/rfp/**",
+      "why": "one bank's RFP material; allowed until its client branch holds it"
+    },
+    {
+      "path": "scripts/client_content_policy.json",
+      "why": "this file"
+    }
+  ]
+}
