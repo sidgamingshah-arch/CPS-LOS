@@ -21,6 +21,7 @@ Every path that could leave the bank, its shipped default, and what an air-gappe
 | External data connectors (D3) | providers shipped NOT approved; `HELIX_DATA_EGRESS_ALLOWED_HOSTS` loopback | keep unapproved, or approve only an internal relay | `EGRESS_DATA`, `LIVE_EXTERNAL_DATA_PROVIDER` |
 | Source-system connectors (CRM, bureau, registry, market data, rating agency, inbound mail) | every base-url empty | empty, or internal hosts | `CONNECTORS` |
 | Document store | filesystem | filesystem, or an internal S3-compatible endpoint | `CONNECTORS` |
+| Document store credentials (`helix.dms.s3.credentials`) | `static` (unused while the store is filesystem) | `static` keys held in the secret store, or `task-role` read only from the ECS endpoint `169.254.170.2` (or a loopback `AWS_CONTAINER_CREDENTIALS_FULL_URI`); the instance metadata address is never read | `DMS_S3_CREDENTIALS` |
 | Identity provider | `helix.security.mode=none` (demo) | the bank's internal OIDC issuer / LDAP | `CONNECTORS` |
 | Notifications | `outbox` (stored, not sent) | `outbox`, or `smtp` / `sms` to an internal relay — never `graph` | `NOTIFY` |
 | Co-editing | no-op | no-op (`graph` is a cloud service) | `COEDIT` |

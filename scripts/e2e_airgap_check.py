@@ -86,6 +86,9 @@ def main():
         ({"HELIX_OCR_PROVIDER": "http", "HELIX_OCR_HTTP_URL": "https://ocr.cloud.example/v1"}, set(), "OCR"),
         ({"HELIX_DMS_SCAN_PROVIDER": "http", "HELIX_DMS_SCAN_HTTP_URL": "https://scan.cloud.example"}, set(), "SCAN"),
         ({"HELIX_BUREAU_BASE_URL": "https://bureau.example.com"}, set(), "CONNECTORS"),
+        ({"HELIX_DMS_STORE": "s3", "HELIX_DMS_S3_CREDENTIALS": "instance-profile"}, set(), "DMS_S3_CREDENTIALS"),
+        ({"HELIX_DMS_STORE": "s3", "HELIX_DMS_S3_CREDENTIALS": "task-role",
+          "AWS_CONTAINER_CREDENTIALS_FULL_URI": "http://10.0.0.5/creds"}, set(), "DMS_S3_CREDENTIALS"),
         ({"HELIX_NOTIFY_TRANSPORT": "graph"}, set(), "NOTIFY"),
         ({"HELIX_COEDIT_PROVIDER": "graph"}, set(), "COEDIT"),
         ({"CAM_CONNECTOR_SEARCH_PROVIDER": "serpapi"}, set(), "MODULE_AICAM"),
@@ -170,6 +173,22 @@ def main():
         shutil.rmtree(tmp, ignore_errors=True)
     rep = AC.run({}, set())
     check("...and the repository's own fonts are untouched (FONTS passes on the real tree)", status(rep, "FONTS") == "PASS", "")
+
+    # Theme S (F1): the S3 document store's credentials (lane f; its plants sit after the CONNECTORS plant).
+    check("DMS_S3_CREDENTIALS is reported and PASSes on the shipped defaults (filesystem store)",
+          status(rep, "DMS_S3_CREDENTIALS") == "PASS", "")
+    for env_, want in ((({"HELIX_DMS_STORE": "s3"}), "PASS"),
+                       ({"HELIX_DMS_STORE": "s3", "HELIX_DMS_S3_CREDENTIALS": "task-role",
+                         "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI": "/v2/credentials/abc"}, "PASS"),
+                       ({"HELIX_DMS_STORE": "s3", "HELIX_DMS_S3_CREDENTIALS": "task-role",
+                         "AWS_CONTAINER_CREDENTIALS_FULL_URI": "http://127.0.0.1:51679/creds"}, "PASS"),
+                       ({"HELIX_DMS_STORE": "s3", "HELIX_DMS_S3_CREDENTIALS": "task-role",
+                         "AWS_CONTAINER_CREDENTIALS_FULL_URI": "http://169.254.169.254/latest/meta-data/"}, "FAIL")):
+        check(f"DMS_S3_CREDENTIALS is {want} on {', '.join(f'{k}={v}' for k, v in env_.items())}",
+              status(AC.run(env_, set()), "DMS_S3_CREDENTIALS") == want, "")
+    st_rows = [r for r in AC.run({"HELIX_DMS_STORE": "s3"}, set()).rows if r["check"] == "DMS_S3_CREDENTIALS"]
+    check("...static keys carry the NOTE that they belong in secrets",
+          bool(st_rows) and "NOTE" in st_rows[0]["detail"], str(st_rows))
 
     print("\n-- 3. the AI-BOM --")
     bom = ai_bom.build()

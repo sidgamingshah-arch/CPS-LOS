@@ -9,6 +9,8 @@ configuration lets anything leave the bank's network:
   OCR / SCAN      an `http` OCR or malware-scan provider points at an internal host on its channel's list
   CONNECTORS      every source-system connector base-url (CRM, bureau, registry, market data, rating agency, inbound
                   mail, S3, identity provider) is empty or internal; notifications stay in the outbox / an internal relay
+  DMS_S3_CREDENTIALS  the S3 document store's credentials: static keys (a NOTE: they belong in secrets) or the ECS task
+                  role read only from 169.254.170.2 or a loopback FULL_URI, never the instance metadata address
   MODULE_*        the built-in modules' outbound fetchers are off: AI CAM (model mock or internal, no SerpAPI, no
                   connector URL or proxy out), FinExtract (stub / internal model, no Azure OCR, no hosted document engine),
                   Auto-scoring (no direct vendor LLM, no web research)
@@ -219,6 +221,41 @@ def check_connectors(env, internal, rep):
         rep.add("COEDIT", "FAIL", "co-editing uses Microsoft Graph (a cloud service)", "HELIX_COEDIT_PROVIDER=graph")
     else:
         rep.add("COEDIT", "PASS", "co-editing makes no cloud call", "")
+
+
+def check_dms_credentials(env, internal, rep):
+    """F1: helix-common S3Credentials' closed rule, read from the deployment's variables (PASS / NOTE / FAIL)."""
+    store = (env.get("HELIX_DMS_STORE") or "filesystem").strip().lower()
+    if store != "s3":
+        rep.add("DMS_S3_CREDENTIALS", "PASS", f"the document store is {store}: no S3 credentials are read", "")
+        return
+    mode = (env.get("HELIX_DMS_S3_CREDENTIALS") or "static").strip().lower()
+    if mode == "static":
+        rep.add("DMS_S3_CREDENTIALS", "PASS", "the S3 store signs with static keys",
+                "NOTE: HELIX_DMS_S3_ACCESS_KEY / HELIX_DMS_S3_SECRET_KEY belong in the secret store, never in a file")
+        return
+    if mode != "task-role":
+        rep.add("DMS_S3_CREDENTIALS", "FAIL", f"HELIX_DMS_S3_CREDENTIALS is '{mode}', neither static nor task-role",
+                "the service refuses to boot (S3_CREDENTIALS_UNKNOWN)")
+        return
+    rel = (env.get("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI") or "").strip()
+    full = (env.get("AWS_CONTAINER_CREDENTIALS_FULL_URI") or "").strip()
+    if rel:
+        ok = rel.startswith("/") and not rel.startswith("//") and "@" not in rel and "\\" not in rel
+        rep.add("DMS_S3_CREDENTIALS", "PASS" if ok else "FAIL",
+                "the task role's credentials are read from the ECS endpoint 169.254.170.2" if ok
+                else "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI is not a path on 169.254.170.2", rel)
+        return
+    if full:
+        h = host_of(full) or ""
+        ok = h == "169.254.170.2" or is_loopback(h) and h != "localhost"
+        rep.add("DMS_S3_CREDENTIALS", "PASS" if ok else "FAIL",
+                f"the task role's credentials are read from {h or full}" if ok
+                else f"AWS_CONTAINER_CREDENTIALS_FULL_URI's host {h or full} is neither loopback nor 169.254.170.2",
+                "the instance metadata address 169.254.169.254 is never read")
+        return
+    rep.add("DMS_S3_CREDENTIALS", "PASS", "task-role credentials: the container credentials URI is set by ECS at run time",
+            "NOTE: neither AWS_CONTAINER_CREDENTIALS_* variable is in this file; ECS sets the relative URI")
 
 
 def check_modules(env, internal, rep):
@@ -482,6 +519,7 @@ def run(env, internal, stack=None, frontend_src=None):
     check_llm(env, internal, lists, rep)
     check_ocr_scan(env, internal, lists, rep)
     check_connectors(env, internal, rep)
+    check_dms_credentials(env, internal, rep)
     check_modules(env, internal, rep)
     check_telemetry(env, rep)
     check_fonts(frontend_src, rep)
