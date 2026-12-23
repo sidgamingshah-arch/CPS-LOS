@@ -19,8 +19,8 @@
  *
  * Switch half (Masters › LANGUAGE): A (config.admin) requests making Arabic the default on screen; A's approve gate
  * is disabled with the SoD reason; B (compliance.officer, who holds the action but has no Master Data screen) rejects
- * it and requests it instead; A approves B's request on screen; a person with no preference of their own then signs in to <html lang="ar" dir="rtl">; the finally
- * switches back to English through the act.
+ * it and requests it instead; A approves B's request on screen; a person with no preference of their own then signs in to <html lang="ar" dir="rtl">,
+ * the shell's own labels in Arabic and its direction glyphs mirrored; the finally switches back to English through the act.
  */
 import { execFileSync } from "child_process";
 import path from "path";
@@ -251,6 +251,22 @@ async function switchHalf() {
       const rtl = await c.page.waitForFunction(() => document.documentElement.getAttribute("dir") === "rtl"
         && document.documentElement.lang === "ar", null, { timeout: 20000 }).then(() => true, () => false);
       R.check(`a person with no preference (${nobody}) gets <html lang="ar" dir="rtl">`, rtl);
+      // Review (week 4): <html> alone does not prove the switch. i18n.ts picks the catalogue and decides isRtl() by the
+      // SHIPPED language, never by isDefault; were either decided by isDefault, the default ar would keep English labels
+      // and no bidi. So: the shell's own label is the live ar catalogue's, and a direction glyph takes dir-glyph.
+      const tr = await gw("GET", "/config/api/masters/UI_TRANSLATION", undefined, A);
+      let mine = null;
+      for (const r of Array.isArray(tr.data) ? tr.data : []) {
+        const p = r?.payload;
+        if (!p || p.active === false || String(p.language ?? "").toLowerCase() !== "ar") continue;
+        if (typeof p.entries?.["My Workspace"] === "string") { mine = p.entries["My Workspace"]; break; }
+      }
+      const translated = !!mine && mine !== "My Workspace" && await c.page.waitForFunction((t) => document.body.innerText.includes(t),
+        mine, { timeout: 15000 }).then(() => true, () => false);
+      R.check("...and the shell is in Arabic: 'My Workspace' shows as the ar catalogue's text", translated, mine ?? "no ar text held");
+      const glyph = await c.page.waitForFunction(() => !!document.querySelector(".crumb-sep.dir-glyph"), null, { timeout: 15000 })
+        .then(() => true, () => false);
+      R.check("...and is laid out right to left: the crumb's direction glyph takes dir-glyph (isRtl() is true)", glyph);
     }
   } catch (e) {
     R.check("the switch half ran to the end", false, String(e?.message ?? e).slice(0, 300));

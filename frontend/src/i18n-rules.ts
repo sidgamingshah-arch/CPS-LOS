@@ -79,6 +79,20 @@ export function compileCatalogue(records: any[], code: string | null): Catalogue
   return entries.size ? { entries, illustrative } : null;
 }
 
+/**
+ * The catalogue the SHOWN language is translated through (pure): none while it is the shipped language, a compiled one
+ * for any other — the governed default included. Decided by `isShipped`, never by `isDefault` (week 4: after a
+ * default-language switch the default is not the shipped text).
+ */
+export function catalogueFor(records: any[], lang: Language | null): Catalogue | null {
+  return lang && !isShipped(lang) ? compileCatalogue(records, lang.code) : null;
+}
+
+/** Whether the bidi wrappers render (pure): the shown language is right to left and not the shipped one, default or not. */
+export function isRtlLanguage(lang: Language | null): boolean {
+  return !!lang && lang.direction === "rtl" && !isShipped(lang);
+}
+
 /** The exact whole-text lookup: the renamed text, then the shipped text, else the renamed text unchanged (pure). */
 export function translate(cat: Catalogue | null, renamed: string, shipped: string): string {
   if (!cat || !renamed) return renamed;
