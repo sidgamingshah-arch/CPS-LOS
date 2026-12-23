@@ -1260,6 +1260,47 @@ export const sharia = {
     call<any>(`/decision/api/sharia/${encodeURIComponent(ref)}/opinions`, "POST", body, actor),
 };
 
+/** Theme T2 — the commodity Murabaha sequence (decision-service): purchase, broker confirmations, sale to the customer. */
+export type CommodityPrecondition = { key: string; source: string; met: boolean | null; status?: string; reason?: string };
+export type CommodityStep = {
+  stepId: number; step: string; actor?: string; actorType?: string; recordedAt?: string; brokerStatedAt?: string | null;
+  commodity?: string | null; quantity?: string | null; unit?: string | null; price?: string | null; currency?: string | null;
+  certificateRef?: string | null; owner?: string | null; evidenceDocumentId?: number | null; evidenceSha256?: string | null;
+  ingestionKey?: string | null; detail?: string | null; note?: string | null;
+};
+export type CommodityTradeView = {
+  tradeId: number; applicationReference: string; facilityRef: string; tradeNo: number; brokerCode: string;
+  brokerOrderRef?: string | null; clientOrderId: string; commodity: string; amount?: string | null; currency?: string | null;
+  status: string; createdBy?: string; createdAt?: string; steps: CommodityStep[];
+};
+export type CommodityFacilityView = {
+  facilityRef: string; facilityType: string; contract: string; amount?: number | null; currency?: string | null;
+  trades: CommodityTradeView[]; preconditions: CommodityPrecondition[];
+  nextStep: { step: string; reason: string; tradeId?: number };
+};
+export type CommodityBrokerView = {
+  code: string; name: string; commodities: string[]; currencies: string[]; jurisdictions: string[]; egressAllowed: boolean;
+};
+export type CommodityMurabahaView = {
+  applicationReference: string; deterministic: boolean; status: "APPLICABLE" | "NOT_APPLICABLE"; reason?: string;
+  rmOfRecord?: string | null; rmOfRecordReason?: string; brokers?: CommodityBrokerView[] | null; brokersReason?: string;
+  facilities: CommodityFacilityView[];
+};
+export const commodity = {
+  view: (ref: string) => call<CommodityMurabahaView>(`/decision/api/commodity-murabaha/${encodeURIComponent(ref)}`, "GET"),
+  purchase: (ref: string, facilityRef: string, body: { brokerCode: string; commodity: string; note?: string }, actor: string) =>
+    call<any>(`/decision/api/commodity-murabaha/${encodeURIComponent(ref)}/facilities/${encodeURIComponent(facilityRef)}/purchase`,
+      "POST", body, actor),
+  resend: (tradeId: number, actor: string) =>
+    call<any>(`/decision/api/commodity-murabaha/trades/${tradeId}/resend`, "POST", {}, actor),
+  fetchConfirmations: (tradeId: number, actor: string) =>
+    call<any>(`/decision/api/commodity-murabaha/trades/${tradeId}/confirmations/fetch`, "POST", {}, actor),
+  sale: (tradeId: number, body: { acceptanceDocumentId: number; note?: string }, actor: string) =>
+    call<any>(`/decision/api/commodity-murabaha/trades/${tradeId}/sale`, "POST", body, actor),
+  cancel: (tradeId: number, reason: string, actor: string) =>
+    call<any>(`/decision/api/commodity-murabaha/trades/${tradeId}/cancel`, "POST", { reason }, actor),
+};
+
 // ---- downstream export feeds (ERM · Finance/GL · CPR) ----
 export const exports = {
   erm: (actor: string) => call<any>("/portfolio/api/exports/erm", "POST", undefined, actor),

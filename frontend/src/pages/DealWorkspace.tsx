@@ -44,6 +44,7 @@ import { AutoDecisionReversalCard } from "./AutoDecisionGates";
 import { decideConsequence, ratingConfirmConsequence, routeConsequence, spreadConfirmConsequence } from "./gate-consequence";
 import { ExposureNormsTable, normsConsequence } from "./ExposureNorms";
 import { ShariaBoardCard } from "./ShariaBoardCard";
+import { CommodityMurabahaCard } from "./CommodityMurabahaCard";
 import { useDealJurisdiction } from "./deal-jurisdiction";
 import { currentGrade, currentGradeStat } from "./rating-grades";
 import { PerFacilityTable, capitalTraceItems, ratioPct } from "./engine-trace";
@@ -362,6 +363,7 @@ function WorkspaceBody({ reference, a, reloadApp, section, focusSeq }: {
       <section id="ws-sharia" className="ws-anchor">
         <ShariaBoardCard reference={reference} onChange={reload}
           refreshKey={`${pricing?.id ?? ""}|${pricing?.acceptedBy ?? ""}|${(facs.data ?? []).map((f: any) => `${f.id}:${f.facilityType}:${f.amount}:${f.tenorMonths}:${(f.sublimits ?? []).length}`).join(",")}`} />
+        <CommodityMurabahaCard reference={reference} onChange={reload} refreshKey={`${pricing?.id ?? ""}|${pricing?.acceptedBy ?? ""}`} />
       </section>
 
       <section id="ws-eligibility" className="ws-anchor">
