@@ -62,6 +62,8 @@ function ProjectionBody({ dealRef, deal, tab, setTab }: { dealRef: string; deal:
       )}
       <div role="tabpanel" id={`tabpanel-${active}`} aria-labelledby={`tab-${active}`} className="stack">
         {active === "base" && <BaseTab dealRef={dealRef} deal={deal} viewQ={viewQ} />}
+        {/* Its own read (the prior deal's projection against this deal's spread), shown whatever this deal's projection says. */}
+        {active === "base" && <ProjectionValidationCard dealRef={dealRef} />}
         {active === "scenarios" && <ScenariosTab dealRef={dealRef} grade={view?.authoritativeGrade} gradeUnchanged={view?.gradeUnchanged} />}
         {active === "ttm" && <TtmTab dealRef={dealRef} grade={view?.authoritativeGrade} gradeUnchanged={view?.gradeUnchanged} />}
         {active === "consolidated" && <ConsolidatedTab dealRef={dealRef} grade={view?.authoritativeGrade} gradeUnchanged={view?.gradeUnchanged} />}
@@ -170,8 +172,6 @@ function BaseTab({ dealRef, deal, viewQ }: { dealRef: string; deal: any; viewQ: 
 
       <RatingOfRecord advisoryLabel="Projected DSCR (final year)" grade={view.authoritativeGrade} gradeUnchanged={view.gradeUnchanged}
         advisory={<span className="num">{finalYear ? `Y${finalYear.year} DSCR ${gridNum(finalYear.values?.DSCR)}` : "—"}</span>} />
-
-      <ProjectionValidationCard dealRef={dealRef} />
 
       <Card title="Sensitivity" sub="Flex one driver and see the final-year DSCR move."
         right={<DeterministicBadge label="DETERMINISTIC · ADVISORY" />}>

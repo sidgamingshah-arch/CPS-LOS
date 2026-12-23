@@ -20,8 +20,10 @@ Sections:
   5. edges: not a renewal (no source; no structure) NOT_EVALUATED; a prior with no confirmed projection NOT_STATED;
      a SIMULATED spread NOT_STATED SIMULATED_SPREAD; an unconfirmed spread NOT_STATED SPREAD_NOT_CONFIRMED; a different
      currency NOT_COMPARABLE with null figures; two 12-month periods ending in one year "ambiguous"
-  6. nothing is written: audit counts (risk, origination, config) and N's rating, pricing, capital, assessment and
-     projection reads byte-identical across every validation read
+  6. nothing is written: every fixture deal's audit events (risk, origination, decision) and the policy's (config),
+     read per subject, and N's rating, pricing, capital, projection and status reads byte-identical across every
+     validation read (N has no assessment or decision; those reads are compared as read, an empty list / a 404)
+  5b. another borrower's deal copied from P is NOT_EVALUATED: only the same counterparty's prior deal is compared
   finally: the policy line is restored to the payload it held before the suite (a new maker-checker version)
 """
 import datetime
@@ -120,7 +122,21 @@ DRIVERS = {"revenue_growth": 0.10, "ebitda_margin": 0.15, "interest_rate": 0.10,
            "tax_rate": 0.25, "capex_pct_revenue": 0.05}
 
 
-def new_deal(tag, facility_type="TERM_LOAN", amount=72_000_000, tenor=48, currency="INR"):
+CPS = {}   # application reference -> its counterparty (a renewal is the same obligor's next deal)
+
+
+def new_deal(tag, facility_type="TERM_LOAN", amount=72_000_000, tenor=48, currency="INR", same_as=None):
+    if same_as is not None:
+        cp = CPS[same_as]
+        st, a = call("POST", "/origination/api/applications", {
+            "counterpartyId": cp["id"], "counterpartyRef": cp["reference"], "counterpartyName": cp["legalName"],
+            "jurisdiction": JUR, "segment": "MID_CORPORATE", "facilityType": facility_type,
+            "requestedAmount": amount, "currency": currency, "tenorMonths": tenor,
+            "purpose": f"Projection validation {tag}", "collateralType": "PROPERTY",
+            "collateralValue": amount * 1.5, "secured": True}, actor="rm.user")
+        ref = must(st, a, f"application {tag}")["reference"]
+        CPS[ref] = cp
+        return ref
     st, cp = call("POST", "/counterparty/api/counterparties", {
         "legalName": f"ProjVal {tag} {SUF} Ltd", "legalForm": "PUBLIC_LTD", "registrationNo": f"PV{tag}{SUF}",
         "jurisdiction": JUR, "segment": "MID_CORPORATE", "sector": "MANUFACTURING", "country": "IN",
@@ -136,7 +152,9 @@ def new_deal(tag, facility_type="TERM_LOAN", amount=72_000_000, tenor=48, curren
         "jurisdiction": JUR, "segment": "MID_CORPORATE", "facilityType": facility_type,
         "requestedAmount": amount, "currency": currency, "tenorMonths": tenor, "purpose": f"Projection validation {tag}",
         "collateralType": "PROPERTY", "collateralValue": amount * 1.5, "secured": True}, actor="rm.user")
-    return must(st, a, f"application {tag}")["reference"]
+    ref = must(st, a, f"application {tag}")["reference"]
+    CPS[ref] = cp
+    return ref
 
 
 def spread(ref, periods, actor="analyst.user"):
@@ -201,11 +219,15 @@ def probe_payload(rev_tol="0.10", min_periods=2, scale=4):
             "minimumPeriods": min_periods, "scale": scale, "basis": BASIS, "illustrative": False, "active": True}
 
 
-def audit_total(svc, since):
-    st, b = call("GET", f"/{svc}/api/audit/actors?since={q(since)}")
-    if st != 200 or not isinstance(b, dict):
+def audit_of(svc, subject_id, since=None):
+    """The audit events this service holds on one subject id (any subject type), optionally only those at or after
+    `since`. Scoped to the subject, so a background sweep on other subjects cannot move it; a new event is the newest,
+    so it is always inside the search's latest-1000 window."""
+    st, b = call("GET", f"/{svc}/api/audit?subjectId={q(subject_id)}&limit=1000"
+                        + (f"&from={q(since)}" if since else ""))
+    if st != 200 or not isinstance(b, list):
         return f"unreadable {st}"
-    return canon(b)
+    return sorted(e.get("id") for e in b)
 
 
 def iso_year(s):
@@ -294,8 +316,6 @@ def safety(ref):
 # ------------------------------------------------------------------------------------------ the suite
 
 def main():
-    start = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(seconds=5)).strftime(
-        "%Y-%m-%dT%H:%M:%SZ")
     original = policy_record()
     print("== 0. The seeded policy, and the validator ==")
     check("the seeded PROJECTION_VALIDATION_POLICY/DEFAULT is served (global, ACTIVE)",
@@ -361,7 +381,7 @@ def main():
     check("P holds a CONFIRMED projection version", any(v["status"] == "CONFIRMED" for v in chain_p["versions"]),
           chain_p)
 
-    ref_n = new_deal("N")
+    ref_n = new_deal("N", same_as=ref_p)
     cp = copy_from(ref_n, ref_p)
     check("N is a renewal of P (copy-from records copiedFromReference)",
           cp["structure"]["copiedFromReference"] == ref_p, cp.get("structure"))
@@ -376,25 +396,29 @@ def main():
     who = {"RM_HEAD": "rm.head", "CREDIT_OFFICER": "credit.officer", "CREDIT_COMMITTEE": "credit.committee"}.get(
         str((sa or {}).get("requiredAuthority")), "cro")
     call("POST", f"/risk/api/risk/{q(ref_n)}/rating/confirm", actor=who)
-    call("POST", f"/risk/api/risk/{q(ref_n)}/capital", actor="analyst.user")
+    must(*call("POST", f"/risk/api/risk/{q(ref_n)}/capital", actor="analyst.user"), "capital N")
     must(*call("POST", f"/risk/api/risk/{q(ref_n)}/pricing", actor="rm.user"), "pricing N")
 
     ref_x = new_deal("X")                       # no structure at all
     ref_q = new_deal("Q")                       # a prior with a structure but no projection
     structure(ref_q)
-    ref_w = new_deal("W")
+    ref_w = new_deal("W", same_as=ref_q)
     copy_from(ref_w, ref_q)
-    ref_s = new_deal("S")                       # SIMULATED, then unconfirmed
+    ref_s = new_deal("S", same_as=ref_p)                     # SIMULATED, then unconfirmed
     copy_from(ref_s, ref_p)
     spread(ref_s, [period("FY2026", fin(924e6), "2026-03-31", src="SIMULATED")])
-    ref_u = new_deal("U", currency="USD")       # a different currency
+    ref_u = new_deal("U", currency="USD", same_as=ref_p)       # a different currency
     copy_from(ref_u, ref_p)
     spread(ref_u, [period("FY2026", fin(11e6), "2026-03-31", currency="USD")])
     confirm_spread(ref_u)
-    ref_a = new_deal("A")                       # two 12-month periods ending in 2026
+    ref_a = new_deal("A", same_as=ref_p)                     # two 12-month periods ending in 2026
     copy_from(ref_a, ref_p)
     spread(ref_a, [period("CY2026", fin(950e6), "2026-12-31"), period("FY2026", fin(924e6), "2026-03-31")])
     confirm_spread(ref_a)
+    ref_d = new_deal("D")                       # ANOTHER borrower's deal copied from P: never compared with P
+    copy_from(ref_d, ref_p)
+    spread(ref_d, [period("FY2026", fin(924e6), "2026-03-31")])
+    confirm_spread(ref_d)
 
     restore_to = original["payload"]
     try:
@@ -515,25 +539,46 @@ def main():
               st == 200 and a26 and all(l["status"] == "NOT_STATED" and l["reason"].startswith("ambiguous")
                                         and l["actual"] is None for l in a26), f"{st} {a26}")
 
+        st, v = validation(ref_d)
+        check("another counterparty's deal copied from P: NOT_EVALUATED 'not a renewal of this counterparty', no lines",
+              st == 200 and v["status"] == "NOT_EVALUATED"
+              and v["reason"].startswith("not a renewal of this counterparty") and v["lines"] == []
+              and v["basis"]["projection"] is None, f"{st} {v}")
+
         print("\n== 6. Nothing is written ==")
         for i in range(3):
             validation(ref_n)
         after = safety(ref_n)
         # The suite's own writes between the two safety snapshots are master versions (config) and the edge
         # fixtures' spreads, none of them on N; the audit comparison is across a pure burst of validation reads.
-        audit_r0 = {s: audit_total(s, start) for s in ("risk", "origination", "decision")}
-        for ref in (ref_n, ref_p, ref_x, ref_w, ref_s, ref_u, ref_a, f"HLX-NO-SUCH-{SUF}"):
+        refs = (ref_n, ref_p, ref_x, ref_q, ref_w, ref_s, ref_u, ref_a, ref_d)
+        subjects = [(svc, r) for svc in ("risk", "origination", "decision") for r in refs]
+        subjects += [("config", TYPE), ("config", f"{TYPE}/DEFAULT"), ("config", "DEFAULT")]
+        audit_r0 = {f"{svc}:{r}": audit_of(svc, r) for svc, r in subjects}
+        burst = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(seconds=1)).strftime(
+            "%Y-%m-%dT%H:%M:%SZ")
+        for ref in refs + (f"HLX-NO-SUCH-{SUF}",):
             validation(ref)
-        audit_r1 = {s: audit_total(s, start) for s in ("risk", "origination", "decision")}
-        check("audit counts per actor (risk, origination, decision) are identical across a burst of validation reads",
+        audit_r1 = {f"{svc}:{r}": audit_of(svc, r) for svc, r in subjects}
+        during = {f"{svc}:{r}": audit_of(svc, r, burst) for svc, r in subjects}
+        check("every fixture deal's audit events (risk, origination, decision) and the policy's (config) are "
+              "identical across a burst of validation reads",
               audit_r0 == audit_r1 and not any(str(x).startswith("unreadable") for x in audit_r0.values()),
-              (audit_r0, audit_r1))
+              {k: (audit_r0[k], audit_r1[k]) for k in audit_r0 if audit_r0[k] != audit_r1[k]})
+        check("  ... and none of those subjects has an event dated in the burst",
+              all(v == [] for v in during.values()), {k: v for k, v in during.items() if v != []})
+        check("  ... and the comparison is not of empty reads (N's own trail on risk holds events)",
+              isinstance(audit_r0[f"risk:{ref_n}"], list) and len(audit_r0[f"risk:{ref_n}"]) > 0,
+              audit_r0[f"risk:{ref_n}"])
+        # N has no assessment run and no credit decision, so those two reads are compared as read (an empty list, a
+        # 404): stated here rather than claimed as evidence; the figures of record below are the evidence.
         for k in ("rating", "capital", "pricing", "ratingRead", "assessments", "projectionVersions", "status",
                   "decisions"):
             check(f"N's {k} of record is byte-identical across every validation read",
                   canon(before[k]) == canon(after[k]), (before[k], after[k]))
-        check("N's rating and pricing of record exist (the comparison is not of two empty reads)",
-              before["rating"] is not None and before["pricing"] is not None, before)
+        check("N's rating, capital and pricing of record exist (the comparison is not of two empty reads)",
+              before["rating"] is not None and before["capital"] is not None and before["pricing"] is not None,
+              before)
     finally:
         try:
             cur = policy_record()
@@ -541,7 +586,7 @@ def main():
                 put_in_force(restore_to, "restore the policy line")
             print("  (policy line restored to its payload at start)")
         except SystemExit:
-            print("  WARN  could not restore the policy line")
+            check("the policy line is restored to its payload at start", False, "the restore was refused")
 
 
 if __name__ == "__main__":

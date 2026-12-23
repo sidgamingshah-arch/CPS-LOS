@@ -114,6 +114,25 @@ public class ProjectionValidationService {
                     + " is not copied from a prior deal in CPS (its structure names no source)", policyRef, null, null);
         }
         prior = prior.strip();
+        // A copy-from source is a renewal's prior deal only when it is the SAME obligor's: origination copies a structure
+        // from any deal, and pairing one borrower's projection with another's actuals would be a guess, not a statement.
+        com.helix.risk.dto.CreditInputsDto own = origination.creditInputs(ref);
+        com.helix.risk.dto.CreditInputsDto priorInputs = origination.creditInputsOrNull(prior);
+        if (priorInputs == null) {
+            return outcome(ref, NOT_STATED, "the prior deal " + prior + " is not held by origination-service",
+                    policyRef, null, null);
+        }
+        String ownCp = own.counterpartyRef() == null ? null : own.counterpartyRef().strip();
+        String priorCp = priorInputs.counterpartyRef() == null ? null : priorInputs.counterpartyRef().strip();
+        if (ownCp == null || ownCp.isEmpty() || priorCp == null || priorCp.isEmpty()) {
+            return outcome(ref, NOT_EVALUATED, "not a renewal that can be stated: " + ref + " or its source " + prior
+                    + " names no counterparty", policyRef, null, null);
+        }
+        if (!ownCp.equalsIgnoreCase(priorCp)) {
+            return outcome(ref, NOT_EVALUATED, "not a renewal of this counterparty: " + ref + " (" + ownCp
+                    + ") is copied from " + prior + ", a deal of " + priorCp
+                    + "; another obligor's projection is never compared", policyRef, null, null);
+        }
 
         // ---- projected: the prior deal's latest CONFIRMED projection version
         ProjectionVersionChain chain = projections.versionChain(prior);
@@ -228,6 +247,10 @@ public class ProjectionValidationService {
                                  List<PeriodDto> candidates, String currency, ProjectionValidationPolicy.Policy policy) {
         String period = String.valueOf(calendarYear);
         BigDecimal tol = policy.toleranceOf(l.lineClass());
+        if (tol == null) {   // unreachable after the validator; never a comparison with nothing
+            return new LineView(l.line(), period, null, null, null, null, null, null, LINE_NOT_STATED,
+                    "the policy states no tolerance for line class " + l.lineClass());
+        }
         Double pv = y.values() == null ? null : y.values().get(l.projectionKey());
         BigDecimal projected = pv == null || !Double.isFinite(pv) ? null : BigDecimal.valueOf(pv);
         if (candidates.isEmpty()) {

@@ -118,7 +118,8 @@ public final class ProjectionValidationPolicy {
                     out.add("tolerancePct has a blank line class");
                     continue;
                 }
-                classes.add(cls);
+                if (!cls.equals(cls.strip())) out.add("tolerancePct line class '" + cls + "' has surrounding spaces");
+                classes.add(cls.strip());
                 BigDecimal v = number(e.getValue());
                 if (v == null || v.signum() < 0) {
                     out.add("tolerancePct." + cls + " must be a number of at least 0");
@@ -145,12 +146,13 @@ public final class ProjectionValidationPolicy {
                 }
                 for (String k : List.of("line", "projectionKey", "spreadLine", "lineClass")) {
                     if (!(m.get(k) instanceof String s) || s.isBlank()) out.add(at + "." + k + " is required, as text");
+                    else if (!s.equals(s.strip())) out.add(at + "." + k + " has surrounding spaces");
                 }
                 if (m.get("line") instanceof String name && !name.isBlank() && !seen.add(name.strip())) {
                     out.add("line '" + name.strip() + "' is listed more than once");
                 }
                 if (m.get("lineClass") instanceof String cls && !cls.isBlank() && tol instanceof Map<?, ?>
-                        && !classes.contains(cls)) {
+                        && !classes.contains(cls.strip())) {
                     out.add(at + ".lineClass '" + cls + "' has no tolerance in tolerancePct");
                 }
             }
@@ -168,7 +170,7 @@ public final class ProjectionValidationPolicy {
         }
         Map<String, BigDecimal> tol = new LinkedHashMap<>();
         for (var e : ((Map<?, ?>) payload.get("tolerancePct")).entrySet()) {
-            tol.put(String.valueOf(e.getKey()), number(e.getValue()));
+            tol.put(String.valueOf(e.getKey()).strip(), number(e.getValue()));
         }
         return new Policy(List.copyOf(lines), Map.copyOf(tol),
                 number(payload.get("minimumPeriods")).intValueExact(), number(payload.get("scale")).intValueExact(),
