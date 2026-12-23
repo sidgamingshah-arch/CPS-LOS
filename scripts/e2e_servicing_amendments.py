@@ -22,8 +22,8 @@ amendments — e2e through the gateway.
      TENOR_EXTENSION proposed (then rejected) on the same facility a moment before, its FACILITY_AMENDMENT_PROPOSED
      event carries the same detail keys, and its authority is never below the tenor extension's or the concession's own.
      On this single-currency deal both pin NO FX snapshot (stated, not compared as equal). The proposer's name
-     upper-cased (its own directory record, holding CREDIT_HEAD) can neither approve nor reject a TENOR_EXTENSION it
-     proposed (403, segregation of duties); the amendment stays PROPOSED.
+     upper-cased (its own directory record, holding CRO, above the amendment's tier) can neither approve nor reject a
+     TENOR_EXTENSION it proposed (403, segregation of duties); the amendment stays PROPOSED.
   5b. A multi-currency deal (an INR term loan and a USD facility, on the INR DOA matrix): a TENOR_EXTENSION probe pins
      limit-service's FX snapshot with both legs at the governed rates and routes on the converted deal total; a
      DEFERRAL on the INR facility pins the SAME snapshot and routes identically; a SETTLEMENT on the USD facility (a USD
@@ -341,9 +341,10 @@ try:
     S.must(*call("POST", f"/decision/api/amendments/{te['id']}/reject", {"reason": "probe"}, actor="credit.officer"),
            "reject the probe")
     # Integration review a-r2-6: the proposer's name in another letter case is the same person. AMK (RM) proposes; its
-    # upper-case twin is its own directory record holding CREDIT_HEAD, so only the comparison can refuse the twin.
+    # upper-case twin is its own directory record holding CRO, an individual authority above the amendment's tier, so
+    # only the proposer comparison stands between the twin and a decision (both preconditions are checked below).
     AMK = "amd.maker." + uuid.uuid4().hex[:6]
-    for key, held in ((AMK, ["RM"]), (AMK.upper(), ["CREDIT_HEAD"])):
+    for key, held in ((AMK, ["RM"]), (AMK.upper(), ["CRO"])):
         st, rec = call("POST", "/config/api/masters/ACTOR_ROLE", {"recordKey": key, "payload": {
             "displayName": "Amendment maker (" + key + ")", "roles": held}}, actor="config.admin")
         rec = S.must(st, rec, f"register {key}")
@@ -357,7 +358,17 @@ try:
             break
         time.sleep(3)
     tc = S.must(st, tc, "the maker proposes a TENOR_EXTENSION")
-    time.sleep(3)                # ... and the twin's, so that only the proposer comparison stands between it and a decision
+    twin = {}
+    for _ in range(20):          # ... and the twin's
+        twin = call("GET", "/decision/api/governance/rbac/principal?actor=" + AMK.upper(), actor=None)[1] or {}
+        if "CRO" in (twin.get("roles") or []):
+            break
+        time.sleep(3)
+    S.check("precondition: decision-service reads the twin as its own person holding CRO",
+            twin.get("human") is True and "CRO" in (twin.get("roles") or []), twin)
+    S.check("precondition: the amendment's authority is an individual tier CRO meets (only the comparison can refuse)",
+            tc.get("requiredAuthority") in RANK and RANK[tc["requiredAuthority"]] <= RANK["CRO"]
+            and tc["requiredAuthority"] not in ("CREDIT_COMMITTEE", "BOARD_COMMITTEE"), tc.get("requiredAuthority"))
     for verb, body in (("approve", {"comment": "letter-case probe"}), ("reject", {"reason": "letter-case probe"})):
         st, b = call("POST", f"/decision/api/amendments/{tc['id']}/{verb}", body, actor=AMK.upper())
         S.check(f"the proposer upper-cased cannot {verb} it (403, segregation of duties)", st == 403
