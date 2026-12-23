@@ -159,7 +159,8 @@ report nothing.
    circuit breaker marks a first deployment failed meanwhile, start it again after step 6 with
    `aws ecs update-service --force-new-deployment` for each service.
 6. Once, from a host inside the VPC, connect with `psql` as the RDS master (the output `db_master_secret_arn`) to the
-   output `db_endpoint` and create the application role and the database. The password is never typed into SQL:
+   output `db_endpoint` and create the application role and the database. The reference itself opens no route from
+   such a host to the database (§4, known gaps: an owner decision). The password is never typed into SQL:
    `\password` prompts for it (enter the value of the `HELIX_DB_PASSWORD` secret) and sends only the verifier psql
    computes, so neither psql's history nor the server's log (which records a failed statement's text) holds it:
 
@@ -192,6 +193,12 @@ loopback, so AI CAM's own trusted-client list sees loopback; its security group 
   two or more tasks this is a functional gap, not only a counter one (the CAPTCHA ships `none`). Follow-up: a
   per-service store (migrations `.320` on both lines).
 - **Modules** are single-instance on EFS; moving their stores to the shared database is not built.
+- **The one-time database setup has no route in the reference** (owner decision needed). §3 step 6 runs `psql` "from
+  a host inside the VPC", but the RDS security group admits 5432 only from the Java services' task groups (N4), and
+  the reference has no bastion or setup group. The interactive `\password` step also rules out a one-off
+  non-interactive ECS task (ECS Exec is off, S5). Until the owner chooses a setup path, the bank needs a temporary,
+  out-of-template ingress rule for its setup host on the RDS group, removed after the setup (the lint refuses it as a
+  rule of the template, N4).
 - **Nothing has been applied to an AWS account**: the criteria are checked by reading the template.
 
 ## 5. Checks
