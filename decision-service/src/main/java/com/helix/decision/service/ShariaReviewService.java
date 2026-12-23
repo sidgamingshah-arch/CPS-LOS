@@ -226,10 +226,22 @@ public class ShariaReviewService {
      * AMENDMENT round pins the deal as it will stand once the amendment applies. Null substitutes leave the live value.
      */
     public static String fingerprint(DealEnvelopeDto env, String facilityRef, Double amount, Integer tenorMonths) {
+        return fingerprint(env, facilityRef, amount, tenorMonths, List.of());
+    }
+
+    /**
+     * T6: the fingerprint with the deal's confirmed Islamic contract terms of record appended (a Musharaka's
+     * profit-sharing ratio: term id, facility, bank and customer share). With no confirmed term it is
+     * {@code sharia-fingerprint/2}, byte-identical; with one it is {@code sharia-fingerprint/3}, so a term confirmed
+     * (or replaced) after the board convened reads STALE.
+     */
+    public static String fingerprint(DealEnvelopeDto env, String facilityRef, Double amount, Integer tenorMonths,
+                                     List<UpstreamClient.IslamicTermDto> terms) {
+        boolean withTerms = terms != null && !terms.isEmpty();
         List<FacilityViewDto> fs = env == null || env.facilities() == null ? List.of()
                 : new ArrayList<>(env.facilities());
         fs.sort(Comparator.comparing(FacilityViewDto::id, Comparator.nullsFirst(Comparator.naturalOrder())));
-        StringBuilder sb = new StringBuilder("sharia-fingerprint/2");
+        StringBuilder sb = new StringBuilder(withTerms ? "sharia-fingerprint/3" : "sharia-fingerprint/2");
         for (FacilityViewDto f : fs) {
             boolean sub = facilityRef != null && facilityRef.equals(f.reference());
             double amt = sub && amount != null ? amount : f.amount();
@@ -251,6 +263,17 @@ public class ShariaReviewService {
                         .append(sl.tenorMonths());
             }
         }
+        if (withTerms) {
+            List<UpstreamClient.IslamicTermDto> ts = new ArrayList<>(terms);
+            ts.sort(Comparator.comparing(UpstreamClient.IslamicTermDto::id, Comparator.nullsFirst(Comparator.naturalOrder())));
+            for (UpstreamClient.IslamicTermDto t : ts) {
+                sb.append("\n  term ").append(t.id()).append('|')
+                        .append(t.facilityRef() == null ? "" : t.facilityRef()).append('|')
+                        .append(t.termKey() == null ? "" : t.termKey()).append('|')
+                        .append(t.bankShare() == null ? "" : t.bankShare().stripTrailingZeros().toPlainString()).append('|')
+                        .append(t.customerShare() == null ? "" : t.customerShare().stripTrailingZeros().toPlainString());
+            }
+        }
         try {
             MessageDigest md = MessageDigest.getInstance("SHA-256");
             return HexFormat.of().formatHex(md.digest(sb.toString().getBytes(StandardCharsets.UTF_8)));
@@ -268,6 +291,29 @@ public class ShariaReviewService {
      * 502 naming it; before that the current price is stated NOT_STATED with the reason. A 404 (no price yet) is a true
      * "none".
      */
+    /**
+     * T6: the deal's confirmed Islamic contract terms the board's fingerprint pins: read STRICTLY from origination (502)
+     * only when the envelope holds a facility that classifies (strictly) as a MUSHARAKA; otherwise none and no read,
+     * so every other deal's fingerprint is the byte-identical {@code /2}.
+     */
+    private List<UpstreamClient.IslamicTermDto> liveTerms(DealEnvelopeDto env) {
+        if (env == null || env.facilities() == null || env.applicationReference() == null) return List.of();
+        boolean musharaka = false;
+        for (FacilityViewDto f : env.facilities()) {
+            if (f.facilityType() != null && !f.facilityType().isBlank()
+                    && contractOf(f.facilityType()) == IslamicContract.MUSHARAKA) {
+                musharaka = true;
+                break;
+            }
+        }
+        return musharaka ? upstream.islamicTerms(env.applicationReference()) : List.of();
+    }
+
+    /** The live fingerprint (T6: with the deal's confirmed terms), optionally with one facility's terms substituted. */
+    private String liveFingerprint(DealEnvelopeDto env, String facilityRef, Double amount, Integer tenorMonths) {
+        return fingerprint(env, facilityRef, amount, tenorMonths, liveTerms(env));
+    }
+
     public Map<String, Object> verdict(String reference) {
         DealEnvelopeDto env = upstream.envelope(reference);
         List<String> types = typesOf(reference, env);
@@ -381,7 +427,7 @@ public class ShariaReviewService {
         v.put("nature", String.join(",", contracts(types).stream().map(IslamicContract::nature).toList()));
         Long currentPricingId = pricing == null || pricing.acceptedBy() == null || pricing.acceptedBy().isBlank()
                 ? null : pricing.id();
-        String currentFingerprint = fingerprint(env);
+        String currentFingerprint = liveFingerprint(env, null, null, null);
         v.put("currentPricingId", currentPricingId);
         v.put("currentAcceptedBy", currentPricingId == null ? null : pricing.acceptedBy());
         v.put("currentStructureFingerprint", currentFingerprint);
@@ -535,7 +581,7 @@ public class ShariaReviewService {
                     : "the accepted price of record moved from #" + round.getPricingId() + " to #" + currentPricingId);
         }
         if (!Objects.equals(currentFingerprint, round.getStructureFingerprint())) {
-            moved.add("the facilities or their sublimits (id, type, amount, currency, tenor) changed since the board convened");
+            moved.add("the facilities or their sublimits (id, type, amount, currency, tenor), or a confirmed Islamic contract term, changed since the board convened");
         }
         String concessionsMoved = pins.concessionsMoved(round);
         if (concessionsMoved != null) moved.add(concessionsMoved);
@@ -701,7 +747,7 @@ public class ShariaReviewService {
                     + (pricingId == null ? ", and none is accepted now" : ", not #" + pricingId));
         }
         if (!Objects.equals(givenOn.getStructureFingerprint(), fingerprint)) {
-            out.add("the facilities or their sublimits (id, type, amount, currency, tenor) changed in between");
+            out.add("the facilities or their sublimits (id, type, amount, currency, tenor), or a confirmed Islamic contract term, changed in between");
         }
         return out;
     }
@@ -779,7 +825,7 @@ public class ShariaReviewService {
             throw ApiException.conflict("SHARIA_STAGE_NOT_IN_FLOW: the " + STAGE_KEY + " stage of " + reference
                     + " declares no minimum quorum of at least two scholars");
         }
-        String fingerprint = fingerprint(env);
+        String fingerprint = liveFingerprint(env, null, null, null);
         List<String> contractNames = contracts(types).stream().map(Enum::name).toList();
 
         ClusterLock.Held held;
@@ -1277,13 +1323,13 @@ public class ShariaReviewService {
                     : "the accepted price of record moved from #" + r.getPricingId() + " to #" + currentPricingId);
         }
         String fp = amendmentOpen
-                ? fingerprint(env, a.getFacilityRef(),
+                ? liveFingerprint(env, a.getFacilityRef(),
                         a.getProposedAmount() == null ? null : a.getProposedAmount().doubleValue(), a.getProposedTenorMonths())
-                : fingerprint(env);
+                : liveFingerprint(env, null, null, null);
         if (!Objects.equals(fp, r.getStructureFingerprint())) {
             moved.add(amendmentOpen
-                    ? "the facilities, or the amendment's proposed amount or tenor, changed since the board convened"
-                    : "the facilities or their sublimits (id, type, amount, currency, tenor) changed since the board convened");
+                    ? "the facilities, a confirmed Islamic contract term, or the amendment's proposed amount or tenor, changed since the board convened"
+                    : "the facilities or their sublimits (id, type, amount, currency, tenor), or a confirmed Islamic contract term, changed since the board convened");
         }
         String cm = live.concessionsMoved(r);
         if (cm != null) moved.add(cm);
@@ -1521,7 +1567,7 @@ public class ShariaReviewService {
         }
         PricingDto pricing = requireAcceptedIslamicPricing(reference, env);
         reviewPolicy(jurisdictionOf(reference, env));
-        String fp = fingerprint(env, a.getFacilityRef(),
+        String fp = liveFingerprint(env, a.getFacilityRef(),
                 a.getProposedAmount() == null ? null : a.getProposedAmount().doubleValue(), a.getProposedTenorMonths());
         int standingQuorum = v.get("quorum") instanceof Number n ? n.intValue() : 2;
         return conveneLocal(reference, KIND_AMENDMENT, a.getId(), env, types, pricing, fp, standingQuorum, note, who);
@@ -1565,7 +1611,7 @@ public class ShariaReviewService {
         pricing = requireAcceptedIslamicPricing(reference, env);
         reviewPolicy(jurisdictionOf(reference, env));
         int standingQuorum = v.get("quorum") instanceof Number n ? n.intValue() : 2;
-        return conveneLocal(reference, KIND_REREVIEW, null, env, types, pricing, fingerprint(env), standingQuorum, note, who);
+        return conveneLocal(reference, KIND_REREVIEW, null, env, types, pricing, liveFingerprint(env, null, null, null), standingQuorum, note, who);
     }
 
     private Map<String, Object> conveneLocal(String reference, String kind, Long amendmentId, DealEnvelopeDto env,
