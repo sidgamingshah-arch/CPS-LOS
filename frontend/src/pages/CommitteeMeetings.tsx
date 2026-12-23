@@ -39,7 +39,7 @@ export default function CommitteeMeetings() {
     <div className="grid">
       <PageHeader context="none" lanes={["human", "det"]} />
       <OpenMeeting onOpened={(id) => { setSelected(id); list.reload(); }} />
-      <Card title="Meetings" right={
+      <Card id="cm-list" title="Meetings" right={
         <Select value={status} onChange={setStatus} options={STATUS_FILTER} placeholder="Any status" autoSingle={false}
           ariaLabel="Filter by status" />
       }>
@@ -97,7 +97,7 @@ function OpenMeeting({ onOpened }: { onOpened: (id: number) => void }) {
     },
   );
   return (
-    <Card title="Open a meeting" right={<HumanBadge label="SECRETARY OPENS · CHAIR CONFIRMS" />}>
+    <Card id="cm-open" title="Open a meeting" right={<HumanBadge label="SECRETARY OPENS · CHAIR CONFIRMS" />}>
       <div className="form-grid">
         <Field label="Committee" required hint="The committee label the decisions were routed to (the DoA level's committee label)">
           <input value={label} onChange={(e) => setLabel(e.target.value)} placeholder="Committee label" />
@@ -229,7 +229,7 @@ function MeetingBody({ id, onChanged }: { id: number; onChanged: () => void }) {
 
         return (
           <>
-            <Card title={`Meeting #${m.id} · ${m.committeeLabel}`} right={<StatusChip status={m.status} />}>
+            <Card id="cm-meeting" title={`Meeting #${m.id} · ${m.committeeLabel}`} right={<StatusChip status={m.status} />}>
               <KeyValue items={[
                 ["Date", m.meetingDate],
                 ...(m.title ? [["Title", m.title] as [string, string]] : []),
@@ -260,7 +260,7 @@ function MeetingBody({ id, onChanged }: { id: number; onChanged: () => void }) {
             </Card>
 
             {answers && (
-              <Card title="Last agenda build" sub="Every pending committee decision considered, with the reason it was added or left out">
+              <Card id="cm-answers" title="Last agenda build" sub="Every pending committee decision considered, with the reason it was added or left out">
                 <DataTable id="committee-agenda-answers" rows={answers} rowKey={(r: any) => `${r.applicationReference}|${r.decisionId ?? ""}`}
                   columns={[
                     { key: "applicationReference", header: "Deal", render: (r: any) => <span className="ref">{r.applicationReference}</span> },
@@ -274,7 +274,7 @@ function MeetingBody({ id, onChanged }: { id: number; onChanged: () => void }) {
               </Card>
             )}
 
-            <Card title="Agenda" sub="The quorum statement is information only: it blocks and finalises no vote"
+            <Card id="cm-agenda" title="Agenda" sub="The quorum statement is information only: it blocks and finalises no vote"
               right={<DeterministicBadge label="QUORUM · DETERMINISTIC" />}>
               <DataTable id="committee-agenda" rows={items} rowKey={(r: any) => String(r.id)}
                 empty={<EmptyState title={"No items on the agenda"} sub={"Build the agenda to add the pending decisions routed to this committee."} />}
@@ -299,7 +299,7 @@ function MeetingBody({ id, onChanged }: { id: number; onChanged: () => void }) {
               )}
             </Card>
 
-            <Card title="Attendance" right={<HumanBadge label="SECRETARY RECORDS" />}>
+            <Card id="cm-attendance" title="Attendance" right={<HumanBadge label="SECRETARY RECORDS" />}>
               {isSecretary && (st === "SCHEDULED" || st === "IN_SESSION") && (
                 <div className="form-grid">
                   <Field label="Attendee" required>
@@ -331,7 +331,7 @@ function MeetingBody({ id, onChanged }: { id: number; onChanged: () => void }) {
                 ]} />
             </Card>
 
-            <Card title="Minutes" right={<GovFlow modelDrafted={latest ? latest.modelDrafted : false}
+            <Card id="cm-minutes" title="Minutes" right={<GovFlow modelDrafted={latest ? latest.modelDrafted : false}
               ai="RULE RENDERS MINUTES" engineLabel="RULE RENDERS MINUTES" human="CHAIR CONFIRMS" note="secretary ≠ chair" />}>
               <DataTable id="committee-minutes" rows={minutes} rowKey={(r: any) => String(r.version)}
                 empty={<EmptyState title={"No minutes drafted"} sub={"The secretary drafts the minutes once the meeting has adjourned."} />}
