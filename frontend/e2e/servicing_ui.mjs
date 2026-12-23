@@ -12,6 +12,11 @@
  *   3b. the settlement fold: a quote's row stating its total and its VALID chip; on the shipped policy the concession
  *      and both re-cut proposals disabled naming the policy, offered once the policy enables them (restored after);
  *      the quote's print headed NOT A CLOSURE with the nonce CSP first;
+ *   3c. every other maker-checker gate, on requests made through the gateway: a closure requested by loan.ops and a
+ *      limit cancellation requested by credit.ops (an undrawn deal with two facilities), a DEFERRAL proposed by
+ *      rm.user, and a SETTLEMENT proposed by rm.user on a second drawn deal (under a 1% prepayment fee) — each
+ *      Approve / Reject DISABLED for its requester with its exact SoD reason shown before any click, and ENABLED, with
+ *      no SoD reason, for another person (all four rejected in finally);
  *   4. Pricing Lab: the repayment simulator, its rows, its source labels, and Print / PDF opening the server's page
  *      (window.open intercepted) headed NOT A SCHEDULE OF RECORD with the nonce CSP first;
  *   5. Master Data lists "Servicing policy";
@@ -35,9 +40,18 @@ const LINES = { REVENUE: 4e9, COGS: 2.6e9, OPERATING_EXPENSES: 0.6e9, DEPRECIATI
 const SPREAD = { periods: [{ label: "FY2024", gaap: "IND_AS", currency: "INR",
   lines: Object.fromEntries(Object.entries(LINES).map(([k, v]) => [k, { value: v, sourceDocument: "m", confidence: 1.0 }])) }] };
 
-async function deal() {
+/** add_months as the server's LocalDate.plusMonths: the same day-of-month, clamped to the month's last day (UTC). */
+function addMonths(n) {
+  const now = new Date();
+  const y0 = now.getUTCFullYear(), m0 = now.getUTCMonth() + n;
+  const y = y0 + Math.floor(m0 / 12), m = ((m0 % 12) + 12) % 12;
+  const last = new Date(Date.UTC(y, m + 1, 0)).getUTCDate();
+  return new Date(Date.UTC(y, m, Math.min(now.getUTCDate(), last))).toISOString().slice(0, 10);
+}
+
+async function deal({ drawn = true, secondFacility = false, tag = "" } = {}) {
   const cp = must(await gw("POST", "/counterparty/api/counterparties", {
-    legalName: `Servicing UI ${SUF} Ltd`, legalForm: "PUBLIC_LTD", registrationNo: `SVUI-${SUF}`, jurisdiction: "IN-RBI",
+    legalName: `Servicing UI ${SUF}${tag} Ltd`, legalForm: "PUBLIC_LTD", registrationNo: `SVUI-${SUF}${tag}`, jurisdiction: "IN-RBI",
     segment: "MID_CORPORATE", sector: "MANUFACTURING", country: "IN", listedEntity: true, regulatedFi: false, pep: false,
     adverseMedia: false, highRiskJurisdiction: false, complexOwnership: false }), "counterparty");
   const app = must(await gw("POST", "/origination/api/applications", {
@@ -46,6 +60,11 @@ async function deal() {
     purpose: "Capex", collateralType: "PROPERTY", collateralValue: 540_000_000, secured: true }), "application");
   const ref = app.reference;
   const fref = must(await gw("GET", `/origination/api/applications/${ref}/facilities`), "facilities")[0].reference;
+  let fref2 = null;
+  if (secondFacility) {
+    fref2 = must(await gw("POST", `/origination/api/applications/${ref}/facilities`, { facilityType: "WORKING_CAPITAL",
+      amount: 50_000_000, currency: "INR", tenorMonths: 12, purpose: "Working capital" }, "rm.user"), "second facility").reference;
+  }
   await gw("POST", `/origination/api/applications/${ref}/spread`, SPREAD, "analyst.user");
   await gw("POST", `/origination/api/applications/${ref}/spread/confirm`, undefined, "credit.officer");
   must(await gw("POST", `/risk/api/risk/${ref}/rate`, undefined, "analyst.user"), "rate");
@@ -57,11 +76,13 @@ async function deal() {
   for (const c of must(await gw("GET", `/decision/api/cps/${ref}`), "cps")) {
     if (c.mandatory && c.status === "OPEN") await gw("POST", `/decision/api/cps/${c.id}/clear`, { evidenceRef: `DOC-${c.code}` }, "cad.maker");
   }
+  if (!drawn) return { ref, fref, fref2 };
   const d = must(await gw("POST", `/decision/api/disbursement/${ref}/request`,
     { facilityRef: fref, amount: 300_000_000, currency: "INR", purpose: "tranche" }, "credit.ops"), "drawdown");
   must(await gw("POST", `/decision/api/disbursement/${d.id}/authorize`, {}, "credit.officer"), "authorize");
   must(await gw("POST", `/decision/api/disbursement/${d.id}/release`, undefined, "treasury.ops"), "release");
-  const first = new Date(Date.now() + 31 * 86400000).toISOString().slice(0, 10);
+  // One month out: the latest first instalment the server allows (one period after today); 60 rows end at maturity.
+  const first = addMonths(1);
   const v1 = must(await gw("POST", `/decision/api/servicing/${ref}/facilities/${fref}/schedules`,
     { method: "EMI", frequency: "MONTHLY", firstDueDate: first }, "loan.ops"), "propose schedule");
   return { ref, fref, v1 };
@@ -69,6 +90,7 @@ async function deal() {
 
 /** A fresh signed-in browser context per person (window.open captured for the print check). */
 let originalPolicy = null;
+const cleanups = [];   // [label, () => gw(...)] decided in finally, before the policy is restored
 async function setPolicy(payload, label) {
   const rec = must(await gw("POST", "/config/api/masters/SERVICING_POLICY", { recordKey: "DEFAULT", payload, comment: label },
     "credit.ops"), label + " submit");
@@ -196,6 +218,85 @@ try {
   check("... its first head element is the Content-Security-Policy",
     /<head>\s*<meta http-equiv="Content-Security-Policy"/i.test(qhtml), qhtml.slice(0, 300));
 
+  console.log("\n== 3c. The other maker-checker gates: disabled for the requester with the SoD reason, enabled for another");
+  const U = await deal({ drawn: false, secondFacility: true, tag: "U" });
+  const clo = must(await gw("POST", `/decision/api/servicing/${U.ref}/facilities/${U.fref}/closure`, { reason: "REPAID" },
+    "loan.ops"), "closure request (loan.ops)");
+  cleanups.push(["reject the closure", () => gw("POST", `/decision/api/servicing/closures/${clo.id}/reject`,
+    { reason: "servicing_ui gate probe" }, "credit.head")]);
+  const lcn = must(await gw("POST", "/limits/api/limits/cancellations", { applicationRef: U.ref, facilityRef: U.fref2,
+    reason: "servicing_ui gate probe" }, "credit.ops"), "limit cancellation request (credit.ops)");
+  cleanups.push(["reject the limit cancellation", () => gw("POST", `/limits/api/limits/cancellations/${lcn.id}/reject`,
+    { reason: "servicing_ui gate probe" }, "credit.head")]);
+  const dfr = must(await gw("POST", `/decision/api/servicing/${D.ref}/facilities/${D.fref}/amendments`, { type: "DEFERRAL",
+    reasonCode: "AR_DEFERRAL", reason: "servicing_ui gate probe", terms: { fromInstalment: 3, count: 1, recovery: "SPREAD" } },
+    "rm.user"), "deferral proposal (rm.user)");
+  cleanups.push(["reject the deferral", () => gw("POST", `/decision/api/amendments/${dfr.id}/reject`,
+    { reason: "servicing_ui gate probe" }, "credit.officer")]);
+  // A SETTLEMENT needs something to waive: a 1% prepayment fee (maker-checker; the policy is restored in finally), and
+  // its own drawn deal with a schedule of record (the deferral already holds D's one pending amendment).
+  const feePayload = JSON.parse(JSON.stringify(enabledPayload));
+  feePayload.quote.prepaymentFeeRate = 0.01;
+  await setPolicy(feePayload, "servicing_ui: a 1% prepayment fee for the settlement gate probe");
+  const S = await deal({ tag: "S" });
+  must(await gw("POST", `/decision/api/servicing/schedules/${S.v1.id}/confirm`, {}, "loan.checker"), "confirm S's schedule");
+  const sqS = must(await gw("POST", `/decision/api/servicing/${S.ref}/facilities/${S.fref}/settlement-quotes`, {},
+    "loan.ops"), "quote on S");
+  const stl = must(await gw("POST", `/decision/api/servicing/${S.ref}/facilities/${S.fref}/amendments`, { type: "SETTLEMENT",
+    reasonCode: "AR_SETTLEMENT", reason: "servicing_ui gate probe",
+    terms: { quoteId: sqS.id, waive: { PREPAYMENT_FEE: sqS.prepaymentFee } } }, "rm.user"), "settlement proposal (rm.user)");
+  cleanups.push(["reject the settlement", async () => {
+    let r;
+    for (const who of ["credit.officer", "credit.head", "cro"]) {
+      r = await gw("POST", `/decision/api/amendments/${stl.id}/reject`, { reason: "servicing_ui gate probe" }, who);
+      if (r.status === 200) return r;
+    }
+    return r;
+  }]);
+  const gates = [
+    { what: "closure", who: "loan.ops", other: "credit.head", ref: U.ref, scope: `[data-servicing-closure="${U.fref}"]`,
+      approve: `Approve ${clo.closureRef}`, reject: `Reject ${clo.closureRef}`,
+      reasons: ["You requested this closure — another person approves it", "You requested this closure — another person decides it"] },
+    // The folds render for the facility picked in the facilities table (the first by default): pick the second.
+    { what: "limit cancellation", who: "credit.ops", other: "credit.head", ref: U.ref, pick: U.fref2,
+      scope: `[data-servicing-limit-cancel="${U.fref2}"]`, approve: `Approve ${lcn.ref}`, reject: `Reject ${lcn.ref}`,
+      reasons: ["You requested this cancellation — another person approves it", "You requested this cancellation — another person decides it"] },
+    { what: "deferral", who: "rm.user", other: "credit.officer", ref: D.ref, scope: `[data-servicing-recut="${D.fref}"]`,
+      approve: `Approve #${dfr.id}`, reject: `Reject #${dfr.id}`,
+      reasons: ["You proposed this amendment — another person decides it"] },
+    { what: "settlement", who: "rm.user", other: "credit.officer", ref: S.ref, scope: `[data-servicing-settlement="${S.fref}"]`,
+      approve: `Approve #${stl.id}`, reject: `Reject #${stl.id}`,
+      reasons: ["You proposed this settlement — another person decides it"] },
+  ];
+  for (const g of gates) {
+    for (const [actor, own] of [[g.who, true], [g.other, false]]) {
+      page = await asPerson(actor);
+      await page.goto(`${BASE}/#/workspace/${g.ref}`, { waitUntil: "domcontentloaded" });
+      await page.waitForSelector("#ws-servicing [data-servicing-facility]", { timeout: 30000 });
+      if (g.pick) {
+        await page.locator(`#ws-servicing table button:text-is("${g.pick}")`).first().click();
+        await page.waitForSelector(`#ws-servicing [data-servicing-facility="${g.pick}"]`, { timeout: 20000 });
+      }
+      await openFolds(page, "#ws-servicing");
+      const box = page.locator(`#ws-servicing ${g.scope}`);
+      await box.locator(`button:has-text("${g.approve}")`).first().waitFor({ timeout: 20000 }).catch(() => {});
+      const gtxt = await box.innerText().catch(() => "");
+      const a = box.locator(`button:has-text("${g.approve}")`).first();
+      const r = box.locator(`button:has-text("${g.reject}")`).first();
+      const present = (await a.count()) === 1 && (await r.count()) === 1;
+      if (own) {
+        check(`${g.what}: Approve and Reject are DISABLED for the requester (${actor})`, present && await a.isDisabled()
+          && await r.isDisabled(), gtxt.slice(0, 500));
+        check(`... with the exact SoD reason shown before any click`, g.reasons.every((x) => gtxt.includes(x)),
+          gtxt.slice(0, 700));
+      } else {
+        check(`${g.what}: Approve and Reject are ENABLED for another person (${actor})`, present && !(await a.isDisabled())
+          && !(await r.isDisabled()), gtxt.slice(0, 500));
+        check(`... and no SoD reason is shown to them`, !g.reasons.some((x) => gtxt.includes(x)), gtxt.slice(0, 700));
+      }
+    }
+  }
+
   console.log("\n== 4. Pricing Lab (as an analyst): the repayment simulator and its print");
   page = await asPerson("analyst.user");
   await page.goto(`${BASE}/#/pricinglab/${D.ref}`, { waitUntil: "domcontentloaded" });
@@ -246,6 +347,12 @@ try {
   fail++;
   console.log(`  ERROR ${e?.stack ?? e}`);
 } finally {
+  for (const [label, fn] of cleanups) {
+    try {
+      const r = await fn();
+      if (r.status !== 200) { fail++; console.log(`  FAIL  cleanup: ${label}  ${r.status} ${JSON.stringify(r.data).slice(0, 200)}`); }
+    } catch (e) { fail++; console.log(`  FAIL  cleanup: ${label}  ${e}`); }
+  }
   if (originalPolicy) {
     try { await setPolicy(originalPolicy, "servicing_ui: restore the servicing policy"); }
     catch (e) { fail++; console.log(`  FAIL  restoring the servicing policy  ${e}`); }
