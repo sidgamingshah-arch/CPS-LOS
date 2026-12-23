@@ -6,7 +6,8 @@
  * (`scripts/e2e_bilingual_documents.py --ui-fixture`): a decided deal whose counterparty prefers Arabic, with
  * DOCUMENT_LANGUAGE/ar switched ON, a bilingual sanction-letter DRAFT and its validity clause edited in English so its
  * Arabic text is marked to review. `--ui-restore` switches DOCUMENT_LANGUAGE/ar back OFF in the finally, whatever
- * happened.
+ * happened: the fixture itself runs inside that try, and restores DOCUMENT_LANGUAGE/ar itself when a step fails after
+ * switching it on.
  *
  * Document half:
  *   - Document Generation shows the languages line, the preview in two columns (lang=en ltr / lang=ar rtl), the
@@ -41,12 +42,18 @@ function py(flag) {
 
 async function docsHalf() {
   R.section("A. Document Generation on a bilingual draft");
-  const fx = py("--ui-fixture");
-  R.check("the API fixture built an opted-in deal with a bilingual draft", !!fx?.ref && !!fx?.docId, JSON.stringify(fx));
-  if (!fx) return;
-  const { browser, context, page } = await launch();
-  const offOrigin = [];
+  // The fixture switches DOCUMENT_LANGUAGE/ar ON before any of its own steps can fail, so it runs INSIDE the try whose
+  // finally runs --ui-restore: a fixture that fails half-way still leaves the shared stack as it found it.
+  let browser = null;
   try {
+    let fx = null, why = "";
+    try { fx = py("--ui-fixture"); } catch (e) { why = String(e?.message ?? e).slice(0, 300); }
+    R.check("the API fixture built an opted-in deal with a bilingual draft", !!fx?.ref && !!fx?.docId, why || JSON.stringify(fx));
+    if (!fx) return;
+    const launched = await launch();
+    browser = launched.browser;
+    const { context, page } = launched;
+    const offOrigin = [];
     await context.addInitScript(() => { window.print = () => { window.__printed = (window.__printed ?? 0) + 1; }; });
     await login(page, VIEWER);
     await page.goto(`${BASE}/#/docgen/${fx.ref}?focus=doc:${fx.docId}`, { waitUntil: "domcontentloaded" });
@@ -166,7 +173,7 @@ async function docsHalf() {
     R.check("the print page is two columns too", pr.arCols > 3, String(pr.arCols));
     R.check("no request left the app's origin", offOrigin.length === 0, offOrigin.slice(0, 3).join(" "));
   } finally {
-    await browser.close();
+    if (browser) await browser.close().catch(() => {});
     try { py("--ui-restore"); R.check("restore: DOCUMENT_LANGUAGE/ar switched back off", true); } catch (e) {
       R.check("restore: DOCUMENT_LANGUAGE/ar switched back off", false, String(e?.message ?? e).slice(0, 300));
     }
@@ -276,6 +283,9 @@ async function switchHalf() {
   }
 }
 
-await docsHalf();
+// A failure in the document half is a failed check, never a reason to skip the switch half (or its restore).
+try { await docsHalf(); } catch (e) {
+  R.check("the document half ran to the end", false, String(e?.message ?? e).slice(0, 300));
+}
 await switchHalf();
 process.exit(R.done(31) ? 0 : 1);

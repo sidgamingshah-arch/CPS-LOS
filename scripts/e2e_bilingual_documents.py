@@ -16,11 +16,16 @@ The suite:
      languageNote key; the English print page equal to the cut's, with no font-src and no @font-face.
   2. Masters: the seeds (32 en:, 11 ar:, DOCUMENT_LANGUAGE/ar inactive); a left-to-right document language refused;
      every DOC_CLAUSE_TEXT / DOCUMENT_LANGUAGE /
-     TNC_MASTER texts refusal is 400 naming the record; a self-approval is 403.
+     TNC_MASTER texts refusal is 400 naming the record; a self-approval is 403. Review fixes: a record of either type
+     for one jurisdiction is 400 (clause text is global); an Arabic approved_facilities with no labels is 400; a
+     probe template naming no clauses (ZZ_NO_CLAUSES) renders the default list, and retiring en:facility is 400
+     naming it.
   3. Opt-in OFF: an Arabic-preferring counterparty's sanction letter is English only, byte-identical.
   4. Opt-in ON (authored, then restored): two columns per block; the Arabic is the ar: record rendered with the deal's
      values; every figure in <bdi dir="ltr"> with Western digits; the legal name verbatim in both columns; a hostile
-     borrower escaped in both.
+     borrower escaped in both. In the Arabic column the facilities table is headed by the ar: labels (never the
+     English ones), each facility's reference / type in <bdi> and amount in <bdi dir="ltr">, and the conditions
+     precedent quote each condition of the decision verbatim in <bdi>.
   5. Fallback: a retired ar: clause gives an English-only document with languageNote and DOCUMENT_LANGUAGE_FALLBACK.
   6. Surgery: TNC clauses with and without texts.ar; an English edit marks its counterpart stale and confirm is then
      409 BILINGUAL_TEXT_INCOMPLETE (a generator's confirm still 403 first); an Arabic edit clears it; language on an
@@ -135,12 +140,15 @@ def print_text(path, actor="cad.officer"):
         return e.code, e.read().decode()
 
 
+# The conditions the decided deal is approved under (the sanction letter quotes each verbatim, in both columns).
+DECISION_CONDITIONS = ["Maintain DSCR >= 1.25x", "Charge over plant & machinery"]
+
+
 def decided_deal(tag):
     """A counterparty and a deal, rated, priced and decided CONDITIONAL_APPROVE (with conditions)."""
     cp = H.make_cp(tag, "rm.user")
     ref = H.make_deal(cp, amount=80_000_000, tenor=60)
-    H.route_and_decide(ref, "CONDITIONAL_APPROVE", "Strong coverage; standard conditions.",
-                       ["Maintain DSCR >= 1.25x", "Charge over plant & machinery"])
+    H.route_and_decide(ref, "CONDITIONAL_APPROVE", "Strong coverage; standard conditions.", list(DECISION_CONDITIONS))
     return cp, ref
 
 
@@ -256,6 +264,63 @@ def literal_fragment(body):
     """The longest stretch of an authored body that holds no placeholder, bold marker or figure (it is quoted as is)."""
     parts = re.split(r"\{\{[^}]*\}\}|\*\*|\d+(?:[.,]\d+)*%?", body)
     return max(parts, key=len).strip()
+
+
+def esc(v):
+    """DocGenService.escape: how a data value is written into document HTML."""
+    return (str(v).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")
+            .replace("'", "&#39;"))
+
+
+def grouped(amount):
+    """DocGenService.fmt for a number: grouped thousands, no decimals, half up (Java's %,.0f)."""
+    from decimal import Decimal, ROUND_HALF_UP
+    return format(Decimal(str(amount)).quantize(Decimal("1"), rounding=ROUND_HALF_UP), ",")
+
+
+TABLE_COLUMNS = ("facility", "type", "amount", "tenor", "rate")
+EN_TABLE_LABELS = {"facility": "Facility", "type": "Type", "amount": "Amount", "tenor": "Tenor (months)",
+                   "rate": "Indicative rate"}
+
+
+def facilities_table_faults(body, labels, facilities):
+    """What is wrong with the facilities table of a right-to-left column ([] = nothing): its headers must be the
+    record's labels in column order (never the English ones), and each facility's reference and type a <bdi>, its
+    amount a <bdi dir="ltr"> with grouped Western digits."""
+    body = body or ""
+    faults = []
+    heads = re.findall(r"<th>(.*?)</th>", body, re.S)
+    want = [esc(labels.get(c, "")) for c in TABLE_COLUMNS]
+    if heads != want:
+        faults.append(f"headers {heads} are not the record's labels {want}")
+    english = [h for h in heads if h in {esc(v) for v in EN_TABLE_LABELS.values()}]
+    if english:
+        faults.append(f"English headers {english} in the right-to-left column")
+    if not facilities:
+        faults.append("the letter carries no facilities to look for")
+    for f in facilities or []:
+        cells = f"<td><bdi>{esc(f.get('reference'))}</bdi></td><td><bdi>{esc(f.get('facilityType'))}</bdi></td>"
+        if cells not in body:
+            faults.append(f"{f.get('reference')}: reference / type not each in a <bdi>")
+        amount = f.get("amount")
+        if not isinstance(amount, (int, float)) or isinstance(amount, bool):
+            faults.append(f"{f.get('reference')}: amount {amount!r} is not a number")
+        elif f'<bdi dir="ltr">{grouped(amount)}</bdi>' not in body:
+            faults.append(f"{f.get('reference')}: amount {grouped(amount)} not in a <bdi dir=\"ltr\">")
+    return faults
+
+
+def conditions_list_faults(body, conditions, required):
+    """What is wrong with the conditions list of a right-to-left column ([] = nothing): every condition the letter
+    carries, the decision's own among them, quoted verbatim (escaped) as a list item in a <bdi>."""
+    body = body or ""
+    faults = [f"the decision's condition {c!r} is not among the letter's conditions" for c in required
+              if c not in (conditions or [])]
+    if not conditions:
+        faults.append("the letter carries no conditions to look for")
+    faults += [f"condition {c!r} is not verbatim in a <li><bdi>" for c in conditions or []
+               if f"<li><bdi>{esc(c)}</bdi></li>" not in body]
+    return faults
 
 
 def audit_of(svc, subject_type, sid, event=None):
@@ -435,6 +500,19 @@ def section_opt_in(cp_dec, ref_dec, english_letter, dlp, base_ar):
     check("in the Arabic column every figure sits in a <bdi> (none outside)", not stray, [unwrapped_digits(c) for c in stray][:3])
     check("figures are Western digits in <bdi dir=\"ltr\">", '<bdi dir="ltr">80,000,000</bdi>' in html
           and not re.search(r"[\u0660-\u0669\u06F0-\u06F9]", html), "")
+    # Review fix (week 4): the two clauses that carry the deal's own rows, read in the Arabic column itself.
+    rows, variables = on.get("clauses") or {}, on.get("variables") or {}
+    fac_ar = (((rows.get("approved_facilities") or {}).get("texts") or {}).get("ar") or {}).get("body")
+    cps_ar = (((rows.get("conditions_precedent") or {}).get("texts") or {}).get("ar") or {}).get("body")
+    check("approved_facilities and conditions_precedent each sit in an Arabic column",
+          bool(fac_ar) and bool(cps_ar) and any(fac_ar in c for c in cols) and any(cps_ar in c for c in cols),
+          (bool(fac_ar), bool(cps_ar)))
+    faults = facilities_table_faults(fac_ar, ar["approved_facilities"]["labels"], variables.get("facilities"))
+    check("the Arabic facilities table: the ar: labels head it, each reference / type in <bdi>, each amount in "
+          "<bdi dir=\"ltr\">", not faults, faults[:4])
+    faults = conditions_list_faults(cps_ar, variables.get("conditions"), DECISION_CONDITIONS)
+    check("the Arabic conditions precedent quote each condition of the decision verbatim, in <bdi>", not faults,
+          faults[:4])
     name = cp_dec["legalName"]
     check("the legal name is verbatim in both columns", sum(name in c for c in cols) >= 2
           and name in "".join(EN_COL.findall(html)), name)
@@ -604,17 +682,23 @@ def run(_provider):
 
 def ui_fixture(_provider):
     """For frontend/e2e/arabic_docs_ui.mjs: an opted-in deal with a bilingual DRAFT whose validity clause's Arabic
-    text is marked to review. Leaves DOCUMENT_LANGUAGE/ar ACTIVE: the caller runs --ui-restore in its finally."""
+    text is marked to review. Leaves DOCUMENT_LANGUAGE/ar ACTIVE: the caller runs --ui-restore in its finally. A step
+    that fails once it is switched on restores it here first (the shared stack never depends on the caller alone)."""
     cp, ref = decided_deal("Bilingual UI")
     set_preference(cp, "ar")
-    cur = record("DOCUMENT_LANGUAGE", "ar")
-    if cur["payload"].get("active") is not True:
-        author("DOCUMENT_LANGUAGE", "ar", dict(cur["payload"], active=True))
-    doc = must(*call("POST", f"/decision/api/decisions/{ref}/sanction-letter", actor="cad.officer"), "letter")
-    check("ui fixture: the letter is bilingual", doc.get("languages") == ["en", "ar"], doc.get("languageNote"))
-    must(*call("POST", f"/decision/api/docs/{doc['id']}/clauses/validity/edit",
-               {"text": "This sanction is valid for 45 days from the date of this letter."}, actor="cad.officer"),
-         "edit validity (English)")
+    try:
+        cur = record("DOCUMENT_LANGUAGE", "ar")
+        if cur["payload"].get("active") is not True:
+            author("DOCUMENT_LANGUAGE", "ar", dict(cur["payload"], active=True))
+        doc = must(*call("POST", f"/decision/api/decisions/{ref}/sanction-letter", actor="cad.officer"), "letter")
+        if not check("ui fixture: the letter is bilingual", doc.get("languages") == ["en", "ar"], doc.get("languageNote")):
+            raise H.Abort("ui fixture: the letter is not bilingual")
+        must(*call("POST", f"/decision/api/docs/{doc['id']}/clauses/validity/edit",
+                   {"text": "This sanction is valid for 45 days from the date of this letter."}, actor="cad.officer"),
+             "edit validity (English)")
+    except BaseException:
+        ui_restore(_provider)
+        raise
     print("UI_FIXTURE " + json.dumps({"ref": ref, "docId": doc["id"], "title": doc.get("title"),
                                       "staleClause": "validity"}))
 
