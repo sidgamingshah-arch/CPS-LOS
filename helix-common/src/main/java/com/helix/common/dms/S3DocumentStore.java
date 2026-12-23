@@ -34,8 +34,14 @@ import java.time.format.DateTimeFormatter;
  * {@code helix.dms.s3.access-key}, {@code helix.dms.s3.secret-key}, {@code helix.dms.s3.path-style}
  * (default {@code true} — path-style addressing, required by most S3-compatible stores).</p>
  *
- * <p>This class is never on the default code path and is not exercised by the local regression
- * (no S3 endpoint is available there); the filesystem store remains the safe default.</p>
+ * <p>Theme S (F1): {@code helix.dms.s3.credentials} = {@code static} (the default: the two keys above, byte-identical
+ * signing) or {@code task-role} (the ECS task role's temporary key from the container credentials endpoint, signed
+ * with its {@code x-amz-security-token}); see {@link S3Credentials}. {@code helix.dms.s3.key-prefix} (default empty)
+ * is put before every storage key ({@code <service>/} scopes each task role to its own prefix). Changing the prefix
+ * under stored documents orphans them: the stored key is unchanged and is read back under the NEW prefix.</p>
+ *
+ * <p>This class is never on the default code path; {@code scripts/e2e_s3_document_store.py} drives it against
+ * {@code scripts/s3_stub.py}, which recomputes every signature. The filesystem store remains the safe default.</p>
  */
 @Component
 @ConditionalOnProperty(name = "helix.dms.store", havingValue = "s3")
@@ -43,6 +49,8 @@ public class S3DocumentStore implements DocumentStore {
 
     private static final Logger log = LoggerFactory.getLogger(S3DocumentStore.class);
     private static final String SERVICE = "s3";
+    /** {@code helix.dms.s3.key-prefix}: empty, or one lower-case segment ending in '/'. */
+    static final java.util.regex.Pattern KEY_PREFIX = java.util.regex.Pattern.compile("^([a-z0-9][a-z0-9-]*/)?$");
     private static final String ALGO = "AWS4-HMAC-SHA256";
     private static final DateTimeFormatter AMZ_DATE =
             DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss'Z'").withZone(ZoneOffset.UTC);
@@ -57,8 +65,8 @@ public class S3DocumentStore implements DocumentStore {
     private final String endpoint;
     private final String region;
     private final String bucket;
-    private final String accessKey;
-    private final String secretKey;
+    private final S3Credentials credentials;
+    private final String keyPrefix;
     private final boolean pathStyle;
 
     public S3DocumentStore(@Value("${helix.dms.s3.endpoint:}") String endpoint,
@@ -66,13 +74,27 @@ public class S3DocumentStore implements DocumentStore {
                            @Value("${helix.dms.s3.bucket:}") String bucket,
                            @Value("${helix.dms.s3.access-key:}") String accessKey,
                            @Value("${helix.dms.s3.secret-key:}") String secretKey,
-                           @Value("${helix.dms.s3.path-style:true}") boolean pathStyle) {
+                           @Value("${helix.dms.s3.path-style:true}") boolean pathStyle,
+                           @Value("${helix.dms.s3.credentials:static}") String credentialsMode,
+                           @Value("${helix.dms.s3.key-prefix:}") String keyPrefix,
+                           @Value("${AWS_CONTAINER_CREDENTIALS_RELATIVE_URI:}") String relativeUri,
+                           @Value("${AWS_CONTAINER_CREDENTIALS_FULL_URI:}") String fullUri,
+                           @Value("${AWS_CONTAINER_AUTHORIZATION_TOKEN:}") String authToken,
+                           @Value("${AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE:}") String authTokenFile) {
         this.endpoint = endpoint.endsWith("/") ? endpoint.substring(0, endpoint.length() - 1) : endpoint;
         this.region = region;
         this.bucket = bucket;
-        this.accessKey = accessKey;
-        this.secretKey = secretKey;
         this.pathStyle = pathStyle;
+        String prefix = keyPrefix == null ? "" : keyPrefix;
+        if (!KEY_PREFIX.matcher(prefix).matches()) {
+            throw new IllegalStateException("S3_KEY_PREFIX_INVALID: helix.dms.s3.key-prefix '" + prefix + "' must be "
+                    + "empty or lower-case letters, digits and hyphens ending in one '/' (for example 'origination-service/').");
+        }
+        this.keyPrefix = prefix;
+        this.credentials = S3Credentials.configure(credentialsMode, accessKey, secretKey, relativeUri, fullUri,
+                authToken, authTokenFile);
+        log.info("DMS S3 store credentials: {}{}", credentials.mode(),
+                prefix.isEmpty() ? "" : " (key prefix " + prefix + ")");
         if (endpoint.isBlank() || bucket.isBlank()) {
             log.warn("DMS S3 store enabled but endpoint/bucket not configured — uploads will fail until set");
         } else {
@@ -90,13 +112,16 @@ public class S3DocumentStore implements DocumentStore {
     public PutResult put(String storageKey, byte[] content, String contentType) {
         URI uri = objectUri(storageKey);
         String ct = contentType == null || contentType.isBlank() ? MediaType.APPLICATION_OCTET_STREAM_VALUE : contentType;
+        S3Credentials.Key key = credentials.current();   // F1: before the try, so its 502 reaches people unmangled
         try {
             var resp = http.put().uri(uri)
-                    .headers(h -> signedHeaders(h::set, "PUT", uri, content, ct))
+                    .headers(h -> signedHeaders(h::set, "PUT", uri, content, ct, key))
                     .body(content)
                     .retrieve().toBodilessEntity();
             String etag = resp.getHeaders().getETag();
-            return new PutResult("s3://" + bucket + "/" + storageKey, etag == null ? "s3:" + storageKey : etag);
+            return new PutResult("s3://" + bucket + "/" + keyPrefix + storageKey, etag == null ? "s3:" + storageKey : etag);
+        } catch (ApiException ae) {
+            throw ae;
         } catch (Exception e) {
             throw new ApiException(HttpStatus.BAD_GATEWAY, "S3 put failed for " + storageKey + ": " + UpstreamErrors.reason("S3", e));
         }
@@ -105,9 +130,10 @@ public class S3DocumentStore implements DocumentStore {
     @Override
     public byte[] get(String storageKey) {
         URI uri = objectUri(storageKey);
+        S3Credentials.Key key = credentials.current();
         try {
             byte[] body = http.get().uri(uri)
-                    .headers(h -> signedHeaders(h::set, "GET", uri, new byte[0], null))
+                    .headers(h -> signedHeaders(h::set, "GET", uri, new byte[0], null, key))
                     .retrieve().body(byte[].class);
             if (body == null) throw ApiException.notFound("S3 object empty for key " + storageKey);
             return body;
@@ -119,7 +145,7 @@ public class S3DocumentStore implements DocumentStore {
     }
 
     private URI objectUri(String storageKey) {
-        String path = pathStyle ? "/" + bucket + "/" + storageKey : "/" + storageKey;
+        String path = pathStyle ? "/" + bucket + "/" + keyPrefix + storageKey : "/" + keyPrefix + storageKey;
         String base = pathStyle ? endpoint : endpoint.replaceFirst("://", "://" + bucket + ".");
         return URI.create(base + path);
     }
@@ -127,9 +153,11 @@ public class S3DocumentStore implements DocumentStore {
     /**
      * Computes AWS SigV4 headers (host, x-amz-date, x-amz-content-sha256, authorization) for a
      * single-chunk signed-payload request and applies them via {@code setter}. Content-Type is
-     * signed for PUT so the object is stored with the intended type.
+     * signed for PUT so the object is stored with the intended type. A task-role key adds a signed
+     * {@code x-amz-security-token}; without a session token the canonical request is byte-identical to before.
      */
-    private void signedHeaders(HeaderSetter setter, String method, URI uri, byte[] body, String contentType) {
+    private void signedHeaders(HeaderSetter setter, String method, URI uri, byte[] body, String contentType,
+                               S3Credentials.Key key) {
         ZonedDateTime now = ZonedDateTime.now(ZoneOffset.UTC);
         String amzDate = AMZ_DATE.format(now);
         String scopeDate = SCOPE_DATE.format(now);
@@ -147,6 +175,11 @@ public class S3DocumentStore implements DocumentStore {
                 .append("x-amz-content-sha256:").append(payloadHash).append('\n')
                 .append("x-amz-date:").append(amzDate).append('\n');
         signedHeaders.append("host;x-amz-content-sha256;x-amz-date");
+        String sessionToken = key.sessionToken();
+        if (sessionToken != null) {
+            canonicalHeaders.append("x-amz-security-token:").append(sessionToken.trim()).append('\n');
+            signedHeaders.append(";x-amz-security-token");
+        }
 
         String canonicalRequest = method + "\n"
                 + canonicalUri(uri.getRawPath()) + "\n"
@@ -158,10 +191,10 @@ public class S3DocumentStore implements DocumentStore {
         String scope = scopeDate + "/" + region + "/" + SERVICE + "/aws4_request";
         String stringToSign = ALGO + "\n" + amzDate + "\n" + scope + "\n" + hex(sha256(utf8(canonicalRequest)));
 
-        byte[] signingKey = hmac(hmac(hmac(hmac(utf8("AWS4" + secretKey), scopeDate), region), SERVICE), "aws4_request");
+        byte[] signingKey = hmac(hmac(hmac(hmac(utf8("AWS4" + key.secretAccessKey()), scopeDate), region), SERVICE), "aws4_request");
         String signature = hex(hmac(signingKey, stringToSign));
 
-        String authorization = ALGO + " Credential=" + accessKey + "/" + scope
+        String authorization = ALGO + " Credential=" + key.accessKeyId() + "/" + scope
                 + ", SignedHeaders=" + signedHeaders + ", Signature=" + signature;
 
         setter.set("Host", host);
@@ -169,6 +202,7 @@ public class S3DocumentStore implements DocumentStore {
         setter.set("x-amz-content-sha256", payloadHash);
         setter.set("Authorization", authorization);
         if (signContentType) setter.set("Content-Type", contentType.trim());
+        if (sessionToken != null) setter.set("x-amz-security-token", sessionToken.trim());
     }
 
     /** URI-encode each path segment per RFC 3986 (S3 rules), leaving the segment separators intact. */

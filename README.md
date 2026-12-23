@@ -253,7 +253,7 @@ Delivery is fail-soft (a transport error records `FAILED` on the outbox row and 
 `/api/documents` upload/download/list. Filesystem stores under `${HELIX_DATA_DIR}/documents`.
 | Key (S3) | Purpose |
 |---|---|
-| `helix.dms.s3.bucket` / `endpoint` / `region` / `access-key` / `secret-key` / `path-style` | S3 / S3-compatible object store (SigV4 over `RestClient`, no SDK dep) |
+| `helix.dms.s3.bucket` / `endpoint` / `region` / `access-key` / `secret-key` / `path-style` / `credentials` / `key-prefix` | S3 / S3-compatible object store (SigV4 over `RestClient`, no SDK dep). `credentials` is `static` (default: the two keys) or `task-role` (the ECS task role from the container credentials endpoint, signed with its session token; never mixed with static keys, never the instance metadata address). `key-prefix` (default empty) goes before every object key, e.g. `<service>/`; changing it under stored documents orphans them |
 
 ### CRM write-back — `helix.crm.mode` = `simulated` (default) · `live`
 | Key | Purpose |

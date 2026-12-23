@@ -279,6 +279,7 @@ Run the drill quarterly; record the time from crash to the first successful writ
 | RATING_PD_MAP coverage scan | risk | once at startup | SAFE: read-only; each instance reports its own scan |
 | PD calibration / DoA matrix health | config | once at startup | SAFE: read-only warnings |
 | seeders and backfills | config, counterparty | at startup | SAFE: `StartupSerialiser` (`<service>.startup`) |
+| cache invalidation bus listener (Theme S F4) | every data service, PostgreSQL only | continuous (one daemon thread, `helix.cache.invalidation.bus`) | SAFE: one per JVM by design, on its own non-pooled connection (`application_name` `helix-cache-bus:<service>`); it only drops caches, never writes; a lost connection reconnects with backoff (WARN) and drops every registered cache once |
 | EOD batch | limit | on demand (API) | SAFE: one `lockAll` over EVERY `limit-tree` key (ENG-04) — it waits for in-flight writes on any tree and single-tree writes wait for it; one global order, so it never deadlocks with them; a tree created after its key projection joins the next run |
 | escalation sweeps, CRILC, exports | decision, portfolio | on demand (API) | SAFE: idempotent per day under the export keys |
 
@@ -290,12 +291,41 @@ Run the drill quarterly; record the time from crash to the first successful writ
   reject lock the proposal and the table. `e2e_fx_persistence` restarts limit-service over its data. Between the web
   server starting and the seed running on a FIRST boot, a rate read returns the 1.0 default: put the health check
   behind the FX read (as the suite does) before routing traffic to a brand-new database.
-* **Caches are per instance** (ACTOR_ROLE directory, AI governance, LLM config / egress, nomenclature, field policy,
-  facility types, pinned PD packs). An `…/cache/invalidate` call reaches one instance; the others refresh on their TTL.
-  Call every instance's invalidate after a governed change, or accept the TTL. The week-4 path (proposed, NOT built): a governed change publishes an
-  invalidation event on a channel every instance subscribes to (a PostgreSQL `LISTEN` / `NOTIFY` channel on the
-  postgres profile, the master's own version counter polled on SQLite), so one call reaches every instance; until then
-  the per-instance call or the TTL is the rule. The Sharia-board members (ACTOR_ROLE) follow the same rule.
+* **Caches and other in-JVM state** (Theme S F6). Every piece of state a service holds in its JVM, and why it is safe
+  (or not) with two or more instances. Verdicts: **SAFE** (correct with any number of instances), **BUS** (an
+  invalidate on one instance reaches every instance of the service through the cluster cache-invalidation bus on
+  PostgreSQL, F4; on SQLite there is one instance), **TTL-BOUNDED** (another instance can serve the previous value for
+  at most the TTL after a governed change), **SINGLE-INSTANCE-GUARDED** (one instance by construction and refused
+  otherwise), **KNOWN GAP** (wrong behind two instances today; follow-up named).
+
+  | State | Class | TTL property (default) | Invalidate path | Verdict |
+  |---|---|---|---|---|
+  | ACTOR_ROLE directory (roles, principal kind, posture) | helix-common `ActorDirectory` | `helix.rbac.cache-ttl-seconds` (5 s); posture `helix.rbac.posture-cache-ttl-seconds` (5 s) | `POST /api/governance/rbac/cache/invalidate` (cache `rbac`) | BUS (TTL-BOUNDED if a notice is lost: the listener resyncs every cache on reconnect) |
+  | AI_GOVERNANCE capability controls | helix-common `AiGovernanceClient` | `helix.ai-governance.cache-ttl-seconds` (5 s) | `POST /api/governance/ai/cache/invalidate` (`ai-governance`) | BUS |
+  | FACILITY_TYPE_REGISTRY vocabulary | helix-common `FacilityTypeResolver` | `helix.facility-types.cache-ttl-seconds` (60 s) | `POST /api/facility-types/cache/invalidate` (`facility-types`) | BUS |
+  | LLM_CONFIG overlay + LLM_EGRESS_ALLOWLIST approvals | helix-common `LlmConfigClient`, `LlmEgressPolicy` | `helix.llm.config-cache-ttl-ms` (10 s) | `POST /api/governance/llm/cache/invalidate` (`llm-config`) | BUS |
+  | EMAIL_TEMPLATE / NOTIFICATION_ROUTE | helix-common `NotificationTemplateResolver` | `helix.notify.cache-ttl-seconds` (10 s) | `POST /api/notifications/template-cache/invalidate` (`notification-templates`) | BUS |
+  | notice masters, notification contacts | helix-common `NoticeMasterReader`, `NotificationContactResolver` | `helix.notify.cache-ttl-seconds` (10 s) | none | TTL-BOUNDED |
+  | NOMENCLATURE | helix-common `Nomenclature` | `helix.nomenclature.cache-ttl-seconds` (5 s) | none | TTL-BOUNDED |
+  | FIELD_POLICY | helix-common `FieldPolicyService` | `helix.fieldpolicy.cache-ttl-seconds` (5 s) | none | TTL-BOUNDED |
+  | field access rules | helix-common `FieldAccessService` | `helix.fieldaccess.cache-ttl-seconds` (5 s) | none | TTL-BOUNDED |
+  | validation rules | helix-common `ConfigValidator` | `helix.validation.cache-ttl-seconds` (5 s) | none | TTL-BOUNDED |
+  | LOGIN_POLICY step-up list | helix-common `StepUpGuard` | `helix.auth.step-up.policy-ttl-seconds` (15 s) | none | TTL-BOUNDED |
+  | DOCUMENT_VALIDITY_RULE | helix-common `ValidityRules` | `helix.dms.validity.cache-ttl-ms` (15 s) | none | TTL-BOUNDED |
+  | RATING_SYSTEM_OF_RECORD mode | risk `RatingSystemModes` | `helix.risk.internal-rating.mode-cache-ms` (3 s) | none | TTL-BOUNDED |
+  | rating-modifier / scoring-approval policies | risk `RatingModifierPolicyClient`, `ScoringApprovalPolicyClient` | `helix.rating-modifier.cache-ttl-seconds`, `helix.scoring-approval.cache-ttl-seconds` (5 s) | none | TTL-BOUNDED |
+  | master listings | origination `OriginationMasterClient` | 60 s (constant) | `POST /api/collateral-journey/config/refresh` — THIS instance only (not on the bus) | TTL-BOUNDED |
+  | TRANSLATION_GLOSSARY | origination `CrossLingualService` | 5 s (constant) | none | TTL-BOUNDED |
+  | pinned PD packs (by id, by code + version) | risk `PinnedPdPackResolver` | none | none needed | SAFE: a signed pack version is immutable |
+  | the revocation list | gateway `RevocationCache` | `helix.auth.revocation.*` (polled) | none needed | SAFE: each instance polls config-service; under ENFORCED a list older than `max-staleness-seconds` is 503 `REVOCATION_LIST_STALE` |
+  | rate-limit and token-endpoint buckets | gateway `RateLimitFilter`, `GatewayTokenController` | none | none | SAFE as load shedding, PER INSTANCE: the effective limit is the configured limit × the instance count; the load balancer's WAF rate rule is the cluster-wide one |
+  | the channel decision's per-application gate | decision `ChannelDecisionService` | none | none | SAFE (per instance, see the bullet below) |
+  | lock bookkeeping, sweep counters, HTTP client registry, prompt-fence patterns | helix-common `ClusterLock`, `ScheduledSweepRunner`, `HelixRestClients`, `PromptFence` | none | none | SAFE: per-JVM bookkeeping of a cluster-wide mechanism, or immutable |
+  | test-only switches (notice failure arming, Sharia opinion pause, cassette store) | helix-common `LifecycleNoticeService`, decision `ShariaOpinionTestPause`, helix-common `CassetteStore` | none | none | SAFE: off unless a suite's private boot sets them; never set in a deployment (`deploy/aws` lint C8) |
+  | a prepared protected-export copy | helix-common `ProtectedExportService` | `helix.dms.protected-export.ttl-seconds` (600 s) | none | KNOWN GAP: the prepared copy is in one JVM, so its GET can land on another instance and 404; the per-person / per-instance caps are per instance. Follow-up: a per-service store (migrations `.320` on both lines) |
+  | the built-in CAPTCHA key and spent answers | helix-common `BuiltinCaptchaVerifier` | `helix.portal.captcha.ttl-seconds` (600 s) | none | KNOWN GAP: a per-process key, so a challenge issued by one instance fails on another, and the spent-answer set is per instance. Shipped `none`; the same follow-up as above |
+  | the built-in modules' SQLite stores | FinExtract, AI CAM, Auto-scoring | none | none | SINGLE-INSTANCE-GUARDED: one task (`deploy/aws` D5) and `docker/module_single_writer.py` refuses a second writer on the store (exit 75 `MODULE_STORE_HELD`, F5) |
+
 * **Documents on the filesystem store** (`HELIX_DATA_DIR`) are per instance: run more than one instance only with the
   S3 store (`helix.dms.store=s3`) or a shared volume. The recorded-provider cassette directory is test-only.
 * **The built-in modules** keep their own SQLite stores (SQLAlchemy URLs) and are not covered by G1. Per module:
@@ -307,6 +337,10 @@ Run the drill quarterly; record the time from crash to the first successful writ
   | Auto-scoring (:8093) | its own SQLite store (models, revisions) on its volume | 1 (single writer) | EFS backup / restore of the volume; RTO / RPO **Not stated** until measured | risk answers the qualitative questions with the BUILT_IN heuristic, labelled; the PD calibration import is 502 naming the hand-authored RATING_PD_MAP path |
 
   More than one instance of a module needs its own store moved to a shared database first; that is not built.
+  Every module image starts under `docker/module_single_writer.py` (F5): it holds an exclusive lock on the store's
+  `.helix-single-writer.lock` for the life of the module and execs the module as the same process; a second instance
+  on the same store waits 180 s (a crashed task's lock lease), then exits 75 with `MODULE_STORE_HELD` without starting.
+  Whether EFS honours that lock across hosts is not proven here (owner question).
 * **Lock granularity**: the limit ledger is partitioned by tree, obligor, reference and country cap (ENG-04, §4):
   different trees of different obligors run in parallel. What still serialises: every draw on one tree (its root is one
   balance), every draw of one obligor across its trees (the single-name check reads the obligor's root), every draw
