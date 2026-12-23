@@ -10,7 +10,10 @@ Theme Q (lane b, Q3) — the NPA_STAGING rule pack (contract helix.npa-staging/1
 
 A PRIVATE stack (signing a pack on the shared stack would move every later suite). IN-RBI exposures are booked and
 their days past due set through the core-banking ingest to 0 / 20 / 45 / 75 / 100 / 400 / 800 / 1500, with grade CCC
-on the 0-DPD one and D on the 400-DPD one; two AE-CBUAE exposures at 0 and 100.
+on the 0-DPD one and D on the 400-DPD one; two more IN-RBI exposures at 0 DPD, one with a RESTRUCTURED collections
+case dated now (inside the 12-month hold: SUB_STANDARD / STAGE_2 by the floor) and one booked at its model grade and
+downgraded 3 notches after booking to a grade that is not a SICR grade (STAGE_2 by the notch rule alone); two AE-CBUAE
+exposures at 0 and 100.
 
 Sections:
   1. the seed: v1 UNSIGNED and INACTIVE in IN-RBI, AE-CBUAE and BH-CBB, its values equal to the shipped table
@@ -19,12 +22,19 @@ Sections:
      the sign-off re-check: the seeded v1 passes it
   3. the book, with no pack in force: every saved run is PROVISIONING_KEYS, nothing pinned
   4. v1 signed by two persons: stage, IRAC, SMA, band, ECL, IRAC provision, reported provision and every legacy trace
-     key BYTE-IDENTICAL for every exposure; the row pins NPA_STAGING v1; summary, exposures list and dashboard
-     byte-identical
+     key BYTE-IDENTICAL for every exposure, the restructured and the downgraded one included; the row pins
+     NPA_STAGING v1; summary, exposures list and dashboard byte-identical
   5. v2 (stage2Dpd 15, substandardDpd 60, sma1 50, sma2 60): substandardDpd 60 alone is 400 (sma2 <= substandardDpd);
      after the policy signature alone nothing moves; after the model-risk signature exactly the 20-DPD exposure
-     (stage) and the 75-DPD exposure (IRAC, SMA) move, the 45-DPD one stays SMA_1 / STAGE_2; earlier rows keep their
-     v1 pins (history read); the authoritative booking, rating and limits are unchanged
+     (stage) and the 75-DPD exposure (IRAC, SMA) move, the 45-DPD one stays SMA_1 / STAGE_2; the exposures list,
+     the summary's byStage and provision per currency and the dashboard's lines and DPD buckets follow v2 (each equal
+     to the saved v2 runs, moved by exactly those two exposures); earlier rows keep their v1 pins (history read); the
+     authoritative booking, rating and limits are unchanged
+  5d. one probe preview per governed value, each moved away from the old code literal: stage3Dpd, stage2Grades,
+     stage3Grades, notchDowngradeStage2, lifetimePdHorizonYears, lossGrades, lossMinDpd, doubtfulDpd, d1MaxDpd,
+     d2MaxDpd, sma.enabled, sma0MaxDpd, holdMonths, classificationFloor, stageFloor and daysPerMonth (the restructure
+     dated 365 days back in decision's database for that one probe, then restored), each moving exactly the expected
+     exposures with the expected class changes
   5b. an NPA_STAGING in force that fails the schema (planted in config's database): a saved run 409
      NPA_STAGING_INVALID with nothing saved; a transient read stages on the keys
   Q5: the model-risk sign-off 409 until the signer recorded the Staging Impact Preview (only the prospective
@@ -53,6 +63,10 @@ JURS = ("IN-RBI", "AE-CBUAE", "BH-CBB")
 IN_DPD = [0, 20, 45, 75, 100, 400, 800, 1500]
 GRADES = {0: "CCC", 400: "D"}
 AE_DPD = [0, 100]
+# two more IN-RBI exposures at 0 DPD: one with a RESTRUCTURED collections case inside the hold window, one booked at its
+# model grade and downgraded 3 notches after booking to a grade that is not a SICR grade
+N_IN = len(IN_DPD) + 2
+LADDER = ["AAA", "AA", "A", "BBB", "BB", "B", "CCC", "CC", "C", "D"]
 FIGURES = ("stage", "iracClass", "smaClass", "doubtfulAgeBand", "ecl", "iracProvision", "iracProvisionRate",
            "reportedProvision", "reportedProvisionPolicy", "pd12m", "pdLifetime", "lgd", "ead", "macroOverlay",
            "securedPortion", "unsecuredPortion", "securedProvision", "unsecuredProvision", "restructureFloorApplied",
@@ -138,6 +152,23 @@ def run(stack):
     def legacy_view(r):
         t = {k: v for k, v in (r.get("trace") or {}).items() if k not in ADDED_TRACE}
         return H.canon({**{k: r.get(k) for k in FIGURES}, "trace": t})
+
+    def book_raw():
+        # the same three reads as structures: the summary, every listed stage, every exposure's dashboard line (topN
+        # 100 lists the whole book) and the DPD bucket counts
+        st, s = p("GET", "/api/portfolio/summary")
+        st2, ex = p("GET", "/api/portfolio/exposures")
+        st3, d = p("GET", "/api/portfolio/dashboard?topN=100")
+        must(st, s, "summary")
+        must(st2, ex, "exposures")
+        must(st3, d, "dashboard")
+        te = d.get("topEcl") or {}
+        rows = te.get("rows") if te.get("rows") is not None else \
+            [x for lst in (te.get("byCurrency") or {}).values() for x in lst]
+        return {"summary": s, "stage": {e["applicationReference"]: e.get("stage") for e in ex},
+                "lines": {x["applicationReference"]: x for x in rows},
+                "buckets": {b["bucket"]: b["exposures"] for b in d.get("dpdBuckets") or []},
+                "defaulters": d.get("defaulters")}
 
     def book_views():
         st, s = p("GET", "/api/portfolio/summary")
@@ -249,6 +280,16 @@ def run(stack):
         DPD[ref] = dpd
     in_ref = {d: REFS[i] for i, d in enumerate(IN_DPD)}
     ae_ref = {d: REFS[len(IN_DPD) + i] for i, d in enumerate(AE_DPD)}
+    # the restructure floor and the notch rule decide a class only on an exposure that has them: a RESTRUCTURED
+    # collections case dated now (inside the 12-month hold), and a grade 3 notches below the one it was booked at
+    r_ref = book("IN-RBI", "NPA IN restructured", 30, 0, None)
+    restructure(r_ref)
+    n_ref = book("IN-RBI", "NPA IN notch", 31, 0, None)
+    n_booked, n_now = downgrade(n_ref, 3)
+    for ref in (r_ref, n_ref):
+        REFS.append(ref)
+        DPD[ref] = 0
+    in_book = [in_ref[d] for d in IN_DPD] + [r_ref, n_ref]
     records_before = {r: record_of(r) for r in REFS}
     legacy = snapshot()
     for ref, r in legacy.items():
@@ -268,6 +309,18 @@ def run(stack):
                for d in IN_DPD}))
     check("non-vacuity: CCC at 0 DPD is STAGE_2 by grade, D at 400 DPD is LOSS",
           l_in[0]["stage"] == "STAGE_2" and l_in[400]["iracClass"] == "LOSS", f"{l_in[0]['stage']} {l_in[400]['iracClass']}")
+    lr, ln = legacy[r_ref], legacy[n_ref]
+    check("non-vacuity: the restructured exposure at 0 DPD is floored to SUB_STANDARD / STAGE_2 (restructureFloorApplied)",
+          lr.get("restructureFloorApplied") is True and lr.get("iracClass") == "SUB_STANDARD"
+          and lr.get("stage") == "STAGE_2" and (lr.get("trace") or {}).get("restructureHoldMonths") == 12,
+          f"{lr.get('restructureFloorApplied')} {lr.get('iracClass')} {lr.get('stage')} "
+          f"{(lr.get('trace') or {}).get('restructureHoldMonths')}")
+    check(f"non-vacuity: the exposure downgraded {n_booked} -> {n_now} after booking is STAGE_2 at 0 DPD by the "
+          "3-notch rule alone", ln.get("stage") == "STAGE_2" and ln.get("iracClass") == "STANDARD"
+          and ln.get("restructureFloorApplied") is False and (ln.get("trace") or {}).get("sicrNotchDowngrade") == 3
+          and (ln.get("trace") or {}).get("originationGrade") == n_booked,
+          f"{ln.get('stage')} {ln.get('iracClass')} {(ln.get('trace') or {}).get('sicrNotchDowngrade')} "
+          f"{(ln.get('trace') or {}).get('originationGrade')}")
     views0 = book_views()
     # a PROVISIONING draft moving a staging cut, written while no NPA_STAGING is in force (signed later: 409)
     st, prov_in = c("GET", "/api/rulepacks?jurisdiction=IN-RBI&type=PROVISIONING")
@@ -290,7 +343,7 @@ def run(stack):
         check(f"{jur}: the v1 preview moves nothing (the seed equals the keys in force), deltas 0 per currency",
               st == 200 and pv.get("movedCount") == 0 and pv.get("truncated") is False
               and pv.get("inForce", {}).get("basis") == "PROVISIONING_KEYS"
-              and pv.get("exposuresEvaluated") == (len(IN_DPD) if jur == "IN-RBI" else len(AE_DPD))
+              and pv.get("exposuresEvaluated") == (N_IN if jur == "IN-RBI" else len(AE_DPD))
               and all(v[f]["delta"] == 0 for v in pv.get("deltasByCurrency", {}).values()
                       for f in ("ecl", "iracProvision", "reportedProvision"))
               and pv.get("modelCall") is False, f"{st} {str(pv)[:400]}")
@@ -313,16 +366,23 @@ def run(stack):
         a, b = legacy[ref], v1[ref]
         check(f"{ref} (dpd {DPD[ref]}): every figure, class and legacy trace key BYTE-IDENTICAL under NPA_STAGING v1",
               legacy_view(a) == legacy_view(b), f"\n  before {legacy_view(a)}\n  after  {legacy_view(b)}")
-        jur = "IN-RBI" if ref in in_ref.values() else "AE-CBUAE"
+        jur = "AE-CBUAE" if ref in ae_ref.values() else "IN-RBI"
         check(f"{ref}: the row pins NPA_STAGING {seeded[jur]['code']} v1 and the trace names it",
               b.get("stagingBasis") == "NPA_STAGING" and b.get("stagingPackCode") == seeded[jur]["code"]
               and b.get("stagingPackVersion") == 1 and (b.get("trace") or {}).get("stagingBasis") == "NPA_STAGING"
               and (b.get("trace") or {}).get("stagingPack") == f"{seeded[jur]['code']} v1",
               f"{b.get('stagingBasis')} {b.get('stagingPackCode')} {b.get('stagingPackVersion')}")
+    vr, vn = v1[r_ref], v1[n_ref]
+    check("under v1 the restructured exposure is still floored by the pack's restructure block (SUB_STANDARD / STAGE_2)",
+          vr.get("restructureFloorApplied") is True and vr.get("iracClass") == "SUB_STANDARD"
+          and vr.get("stage") == "STAGE_2", f"{vr.get('restructureFloorApplied')} {vr.get('iracClass')} {vr.get('stage')}")
+    check("under v1 the downgraded exposure is still STAGE_2 by the pack's notchDowngradeStage2",
+          vn.get("stage") == "STAGE_2" and (vn.get("trace") or {}).get("sicrNotchThreshold") == 3, f"{vn.get('stage')}")
     views1 = book_views()
     for k in ("summary", "exposures", "dashboard"):
         check(f"the {k} read is byte-identical under NPA_STAGING v1", views0[k] == views1[k],
               f"\n  before {views0[k][:400]}\n  after  {views1[k][:400]}")
+    raw1 = book_raw()
     ev = H.audit(stack, "portfolio", "Application", in_ref[75])
     ecl_ev = [e for e in ev if e.get("eventType") == "ECL_COMPUTED"]
     check("the ECL_COMPUTED audit names the staging pack on the NPA path, and its text is unchanged",
@@ -389,9 +449,68 @@ def run(stack):
     check("the trace states the v2 cut it staged on (iracDpdSubstandard 60)", tr.get("iracDpdSubstandard") == 60,
           str(tr.get("iracDpdSubstandard")))
     check("the IN-RBI rows pin v2; the AE-CBUAE rows keep their own v1",
-          all(after[in_ref[d]].get("stagingPackVersion") == 2 for d in IN_DPD)
+          all(after[r].get("stagingPackVersion") == 2 for r in in_book)
           and all(after[ae_ref[d]].get("stagingPackVersion") == 1 for d in AE_DPD),
           str({DPD[r]: after[r].get("stagingPackVersion") for r in REFS}))
+    # the transient reads (the exposures list, the summary, the dashboard) stage on the pack in force too. They pass
+    # no restructure context (as before Theme Q), so the restructured exposure reads unfloored there; it is compared
+    # with its own earlier transient read, every other exposure with its saved v2 run.
+    raw2 = book_raw()
+    ref20, ref75 = in_ref[20], in_ref[75]
+    off = [f"{r} listed {raw2['stage'].get(r)} saved {after[r]['stage']}" for r in REFS
+           if r != r_ref and raw2["stage"].get(r) != after[r]["stage"]]
+    check("exposures list under v2: the 20-DPD exposure is listed STAGE_2 (STAGE_1 under v1), every other listed "
+          "stage equals its saved v2 run, the restructured one its own v1 listing",
+          raw1["stage"].get(ref20) == "STAGE_1" and raw2["stage"].get(ref20) == "STAGE_2" and not off
+          and raw2["stage"].get(r_ref) == raw1["stage"].get(r_ref), f"{raw1['stage'].get(ref20)} -> "
+          f"{raw2['stage'].get(ref20)}; {'; '.join(off)}")
+    want_stage = dict(raw1["summary"].get("byStage") or {})
+    want_stage["STAGE_1"] = want_stage.get("STAGE_1", 0) - 1
+    want_stage["STAGE_2"] = want_stage.get("STAGE_2", 0) + 1
+    want_stage = {k: v for k, v in want_stage.items() if v}
+    check("summary byStage under v2 moved by exactly the 20-DPD exposure (STAGE_1 -1, STAGE_2 +1)",
+          (raw2["summary"].get("byStage") or {}) == want_stage,
+          f"v1 {raw1['summary'].get('byStage')} v2 {raw2['summary'].get('byStage')} want {want_stage}")
+    lines1, lines2 = raw1["lines"], raw2["lines"]
+    bad = []
+    for r in REFS:
+        ln2 = lines2.get(r)
+        if ln2 is None:
+            bad.append(f"{r} has no dashboard line")
+            continue
+        want = (lines1.get(r) or {}) if r == r_ref else after[r]
+        for f in ("stage", "iracClass"):
+            if ln2.get(f) != want.get(f):
+                bad.append(f"{r} {f} {ln2.get(f)} vs {want.get(f)}")
+        if abs((ln2.get("reportedProvision") or 0) - (want.get("reportedProvision") or 0)) > 0.011:
+            bad.append(f"{r} reportedProvision {ln2.get('reportedProvision')} vs {want.get('reportedProvision')}")
+    check("dashboard lines under v2: every exposure's stage, IRAC class and reported provision equal its saved v2 run "
+          "(the restructured one its own v1 line); the 20-DPD one is STAGE_2, the 75-DPD one SUB_STANDARD",
+          not bad and (lines1.get(ref20) or {}).get("stage") == "STAGE_1" and lines2[ref20]["stage"] == "STAGE_2"
+          and (lines1.get(ref75) or {}).get("iracClass") == "STANDARD" and lines2[ref75]["iracClass"] == "SUB_STANDARD",
+          "; ".join(bad))
+    want_b = dict(raw1["buckets"])
+    want_b["SMA_2"] = want_b.get("SMA_2", 0) - 1
+    want_b["SUB_STANDARD"] = want_b.get("SUB_STANDARD", 0) + 1
+    check("dashboard DPD buckets under v2 moved by exactly the 75-DPD exposure (SMA_2 -1, SUB_STANDARD +1); the "
+          "stage-3 count unchanged", raw2["buckets"] == want_b and raw2["defaulters"] == raw1["defaulters"],
+          f"v1 {raw1['buckets']} v2 {raw2['buckets']} want {want_b}")
+    bad = []
+    prov1 = raw1["summary"].get("provisionByCurrency") or {}
+    prov2 = raw2["summary"].get("provisionByCurrency") or {}
+    for ccy in sorted(set(prov1) | set(prov2)):
+        mine = [r for r in REFS if (lines2.get(r) or {}).get("currency") == ccy]
+        saved = sum(after[r]["reportedProvision"] for r in mine if r != r_ref) \
+            + sum((lines1.get(r) or {}).get("reportedProvision") or 0 for r in mine if r == r_ref)
+        if abs((prov2.get(ccy) or 0) - round(saved, 2)) > 0.02:
+            bad.append(f"{ccy} summary {prov2.get(ccy)} vs saved v2 runs {round(saved, 2)}")
+        moved_delta = sum(after[r]["reportedProvision"] - v1[r]["reportedProvision"] for r in mine)
+        if abs(((prov2.get(ccy) or 0) - (prov1.get(ccy) or 0)) - round(moved_delta, 2)) > 0.02:
+            bad.append(f"{ccy} summary moved {round((prov2.get(ccy) or 0) - (prov1.get(ccy) or 0), 2)} vs saved runs "
+                       f"{round(moved_delta, 2)}")
+    check("summary provision per currency under v2 equals the sum of the saved v2 runs (the restructured exposure at "
+          "its transient read), and moved from v1 by exactly what the saved runs moved",
+          not bad and set(prov2) == {"INR", "AED"} and abs(prov2["INR"] - prov1["INR"]) > 0.01, "; ".join(bad))
     # Q5: the preview read under v1 recomputed independently from the saved runs before / after v2
     pm = {m["applicationReference"]: m for m in pv2.get("moved") or []}
     check("the v2 preview listed exactly the exposures that then moved, with their class changes",
@@ -469,7 +588,11 @@ def run(stack):
 
     print("== 5d. every other governed cut reaches the engine (probe previews against v2 in force; nothing signed) ==")
     # Under v2: 0 CCC STAGE_2 / STANDARD / NONE; 20 STAGE_2 SMA_0; 45 STAGE_2 SMA_1; 75 STAGE_2 SUB_STANDARD NONE;
-    # 100 STAGE_3 SUB_STANDARD; 400 D STAGE_3 LOSS; 800 STAGE_3 DOUBTFUL D2; 1500 STAGE_3 DOUBTFUL D3.
+    # 100 STAGE_3 SUB_STANDARD; 400 D STAGE_3 LOSS; 800 STAGE_3 DOUBTFUL D2; 1500 STAGE_3 DOUBTFUL D3;
+    # R (restructured, 0 DPD) STAGE_2 SUB_STANDARD by the floor; N (3 notches below its booking grade, 0 DPD) STAGE_2
+    # STANDARD by the notch rule.
+    # Each probe moves one governed value away from the old code literal, so an engine reading the literal (or the
+    # PROVISIONING key) instead of the pack moves nothing and the probe fails.
     v2grades = mutate(mutate(v2pl, "eclStaging.stage2Grades", ["CC", "C"]), "eclStaging.stage3Grades", ["D", "CCC"])
     probes = [
         ("stage3Dpd 90 -> 70", mutate(v2pl, "eclStaging.stage3Dpd", 70),
@@ -486,19 +609,40 @@ def run(stack):
         ("sma.enabled false", mutate(v2pl, "sma.enabled", False),
          {d: {"smaClass": {"inForce": cls, "candidate": None}} for d, cls in
           ((0, "NONE"), (20, "SMA_0"), (45, "SMA_1"), (75, "NONE"), (100, "NONE"), (400, "NONE"), (800, "NONE"),
-           (1500, "NONE"))}),
+           (1500, "NONE"), ("R", "NONE"), ("N", "NONE"))}),
         ("lifetimePdHorizonYears 3 -> 5", mutate(v2pl, "eclStaging.lifetimePdHorizonYears", 5),
-         {d: {} for d in (0, 20, 45, 75)}),
+         {d: {} for d in (0, 20, 45, 75, "R", "N")}),
+        ("stage2Grades without CCC", mutate(v2pl, "eclStaging.stage2Grades", ["CC", "C"]),
+         {0: {"stage": {"inForce": "STAGE_2", "candidate": "STAGE_1"}}}),
+        ("lossGrades C instead of D", mutate(v2pl, "irac.lossGrades", ["C"]),
+         {400: {"iracClass": {"inForce": "LOSS", "candidate": "DOUBTFUL"},
+                "doubtfulAgeBand": {"inForce": None, "candidate": "D1"}}}),
+        ("sma0MaxDpd 30 -> 15", mutate(v2pl, "sma.sma0MaxDpd", 15),
+         {20: {"smaClass": {"inForce": "SMA_0", "candidate": "SMA_1"}}}),
+        ("d2MaxDpd 1460 -> 1600", mutate(v2pl, "irac.doubtfulBands.d2MaxDpd", 1600),
+         {1500: {"doubtfulAgeBand": {"inForce": "D3", "candidate": "D2"}}}),
+        ("notchDowngradeStage2 3 -> 0", mutate(v2pl, "eclStaging.notchDowngradeStage2", 0),
+         {"N": {"stage": {"inForce": "STAGE_2", "candidate": "STAGE_1"}}}),
+        ("classificationFloor SUB_STANDARD -> DOUBTFUL", mutate(v2pl, "restructure.classificationFloor", "DOUBTFUL"),
+         {"R": {"iracClass": {"inForce": "SUB_STANDARD", "candidate": "DOUBTFUL"},
+                "doubtfulAgeBand": {"inForce": None, "candidate": "D1"}}}),
+        ("stageFloor STAGE_2 -> STAGE_3", mutate(v2pl, "restructure.stageFloor", "STAGE_3"),
+         {"R": {"stage": {"inForce": "STAGE_2", "candidate": "STAGE_3"}}}),
+        ("holdMonths 12 -> 0", mutate(v2pl, "restructure.holdMonths", 0),
+         {"R": {"stage": {"inForce": "STAGE_2", "candidate": "STAGE_1"},
+                "iracClass": {"inForce": "SUB_STANDARD", "candidate": "STANDARD"}}}),
     ]
     by_ref = {in_ref[d]: d for d in IN_DPD}
+    by_ref[r_ref] = "R"
+    by_ref[n_ref] = "N"
     for n, (label, pl, expect) in enumerate(probes):
         pr = must(*draft("IN-RBI", pl, f"rbi_npa_staging_probe{n}"), f"probe {label}")
         st, pv = preview(f"rbi_npa_staging_probe{n}", pr["version"])
         got = {by_ref[m["applicationReference"]]: m for m in (pv or {}).get("moved") or []
                if m["applicationReference"] in by_ref}
         bad = []
-        if sorted(got) != sorted(expect):
-            bad.append(f"moved {sorted(got)} expected {sorted(expect)}")
+        if sorted(got, key=str) != sorted(expect, key=str):
+            bad.append(f"moved {sorted(got, key=str)} expected {sorted(expect, key=str)}")
         for d, chg in expect.items():
             if d in got and got[d].get("changes") != chg:
                 bad.append(f"{d} DPD changes {got[d].get('changes')} expected {chg}")
@@ -506,6 +650,46 @@ def run(stack):
                 bad.append(f"{d} DPD ecl {got[d]['ecl']} did not rise")
         check(f"probe '{label}': the preview moves exactly the expected exposures, with the expected changes",
               st == 200 and not bad, f"{st} {'; '.join(bad)} {str(pv)[:200] if st != 200 else ''}")
+    # daysPerMonth decides only for a restructure more than a few days old: no API dates a restructure, so the case is
+    # dated 365 days back in decision's own database, then restored. 365 // 30 = 12 (the 12-month hold has run out,
+    # unfloored in force) and 365 // 31 = 11 (floored under the probe).
+    import sqlite3
+    ddb = os.path.join(stack.data_dir, "decision.db")
+    con = sqlite3.connect(ddb, timeout=30)
+    try:
+        cur = con.execute("select id, restructured_at from collections_cases where application_reference = ? "
+                          "and status = 'RESTRUCTURED'", (r_ref,)).fetchall()
+        if len(cur) != 1 or not isinstance(cur[0][1], int):
+            check("[setup] the restructured exposure has one RESTRUCTURED case dated in epoch milliseconds", False,
+                  str(cur))
+            raise Abort("restructure date")
+        case_id, dated = cur[0]
+        con.execute("update collections_cases set restructured_at = ? where id = ?",
+                    (dated - 365 * 86_400_000, case_id))
+        con.commit()
+    finally:
+        con.close()
+    try:
+        pr = must(*draft("IN-RBI", mutate(v2pl, "restructure.daysPerMonth", 31), "rbi_npa_staging_probe_dpm"),
+                  "probe daysPerMonth")
+        st, pv = preview("rbi_npa_staging_probe_dpm", pr["version"])
+        got = {by_ref[m["applicationReference"]]: m.get("changes") for m in (pv or {}).get("moved") or []
+               if m["applicationReference"] in by_ref}
+        check("probe 'daysPerMonth 30 -> 31' (restructure 365 days old): only the restructured exposure moves, "
+              "unfloored in force and floored to SUB_STANDARD / STAGE_2 under the probe",
+              st == 200 and got == {"R": {"stage": {"inForce": "STAGE_1", "candidate": "STAGE_2"},
+                                          "iracClass": {"inForce": "STANDARD", "candidate": "SUB_STANDARD"}}},
+              f"{st} {got}")
+    finally:
+        con = sqlite3.connect(ddb, timeout=30)
+        try:
+            con.execute("update collections_cases set restructured_at = ? where id = ?", (dated, case_id))
+            con.commit()
+        finally:
+            con.close()
+    st, pv = preview("rbi_npa_staging_probe_dpm", pr["version"])
+    check("...and with the restructure date restored the same probe moves nothing (both sides floored)",
+          st == 200 and pv.get("movedCount") == 0, f"{st} {str(pv)[:300]}")
     st2, a5 = active("IN-RBI")
     check("...and no probe moved the pack in force (v2)", a5.get("version") == 2, str(a5.get("version")))
 
@@ -544,8 +728,8 @@ def run(stack):
     must(*sign(v3["id"], "policy", POLICY), "v3 policy")
     st, pv3 = preview("rbi_npa_staging_v3", v3["version"])
     check("with more booked exposures than the cap the preview says truncated, with in-scope and evaluated counts",
-          st == 200 and pv3.get("truncated") is True and pv3.get("exposuresInScope") == len(IN_DPD) + 1
-          and pv3.get("exposuresEvaluated") == len(IN_DPD), f"{st} {str(pv3)[:300]}")
+          st == 200 and pv3.get("truncated") is True and pv3.get("exposuresInScope") == N_IN + 1
+          and pv3.get("exposuresEvaluated") == N_IN, f"{st} {str(pv3)[:300]}")
     st, b = ack(v3["id"])
     check("its acknowledgement is 409 PREVIEW_TRUNCATED, nothing recorded", st == 409 and "PREVIEW_TRUNCATED" in str(b),
           f"{st} {str(b)[:300]}")
@@ -619,6 +803,52 @@ def book(jur, name, i, dpd, grade):
     return ref
 
 
+def restructure(ref):
+    """A RESTRUCTURED collections case on the deal's facility, dated now (the floor reads only the case's status and
+    restructure date, as e2e_india_rbi does)."""
+    st = STACK
+    orig, dec, por = st.url("origination"), st.url("decision"), st.url("portfolio")
+    facs = must(*H.call(orig, "GET", f"/api/applications/{ref}/facilities"), f"facilities {ref}")
+    case = must(*H.call(dec, "POST", f"/api/collections/{ref}/open",
+                        {"facilityRef": facs[0]["reference"], "daysPastDue": 95, "overdueAmount": 5_000_000},
+                        actor="collections.ops"), f"collections case {ref}")
+    must(*H.call(dec, "POST", f"/api/collections/{case['id']}/restructure/propose",
+                 {"newTenorMonths": 84, "reason": "e2e NPA staging: stretch the tenor"}, actor="collections.ops"),
+         f"restructure proposal {ref}")
+    done = must(*H.call(dec, "POST", f"/api/collections/{case['id']}/restructure/applied", {},
+                        actor="collections.ops"), f"restructure applied {ref}")
+    _, ex = H.call(por, "GET", f"/api/portfolio/exposures/{ref}")
+    if done.get("status") != "RESTRUCTURED" or not done.get("restructuredAt") or (ex or {}).get("daysPastDue") != 0:
+        check(f"[setup] {ref} restructured at 0 DPD", False, f"{str(done)[:300]} {str(ex)[:200]}")
+        raise Abort("restructure")
+
+
+def downgrade(ref, notches):
+    """Override the rating of record `notches` below the grade it was booked at and re-book at 0 DPD: the booking keeps
+    its origination grade. The target must not be a SICR grade, so the notch rule alone decides the stage."""
+    st = STACK
+    risk, por = st.url("risk"), st.url("portfolio")
+    _, ex0 = H.call(por, "GET", f"/api/portfolio/exposures/{ref}")
+    booked = (ex0 or {}).get("finalGrade")
+    i = LADDER.index(booked) if booked in LADDER else 99
+    if i + notches > LADDER.index("B"):
+        check(f"[setup] {ref} booked at {booked}: {notches} notches below it is not a SICR-free grade", False, "")
+        raise Abort("downgrade")
+    grade = LADDER[i + notches]
+    must(*H.call(risk, "POST", f"/api/risk/{ref}/rating/override",
+                 {"proposedGrade": grade, "reasonCode": "SECTOR_OUTLOOK", "note": f"e2e NPA notch {booked} -> {grade}",
+                  "role": "CREDIT_COMMITTEE"}, actor="credit.committee"), f"override {ref} -> {grade}")
+    must(*H.call(risk, "POST", f"/api/risk/{ref}/rating/confirm", actor="cro"), f"override confirm {ref}")
+    must(*H.call(por, "POST", f"/api/portfolio/exposures/{ref}/register", {"daysPastDue": 0}, actor="credit.ops"),
+         f"re-book {ref}")
+    _, ex = H.call(por, "GET", f"/api/portfolio/exposures/{ref}")
+    if (ex or {}).get("finalGrade") != grade or (ex or {}).get("originationGrade") != booked \
+            or (ex or {}).get("daysPastDue") != 0:
+        check(f"[setup] {ref} booked {booked}, now {grade} at 0 DPD", False, str(ex)[:300])
+        raise Abort("downgrade")
+    return booked, grade
+
+
 STACK = None
 
 
@@ -626,7 +856,7 @@ def main():
     global STACK
     print(f"== {NAME}: private stack ==")
     stack = H.Stack(["counterparty", "origination", "risk", "decision", "portfolio", "limit"], {}, "npa-staging",
-                    per_service_env={"portfolio": {"HELIX_PORTFOLIO_STAGING_PREVIEW_MAX_EXPOSURES": str(len(IN_DPD))}})
+                    per_service_env={"portfolio": {"HELIX_PORTFOLIO_STAGING_PREVIEW_MAX_EXPOSURES": str(N_IN)}})
     STACK = stack
     try:
         stack.start()
