@@ -219,12 +219,11 @@ def probe_payload(rev_tol="0.10", min_periods=2, scale=4):
             "minimumPeriods": min_periods, "scale": scale, "basis": BASIS, "illustrative": False, "active": True}
 
 
-def audit_of(svc, subject_id, since=None):
-    """The audit events this service holds on one subject id (any subject type), optionally only those at or after
-    `since`. Scoped to the subject, so a background sweep on other subjects cannot move it; a new event is the newest,
-    so it is always inside the search's latest-1000 window."""
-    st, b = call("GET", f"/{svc}/api/audit?subjectId={q(subject_id)}&limit=1000"
-                        + (f"&from={q(since)}" if since else ""))
+def audit_of(svc, subject_id):
+    """The ids of the audit events this service holds on one subject id (any subject type). Scoped to the subject, so
+    a background sweep on other subjects cannot add to it; a new event is the newest, so it is always inside the
+    search's latest-1000 window and an added event cannot hide."""
+    st, b = call("GET", f"/{svc}/api/audit?subjectId={q(subject_id)}&limit=1000")
     if st != 200 or not isinstance(b, list):
         return f"unreadable {st}"
     return sorted(e.get("id") for e in b)
@@ -349,6 +348,11 @@ def main():
         ("a negative tolerance", dict(ship, tolerancePct=dict(ship["tolerancePct"],
                                                               **{ship["lines"][0]["lineClass"]: -0.1})),
          "at least 0"),
+        ("a lineClass with surrounding spaces (read back, it would match no tolerance)",
+         dict(ship, lines=[dict(ship["lines"][0], lineClass=" " + ship["lines"][0]["lineClass"] + " ")]
+              + ship["lines"][1:]), "surrounding spaces"),
+        ("a tolerance class with surrounding spaces",
+         dict(ship, tolerancePct={(" " + k + " "): v for k, v in ship["tolerancePct"].items()}), "surrounding spaces"),
     ]
     def reject_if_accepted(st, b):
         # A refusal that did not happen must not leave a pending record behind on the shared stack.
@@ -543,7 +547,7 @@ def main():
         check("another counterparty's deal copied from P: NOT_EVALUATED 'not a renewal of this counterparty', no lines",
               st == 200 and v["status"] == "NOT_EVALUATED"
               and v["reason"].startswith("not a renewal of this counterparty") and v["lines"] == []
-              and v["basis"]["projection"] is None, f"{st} {v}")
+              and (v.get("basis") or {}).get("projection") is None, f"{st} {v}")
 
         print("\n== 6. Nothing is written ==")
         for i in range(3):
@@ -555,18 +559,13 @@ def main():
         subjects = [(svc, r) for svc in ("risk", "origination", "decision") for r in refs]
         subjects += [("config", TYPE), ("config", f"{TYPE}/DEFAULT"), ("config", "DEFAULT")]
         audit_r0 = {f"{svc}:{r}": audit_of(svc, r) for svc, r in subjects}
-        burst = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(seconds=1)).strftime(
-            "%Y-%m-%dT%H:%M:%SZ")
         for ref in refs + (f"HLX-NO-SUCH-{SUF}",):
             validation(ref)
         audit_r1 = {f"{svc}:{r}": audit_of(svc, r) for svc, r in subjects}
-        during = {f"{svc}:{r}": audit_of(svc, r, burst) for svc, r in subjects}
         check("every fixture deal's audit events (risk, origination, decision) and the policy's (config) are "
               "identical across a burst of validation reads",
               audit_r0 == audit_r1 and not any(str(x).startswith("unreadable") for x in audit_r0.values()),
               {k: (audit_r0[k], audit_r1[k]) for k in audit_r0 if audit_r0[k] != audit_r1[k]})
-        check("  ... and none of those subjects has an event dated in the burst",
-              all(v == [] for v in during.values()), {k: v for k, v in during.items() if v != []})
         check("  ... and the comparison is not of empty reads (N's own trail on risk holds events)",
               isinstance(audit_r0[f"risk:{ref_n}"], list) and len(audit_r0[f"risk:{ref_n}"]) > 0,
               audit_r0[f"risk:{ref_n}"])

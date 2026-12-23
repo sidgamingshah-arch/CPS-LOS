@@ -35,8 +35,9 @@ const fin = (rev) => {
 const period = (label, vals, end) => ({ label, gaap: "IND_AS", currency: "INR", periodEnd: end,
   lines: Object.fromEntries(Object.entries(vals).map(([k, v]) => [k, { value: v, sourceDocument: `pvui_${SUF}.pdf`, sourcePage: "P1", coordinates: "t1", confidence: 0.97 }])) });
 
-async function newDeal(tag) {
-  const cp = await api("POST", "/counterparty/api/counterparties", {
+// A renewal is the same obligor's next deal: N is opened on P's counterparty (the read compares nothing else).
+async function newDeal(tag, sameCp) {
+  const cp = sameCp ?? await api("POST", "/counterparty/api/counterparties", {
     legalName: `ProjVal UI ${tag} ${SUF} Ltd`, legalForm: "PUBLIC_LTD", registrationNo: `PVU${tag}${SUF}`, jurisdiction: "IN-RBI",
     segment: "MID_CORPORATE", sector: "MANUFACTURING", country: "IN", listedEntity: true, regulatedFi: false, pep: false,
     adverseMedia: false, highRiskJurisdiction: false, complexOwnership: false });
@@ -44,8 +45,10 @@ async function newDeal(tag) {
     counterpartyId: cp.id, counterpartyRef: cp.reference, counterpartyName: cp.legalName, jurisdiction: "IN-RBI",
     segment: "MID_CORPORATE", facilityType: "TERM_LOAN", requestedAmount: 72000000, currency: "INR", tenorMonths: 48,
     purpose: `Projection validation UI ${tag}`, collateralType: "PROPERTY", collateralValue: 108000000, secured: true });
+  CPS[a.reference] = cp;
   return a.reference;
 }
+const CPS = {};
 
 // ---- 1. fixture
 const P = await newDeal("P");
@@ -54,7 +57,7 @@ await api("POST", `/origination/api/applications/${P}/spread/confirm`, undefined
 await api("POST", `/origination/api/applications/${P}/structure`, { structureType: "SINGLE" });
 await api("GET", `/risk/api/risk/${P}/projection`, undefined, "analyst.user");
 await api("POST", `/risk/api/risk/${P}/projection/confirm`, undefined, "credit.officer");
-const N = await newDeal("N");
+const N = await newDeal("N", CPS[P]);
 await api("POST", `/origination/api/applications/${N}/structure/copy-from/${P}`, {});
 await api("POST", `/origination/api/applications/${N}/spread`, { periods: [period("FY2026", fin(924e6), "2026-03-31")] }, "analyst.user");
 await api("POST", `/origination/api/applications/${N}/spread/confirm`, undefined, "credit.officer");
