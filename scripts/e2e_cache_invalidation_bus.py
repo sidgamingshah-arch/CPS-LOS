@@ -294,8 +294,15 @@ try:
     approve(CFG, "AI_GOVERNANCE", "covenant-intel", {"enabled": False, "description": "switched off by the cache-bus e2e"})
     approve(CFG, "EMAIL_TEMPLATE", tpl, {"subject": "Bus probe", "body": "Bus probe {{reference}}",
                                          "stage": f"BUS_STAGE_{SUF}"})
+    applied_p = dict(bus(B)["applied"])
     for path in ("/api/governance/ai/cache/invalidate", "/api/notifications/template-cache/invalidate"):
         call(A, "POST", path)
+    # Wait for B to APPLY both notices (a notice inside the 1 s coalescing window is applied on its trailing edge): a
+    # drop landing after the warm reads below would leave B nothing to serve, which is not what this section tests.
+    check("B applied both notices (its drops are done before it is warmed)", bool(wait_for(
+        lambda: all(bus(B)["applied"].get(c, 0) > applied_p.get(c, 0) for c in ("ai-governance",
+                                                                              "notification-templates")),
+        timeout=10)), f"{applied_p} -> {bus(B)['applied']}")
     check("B refuses covenant-intel after the governed switch-off (403, disabled)",
           bool(wait_for(lambda: capability_refused(extract_covenants(B)), timeout=10)), str(extract_covenants(B)))
     check("B holds the stage-bound probe template", bool(wait_for(lambda: stage_bound(B, tpl), timeout=10)))
