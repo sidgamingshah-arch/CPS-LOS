@@ -80,9 +80,32 @@ REPAID), **A3** (settlement quote, SETTLEMENT amendment, closure SETTLED), **A4*
   - `AMENDMENT_PENDING` (a servicing amendment is open).
   - On confirm: `SCHEDULE_NOT_LATEST_DRAFT`; `SCHEDULE_INPUTS_MOVED` (the ledger or rate moved since the proposal);
     `SCHEDULE_DECIDED_BY_AMENDMENT` (an amendment's version is decided by its amendment).
-  - `FACILITY_CLOSED` / `FACILITY_CLOSURE_PENDING`.
-- **Gates.** X-Actor is 400 when absent. A SERVICE / AI principal is 403 naming its kind. Maker = checker is 403.
+  - `FACILITY_CLOSED` / `FACILITY_CLOSURE_PENDING`, checked under the `facility-servicing` lock inside the propose AND
+    the confirm transaction (a DRAFT cut before a closure request is never activated on a closing facility).
+- **Date bounds** (`ServicingScheduleService.requireBounds`, at propose and again at confirm on that day's facts). An
+  ORIGINAL version states a schedule; it never defers one — a later instalment is a DEFERRAL / POSTPONEMENT, a
+  servicing amendment routed by DoA:
+  - `SCHEDULE_FIRST_DUE_TOO_LATE`: the first instalment more than one period (MONTHLY 1, QUARTERLY 3 months) after
+    today (UTC);
+  - `SCHEDULE_PAST_MATURITY`: the last instalment after the facility's maturity = the first RELEASED drawdown's date +
+    the facility of record's tenor (`SCHEDULE_MATURITY_NOT_STATED` when no released drawdown states its date). With
+    the first bound and the tenor check this is reached at propose only when the first release is in the past; at
+    confirm it also catches a facility tenor cut by an approved amendment after the DRAFT was proposed;
+  - `SCHEDULE_RECUT_DEFERS`, over an ACTIVE version: a longer period; a first instalment after the record's next
+    instalment due on or after today; or, on today or any due date from today of either schedule, more principal
+    left scheduled than the record leaves (the record's balance plus the principal released since the record's ORIGINAL
+    version was proposed, so a re-cut after a new tranche is allowed). An EQUAL_PRINCIPAL re-cut of an EMI passes; a
+    BULLET, a longer moratorium or a QUARTERLY over a MONTHLY does not.
+- **Gates.** X-Actor is 400 when absent. A SERVICE / AI principal is 403 naming its kind. Maker = checker is 403,
+  compared by `ActorIdentity.same` (trimmed, case-insensitive), so the proposer in another letter case is refused too.
   Under the `facility-servicing` lock, at most one ACTIVE version per facility (partial unique index).
+- **Servicing status** `GET /{ref}`, per facility: `servicingStatus` is CLOSED / CLOSURE_REQUESTED from the facility
+  closure of record; with none, `LIMIT_CANCELLED` when the facility's limit line is CLOSED (a person's limit
+  cancellation, `limitCancellationRef` the line's closure ref), else OPEN. `limitStatus` is the line's status (read
+  fail-soft for this read-only view: no line is `NO_LIMIT_NODE`; an outage is `NOT_STATED` with `limitStatusReason`,
+  and the status then rests on the closure of record alone). The Servicing card shows the closure reason beside a
+  CLOSED chip and the cancellation reference beside LIMIT_CANCELLED, and treats both, and CLOSURE_REQUESTED, as
+  closing (no proposal offered).
 
 ## Limit cancellation (limit-service)
 
@@ -111,7 +134,13 @@ REPAID), **A3** (settlement quote, SETTLEMENT amendment, closure SETTLED), **A4*
   - a single-node freeze / unfreeze;
   - extend;
   - resync;
+  - a sub-limit added under the line or under any line below a CLOSED ancestor (`addChild`, naming the line and its
+    cancellation; nothing written);
   - the application-level freeze / unfreeze already skipped CLOSED lines.
+- **Locks.** Every write takes its ENG-04 keys from scalar projections (`LimitNodeRepository.idOfFacility`,
+  `rootIdOfFacility`) in one `KeyedLock.lockAll` as the first statement of its transaction, and reads the facility's
+  nodes only after it: a node read before the lock would be handed back stale by the persistence context and saved
+  over a concurrent UTILISE (`e2e_limit_ledger_partition` g).
 - **The book.** A CLOSED line leaves the exposure-norm book and the EOD batch.
 
 ## Facility closure (decision-service)
@@ -129,6 +158,8 @@ REPAID), **A3** (settlement quote, SETTLEMENT amendment, closure SETTLED), **A4*
 | `MER_ITEMS_OPEN` | a DOCUMENT / CONDITION item OPEN / SUBMITTED / OVERDUE / ESCALATED (recurring RENEWAL items are listed, not blocking) |
 | `AMENDMENT_PENDING` | a PROPOSED amendment on the facility |
 | `COLLECTIONS_OPEN` | a collections case OPEN or LEGAL on the facility |
+| `RESTRUCTURE_LINKED` / `RESTRUCTURE_NOT_DECIDED` | see Restructure linkage |
+| `RESTRUCTURE_TAKEOUT_MISSING` | the take-out facility the ACTIVE link names is no longer on the restructuring deal |
 
 - **Request** `POST …/facilities/{fac}/closure {reason: REPAID, note?}` (`facility-closure-request`: LOAN_OPS /
   CREDIT_OPS / CAD_OPS):
@@ -148,7 +179,11 @@ REPAID), **A3** (settlement quote, SETTLEMENT amendment, closure SETTLED), **A4*
   2. the limit is cancelled through the SERVICE door, naming both persons;
   3. under the lock, the closure is stored APPROVED with the cancellation ref and the checks.
   A retry finds the same cancellation by its closure ref.
-- **Reject** `POST …/closures/{id}/reject {reason}`.
+- **Reject** `POST …/closures/{id}/reject {reason}`. Under the same decide lock, and before its transaction, it reads
+  limit-service's cancellations of the deal strictly (an outage is 502): a CANCELLED cancellation whose source is this
+  closure (an approval whose limit cancellation committed but whose APPROVED did not) makes the reject 409
+  `CLOSURE_LIMIT_ALREADY_CANCELLED` naming it — the approval is re-run instead, and completes on the same
+  cancellation. A person's earlier cancellation of the line does not block a reject.
 - **Notice.** An APPROVED REPAID or SETTLED closure records one `LIFECYCLE_SETTLED` notice (dedupe `closure:<id>`, in the
   approval's transaction, delivered after commit). Its vars are the reference, facility, closure ref, reason and a
   customer-safe sentence ("settled and closed on …" / "repaid in full and closed on …") — no amount, currency or
@@ -170,8 +205,11 @@ REPAID), **A3** (settlement quote, SETTLEMENT amendment, closure SETTLED), **A4*
 - It needs the ACTIVE schedule of record (409 `SCHEDULE_OF_RECORD_REQUIRED`) and one currency. Nothing owed is 409
   `NOTHING_OUTSTANDING`.
 - A date on or after the next due date is 409 `SETTLEMENT_DATE_PAST_DUE_DATE` (the instalment falls due first).
-- A ledger behind its schedule (outstanding above the scheduled balance, or confirmed interest below the interest due)
-  is 409 `SETTLEMENT_ARREARS_NOT_STATED`: Helix holds no arrears figure, so it quotes none.
+- A ledger behind its schedule is 409 `SETTLEMENT_ARREARS_NOT_STATED`: Helix holds no arrears figure, so it quotes
+  none. Behind means the outstanding above the scheduled balance, or the interest CONFIRMED on repayments value-dated
+  after the schedule's `interestFrom` below the schedule's interest due by the settlement date. Like with like: interest
+  paid before the schedule of record, or under a superseded version, never masks an unpaid instalment (a repayment with
+  no value date is not counted).
 - **Figures** (`settlement-quote/1`, BigDecimal, HALF_UP to minor units):
   - principal = the outstanding principal;
   - accrued interest = principal × the schedule's rate × days / `dayCountBasis`, from the later of the schedule's
@@ -180,8 +218,9 @@ REPAID), **A3** (settlement quote, SETTLEMENT amendment, closure SETTLED), **A4*
 - The row `SQ-<id>` pins the schedule version, policy version, price of record, rate source, engine and the ledger
   fingerprint; it is append-only. A quote is valid to the end of its settlement date.
 - `GET …/settlement-quotes`, `GET /decision/api/servicing/settlement-quotes/{id}`, `…/{id}/replay` (recompute;
-  `inputsMoved` true / false; writes nothing) and `…/{id}/print` (X-Actor; nonce CSP first; headed SETTLEMENT QUOTE —
-  FOR <date>, NOT A CLOSURE; audited `SETTLEMENT_QUOTE_RENDERED`).
+  `inputsMoved` true / false; writes nothing) and `…/{id}/print` (X-Actor; a person — a SERVICE / AI principal is 403,
+  since the render is audited HUMAN; nonce CSP first; headed SETTLEMENT QUOTE — FOR <date>, NOT A CLOSURE; audited
+  `SETTLEMENT_QUOTE_RENDERED`).
 
 ## Servicing amendments (decision V99.8.273)
 
@@ -245,8 +284,12 @@ repaid by an ordinary repayment, and the old facility closes only on the new dea
   on either side is 404. 409 refusals: `RESTRUCTURE_SELF` (a facility of the deal itself),
   `RESTRUCTURE_COUNTERPARTY_MISMATCH`, `RESTRUCTURE_SOURCE_NOT_SANCTIONED` (the facility taken out is not on an
   APPROVED / CONDITIONALLY_APPROVED / DISBURSED deal), `STRUCTURE_LOCKED` (the restructuring deal is past PRICING, by
-  origination's own structure lock) and `RESTRUCTURE_ALREADY_LINKED`. `KeyedLock("restructure-link",
-  "<closesRef>/<closesFacility>")` first; `ux_restructure_link_active` on both lines.
+  origination's own structure lock) and `RESTRUCTURE_ALREADY_LINKED`. `KeyedLock.lockAll("restructure-link",
+  ["<closesRef>/<closesFacility>", "takeout/<ref>/<fac>"])` first, then the take-out facility is re-read under it;
+  `ux_restructure_link_active` on both lines.
+- **The take-out facility stays.** Removing a facility that an ACTIVE link names on either side is 409
+  `RESTRUCTURE_LINKED_FACILITY` naming the link (withdraw it first). The removal takes the same
+  `restructure-link / takeout/<ref>/<fac>` key first in its transaction, so a link and a removal never interleave.
 - **Withdraw** `POST /origination/api/restructure-links/{id}/withdraw {reason}`: the restructuring deal's structure must
   be open; only an ACTIVE link.
 - **Reads** `GET /origination/api/applications/{ref}/restructure-links` (links on either side) and
@@ -265,9 +308,10 @@ repaid by an ordinary repayment, and the old facility closes only on the new dea
 - **Quote expiry** is asserted only by its rule (valid to the end of its settlement date); no suite drives the clock.
 - **Capitalised interest and floating rates.** A DEFERRAL keeps the original principal plan (it does not re-level an
   EMI) and never capitalises interest; a floating schedule is not re-cut on a rate reset.
-- **A5's link UI.** Creating and withdrawing a link has no screen yet (API only); the Servicing card shows the link and
-  offers *Request closure (restructured)*. Follow-up: a *Restructure* fold on the new deal's facility (pick the
-  counterparty's sanctioned facility; `POST …/restructure-links`; withdraw), with `servicing_ui` assertions.
+- **A5's link UI.** Creating and withdrawing a link has no screen yet; the Servicing card shows the link and offers
+  *Request closure (restructured)*. The client calls are in `api.ts`'s `servicing` namespace (`restructureLinks`,
+  `createRestructureLink`, `withdrawRestructureLink`). Follow-up: a *Restructure* fold on the new deal's facility (pick
+  the counterparty's sanctioned facility, link, withdraw), with `servicing_ui` assertions.
 - **A declined restructure.** Its link cannot be withdrawn (the declined deal's structure is locked), so the facility it
   named cannot close as REPAID either. Open question: should a link to a DECLINED / WITHDRAWN deal lapse, or be
   withdrawable by a person?
