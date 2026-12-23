@@ -168,6 +168,8 @@ export_runtime() {
   # offline unless configured otherwise, explicitly
   export CAM_LLM_PROVIDER="${CAM_LLM_PROVIDER:-mock}"
   export CAM_GENAI_EMBED_PROVIDER="${CAM_GENAI_EMBED_PROVIDER:-mock}"
+  # the hosts the settings API may point a model / embedding endpoint at (exact hosts; loopback unless listed)
+  export CAM_LLM_EGRESS_ALLOWED_HOSTS="${CAM_LLM_EGRESS_ALLOWED_HOSTS:-localhost,127.0.0.1,::1}"
   export CAM_RETRIEVAL_DEMO_CLEAR_ALL="${CAM_RETRIEVAL_DEMO_CLEAR_ALL:-false}"
   export CAM_OCR_ENABLED="${CAM_OCR_ENABLED:-false}"
   export CAM_AV_ICAP_ENABLED="${CAM_AV_ICAP_ENABLED:-false}"
