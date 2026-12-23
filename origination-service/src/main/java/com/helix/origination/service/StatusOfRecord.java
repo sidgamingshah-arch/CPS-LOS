@@ -28,10 +28,10 @@ import java.util.function.Function;
  * else latest row DECIDED REFER                 -> RETURNED; event DECIDED
  * a row whose status / outcome is not known     -> 409 UNRECOGNISED_DECISION (fail closed)
  * binding basis: decidedBy must resolve HUMAN, or be COMMITTEE on a committee row (the marker on any other row
- *    is not a person), or be policy:<code>@<version> on an AUTOMATED DECLINE row (BDB H.3) -> else 409
+ *    is not a person), or be policy:<code>@<version> on an AUTOMATED DECLINE row (H.3) -> else 409
  *    DECIDER_NOT_HUMAN;
  *    a directory that cannot answer -> 502 LIFECYCLE_UNVERIFIABLE
- * an AUTOMATED DECLINE a later row names in supersedesDecisionId (BDB H.4 override / appeal) -> skipped: it is
+ * an AUTOMATED DECLINE a later row names in supersedesDecisionId (H.4 override / appeal) -> skipped: it is
  *    no longer binding, and the human route above it is the decision of record
  * </pre>
  */
@@ -85,7 +85,7 @@ public final class StatusOfRecord {
     public record Derivation(Kind kind, String status, Row basis, String expectedEvent, List<Row> rows,
                              Set<Long> superseded) {
 
-        /** BDB H.4: whether {@code decisionId} is an AUTOMATED decline a person's override / appeal superseded. */
+        /** H.4: whether {@code decisionId} is an AUTOMATED decline a person's override / appeal superseded. */
         public boolean isSuperseded(Long decisionId) {
             return decisionId != null && superseded != null && superseded.contains(decisionId);
         }
@@ -130,14 +130,14 @@ public final class StatusOfRecord {
             }
             rows.add(r);
         }
-        // BDB H.4: an AUTOMATED decline a later row supersedes (a person's override / appeal of it, routed through
+        // H.4: an AUTOMATED decline a later row supersedes (a person's override / appeal of it, routed through
         // the ordinary path) is no longer binding — the human route above it is the decision of record. Only an
         // automated decline can be superseded; a person's binding decision is never lifted this way.
         java.util.Set<Long> superseded = new java.util.HashSet<>();
         for (Row r : rows) {
             if (r.supersedesDecisionId() == null) continue;
             for (Row x : rows) {
-                // BDB week 3: an AUTOMATED approval a person's override superseded is lifted the same way.
+                // Week 3: an AUTOMATED approval a person's override superseded is lifted the same way.
                 if (r.supersedesDecisionId().equals(x.id()) && "AUTOMATED".equalsIgnoreCase(x.decisionMode())
                         && ("DECLINE".equals(x.outcome()) || "APPROVE".equals(x.outcome())
                         || "CONDITIONAL_APPROVE".equals(x.outcome()))) {
@@ -197,7 +197,7 @@ public final class StatusOfRecord {
 
     private static void assertDecidedByAPerson(Row r, Function<String, PrincipalKind> kindOf) {
         String by = r.decidedBy();
-        // BDB H.3: an AUTOMATED row is decided by a dual-signed policy, named "policy:<code>@<version>" — its
+        // H.3: an AUTOMATED row is decided by a dual-signed policy, named "policy:<code>@<version>" — its
         // signers are the persons it is attributed to. Accepted for a DECLINE only (automated approvals are not
         // enabled); the "policy:" marker on any other row names no person and is refused.
         boolean automatedRow = "AUTOMATED".equalsIgnoreCase(r.decisionMode());
@@ -207,7 +207,7 @@ public final class StatusOfRecord {
             if (automatedRow && policyMarker && "DECLINE".equals(r.outcome())
                     && r.decidedByPolicy() != null && !r.decidedByPolicy().isBlank()
                     && r.authorisedBy() != null && !r.authorisedBy().isBlank()) return;
-            // BDB week 3: an AUTOMATED APPROVE / CONDITIONAL_APPROVE only with all three — the policy marker, the policy
+            // Week 3: an AUTOMATED APPROVE / CONDITIONAL_APPROVE only with all three — the policy marker, the policy
             // it names and authorisedBy naming TWO DISTINCT people (the pack's signers).
             if (automatedRow && policyMarker
                     && ("APPROVE".equals(r.outcome()) || "CONDITIONAL_APPROVE".equals(r.outcome()))

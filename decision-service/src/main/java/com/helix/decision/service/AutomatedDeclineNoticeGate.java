@@ -16,7 +16,7 @@ import java.util.Locale;
 import java.util.Map;
 
 /**
- * BDB H.4 (conservative default, an open owner question): the applicant's notice of an AUTOMATED decline is HELD until
+ * H.4 (conservative default, an open owner question): the applicant's notice of an AUTOMATED decline is HELD until
  * a named person releases it ({@code POST /api/decisions/{ref}/auto/release-notice}, person-only, never a signer of the
  * pack). Governed on the route: NOTIFICATION_ROUTE {@code LIFECYCLE_DECLINED.payload.holdApplicantWhenAutomated}
  * (absent = true). The internal notice is never held; a person's decline is never held. A route that cannot be read
@@ -24,7 +24,7 @@ import java.util.Map;
  *
  * <p>Review a-backend #4: whatever a release recorded earlier says, the legs stay HELD while people have taken the
  * decline over or are taking it over — a later decision supersedes it (an override's or an appeal's route), or an
- * override / appeal of it is OPEN or ROUTED, or (BDB week 3, review b-r2-2) people hold the case in a round routed
+ * override / appeal of it is OPEN or ROUTED, or (week 3, review b-r2-2) people hold the case in a round routed
  * after it (pending, or sent back) while it is still the decision of record. A release is checked against those when
  * it is made, but a delivery that was still retrying acts on it later, so they are checked again here, at every
  * delivery attempt. A superseded decline's
@@ -37,7 +37,7 @@ public class AutomatedDeclineNoticeGate implements ApplicantNoticeGate {
     public static final String FLAG = "holdApplicantWhenAutomated";
 
     /**
-     * BDB week 3, lane b — THE hold predicate (lane a's channel status reads it, so a channel never shows APPROVED while
+     * Week 3, lane b — THE hold predicate (lane a's channel status reads it, so a channel never shows APPROVED while
      * the applicant's notice is held): an AUTOMATED decision whose outcome is DECLINE, APPROVE or CONDITIONAL_APPROVE,
      * with the route flag not FALSE (null = absent = hold). The full verdict is {@link #applicantHoldReason}.
      */
@@ -82,7 +82,7 @@ public class AutomatedDeclineNoticeGate implements ApplicantNoticeGate {
     }
 
     /**
-     * BDB week 3, lane b — the full verdict for one credit decision: the reason {@link #holdReason} would give its
+     * Week 3, lane b — the full verdict for one credit decision: the reason {@link #holdReason} would give its
      * decided notice's applicant leg, or null when that leg is not held. It combines {@link #holdsApplicantLeg}, the
      * under-review state, the release record and the route flag, read for the decision's own event type and — review
      * b-governance-3 — the jurisdiction of the decision's OWN decided notice row (dedupe {@code decision:<id>}), the very
@@ -156,7 +156,7 @@ public class AutomatedDeclineNoticeGate implements ApplicantNoticeGate {
 
     /**
      * Why the decline is in people's hands (local reads; null when it is not): superseded by a later decision of the
-     * application — or, BDB week 3, taken off record by a later binding decision of it ({@link #laterDecision}) — or
+     * application — or, week 3, taken off record by a later binding decision of it ({@link #laterDecision}) — or
      * under people's review: a person's round routed after it is pending or sent the case back ({@link #peoplesRound}),
      * or an override / appeal of it is OPEN or ROUTED. {@code reference} is the notice's subject — the
      * decision's application reference — which narrows the supersession read to the indexed column. Also read by the
@@ -191,7 +191,7 @@ public class AutomatedDeclineNoticeGate implements ApplicantNoticeGate {
     }
 
     /**
-     * BDB week 3 (review b-correctness-1, b-r2-2): the decision that took automated decision {@code decisionId} out of
+     * Week 3 (review b-correctness-1, b-r2-2): the decision that took automated decision {@code decisionId} out of
      * the record, or null while it is still the decision of record. Read the way origination derives the status of
      * record ({@code StatusOfRecord}) and the lane reads a standing approval: a row naming it in
      * {@code supersedesDecisionId} (an override's or an appeal's route) is found first; otherwise the first later

@@ -189,7 +189,7 @@ Every affected suite was re-run after the fixes: the whole regression (run 2) an
 
 Add after the "automated decision lane declines only" bullet:
 
-- **The automated lane has a kill switch, a QA sample and a drift alert, all deterministic** (BDB H.5, config V2.160,
+- **The automated lane has a kill switch, a QA sample and a drift alert, all deterministic** (H.5, config V2.160,
   decision V99.8.160).
   - **The switch.** `AUTO_DECISION_CONTROL` (scope ALL / PACK / SCHEME; it absorbed `AUTO_DECISION_SUSPENSION`, now
     refused) is written ONLY through decision-service `/api/auto-decision/control`. The generic master submit / bulk /

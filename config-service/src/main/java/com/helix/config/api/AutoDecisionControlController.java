@@ -14,7 +14,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * BDB H.5 — the AUTO_DECISION_CONTROL store. Reads are open (the routing reads the ACTIVE records through the ordinary
+ * H.5 — the AUTO_DECISION_CONTROL store. Reads are open (the routing reads the ACTIVE records through the ordinary
  * {@code GET /api/masters/AUTO_DECISION_CONTROL}); every write is SERVICE-only, from decision-service's kill switch
  * ({@code /api/auto-decision/control}), naming the person in {@code onBehalfOf}.
  */

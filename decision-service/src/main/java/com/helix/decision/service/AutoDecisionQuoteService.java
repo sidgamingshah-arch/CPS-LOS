@@ -44,7 +44,7 @@ import java.util.TreeMap;
 import java.util.regex.Pattern;
 
 /**
- * BDB week 3, lane b (H.7) — the INDICATIVE quote of the automated decision lane: what the policy in force would say on
+ * Week 3, lane b (H.7) — the INDICATIVE quote of the automated decision lane: what the policy in force would say on
  * figures a person enters before any deal exists. Deterministic, recorded, and never a decision.
  *
  * <ul>

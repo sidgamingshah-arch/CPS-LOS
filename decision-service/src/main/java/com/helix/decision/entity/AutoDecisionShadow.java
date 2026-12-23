@@ -19,7 +19,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * A SHADOW-mode record (BDB H.3): what the automated policy WOULD have decided on a deal that was routed to
+ * A SHADOW-mode record (H.3): what the automated policy WOULD have decided on a deal that was routed to
  * people as usual. It decides nothing and moves nothing; it is the evidence a bank compares against the human
  * outcome before it lets a policy act. Append-only.
  */

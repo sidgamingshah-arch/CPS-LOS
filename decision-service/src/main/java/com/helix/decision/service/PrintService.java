@@ -178,7 +178,7 @@ public class PrintService {
                 .body(office.body());
     }
 
-    // ------------------------------------------------------------- indicative quote (BDB week 3, H.7)
+    // ------------------------------------------------------------- indicative quote (week 3, H.7)
 
     /**
      * The print page of an INDICATIVE automated-decision quote: headed "INDICATIVE — NOT A CREDIT DECISION, NOT AN
@@ -230,7 +230,7 @@ public class PrintService {
         body.append("</ul>");
     }
 
-    // ------------------------------------------------------------- servicing (BDB week 4, Theme Q)
+    // ------------------------------------------------------------- servicing (week 4, Theme Q)
 
     /**
      * The print page of a repayment SIMULATION: headed "REPAYMENT SIMULATION — NOT A SCHEDULE OF RECORD, NOT AN OFFER",

@@ -18,7 +18,7 @@ import java.time.Instant;
 import java.util.Map;
 
 /**
- * BDB H.4: a person's reversal of an AUTOMATED decline — an OVERRIDE (a person holding the authority the case routes
+ * H.4: a person's reversal of an AUTOMATED decline — an OVERRIDE (a person holding the authority the case routes
  * to, within the policy's override window) or an APPEAL (the RM of record, within the appeal window). It records the
  * request and the DoA evaluated at the time; the case is then routed to people through the ordinary route (and, for an
  * override on a single-signatory tier, decided through the ordinary decide), on a NEW credit-decision row that names

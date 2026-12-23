@@ -108,7 +108,7 @@ public class CadService {
     private LifecycleOutbox lifecycleOutbox;
 
     /**
-     * BDB week 3 (review b-correctness-3): the credit-route lock, taken around {@link #initiate}'s persist. An override
+     * Week 3 (review b-correctness-3): the credit-route lock, taken around {@link #initiate}'s persist. An override
      * of an automated approval holds it from its "no CAD case yet" check to its route, so a case is either written
      * before that check (the override is then 409 AUTO_APPROVAL_IN_CAD) or after the override's act (and is opened for
      * the decision that act left). Lazy: DecisionService is not a construction-time dependency of this service.

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Theme Q A5 (BDB week 4, lane a): restructure linkage — e2e through the gateway.
+Theme Q A5 (week 4, lane a): restructure linkage — e2e through the gateway.
 
 A restructure is a take-out by a new, separately decided deal: a facility of the new deal names the facility of record
 it takes out; the old facility closes only as RESTRUCTURED, only once the new deal is decided, and only with its balance

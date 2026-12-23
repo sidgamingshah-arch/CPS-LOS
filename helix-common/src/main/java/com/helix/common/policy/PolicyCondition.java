@@ -10,7 +10,7 @@ import java.util.Set;
 
 /**
  * One governed test of ONE fact against a stated value — the condition shape shared by
- * ELIGIBILITY_POLICY and AUTO_DECISION_POLICY rules (BDB lane A).
+ * ELIGIBILITY_POLICY and AUTO_DECISION_POLICY rules (lane A).
  *
  * <pre>{ "fact": "requestedAmount", "op": "LTE", "value": 5000000 }
  * { "fact": "facilityType",    "op": "IN",  "values": ["TERM_LOAN", "WORKING_CAPITAL"] }

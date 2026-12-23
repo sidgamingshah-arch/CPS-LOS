@@ -171,7 +171,7 @@ public class NoticeMasterReader {
     }
 
     /**
-     * BDB H.4: a boolean flag of the event's NOTIFICATION_ROUTE payload (the jurisdiction's record, else the default
+     * H.4: a boolean flag of the event's NOTIFICATION_ROUTE payload (the jurisdiction's record, else the default
      * one): TRUE / FALSE when the record states it, {@code whenAbsent} when no record or no such key, and null when the
      * master cannot be read (the caller retries).
      */

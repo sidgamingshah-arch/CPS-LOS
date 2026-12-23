@@ -75,7 +75,7 @@
 
     <build>
         <finalName>decision-service</finalName>
-        <!-- Theme O (BDB week 4): the print page of a bilingual document embeds the Arabic face. It is copied into the
+        <!-- Theme O (week 4): the print page of a bilingual document embeds the Arabic face. It is copied into the
              jar at build time from the ONE vendored file under frontend/src/assets/fonts (never a second copy in git),
              with the manifest PrintFonts checks each file's sha256 against and the OFL licence. A <resources> block
              REPLACES Maven's default, so src/main/resources (migrations, application.yml) is re-declared first. -->

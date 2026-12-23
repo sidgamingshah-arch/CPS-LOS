@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-BDB H.7 review fixes (W3 lane a, the channel decision) — the safeguards of a channel's instant decision. Needs the shared
+H.7 review fixes (W3 lane a, the channel decision) — the safeguards of a channel's instant decision. Needs the shared
 stack (gateway :8080, PERMISSIVE, run-all.sh). Reuses e2e_channel_instant_decision's fixtures by import: run-unique API
 clients and policies, the dual-signed AUTO_DECISION_POLICY with one scheme whose decline rule fires on every rated deal
 (SCHEME_D) and one whose rule never fires (SCHEME_R), and deals made ready as a person would. At exit the pack is OFF

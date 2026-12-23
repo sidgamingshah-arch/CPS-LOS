@@ -90,7 +90,7 @@ public class EvidenceService {
         CAD_LIMIT_RELEASED(DECISION_SERVICE, LifecycleRole.LIMIT_SETUP_BOOKING),
         APPLICATION_WITHDRAWN(ORIGINATION_SERVICE, null),
         /**
-         * BDB H.4: a person's override / appeal of an AUTOMATED decline reopens the lifecycle that decline ended
+         * H.4: a person's override / appeal of an AUTOMATED decline reopens the lifecycle that decline ended
          * (evidence {@code reversal:<id>}, re-fetched from decision-service). Only a DECLINED instance whose decline
          * was that automated decision is reopened; the human route that follows is ordinary ROUTED evidence.
          */
@@ -586,7 +586,7 @@ public class EvidenceService {
                 String mode = text(row, "decisionMode");
                 String kind = decidedByKind(row, by);
                 String kindOfEvidence = "DECLINE".equals(outcome) ? "CREDIT_DECISION_DECLINED" : act.name();
-                // BDB week 3: an AUTOMATED approval closes APPROVAL only through this narrow, re-fetched admission
+                // Week 3: an AUTOMATED approval closes APPROVAL only through this narrow, re-fetched admission
                 // (closable): the row states its policy and its two distinct signers, who ride on the evidence as
                 // `maker`. The trail stays SYSTEM, attributed to policy:<code>@<v>.
                 String signers = automatedApprovalSigners(row, outcome);
@@ -644,7 +644,7 @@ public class EvidenceService {
                 }
                 String by = text(rv, "requestedBy");
                 // decisionMode carries the reversal's status: a ROUTE_FAILED reversal never reopens a lifecycle.
-                // BDB week 3: `maker` carries the reversed decision's outcome (DECLINE / APPROVE / CONDITIONAL_APPROVE).
+                // Week 3: `maker` carries the reversed decision's outcome (DECLINE / APPROVE / CONDITIONAL_APPROVE).
                 return new ActEvidence(act, evidenceRef, new Ev(act.name(), evidenceRef, instant(rv, "createdAt"), by,
                         kindName(by), reversedOutcome), "decision:" + declined, status);
             }
@@ -716,7 +716,7 @@ public class EvidenceService {
      * finalisation, never a person.
      */
     private String decidedByKind(JsonNode row, String by) {
-        // BDB H.3: an AUTOMATED decision is decided by a signed policy ("policy:<code>@<version>"), never a person.
+        // H.3: an AUTOMATED decision is decided by a signed policy ("policy:<code>@<version>"), never a person.
         if ("AUTOMATED".equalsIgnoreCase(text(row, "decisionMode")) || (by != null && by.startsWith("policy:"))) {
             return "SYSTEM";
         }
@@ -1441,7 +1441,7 @@ public class EvidenceService {
     }
 
     /**
-     * BDB H.4: reopens a lifecycle an AUTOMATED decline ended, on a person's override / appeal of that decline. The
+     * H.4: reopens a lifecycle an AUTOMATED decline ended, on a person's override / appeal of that decline. The
      * instance goes back to ACTIVE with APPROVAL RE-ARMED at the reversal's time, so a late or repeated delivery of the
      * automated decline's own DECIDED evidence is stale from here on, and the human route that follows enters APPROVAL
      * through its own ROUTED evidence. When the decline had not reached the engine yet (instance still ACTIVE), APPROVAL
@@ -1518,14 +1518,14 @@ public class EvidenceService {
                         && t.getNote().contains(evidenceRef + " "));
     }
 
-    /** BDB week 3: the reversal's evidence names an automated APPROVAL (its {@code maker} is the reversed outcome). */
+    /** Week 3: the reversal's evidence names an automated APPROVAL (its {@code maker} is the reversed outcome). */
     private static boolean approvalReversed(ActEvidence ae) {
         String m = ae.ev() == null ? null : ae.ev().maker();
         return "APPROVE".equals(m) || "CONDITIONAL_APPROVE".equals(m);
     }
 
     /**
-     * BDB H.4: the reversal reopened the lifecycle but its human route was then refused, so the automated decline is
+     * H.4: the reversal reopened the lifecycle but its human route was then refused, so the automated decline is
      * still the decision of record: the instance returns to DECLINED (APPROVAL stays re-armed). Applied only while
      * nothing has entered APPROVAL since (a later reversal's route did) — otherwise NOT_APPLICABLE, nothing written.
      * A failed reversal of an automated APPROVAL is {@link #approvalReopenUndone}.
@@ -1574,7 +1574,7 @@ public class EvidenceService {
     }
 
     /**
-     * BDB week 3 (review b-correctness-2): a failed reversal of an automated APPROVAL never declines the lifecycle — the
+     * Week 3 (review b-correctness-2): a failed reversal of an automated APPROVAL never declines the lifecycle — the
      * approval stands. Its {@code AUTO_DECISION_REVERSED} evidence re-armed APPROVAL and every later stage, so that
      * approval's own DECIDED evidence now predates the re-arm and nothing would ever close APPROVAL again: the CAD
      * case opened on the approval would meet a lifecycle stuck before DOCUMENTATION for good. This puts it back,
@@ -1675,11 +1675,11 @@ public class EvidenceService {
         return true;
     }
 
-    /** BDB week 3: the evidence kind of an admitted AUTOMATED approval (see {@link #automatedApprovalSigners}). */
+    /** Week 3: the evidence kind of an admitted AUTOMATED approval (see {@link #automatedApprovalSigners}). */
     static final String AUTOMATED_APPROVAL_EVIDENCE = "CREDIT_DECISION_DECIDED_BY_POLICY";
 
     /**
-     * BDB week 3, lane b — the narrow admission: only the APPROVAL stage, only a DECIDED act re-fetched from decision
+     * Week 3, lane b — the narrow admission: only the APPROVAL stage, only a DECIDED act re-fetched from decision
      * whose row is an AUTOMATED APPROVE / CONDITIONAL_APPROVE stating its policy and two distinct signers. Every other
      * humanGate / autonomy D stage is unchanged (a non-HUMAN act never closes it).
      */

@@ -51,6 +51,18 @@ PLANNED (with the plan), or ACCEPTED (a deliberate design choice, with the reaso
   - Every container runs with `no-new-privileges`.
 - **SEC-04.** `HelixSecurityConfig` opens only `/actuator/health`, `/actuator/health/**` and
   `/actuator/info`.
+  - Follow-up, 2026-12-23. The gateway's actuator exposes only `health,info`. Spring Cloud Gateway's
+    route-administration endpoint is excluded and its access pinned to `none`, so no single setting
+    publishes it.
+  - `PathNormalFormFilter` (a WebFilter, before any route is chosen) refuses a raw path that is not in
+    normal form with 400 `PATH_NOT_NORMAL`, on the module routes and on every route with a `-blocked` twin.
+    A route counts by its id (`-module`, `-blocked`) or by its structure (it strips `X-CPS-Roles`; it
+    answers a `SetStatus`), and `PathNormalFormScopeTest` fails the CI build on a route with only one, or on a route to a
+    new upstream that is not a module route.
+    Before this, `/autoscoring/api//cps/answers` and `/finextract/api/v1%2Fauth/login` slipped past the
+    literal blocks.
+  - An unknown or blank `helix.security.mode` now refuses to boot (`SECURITY_MODE_UNKNOWN`) on the gateway
+    and every service (`e2e_gateway_path_normal_form`).
 - **SEC-05.**
   - A rejected session removes the token key; it no longer writes an empty string.
   - The OIDC flow sends a `nonce` and refuses an ID token that carries a different one.

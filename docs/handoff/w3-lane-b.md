@@ -198,7 +198,7 @@ Smaller choices:
 
 Replace the H.2/H.3 bullet's first sentence, and add one bullet after the H.6 preview bullet:
 
-- **The automated decision lane declines, and approves only under APPROVE_AND_DECLINE** (H.2/H.3, BDB week 3).
+- **The automated decision lane declines, and approves only under APPROVE_AND_DECLINE** (H.2/H.3, week 3).
   - **The pack.** `AUTO_DECISION_POLICY` (validator: OFF / SHADOW / DECLINE_ONLY / APPROVE_AND_DECLINE, closed vocabulary, advisory sources refused) runs inside `DecisionService.initiate` before DoA routing, under the route lock + `KeyedLock("auto-decision", ref)`.
   - **What an approving scheme states.** Every evidence item plus `pricingAccepted` / `noDeviations`, `approveCaps {maxAmount, maxTenorMonths, maxPd, maxAuthority}` (never committee-class), at most 20 `standardConditions`, and `AUTO_APPROVE` in `qaSampleOutcomes`.
   - **Activation.** An APPROVE_AND_DECLINE version activates only when every approving scheme ran in an earlier dual-signed DECLINE_ONLY version of the same line (409 `AUTO_DECISION_ROLLOUT_ORDER`).

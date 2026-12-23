@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Theme Q A2 (BDB week 4, lane a): limit cancellation — e2e through the gateway.
+Theme Q A2 (week 4, lane a): limit cancellation — e2e through the gateway.
 
   1. The person path's gates: X-Actor 400, a reason 400, no role 403, a SERVICE / AI principal 403 naming its kind.
   2. A utilised line is refused 409 LIMIT_UTILISED naming the line, the outstanding amount and its currency; nothing

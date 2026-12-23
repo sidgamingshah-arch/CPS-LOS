@@ -383,8 +383,8 @@ public class ApplicationLifecycleService {
                 && !("DECLINED".equals(cur) && dv.isSuperseded(app.getStatusDecisionId()))
                 && !(("APPROVED".equals(cur) || "CONDITIONALLY_APPROVED".equals(cur)) && "PENDING_APPROVAL".equals(target)
                         && dv.isSuperseded(app.getStatusDecisionId()))) {
-            // BDB H.4: the one exception — the DECLINED status rests on an automated decline a person's override /
-            // appeal superseded, so the human route above it (PENDING_APPROVAL) is the status of record. BDB week 3: the
+            // H.4: the one exception — the DECLINED status rests on an automated decline a person's override /
+            // appeal superseded, so the human route above it (PENDING_APPROVAL) is the status of record. Week 3: the
             // same for APPROVED / CONDITIONALLY_APPROVED resting on an automated approval a person's override superseded.
             throw illegal(app, target, dv);
         }

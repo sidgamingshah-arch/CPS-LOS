@@ -416,7 +416,15 @@ aggregations, the CAP workflow, and emits the canonical outbound feeds to ERM / 
   allowlist (default loopback, any port; no credentials); a NEW request header the UI sends must be added to
   `allowedHeaders`. Only `/actuator/health`, `/actuator/health/**` and `/actuator/info` are open on the services.
   `docker-compose.yml` publishes only the gateway and the UI; `docker-compose.debug.yml` binds the services to
-  loopback.
+  loopback. In both postures `PathNormalFormFilter` (a WebFilter, before any route is chosen) refuses a raw path that is
+  not in normal form (an empty or dot segment, an encoded `/` `\` `.` at any depth, a backslash, a `;` on a module
+  route) with 400 `PATH_NOT_NORMAL` on every module route (id `-module`, or it strips `X-CPS-Roles`) and every route
+  with a `-blocked` twin (id `-blocked`, or a `SetStatus` route), read from the route table, because a literal
+  `-blocked` predicate matches only the normal form; a new block or module route carries both signals, and
+  a route to an upstream that is not one of the nine Java services must be a module route (`PathNormalFormScopeTest`
+  fails the CI build otherwise; the local `-DskipTests` build does not run it). The gateway's actuator never publishes the route-admin endpoint
+  (`management.endpoint.gateway.access: none`), and an unknown or blank `helix.security.mode` refuses to boot everywhere
+  (`SECURITY_MODE_UNKNOWN`, helix-auth `SecurityModes`; `e2e_gateway_path_normal_form`).
 - **"Is this a person?" is the principal KIND, not the name** (P0-3c). helix-common
   `ActorDirectory.principalKind` (config-service resolves the same rule in-process): the
   `system` / `engine` name rule, then the ACTOR_ROLE record's declared `payload.principalKind`, then the
@@ -815,7 +823,7 @@ aggregations, the CAP workflow, and emits the canonical outbound feeds to ERM / 
   JsonAttributeConverters.MapConverter.class)` + a sized `@Column(length = ...)`. Use
   `StringListConverter` for `List<String>`. Anything more complex needs a converter or a
   child entity.
-- **Reason codes, scoped DOA levels, stage `when`, template variants are optional overlay keys** (BDB Theme K). The
+- **Reason codes, scoped DOA levels, stage `when`, template variants are optional overlay keys** (Theme K). The
   `DECLINE_REASON` / `RETURN_REASON` / `AMENDMENT_REASON` masters validate an optional `reasonCode` on decide (DECLINE
   only), send-back and amendments. A DOA_MATRIX level, a WORKFLOW_DEFINITION stage `when` and a DOC_TEMPLATE_MASTER
   `variants[].when` use ONE selector (helix-common `DealSelector`; stage / variant selectors are CLOSED — an unknown key
@@ -826,7 +834,7 @@ aggregations, the CAP workflow, and emits the canonical outbound feeds to ERM / 
   `ELIGIBILITY_POLICY` (schema in helix-common `EligibilityPolicySchema`), append-only `eligibility_assessments`, 409
   `ELIGIBILITY_NOT_MET`; a SOFT override needs `eligibility-override`, a person, never the RM of record, a current
   fingerprint. `e2e_eligibility`.
-- **The automated decision lane declines, and approves only under APPROVE_AND_DECLINE** (H.2/H.3, BDB week 3).
+- **The automated decision lane declines, and approves only under APPROVE_AND_DECLINE** (H.2/H.3, week 3).
   - **The pack.** `AUTO_DECISION_POLICY` (validator: OFF / SHADOW / DECLINE_ONLY / APPROVE_AND_DECLINE, closed vocabulary, advisory sources refused) runs inside `DecisionService.initiate` before DoA routing, under the route lock + `KeyedLock("auto-decision", ref)`.
   - **What an approving scheme states.** Every evidence item plus `pricingAccepted` / `noDeviations`, `approveCaps {maxAmount, maxTenorMonths, maxPd, maxAuthority}` (never committee-class), at most 20 `standardConditions`, and `AUTO_APPROVE` in `qaSampleOutcomes`.
   - **Activation.** An APPROVE_AND_DECLINE version activates only when every approving scheme ran in an earlier dual-signed DECLINE_ONLY version of the same line (409 `AUTO_DECISION_ROLLOUT_ORDER`).

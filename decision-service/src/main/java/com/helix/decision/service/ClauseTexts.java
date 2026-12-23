@@ -14,7 +14,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Theme O (BDB week 4, lane c): the governed clause text of a customer-facing document ({@code DOC_CLAUSE_TEXT}, record
+ * Theme O (week 4, lane c): the governed clause text of a customer-facing document ({@code DOC_CLAUSE_TEXT}, record
  * key {@code <lang>:<clauseKey>}), read once per generation and rendered with the deal's values.
  *
  * <p>A record's payload is {@code {language, clauseKey, title?, variants: [{requires: [<var>...], body}], labels?}}. The

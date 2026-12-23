@@ -14,7 +14,7 @@ import org.hibernate.annotations.CreationTimestamp;
 import java.time.Instant;
 
 /**
- * BDB H.5 — the QA sampling verdict for ONE automated decision, and its review. Every AUTOMATED decision is considered
+ * H.5 — the QA sampling verdict for ONE automated decision, and its review. Every AUTOMATED decision is considered
  * exactly once (unique on {@code decisionId}): its deterministic score ({@code AutoDecisionQaSampler.score(id)}) against
  * the {@code qaSampleRate} of the pack version that decided it says whether it is sampled. A sampled one opens a review
  * WorkItem for a credit officer, who CONFIRMS it or FLAGS it with a reason. A review moves no decision and no figure.

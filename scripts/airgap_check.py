@@ -381,7 +381,8 @@ def check_telemetry(env, rep):
             "the frontend ships an analytics library" if fe else "the frontend ships no analytics or error-reporting library",
             ", ".join(fe))
     exposed = []
-    for s in SERVICES:
+    # The gateway too (review 2026-12-23): its actuator once listed Spring Cloud Gateway's route-administration endpoint.
+    for s in SERVICES + ["gateway"]:
         p = os.path.join(ROOT, f"{s}-service", "src", "main", "resources", "application.yml")
         if not os.path.exists(p):
             continue

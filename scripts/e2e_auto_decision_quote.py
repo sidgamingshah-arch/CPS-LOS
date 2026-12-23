@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-BDB week 3, lane b — H.7: the INDICATIVE quote of the automated decision lane, through the gateway.
+Week 3, lane b — H.7: the INDICATIVE quote of the automated decision lane, through the gateway.
 
 Asserts:
   * GET /decision/api/auto-decision/quote/context — the pack in force (code, version, mode, suspended), its schemes

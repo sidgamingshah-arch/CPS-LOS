@@ -48,7 +48,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
 
 /**
- * BDB H.7: a channel's instant decision ({@code POST /api/channel-decisions/{ref}}) and its reads.
+ * H.7: a channel's instant decision ({@code POST /api/channel-decisions/{ref}}) and its reads.
  *
  * <p><b>Who.</b> Only a channel's registered API client named on the application's own channel's
  * {@code CHANNEL_INTAKE_POLICY} ({@code apiclient.<clientId>}) asks; a person or an AI principal is 403. An application

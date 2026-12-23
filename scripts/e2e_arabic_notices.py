@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""e2e_arabic_notices — Theme O week 4 (BDB w4 lane c): Arabic applicant notices for the servicing events, and the
+"""e2e_arabic_notices — Theme O week 4 (w4 lane c): Arabic applicant notices for the servicing events, and the
 spaced customer-reason placeholder, through the gateway.
 
   1. Seeded: LIFECYCLE_WITHDRAWN / DISBURSED / CLOSED / SETTLED _APPLICANT_AR, each in Arabic script, each naming

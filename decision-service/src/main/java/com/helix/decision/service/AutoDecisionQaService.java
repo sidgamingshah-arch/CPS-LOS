@@ -37,7 +37,7 @@ import java.util.Locale;
 import java.util.Map;
 
 /**
- * BDB H.5 — QA sampling of automated decisions. Each AUTOMATED decision is considered ONCE (unique on its id):
+ * H.5 — QA sampling of automated decisions. Each AUTOMATED decision is considered ONCE (unique on its id):
  * deterministic, never a random draw — the decision id's {@link AutoDecisionQaSampler#score} against the
  * {@code qaSampleRate} of the pack VERSION that decided it (read strictly by code + version), and only for an outcome
  * the pack lists in {@code qaSampleOutcomes} (default AUTO_DECLINE: automated approvals do not exist yet, and the field
@@ -95,7 +95,7 @@ public class AutoDecisionQaService {
      * leaves it unconsidered — the sweep retries — never sampled at a guessed rate. Never throws.
      */
     /**
-     * BDB week 3: the QA outcome of an automated decision — AUTO_DECLINE, or AUTO_APPROVE for APPROVE and
+     * Week 3: the QA outcome of an automated decision — AUTO_DECLINE, or AUTO_APPROVE for APPROVE and
      * CONDITIONAL_APPROVE alike (the old {@code "AUTO_" + outcome} gave AUTO_CONDITIONAL_APPROVE, never sampled).
      */
     static String qaOutcome(String decisionOutcome) {

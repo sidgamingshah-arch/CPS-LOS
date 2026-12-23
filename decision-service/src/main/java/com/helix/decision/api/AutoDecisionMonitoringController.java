@@ -18,7 +18,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * BDB H.5 — automated-decision monitoring, QA sampling and the kill switch. Reads are deterministic and write nothing;
+ * H.5 — automated-decision monitoring, QA sampling and the kill switch. Reads are deterministic and write nothing;
  * every write is a named person's act (X-Actor required, 400; a non-HUMAN principal 403).
  */
 @RestController

@@ -42,7 +42,7 @@ import java.util.TreeMap;
 import java.util.function.Supplier;
 
 /**
- * BDB H.6 — the impact preview of a candidate AUTO_DECISION_POLICY version: the candidate pack (read strictly by code +
+ * H.6 — the impact preview of a candidate AUTO_DECISION_POLICY version: the candidate pack (read strictly by code +
  * version) is run over the decision memory's past cases (F2, bank-wide) and the would-be outcome is set against what
  * people decided. READ-ONLY: nothing is written (not even the memory index — its last run is stated).
  *
@@ -298,7 +298,7 @@ public class AutoDecisionPreviewService {
                 x.put("laterPerformance", performance(d.getApplicationReference(), run));
                 approvalsOfApprovals.add(x);
             } else if (!approved && r.outcome() == AutoDecisionEvaluator.Outcome.AUTO_APPROVE) {
-                // BDB week 3: the deals people DECLINED that the candidate would approve, with the people's reasons.
+                // Week 3: the deals people DECLINED that the candidate would approve, with the people's reasons.
                 Map<String, Object> x = new LinkedHashMap<>(row);
                 x.put("peopleReasonCodes", d.getReasonCodes() == null ? List.of() : d.getReasonCodes());
                 approvalsOfDeclines.add(x);

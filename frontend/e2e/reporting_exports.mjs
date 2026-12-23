@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Theme M exports in the browser (BDB w2 lane c).
+ * Theme M exports in the browser (w2 lane c).
  *
  *   A. STACK-FREE (a private Vite on an OS-assigned port, a fake gateway; stackfree_common.mjs): the DataTable harness
  *      (term() header "Customer", a PAN column under PII_MASKING_POLICY). "Export Excel" downloads a real .xlsx — a

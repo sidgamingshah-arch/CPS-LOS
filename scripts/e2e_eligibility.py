@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-BDB H.1 — the eligibility rule engine (ELIGIBILITY_POLICY master, origination-service).
+H.1 — the eligibility rule engine (ELIGIBILITY_POLICY master, origination-service).
 
 Asserts, through the gateway on the integrated stack:
   * the master's schema: an ungoverned fact, a HARD rule with no decline reason, an unknown decline reason and a

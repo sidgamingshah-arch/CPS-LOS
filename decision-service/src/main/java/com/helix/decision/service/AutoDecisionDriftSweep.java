@@ -11,7 +11,7 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
- * BDB H.5 — the drift check on a schedule: every pack + scheme the automated lane has evaluated is assessed against its
+ * H.5 — the drift check on a schedule: every pack + scheme the automated lane has evaluated is assessed against its
  * pack's {@code driftThresholds}; a breach raises ONE alert per metric per window end (a lifecycle notice to the CRO /
  * Head of Credit and an audit event). It suspends nothing — the kill switch stays a person's act. Runs through
  * {@link ScheduledSweepRunner}; {@code POST /api/sweeps/auto-decision-drift/run-now} is a named person's act.

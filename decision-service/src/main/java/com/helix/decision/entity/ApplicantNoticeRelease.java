@@ -12,7 +12,7 @@ import lombok.Setter;
 import java.time.Instant;
 
 /**
- * BDB H.4: a named person's release of the applicant's HELD notice of an AUTOMATED decline (one per decision). Until
+ * H.4: a named person's release of the applicant's HELD notice of an AUTOMATED decline (one per decision). Until
  * this row exists, decision-service's {@code ApplicantNoticeGate} holds the customer-facing legs of the decline notice
  * (the internal notice is never held).
  */

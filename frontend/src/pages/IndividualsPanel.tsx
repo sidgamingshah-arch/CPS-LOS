@@ -102,13 +102,13 @@ function RegisterForm({ policy, onDone, onLink, initialName, linkWord = "Link" }
           <Select value={f.idType} onChange={set("idType")} placeholder="Choose…"
             options={types.map((t) => ({ code: t.code, label: t.label }))} />
         </Field>
-        <PolicyField policy={pol} name="issuingCountry" label="Issuing country" hint={type?.issuingCountry ? `This ID is issued by ${type.issuingCountry}` : "ISO 3166 alpha-2, e.g. BH"}>
+        <PolicyField policy={pol} name="issuingCountry" label="Issuing country" hint={type?.issuingCountry ? `This ID is issued by ${type.issuingCountry}` : "ISO 3166 alpha-2, a two-letter country code"}>
           <input value={f.issuingCountry || type?.issuingCountry || ""} onChange={set("issuingCountry")} maxLength={2} />
         </PolicyField>
         <Field label="National ID" required hint="Stored encrypted and shown masked; never repeated back">
           <input value={f.nationalId ?? ""} onChange={set("nationalId")} autoComplete="off" />
         </Field>
-        <PolicyField policy={pol} name="nationality" label="Nationality" hint="ISO 3166 alpha-2, e.g. BH"><input value={f.nationality ?? ""} onChange={set("nationality")} maxLength={2} /></PolicyField>
+        <PolicyField policy={pol} name="nationality" label="Nationality" hint="ISO 3166 alpha-2, a two-letter country code"><input value={f.nationality ?? ""} onChange={set("nationality")} maxLength={2} /></PolicyField>
         <PolicyField policy={pol} name="dateOfBirth" label="Date of birth"><DatePicker value={f.dateOfBirth ?? ""} onChange={set("dateOfBirth")} max={new Date().toISOString().slice(0, 10)} /></PolicyField>
         <PolicyField policy={pol} name="idExpiry" label="ID expiry"><DatePicker value={f.idExpiry ?? ""} onChange={set("idExpiry")} /></PolicyField>
       </div>

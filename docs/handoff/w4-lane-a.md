@@ -1,4 +1,4 @@
-# BDB fast build, week 4, lane a: handoff — Theme Q servicing
+# Fast build, week 4, lane a: handoff — Theme Q servicing
 
 **Last tier reached: A5. All five tiers are built and verified.** The week-4 integration review's 17 findings are all
 fixed; see *Integration review fixes* at the end (it supersedes §9's earlier draft and adds decisions 36–40).

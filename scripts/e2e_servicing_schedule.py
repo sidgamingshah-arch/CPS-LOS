@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Theme Q (BDB week 4, lane a) — the repayment SCHEDULE OF RECORD, e2e through the gateway.
+Theme Q (week 4, lane a) — the repayment SCHEDULE OF RECORD, e2e through the gateway.
 
   1. Refusals before anything is written: NOTHING_OUTSTANDING before a draw, SCHEDULE_RATE_NOT_STATED while the price
      of record is unaccepted, SCHEDULE_TENOR_EXCEEDS_FACILITY, a first instalment more than one period after today

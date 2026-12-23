@@ -1,6 +1,6 @@
-# BDB fast build, week 4: rules for every lane
+# Fast build, week 4: rules for every lane
 
-You are one of six parallel lanes of week 4 of the BDB RFP fast build for Helix (this repository). Week 4 is the last
+You are one of six parallel lanes of week 4 of the RFP fast build for Helix (this repository). Week 4 is the last
 row of the plan: Theme Q (servicing and core-banking write-back), and the full depth of Themes O (Arabic and
 right-to-left), P (individuals), T (Islamic finance) and S (AWS and performance).
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Theme Q servicing (BDB week 4, lane a): the shared fixture of the servicing suites.
+Theme Q servicing (week 4, lane a): the shared fixture of the servicing suites.
 
 Builds its OWN released, drawn deal through the gateway (as e2e_postdisbursement.py §0 does: counterparty ->
 application -> confirmed spread -> rating / capital / pricing -> limit tree -> CPs cleared -> one drawdown released),

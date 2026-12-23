@@ -20,7 +20,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Theme P (BDB week 3, lane d): the ILLUSTRATIVE {@code INDIVIDUAL_IDENTITY_POLICY/DEFAULT} — the accepted ID types
+ * Theme P (week 3, lane d): the ILLUSTRATIVE {@code INDIVIDUAL_IDENTITY_POLICY/DEFAULT} — the accepted ID types
  * (CPR, PASSPORT, EMIRATES_ID, PAN), the manual document kinds, a 365-day validity and the CPR online check through
  * the seeded {@code BH_EKYC} domain. Absent-only on type + key, like {@link MasterSeeder} and
  * {@link DecisioningSeeder}; runs after both. A delivery into a store that was already populated before this boot

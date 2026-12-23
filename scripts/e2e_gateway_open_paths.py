@@ -53,8 +53,16 @@ Proves:
      isolation is pinned by e2e_gateway_module_trust): a client's X-CPS-Roles on /finextract/**,
      /aicam/** and /autoscoring/** never reaches the module, and FinExtract's login and Auto-scoring's
      /api/cps/** are refused at the gateway (token-less 401, with a token the route's 403), never
-     forwarded.
-Fails on the old code at 2, 3 and 4 (7 guards behaviour the old gateway already had).
+     forwarded; every spelling of those two paths that is not its normal form — a doubled slash, a
+     doubled slash after the prefix, a leading doubled slash, %2F / %2f / %5C, the %252F double
+     encoding, a '..' segment (plain or %2E%2E) and a backslash — is 400 PATH_NOT_NORMAL (review
+     2026-12-23: the blocks are literal path predicates, so these spellings used to miss them and reach
+     the module; gateway-service PathNormalFormFilter refuses them before any route is chosen), token-less
+     and with a token, never forwarded, while normal-form module reads still pass with the token's
+     subject; and the route-admin actuator stays 404 even with a token. e2e_gateway_path_normal_form
+     proves the same stack-free, under PERMISSIVE too.
+Fails on the old code at 2, 3 and 4, and at 7's non-normal spellings (the rest of 7 guards behaviour the old
+gateway already had).
 """
 import http.server
 import json
@@ -409,6 +417,45 @@ try:
             want = (401, 403) if j == 0 else (403,)
             check(f"{label} is refused at the gateway {how} ({'/'.join(map(str, want))}) and never forwarded",
                   st in want and seen_paths(marker) == [], f"HTTP {st} {seen_paths(marker)}")
+    # Review 2026-12-23: those two blocks are literal path predicates, which neither collapse '//' nor read an escaped
+    # '/' as a separator, so these spellings used to miss them while the module's catch-all still matched (StripPrefix
+    # drops the empty segment, the module percent-decodes the rest) and reached the internal door, with or without a
+    # token. gateway-service PathNormalFormFilter (a WebFilter, before any route is chosen) refuses each one.
+    spellings = (("a doubled slash", "{p}/{h}//{t}"), ("a doubled slash after the prefix", "{p}//{h}/{t}"),
+                 ("a leading doubled slash", "/{p}/{h}/{t}"), ("%2F for a separator", "{p}/{h}%2F{t}"),
+                 ("%2f (lower case)", "{p}/{h}%2f{t}"), ("%5C (an escaped backslash)", "{p}/{h}%5C{t}"),
+                 ("%252F (a double-encoded '/')", "{p}/{h}%252F{t}"), ("a '..' segment", "{p}/{h}/x/../{t}"),
+                 ("an encoded '..' segment (%2E%2E)", "{p}/{h}/x/%2E%2E/{t}"), ("a backslash", "{p}/{h}\\{t}"))
+    for i, (label, p, h, t) in enumerate((("FinExtract's login", "/finextract", "api/v1", "auth/login"),
+                                          ("Auto-scoring's /api/cps/answers", "/autoscoring", "api", "cps/answers"))):
+        for k, (spelling, shape) in enumerate(spellings):
+            path = shape.format(p=p, h=h, t=t)
+            for j, (how, hdrs) in enumerate((("token-less", {}),
+                                             ("with a valid token", {"Authorization": "Bearer " + (TOKEN or "")}))):
+                marker = f"pnf{i}{k}{j}-{NONCE}"
+                st, txt = hcall("POST", f"{GWB}{path}?{marker}", {"username": "admin", "cps_reference": "probe"},
+                                headers=hdrs)
+                code = (as_json(txt) or {}).get("code")
+                # A raw backslash is refused by the HTTP layer itself (400, no body) before any filter runs.
+                ok = st == 400 and (code == "PATH_NOT_NORMAL" or (spelling == "a backslash" and not txt.strip()))
+                check(f"{label} spelled with {spelling} ({path}) is 400 PATH_NOT_NORMAL {how}, never forwarded",
+                      ok and seen_paths(marker) == [], f"HTTP {st} {txt[:160]} {seen_paths(marker)}")
+    # The normal form of the neighbouring module paths still passes, with the token's subject.
+    for i, (path, upstream) in enumerate((("/autoscoring/api/models/CORP_V1/config/history",
+                                           "/api/models/CORP_V1/config/history"),
+                                          ("/finextract/api/v1/documents", "/api/v1/documents"),
+                                          ("/aicam/api/runs/R-1", "/api/runs/R-1"))):
+        marker = f"pnfok{i}-{NONCE}"
+        st, txt = hcall("GET", f"{GWB}{path}?{marker}", headers={"Authorization": "Bearer " + (TOKEN or "")})
+        hits = seen_paths(marker)
+        check(f"the normal-form module read {path} still passes (200, forwarded as {upstream}, the token's subject)",
+              st == 200 and len(hits) == 1 and hits[0][1].split("?")[0] == upstream and hits[0][2] == SUBJECT,
+              f"HTTP {st} {hits}")
+    for method, path in (("GET", "/actuator/gateway/routes"), ("POST", "/actuator/gateway/refresh")):
+        st, txt = hcall(method, GWB + path, {} if method == "POST" else None,
+                        headers={"Authorization": "Bearer " + (TOKEN or "")})
+        check(f"guard: {method} {path} is 404 even with a valid token (the route-admin actuator is never published)",
+              st == 404, f"HTTP {st} {txt[:120]}")
 
     # ============================================================ 8. the dev-secret fence (SEC-02)
     print("== 8. an ENFORCED gateway refuses to boot on the shipped dev secret")

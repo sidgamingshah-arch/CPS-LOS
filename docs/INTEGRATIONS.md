@@ -787,7 +787,7 @@ credential is sent (broker authentication is an open question; a real key would 
 
 **The money.** CAD limit release and a drawdown release of an ISLAMIC deal need an APPROVED verdict, and a MURABAHA
 facility needs its sale (`MURABAHA_SALE_NOT_COMPLETED`, naming the facilities). A conventional deal is unchanged. A
-product processor's direct UTILISE at limit-service is not covered: the BH-CBB content recommends the limit pack's
+product processor's direct UTILISE at limit-service is not covered: the BH-CBB content recommends the EXPOSURE_LIMITS pack's
 `release_required_for_utilisation: true`, and the question is the owner's.
 
 **The stub.** `scripts/commodity_broker_stub.py` (an OS-assigned port) speaks the contract with modes normal, reject,

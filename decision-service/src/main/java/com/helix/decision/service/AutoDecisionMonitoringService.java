@@ -43,9 +43,9 @@ import java.util.TreeMap;
 import java.util.TreeSet;
 
 /**
- * BDB H.5 — automated-decision monitoring and drift. A pure, deterministic READ over the rows of record:
+ * H.5 — automated-decision monitoring and drift. A pure, deterministic READ over the rows of record:
  * {@code auto_decisions} (every evaluation the policy made), {@code auto_decision_shadows}, the QA reviews, the
- * {@code auto_decision_reversals} (BDB H.4 overrides and appeals), the credit decisions and portfolio-service's
+ * {@code auto_decision_reversals} (H.4 overrides and appeals), the credit decisions and portfolio-service's
  * exposures. Every rate states its numerator and denominator; a rate whose denominator is zero, or whose source cannot
  * be read, is NOT_STATED with the reason — never 0.
  *
@@ -56,7 +56,7 @@ import java.util.TreeSet;
  * <p>Drift ({@link #assessDrift}): for each pack + scheme the policy has evaluated, the pack's {@code driftThresholds}
  * (a scheme's own over the pack's) are compared with the last {@code windowDays}: the decline rate against
  * {@code expectedDeclineRate} ± {@code maxDeclineRateDeviation}, the approve rate against {@code expectedApproveRate} ±
- * {@code maxApproveRateDeviation} (BDB week 3), the refer rate against {@code maxReferRate}, the QA flag
+ * {@code maxApproveRateDeviation} (week 3), the refer rate against {@code maxReferRate}, the QA flag
  * rate against {@code maxQaFlagRate}. Below {@code minVolume} evaluations (or {@code minQaReviews} reviews) a metric is
  * INSUFFICIENT_VOLUME; with no threshold it is NOT_ASSESSED. A breach raised by the sweep ({@link #raiseAlerts}) is one
  * {@link AutoDecisionDriftAlert} per pack, scheme, metric and window end (idempotent), one lifecycle notice and one
@@ -286,7 +286,7 @@ public class AutoDecisionMonitoringService {
         m.put("referRate", rate(refers, n, "REFER evaluations / evaluations (REFERs a register produced are not"
                 + " counted)"));
         m.put("referredByRegister", registerBlock(rows));
-        // BDB week 3: the lane's own checks before an approval, counted inside the REFERs (they are the lane's
+        // Week 3: the lane's own checks before an approval, counted inside the REFERs (they are the lane's
         // behaviour: a case the pack would approve that the lane sent to people), broken out by check.
         Map<String, Object> ac = new LinkedHashMap<>();
         ac.put("count", checks.values().stream().mapToInt(Integer::intValue).sum());
@@ -303,7 +303,7 @@ public class AutoDecisionMonitoringService {
     }
 
     /**
-     * BDB week 3: the lane checks before an approval (AutoDecisionService's prefixes), in the order they run; then
+     * Week 3: the lane checks before an approval (AutoDecisionService's prefixes), in the order they run; then
      * IN_PEOPLES_HANDS (review b-governance-1), which runs before them but is listed last so no existing key moves.
      */
     static final List<String> APPROVAL_CHECKS = List.of("STANDING_DECISION", "APPROVAL_ELIGIBILITY", "APPROVAL_AUTHORITY",
@@ -330,7 +330,7 @@ public class AutoDecisionMonitoringService {
 
     /**
      * {@link #reversalRate(String, List, Map)} over the automated decisions of one kind — {@code decided} "decline"
-     * (the H.4 rate, its text unchanged) or "approval" (BDB week 3: overrides of automated approvals over AUTO_APPROVE
+     * (the H.4 rate, its text unchanged) or "approval" (week 3: overrides of automated approvals over AUTO_APPROVE
      * evaluations, counted apart from overrides of declines).
      */
     static Map<String, Object> reversalRate(String kind, List<AutoDecision> declines,
@@ -394,7 +394,7 @@ public class AutoDecisionMonitoringService {
         return m;
     }
 
-    /** BDB week 3: the QA block per automated outcome (AUTO_DECLINE, AUTO_APPROVE), each with its own rates. */
+    /** Week 3: the QA block per automated outcome (AUTO_DECLINE, AUTO_APPROVE), each with its own rates. */
     static Map<String, Object> qaByOutcome(List<AutoDecisionQaReview> rows) {
         Map<String, Object> m = new LinkedHashMap<>();
         for (String o : List.of("AUTO_DECLINE", "AUTO_APPROVE")) {
@@ -428,7 +428,7 @@ public class AutoDecisionMonitoringService {
 
     /**
      * Early delinquency (DPD &gt; 30 within 6 months of the decision), automated vs human, from portfolio-service's
-     * exposures. Automated: the automated approvals in the period (BDB week 3: made under APPROVE_AND_DECLINE); NOT_STATED
+     * exposures. Automated: the automated approvals in the period (week 3: made under APPROVE_AND_DECLINE); NOT_STATED
      * when there are none. Human: the person-decided approvals of the deals the automated lane evaluated and referred to people
      * in the period — an exposure counts only when its DPD reading was taken within 6 months of the decision (a later
      * reading cannot say what the DPD was inside the window); a deal with no exposure is not booked and not counted.
@@ -436,7 +436,7 @@ public class AutoDecisionMonitoringService {
     Map<String, Object> earlyDelinquency(List<AutoDecision> inEvals, List<CreditDecision> decided, Instant start, Instant end) {
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("definition", "days past due > " + DELINQUENCY_DPD + " within " + DELINQUENCY_MONTHS + " months of the decision");
-        // BDB week 3: the automated cohort is the approvals the evaluations IN THE READ recorded (so a scheme filter and
+        // Week 3: the automated cohort is the approvals the evaluations IN THE READ recorded (so a scheme filter and
         // the period apply to it, as to every other figure here), never every automated approval in the book.
         Set<Long> approvedIds = new HashSet<>();
         for (AutoDecision a : inEvals) {
@@ -612,7 +612,7 @@ public class AutoDecisionMonitoringService {
         int refers = (int) win.stream().filter(a -> "REFER".equals(a.getOutcome())).count();
         int approves = (int) win.stream().filter(a -> "AUTO_APPROVE".equals(a.getOutcome())).count();
         List<Map<String, Object>> metrics = new ArrayList<>();
-        // BDB week 3: the approve rate against expectedApproveRate ± maxApproveRateDeviation (stated together).
+        // Week 3: the approve rate against expectedApproveRate ± maxApproveRateDeviation (stated together).
         if (th.get("expectedApproveRate") instanceof Number exp && th.get("maxApproveRateDeviation") instanceof Number dev) {
             Map<String, Object> m = metric("approveRate", approves, n, minVolume, "evaluations");
             if ("ASSESSED".equals(m.get("status"))) {

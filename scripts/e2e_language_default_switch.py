@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""e2e_language_default_switch — Theme O week 4 (BDB w4 lane c): the default-language switch, through the gateway.
+"""e2e_language_default_switch — Theme O week 4 (w4 lane c): the default-language switch, through the gateway.
 
 Shipped and default are two things. The SHIPPED language (en) is the code's own text: never translated, never retired.
 The DEFAULT language is governed: what a person with no preference sees and what a counterparty whose preference names

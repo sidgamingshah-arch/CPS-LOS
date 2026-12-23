@@ -1,4 +1,4 @@
-# BDB fast build, week 4, lane a: brief
+# Fast build, week 4, lane a: brief
 
 Read `docs/handoff/w4-brief-common.md` first; its rules bind this lane.
 

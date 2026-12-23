@@ -98,7 +98,7 @@ public class GeneratedDocument {
     private String withdrawReason;
 
     /**
-     * Theme O (BDB week 4): the languages of a BILINGUAL document, the shipped language first ({@code ["en","ar"]});
+     * Theme O (week 4): the languages of a BILINGUAL document, the shipped language first ({@code ["en","ar"]});
      * empty on an English document (the list converter reads a NULL column as empty), so its JSON gains no key. Set only by {@code DocGenService.generateInternal} when an
      * ACTIVE {@code DOCUMENT_LANGUAGE} record lists the template and every clause has text in the second language.
      */

@@ -121,7 +121,7 @@ public class RulePackSeeder implements CommandLineRunner {
         // real bands, margins and caps; the numbers below only make the engine runnable out of the box).
         pack("rbi_assessment_methods_illustrative", "ASSESSMENT_METHOD", "IN-RBI",
                 assessmentMethods("INR", 50_000_000d, 20_000_000d));
-        // BDB H.2: ILLUSTRATIVE automated-decision policy, shipped OFF (it decides nothing until a bank
+        // H.2: ILLUSTRATIVE automated-decision policy, shipped OFF (it decides nothing until a bank
         // drafts its own mode and two persons sign it).
         pack("rbi_auto_decision_sme_illustrative", "AUTO_DECISION_POLICY", "IN-RBI",
                 autoDecisionPolicy("INR", 5_000_000d));
@@ -226,7 +226,7 @@ public class RulePackSeeder implements CommandLineRunner {
     }
 
     /**
-     * BDB H.2 — one ILLUSTRATIVE SME scheme, mode OFF. Evidence includes a confirmed spread (no
+     * H.2 — one ILLUSTRATIVE SME scheme, mode OFF. Evidence includes a confirmed spread (no
      * bureau-only decisions); decline rules name governed DECLINE_REASON codes; approveWhen is
      * reported in SHADOW only. Validated by helix-common {@code AutoDecisionPolicyValidator}.
      */
@@ -248,7 +248,7 @@ public class RulePackSeeder implements CommandLineRunner {
         scheme.put("approveWhen", List.of(
                 map("id", "PD_WITHIN", "label", "PD within 2%", "fact", "rating.pd", "op", "LTE", "value", 0.02),
                 map("id", "DSCR_WITHIN", "label", "DSCR at least 1.5x", "fact", "ratio.DSCR", "op", "GTE", "value", 1.5)));
-        // BDB week 3: the approval caps and standard conditions an APPROVE_AND_DECLINE version would apply. ILLUSTRATIVE
+        // Week 3: the approval caps and standard conditions an APPROVE_AND_DECLINE version would apply. ILLUSTRATIVE
         // (the mode stays OFF): the bank sets its own before any approving version is signed.
         scheme.put("approveCaps", map("maxAmount", cap / 2, "maxTenorMonths", 60, "maxPd", 0.02,
                 "maxAuthority", "CREDIT_OFFICER", "description", "ILLUSTRATIVE approval caps"));
@@ -262,7 +262,7 @@ public class RulePackSeeder implements CommandLineRunner {
         Map<String, Object> p = new java.util.LinkedHashMap<>();
         p.put("mode", "OFF");
         p.put("qaSampleRate", 0.10);
-        // BDB H.5: the outcomes QA samples (only automated declines exist this week) and the drift thresholds the
+        // H.5: the outcomes QA samples (only automated declines exist this week) and the drift thresholds the
         // monitoring sweep alerts on. ILLUSTRATIVE, like the rest of this pack: the bank sets its own.
         p.put("qaSampleOutcomes", List.of("AUTO_DECLINE", "AUTO_APPROVE"));
         p.put("driftThresholds", map("windowDays", 30, "minVolume", 20, "expectedDeclineRate", 0.20,

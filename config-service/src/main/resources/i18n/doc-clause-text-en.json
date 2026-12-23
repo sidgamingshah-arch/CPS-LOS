@@ -1,5 +1,5 @@
 {
- "_about": "Theme O (BDB week 4, lane c): the shipped English clause text of customer-facing documents, seeded once by DocumentLanguageSeeder as DOC_CLAUSE_TEXT records en:<clauseKey>. Byte-identical to the text DocGenService rendered in Java before week 4 (scripts/fixtures/docgen_golden_en.json). Placeholders and the processing order: docs/ARABIC-RTL.md.",
+ "_about": "Theme O (week 4, lane c): the shipped English clause text of customer-facing documents, seeded once by DocumentLanguageSeeder as DOC_CLAUSE_TEXT records en:<clauseKey>. Byte-identical to the text DocGenService rendered in Java before week 4 (scripts/fixtures/docgen_golden_en.json). Placeholders and the processing order: docs/ARABIC-RTL.md.",
  "records": {
   "sanction_summary": {
    "language": "en",

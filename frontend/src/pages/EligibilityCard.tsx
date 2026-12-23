@@ -1,5 +1,5 @@
 /**
- * BDB H.1 / H.3 — the deal's eligibility verdict and the automated-decision lane's provenance.
+ * H.1 / H.3 — the deal's eligibility verdict and the automated-decision lane's provenance.
  *
  * Eligibility is DETERMINISTIC: origination evaluates the governed ELIGIBILITY_POLICY and keeps every
  * assessment append-only; routing refuses a blocking verdict (409 ELIGIBILITY_NOT_MET). The only human act is the

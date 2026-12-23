@@ -3,7 +3,7 @@ package com.helix.common.lang;
 import java.util.Locale;
 
 /**
- * Theme O (BDB week 4): the SHIPPED language, the one the code's own text is written in. It is not the same thing as
+ * Theme O (week 4): the SHIPPED language, the one the code's own text is written in. It is not the same thing as
  * the DEFAULT language:
  * <ul>
  *   <li><b>shipped</b> ({@value #CODE}) is the text compiled into the screens, the notices' templates without a

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-BDB H.2 + H.3 — the AUTO_DECISION_POLICY rule pack and the automated decision path.
+H.2 + H.3 — the AUTO_DECISION_POLICY rule pack and the automated decision path.
 
 Asserts, through the gateway on the integrated stack:
   * the validator: APPROVE_AND_DECLINE, an advisory input (RAG, macro, AI CAM, Auto-scoring, bureau …), a missing
@@ -110,7 +110,7 @@ def run(_provider):
 
     print("== 1. the validator refuses what may never decide (draft 400) ==")
     cases = [
-        # BDB week 3: APPROVE_AND_DECLINE is 400 unless the approval rules hold (approveCaps, every evidence item,
+        # Week 3: APPROVE_AND_DECLINE is 400 unless the approval rules hold (approveCaps, every evidence item,
         # AUTO_APPROVE sampled) — this pack states none of them.
         ("APPROVE_AND_DECLINE without the approval rules", policy(mode="APPROVE_AND_DECLINE"), "APPROVE_AND_DECLINE"),
         ("an advisory RAG input", policy(scheme={"declineWhen": [{"id": "R", "label": "r", "fact": "rag.score", "op": "GT",

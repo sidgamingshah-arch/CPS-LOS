@@ -34,7 +34,7 @@ import java.util.Objects;
 import java.util.Set;
 
 /**
- * BDB H.1 — the eligibility rule engine's owner. Deterministic: the governed ELIGIBILITY_POLICY records
+ * H.1 — the eligibility rule engine's owner. Deterministic: the governed ELIGIBILITY_POLICY records
  * (read strictly: an outage is 502, never "no policy") evaluated by helix-common
  * {@link EligibilityEvaluator} over the facts origination holds of record. Ratios count only from a
  * CONFIRMED spread; an unstated fact is NOT_EVALUATED, never 0.

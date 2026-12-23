@@ -57,7 +57,7 @@ public class OriginationMasterClient {
 
     /**
      * {@link #listActive} that FAILS CLOSED: an outage is 502 naming config-service, never an empty list
-     * (BDB H.1 — an unreadable eligibility policy must not read as "no policy applies").
+     * (H.1 — an unreadable eligibility policy must not read as "no policy applies").
      */
     public List<MasterRecordDto> listActiveStrict(String type) {
         try {

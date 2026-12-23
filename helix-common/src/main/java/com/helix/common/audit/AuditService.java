@@ -104,7 +104,7 @@ public class AuditService {
      * internal user. Mirrors the {@code EXTERNAL} authorType on the query message log.
      */
     /**
-     * A SYSTEM act by a NAMED service principal (BDB H.3, e.g. {@code system.auto-decision}) — the
+     * A SYSTEM act by a NAMED service principal (H.3, e.g. {@code system.auto-decision}) — the
      * trail names which engine acted, not the generic {@code engine}. A blank principal is "engine".
      */
     @Transactional

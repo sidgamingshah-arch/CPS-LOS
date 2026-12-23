@@ -26,7 +26,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * BDB H.5 — the automated-decision kill switch (owner decision 5), over config-service's {@code AUTO_DECISION_CONTROL}
+ * H.5 — the automated-decision kill switch (owner decision 5), over config-service's {@code AUTO_DECISION_CONTROL}
  * master: the ONE source of truth for whether an automated lane is suspended (it absorbed AUTO_DECISION_SUSPENSION).
  *
  * <ul>

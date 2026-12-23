@@ -6,7 +6,7 @@ import org.springframework.data.repository.Repository;
 import java.util.List;
 
 /**
- * BDB H.5 — the read-only queries the automated-decision monitoring and QA sweep run over credit decisions, kept beside
+ * H.5 — the read-only queries the automated-decision monitoring and QA sweep run over credit decisions, kept beside
  * (not inside) {@link CreditDecisionRepository} so the monitoring adds no method to the decision repository.
  */
 public interface AutoDecisionMonitoringReads extends Repository<CreditDecision, Long> {

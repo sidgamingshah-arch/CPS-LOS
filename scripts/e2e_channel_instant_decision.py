@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-BDB H.7 — a channel's instant decision (W3 lane a). Needs the shared stack (gateway :8080, PERMISSIVE, run-all.sh with
+H.7 — a channel's instant decision (W3 lane a). Needs the shared stack (gateway :8080, PERMISSIVE, run-all.sh with
 HELIX_DECISION_CHANNEL_TEST_BUDGET_OVERRIDE_ENABLED=true for the over-budget probe).
 
 Setup: two run-unique API clients (ONLINE, PARTNER) on their policies; a dual-signed DECLINE_ONLY AUTO_DECISION_POLICY

@@ -26,8 +26,8 @@ import java.util.Map;
  *   <li>A MURABAHA facility whose commodity has not been SOLD to the customer is 409 MURABAHA_SALE_NOT_COMPLETED, naming
  *       the facilities: the bank releases the deferred-payment money only for a sale it has made.</li>
  * </ul>
- * A product processor's direct UTILISE at limit-service is not covered here (an open question for the owner; the BH-CBB
- * content recommends {@code release_required_for_utilisation: true}). It reads and writes nothing else.
+ * A product processor's direct UTILISE at limit-service is not covered here (an open question for the owner; a jurisdiction's
+ * Islamic-finance content may recommend {@code release_required_for_utilisation: true}). It reads and writes nothing else.
  */
 @Component
 public class ShariaMoneyGate {
