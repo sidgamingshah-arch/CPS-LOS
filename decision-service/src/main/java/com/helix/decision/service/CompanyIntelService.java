@@ -43,8 +43,9 @@ import java.util.TreeMap;
 /**
  * Company and industry intelligence (F3): a profile per counterparty and a view per sector, ASSEMBLED from what Helix
  * holds — every figure quoted from its owning read, named in {@code source}, and a section Helix does not hold is
- * {@code NOT_STATED} with the reason (never a 0, never an estimate). Filings, charges and litigation registers arrive
- * with the D3 connectors; until then those sections say so. The narrative is AI-drafted ONLY from the numbered facts
+ * {@code NOT_STATED} with the reason (never a 0, never an estimate). Filings, charges and the court-registry litigation search
+ * are read from the external data hub's MCA and LITIGATION domains (D3): READ, NO_RECORD, STALE or NOT_STATED with the
+ * hub's reason. The narrative is AI-drafted ONLY from the numbered facts
  * (each fenced, every sentence cited, every figure in a cited fact — else it abstains), advisory, and confirmed or
  * rejected by a named person who did not request it. Nothing here moves a figure, a rating or a status.
  */
@@ -54,6 +55,10 @@ public class CompanyIntelService {
     public static final String CAPABILITY = "company-intel";
     static final String READ = "READ";
     static final String NOT_STATED = "NOT_STATED";
+    /** A provider's stated absence of a record (a fact, never confused with NOT_STATED). */
+    static final String NO_RECORD = "NO_RECORD";
+    /** A landed record older than its provider's refresh policy. */
+    static final String STALE = "STALE";
     static final String STATEMENT = "Company intelligence: assembled from what Helix holds, every figure quoted from its "
             + "owning read; NOT STATED where Helix holds nothing. Advisory: nothing here moves a figure, a rating or a status.";
 
@@ -127,7 +132,22 @@ public class CompanyIntelService {
     // ------------------------------------------------------------------ the company profile
 
     public Map<String, Object> profile(String counterpartyRef, String actorHeader) {
+        return profile(counterpartyRef, actorHeader, null);
+    }
+
+    /**
+     * The profile, with the external data hub's freshness judged as of {@code hubAsOf} (default today). The day only
+     * moves which landed MCA / litigation record reads STALE; every other section is unchanged.
+     */
+    public Map<String, Object> profile(String counterpartyRef, String actorHeader, String hubAsOf) {
         String actor = reader(actorHeader);
+        if (hubAsOf != null && !hubAsOf.isBlank()) {
+            try {
+                java.time.LocalDate.parse(hubAsOf.trim());
+            } catch (java.time.format.DateTimeParseException e) {
+                throw ApiException.badRequest("asOf must be an ISO date (yyyy-MM-dd)");
+            }
+        }
         Read cpRead = reads.get(Upstream.COUNTERPARTY, "/api/counterparties/by-reference/{r}", counterpartyRef);
         if (!cpRead.ok()) {
             if (cpRead.notFound()) throw ApiException.notFound("No counterparty " + counterpartyRef);
@@ -306,25 +326,61 @@ public class CompanyIntelService {
             out.put("bureau", notStated(bureau, "credit-bureau record for this counterparty"));
         }
 
-        // ---- filings, charges, litigation: the D3 connectors are not installed
-        String d3 = "No filings / charge-register / litigation connector (roadmap D3) is installed, so Helix holds no "
-                + "such record for this counterparty";
-        out.put("filings", section(NOT_STATED, null, d3));
-        out.put("charges", section(NOT_STATED, null, d3 + ". A collateral's prior-charge search is on the deal's "
-                + "collateral, not a company charge register."));
-        Map<String, Object> lit = section(NOT_STATED, null, d3);
+        // ---- filings, charges, litigation: the external data hub's MCA and LITIGATION domains (D3), read from the
+        //      counterparty's External data panel. A landed record is READ (quoted verbatim, with the gateway path);
+        //      a provider's stated absence is NO_RECORD; a record older than its refresh policy is STALE; anything
+        //      else (not fetched, no usable answer, the panel unreadable) is NOT_STATED with the panel's own reason.
+        Read hub = reads.get(Upstream.COUNTERPARTY, "/api/external-data/counterparties/{id}" + hubAsOfQuery(hubAsOf), cpId);
+        JsonNode mcaEntry = hubDomain(hub, "MCA");
+        JsonNode litEntry = hubDomain(hub, "LITIGATION");
+        Map<String, Object> filings = hubSection(hub, mcaEntry, "MCA", "company filings");
+        if (READ.equals(filings.get("status")) || STALE.equals(filings.get("status"))) {
+            JsonNode data = mcaEntry.path("record").path("data");
+            if (data.has("company")) filings.put("company", tree(data.get("company")));
+        }
+        out.put("filings", filings);
+        Map<String, Object> charges = hubSection(hub, mcaEntry, "MCA", "company charge register");
+        if (READ.equals(charges.get("status")) || STALE.equals(charges.get("status"))) {
+            JsonNode rec = mcaEntry.path("record");
+            if (rec.path("data").has("charges")) charges.put("charges", tree(rec.path("data").get("charges")));
+            Map<String, Object> counts = new LinkedHashMap<>();
+            for (String f : List.of("openCharges", "satisfiedCharges", "openChargeAmount")) {
+                if (rec.path("summary").has(f) && !rec.path("summary").get(f).isNull()) counts.put(f, tree(rec.path("summary").get(f)));
+            }
+            charges.put("summary", counts);
+        }
+        charges.put("note", "A collateral's prior-charge search is on the deal's collateral, not this company charge register.");
+        out.put("charges", charges);
+        Map<String, Object> registry = hubSection(hub, litEntry, "LITIGATION", "court-registry litigation search");
+        if (READ.equals(registry.get("status")) || STALE.equals(registry.get("status"))) {
+            JsonNode rec = litEntry.path("record");
+            if (rec.path("data").has("cases")) registry.put("cases", tree(rec.path("data").get("cases")));
+            Map<String, Object> counts = new LinkedHashMap<>();
+            for (String f : List.of("cases", "pending", "pendingAsRespondent", "claimedAgainstPending")) {
+                if (rec.path("summary").has(f) && !rec.path("summary").get(f).isNull()) counts.put(f, tree(rec.path("summary").get(f)));
+            }
+            registry.put("summary", counts);
+        }
+        Map<String, Object> lit = new LinkedHashMap<>(registry);
+        // the registry's own status, kept as a plain field beside what the profile and the news feed state
+        lit.put("registry", registry.get("status"));
+        if (registry.get("reason") != null) lit.put("registryReason", registry.get("reason"));
         String pending = profile == null ? null : MemoryText.text(profile, "pendingLitigation");
         List<Object> litNews = new ArrayList<>();
         if (screening.get("news") instanceof List<?> l) {
             for (Object o : l) if (o instanceof Map<?, ?> m && "LITIGATION".equals(String.valueOf(m.get("category")))) litNews.add(m);
         }
         if ((pending != null && !pending.isBlank()) || !litNews.isEmpty()) {
-            lit.put("status", READ);
-            lit.put("source", prof.source());
             lit.put("statedInProfile", pending);
+            lit.put("profileSource", prof.source());
             lit.put("newsSignals", litNews);
-            lit.put("registry", NOT_STATED);
-            lit.put("reason", "what the borrower profile and news feed state; " + d3.toLowerCase(Locale.ROOT).replace("no filings", "no court-registry"));
+            if (NOT_STATED.equals(registry.get("status"))) {
+                // as before: the section reads what the profile and the news feed state; the registry says why not
+                lit.put("status", READ);
+                lit.put("source", prof.source());
+                lit.put("reason", "what the borrower profile and news feed state; the court registry is not stated: "
+                        + registry.get("reason"));
+            }
         }
         out.put("litigation", lit);
 
@@ -350,6 +406,69 @@ public class CompanyIntelService {
         out.put("advisory", true);
         out.put("readAt", Instant.now().toString());
         return out;
+    }
+
+    // ------------------------------------------------------------------ the external data hub (D3)
+
+    private static String hubAsOfQuery(String asOf) {
+        return asOf == null || asOf.isBlank() ? "" : "?asOf=" + asOf.trim();
+    }
+
+    /** The panel's entry for one domain, or null when the panel was not read or does not list the domain. */
+    private static JsonNode hubDomain(Read hub, String code) {
+        if (!hub.ok() || !hub.body().path("domains").isArray()) return null;
+        for (JsonNode d : hub.body().get("domains")) {
+            if (code.equals(d.path("domain").asText(null))) return d;
+        }
+        return null;
+    }
+
+    /**
+     * One section from one hub domain: READ with the landed record's provenance, NO_RECORD for the provider's stated
+     * absence, STALE for a record past its refresh policy, else NOT_STATED with the panel's own reason (an unreadable
+     * panel with the read's reason, never a 5xx).
+     */
+    private Map<String, Object> hubSection(Read hub, JsonNode entry, String code, String what) {
+        if (!hub.ok()) return notStated(hub, "external data panel for this counterparty");
+        if (entry == null) {
+            return section(NOT_STATED, hub.source(), "the external data hub offers no " + code + " domain for this counterparty, "
+                    + "so Helix holds no " + what);
+        }
+        if (!"STATED".equals(entry.path("state").asText(null)) || !entry.path("record").isObject()) {
+            String why = entry.path("reason").asText(null);
+            Map<String, Object> s = section(NOT_STATED, hub.source(), "the external data hub states no " + what + ": "
+                    + (why == null || why.isBlank() ? "no record has landed" : why));
+            s.put("domain", code);
+            if (entry.has("lastAttempt")) s.put("lastAttempt", tree(entry.get("lastAttempt")));
+            return s;
+        }
+        JsonNode rec = entry.get("record");
+        String fresh = rec.path("freshness").path("status").asText(null);
+        boolean noRecord = com.helix.common.ingest.ExternalData.NO_RECORD.equals(rec.path("resultStatus").asText(null));
+        String provider = rec.path("providerName").asText(rec.path("providerCode").asText("the provider"));
+        String status;
+        String reason = null;
+        if (STALE.equals(fresh)) {
+            status = STALE;
+            reason = "the landed " + code + " record from " + provider + " was fetched on " + rec.path("fetchedAt").asText("an unstated day")
+                    + " and is past its refresh policy (" + rec.path("freshness").path("refreshDays").asText("not stated") + " days)"
+                    + (noRecord ? "; it stated no record of this counterparty" : "");
+        } else if (noRecord) {
+            status = NO_RECORD;
+            reason = provider + " states it holds no " + what + " for this counterparty";
+        } else {
+            status = READ;
+        }
+        Map<String, Object> s = section(status, hub.source(), reason);
+        s.put("domain", code);
+        s.put("recordSource", "/counterparty/api/external-data/records/" + rec.path("id").asText());
+        s.put("recordId", tree(rec.get("id")));
+        for (String f : List.of("providerCode", "providerName", "licenceReference", "resultStatus", "providerReference",
+                "asOf", "fetchedAt", "freshness", "warnings")) {
+            if (rec.has(f) && !rec.get(f).isNull()) s.put(f, tree(rec.get(f)));
+        }
+        s.put("advisory", true);
+        return s;
     }
 
     private Map<String, Object> valueChain(String cpRef, JsonNode profile, Read prof) {
@@ -856,7 +975,8 @@ public class CompanyIntelService {
         }
         Map<?, ?> lit = (Map<?, ?>) p.get("litigation");
         if (READ.equals(lit.get("status")) && lit.get("statedInProfile") != null) {
-            add(out, "Litigation", "The borrower profile states pending litigation: " + lit.get("statedInProfile"), (String) lit.get("source"));
+            add(out, "Litigation", "The borrower profile states pending litigation: " + lit.get("statedInProfile"),
+                    (String) (lit.get("profileSource") != null ? lit.get("profileSource") : lit.get("source")));
         }
         Map<?, ?> vc = (Map<?, ?>) p.get("valueChain");
         Map<?, ?> named = (Map<?, ?>) vc.get("named");

@@ -39,8 +39,9 @@ public class CompanyIntelController {
 
     @GetMapping("/{counterpartyRef}")
     public Map<String, Object> profile(@PathVariable String counterpartyRef,
+                                       @RequestParam(required = false) String asOf,
                                        @RequestHeader(value = "X-Actor", required = false) String actor) {
-        return intel.profile(counterpartyRef, actor);
+        return intel.profile(counterpartyRef, actor, asOf);
     }
 
     @PostMapping("/{counterpartyRef}/narrative")
