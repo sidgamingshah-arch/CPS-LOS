@@ -57,8 +57,10 @@ A name shared by several classes (e.g. `risk.config`) is one override key for al
 |---|---|---|
 | `config.decision-preview` | 100 s — client default [code] | the automated-decision impact preview re-evaluates up to 500 past decisions in a 45 s time budget plus one case's bounded reads |
 | `config.risk-preview` | 20 s — client default [code] | the calibration impact preview re-rates the jurisdiction's book |
+| `config.staging-preview` | 60 s — client default [code] | the staging impact preview computes up to 500 booked exposures twice, each with one bounded restructure read |
 | `counterparty.privacy-peer` | 60 s — client default [code] | a retention sweep / erasure executes on every row of the peer service, each re-checked |
 | `decision.aicam` | 60 s — `helix.aicam.read-timeout-seconds` (default) [seconds] | AI CAM drafts / exports the memo narrative with model calls; a run can take a minute |
+| `decision.servicing-limit-door` | 45 s — client default [code] | kept from before ENG-03 |
 | `common.graph-co-edit` | 60 s — client default [code] | uploads / downloads a whole document to and from the Graph drive |
 | `common.malware-scanner` | 30 s — `helix.dms.scan.timeout-ms` (default) [milliseconds] | a scanner reads the whole document before it answers |
 | `common.s3-document-store` | 60 s — client default [code] | puts / gets a whole document's bytes |
@@ -70,7 +72,7 @@ A name shared by several classes (e.g. `risk.config`) is one override key for al
 | `origination.ocr-http` | 120 s — client default [code] | an OCR service reads every page of a scanned document before it answers |
 | `risk.autoscoring` | 180 s — `helix.autoscoring.read-timeout-seconds` (default) [seconds] | with a live model the Auto-scoring module makes one model call per qualitative question |
 
-## Clients (178 construction sites, 152 names)
+## Clients (187 construction sites, 161 names)
 
 Values are those applied when nothing overrides them (levels 2-5 above).
 
@@ -81,6 +83,7 @@ Values are those applied when nothing overrides them (levels 2-5 above).
 | `config.decision-preview` | config-service | `com/helix/config/client/DecisionPreviewClient.java` | JDK | 3 s — client default [code] | 100 s — client default [code] |
 | `config.limit-fx` | config-service | `com/helix/config/client/LimitFxClient.java` | JDK | 3 s — client default [code] | 10 s — client default [code] |
 | `config.risk-preview` | config-service | `com/helix/config/client/RiskPreviewClient.java` | JDK | 3 s — client default [code] | 20 s — client default [code] |
+| `config.staging-preview` | config-service | `com/helix/config/client/StagingPreviewClient.java` | JDK | 3 s — client default [code] | 60 s — client default [code] |
 | `copilot.config` | copilot-service | `com/helix/copilot/client/CopilotUpstreamClient.java` | JDK | 5 s — service default [`helix.http.*`: Duration, bare number = ms] | 30 s — service default [`helix.http.*`: Duration, bare number = ms] |
 | `copilot.counterparty` | copilot-service | `com/helix/copilot/client/CopilotUpstreamClient.java` | JDK | 5 s — service default [`helix.http.*`: Duration, bare number = ms] | 30 s — service default [`helix.http.*`: Duration, bare number = ms] |
 | `copilot.decision` | copilot-service | `com/helix/copilot/client/CopilotUpstreamClient.java` | JDK | 5 s — service default [`helix.http.*`: Duration, bare number = ms] | 30 s — service default [`helix.http.*`: Duration, bare number = ms] |
@@ -151,6 +154,10 @@ Values are those applied when nothing overrides them (levels 2-5 above).
 | `decision.platform-usage.<k>` | decision-service | `com/helix/decision/api/PlatformUsageController.java` | JDK | 3 s — client default [code] | 10 s — client default [code] |
 | `decision.risk` | decision-service | `com/helix/decision/client/IcrUpstreamClient.java` | JDK | 5 s — service default [`helix.http.*`: Duration, bare number = ms] | 30 s — service default [`helix.http.*`: Duration, bare number = ms] |
 | `decision.risk` | decision-service | `com/helix/decision/client/UpstreamClient.java` | JDK | 5 s — service default [`helix.http.*`: Duration, bare number = ms] | 30 s — service default [`helix.http.*`: Duration, bare number = ms] |
+| `decision.servicing-config` | decision-service | `com/helix/decision/client/ServicingClient.java` | JDK | 5 s — service default [`helix.http.*`: Duration, bare number = ms] | 30 s — service default [`helix.http.*`: Duration, bare number = ms] |
+| `decision.servicing-limit` | decision-service | `com/helix/decision/client/ServicingClient.java` | JDK | 5 s — service default [`helix.http.*`: Duration, bare number = ms] | 30 s — service default [`helix.http.*`: Duration, bare number = ms] |
+| `decision.servicing-limit-door` | decision-service | `com/helix/decision/client/ServicingClient.java` | JDK | 5 s — service default [`helix.http.*`: Duration, bare number = ms] | 45 s — client default [code] |
+| `decision.servicing-origination` | decision-service | `com/helix/decision/client/ServicingClient.java` | JDK | 5 s — service default [`helix.http.*`: Duration, bare number = ms] | 30 s — service default [`helix.http.*`: Duration, bare number = ms] |
 | `decision.workflow` | decision-service | `com/helix/decision/client/ApprovalGateClient.java` | JDK | 5 s — service default [`helix.http.*`: Duration, bare number = ms] | 30 s — service default [`helix.http.*`: Duration, bare number = ms] |
 | `common.actor-directory` | helix-common | `com/helix/common/rbac/ActorDirectory.java` | URL_CONNECTION | 2 s — `helix.rbac.connect-timeout-ms` (default) [milliseconds] | 3 s — `helix.rbac.read-timeout-ms` (default) [milliseconds] |
 | `common.ai-governance-client` | helix-common | `com/helix/common/governance/AiGovernanceClient.java` | JDK | 5 s — service default [`helix.http.*`: Duration, bare number = ms] | 30 s — service default [`helix.http.*`: Duration, bare number = ms] |
@@ -205,6 +212,7 @@ Values are those applied when nothing overrides them (levels 2-5 above).
 | `origination.limit` | origination-service | `com/helix/origination/client/ScfLimitClient.java` | JDK | 5 s — service default [`helix.http.*`: Duration, bare number = ms] | 30 s — service default [`helix.http.*`: Duration, bare number = ms] |
 | `origination.market-data-fetch-source` | origination-service | `com/helix/origination/service/MarketDataFetchSource.java` | JDK | 5 s — service default [`helix.http.*`: Duration, bare number = ms] | 30 s — service default [`helix.http.*`: Duration, bare number = ms] |
 | `origination.ocr-http` | origination-service | `com/helix/origination/service/TextExtractionService.java` | URL_CONNECTION | 5 s — service default [`helix.http.*`: Duration, bare number = ms] | 120 s — client default [code] |
+| `portfolio.cbs-delivery` | portfolio-service | `com/helix/portfolio/cbs/CbsHttp.java` | JDK_HTTP_CLIENT | 3 s — client default [code] | per request: the CBS_ENDPOINT record's timeoutMs (500-30000 ms), whole exchange incl. body |
 | `portfolio.config` | portfolio-service | `com/helix/portfolio/client/EscrowThresholdClient.java` | JDK | 5 s — service default [`helix.http.*`: Duration, bare number = ms] | 30 s — service default [`helix.http.*`: Duration, bare number = ms] |
 | `portfolio.config` | portfolio-service | `com/helix/portfolio/client/MonitoringArtifactMasterClient.java` | JDK | 5 s — service default [`helix.http.*`: Duration, bare number = ms] | 30 s — service default [`helix.http.*`: Duration, bare number = ms] |
 | `portfolio.config` | portfolio-service | `com/helix/portfolio/client/PortfolioUpstreamClient.java` | JDK | 5 s — service default [`helix.http.*`: Duration, bare number = ms] | 30 s — service default [`helix.http.*`: Duration, bare number = ms] |
@@ -213,6 +221,7 @@ Values are those applied when nothing overrides them (levels 2-5 above).
 | `portfolio.decision` | portfolio-service | `com/helix/portfolio/client/PortfolioUpstreamClient.java` | JDK | 5 s — service default [`helix.http.*`: Duration, bare number = ms] | 30 s — service default [`helix.http.*`: Duration, bare number = ms] |
 | `portfolio.feed.decision` | portfolio-service | `com/helix/portfolio/client/DownstreamFeedClient.java` | URL_CONNECTION | 5 s — client default [code] | 30 s — client default [code] |
 | `portfolio.feed.limit` | portfolio-service | `com/helix/portfolio/client/DownstreamFeedClient.java` | URL_CONNECTION | 5 s — client default [code] | 30 s — client default [code] |
+| `portfolio.feed.origination` | portfolio-service | `com/helix/portfolio/client/DownstreamFeedClient.java` | URL_CONNECTION | 5 s — client default [code] | 30 s — client default [code] |
 | `portfolio.limit` | portfolio-service | `com/helix/portfolio/client/BookFxClient.java` | JDK | 5 s — service default [`helix.http.*`: Duration, bare number = ms] | 30 s — service default [`helix.http.*`: Duration, bare number = ms] |
 | `portfolio.limit` | portfolio-service | `com/helix/portfolio/client/PortfolioUpstreamClient.java` | JDK | 5 s — service default [`helix.http.*`: Duration, bare number = ms] | 30 s — service default [`helix.http.*`: Duration, bare number = ms] |
 | `portfolio.origination` | portfolio-service | `com/helix/portfolio/client/PortfolioUpstreamClient.java` | JDK | 5 s — service default [`helix.http.*`: Duration, bare number = ms] | 30 s — service default [`helix.http.*`: Duration, bare number = ms] |
