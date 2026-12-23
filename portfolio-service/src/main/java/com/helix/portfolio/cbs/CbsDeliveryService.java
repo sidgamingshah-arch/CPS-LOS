@@ -56,8 +56,11 @@ import java.util.Set;
  *       {@code asOf >= deliverFromAsOf}, under {@code KeyedLock("cbs-delivery", <endpoint>|<key>)} (plus the unique
  *       index on both migration lines), pinned to the sha256 of the stored {@code export_batches.envelope} text
  *       verbatim — the ONE definition of the payload's bytes, used at the pin, at the send and by the suite.</li>
- *   <li><b>Claim</b> in a short transaction (lock first, re-read, PENDING / HELD and due), <b>post</b> with NO
- *       transaction open, <b>mark</b> in a second short transaction that appends one attempt row.</li>
+ *   <li><b>Claim</b> in a short transaction (lock first, re-read, PENDING / HELD and due) that writes the attempt row
+ *       IN_FLIGHT, <b>post</b> with NO transaction open, <b>mark</b> in a second short transaction that writes the
+ *       attempt's outcome. A post whose mark never came (the lease expired) is recorded OUTCOME_UNKNOWN by the next
+ *       claim before anything is posted again; an ASYNC acknowledgement may decide a delivery that is still PENDING
+ *       (posted, its answer not yet marked), and the mark then leaves the status the acknowledgement set.</li>
  *   <li><b>Answer evidence</b>: every answer body is stored in the DMS ({@code storeAsService}, subject
  *       {@code CbsDelivery/<id>}) BEFORE it is parsed; a quarantined answer is ANSWER_QUARANTINED, nothing read.</li>
  * </ol>
@@ -88,7 +91,12 @@ public class CbsDeliveryService {
     public static final String ANSWER_QUARANTINED = "ANSWER_QUARANTINED";
     public static final String BATCH_CHANGED = "BATCH_CHANGED";
 
-    /** The states a person may requeue from. */
+    /** An attempt row's outcome while its post is under way (written at the claim, before any byte is sent). */
+    public static final String IN_FLIGHT = "IN_FLIGHT";
+    /** An attempt row's outcome when its post's answer was never recorded (the lease expired first). */
+    public static final String OUTCOME_UNKNOWN = "OUTCOME_UNKNOWN";
+
+    /** The states a person may requeue from (and an AWAITING_ACK delivery past its acknowledgement deadline). */
     public static final Set<String> REQUEUEABLE = Set.of(REFUSED, FAILED, ANSWER_QUARANTINED);
     /** The states the CBS_DELIVERY_FAILED notice is recorded for. */
     public static final Set<String> NOTICE_STATES = Set.of(FAILED, REFUSED, NACKED, PARTIAL, DISCREPANT,
@@ -263,8 +271,9 @@ public class CbsDeliveryService {
 
     // ================================================================== one attempt
 
-    private record Claim(long deliveryId, int attemptNo, String url, String host, int timeoutMs, byte[] body,
-                         Map<String, String> headers, int recordCount, CbsEndpointPolicy policy, Instant startedAt) {
+    private record Claim(long deliveryId, int attemptNo, long attemptId, String url, String host, int timeoutMs,
+                         byte[] body, Map<String, String> headers, int recordCount, CbsEndpointPolicy policy,
+                         Instant startedAt) {
     }
 
     /** Claim → post (no transaction) → mark. Returns what happened, for the pass's result. */
@@ -337,10 +346,36 @@ public class CbsDeliveryService {
         Instant now = Instant.now();
         if (d.getNextAttemptAt() != null && d.getNextAttemptAt().isAfter(now)) return "NOT_DUE";
 
+        // A post recorded IN_FLIGHT whose lease has expired was sent but never marked (the instance stopped, or its
+        // mark failed): the CBS may hold it, so it is recorded OUTCOME_UNKNOWN before anything is posted again.
+        CbsDeliveryAttempt lost = null;
+        for (CbsDeliveryAttempt a : attempts.findByDeliveryIdAndOutcomeOrderByIdAsc(d.getId(), IN_FLIGHT)) {
+            a.setFinishedAt(now);
+            a.setOutcome(OUTCOME_UNKNOWN);
+            a.setReason("OUTCOME_UNKNOWN: attempt " + a.getAttemptNo() + " was posted but its answer was never "
+                    + "recorded (its lease expired first: the instance stopped, or its mark failed); the CBS may have "
+                    + "received it");
+            attempts.save(a);
+            lost = a;
+            Map<String, Object> detail = new LinkedHashMap<>();
+            detail.put("endpoint", d.getEndpointCode());
+            detail.put("idempotencyKey", d.getIdempotencyKey());
+            detail.put("attemptNo", a.getAttemptNo());
+            detail.put("httpStatus", "none");
+            detail.put("outcome", OUTCOME_UNKNOWN);
+            detail.put("status", d.getStatus());
+            audit.system(PRINCIPAL, "CBS_DELIVERY_ATTEMPTED", "CbsDelivery", String.valueOf(d.getId()),
+                    "Delivery " + d.getId() + " attempt " + a.getAttemptNo() + " to " + d.getEndpointCode() + ": "
+                            + OUTCOME_UNKNOWN + " (" + a.getReason() + ")", detail);
+        }
+
         String held = null;
         CbsEndpointPolicy p = entry == null ? null : entry.policy();
         if (entry == null) {
             held = "NO_RECORD: no approved CBS_ENDPOINT record '" + d.getEndpointCode() + "' is in force";
+        } else if (p == null && entry.problems() != null
+                && entry.problems().startsWith(CbsEndpointRegistry.RECORD_AMBIGUOUS)) {
+            held = entry.problems();
         } else if (p == null) {
             held = "RECORD_INVALID: the CBS_ENDPOINT record '" + d.getEndpointCode() + "' fails its schema ("
                     + entry.problems() + ")";
@@ -349,6 +384,11 @@ public class CbsDeliveryService {
         } else if (!p.subscribes(d.getFeed())) {
             held = "FEED_NOT_SUBSCRIBED: the CBS_ENDPOINT record '" + p.code() + "' no longer subscribes to "
                     + d.getFeed();
+        } else if (d.getAsOf() != null && d.getAsOf().compareTo(p.deliverFromAsOf().toString()) < 0) {
+            // the governed cut-off is re-read on every claim (as at enqueue: ISO dates compare as text), so moving it
+            // later holds a batch already queued; moving it back releases it
+            held = "BEFORE_DELIVER_FROM: the CBS_ENDPOINT record '" + p.code() + "' delivers batches from "
+                    + p.deliverFromAsOf() + "; this batch is of " + d.getAsOf();
         } else {
             String endpointHost = LlmEgressPolicy.normalise(URI.create(p.endpoint()).getHost());
             if (!p.host().equals(endpointHost)) {
@@ -389,30 +429,63 @@ public class CbsDeliveryService {
             terminalAudit(d, why);
             return BATCH_CHANGED;
         }
+        if (d.getAttempts() >= p.maxAttempts() && lastOutcomeUnknown(d.getId())) {
+            // the attempt whose answer was lost was the last one allowed: FAILED, as a timeout of it would have been,
+            // never a post beyond maxAttempts
+            int lostNo = lost != null ? lost.getAttemptNo() : attempts.maxAttemptNo(d.getId());
+            Verdict v = Verdict.retry("OUTCOME_UNKNOWN: the answer to attempt " + lostNo + " was never recorded");
+            applyVerdict(d, p, v, now, lostNo);
+            terminalAudit(d, v.reason());
+            return d.getStatus();
+        }
         Integer rc = jdbc.queryForObject("select record_count from export_batches where id = ?", Integer.class,
                 d.getExportBatchId());
-        int attemptNo = (int) attempts.countByDeliveryId(d.getId()) + 1;
+        // the running number: the attempt rows are written here, in the claim, so none is ever lost or reused
+        int attemptNo = attempts.maxAttemptNo(d.getId()) + 1;
         d.setStatus(PENDING);
         d.setAttempts(d.getAttempts() + 1);
         // The lease: a second instance's pass skips the row until the post's bounded worst case has passed.
         d.setNextAttemptAt(now.plusMillis(p.timeoutMs() + 60_000L));
         d.setUpdatedAt(now);
         deliveries.save(d);
+        CbsDeliveryAttempt inFlight = new CbsDeliveryAttempt();
+        inFlight.setDeliveryId(d.getId());
+        inFlight.setAttemptNo(attemptNo);
+        inFlight.setStartedAt(now);
+        inFlight.setEndpointHost(p.host());
+        inFlight.setOutcome(IN_FLIGHT);
+        inFlight.setReason("IN_FLIGHT: posted; the outcome is written when the CBS's answer is recorded");
+        inFlight = attempts.save(inFlight);
         Map<String, String> headers = new LinkedHashMap<>();
         headers.put("Idempotency-Key", d.getIdempotencyKey());
         headers.put("X-Helix-Contract", CONTRACT);
         headers.put("X-Helix-Payload-Sha256", sha);
         headers.put("X-Helix-Endpoint", p.code());
         headers.put("X-Helix-Delivery-Id", String.valueOf(d.getId()));
-        return new Claim(d.getId(), attemptNo, p.endpoint(), p.host(), p.timeoutMs(), body, headers,
+        return new Claim(d.getId(), attemptNo, inFlight.getId(), p.endpoint(), p.host(), p.timeoutMs(), body, headers,
                 rc == null ? 0 : rc, p, now);
     }
 
-    /** In a short transaction: classify the answer, apply the status table, append the attempt row, audit. */
+    /** True when the delivery's latest attempt row is an OUTCOME_UNKNOWN (a post whose answer was lost). */
+    private boolean lastOutcomeUnknown(long deliveryId) {
+        List<CbsDeliveryAttempt> rows = attempts.findByDeliveryIdOrderByIdAsc(deliveryId);
+        return !rows.isEmpty() && OUTCOME_UNKNOWN.equals(rows.get(rows.size() - 1).getOutcome());
+    }
+
+    /**
+     * In a short transaction: classify the answer, apply the status table, write the outcome on the attempt's
+     * IN_FLIGHT row, audit. The row is re-read under the lock, and a status set meanwhile is never overwritten: an ASYNC
+     * acknowledgement that overtook this answer (the claim left the row PENDING) has decided the delivery, and a later
+     * claim that found this attempt's lease expired has recorded it OUTCOME_UNKNOWN and owns the delivery now. Either
+     * way only this attempt's own row learns its answer.
+     */
     private String mark(Claim c, int httpStatus, byte[] body, boolean truncated, String transportFailure,
                         Long evidenceId, String quarantined, String responseSha) {
         keyedLock.lock(LOCK, deliveries.lockKeyOf(c.deliveryId()).orElseThrow());
         CbsDelivery d = deliveries.findById(c.deliveryId()).orElseThrow();
+        CbsDeliveryAttempt a = attempts.findById(c.attemptId()).orElseThrow();
+        boolean late = !IN_FLIGHT.equals(a.getOutcome());
+        boolean decided = !late && !PENDING.equals(d.getStatus());
         Instant now = Instant.now();
         Verdict v;
         if (transportFailure != null) {
@@ -435,16 +508,22 @@ public class CbsDeliveryService {
         } else {
             v = classify(d, c.policy(), c.recordCount(), body);
         }
-        applyVerdict(d, c.policy(), v, now, c.attemptNo());
-        CbsDeliveryAttempt a = new CbsDeliveryAttempt();
-        a.setDeliveryId(d.getId());
-        a.setAttemptNo(c.attemptNo());
-        a.setStartedAt(c.startedAt());
+        String rowReason = v.reason();
+        if (late) {
+            rowReason = "LATE: this answer came after the attempt's lease expired and it had been recorded "
+                    + a.getOutcome() + "; a later attempt owns the delivery, which this answer did not change: "
+                    + v.reason();
+        } else if (decided) {
+            rowReason = "the CBS's acknowledgement had already decided the delivery (" + d.getStatus()
+                    + "); this answer did not change it: " + v.reason();
+        } else {
+            applyVerdict(d, c.policy(), v, now, c.attemptNo());
+        }
         a.setFinishedAt(now);
         a.setEndpointHost(c.host());
         a.setHttpStatus(httpStatus < 0 ? null : httpStatus);
         a.setOutcome(v.outcome());
-        a.setReason(cut(v.reason(), 2000));
+        a.setReason(cut(rowReason, 2000));
         a.setResponseSha256(responseSha);
         a.setEvidenceDocId(evidenceId);
         attempts.save(a);
@@ -456,10 +535,13 @@ public class CbsDeliveryService {
         detail.put("outcome", v.outcome());
         detail.put("status", d.getStatus());
         if (evidenceId != null) detail.put("evidenceDocumentId", evidenceId);
+        if (late || decided) detail.put("statusUnchanged", true);
         audit.system(PRINCIPAL, "CBS_DELIVERY_ATTEMPTED", "CbsDelivery", String.valueOf(d.getId()),
                 "Delivery " + d.getId() + " attempt " + c.attemptNo() + " to " + d.getEndpointCode() + ": "
-                        + d.getStatus() + " (" + v.reason() + ")", detail);
-        if (TERMINAL.contains(d.getStatus()) || AWAITING_ACK.equals(d.getStatus())) terminalAudit(d, v.reason());
+                        + d.getStatus() + " (" + rowReason + ")", detail);
+        if (!late && !decided && (TERMINAL.contains(d.getStatus()) || AWAITING_ACK.equals(d.getStatus()))) {
+            terminalAudit(d, v.reason());
+        }
         return d.getStatus();
     }
 
@@ -691,10 +773,15 @@ public class CbsDeliveryService {
                         + d.getStatus() + "; the acknowledgement was kept as evidence (document " + evidenceId
                         + ") and not applied");
             }
-            if (!AWAITING_ACK.equals(d.getStatus())) {
+            // AWAITING_ACK, or still open (PENDING / HELD) after at least one post: an acknowledgement may overtake
+            // the mark of its RECEIVED answer, or follow a post that timed out here but reached the CBS. It is applied
+            // now, under this lock; the mark that follows leaves the status it set.
+            boolean posted = attempts.countByDeliveryId(d.getId()) > 0;
+            if (!AWAITING_ACK.equals(d.getStatus())
+                    && !((PENDING.equals(d.getStatus()) || HELD.equals(d.getStatus())) && posted)) {
                 throw ApiException.conflict("CBS_ACK_NOT_AWAITING: delivery " + d.getId() + " is " + d.getStatus()
-                        + ", not AWAITING_ACK; the acknowledgement was kept as evidence (document " + evidenceId
-                        + ") and not applied");
+                        + " and has never been posted to the CBS; the acknowledgement was kept as evidence (document "
+                        + evidenceId + ") and not applied");
             }
             if (!d.getIdempotencyKey().equals(ack.idempotencyKey())) {
                 throw ApiException.conflict("CBS_ACK_KEY_MISMATCH: the acknowledgement echoes batch key '"
@@ -712,8 +799,25 @@ public class CbsDeliveryService {
             Parsed parsed = new Parsed(ack.status(), ack.cbsReference(), ack.idempotencyKey(), ack.recordsAccepted(),
                     ack.recordsRejected(), errorsJson);
             Instant now = Instant.now();
+            String priorStatus = d.getStatus();
             Verdict v = classifyParsed(d, true, rc == null ? 0 : rc, parsed, true);
-            applyVerdict(d, policy, v, now, d.getAttempts());
+            // the acknowledgement is the delivery's next row, with its evidence, so the delivery's own read names the
+            // answer that decided it (the bytes stay where they were kept, before anything of them was read)
+            int ackNo = attempts.maxAttemptNo(d.getId()) + 1;
+            applyVerdict(d, policy, v, now, ackNo);
+            CbsDeliveryAttempt ar = new CbsDeliveryAttempt();
+            ar.setDeliveryId(d.getId());
+            ar.setAttemptNo(ackNo);
+            ar.setStartedAt(now);
+            ar.setFinishedAt(now);
+            ar.setEndpointHost(policy.host());
+            ar.setHttpStatus(null);
+            ar.setOutcome(v.outcome());
+            ar.setReason(cut("ACKNOWLEDGEMENT " + guardKey + " from " + who + " (delivery " + priorStatus + "): "
+                    + v.reason(), 2000));
+            ar.setResponseSha256(sha256(rawBody));
+            ar.setEvidenceDocId(evidenceId);
+            attempts.save(ar);
             guard.record(com.helix.common.ingest.SourceSystem.CORE_BANKING, guardKey, "CbsDelivery:" + d.getId(),
                     "CBS acknowledgement " + ack.status() + " of delivery " + d.getId() + " -> " + d.getStatus());
             Map<String, Object> detail = new LinkedHashMap<>();
@@ -724,6 +828,8 @@ public class CbsDeliveryService {
             detail.put("status", d.getStatus());
             detail.put("deliveredBy", who);
             detail.put("evidenceDocumentId", evidenceId);
+            detail.put("priorStatus", priorStatus);
+            detail.put("attemptNo", ackNo);
             audit.system(PRINCIPAL, "CBS_ACK_INGESTED", "CbsDelivery", String.valueOf(d.getId()),
                     "CBS acknowledgement " + ack.status() + " of delivery " + d.getId() + " from " + who + ": "
                             + d.getStatus() + " (" + v.reason() + ")", detail);
@@ -785,25 +891,36 @@ public class CbsDeliveryService {
             keyedLock.lock(LOCK, deliveries.lockKeyOf(id)
                     .orElseThrow(() -> ApiException.notFound("No CBS delivery " + id)));
             CbsDelivery d = deliveries.findById(id).orElseThrow();
-            if (!REQUEUEABLE.contains(d.getStatus())) {
+            Instant at = Instant.now();
+            // an AWAITING_ACK delivery the CBS has not acknowledged by its deadline is re-posted (same bytes, same
+            // Idempotency-Key) on a person's word, never by itself
+            boolean overdue = AWAITING_ACK.equals(d.getStatus()) && d.getAckOverdueAt() != null
+                    && at.isAfter(d.getAckOverdueAt());
+            if (!REQUEUEABLE.contains(d.getStatus()) && !overdue) {
                 throw ApiException.conflict("CBS_DELIVERY_NOT_REQUEUEABLE: delivery " + id + " is " + d.getStatus()
-                        + "; only a REFUSED, FAILED or ANSWER_QUARANTINED delivery can be requeued");
+                        + (AWAITING_ACK.equals(d.getStatus()) ? " and not yet past its acknowledgement deadline ("
+                        + d.getAckOverdueAt() + ")" : "") + "; only a REFUSED, FAILED or ANSWER_QUARANTINED delivery, "
+                        + "or an AWAITING_ACK one past its acknowledgement deadline, can be requeued");
             }
             String prior = d.getStatus();
             int priorAttempts = d.getAttempts();
+            Instant priorOverdueAt = d.getAckOverdueAt();
             d.setStatus(PENDING);
             d.setAttempts(0);
             d.setNextAttemptAt(null);
+            if (overdue) d.setAckOverdueAt(null);   // a fresh RECEIVED answer sets a fresh deadline
             d.setRequeuedBy(who);
             d.setRequeueReason(why);
             d.setLastReason("requeued by " + who + " from " + prior + ": " + why);
-            d.setUpdatedAt(Instant.now());
+            d.setUpdatedAt(at);
             deliveries.save(d);
+            Map<String, Object> detail = new LinkedHashMap<>(Map.of("endpoint", d.getEndpointCode(),
+                    "idempotencyKey", d.getIdempotencyKey(), "priorStatus", prior, "priorAttempts", priorAttempts,
+                    "reason", why));
+            if (overdue) detail.put("ackOverdueAt", String.valueOf(priorOverdueAt));
             audit.human(who, "CBS_DELIVERY_REQUEUED", "CbsDelivery", String.valueOf(d.getId()),
                     "Delivery " + d.getId() + " of " + d.getIdempotencyKey() + " to " + d.getEndpointCode()
-                            + " requeued from " + prior + ": " + why,
-                    Map.of("endpoint", d.getEndpointCode(), "idempotencyKey", d.getIdempotencyKey(),
-                            "priorStatus", prior, "priorAttempts", priorAttempts, "reason", why));
+                            + " requeued from " + prior + ": " + why, detail);
         });
         return view(deliveries.findById(id).orElseThrow(), true);
     }
@@ -876,7 +993,8 @@ public class CbsDeliveryService {
     /**
      * Never a silent drop: every endpoint × subscribed feed for one as-of day with one state — NOT_CONFIGURED,
      * ENDPOINT_INVALID, ENDPOINT_DISABLED, BEFORE_DELIVER_FROM, NOT_GENERATED (no batch that day; the outbox never
-     * generates one), NOT_YET_ENQUEUED, or the delivery row's status. The registry is read strictly (502).
+     * generates one), NOT_YET_ENQUEUED, or the delivery row's status (an open row of a day before a cut-off that was
+     * moved later reads BEFORE_DELIVER_FROM: it is held, never sent). The registry is read strictly (502).
      */
     public Map<String, Object> coverage(String actor, String asOfParam) {
         requireOperate(requireActor(actor));
@@ -908,14 +1026,21 @@ public class CbsDeliveryService {
         for (CbsEndpointRegistry.Entry e : reg.values()) {
             CbsEndpointPolicy p = e.policy();
             if (p == null) {
-                lines.add(line(e.code(), null, "ENDPOINT_INVALID", "the record fails its schema: " + e.problems(),
-                        null));
+                lines.add(line(e.code(), null, "ENDPOINT_INVALID", e.problems() != null
+                        && e.problems().startsWith(CbsEndpointRegistry.RECORD_AMBIGUOUS) ? e.problems()
+                        : "the record fails its schema: " + e.problems(), null));
                 continue;
             }
             for (String feed : p.feeds()) {
                 String key = feed + ":" + asOf;
                 CbsDelivery d = deliveries.findByEndpointCodeAndIdempotencyKey(p.code(), key).orElse(null);
-                if (d != null) {
+                if (d != null && (PENDING.equals(d.getStatus()) || HELD.equals(d.getStatus()))
+                        && asOf.isBefore(p.deliverFromAsOf())) {
+                    // a row queued before the cut-off moved later: the claim holds it (BEFORE_DELIVER_FROM), never sends it
+                    lines.add(line(p.code(), feed, "BEFORE_DELIVER_FROM", "the endpoint receives batches from "
+                            + p.deliverFromAsOf() + "; delivery " + d.getId() + " of this day is " + d.getStatus()
+                            + " and is not sent", view(d, false)));
+                } else if (d != null) {
                     lines.add(line(p.code(), feed, d.getStatus(), d.getLastReason(), view(d, false)));
                 } else if (!p.enabled()) {
                     lines.add(line(p.code(), feed, "ENDPOINT_DISABLED", "the record is not enabled", null));

@@ -76,6 +76,19 @@ public record CbsEndpointPolicy(String code, String endpoint, String host, List<
         }
     }
 
+    /**
+     * A CBS endpoint is one global record (the outbox reads one line per code): a record for a jurisdiction would open
+     * a second ACTIVE line beside the default one, so it is refused 400 at submit, bulk and approval. A no-op for every
+     * other type.
+     */
+    public static void requireGlobal(String masterType, String recordKey, String jurisdiction) {
+        if (masterType == null || !TYPE.equalsIgnoreCase(masterType)) return;
+        if (jurisdiction == null || jurisdiction.isBlank()) return;
+        throw com.helix.common.web.ApiException.badRequest(TYPE + " '" + recordKey + "': a CBS endpoint is the same "
+                + "in every jurisdiction, so a record for jurisdiction '" + jurisdiction.strip() + "' would open a "
+                + "second line beside the default one — submit it with no jurisdiction.");
+    }
+
     /** Every problem of one record, for people; empty when it is valid. */
     public static List<String> problems(String recordKey, Map<String, Object> payload) {
         List<String> out = new ArrayList<>();

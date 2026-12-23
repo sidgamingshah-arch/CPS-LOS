@@ -14,6 +14,11 @@ import java.time.Instant;
 /**
  * Theme Q: one post of a delivery (append-only) — or one asynchronous acknowledgement applied to it. The answer's bytes
  * are never kept here: {@code responseSha256} names them and {@code evidenceDocId} is the DMS document that holds them.
+ * A post's row is written {@code IN_FLIGHT} in the claim's own transaction, before any byte is sent, and its outcome is
+ * written once, by the mark that follows the answer — or, when the instance stopped (or its mark failed) and the lease
+ * expired, as {@code OUTCOME_UNKNOWN} by the next claim before anything is posted again (an answer that still arrives
+ * after that is written on its own row, marked LATE, and changes nothing else). So every post the CBS may have received
+ * has its row, and the running {@code attemptNo} is never reused. Rows are never deleted.
  */
 @Entity
 @Table(name = "cbs_delivery_attempts")
@@ -28,7 +33,7 @@ public class CbsDeliveryAttempt {
     @Column(nullable = false)
     private Long deliveryId;
 
-    /** The delivery's running attempt number (never reset by a requeue). */
+    /** The delivery's running attempt number (never reset by a requeue): the highest so far + 1, taken at the claim. */
     @Column(nullable = false)
     private int attemptNo;
 
