@@ -68,6 +68,16 @@ def store():
         return None, f"{path}: {e}"
 
 
+def load_active(db):
+    """Every ACTIVE record, seeded or not: what --live's posture checks read (a record approved through the API
+    counts as much as a seeded one)."""
+    out = {}
+    for t, k, j, v, m, p in db.execute("select master_type, record_key, jurisdiction, version, maker, payload "
+                                       "from master_records where status='ACTIVE' order by version").fetchall():
+        out[(t, k, j)] = {"version": v, "maker": m, "status": "ACTIVE", "payload": json.loads(p) if p else {}}
+    return out
+
+
 def load_masters(db):
     """(type, key, jurisdiction) -> the version this audit classifies: the seeded one, or the live ACTIVE one."""
     out = {}
@@ -137,25 +147,24 @@ def load_declarations():
             if d.get("kind") == "master":
                 ok = ok and d.get("key")
             if d.get("kind") == "pack":
-                ok = ok and d.get("jurisdiction")
+                ok = ok and d.get("jurisdiction") and d.get("code")
+            if ok and "*" in (str(d.get("key")), str(d.get("type")), str(d.get("jurisdiction")), str(d.get("code"))):
+                ok = False
             if not ok:
                 problems.append(f"{name}: inForce[{i}] needs kind (master | pack), type, a reason and a key "
-                                f"(master) or a jurisdiction (pack)")
+                                f"(master) or a jurisdiction and code (pack); no wildcard")
                 continue
             decls.append(dict(d, _file=name, _matched=0))
     return decls, problems
 
 
-def match(decl, kind, type_, key=None, jur=None):
-    if decl["kind"] != kind:
-        return False
-    if decl["type"] not in ("*", type_):
+def match(decl, kind, type_, key=None, jur=None, code=None):
+    """Exact: one declaration names one seed (no wildcard), so a new seed needs its own reason."""
+    if decl["kind"] != kind or decl["type"] != type_:
         return False
     if kind == "master":
-        if decl["key"] not in ("*", key):
-            return False
-        return "jurisdiction" not in decl or decl["jurisdiction"] in ("*", jur)
-    return decl["jurisdiction"] in ("*", jur)
+        return decl["key"] == key and (decl.get("jurisdiction") or None) == (jur or None)
+    return decl["jurisdiction"] == jur and decl["code"] == code
 
 
 def api_record(type_, key):
@@ -203,7 +212,7 @@ def run(_provider=None):
         cls = pack_class(p)
         counts[cls] = counts.get(cls, 0) + 1
         if cls in ("IN_FORCE", "JURISDICTION_SCOPED"):
-            hit = [d for d in decls if match(d, "pack", p["type"], jur=p["jurisdiction"])]
+            hit = [d for d in decls if match(d, "pack", p["type"], jur=p["jurisdiction"], code=p["code"])]
             for d in hit:
                 d["_matched"] += 1
             if not hit:
@@ -211,9 +220,13 @@ def run(_provider=None):
     print(f"  classes: {json.dumps(counts, sort_keys=True)}")
     check("every in-force seed (IN_FORCE and JURISDICTION_SCOPED) is declared with a reason", not undeclared,
           undeclared[:40])
-    stale = [f"{d['_file']}: {d['kind']} {d['type']}/{d.get('key') or d.get('jurisdiction')}" for d in decls
+    stale = [f"{d['_file']}: {d['kind']} {d['type']}/{d.get('key') or d.get('code')}" for d in decls
              if d["_matched"] == 0]
     check("every declaration matches an in-force seed (none stale)", not stale, stale[:40])
+
+    # ---- the posture checks below read every ACTIVE record under --live, the seeded versions otherwise
+    seeded = masters
+    masters = load_active(db) if LIVE else seeded
 
     # ---- languages
     print("\n== languages ==")

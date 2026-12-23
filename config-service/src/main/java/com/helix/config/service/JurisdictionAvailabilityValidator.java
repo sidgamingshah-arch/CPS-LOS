@@ -30,6 +30,11 @@ public class JurisdictionAvailabilityValidator {
         if (!TYPE.equalsIgnoreCase(masterType)) return;
         String key = recordKey == null ? "" : recordKey.strip();
         if (key.isEmpty() || "null".equals(key)) throw bad(recordKey, "the record key must name a jurisdiction profile");
+        // The key is stored as given and the onboarding screens match it exactly, so a padded key would be a record of
+        // its own that hides nothing: refused, never normalised behind the maker's back.
+        if (!key.equals(recordKey)) {
+            throw bad(recordKey, "the record key has spaces around it; submit it exactly as the profile code '" + key + "'");
+        }
         if (!profiles.existsById(key)) {
             throw bad(recordKey, "'" + key + "' is not a jurisdiction profile (known: "
                     + String.join(", ", profiles.findAll().stream().map(p -> p.getCode()).sorted().toList()) + ")");

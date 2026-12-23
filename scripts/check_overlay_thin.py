@@ -5,7 +5,7 @@ Usage
   python3 scripts/check_overlay_thin.py --ref client/<name> --base origin/product/base
   python3 scripts/check_overlay_thin.py --selftest
 
-It fails (exit 1) when `git diff --name-only <base>...HEAD`
+It fails (exit 1) when `git diff --name-only --no-renames <base>...HEAD`
   * lists a path outside client/<name>/, or
   * lists a .java, .sql, .ts, .tsx, .css, .yml or .yaml file inside it,
 and, when client/<name>/overlay/manifest.json exists, when
@@ -42,7 +42,9 @@ def check(root: str, ref: str, base: str, out=sys.stdout) -> int:
         print(f"check_overlay_thin: the base {base} is not available here (a shallow clone? fetch it with "
               f"fetch-depth: 0)", file=out)
         return 2
-    d = git(root, "diff", "--name-only", f"{base}...HEAD")
+    # --no-renames: a base file moved into client/<name>/ lists its (deleted) source path too, so a move out of
+    # base is never hidden behind its destination.
+    d = git(root, "diff", "--name-only", "--no-renames", f"{base}...HEAD")
     if d.returncode != 0:
         print(f"check_overlay_thin: git diff against {base} failed: {d.stderr.strip()}", file=out)
         return 2
@@ -114,6 +116,13 @@ def selftest() -> int:
         git(tmp, "rm", "-q", "docs/extra.md", check=True)
         commit("revert outside")
         expect(None, "reverting it passes again", 0)
+
+        git(tmp, "mv", "README.md", "client/acme/moved.md", check=True)
+        commit("move a base file into the overlay")
+        expect(None, "moving a base file into client/acme/ fails (its source path is listed)", 1)
+        git(tmp, "mv", "client/acme/moved.md", "README.md", check=True)
+        commit("revert move")
+        expect(None, "moving it back passes again", 0)
 
         w("client/acme/src/Hack.java", "class Hack {}\n")
         commit("java")

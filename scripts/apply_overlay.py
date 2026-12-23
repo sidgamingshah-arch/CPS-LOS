@@ -674,6 +674,12 @@ class Runner:
         rid = self.rec(st["id"]).get("recordId")
         for r in self.s.pending():
             if rid is not None and r.get("id") == rid:
+                if r.get("payload") != payload:
+                    # The live record moved since this record was submitted (a master-patch re-applied over it now
+                    # gives another payload): approving it would supersede, and so drop, what was approved meanwhile.
+                    raise Refused(f"step {st['id']}: STALE — pending record {rid} ({st['type']}/{st['recordKey']}) no "
+                                  "longer equals the patch applied to the live record, which moved since it was "
+                                  "submitted; nothing was approved. Reject record " + str(rid) + " and re-run the maker.")
                 return r
             if r.get("masterType") == st["type"] and r.get("recordKey") == st["recordKey"] \
                     and (r.get("jurisdiction") or None) == (st.get("jurisdiction") or None) and r.get("payload") == payload:

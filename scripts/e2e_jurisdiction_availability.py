@@ -65,6 +65,8 @@ def run(_provider=None):
 
     print("\n== 1. the validator ==")
     refused("a key that names no jurisdiction profile", "ZZ-NOWHERE", {"onboarding": True}, needle="not a jurisdiction profile")
+    refused("a key padded with spaces (the screens match the key exactly)", "BH-CBB ", {"onboarding": False},
+            needle="spaces around it")
     refused("a non-boolean onboarding", "BH-CBB", {"onboarding": "yes"}, needle="true or false")
     refused("an extra key", "BH-CBB", {"onboarding": True, "note": "x"}, needle="exactly {onboarding}")
     refused("a missing onboarding key", "BH-CBB", {}, needle="onboarding")

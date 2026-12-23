@@ -112,10 +112,14 @@ def step_line(out, sid):
 
 
 def audit_marks():
+    """The newest audit id of every audited service. An unreadable trail aborts the suite: a "nothing was written"
+    assertion never passes because two reads failed the same way."""
     out = {}
     for svc in AUDITED:
         st, b = call("GET", f"/{svc}/api/audit?limit=1", who="maker")
-        out[svc] = (b[0]["id"] if st == 200 and isinstance(b, list) and b else None) if st == 200 else f"HTTP {st}"
+        if st != 200 or not isinstance(b, list) or (b and not isinstance(b[0].get("id"), int)):
+            raise H.Abort(f"the {svc} audit trail could not be read (HTTP {st}); a writes-nothing check cannot be made")
+        out[svc] = b[0]["id"] if b else 0   # an empty trail is read: nothing written yet
     return out
 
 
@@ -239,6 +243,9 @@ def run():
     c2, o2 = tool("--plan", "--stage", "production", "--inputs", inputs, who="maker")
     check("15. --plan --stage production lists the uat-only probe as SKIPPED_BY_STAGE",
           "SKIPPED_BY_STAGE" in step_line(o2, "nom-uat-only"), step_line(o2, "nom-uat-only"))
+    check("10. --plan --stage production of the fixture is refused at plan time (exit 1) for its pack-patch over a "
+          "seeded illustrative base", c2 == 1 and "step auto-decline-only" in o2 and "SEEDED illustrative" in o2,
+          o2[-300:])
 
     print("== 7. the tool's stale check ==")
     must(*call("POST", "/config/api/rulepacks", {"jurisdiction": "XO-PROBE", "type": "WORKFLOW_DEFINITION",
@@ -412,8 +419,36 @@ def run():
     cur = must(*call("GET", "/config/api/languages/default-switch", who="maker"), "language")["current"]["language"]
     check("the default language switched to ar and back to en", cur == "en", cur)
 
+    print("== a pending master-patch record that the live record has moved past is never approved ==")
+    p = write_manifest("stale_pending.json", [
+        {"id": "ft2", "kind": "master-patch", "type": "CODE_VALUE", "recordKey": "FACILITY_TYPE",
+         "ops": [{"op": "list-add", "path": "/values", "match": "code",
+                  "value": {"code": "OVERLAY_PROBE_LATE", "label": "Overlay probe late (synthetic)", "sortOrder": 91}}]},
+        {"id": "approve-ft2", "kind": "master-approve"}])
+    rs = os.path.join(Ctx.work, "receipts", "stale.json")
+    c, o = tool("--role", "maker", "--receipt", rs, who="maker", manifest=p)
+    stale_id = json.load(open(rs))["steps"].get("ft2", {}).get("recordId")
+    ft = active_master("CODE_VALUE", "FACILITY_TYPE")
+    later = json.loads(json.dumps(ft["payload"]))
+    later["values"].append({"code": "BANK_ADDED_LATER", "label": "A value the bank added later", "sortOrder": 81})
+    rec = must(*call("POST", "/config/api/masters/CODE_VALUE", {"recordKey": "FACILITY_TYPE", "jurisdiction": None,
+                                                               "payload": later, "comment": "bank value"},
+                     who="treasury-maker"), "the bank's later value")
+    must(*call("POST", f"/config/api/masters/records/{rec['id']}/approve?comment=bank", who="master-checker"),
+         "approve the bank's later value")
+    marks = audit_marks()
+    c, o = tool("--role", "master-checker", "--receipt", rs, who="master-checker", manifest=p)
+    vals = [v.get("code") for v in (active_master("CODE_VALUE", "FACILITY_TYPE") or {}).get("payload", {}).get("values", [])]
+    check("the checker's run refuses the stale pending record (exit 1, STALE) before any write",
+          stale_id and c == 1 and "STALE" in o and audit_marks() == marks, o[-300:])
+    check("the value the bank approved meanwhile is kept", "BANK_ADDED_LATER" in vals, vals)
+    if stale_id:
+        call("POST", f"/config/api/masters/records/{stale_id}/reject?comment=stale", {"reason": "stale"},
+             who="master-checker")
+
+    print("== Tier 4. the demo overlay's --plan writes nothing ==")
+    check("the demo overlay is present", os.path.exists(DEMO), DEMO)
     if os.path.exists(DEMO):
-        print("== Tier 4. the demo overlay's --plan writes nothing ==")
         marks = audit_marks()
         c, o = tool("--validate", DEMO, manifest=None)
         check("the demo overlay validates", c == 0, o[-200:])
