@@ -63,7 +63,7 @@ public class LifecycleNoticeService {
     public static final String NOTICE_FAILED = "LIFECYCLE_NOTICE_FAILED";
     public static final String NOTICE_DELIVERED_LATE = "LIFECYCLE_NOTICE_DELIVERED_LATE";
     public static final String NOTICE_NO_INTERNAL = "LIFECYCLE_NOTICE_NO_INTERNAL";
-    /** Theme O: the applicant leg was sent in the default language although the preference names another. */
+    /** Theme O: the applicant leg was sent in the shipped language although the leg was decided against another. */
     public static final String NOTICE_LANGUAGE_FALLBACK = "LIFECYCLE_NOTICE_LANGUAGE_FALLBACK";
     /** {{customerReasonText}} as the renderer reads it: whitespace inside the braces allowed. */
     private static final java.util.regex.Pattern REASON_PLACEHOLDER = java.util.regex.Pattern.compile("\\{\\{\\s*customerReasonText\\s*\\}\\}");
@@ -283,8 +283,9 @@ public class LifecycleNoticeService {
 
     /**
      * Theme O: the language the applicant legs are sent in, decided in {@link #resolve} (outside every transaction).
-     * {@code language} null = the default language, exactly as before; then {@code fallback} states why a language the
-     * preference named was not used (null when the preference named none, or named the default). Otherwise
+     * {@code templateKey} null = the shipped language's unsuffixed template, exactly as before; then {@code fallback}
+     * states why the language the leg was decided against (the preference's, else the governed default) was not used
+     * (null when that language is the shipped one). Otherwise
      * {@code templateKey} is the language's {@code <EVENT>_APPLICANT_<LANG>} template (read and found active) and
      * {@code customerReasonText} the reason text in that language (null when the notice carries no reason code).
      */
@@ -421,10 +422,11 @@ public class LifecycleNoticeService {
     }
 
     /**
-     * Theme O: the language the applicant is told in. The preference's language is used only when it is an ACTIVE,
-     * non-default {@code LANGUAGE}, its {@code <EVENT>_APPLICANT_<LANG>} template resolves, and every reason code on
-     * the notice states {@code customerTexts.<lang>}; otherwise the legs go in the default language exactly as before,
-     * with the reason stated. A notice never mixes languages. An unreadable LANGUAGE master throws (retried).
+     * Theme O: the language the applicant is told in. {@code code} (the preference's language, else the governed
+     * default) is used only when it is an ACTIVE {@code LANGUAGE} other than the shipped one, its
+     * {@code <EVENT>_APPLICANT_<LANG>} template resolves, and every reason code on the notice states
+     * {@code customerTexts.<lang>}; otherwise the legs go in the shipped language exactly as before, with the reason
+     * stated. A notice never mixes languages. An unreadable LANGUAGE master throws (retried).
      */
     private LegLanguage legLanguage(NoticeMasterReader m, LifecycleNotice n, String code, List<String> codes) {
         // The shipped language is the code's own text: decided before any LANGUAGE lookup, so a deployment holding no
@@ -533,9 +535,13 @@ public class LifecycleNoticeService {
         if (applicantTemplateResolves && inLanguage) {
             plan = plan.withApplicantOutcome(plan.applicantOutcome() + "; language: " + lang.language());
         } else if (applicantTemplateResolves && lang.fallback() != null) {
-            plan = plan.withApplicantOutcome(plan.applicantOutcome() + "; language fallback: " + lang.fallback());
-            stamp(cur, NOTICE_LANGUAGE_FALLBACK, ("%s notice for %s: the applicant was told in the default language — %s")
-                    .formatted(cur.getEventType(), cur.getSubjectRef(), lang.fallback()));
+            // A fallback leg is the unsuffixed <EVENT>_APPLICANT template: the SHIPPED language's text, whatever the
+            // governed default is (after a default-language switch the two differ), so the record names the shipped one.
+            plan = plan.withApplicantOutcome(plan.applicantOutcome() + "; language fallback: " + lang.fallback()
+                    + "; language: " + com.helix.common.lang.ShippedLanguage.CODE);
+            stamp(cur, NOTICE_LANGUAGE_FALLBACK, ("%s notice for %s: the applicant was told in the shipped language (%s) — %s")
+                    .formatted(cur.getEventType(), cur.getSubjectRef(), com.helix.common.lang.ShippedLanguage.CODE,
+                            lang.fallback()));
         }
         return plan;
     }

@@ -28,12 +28,12 @@ import java.util.Map;
  *   <li>{@code EMAIL_TEMPLATE}: {@code LIFECYCLE_APPROVED_APPLICANT_AR}, {@code LIFECYCLE_CONDITIONALLY_APPROVED_APPLICANT_AR},
  *       {@code LIFECYCLE_DECLINED_APPLICANT_AR} and (week 4) {@code LIFECYCLE_WITHDRAWN_APPLICANT_AR},
  *       {@code LIFECYCLE_DISBURSED_APPLICANT_AR}, {@code LIFECYCLE_CLOSED_APPLICANT_AR} and
- *       {@code LIFECYCLE_SETTLED_APPLICANT_AR}, illustrative. Every other event falls back to the default language,
- *       stated on the notice.</li>
+ *       {@code LIFECYCLE_SETTLED_APPLICANT_AR}, illustrative. Every other event falls back to the shipped language
+ *       ({@code <EVENT>_APPLICANT}, English), stated on the notice.</li>
  * </ul>
  *
- * Every seed is run through {@link LanguageMasterValidator} first: a shipped record the gate would refuse is logged
- * and left absent, never seeded around the gate.
+ * Every seed not yet delivered is run through {@link LanguageMasterValidator} first: a shipped record the gate would
+ * refuse is logged and left absent, never seeded around the gate.
  */
 @Component
 @Order(23)
