@@ -6,7 +6,7 @@
  * the reason the read gave.
  */
 import { riskProjectionValidation, type ProjectionValidationLine } from "../api";
-import { Card, DataTable, DeterministicBadge, ErrorState, KeyValue, LoadingState, NavLink, Notice, StatusChip, ValueView, useAsync } from "../ui";
+import { Card, DataTable, DeterministicBadge, ErrorState, KeyValue, LoadingState, Notice, StatusChip, ValueView, useAsync } from "../ui";
 import type { Tone } from "../ui";
 
 /* The read's own statuses are not in the shared status vocabulary, so each chip states its tone here:
@@ -63,7 +63,7 @@ export function ProjectionValidationCard({ dealRef }: { dealRef: string }) {
       <div className="mt-8">
         <KeyValue items={[
           ["Policy", v.policy
-            ? <NavLink to="masters" kind="chip" opts={{ focus: "type:PROJECTION_VALIDATION_POLICY" }}>{`${v.policy.recordKey} v${v.policy.version}`}</NavLink>
+            ? `PROJECTION_VALIDATION_POLICY ${v.policy.recordKey} v${v.policy.version}`
             : <span className="muted small">Not stated</span>],
           ["Prior projection", basis?.projection?.versionNo != null
             ? `${basis.projection.reference} · version ${basis.projection.versionNo} · confirmed by ${basis.projection.confirmedBy ?? "—"}`
