@@ -9,9 +9,13 @@ in decision-service (`/api/commodity-murabaha`) can be driven end to end. Its da
                                   the same clientOrderId is the same order and the same brokerOrderRef.
     GET  /orders/{brokerOrderRef} -> {brokerOrderRef, clientOrderId, confirmations: [{type PURCHASE_CONFIRMED |
                                   OWNERSHIP_TRANSFERRED, at, commodity, quantity, unit, price, currency, certificateRef,
-                                  owner}]}, answered per the stub's mode:
+                                  owner}]}; the ownership's owner is the order's buyerId. Answered per the stub's mode:
                                     normal           both confirmations, at the order's own time (default)
                                     reject           POST /orders answers REJECTED
+                                    delay            POST /orders waits 3 s, then answers as normal (within the 10 s
+                                                     exchange: an order in flight)
+                                    eicar_order      POST /orders accepts the order with the EICAR anti-virus test
+                                                     string raw in its reason (the order is registered)
                                     differ           the purchase confirmation re-delivered with another time and
                                                      certificate (a differing re-delivery)
                                     fine             the normal answer at a finer precision than a landed step keeps
@@ -22,6 +26,11 @@ in decision-service (`/api/commodity-murabaha`) can be driven end to end. Its da
                                     slow             sleeps 12 s before answering (longer than the 10 s exchange)
                                     redirect         302 to http://127.0.0.1:9/elsewhere
                                     eicar            the normal answer with the EICAR anti-virus test string in a field
+                                    wrong_owner      the ownership confirmation names another owner than the buyerId
+                                    partial_ownership the ownership confirmation states half the purchased quantity
+                                    ownership_only   the ownership confirmation only (no purchase confirmation)
+                                    ownership_first  ownership listed before the purchase confirmation
+                                    duplicate        the purchase confirmation listed twice, then ownership
                                     down             503
     POST /__mode                  {mode}  set the mode
     GET  /__hits                  every request received: {method, path, body}
@@ -125,6 +134,8 @@ class Stub:
                     return self._send(404, {"message": "no such path"})
                 if mode == "slow":
                     time.sleep(12)
+                if mode == "delay":
+                    time.sleep(3)
                 if mode == "redirect":
                     return self._send(302, {}, headers={"Location": "http://127.0.0.1:9/elsewhere"})
                 if mode == "down":
@@ -142,8 +153,11 @@ class Stub:
                         stub.by_client[cid] = ref
                         stub.orders[ref] = {"brokerOrderRef": ref, "clientOrderId": cid,
                                             "commodity": body.get("commodity"), "amount": str(body.get("amount")),
-                                            "currency": body.get("currency"),
+                                            "currency": body.get("currency"), "buyerId": body.get("buyerId"),
                                             "at": datetime.now(timezone.utc) - timedelta(seconds=5)}
+                if mode == "eicar_order":
+                    out = json.dumps({"brokerOrderRef": ref, "status": "ACCEPTED", "reason": EICAR})
+                    return self._send(200, raw=out.replace(EICAR.replace("\\", "\\\\"), EICAR).encode())
                 return self._send(200, {"brokerOrderRef": ref, "status": "ACCEPTED", "reason": None})
 
         if port in RESERVED:
@@ -165,15 +179,20 @@ class Stub:
         own_at = datetime.now(timezone.utc) + timedelta(days=1) if mode == "future_ownership" else o["at"]
         owner = {"type": "OWNERSHIP_TRANSFERRED", "at": _iso(own_at), "commodity": o["commodity"], "quantity": qty,
                  "unit": "TONNE", "price": price, "currency": o["currency"],
-                 "certificateRef": "WR-" + o["brokerOrderRef"], "owner": "THE BANK (illustrative buyer)"}
+                 "certificateRef": "WR-" + o["brokerOrderRef"], "owner": o.get("buyerId")}
         if mode == "eicar":
             owner = dict(owner, owner=EICAR)
+        if mode == "wrong_owner":
+            owner = dict(owner, owner="ANOTHER CLIENT (illustrative)")
+        if mode == "partial_ownership":
+            owner = dict(owner, quantity="50")
         if mode == "fine":
             def finer(c):
                 return dict(c, at=c["at"].replace("Z", ".000000400Z"), quantity=c["quantity"] + ".0000001",
                             price=str(c["price"]) + ("0000001" if "." in str(c["price"]) else ".0000001"))
             purchase, owner = finer(purchase), finer(owner)
-        confs = [purchase] if mode == "no_ownership" else [purchase, owner]
+        confs = {"no_ownership": [purchase], "ownership_only": [owner], "ownership_first": [owner, purchase],
+                 "duplicate": [purchase, purchase, owner]}.get(mode, [purchase, owner])
         return {"brokerOrderRef": o["brokerOrderRef"], "clientOrderId": o["clientOrderId"], "confirmations": confs}
 
     @property
