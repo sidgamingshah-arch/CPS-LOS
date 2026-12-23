@@ -1,5 +1,7 @@
 package com.helix.counterparty.individual;
 
+import com.helix.common.audit.AuditEvent;
+import com.helix.common.audit.AuditEventRepository;
 import com.helix.common.audit.AuditService;
 import com.helix.common.db.KeyedLock;
 import com.helix.common.individual.IndividualIdentityPolicySchema;
@@ -44,9 +46,12 @@ import java.util.Objects;
  *       domain, names the record, and holds the composite masked subject of what was sent. A DUPLICATE counts only as
  *       {@code REPEATED_CURRENT}: its record is this person's own latest pinned record on the counterparty and the latest
  *       call row is this actor's — or as {@code ADOPTED_CURRENT}: its record is the CURRENT record of (counterparty,
- *       domain), no person's screening pins it, and its own landing call row was made on this counterparty and domain
- *       on this person's composite masked subject (an earlier screening of the same subject landed it and was then
- *       refused, e.g. STALE), with the latest call row this actor's. Anything else is 409
+ *       domain), no person's screening pins it, its own landing call row was made on this counterparty and domain on
+ *       this person's composite masked subject, and THIS person's latest refused screening on (counterparty, domain)
+ *       that left a record unpinned (STALE, or a save that failed — its {@code INDIVIDUAL_SCREENING_NOT_PERFORMED}
+ *       detail names {@code hubRecordId} and {@code landingCallUid}) named that record and its landing call, with the
+ *       latest call row this actor's. A masked subject is not a person (two names can share it), so another person's
+ *       repeat of that record is never attributed to them. Anything else is 409
  *       {@code INDIVIDUAL_SCREENING_UNATTRIBUTABLE}, nothing written. The row pins the call this screening made and that
  *       call's response hash, never an earlier call's.</li>
  *   <li><b>Derived state</b> (never stored): NONE · CLEAR · MATCH_OPEN (a hit OPEN / ESCALATED) · MATCH_EXIT (a hit
@@ -78,6 +83,7 @@ public class IndividualScreeningService {
     private final ExternalDataRegistry registry;
     private final ExternalDataCallRepository calls;
     private final ExternalDataRecordRepository records;
+    private final AuditEventRepository auditEvents;
     private final ActorDirectory directory;
     private final AuditService audit;
     private final KeyedLock keyedLock;
@@ -87,8 +93,8 @@ public class IndividualScreeningService {
                                       IndividualRoleRepository roles, IndividualScreeningRepository screenings,
                                       ScreeningHitRepository hits, ExternalDataHub hub, ExternalDataRegistry registry,
                                       ExternalDataCallRepository calls, ExternalDataRecordRepository records,
-                                      ActorDirectory directory, AuditService audit, KeyedLock keyedLock,
-                                      PlatformTransactionManager txm) {
+                                      AuditEventRepository auditEvents, ActorDirectory directory, AuditService audit,
+                                      KeyedLock keyedLock, PlatformTransactionManager txm) {
         this.register = register;
         this.people = people;
         this.roles = roles;
@@ -98,6 +104,7 @@ public class IndividualScreeningService {
         this.registry = registry;
         this.calls = calls;
         this.records = records;
+        this.auditEvents = auditEvents;
         this.directory = directory;
         this.audit = audit;
         this.keyedLock = keyedLock;
@@ -302,9 +309,11 @@ public class IndividualScreeningService {
                     // Review d-correctness-3: a record landed for this person's subject whose screening was then refused
                     // (STALE, or a save that failed) stays CURRENT with nobody pinning it, and every identical answer
                     // replays it. It is adopted only when it is provably that landing: CURRENT, pinned by no person's
-                    // screening, landed on this counterparty and domain on this composite masked subject.
+                    // screening, landed on this counterparty and domain on this composite masked subject, and named by
+                    // THIS person's latest refused screening there (round 2: a masked subject is not a person).
                     kind = IndividualScreening.ADOPTED_CURRENT;
-                    String orphan = tx.execute(s -> orphanProblem(recordId, cp.getId(), sc.domain(), expectedMask));
+                    String orphan = tx.execute(s -> orphanProblem(recordId, cp.getId(), cp.getReference(), sc.domain(),
+                            expectedMask, before.getReference()));
                     if (orphan != null) {
                         unattributable = "the provider repeated a record that is not this person's own latest screening on "
                                 + cp.getReference() + " (" + orphan + ")";
@@ -334,51 +343,68 @@ public class IndividualScreeningService {
         String pinnedCall = verified.getCallUid();
         String pinnedEvidence = verified.getResponseSha256();
         boolean adopting = IndividualScreening.ADOPTED_CURRENT.equals(kind);
+        // A refusal from here on leaves a LANDED (or adoptable) record CURRENT and unpinned: it names that record and its
+        // landing call (the record view's callUid), so only THIS person's next screening may adopt it (round 2).
+        boolean leavesOrphan = adopting || IndividualScreening.LANDED.equals(kind);
+        Long orphanRecord = leavesOrphan ? recordId : null;
+        String orphanLandingCall = leavesOrphan ? callUid : null;
         String[] lateProblem = new String[1];
-        IndividualScreening saved = tx.execute(s -> {
-            if (adopting) {
-                // two people of one masked subject adopting the same record are serialised on the record too
-                keyedLock.lockAll(SCREENING, List.of(before.getReference(), "hub-record:" + recordId));
-                lateProblem[0] = orphanProblem(recordId, cp.getId(), sc.domain(), expectedMask);
-                if (lateProblem[0] != null) return null;
-            } else {
-                keyedLock.lock(SCREENING, before.getReference());
-            }
-            Individual now = people.findById(before.getId()).orElseThrow();
-            if (!Objects.equals(now.getIdIndex(), indexBefore)
-                    || !Objects.equals(IndividualService.currentFingerprint(now), fpBefore)) {
-                return null;
-            }
-            IndividualScreening row = new IndividualScreening();
-            row.setIndividualId(now.getId());
-            row.setIndividualRef(now.getReference());
-            row.setCounterpartyId(cp.getId());
-            row.setCounterpartyRef(cp.getReference());
-            row.setDomain(sc.domain());
-            row.setProviderCode(record.get("providerCode") == null ? null : String.valueOf(record.get("providerCode")));
-            row.setHubRecordId(recordId);
-            row.setCallUid(pinnedCall);
-            row.setEvidenceSha256(pinnedEvidence);
-            row.setSubjectMasked(expectedMask);
-            row.setIdentityFingerprint(fpBefore);
-            row.setResult(result);
-            row.setMatchCount(matchCount);
-            row.setOutcome(finalKind);
-            row.setRequestedBy(who);
-            row.setRecordedAt(Instant.now());
-            IndividualScreening out = screenings.save(row);
-            audit.human(who, "INDIVIDUAL_SCREENED", "Individual", now.getReference(),
-                    "Screened through " + sc.domain() + " on " + cp.getReference() + ": " + result
-                            + (matchCount > 0 ? " (" + matchCount + " hit(s) landed OPEN on the counterparty)" : "")
-                            + (IndividualScreening.REPEATED_CURRENT.equals(finalKind) ? " — the provider repeated the current record" : "")
-                            + (adopting ? " — the provider repeated the current record an earlier, refused screening of this "
-                            + "subject landed; it is attributed to this screening" : ""),
-                    IndividualService.detail("screeningId", out.getId(), "counterpartyRef", cp.getReference(),
-                            "domain", sc.domain(), "hubRecordId", recordId, "callUid", pinnedCall,
-                            "evidenceSha256", out.getEvidenceSha256(), "subjectMasked", expectedMask,
-                            "result", result, "matchCount", matchCount, "outcome", finalKind));
-            return out;
-        });
+        IndividualScreening saved;
+        try {
+            saved = tx.execute(s -> {
+                if (leavesOrphan) {
+                    // a landing and an adoption of one record are serialised on the record, as two adoptions are
+                    keyedLock.lockAll(SCREENING, List.of(before.getReference(), "hub-record:" + recordId));
+                } else {
+                    keyedLock.lock(SCREENING, before.getReference());
+                }
+                if (adopting) {
+                    lateProblem[0] = orphanProblem(recordId, cp.getId(), cp.getReference(), sc.domain(), expectedMask,
+                            before.getReference());
+                    if (lateProblem[0] != null) return null;
+                }
+                Individual now = people.findById(before.getId()).orElseThrow();
+                if (!Objects.equals(now.getIdIndex(), indexBefore)
+                        || !Objects.equals(IndividualService.currentFingerprint(now), fpBefore)) {
+                    return null;
+                }
+                IndividualScreening row = new IndividualScreening();
+                row.setIndividualId(now.getId());
+                row.setIndividualRef(now.getReference());
+                row.setCounterpartyId(cp.getId());
+                row.setCounterpartyRef(cp.getReference());
+                row.setDomain(sc.domain());
+                row.setProviderCode(record.get("providerCode") == null ? null : String.valueOf(record.get("providerCode")));
+                row.setHubRecordId(recordId);
+                row.setCallUid(pinnedCall);
+                row.setEvidenceSha256(pinnedEvidence);
+                row.setSubjectMasked(expectedMask);
+                row.setIdentityFingerprint(fpBefore);
+                row.setResult(result);
+                row.setMatchCount(matchCount);
+                row.setOutcome(finalKind);
+                row.setRequestedBy(who);
+                row.setRecordedAt(Instant.now());
+                IndividualScreening out = screenings.save(row);
+                audit.human(who, "INDIVIDUAL_SCREENED", "Individual", now.getReference(),
+                        "Screened through " + sc.domain() + " on " + cp.getReference() + ": " + result
+                                + (matchCount > 0 ? " (" + matchCount + " hit(s) landed OPEN on the counterparty)" : "")
+                                + (IndividualScreening.REPEATED_CURRENT.equals(finalKind) ? " — the provider repeated the current record" : "")
+                                + (adopting ? " — the provider repeated the current record an earlier, refused screening of this "
+                                + "subject landed; it is attributed to this screening" : ""),
+                        IndividualService.detail("screeningId", out.getId(), "counterpartyRef", cp.getReference(),
+                                "domain", sc.domain(), "hubRecordId", recordId, "callUid", pinnedCall,
+                                "evidenceSha256", out.getEvidenceSha256(), "subjectMasked", expectedMask,
+                                "result", result, "matchCount", matchCount, "outcome", finalKind));
+                return out;
+            });
+        } catch (RuntimeException e) {
+            // the save failed: nothing is recorded, and a record this call landed stays CURRENT and unpinned — the refusal
+            // names it so this person's next screening can adopt it; the failure itself is answered as it was raised
+            notPerformed(who, before.getReference(), cp.getReference(), sc.domain(), "SAVE_FAILED",
+                    "the screening could not be recorded", orphanRecord, orphanLandingCall);
+            throw e;
+        }
         if (saved == null && lateProblem[0] != null) {
             String why = "the provider repeated a record that is not this person's own latest screening on "
                     + cp.getReference() + " (" + lateProblem[0] + ")";
@@ -388,7 +414,7 @@ public class IndividualScreeningService {
         }
         if (saved == null) {
             notPerformed(who, before.getReference(), cp.getReference(), sc.domain(), "STALE",
-                    "the person's identity was corrected during the call");
+                    "the person's identity was corrected during the call", orphanRecord, orphanLandingCall);
             throw ApiException.conflict("INDIVIDUAL_SCREENING_STALE: the person's identity was corrected while the "
                     + "screening ran; nothing was recorded — screen the person again (a repeat of the answer that "
                     + "already landed on the counterparty is attributed to that screening)");
@@ -425,11 +451,14 @@ public class IndividualScreeningService {
     }
 
     /**
-     * Why a repeated record is NOT an orphan of this person's subject this screening may adopt (null when it is): it must
-     * be the CURRENT record of (counterparty, domain), pinned by no person's screening, and its own landing call row must
-     * have landed it on this counterparty and domain on this composite masked subject. Read inside a transaction.
+     * Why a repeated record is NOT an orphan of this person's screening this screening may adopt (null when it is): it
+     * must be the CURRENT record of (counterparty, domain), pinned by no person's screening, its own landing call row must
+     * have landed it on this counterparty and domain on this composite masked subject, and THIS person's latest refused
+     * screening on (counterparty, domain) that left a record unpinned must name it and that landing call. Read inside a
+     * transaction.
      */
-    private String orphanProblem(Long recordId, Long cpId, String domain, String expectedMask) {
+    private String orphanProblem(Long recordId, Long cpId, String cpRef, String domain, String expectedMask,
+                                 String personRef) {
         ExternalDataRecord rec = records.findById(recordId).orElse(null);
         if (rec == null) return "the hub holds no such record";
         if (!cpId.equals(rec.getCounterpartyId()) || !domain.equals(rec.getDomain())) {
@@ -444,15 +473,49 @@ public class IndividualScreeningService {
             return "the record was not landed by a call on this counterparty and domain";
         }
         if (!Objects.equals(expectedMask, landing.getSubjectMasked())) return "the record was landed on another subject";
+        if (!leftByThisPerson(personRef, cpRef, domain, recordId, rec.getCallUid())) {
+            return "the record was not left by this person's latest refused screening on this counterparty";
+        }
         return null;
     }
 
+    /**
+     * Whether THIS person's latest refused screening on (counterparty, domain) that left a record unpinned (its
+     * {@code INDIVIDUAL_SCREENING_NOT_PERFORMED} detail names {@code landingCallUid}) named this record and the call
+     * that landed it. The trail is written only by this service, append-only.
+     */
+    private boolean leftByThisPerson(String personRef, String cpRef, String domain, Long recordId, String landingCall) {
+        if (landingCall == null) return false;
+        AuditEvent latest = null;
+        for (AuditEvent e : auditEvents.findByEventTypeInAndSubjectTypeAndSubjectIdIn(List.of(NOT_PERFORMED),
+                "Individual", List.of(personRef))) {
+            Map<String, Object> d = e.getDetail();
+            if (d == null || d.get(LANDING_CALL) == null) continue;
+            if (!cpRef.equals(d.get("counterpartyRef")) || !domain.equals(d.get("domain"))) continue;
+            if (latest == null || e.getId() > latest.getId()) latest = e;
+        }
+        if (latest == null) return false;
+        Map<String, Object> d = latest.getDetail();
+        return landingCall.equals(String.valueOf(d.get(LANDING_CALL)))
+                && d.get("hubRecordId") instanceof Number n && n.longValue() == recordId;
+    }
+
+    private static final String NOT_PERFORMED = "INDIVIDUAL_SCREENING_NOT_PERFORMED";
+    private static final String LANDING_CALL = "landingCallUid";
+
     private void notPerformed(String who, String ref, String cpRef, String domain, String code, String why) {
+        notPerformed(who, ref, cpRef, domain, code, why, null, null);
+    }
+
+    /** As above; {@code orphanRecord} / {@code landingCall} name the record a refused screening left CURRENT, unpinned. */
+    private void notPerformed(String who, String ref, String cpRef, String domain, String code, String why,
+                              Long orphanRecord, String landingCall) {
         try {
-            tx.executeWithoutResult(s -> audit.human(who, "INDIVIDUAL_SCREENING_NOT_PERFORMED", "Individual", ref,
+            tx.executeWithoutResult(s -> audit.human(who, NOT_PERFORMED, "Individual", ref,
                     "Screening through " + domain + " on " + cpRef + " not performed (" + code + ")",
                     IndividualService.detail("domain", domain, "counterpartyRef", cpRef, "code", code,
-                            "reason", why == null ? null : why.length() > 500 ? why.substring(0, 500) : why)));
+                            "reason", why == null ? null : why.length() > 500 ? why.substring(0, 500) : why,
+                            "hubRecordId", orphanRecord, LANDING_CALL, landingCall)));
         } catch (RuntimeException e) {
             // the refusal itself stands; a trail write that fails never turns it into a success
         }
