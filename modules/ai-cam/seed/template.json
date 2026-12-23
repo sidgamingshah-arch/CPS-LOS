@@ -362,6 +362,8 @@
         "p2_account_conduct",
         "p2_security_collateral",
         "p2_esg_assessment",
+        "p2_assessed_limits",
+        "p2_prior_conditions",
         "p1_relationship_economics"
       ],
       "depends_on_all": false,
