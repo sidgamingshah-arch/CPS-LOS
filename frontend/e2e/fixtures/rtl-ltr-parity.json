@@ -1,0 +1,174 @@
+{
+ "_about": "Captured at the week-4 cut's CSS, before the logical-property conversion (frontend/e2e/rtl_ltr_parity.mjs --capture): per converted selector, the distinct computed physical-property tuples of the elements it matches on the listed screens under left to right. text-align / float are recorded as the side they resolve to.",
+ "deal": "HLX-2026-2VK8TZ",
+ "screens": [
+  "home",
+  "copilot",
+  "notings",
+  "ipnotes",
+  "scf",
+  "srm",
+  "coi",
+  "tatreports",
+  "exceptions",
+  "doccompare",
+  "docgen",
+  "monitoringartifacts",
+  "globalcashflow",
+  "companyrating",
+  "reportbuilder",
+  "workflowtracker",
+  "decisionmemory",
+  "approvalrules",
+  "llmconfig",
+  "customer360",
+  "monitoring",
+  "rulepacks",
+  "casework",
+  "exposures",
+  "mis",
+  "governance",
+  "audit",
+  "notifications",
+  "dataprotection",
+  "covenants",
+  "disbursement",
+  "docversions",
+  "creditproposal",
+  "commentary",
+  "committee",
+  "cockpit",
+  "assessment",
+  "risklab",
+  "spreading",
+  "portal"
+ ],
+ "selectors": [
+  ".ask-check .field-error",
+  ".ask-check .field-hint",
+  ".asr-month-table td",
+  ".asr-month-table th",
+  ".cd-bubble .cd-cites ul",
+  ".cd-msg.assistant .cd-bubble",
+  ".cd-msg.user .cd-bubble",
+  ".cfgform-mb-note",
+  ".cmp-diff th",
+  ".cmp-diff tr.cmp-row",
+  ".cmp-history th",
+  ".coi-hint",
+  ".copilot-dock",
+  ".copilot-dock.from-bar",
+  ".copilot-fab",
+  ".cr-rule-list",
+  ".cw-tl th",
+  ".dc-actionbar-decided",
+  ".dc-comment",
+  ".dc-hero-amount",
+  ".dc-hero-amount-lbl",
+  ".dc-hero-badges",
+  ".exc-warnings ul",
+  ".exec-step-sep",
+  ".gcf-warn ul",
+  ".hub-quote-list",
+  ".hub-strip-cell + .hub-strip-cell",
+  ".info-dot",
+  ".info-dot::before",
+  ".ipnote-note",
+  ".jv-chip",
+  ".jv-errlist",
+  ".jv-row-ctrls .btn + .btn",
+  ".jv-table th",
+  ".md-view ol",
+  ".md-view ul",
+  ".mon-artifact-vendor ul",
+  ".nav-panel-head",
+  ".noting-note",
+  ".peer-grademix-seg + .peer-grademix-seg",
+  ".picker-workspace-actions",
+  ".portal-msg",
+  ".qc-close",
+  ".rb-chip",
+  ".rb-field-add",
+  ".rb-zone-head .badge",
+  ".readiness-inline .readiness-row > details[open] > summary + *",
+  ".s2d .badge.status-chip",
+  ".s2d-gates",
+  ".scf-note",
+  ".scf-reasons",
+  ".srm-req",
+  ".table-scroll",
+  ".tat-note",
+  ".ubo-edit td.num input",
+  ".user-menu-btn",
+  ".wb-tabs-row",
+  ".ws-links-label",
+  ".xai-card",
+  ".xai-card.lane-det",
+  ".xai-card.lane-unstated",
+  ".xai-table td",
+  ".xai-table td.num",
+  ".xai-table th",
+  ".xai-table th.num",
+  ".xai-tag-cell"
+ ],
+ "ltr": {
+  ".copilot-fab": [
+   "{\"margin-left\":\"0px\",\"margin-right\":\"0px\",\"padding-left\":\"12px\",\"padding-right\":\"12px\",\"border-left-width\":\"1px\",\"border-left-style\":\"solid\",\"border-left-color\":\"rgb(226, 232, 237)\",\"border-right-width\":\"1px\",\"border-right-style\":\"solid\",\"border-right-color\":\"rgb(226, 232, 237)\",\"left\":\"auto\",\"right\":\"24px\",\"text-align\":\"center\",\"float\":\"none\",\"border-top-left-radius\":\"10px\",\"border-top-right-radius\":\"10px\",\"border-bottom-left-radius\":\"10px\",\"border-bottom-right-radius\":\"10px\",\"mask-image\":\"none\",\"-webkit-mask-image\":\"none\",\"background-image\":\"none\",\"background-position\":\"0% 0%\"}"
+  ],
+  ".info-dot": [
+   "{\"margin-left\":\"4px\",\"margin-right\":\"0px\",\"padding-left\":\"0px\",\"padding-right\":\"0px\",\"border-left-width\":\"1px\",\"border-left-style\":\"solid\",\"border-left-color\":\"rgb(226, 232, 237)\",\"border-right-width\":\"1px\",\"border-right-style\":\"solid\",\"border-right-color\":\"rgb(226, 232, 237)\",\"left\":\"auto\",\"right\":\"auto\",\"text-align\":\"center\",\"float\":\"none\",\"border-top-left-radius\":\"50%\",\"border-top-right-radius\":\"50%\",\"border-bottom-left-radius\":\"50%\",\"border-bottom-right-radius\":\"50%\",\"mask-image\":\"none\",\"-webkit-mask-image\":\"none\",\"background-image\":\"none\",\"background-position\":\"0% 0%\"}"
+  ],
+  ".info-dot::before": [
+   "{\"margin-left\":\"0px\",\"margin-right\":\"0px\",\"padding-left\":\"0px\",\"padding-right\":\"0px\",\"border-left-width\":\"0px\",\"border-left-style\":\"none\",\"border-left-color\":\"rgb(111, 126, 139)\",\"border-right-width\":\"0px\",\"border-right-style\":\"none\",\"border-right-color\":\"rgb(111, 126, 139)\",\"left\":\"auto\",\"right\":\"auto\",\"text-align\":\"center\",\"float\":\"none\",\"border-top-left-radius\":\"0px\",\"border-top-right-radius\":\"0px\",\"border-bottom-left-radius\":\"0px\",\"border-bottom-right-radius\":\"0px\",\"mask-image\":\"none\",\"-webkit-mask-image\":\"none\",\"background-image\":\"none\",\"background-position\":\"0% 0%\"}"
+  ],
+  ".nav-panel-head": [
+   "{\"margin-left\":\"0px\",\"margin-right\":\"0px\",\"padding-left\":\"20px\",\"padding-right\":\"12px\",\"border-left-width\":\"0px\",\"border-left-style\":\"none\",\"border-left-color\":\"rgb(36, 52, 69)\",\"border-right-width\":\"0px\",\"border-right-style\":\"none\",\"border-right-color\":\"rgb(36, 52, 69)\",\"left\":\"auto\",\"right\":\"auto\",\"text-align\":\"left\",\"float\":\"none\",\"border-top-left-radius\":\"0px\",\"border-top-right-radius\":\"0px\",\"border-bottom-left-radius\":\"0px\",\"border-bottom-right-radius\":\"0px\",\"mask-image\":\"none\",\"-webkit-mask-image\":\"none\",\"background-image\":\"none\",\"background-position\":\"0% 0%\"}"
+  ],
+  ".user-menu-btn": [
+   "{\"margin-left\":\"0px\",\"margin-right\":\"0px\",\"padding-left\":\"4px\",\"padding-right\":\"6px\",\"border-left-width\":\"0px\",\"border-left-style\":\"none\",\"border-left-color\":\"rgb(0, 0, 0)\",\"border-right-width\":\"0px\",\"border-right-style\":\"none\",\"border-right-color\":\"rgb(0, 0, 0)\",\"left\":\"auto\",\"right\":\"auto\",\"text-align\":\"left\",\"float\":\"none\",\"border-top-left-radius\":\"10px\",\"border-top-right-radius\":\"10px\",\"border-bottom-left-radius\":\"10px\",\"border-bottom-right-radius\":\"10px\",\"mask-image\":\"none\",\"-webkit-mask-image\":\"none\",\"background-image\":\"none\",\"background-position\":\"0% 0%\"}"
+  ],
+  ".wb-tabs-row": [
+   "{\"margin-left\":\"0px\",\"margin-right\":\"0px\",\"padding-left\":\"0px\",\"padding-right\":\"0px\",\"border-left-width\":\"0px\",\"border-left-style\":\"none\",\"border-left-color\":\"rgb(36, 52, 69)\",\"border-right-width\":\"0px\",\"border-right-style\":\"none\",\"border-right-color\":\"rgb(36, 52, 69)\",\"left\":\"auto\",\"right\":\"auto\",\"text-align\":\"left\",\"float\":\"none\",\"border-top-left-radius\":\"0px\",\"border-top-right-radius\":\"0px\",\"border-bottom-left-radius\":\"0px\",\"border-bottom-right-radius\":\"0px\",\"mask-image\":\"none\",\"-webkit-mask-image\":\"none\",\"background-image\":\"none\",\"background-position\":\"0% 0%\"}"
+  ],
+  ".rb-field-add": [
+   "{\"margin-left\":\"0px\",\"margin-right\":\"0px\",\"padding-left\":\"0px\",\"padding-right\":\"0px\",\"border-left-width\":\"0px\",\"border-left-style\":\"none\",\"border-left-color\":\"rgb(36, 52, 69)\",\"border-right-width\":\"0px\",\"border-right-style\":\"none\",\"border-right-color\":\"rgb(36, 52, 69)\",\"left\":\"auto\",\"right\":\"auto\",\"text-align\":\"left\",\"float\":\"none\",\"border-top-left-radius\":\"0px\",\"border-top-right-radius\":\"0px\",\"border-bottom-left-radius\":\"0px\",\"border-bottom-right-radius\":\"0px\",\"mask-image\":\"none\",\"-webkit-mask-image\":\"none\",\"background-image\":\"none\",\"background-position\":\"0% 0%\"}",
+   "{\"margin-left\":\"17.0312px\",\"margin-right\":\"0px\",\"padding-left\":\"0px\",\"padding-right\":\"0px\",\"border-left-width\":\"0px\",\"border-left-style\":\"none\",\"border-left-color\":\"rgb(36, 52, 69)\",\"border-right-width\":\"0px\",\"border-right-style\":\"none\",\"border-right-color\":\"rgb(36, 52, 69)\",\"left\":\"auto\",\"right\":\"auto\",\"text-align\":\"left\",\"float\":\"none\",\"border-top-left-radius\":\"0px\",\"border-top-right-radius\":\"0px\",\"border-bottom-left-radius\":\"0px\",\"border-bottom-right-radius\":\"0px\",\"mask-image\":\"none\",\"-webkit-mask-image\":\"none\",\"background-image\":\"none\",\"background-position\":\"0% 0%\"}",
+   "{\"margin-left\":\"24.5625px\",\"margin-right\":\"0px\",\"padding-left\":\"0px\",\"padding-right\":\"0px\",\"border-left-width\":\"0px\",\"border-left-style\":\"none\",\"border-left-color\":\"rgb(36, 52, 69)\",\"border-right-width\":\"0px\",\"border-right-style\":\"none\",\"border-right-color\":\"rgb(36, 52, 69)\",\"left\":\"auto\",\"right\":\"auto\",\"text-align\":\"left\",\"float\":\"none\",\"border-top-left-radius\":\"0px\",\"border-top-right-radius\":\"0px\",\"border-bottom-left-radius\":\"0px\",\"border-bottom-right-radius\":\"0px\",\"mask-image\":\"none\",\"-webkit-mask-image\":\"none\",\"background-image\":\"none\",\"background-position\":\"0% 0%\"}",
+   "{\"margin-left\":\"57.7969px\",\"margin-right\":\"0px\",\"padding-left\":\"0px\",\"padding-right\":\"0px\",\"border-left-width\":\"0px\",\"border-left-style\":\"none\",\"border-left-color\":\"rgb(36, 52, 69)\",\"border-right-width\":\"0px\",\"border-right-style\":\"none\",\"border-right-color\":\"rgb(36, 52, 69)\",\"left\":\"auto\",\"right\":\"auto\",\"text-align\":\"left\",\"float\":\"none\",\"border-top-left-radius\":\"0px\",\"border-top-right-radius\":\"0px\",\"border-bottom-left-radius\":\"0px\",\"border-bottom-right-radius\":\"0px\",\"mask-image\":\"none\",\"-webkit-mask-image\":\"none\",\"background-image\":\"none\",\"background-position\":\"0% 0%\"}",
+   "{\"margin-left\":\"65.3125px\",\"margin-right\":\"0px\",\"padding-left\":\"0px\",\"padding-right\":\"0px\",\"border-left-width\":\"0px\",\"border-left-style\":\"none\",\"border-left-color\":\"rgb(36, 52, 69)\",\"border-right-width\":\"0px\",\"border-right-style\":\"none\",\"border-right-color\":\"rgb(36, 52, 69)\",\"left\":\"auto\",\"right\":\"auto\",\"text-align\":\"left\",\"float\":\"none\",\"border-top-left-radius\":\"0px\",\"border-top-right-radius\":\"0px\",\"border-bottom-left-radius\":\"0px\",\"border-bottom-right-radius\":\"0px\",\"mask-image\":\"none\",\"-webkit-mask-image\":\"none\",\"background-image\":\"none\",\"background-position\":\"0% 0%\"}",
+   "{\"margin-left\":\"9.5px\",\"margin-right\":\"0px\",\"padding-left\":\"0px\",\"padding-right\":\"0px\",\"border-left-width\":\"0px\",\"border-left-style\":\"none\",\"border-left-color\":\"rgb(36, 52, 69)\",\"border-right-width\":\"0px\",\"border-right-style\":\"none\",\"border-right-color\":\"rgb(36, 52, 69)\",\"left\":\"auto\",\"right\":\"auto\",\"text-align\":\"left\",\"float\":\"none\",\"border-top-left-radius\":\"0px\",\"border-top-right-radius\":\"0px\",\"border-bottom-left-radius\":\"0px\",\"border-bottom-right-radius\":\"0px\",\"mask-image\":\"none\",\"-webkit-mask-image\":\"none\",\"background-image\":\"none\",\"background-position\":\"0% 0%\"}"
+  ],
+  ".rb-zone-head .badge": [
+   "{\"margin-left\":\"523.922px\",\"margin-right\":\"0px\",\"padding-left\":\"9px\",\"padding-right\":\"9px\",\"border-left-width\":\"1px\",\"border-left-style\":\"solid\",\"border-left-color\":\"rgba(0, 0, 0, 0)\",\"border-right-width\":\"1px\",\"border-right-style\":\"solid\",\"border-right-color\":\"rgba(0, 0, 0, 0)\",\"left\":\"auto\",\"right\":\"auto\",\"text-align\":\"left\",\"float\":\"none\",\"border-top-left-radius\":\"999px\",\"border-top-right-radius\":\"999px\",\"border-bottom-left-radius\":\"999px\",\"border-bottom-right-radius\":\"999px\",\"mask-image\":\"none\",\"-webkit-mask-image\":\"none\",\"background-image\":\"none\",\"background-position\":\"0% 0%\"}",
+   "{\"margin-left\":\"560.781px\",\"margin-right\":\"0px\",\"padding-left\":\"9px\",\"padding-right\":\"9px\",\"border-left-width\":\"1px\",\"border-left-style\":\"solid\",\"border-left-color\":\"rgba(0, 0, 0, 0)\",\"border-right-width\":\"1px\",\"border-right-style\":\"solid\",\"border-right-color\":\"rgba(0, 0, 0, 0)\",\"left\":\"auto\",\"right\":\"auto\",\"text-align\":\"left\",\"float\":\"none\",\"border-top-left-radius\":\"999px\",\"border-top-right-radius\":\"999px\",\"border-bottom-left-radius\":\"999px\",\"border-bottom-right-radius\":\"999px\",\"mask-image\":\"none\",\"-webkit-mask-image\":\"none\",\"background-image\":\"none\",\"background-position\":\"0% 0%\"}",
+   "{\"margin-left\":\"619.797px\",\"margin-right\":\"0px\",\"padding-left\":\"9px\",\"padding-right\":\"9px\",\"border-left-width\":\"1px\",\"border-left-style\":\"solid\",\"border-left-color\":\"rgba(0, 0, 0, 0)\",\"border-right-width\":\"1px\",\"border-right-style\":\"solid\",\"border-right-color\":\"rgba(0, 0, 0, 0)\",\"left\":\"auto\",\"right\":\"auto\",\"text-align\":\"left\",\"float\":\"none\",\"border-top-left-radius\":\"999px\",\"border-top-right-radius\":\"999px\",\"border-bottom-left-radius\":\"999px\",\"border-bottom-right-radius\":\"999px\",\"mask-image\":\"none\",\"-webkit-mask-image\":\"none\",\"background-image\":\"none\",\"background-position\":\"0% 0%\"}"
+  ],
+  ".cr-rule-list": [
+   "{\"margin-left\":\"0px\",\"margin-right\":\"0px\",\"padding-left\":\"20px\",\"padding-right\":\"0px\",\"border-left-width\":\"0px\",\"border-left-style\":\"none\",\"border-left-color\":\"rgb(36, 52, 69)\",\"border-right-width\":\"0px\",\"border-right-style\":\"none\",\"border-right-color\":\"rgb(36, 52, 69)\",\"left\":\"auto\",\"right\":\"auto\",\"text-align\":\"left\",\"float\":\"none\",\"border-top-left-radius\":\"0px\",\"border-top-right-radius\":\"0px\",\"border-bottom-left-radius\":\"0px\",\"border-bottom-right-radius\":\"0px\",\"mask-image\":\"none\",\"-webkit-mask-image\":\"none\",\"background-image\":\"none\",\"background-position\":\"0% 0%\"}"
+  ],
+  ".table-scroll": [
+   "{\"margin-left\":\"0px\",\"margin-right\":\"0px\",\"padding-left\":\"0px\",\"padding-right\":\"0px\",\"border-left-width\":\"0px\",\"border-left-style\":\"none\",\"border-left-color\":\"rgb(36, 52, 69)\",\"border-right-width\":\"0px\",\"border-right-style\":\"none\",\"border-right-color\":\"rgb(36, 52, 69)\",\"left\":\"auto\",\"right\":\"auto\",\"text-align\":\"left\",\"float\":\"none\",\"border-top-left-radius\":\"0px\",\"border-top-right-radius\":\"0px\",\"border-bottom-left-radius\":\"0px\",\"border-bottom-right-radius\":\"0px\",\"mask-image\":\"none\",\"-webkit-mask-image\":\"none\",\"background-image\":\"linear-gradient(to right, rgb(255, 255, 255) 30%, rgba(255, 255, 255, 0)), linear-gradient(to left, rgb(255, 255, 255) 30%, rgba(255, 255, 255, 0)), radial-gradient(farthest-side at 0px 50%, rgba(4, 46, 57, 0.16), rgba(4, 46, 57, 0)), radial-gradient(farthest-side at 100% 50%, rgba(4, 46, 57, 0.16), rgba(4, 46, 57, 0))\",\"background-position\":\"0% 50%, 100% 50%, 0% 50%, 100% 50%\"}",
+   "{\"margin-left\":\"0px\",\"margin-right\":\"0px\",\"padding-left\":\"0px\",\"padding-right\":\"0px\",\"border-left-width\":\"1px\",\"border-left-style\":\"solid\",\"border-left-color\":\"rgb(226, 232, 237)\",\"border-right-width\":\"1px\",\"border-right-style\":\"solid\",\"border-right-color\":\"rgb(226, 232, 237)\",\"left\":\"auto\",\"right\":\"auto\",\"text-align\":\"left\",\"float\":\"none\",\"border-top-left-radius\":\"6px\",\"border-top-right-radius\":\"6px\",\"border-bottom-left-radius\":\"6px\",\"border-bottom-right-radius\":\"6px\",\"mask-image\":\"none\",\"-webkit-mask-image\":\"none\",\"background-image\":\"linear-gradient(to right, rgb(255, 255, 255) 30%, rgba(255, 255, 255, 0)), linear-gradient(to left, rgb(255, 255, 255) 30%, rgba(255, 255, 255, 0)), radial-gradient(farthest-side at 0px 50%, rgba(4, 46, 57, 0.16), rgba(4, 46, 57, 0)), radial-gradient(farthest-side at 100% 50%, rgba(4, 46, 57, 0.16), rgba(4, 46, 57, 0))\",\"background-position\":\"0% 50%, 100% 50%, 0% 50%, 100% 50%\"}"
+  ],
+  ".xai-card": [
+   "{\"margin-left\":\"0px\",\"margin-right\":\"0px\",\"padding-left\":\"14px\",\"padding-right\":\"14px\",\"border-left-width\":\"3px\",\"border-left-style\":\"solid\",\"border-left-color\":\"rgb(47, 95, 138)\",\"border-right-width\":\"1px\",\"border-right-style\":\"solid\",\"border-right-color\":\"rgb(226, 232, 237)\",\"left\":\"auto\",\"right\":\"auto\",\"text-align\":\"left\",\"float\":\"none\",\"border-top-left-radius\":\"9px\",\"border-top-right-radius\":\"9px\",\"border-bottom-left-radius\":\"9px\",\"border-bottom-right-radius\":\"9px\",\"mask-image\":\"none\",\"-webkit-mask-image\":\"none\",\"background-image\":\"linear-gradient(rgb(235, 241, 248), rgb(255, 255, 255) 62%)\",\"background-position\":\"0% 0%\"}"
+  ],
+  ".xai-card.lane-det": [
+   "{\"margin-left\":\"0px\",\"margin-right\":\"0px\",\"padding-left\":\"14px\",\"padding-right\":\"14px\",\"border-left-width\":\"3px\",\"border-left-style\":\"solid\",\"border-left-color\":\"rgb(47, 95, 138)\",\"border-right-width\":\"1px\",\"border-right-style\":\"solid\",\"border-right-color\":\"rgb(226, 232, 237)\",\"left\":\"auto\",\"right\":\"auto\",\"text-align\":\"left\",\"float\":\"none\",\"border-top-left-radius\":\"9px\",\"border-top-right-radius\":\"9px\",\"border-bottom-left-radius\":\"9px\",\"border-bottom-right-radius\":\"9px\",\"mask-image\":\"none\",\"-webkit-mask-image\":\"none\",\"background-image\":\"linear-gradient(rgb(235, 241, 248), rgb(255, 255, 255) 62%)\",\"background-position\":\"0% 0%\"}"
+  ],
+  ".xai-table td": [
+   "{\"margin-left\":\"0px\",\"margin-right\":\"0px\",\"padding-left\":\"10px\",\"padding-right\":\"10px\",\"border-left-width\":\"0px\",\"border-left-style\":\"none\",\"border-left-color\":\"rgb(36, 52, 69)\",\"border-right-width\":\"0px\",\"border-right-style\":\"none\",\"border-right-color\":\"rgb(36, 52, 69)\",\"left\":\"auto\",\"right\":\"auto\",\"text-align\":\"left\",\"float\":\"none\",\"border-top-left-radius\":\"0px\",\"border-top-right-radius\":\"0px\",\"border-bottom-left-radius\":\"0px\",\"border-bottom-right-radius\":\"0px\",\"mask-image\":\"none\",\"-webkit-mask-image\":\"none\",\"background-image\":\"none\",\"background-position\":\"0% 0%\"}",
+   "{\"margin-left\":\"0px\",\"margin-right\":\"0px\",\"padding-left\":\"10px\",\"padding-right\":\"10px\",\"border-left-width\":\"0px\",\"border-left-style\":\"none\",\"border-left-color\":\"rgb(36, 52, 69)\",\"border-right-width\":\"0px\",\"border-right-style\":\"none\",\"border-right-color\":\"rgb(36, 52, 69)\",\"left\":\"auto\",\"right\":\"auto\",\"text-align\":\"right\",\"float\":\"none\",\"border-top-left-radius\":\"0px\",\"border-top-right-radius\":\"0px\",\"border-bottom-left-radius\":\"0px\",\"border-bottom-right-radius\":\"0px\",\"mask-image\":\"none\",\"-webkit-mask-image\":\"none\",\"background-image\":\"none\",\"background-position\":\"0% 0%\"}"
+  ],
+  ".xai-table td.num": [
+   "{\"margin-left\":\"0px\",\"margin-right\":\"0px\",\"padding-left\":\"10px\",\"padding-right\":\"10px\",\"border-left-width\":\"0px\",\"border-left-style\":\"none\",\"border-left-color\":\"rgb(36, 52, 69)\",\"border-right-width\":\"0px\",\"border-right-style\":\"none\",\"border-right-color\":\"rgb(36, 52, 69)\",\"left\":\"auto\",\"right\":\"auto\",\"text-align\":\"right\",\"float\":\"none\",\"border-top-left-radius\":\"0px\",\"border-top-right-radius\":\"0px\",\"border-bottom-left-radius\":\"0px\",\"border-bottom-right-radius\":\"0px\",\"mask-image\":\"none\",\"-webkit-mask-image\":\"none\",\"background-image\":\"none\",\"background-position\":\"0% 0%\"}"
+  ],
+  ".xai-table th": [
+   "{\"margin-left\":\"0px\",\"margin-right\":\"0px\",\"padding-left\":\"10px\",\"padding-right\":\"10px\",\"border-left-width\":\"0px\",\"border-left-style\":\"none\",\"border-left-color\":\"rgb(111, 126, 139)\",\"border-right-width\":\"0px\",\"border-right-style\":\"none\",\"border-right-color\":\"rgb(111, 126, 139)\",\"left\":\"auto\",\"right\":\"auto\",\"text-align\":\"left\",\"float\":\"none\",\"border-top-left-radius\":\"0px\",\"border-top-right-radius\":\"0px\",\"border-bottom-left-radius\":\"0px\",\"border-bottom-right-radius\":\"0px\",\"mask-image\":\"none\",\"-webkit-mask-image\":\"none\",\"background-image\":\"none\",\"background-position\":\"0% 0%\"}",
+   "{\"margin-left\":\"0px\",\"margin-right\":\"0px\",\"padding-left\":\"10px\",\"padding-right\":\"10px\",\"border-left-width\":\"0px\",\"border-left-style\":\"none\",\"border-left-color\":\"rgb(111, 126, 139)\",\"border-right-width\":\"0px\",\"border-right-style\":\"none\",\"border-right-color\":\"rgb(111, 126, 139)\",\"left\":\"auto\",\"right\":\"auto\",\"text-align\":\"right\",\"float\":\"none\",\"border-top-left-radius\":\"0px\",\"border-top-right-radius\":\"0px\",\"border-bottom-left-radius\":\"0px\",\"border-bottom-right-radius\":\"0px\",\"mask-image\":\"none\",\"-webkit-mask-image\":\"none\",\"background-image\":\"none\",\"background-position\":\"0% 0%\"}"
+  ],
+  ".xai-table th.num": [
+   "{\"margin-left\":\"0px\",\"margin-right\":\"0px\",\"padding-left\":\"10px\",\"padding-right\":\"10px\",\"border-left-width\":\"0px\",\"border-left-style\":\"none\",\"border-left-color\":\"rgb(111, 126, 139)\",\"border-right-width\":\"0px\",\"border-right-style\":\"none\",\"border-right-color\":\"rgb(111, 126, 139)\",\"left\":\"auto\",\"right\":\"auto\",\"text-align\":\"right\",\"float\":\"none\",\"border-top-left-radius\":\"0px\",\"border-top-right-radius\":\"0px\",\"border-bottom-left-radius\":\"0px\",\"border-bottom-right-radius\":\"0px\",\"mask-image\":\"none\",\"-webkit-mask-image\":\"none\",\"background-image\":\"none\",\"background-position\":\"0% 0%\"}"
+  ]
+ }
+}
