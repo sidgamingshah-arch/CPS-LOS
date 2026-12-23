@@ -17,6 +17,9 @@ override is in effect) and proves:
      channel saw config-service's notices, so B's flat counter is its filter, not a notice never sent
   5  pg_terminate_backend of B's listener; a role change and A's invalidate while B is down; CONTROL: 6 s after B's read
      B is still stale and still away; B reconnects, lastResyncAt moves, every cache's applied rises and B is fresh
+  5b a backend frozen with SIGSTOP (the socket open, no reset) is noticed by B's periodic SELECT 1 probe
+  5c the reconnect backoff resets only once a new connection has answered a probe: B's listener dropped before its
+     first probe waits 18000 ms (the doubled backoff), dropped after a probe answered waits the initial 9000 ms
   6  no ERROR line in A's or B's log
   7  a resync EXPIRES, never DROPS: covenant-intel disabled, a stage-bound template and a known actor read on B;
      config-service STOPPED; B's listener terminated; B reconnects and resyncs; B still refuses covenant-intel, still
@@ -24,7 +27,7 @@ override is in effect) and proves:
   8  SQLite: a decision-service with HELIX_DB unset has no cacheInvalidation key and an unchanged invalidate body
 
 Private services on OS-assigned ports only. Without PostgreSQL binaries it SKIPS with a NOTE (exit 0).
-Run: python3 scripts/e2e_cache_invalidation_bus.py   (needs mvn -DskipTests clean package; PostgreSQL 16) ~3 min.
+Run: python3 scripts/e2e_cache_invalidation_bus.py   (needs mvn -DskipTests clean package; PostgreSQL 16) ~4 min.
 """
 import os
 import re
@@ -279,7 +282,46 @@ try:
         os.kill(int(b_pid), 18)  # SIGCONT, then end the frozen backend
         pg.rows(f"select pg_terminate_backend({b_pid})")
     back2 = wait_for(lambda: bus(B)["listening"] and len(bus_pids(pg) - a_pids - {b_pid}) == 1, timeout=45)
+    t_back2 = time.time()
     check("B listens again on a new connection", bool(back2), str(bus(B)))
+
+    section("5c. the reconnect backoff resets only once the new connection has answered a probe")
+    # 5b's loss slept B's initial 9 s and doubled its backoff to 18 s. B's new connection reaches its first probe 2 s
+    # after it listened: dropped before that it must keep backing off; dropped after a probe answered it starts over.
+
+    def lost_line(mark):
+        got = wait_for(lambda: [ln for ln in log_lines(b_log)[mark:] if "lost its listener connection" in ln],
+                       timeout=10)
+        return got[0].strip() if got else "no 'lost its listener connection' WARN line"
+
+    def probed(pid):
+        # 'SELECT 1' finished (idle), then a moment for the listener to act on its answer
+        done = wait_for(lambda: any(r[0] == "SELECT 1" and r[1] == "idle" for r in pg.rows(
+            f"select query, state from pg_stat_activity where pid = {pid}")), timeout=10)
+        time.sleep(0.3)
+        return bool(done)
+    pid_c1 = next(iter(bus_pids(pg) - a_pids - {b_pid}))   # never 5b's frozen backend, if still listed
+    mark_c = len(log_lines(b_log))
+    since = time.time() - t_back2
+    pg.rows(f"select pg_terminate_backend({pid_c1})")
+    check(f"B's new listener is terminated {since:.2f} s after it listened again, before its first probe (2 s)",
+          since < 1.5)
+    line = lost_line(mark_c)
+    check("a connection lost before it answered a probe keeps backing off: B waits 18000 ms, not the initial 9000",
+          "reconnecting in 18000 ms" in line, line)
+    back_c = wait_for(lambda: bus(B)["listening"] and len(bus_pids(pg) - a_pids - {b_pid, pid_c1}) == 1,
+                      timeout=40)
+    check("B listens again after its 18 s backoff", bool(back_c), str(bus(B)))
+    pid_c2 = next(iter(bus_pids(pg) - a_pids - {b_pid, pid_c1}), None)
+    check("its new connection answers a probe (SELECT 1)", pid_c2 is not None and probed(pid_c2))
+    mark_c = len(log_lines(b_log))
+    pg.rows(f"select pg_terminate_backend({pid_c2 or 0})")
+    line = lost_line(mark_c)
+    check("a connection that answered a probe resets the backoff: B waits the initial 9000 ms again",
+          "reconnecting in 9000 ms" in line, line)
+    back_c2 = wait_for(lambda: bus(B)["listening"] and len(bus_pids(pg) - a_pids - {b_pid, pid_c1, pid_c2}) == 1,
+                      timeout=30)
+    check("B listens again after 9 s", bool(back_c2), str(bus(B)))
 
     section("6. no ERROR line in either decision log")
     for name, path in (("A", os.path.join(stack.log_dir, "decision.log")), ("B", b_log)):
