@@ -26,6 +26,11 @@ export const LOCAL_STATUS_TONE: Record<string, Tone> = {
   NOT_APPLICABLE: "neutral", NOT_STATED: "neutral",
 };
 
+/** What one dissent does in this local round: an amendment round rejects the amendment, a re-review the deal. */
+export function localRejectConsequence(r: Pick<ShariaLocalRound, "kind">): string {
+  return r.kind === "AMENDMENT" ? "one dissent rejects this amendment" : "one dissent on a re-review rejects the deal";
+}
+
 /** Why the signed-in person may not give an opinion on this local round, or null. */
 export function localVoteBlock(r: ShariaLocalRound, actor: string, roles: string[], rmOfRecord?: string | null,
   mustDiffer?: boolean | null): string | null {
@@ -84,7 +89,7 @@ export function LocalRoundView({ round, actor, roles, rmOfRecord, busy, onOpinio
           consequence="your opinion is recorded with your name in this round; it closes at the quorum or at the first dissent"
           onClick={() => onOpinion(r, "APPROVE")}>Approve…</GateButton>
         <GateButton allowed={!vb} reason={vb} busy={busy} kind="ghost"
-          consequence={r.kind === "AMENDMENT" ? "one dissent rejects this amendment" : "one dissent on a re-review rejects the deal"}
+          consequence={localRejectConsequence(r)}
           onClick={() => onOpinion(r, "REJECT")}>Reject…</GateButton>
       </div>
       {(r.opinions ?? []).length > 0 && <DataTable id={`sharia-local-${r.roundNo}`} minimal rows={r.opinions ?? []} columns={cols}
