@@ -356,21 +356,28 @@ unapproved stub provider.
   also needs `external-data-fetch`). The name and nationality are sent; the date of birth and the ID never are.
 - The domain must be marked `personScreening: true` on its `EXTERNAL_DATA_DOMAIN` record (seeded on
   `SCREENING_RT_PERSON`; the individuals policy validator refuses a screening block naming an unmarked domain, 400, and
-  the act refuses one, 409 `INDIVIDUAL_SCREENING_NOT_CONFIGURED`). A marked domain is fenced from the hub's generic
-  doors: `POST /counterparty/api/external-data/counterparties/{id}/{domain}/fetch` and `…/screening/realtime` answer
-  409 `EXTERNAL_DATA_PERSON_SCREENING_DOOR` naming this door, before anything is sent or logged, and the counterparty's
-  external-data panel does not offer it.
+  the act refuses one, 409 `INDIVIDUAL_SCREENING_NOT_CONFIGURED`). The flag reaches a store only through the seeder's
+  absent-only seed. A data directory seeded by a week-4 build from before the flag holds `SCREENING_RT_PERSON` without
+  it: re-author `EXTERNAL_DATA_DOMAIN/SCREENING_RT_PERSON` with `personScreening: true` by maker-checker, or start from a
+  fresh data directory. Until then every person screening is 409 NOT_CONFIGURED (fail closed). A marked domain is
+  fenced from the hub's generic doors: `POST /counterparty/api/external-data/counterparties/{id}/{domain}/fetch` and
+  `…/screening/realtime` answer 409 `EXTERNAL_DATA_PERSON_SCREENING_DOOR` naming this door, before anything is sent or
+  logged, and the counterparty's external-data panel does not offer it.
 - The call runs outside any transaction. The answer counts only when it is attributable to this call. Otherwise it is
   409 `INDIVIDUAL_SCREENING_UNATTRIBUTABLE` and nothing is recorded. Attributable is one of:
   - `LANDED`: the hub landed a record from this call;
   - `REPEATED_CURRENT`: the hub repeated the person's own latest record for the same subject;
   - `ADOPTED_CURRENT`: the hub repeated a record that is CURRENT, pinned by no person's screening, and landed by a
-    non-duplicate call on this counterparty and domain with this masked subject (the record a refused STALE screening
-    left behind). It is re-checked under the lock.
+    non-duplicate call on this counterparty and domain with this masked subject, AND this person's latest refused
+    screening on that counterparty and domain that left a record behind named it. A STALE refusal, or one whose save
+    failed (`SAVE_FAILED`), records `hubRecordId` and `landingCallUid` on its `INDIVIDUAL_SCREENING_NOT_PERFORMED`
+    detail. A masked subject is not a person: two names can share it. So another person's repeat of that record stays
+    409 UNATTRIBUTABLE. It is re-checked under the lock.
 - Every row pins ITS OWN call: the call uid and evidence hash of the call this screening made (for a repeat, the
   DUPLICATE call), never the landing call's.
-- The write takes `KeyedLock("individual-screening", ref)` first and re-checks the identity. A correction during the
-  call is 409 STALE and nothing is recorded; the next screening adopts the record that call landed.
+- The write takes `KeyedLock("individual-screening", ref)` first and re-checks the identity. A landing or an adoption
+  takes `lockAll` over `[ref, hub-record:<id>]`, so the two serialise on the record. A correction during the call is
+  409 STALE and nothing is recorded; this person's next screening adopts the record that call landed.
 - Hits land OPEN on the counterparty's own screening list, tagged with the hub record. A named person disposes of them
   there, as for any screening hit.
 - `GET …/screening?counterpartyId=` derives the state on that counterparty: NONE, CLEAR, MATCH_OPEN, MATCH_EXIT,

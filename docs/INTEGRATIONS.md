@@ -383,9 +383,9 @@ counterparty the person holds an active role on, as a named person holding `exte
 | Per-person screening `POST /counterparty/api/individuals/{ref}/screening` | the SCREENING domain the policy's `screening` block names (`SCREENING_RT_PERSON` seeded, unapproved stub provider) | the name (and nationality); never the date of birth or the ID | hits OPEN on the counterparty's screening list, tagged with the hub record |
 
 Both are attributed to the call. An answer counts only when the hub landed it for this call or, for a screening,
-repeated the person's own current record or the unpinned record a refused screening of the same subject landed on
-that counterparty. Anything else is refused 409 and nothing is recorded. A screening row pins its own call's uid and
-evidence hash.
+repeated the person's own current record or the unpinned record that the same person's latest refused screening on
+that counterparty landed and named. Anything else is refused 409 and nothing is recorded. A screening row pins its own
+call's uid and evidence hash.
 
 A person-screening domain is marked `personScreening: true` on its `EXTERNAL_DATA_DOMAIN` record. The hub refuses it
 on its generic counterparty doors (`…/counterparties/{id}/{domain}/fetch`, `…/screening/realtime`) with 409

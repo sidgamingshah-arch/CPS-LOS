@@ -191,6 +191,13 @@ Taken in this session:
   config-service change outside this lane.
 - **Smoke section.** Per the common brief, no smoke section was added. A people-gate section in `e2e_smoke` after the
   merge is optional: the gate ships OFF.
+- **A data directory seeded before `personScreening` (review round 2, r2-2).** `personScreening: true` reaches a store
+  only through `IndividualsSeeder`'s absent-only seed. A config store seeded by the pre-fix week-4 build (lane d, or the
+  week-4 integration before `w4fx-d`) keeps `SCREENING_RT_PERSON` without the flag, so every person screening is 409
+  `INDIVIDUAL_SCREENING_NOT_CONFIGURED` and the policy validator refuses a screening block naming it (400). That fails
+  closed. Re-author `EXTERNAL_DATA_DOMAIN/SCREENING_RT_PERSON` with `personScreening: true` by maker-checker, or start
+  from a fresh data directory. No seeder upgrade was added: week 4 is not released, so no deployment holds the pre-fix
+  seed.
 
 ## 8. Open questions for the owner (answer-changing only)
 
@@ -324,3 +331,59 @@ The sources were restored from copies and checked with `git diff` (no change), t
   - Selftests: `i18n` 402 / 0, `screens` 18 / 0, `nomenclature` 14 / 0; `rtl-css-check` 0 failures.
   - `check_migration_parity` OK.
 - **Registry.** The `run_regression.py` descriptions of the four changed suites now name the new cases.
+
+### Round 2
+
+The review of `w4fx-d` left one finding PARTLY_RESOLVED (d-correctness-3), raised two new defects and two optional
+follow-ups. All are closed on `w4fx-d2`. No migration was needed: the person binding is carried on the existing
+`INDIVIDUAL_SCREENING_NOT_PERFORMED` audit detail.
+
+Commits: `5be578f1` (r2-1 code), `1ea061a2` (r2-1 and r2-3 suites, regression descriptions), `a4e23dff` (r2-4
+browser suite), and the docs commit that carries this section (r2-2, r2-5).
+
+| Id | Fix | Check that proves it |
+|---|---|---|
+| r2-1 (d-correctness-3 PARTLY_RESOLVED; new defect 1): an orphaned hub record was tied to the screener only by the composite masked subject, which two people can share, so a second person could adopt it and leave the first 409 UNATTRIBUTABLE for good | A STALE refusal, or one whose save failed (new code `SAVE_FAILED`; the failure is re-thrown as raised), names `hubRecordId` and `landingCallUid` on its `INDIVIDUAL_SCREENING_NOT_PERFORMED` detail when it leaves a LANDED or adoptable record unpinned. `orphanProblem` now also requires that THIS person's latest such refusal on (counterparty, domain) named the record and its landing call (`leftByThisPerson`, read from the service's own append-only trail). Another person's DUPLICATE of that record stays 409 UNATTRIBUTABLE, as before round 1. The LANDED save takes `lockAll(individual-screening: [ref, hub-record:<id>])`, the same keys an adoption takes, so landing and adoption of one record serialise | `e2e_individuals_screening` §5c: p7 is refused STALE under the canned answer, and its refusal names the record and its landing call. p8 (same composite mask, same counterparty) is then 409 UNATTRIBUTABLE: the stub answered, the hub said DUPLICATE, and nothing is recorded. p7's re-screen is ADOPTED_CURRENT, pinning its own call (not the landing call, not p8's). p8's repeat stays 409. §5b (one person) is unchanged |
+| r2-2 (new defect 2): `personScreening: true` reaches a store only through the absent-only seed | DOCUMENTED, with no seeder upgrade (week 4 is not released). A data directory seeded by the pre-fix week-4 build must re-author `EXTERNAL_DATA_DOMAIN/SCREENING_RT_PERSON` with `personScreening: true` by maker-checker, or start fresh | §7 "Follow-up for the integrator"; docs/INDIVIDUALS.md §12 |
+| r2-3 (d-testhonesty-2 follow-up): NO_MATCH and EXPIRED were never put in front of the gate | Lifecycle §2 adds both. NO MATCH is an online check: `STUB_BH_EKYC` is pointed at the contract stub on an OS-assigned port, approved by maker-checker, answering adverse, and restored as found on exit. EXPIRED is a check verified after the ID's expiry was corrected to ten days ago, so the check is valid only until that day. The expiry is then renewed before the final verification | `e2e_individuals_lifecycle` §2: each is a stated state (an ONLINE NO_MATCH asked of the stub once; VERIFIED reading EXPIRED). Readiness is blocked and the sign-off is 409 `KYC_PEOPLE_NOT_VERIFIED`, naming `is NO MATCH at the registry` and `has an EXPIRED verification`; the counterparty is byte-identical |
+| r2-4 (d-conformance-1 follow-up): the register 409 branch was not exercised in the browser | `individuals_lifecycle_ui` §3c: a fourth profile key person whose identity is already registered through the API | The server's 409 shows a notice naming the HELD `IND-…` (never the clear ID) with *Absorb into IND-…*. That opens the absorb form on the held reference, and absorbing turns the row LINKED to the held person (server read). §4b now waits for the screening chip to load before reading NONE: it read "Loading" once in this round's first run |
+
+**Mutation proofs.** One build, on a fresh stack. Each guarded line was reverted and the suite run. The sources were
+then restored from copies, `git diff` was checked clean, and the tree was rebuilt clean.
+- r2-1: `leftByThisPerson` disabled. Screening 96 / 6, all of them in §5c. p8 was ADOPTED_CURRENT on p7's record (200,
+  a row written, no NOT_PERFORMED). p7's re-screen was then 409 UNATTRIBUTABLE ("another screening already holds that
+  record"): the dead end the finding describes. p8's repeat was 200. §5b passed.
+- r2-3: the gate passed NO_MATCH and EXPIRED. Lifecycle 167 / 5: both readiness reads, both sign-offs (200) and the
+  byte-identical counterparty.
+- r2-4: the 409's reference pattern in `IndividualsPanel.tsx` was broken. Browser 24 / 3: the three §3c checks.
+
+The LANDED save's `lockAll` is not observable on SQLite, where `KeyedLock` is a no-op and the single writer
+serialises. It is the key set the adoption already takes, in `lockAll`'s one global order.
+
+**Observed, not changed (outside this round).** When an ID expires before `today + validForDays`, a verified check's
+`validUntil` is the ID's expiry date. It then appears verbatim in the `INDIVIDUAL_IDV_VERIFIED` summary and detail on
+the person's trail, and in the `idv` read. r2-3's EXPIRED case reaches this path. Whether the trail should state only
+that the check is bounded by the ID's expiry is a question for the owner.
+
+**Verification.**
+- **Build.** A clean build (`mvn -DskipTests clean package`) of the restored sources, with no mutation left.
+- **Live run.** One fresh stack (`run-all.sh`, fresh data directory), every suite in one run, the stack stopped after.
+  The browser suites ran against a private Vite on an OS-assigned port:
+
+  | Suite | Result |
+  |---|---|
+  | `e2e_individuals` | 84 / 0 |
+  | `e2e_individuals_privacy` | 121 / 0 |
+  | `e2e_individuals_lifecycle` | 172 / 0 (163 before; +9: the provider, NO MATCH and EXPIRED cases, the restore) |
+  | `e2e_individuals_screening` | 102 / 0 (91 before; +11: §5c) |
+  | `e2e_individuals_exposure_expiry` | 56 / 0 |
+  | `e2e_individuals_ekyc_config` | 25 / 0 |
+  | `e2e_connector_hub` | 98 / 0 |
+  | `e2e_data_sources_config` | 81 / 0 |
+  | `e2e_bahrain_pack` | 52 / 0 |
+  | `individuals_lifecycle_ui` | 27 / 0 (24 before; +3: §3c) |
+  | `individuals_ui` | 26 / 0 |
+
+- **Stack-free and static.** `stackfree_individuals` 31 / 0; `tsc --noEmit` clean; `check_migration_parity` OK. No
+  `frontend/src` file changed, so the ui-contract lint has no screen to read.
+
