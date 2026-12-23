@@ -871,8 +871,9 @@ aggregations, the CAP workflow, and emits the canonical outbound feeds to ERM / 
   - A WORKFLOW_DEFINITION stage may declare `approval: {action, minQuorum ≥ 2}` (draft 400, sign-off 409). The engine
     then checks that action on the gate, never COMMITTEE_VOTE.
   - Convene: a person with WORKFLOW_ADVANCE, after the price is accepted, under `ClusterLock decision.sharia-convene`.
-  - Opinion: `SHARIA_BOARD_VOTE`, never the RM of record or the convener. A vote cast directly on the engine is
-    `uncountedEngineVotes`, never counted.
+  - Opinion: `SHARIA_BOARD_VOTE`, never the RM of record or the convener. A vote cast directly on the engine is 403
+    `SHARIA_VOTE_THROUGH_DECISION_ONLY` (T1a); a week-3 engine-only row still reads `uncountedEngineVotes`, never
+    counted.
   - A send-back to or before the stage voids the round (the engine's entry stamp moved), a STALE one too:
     NOT_CONVENED with `voidedRound`, opinions 409 `SHARIA_ROUND_VOIDED`, and convene opens the next round on fresh
     pins (on a re-entered stage only the engine's last convener, `voidedRound.reconveneOnlyBy`). A projection is
@@ -884,14 +885,54 @@ aggregations, the CAP workflow, and emits the canonical outbound feeds to ERM / 
   - The verdict reads risk strictly once a round exists (an outage is 502, never STALE); an act whose read-back fails
     answers NOT_STATED with the act as recorded.
   - The round pins the accepted pricing id and `sharia-fingerprint/2` (facilities + sublimits); either moving is
-    STALE. REJECTED beats STALE. An amendment touching an Islamic facility is 409 `SHARIA_REREVIEW_REQUIRED`.
+    STALE. REJECTED beats STALE. An amendment touching an Islamic facility proposes; it is approved only on its own
+    APPROVED decision-local round (409 `SHARIA_AMENDMENT_REVIEW_REQUIRED`).
   - The seed grants no one SHARIA_BOARD.
   - `DealStructure.islamic` (the Islamic-window flag) is a note, not a trigger. `e2e_islamic_finance`.
 - **Islamic profit-rate pricing is a figure beside the price, never a second price** (Theme T2). A PRICING pack's optional
   `islamic` block (helix-common `IslamicPricingSchema`; draft 400, sign-off 409, engine) adds `detail.islamic` with
   `profitRate == recommendedRate` and the Murabaha installment / profit / sale price or Ijara rental, rounded HALF_UP to
-  the currency's minor units. The Musharaka ratio is Not stated. `recommendedRate`, `raroc`, `breakdown` and capital
-  are byte-identical; a conventional deal carries no `detail.islamic`.
+  the currency's minor units. The Musharaka ratio is Not stated until a CONFIRMED T6 term states it with its source.
+  `recommendedRate`, `raroc`, `breakdown` and capital are byte-identical; a conventional deal carries no
+  `detail.islamic`.
+- **A Sharia vote reaches the engine only through decision-service** (Theme T1a, workflow V1.310). On a stage declaring
+  `approval.action: SHARIA_BOARD_VOTE` the engine records a vote only from a principal on
+  `helix.workflow.sharia-vote.recorders` that is a declared SERVICE, `onBehalfOf` a named PERSON holding the action
+  (`recorded_by` kept); anything else is 403 `SHARIA_VOTE_THROUGH_DECISION_ONLY`. A committee stage takes no
+  `onBehalfOf` (400). Every Islamic gate classifies STRICTLY (`IslamicContract.ofStrict` / `compositionStrict`: an
+  unreadable vocabulary is 502, never conventional); pricing stays cached. An Islamic CODE_VALUE value must carry
+  `jurisdictions`, and so must a value a FACILITY_TYPE_REGISTRY alias would make Islamic (400 `ISLAMIC_TYPE_UNSCOPED`
+  at submit and approve, on either record); the unscoped read and origination's strict read drop any value that
+  classifies as Islamic, and channel intake never sees a scoped value: an authored FACILITY_TYPE list withheld to
+  nothing refuses every type, and an Islamic type is refused even with no list. `e2e_sharia_vote_door`,
+  `e2e_islamic_vocabulary`.
+- **A Murabaha's commodity is bought and sold only through the broker adapter, and the money waits for the sale**
+  (Theme T2, decision `commodity/`, V99.8.310, V99.8.312). A broker is called only with an APPROVED record AND its
+  exact host on the BROKER egress channel. Every broker answer (the order's and the confirmations) goes into the DMS
+  before it is parsed, and a quarantined one is read for nothing; an order answer arriving after the trade moved on
+  (a cancel in flight) is an `ORDER_ANSWER_NOT_APPLIED` step, never dropped, and the caller is never told to re-send
+  that trade. The order's `buyerId` is recorded with the trade and sent unchanged by every re-send. A confirmation
+  lands once (a replay is compared at the stored precision); a differing one (commodity, price, currency, an owner
+  other than the `buyerId` the order named, a quantity other than the purchase's) freezes the trade, never relabels
+  a SOLD one; ownership lands only after the purchase. Purchase: decided, Sharia APPROVED, CAD complete, under
+  `KeyedLock("commodity-trade", ref|facility)`, refused over a PROPOSED amendment (409 `MURABAHA_AMENDMENT_PENDING`)
+  or a moved amount (409 `MURABAHA_AMOUNT_MOVED`); an amendment's approval and reject take the same key first, its
+  key read as scalars before the amendment is. A re-send re-runs the Murabaha, decision of record, Sharia approval
+  and CAD checks (a refusal sends nothing, `COMMODITY_RESEND_REFUSED`); while the trade is live no amendment of the
+  facility can be approved (refused under the key), so the amount the order names cannot move. Sale: confirmed
+  ownership, a person other than the purchaser and the RM, priced from the accepted deferred sale price. `ShariaMoneyGate` holds CAD limit release and drawdown release. The
+  test-only purchase pause (`helix.commodity.purchase-test-pause-enabled`) is set only on a suite's private boot.
+  `e2e_commodity_murabaha` (on `scripts/commodity_broker_stub.py`).
+- **After the credit decision a Sharia round is decision-local** (Theme T3, V99.8.311): AMENDMENT or REREVIEW rows,
+  one open per deal, pinned to the price, the post-amendment fingerprint and the concessions, convened ONLY over a
+  DECIDED decision (409 `SHARIA_REREVIEW_BEFORE_DECISION`; before it a STALE or voided review is re-reviewed through a
+  send-back, and a local round blocks the lifecycle convene only once the deal is DECIDED). An Islamic amendment is
+  approved only on its own APPROVED round and with no live Murabaha trade; an amendment's dissent stands (never
+  re-convened); a re-review's dissent rejects the deal. `e2e_sharia_rereview`.
+- **Islamic capital is an optional CAPITAL_SA `islamic` block** (Theme T5, `IslamicCapitalSchema`); absent =
+  byte-identical. **The Musharaka ratio is an entered, two-person term** (Theme T6, origination V106.310): stated only
+  from a CONFIRMED term with its source, read strictly by pricing; a confirmed term moves the fingerprint to
+  `sharia-fingerprint/3` (else `/2`). Losses are never a term. `e2e_islamic_capital`, `e2e_musharaka_terms`.
 - **`scripts/perf_load_suite.py` is a reference measurement, not a regression suite** (Theme S2). It runs on a private
   PostgreSQL + `PerfStack` (own JVM flags, OS-assigned ports) with targets from `config/perf/targets.json`. It is NOT
   in `run_regression.py`. CI runs `--selftest` only (`deploy-perf-static`). Exit 2 = not run.
