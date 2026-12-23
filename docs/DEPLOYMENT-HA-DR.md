@@ -120,6 +120,7 @@ answer **409**, never 500 (`GlobalExceptionHandler`, matched on SQLSTATE only, s
 | one export batch per feed and as-of day | `ExportService` (8 feeds) | `KeyedLock` on the key + `uq_export_idem` (declared, now physical) | 20 ERM + 10 RATING exports: one batch each |
 | a scheduled report is sent once per schedule and period (Theme M) | portfolio `ReportScheduleSweep` | `KeyedLock` `report-schedule` on `<schedule>|<period>` before the in-transaction re-check + `uq_report_schedule_period` (portfolio V1.170, both lines); the notice is idempotent on `report-schedule:<schedule>:<period>` | `e2e_reporting_exports` (run-now twice: one run row, one notice) |
 | one language preference row per person (Theme O) | config `PreferenceService` | `KeyedLock` `user-preference` on the canonical actor as the first statement + `uq_user_preferences_actor` (config V2.230, both lines) | `e2e_arabic_rtl` (concurrent PUTs: one row) |
+| one PENDING default-language switch, and the two LANGUAGE records it rewrites moved together (Theme O, week 4) | config `LanguageDefaultSwitchService` | `KeyedLock` `master-records` / `all` (the master engine's own lock) as the first statement of request, approve and reject + `ux_language_default_switch_pending` (partial, `status = 'PENDING'`; config V2.290, both lines); approve re-reads both records' versions under the lock (409 `STALE`) | `e2e_language_default_switch` (concurrent requests: one PENDING) |
 | a notification once per (event, subject, dedupe) | `NotificationService` | `KeyedLock` + `uq_notify_idem` (declared, now physical) | 10 parallel enqueues: 1 row; direct duplicate refused [6] |
 | a CRM write-back once per case and day; a syndication feed once per deal and day | `CrmWriteBackService`, `SyndicationService` | `KeyedLock` + `uq_crm_idem` / `uq_syndfeed_idem` | — |
 | an outbox row is claimed and marked once | decision / origination `LifecycleOutbox` | per-row and per-act `KeyedLock`; the sweep under `ClusterLock` | sweep waits for an outside holder |
@@ -194,6 +195,7 @@ second decision gets today. On SQLite the lock is a no-op and nothing changes:
 | covenant action approve / reject | `CovenantWorkflowService.decide` | `covenant-action` |
 | MER submit / verify / waive | `MerService` | `mer-item` |
 | document confirm-lock, withdraw, add / remove / edit clause | `DocGenService` | `generated-document` (a clause edit never lands on a document confirmed meanwhile) |
+| default-language switch request / approve / reject (Theme O, week 4) | `LanguageDefaultSwitchService` | `master-records` / `all` (the approval writes both LANGUAGE records in one transaction; requester ≠ approver) |
 | commentary review / edit | `CommentaryService` | `proposal-commentary` |
 | collections transitions; one OPEN case per facility | `CollectionsService` | `collections-case`; `collections-facility` before the existing-case read |
 | noting submit / approve / CAD-authorise / reject / reverse / withdraw | `NotingService` | `noting` |

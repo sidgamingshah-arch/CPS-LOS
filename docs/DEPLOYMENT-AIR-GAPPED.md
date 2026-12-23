@@ -28,7 +28,7 @@ Every path that could leave the bank, its shipped default, and what an air-gappe
 | FinExtract module | `[llm] provider = "stub"`, `[ocr] engine = "stub"`, document engine URLs empty | `stub`, or `openai_compatible` with an internal `base_url`; OCR `stub` / `docling`; no Azure, no hosted engine | `MODULE_FINEXTRACT` |
 | Auto-scoring module | `AUTOSCORING_LLM=fixture`, `AUTOSCORING_SEARCH=none` | the same (its live mode calls a vendor directly; the OpenAI-compatible adapter is FOUR-PRODUCT-MERGE-PLAN §2 step 3) | `MODULE_AUTOSCORING` |
 | Telemetry export | none built in; actuator exposes `health,info` | the same; no `OTEL_*`, Zipkin, Sentry or Langfuse variable | `TELEMETRY_*` |
-| Fonts | every face bundled under `frontend/src/assets/fonts` (DM Sans, Manrope, IBM Plex Sans Arabic for Theme O), each listed in `fonts-manifest.json` with family, weight, subset, licence, source and sha256; no font CDN | the same; a replacement face is added to the manifest with its licence file | `FONTS` |
+| Fonts | every face bundled under `frontend/src/assets/fonts` (DM Sans, Manrope, IBM Plex Sans Arabic for Theme O), each listed in `fonts-manifest.json` with family, weight, subset, licence, source and sha256, and each a CycloneDX `file` component in `sbom/helix-frontend.cdx.json` (week 4); a bilingual document's print page embeds its Arabic face as a `data:` URI (CSP `font-src data:` only); no font CDN | the same; a replacement face is added to the manifest with its licence file, then `build_sbom.py --skip-maven` | `FONTS` |
 
 Runtime approvals are governed too: a host can be added to an egress channel only through a maker-checker
 `LLM_EGRESS_ALLOWLIST` record (one exact host, a channel, a purpose). In an air-gapped deployment approve only
