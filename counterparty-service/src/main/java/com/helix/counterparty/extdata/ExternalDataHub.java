@@ -745,7 +745,7 @@ public class ExternalDataHub {
             // Theme U: the hits land through the EXISTING screening connector (OPEN hits a named person disposes); it
             // records the ingestion guard row for this same (SANCTIONS_SCREENING, key), so a replay is a DUPLICATE here.
             screened = screening.ingest(cp.getId(), new Ingestion.Envelope<>(com.helix.common.ingest.SourceSystem.SANCTIONS_SCREENING,
-                    p.code(), key, p.contractVersion(), rawScreening(landing)), a.row.getRequestedBy());
+                    p.code(), key, p.contractVersion(), rawScreening(landing)), a.row.getRequestedBy(), saved.getId());
         } else {
             guard.record(domain.source(), key, "ExternalDataRecord/" + saved.getId(),
                     cut(domain.label() + " for " + cp.getReference() + " from " + p.code(), 500));

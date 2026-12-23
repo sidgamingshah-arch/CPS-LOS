@@ -65,6 +65,9 @@ public final class ApiClientScopes {
             // Theme P: the person register — personal data, person-only reads and writes, the SERVICE-only facts door
             "* /counterparty/api/individuals",
             "* /counterparty/api/individuals/**",
+            // Theme P (week 4): the SERVICE-only connected-exposure door counterparty-service reads a person's exposure
+            // through. By METHOD (it is a POST), so the grantable GET /portfolio/api/portfolio/** stays grantable.
+            "POST|PUT|PATCH|DELETE /portfolio/api/portfolio/exposures/connected",
             "* /*/api/sweeps/**",
             "* /*/api/tasks/mirror/**",
             // a person's work queue (an unassigned mirror task closes by dedupe key for any SERVICE principal)

@@ -1667,6 +1667,7 @@ public class MasterSeeder implements CommandLineRunner {
                 v("NL", "Netherlands"),
                 v("SA", "Saudi Arabia"),
                 v("QA", "Qatar"),
+                v("BH", "Bahrain"),
                 v("MU", "Mauritius"));
         // Specialised deal-structure variants.
         codes("STRUCTURE_TYPE", "Deal structure types",

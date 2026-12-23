@@ -88,6 +88,7 @@ FORMS = {
     "FACILITY": "/origination",
     "COLLATERAL": "/origination",
     "DRAWDOWN_REQUEST": "/decision",
+    "INDIVIDUAL": "/counterparty",
 }
 
 print("== 1. Every main form ships a field policy (fields listed, no rule) ==")

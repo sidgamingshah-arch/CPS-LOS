@@ -858,6 +858,26 @@ export const individuals = {
     call<any>(`/counterparty/api/individuals/${encodeURIComponent(ref)}/idv/online`, "POST", { counterpartyId }, actor),
   idvDecide: (ref: string, checkId: number, verdict: "verify" | "reject", reason: string, actor: string) =>
     call<any>(`/counterparty/api/individuals/${encodeURIComponent(ref)}/idv/${checkId}/${verdict}`, "POST", { reason }, actor),
+  // Theme P week 4: the KYC sign-off people gate's own verdict, and the people other screens already name (absorption)
+  kycReadiness: (cpId: number, actor: string) =>
+    call<any>(`/counterparty/api/individuals/kyc-readiness?counterpartyId=${cpId}`, "GET", undefined, actor),
+  candidates: (cpId: number, actor: string) =>
+    call<any>(`/counterparty/api/individuals/candidates?counterpartyId=${cpId}`, "GET", undefined, actor),
+  absorb: (body: { counterpartyId: number; sourceKind: string; sourceKey: string; individualRef: string; role: string;
+    designation?: string; uboNodeKey?: string; applicationRef?: string }, actor: string) =>
+    call<any>("/counterparty/api/individuals/candidates/absorb", "POST", body, actor),
+  dismissCandidate: (body: { counterpartyId: number; sourceKind: string; sourceKey: string; reason: string }, actor: string) =>
+    call<any>("/counterparty/api/individuals/candidates/dismiss", "POST", body, actor),
+  reopenCandidate: (body: { counterpartyId: number; sourceKind: string; sourceKey: string; reason: string }, actor: string) =>
+    call<any>("/counterparty/api/individuals/candidates/reopen", "POST", body, actor),
+  // Theme P week 4 (P2a): per-person screening through the policy's governed SCREENING domain (one counterparty each)
+  screening: (ref: string, cpId: number, actor: string) =>
+    call<any>(`/counterparty/api/individuals/${encodeURIComponent(ref)}/screening?counterpartyId=${cpId}`, "GET", undefined, actor),
+  screen: (ref: string, cpId: number, actor: string) =>
+    call<any>(`/counterparty/api/individuals/${encodeURIComponent(ref)}/screening`, "POST", { counterpartyId: cpId }, actor),
+  // Theme P week 4 (P2c): the EAD of active exposures the person is connected to, per group, never added across groups
+  exposure: (ref: string, actor: string) =>
+    call<any>(`/counterparty/api/individuals/${encodeURIComponent(ref)}/exposure`, "GET", undefined, actor),
 };
 
 // ---- E2: third-party report intelligence (origination-service) ----

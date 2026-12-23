@@ -54,7 +54,7 @@ export function useFieldPolicy(formKey: string): FieldSpec[] {
 const EMPTY: FieldSpec[] = [];
 
 /** The forms whose FIELD_POLICY the screens apply — read once at sign-in, so a form opens already governed. */
-export const POLICY_FORMS = ["ORIGINATION_APPLICATION", "COUNTERPARTY_ONBOARDING", "FACILITY", "COLLATERAL", "DRAWDOWN_REQUEST"];
+export const POLICY_FORMS = ["ORIGINATION_APPLICATION", "COUNTERPARTY_ONBOARDING", "FACILITY", "COLLATERAL", "DRAWDOWN_REQUEST", "INDIVIDUAL"];
 
 /** Fetch these forms' policies into the cache now (failures cache empty, as on a form's own first read). */
 export function prefetchFieldPolicies(formKeys: string[] = POLICY_FORMS) {

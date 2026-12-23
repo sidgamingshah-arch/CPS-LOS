@@ -10,6 +10,9 @@ public interface IndividualRoleRepository extends JpaRepository<IndividualRole, 
 
     List<IndividualRole> findByIndividualIdOrderByIdAsc(Long individualId);
 
+    /** Every role still in force (the ID-expiry sweep). */
+    List<IndividualRole> findByEndedAtIsNullOrderByIdAsc();
+
     List<IndividualRole> findByIndividualIdAndCounterpartyIdAndRoleAndApplicationScopeAndEndedAtIsNull(
             Long individualId, Long counterpartyId, String role, String applicationScope);
 }

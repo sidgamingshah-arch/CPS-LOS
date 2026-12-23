@@ -160,6 +160,242 @@ masking kinds `CPR`, `DATE_OF_BIRTH`, `NATIONALITY` are in the built-in policy.
 - A person whose ID&V was verified before the fingerprint took in nationality and ID expiry reads STALE once and is
   verified again (the slice is new this release, so no bank holds such a check yet).
 
-Suites: `scripts/e2e_individuals.py`, `scripts/e2e_individuals_privacy.py`, `frontend/e2e/individuals_ui.mjs` (live
-stack), and the stack-free `frontend/e2e/stackfree_individuals.mjs` (`npm run e2e:stackfree:individuals` in
+## 7. The KYC sign-off people gate (week 4)
+
+The CDD sign-off (`POST /counterparty/api/counterparties/{id}/kyc/verify`) can be held back until the counterparty's
+people are verified. The rule is governed data: an optional `kycSignOffGate` list in
+`INDIVIDUAL_IDENTITY_POLICY / DEFAULT`, **absent as shipped (OFF)**. Each entry is closed:
+`{jurisdictions[], appliesTo: NEW_COUNTERPARTIES | ALL, effectiveFrom: YYYY-MM-DD, roles[] ⊆ {UBO, GUARANTOR,
+KEY_PERSON}, requireUboCoverage: boolean}`. Every key is required, a jurisdiction is named by one entry only, and a
+role is listed once (400 at submit, 409 at sign-off and on every read).
+
+`IndividualKycGate` evaluates it, and the sign-off runs the SAME evaluation between its completeness check and its
+status write:
+
+- **No person to count.** If the counterparty has no active role and no PERSON UBO node, the policy is not read at all.
+  The sign-off is exactly as before, an outage included (`NOT_APPLICABLE / NO_PEOPLE`).
+- **The policy cannot be read** while people exist: 502 `KYC_PEOPLE_GATE_UNAVAILABLE`, gate ON or OFF alike, since
+  whether it is on is what could not be read. Nothing is written.
+- **No active policy** reads `NOT_CONFIGURED`; **no gate list** reads `OFF`.
+- **Not applicable** when no entry names the counterparty's jurisdiction (`JURISDICTION_NOT_GATED`), before
+  `effectiveFrom` (`NOT_YET_EFFECTIVE`), or, under `NEW_COUNTERPARTIES`, for a counterparty created before
+  `effectiveFrom` (`CREATED_BEFORE_EFFECTIVE_FROM`). A counterparty with no recorded creation time is gated.
+- **In force.** Every person holding an active role the entry lists must be `VERIFIED` (the same ID&V state the People
+  tab shows). With `requireUboCoverage`, every PERSON UBO node of the current graph must also be named by an active UBO
+  role. Otherwise the sign-off is 409 `KYC_PEOPLE_NOT_VERIFIED` naming each person by reference with its state (or the
+  node by key). The refusal rolls back with the sign-off, so the counterparty is byte-identical.
+- **On success** the `KYC_VERIFIED` event carries `peopleGate {jurisdiction, appliesTo, persons (references),
+  uboNodes (keys), policyVersion}`. With the gate not in force the event is byte-identical to before.
+
+`GET /counterparty/api/individuals/kyc-readiness?counterpartyId=` is the gate's own verdict: `gate`, `basis`,
+`policyVersion`, `entry`, `persons [{individualRef, roles, idv, passes, reason}]`, `uboNodes [{nodeKey, linked,
+individualRef}]`, `blocked`, `reasons`. Rules for the read:
+
+- It is a person's read (X-Actor 400; a SERVICE / AI principal 403), holding `individual-maintain` or
+  `individual-idv-verify` (403 otherwise).
+- The People tab's readiness card and the *Verify KYC* button's reason read it. They never re-derive the rule.
+
+The gate reads the ID&V state, never the KYC status, and it writes nothing: no KYC status, no person, no role.
+
+## 8. Absorbing the people other screens already name (week 4)
+
+Before Theme P, people were named in four places that are not the register:
+
+- the borrower profile's key persons;
+- its PROMOTER shareholders;
+- the PERSON nodes of the UBO graph;
+- origination's deal guarantors.
+
+`GET /counterparty/api/individuals/candidates?counterpartyId=` lists them as candidates. One source per kind is stated
+`READ` or `NOT_STATED` with its reason; the deal book is a remote read, and its failure is never "no guarantors".
+
+What each kind offers:
+
+| Source kind | What is offered | Roles it may become |
+|---|---|---|
+| `PROFILE_KEY_PERSON` | each named key person; a KMP suggests the KEY_MANAGEMENT designation | KEY_PERSON |
+| `PROFILE_SHAREHOLDER` | PROMOTER holders only (a public or institutional holder is not a person to register), flagged `mayBeEntity` | UBO, KEY_PERSON |
+| `UBO_NODE` | PERSON nodes no active UBO role names | UBO (on that node) |
+| `DEAL_GUARANTOR` | GUARANTOR participants on the counterparty's deals whose external reference is not a counterparty | GUARANTOR (on that deal) |
+
+A candidate's key is a keyed digest (`BlindIndex` purpose `individual.absorption-source`) of its kind, the
+counterparty and its natural key, so it carries no name. Each candidate is `OPEN`, `LINKED` (with the person, the role
+and whether the role is still active) or `DISMISSED` (with who, when and why).
+
+**Absorbing a candidate never registers anyone.**
+
+- `POST /counterparty/api/individuals/candidates/absorb {counterpartyId, sourceKind, sourceKey, individualRef, role,
+  designation?, uboNodeKey?, applicationRef?}` links a person who is ALREADY registered (one identity, one record).
+- It goes through the ordinary link rule (`IndividualService.planLink` / `saveLink`). It needs the role the kind
+  allows (400), the candidate as currently listed (409 `INDIVIDUAL_CANDIDATE_UNKNOWN`), and a scope that still matches
+  (409 `INDIVIDUAL_CANDIDATE_CHANGED`).
+- Under `KeyedLock("individual-absorption")` plus the role lock, twenty parallel absorbs give one link and 19 × 409.
+- A deal guarantor while the deal book cannot be read is 502 `INDIVIDUAL_CANDIDATES_UNAVAILABLE`.
+- A PROMOTER holder absorbed as UBO names the PERSON node of the graph (`uboNodeKey`); the People tab asks for it.
+- Every remote read (origination's guarantors, the PERSON_TYPE codes, the deal book) is made BEFORE the locked write
+  transaction, as the ordinary link door does; inside it only the profile, the UBO graph and the decision history are
+  re-read. A guarantor is checked against the strict read made just before the lock.
+- A LINKED candidate whose role was ended stays LINKED here; the person (or another) is linked again through the
+  ordinary link door, which names the node or application directly.
+
+**Dismiss and reopen.** `…/candidates/dismiss` and `…/candidates/reopen {counterpartyId, sourceKind, sourceKey,
+reason}`:
+
+- A reason is required (400) and kept, encrypted, on the `individual_absorptions` row. The trail says only that one was
+  given.
+- Only an OPEN candidate is dismissed, and only a DISMISSED one reopened. A LINKED candidate is final: its role is ended
+  through the role.
+
+Every read and act is a named person holding `individual-maintain`. Nothing here writes the profile, the UBO graph, a
+deal participant or the counterparty master, and no path but `POST /counterparty/api/individuals` creates a person.
+
+`individual_absorptions` (counterparty `V109.300`) is declared in `CounterpartyPersonalData` as
+`INDIVIDUAL_ABSORPTIONS`:
+
+- the reason is anonymised;
+- the retention clock is the counterparty's activity (no person linked) or the person's last relationship;
+- it is added to the KYC_AML and CREDIT_APPRAISAL purposes with a seeded retention rule.
+
+## 9. FIELD_POLICY INDIVIDUAL (week 4)
+
+The register form is a governed form like onboarding: `FIELD_POLICY / INDIVIDUAL` is seeded absent-only with the seven
+fields of the create request (`fullName`, `idType`, `issuingCountry`, `nationalId`, `nationality`, `dateOfBirth`,
+`idExpiry`) and no rule, so registration behaves exactly as before until a bank authors one.
+
+How a rule is enforced:
+
+- `POST /counterparty/api/individuals` checks the person first (X-Actor, a person, `individual-maintain`). A role
+  without the action learns nothing about the form.
+- It then calls `FieldPolicyService.enforceRecord("INDIVIDUAL", req)` outside the write transaction. A required field
+  left blank is 400 `Field policy [INDIVIDUAL] … <label> is required`, under the bank's label (NOMENCLATURE applies),
+  and never echoes a value.
+- The People tab renders issuing country, nationality, date of birth and ID expiry through `PolicyField`, and keeps
+  *Register person* disabled while a field the policy requires is blank, naming it.
+- Full name, ID type and the national ID stay required by the service's own rule. A policy cannot hide them.
+
+## 10. The eKYC pattern: a new ID type's online check is configuration (week 4)
+
+The online ID&V path holds no ID type, country or provider in code. A bank adds an online check for another ID type
+with four maker-checker records and no release:
+
+1. **`EXTERNAL_DATA_DOMAIN / <CODE>`** with `landingConnector: FACTS`, the identifier as an `identifierTypes` entry
+   with `source: REQUEST` (its governed `pattern`), the match fact (and, optionally, an expiry fact), the D3 evidence
+   rule, and `jurisdictions` only if the source is country-bound.
+2. **`EXTERNAL_DATA_PROVIDER / <CODE>`**, one per provider: approved, a licence reference, coverage, the exact host,
+   quota and cost. The host must also be on the DATA egress channel.
+3. **`EXTERNAL_DATA_ROUTING / <domain>`**: the order the providers are tried in. A provider that is unavailable or
+   answers unusably passes the call to the next one. A 4xx stops the chain: the subject was refused, so it is not
+   sent on.
+4. **`INDIVIDUAL_IDENTITY_POLICY / DEFAULT`**: one more `onlineChecks` entry `{idType, domain, identifierKey,
+   matchFact, matchValues, expiryFact?}`. Config's validator refuses (400) a domain that is not FACTS or does not
+   declare the identifier as a REQUEST identifier.
+
+Every rule of the shipped CPR check holds unchanged. The match is PENDING_REVIEW for a second person. The check
+counts only when the hub landed a record for this call. The clear number leaves only as the request's identifier and
+is never served from a stored record. `scripts/e2e_individuals_ekyc_config.py` proves the pattern with a suite-only
+passport domain and two providers. It found no CPR-only assumption, so no code changed.
+
+## 11. The running-bank procedure (week 4)
+
+A deployment that was running before Theme P holds the seeded records it was installed with. The seeds are
+absent-only: no seeder ever writes an ACTIVE version of a record that already exists. So the items Theme P added to
+EXISTING records are added by people. Each step below is one maker-checker version of one record (Master Data, maker ≠
+checker; a self-approval is refused). Read the active record, change only what the step says, submit, and have a
+second person approve.
+
+1. **`CODE_VALUE / COUNTRY`.** Add `{code: BH, label: Bahrain}` directly after `QA`, with no other change. A fresh
+   install's list already has it there, so later codes in a fresh list sort one place later than in an installed one.
+2. **`PII_MASKING_POLICY / DEFAULT`.** Append these three identifiers to `identifiers`, exactly as
+   `PiiMaskingPolicy.defaults()` states them, skipping any already present:
+   - `{kind: CPR, label: "Bahrain CPR (personal number)", fields: [cpr, cprNumber], pattern: "^[0-9]{9}$", keepLast: 3}`;
+   - `{kind: DATE_OF_BIRTH, label: "Date of birth", fields: [dateOfBirth], pattern: null, keepLast: 0}`;
+   - `{kind: NATIONALITY, label: "Nationality", fields: [nationality], pattern: "^[A-Z]{2}$", keepLast: 0}`.
+3. **`PROCESSING_PURPOSE / KYC_AML` and `PROCESSING_PURPOSE / CREDIT_APPRAISAL`** (two versions). Append to
+   `dataCategories`, in this order and skipping any already present: `INDIVIDUALS`, `INDIVIDUAL_IDV_CHECKS`,
+   `INDIVIDUAL_ROLES`, `INDIVIDUAL_ABSORPTIONS`, `INDIVIDUAL_SCREENINGS`.
+4. **Check the new-key records arrived on restart** (they are new keys, so the absent-only seed delivers them):
+   - `RETENTION_RULE / INDIVIDUALS`, `/INDIVIDUAL_IDV_CHECKS`, `/INDIVIDUAL_ROLES`, `/INDIVIDUAL_ABSORPTIONS` and
+     `/INDIVIDUAL_SCREENINGS`;
+   - `FIELD_POLICY / INDIVIDUAL`;
+   - `INDIVIDUAL_IDENTITY_POLICY / DEFAULT`;
+   - `EXTERNAL_DATA_DOMAIN / SCREENING_RT_PERSON`, `EXTERNAL_DATA_PROVIDER / STUB_SCREENING_RT_PERSON` (unapproved) and
+     `EXTERNAL_DATA_ROUTING / SCREENING_RT_PERSON`;
+   - `EMAIL_TEMPLATE` and `NOTIFICATION_ROUTE` for `INDIVIDUAL_ID_EXPIRING` and `INDIVIDUAL_ID_EXPIRED`.
+
+   A missing one means the restart has not run this release's config-service.
+
+After the four steps every record equals the fresh-install payload. `scripts/e2e_individuals_lifecycle.py` proves it:
+
+- it approves versions that remove those items (a pre-Theme-P install);
+- it runs each step as a maker with a different checker;
+- it compares each record with the payload it read at the start, and restores in a `finally`.
+
+The KYC sign-off gate (§7) is never switched on by this procedure. It is the bank's own decision, made as a separate
+version of the individuals policy.
+
+## 12. Per-person screening (week 4)
+
+A person is screened on ONE counterparty they hold an active role on, through the SCREENING domain the policy's
+`screening` block names: `{domain, nameKey, nationalityKey?, validForDays, requireScreening? (on a gate entry)}`. Shipped
+absent, so nothing is screened per person until a bank authors it. The seeded `SCREENING_RT_PERSON` domain has an
+unapproved stub provider.
+
+- `POST /counterparty/api/individuals/{ref}/screening {counterpartyId}`: a person holding `individual-maintain` (the hub
+  also needs `external-data-fetch`). The name and nationality are sent; the date of birth and the ID never are.
+- The call runs outside any transaction. The answer counts only when it is attributable to this call (the hub LANDED a
+  record from this call, or repeated the person's current record for the same subject). Otherwise it is 409
+  `INDIVIDUAL_SCREENING_UNATTRIBUTABLE` and nothing is recorded.
+- The write takes `KeyedLock("individual-screening", ref)` first and re-checks the identity. A correction during the
+  call is 409 STALE.
+- Hits land OPEN on the counterparty's own screening list, tagged with the hub record. A named person disposes of them
+  there, as for any screening hit.
+- `GET …/screening?counterpartyId=` derives the state on that counterparty: NONE, CLEAR, MATCH_OPEN, MATCH_EXIT,
+  DISPOSED, STALE (the identity changed since) or EXPIRED (older than `validForDays`). An open hit outranks STALE and
+  EXPIRED.
+- A KYC gate entry with `requireScreening: true` blocks the sign-off unless the person's state is CLEAR or DISPOSED.
+- Rows are `individual_screenings` (V109.301), declared to G3 as `INDIVIDUAL_SCREENINGS`.
+
+Nothing here writes a KYC status, the counterparty master or the person (`e2e_individuals_screening`).
+
+## 13. ID-expiry reminders (week 4)
+
+The `individual-id-expiry-sweep` (counterparty, cron `helix.counterparty.individuals.id-expiry-sweep.cron`, default
+04:23 daily, `ScheduledSweepRunner`) reads the policy's `idExpiryReminders {daysBefore}` block (1 to 365). The block
+is absent as shipped: the run reports NOT_CONFIGURED and records nothing. With it:
+
+- one `INDIVIDUAL_ID_EXPIRING` notice per person per live counterparty when the ID expires within `daysBefore` days,
+  and one `INDIVIDUAL_ID_EXPIRED` once it has expired. A person with several roles on one counterparty gets one notice;
+  a CLOSED, DROPPED or DISCARDED counterparty gets none, and neither does an anonymised person;
+- the notice goes to the counterparty's RM of record (and the `NOTIFICATION_ROUTE` roles, COMPLIANCE as seeded). Its
+  vars are the reference, the role text, the ID type, the MASKED ID, the state, `daysBefore` and the counterparty's
+  reference and name. The expiry date is never sent;
+- the dedupe key is `id-expiry:<ref>:<counterparty>:<keyed digest of the expiry>:<state>`, so a run repeated holds
+  one notice, and a corrected expiry is a new notice;
+- the policy unreadable or invalid fails the run (outcome FAILED, `SCHEDULED_SWEEP_FAILED`), never a silent skip.
+
+The sweep moves no status and no row; `POST /counterparty/api/sweeps/individual-id-expiry-sweep/run-now` is a named
+person's act (`e2e_individuals_exposure_expiry`).
+
+## 14. A person's connected exposure (week 4)
+
+`GET /counterparty/api/individuals/{ref}/exposure?reportingCurrency=`: a person holding `individual-exposure-read`
+(CREDIT_OFFICER, CREDIT_HEAD, RM_HEAD, CRO, COMPLIANCE). Counterparty-service groups the person's active roles:
+
+- **GUARANTOR**: a guarantee scoped to an application reads that application; one on the whole relationship reads
+  the counterparty's book;
+- **CONNECTED**: UBO and KEY_PERSON roles read their counterparties' books.
+
+It sends the groups to portfolio's SERVICE-only `POST /portfolio/api/portfolio/exposures/connected` (callers
+`helix.portfolio.connected-exposure.callers`, default `system.counterparty-service`; on `ApiClientScopes.INTERNAL_ONLY`,
+method by method, so GET portfolio scopes stay grantable). Portfolio counts each ACTIVE exposure once per group and
+states each group in ONE currency with a basis (`BookMoney`). The figure is the EAD of the exposures the person is
+connected to, NOT the guarantee's own amount, and the groups are never added (an exposure can be in both).
+
+A person with no active role is answered with no groups and no portfolio call. Portfolio unreadable is 502
+`INDIVIDUAL_EXPOSURE_UNAVAILABLE`, never an empty exposure. Every read is audited `INDIVIDUAL_EXPOSURE_READ`. Nothing
+is written to portfolio. The People tab shows it as the *Connected exposure* card.
+
+Suites: `scripts/e2e_individuals.py`, `scripts/e2e_individuals_privacy.py`, `scripts/e2e_individuals_lifecycle.py`,
+`scripts/e2e_individuals_screening.py`, `scripts/e2e_individuals_exposure_expiry.py`, `scripts/e2e_individuals_ekyc_config.py`,
+`frontend/e2e/individuals_ui.mjs`, `frontend/e2e/individuals_lifecycle_ui.mjs` (live stack), and the stack-free `frontend/e2e/stackfree_individuals.mjs` (`npm run e2e:stackfree:individuals` in
 `frontend/`: a private Vite on an OS-assigned port and a fake gateway, no Helix service).

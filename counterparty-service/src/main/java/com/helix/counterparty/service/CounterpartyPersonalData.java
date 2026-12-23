@@ -130,6 +130,54 @@ public class CounterpartyPersonalData implements PersonalDataCatalog {
                         + "at rest); the role, its counterparty and its dates stay",
                 "SELECT r.id AS dp_id, r2.counterparty_ref AS dp_ref FROM individual_roles r"
                         + " JOIN individual_roles r2 ON r2.individual_id = r.individual_id");
-        return List.of(ids, ubo, individuals, idv, roles);
+        // Theme P (week 4): decisions on absorption candidates. The only personal content is the dismiss / reopen reason
+        // (free text, encrypted at rest); a LINKED row names a person, matched by THEIR reference only. A row with no
+        // person follows its counterparty's relationship; a row naming a person follows the person's last relationship.
+        Map<String, String> absAnon = new LinkedHashMap<>();
+        absAnon.put("reason", "[ANONYMISED]");
+        Map<String, String> absMatch = new LinkedHashMap<>();
+        absMatch.put("INDIVIDUAL_REF", "individual_id = (SELECT i.id FROM individuals i WHERE i.reference = ?)");
+        String cpNotLive = "NOT EXISTS (SELECT 1 FROM counterparties c WHERE c.id = individual_absorptions.counterparty_id"
+                + " AND (c.lifecycle_status IS NULL OR c.lifecycle_status NOT IN ('CLOSED', 'DROPPED', 'DISCARDED')))";
+        Category absorptions = new Category(DataProtectionSeeds.INDIVIDUAL_ABSORPTIONS,
+                "Absorption decisions on people named elsewhere", "individual_absorptions", "id", null,
+                List.of("source_kind", "outcome", "application_ref", "reason", "decided_by", "decided_at"),
+                absAnon, "CASE WHEN individual_absorptions.individual_id IS NULL THEN (SELECT coalesce(c.last_activity_at,"
+                        + " c.updated_at, c.created_at) FROM counterparties c WHERE c.id = individual_absorptions.counterparty_id)"
+                        + " ELSE " + lastRelationship.formatted("a2.decided_at",
+                        "individual_absorptions a2 WHERE a2.id = individual_absorptions.id", "individual_absorptions.individual_id",
+                        "individual_absorptions.individual_id") + " END",
+                "((individual_absorptions.individual_id IS NULL AND " + cpNotLive + ") OR (individual_absorptions.individual_id"
+                        + " IS NOT NULL AND " + noLiveLink.formatted("individual_absorptions.individual_id") + "))",
+                "coalesce((SELECT i.reference FROM individuals i WHERE i.id = individual_absorptions.individual_id),"
+                        + " (SELECT c.reference FROM counterparties c WHERE c.id = individual_absorptions.counterparty_id))",
+                absMatch, false,
+                "Each decision to link, dismiss or reopen a person named in a profile, the UBO graph or a deal (the dismiss /"
+                        + " reopen reason, encrypted at rest); the source kind, outcome and dates stay",
+                "SELECT a.id AS dp_id, c.reference AS dp_ref FROM individual_absorptions a"
+                        + " JOIN counterparties c ON c.id = a.counterparty_id"
+                        + " UNION ALL SELECT a.id AS dp_id, r.counterparty_ref AS dp_ref FROM individual_absorptions a"
+                        + " JOIN individual_roles r ON r.individual_id = a.individual_id");
+        // Theme P (week 4, P2a): per-person screenings. The masked subject is the only personal content (the last three
+        // characters of the name the hub's call log holds); the result, counts, record pins and dates stay. The hits
+        // themselves are the counterparty's screening hits (outside this catalog, as before).
+        Map<String, String> scrAnon = new LinkedHashMap<>();
+        scrAnon.put("subject_masked", "[ANONYMISED]");
+        scrAnon.put("identity_fingerprint", null);
+        Map<String, String> scrMatch = new LinkedHashMap<>();
+        scrMatch.put("INDIVIDUAL_REF", "individual_ref = ?");
+        Category screenings = new Category(DataProtectionSeeds.INDIVIDUAL_SCREENINGS,
+                "Screenings of individuals", "individual_screenings", "id", null,
+                List.of("individual_ref", "counterparty_ref", "domain", "subject_masked", "result", "match_count",
+                        "outcome", "recorded_at"),
+                scrAnon, lastRelationship.formatted("s2.recorded_at",
+                        "individual_screenings s2 WHERE s2.id = individual_screenings.id", "individual_screenings.individual_id",
+                        "individual_screenings.individual_id"), noLiveLink.formatted("individual_screenings.individual_id"),
+                "individual_ref", scrMatch, false,
+                "Each person's sanctions / PEP screenings on a counterparty (the masked subject the call log holds); the "
+                        + "result, hit count, record pins and dates stay",
+                "SELECT s.id AS dp_id, r.counterparty_ref AS dp_ref FROM individual_screenings s"
+                        + " JOIN individual_roles r ON r.individual_id = s.individual_id");
+        return List.of(ids, ubo, individuals, idv, roles, absorptions, screenings);
     }
 }

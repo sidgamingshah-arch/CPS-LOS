@@ -182,7 +182,9 @@ class ClientTokenAndScopesTest {
                 // build/* also matches */child and */extend in the grammar; only a literal build ref is grantable
                 "POST /limits/api/limits/build/*",
                 // Theme P: no client reaches the person register
-                "GET /counterparty/api/individuals/**")) {
+                "GET /counterparty/api/individuals/**",
+                // Theme P (week 4): nor the connected-exposure door
+                "POST /portfolio/api/portfolio/exposures/connected", "POST /portfolio/api/portfolio/**")) {
             assertNotNull(ApiClientScopes.internalOverlap(ApiClientScopes.parse(wide)), wide);
         }
         // the write doors name their method, so the GET scopes over their parents stay grantable
