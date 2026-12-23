@@ -378,6 +378,10 @@ unapproved stub provider.
 - The write takes `KeyedLock("individual-screening", ref)` first and re-checks the identity. A landing or an adoption
   takes `lockAll` over `[ref, hub-record:<id>]`, so the two serialise on the record. A correction during the call is
   409 STALE and nothing is recorded; this person's next screening adopts the record that call landed.
+- Known gap (fails closed): the binding is the refusal's own trail write, which is best-effort. If that write fails as
+  well (a database outage at the moment the save failed), no refusal names the landed record, and this person's
+  re-screens are 409 UNATTRIBUTABLE until a later landing on the same counterparty and domain supersedes it. Binding the
+  landing call to the person atomically (a nullable column on the hub's call row) is the follow-up.
 - Hits land OPEN on the counterparty's own screening list, tagged with the hub record. A named person disposes of them
   there, as for any screening hit.
 - `GET …/screening?counterpartyId=` derives the state on that counterparty: NONE, CLEAR, MATCH_OPEN, MATCH_EXIT,

@@ -384,7 +384,7 @@ counterparty the person holds an active role on, as a named person holding `exte
 
 Both are attributed to the call. An answer counts only when the hub landed it for this call or, for a screening,
 repeated the person's own current record or the unpinned record that the same person's latest refused screening on
-that counterparty landed and named. Anything else is refused 409 and nothing is recorded. A screening row pins its own
+that counterparty named (the record an earlier screening of that person landed). Anything else is refused 409 and nothing is recorded. A screening row pins its own
 call's uid and evidence hash.
 
 A person-screening domain is marked `personScreening: true` on its `EXTERNAL_DATA_DOMAIN` record. The hub refuses it

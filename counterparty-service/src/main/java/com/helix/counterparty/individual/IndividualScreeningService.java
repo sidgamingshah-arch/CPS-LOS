@@ -391,7 +391,7 @@ public class IndividualScreeningService {
                                 + (matchCount > 0 ? " (" + matchCount + " hit(s) landed OPEN on the counterparty)" : "")
                                 + (IndividualScreening.REPEATED_CURRENT.equals(finalKind) ? " — the provider repeated the current record" : "")
                                 + (adopting ? " — the provider repeated the current record an earlier, refused screening of this "
-                                + "subject landed; it is attributed to this screening" : ""),
+                                + "person landed; it is attributed to this screening" : ""),
                         IndividualService.detail("screeningId", out.getId(), "counterpartyRef", cp.getReference(),
                                 "domain", sc.domain(), "hubRecordId", recordId, "callUid", pinnedCall,
                                 "evidenceSha256", out.getEvidenceSha256(), "subjectMasked", expectedMask,
