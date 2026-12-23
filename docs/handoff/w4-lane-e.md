@@ -4,9 +4,10 @@ Branch `claude/bdb-w4-e-islamic`, cut from `f1cd787`. No pull request was opened
 below is pushed.
 
 Tiers reached: **T1 done · T2 done · T3 done · T4 done · T5 done · T6 done.** Nothing is switched on whose safety net
-is missing: the broker is unseeded and unreachable until a bank approves a record AND its host, the capital block and
-the Islamic picker values ship unsigned / unscoped, and the Musharaka ratio stays Not stated until two people confirm
-a term.
+is missing: the broker is unseeded and unreachable until a bank approves a record AND its host, the capital block
+ships unsigned, the Islamic picker values are not seeded (the BH-CBB content file carries them scoped to `BH-CBB` as an
+illustrative CODE_VALUE edit for the bank's maker-checker; an unscoped Islamic value is refused 400
+`ISLAMIC_TYPE_UNSCOPED`), and the Musharaka ratio stays Not stated until two people confirm a term.
 
 ## 1. What was built
 
@@ -45,6 +46,7 @@ a term.
 | `744c2c5` | This hand-off (first version) |
 | `5c19707` | The two regression reports cited in section 4 (`20261223T073419`, committed with `75feea4`, and `20261223T085154`) |
 | (this file's last commit) | This hand-off, final |
+| `60ffb69f` … `3a610353` (branch `w4fx-e`) | The week-4 integration review fixes, listed per finding in "Integration review fixes" below |
 
 ## 3. Migrations (both lines)
 
@@ -159,30 +161,150 @@ Nothing in T1–T6 was cut. Follow-ups, written up:
 
 ## 9. Proposed CLAUDE.md text
 
-Replace the Theme T bullet's last lines and add after "Islamic profit-rate pricing":
+Three sentences of the merged CLAUDE.md are false against this code. Replace each, exactly. The line numbers are
+those of CLAUDE.md at `f1cd787` (unchanged on this branch), in the Theme T bullet "An Islamic deal routes only on an
+approved Sharia review" and the bullet after it; the quoted text is the line as it stands, so a moved line is found by
+its text:
 
+(a) Lines 783-784, the "Opinion" sub-bullet. Replace
+
+```
+  - Opinion: `SHARIA_BOARD_VOTE`, never the RM of record or the convener. A vote cast directly on the engine is
+    `uncountedEngineVotes`, never counted.
+```
+
+with
+
+```
+  - Opinion: `SHARIA_BOARD_VOTE`, never the RM of record or the convener. A vote cast directly on the engine is 403
+    `SHARIA_VOTE_THROUGH_DECISION_ONLY` (T1a); a week-3 engine-only row still reads `uncountedEngineVotes`, never
+    counted.
+```
+
+(b) Line 796, the last sentence of the "The round pins" sub-bullet. Replace
+
+```
+    STALE. REJECTED beats STALE. An amendment touching an Islamic facility is 409 `SHARIA_REREVIEW_REQUIRED`.
+```
+
+with
+
+```
+    STALE. REJECTED beats STALE. An amendment touching an Islamic facility proposes; it is approved only on its own
+    APPROVED decision-local round (409 `SHARIA_AMENDMENT_REVIEW_REQUIRED`).
+```
+
+(c) Lines 801-803, in "Islamic profit-rate pricing is a figure beside the price". Replace
+
+```
+  the currency's minor units. The Musharaka ratio is Not stated. `recommendedRate`, `raroc`, `breakdown` and capital
+  are byte-identical; a conventional deal carries no `detail.islamic`.
+```
+
+with
+
+```
+  the currency's minor units. The Musharaka ratio is Not stated until a CONFIRMED T6 term states it with its source.
+  `recommendedRate`, `raroc`, `breakdown` and capital are byte-identical; a conventional deal carries no
+  `detail.islamic`.
+```
+
+(d) Then insert these four bullets, in this order, directly after the "Islamic profit-rate pricing" bullet (before
+"`scripts/perf_load_suite.py` is a reference measurement"):
+
+```
 - **A Sharia vote reaches the engine only through decision-service** (Theme T1a, workflow V1.310). On a stage declaring
   `approval.action: SHARIA_BOARD_VOTE` the engine records a vote only from a principal on
   `helix.workflow.sharia-vote.recorders` that is a declared SERVICE, `onBehalfOf` a named PERSON holding the action
   (`recorded_by` kept); anything else is 403 `SHARIA_VOTE_THROUGH_DECISION_ONLY`. A committee stage takes no
   `onBehalfOf` (400). Every Islamic gate classifies STRICTLY (`IslamicContract.ofStrict` / `compositionStrict`: an
   unreadable vocabulary is 502, never conventional); pricing stays cached. An Islamic CODE_VALUE value must carry
-  `jurisdictions`, and channel intake never sees a scoped value. `e2e_sharia_vote_door`, `e2e_islamic_vocabulary`.
+  `jurisdictions`, and so must a value a FACILITY_TYPE_REGISTRY alias would make Islamic (400 `ISLAMIC_TYPE_UNSCOPED`
+  at submit and approve, on either record); the unscoped read and origination's strict read drop any value that
+  classifies as Islamic, and channel intake never sees a scoped value. `e2e_sharia_vote_door`,
+  `e2e_islamic_vocabulary`.
 - **A Murabaha's commodity is bought and sold only through the broker adapter, and the money waits for the sale**
   (Theme T2, decision `commodity/`, V99.8.310). A broker is called only with an APPROVED record AND its exact host on
-  the BROKER egress channel; the answer goes into the DMS before it is parsed; a confirmation lands once (a replay is
-  compared at the stored precision); a differing one freezes the trade, never relabels a SOLD one. Purchase: decided,
-  Sharia APPROVED, CAD complete; sale: confirmed ownership, a person other than the purchaser and the RM, priced from
-  the accepted deferred sale price. `ShariaMoneyGate` holds CAD limit release and drawdown release.
-  `e2e_commodity_murabaha` (on `scripts/commodity_broker_stub.py`).
+  the BROKER egress channel. Every broker answer (the order's and the confirmations) goes into the DMS before it is
+  parsed, and a quarantined one is read for nothing; an order answer arriving after the trade moved on (a cancel in
+  flight) is an `ORDER_ANSWER_NOT_APPLIED` step, never dropped. A confirmation lands once (a replay is compared at the
+  stored precision); a differing one (commodity, price, currency, an owner other than the order's `buyerId`, a
+  quantity other than the purchase's) freezes the trade, never relabels a SOLD one; ownership lands only after the
+  purchase. Purchase: decided, Sharia APPROVED, CAD complete, under `KeyedLock("commodity-trade", ref|facility)`,
+  refused over a PROPOSED amendment (409 `MURABAHA_AMENDMENT_PENDING`) or a moved amount (409
+  `MURABAHA_AMOUNT_MOVED`); an amendment's approval takes the same key first. A re-send re-runs every purchase
+  precondition (a refusal sends nothing, `COMMODITY_RESEND_REFUSED`). Sale: confirmed ownership, a person other than
+  the purchaser and the RM, priced from the accepted deferred sale price. `ShariaMoneyGate` holds CAD limit release
+  and drawdown release. The test-only purchase pause (`helix.commodity.purchase-test-pause-enabled`) is set only on
+  a suite's private boot. `e2e_commodity_murabaha` (on `scripts/commodity_broker_stub.py`).
 - **After the credit decision a Sharia round is decision-local** (Theme T3, V99.8.311): AMENDMENT or REREVIEW rows,
-  one open per deal, pinned to the price, the post-amendment fingerprint and the concessions. An Islamic amendment is
+  one open per deal, pinned to the price, the post-amendment fingerprint and the concessions, convened ONLY over a
+  DECIDED decision (409 `SHARIA_REREVIEW_BEFORE_DECISION`; before it a STALE or voided review is re-reviewed through a
+  send-back, and a local round blocks the lifecycle convene only once the deal is DECIDED). An Islamic amendment is
   approved only on its own APPROVED round and with no live Murabaha trade; an amendment's dissent stands (never
   re-convened); a re-review's dissent rejects the deal. `e2e_sharia_rereview`.
 - **Islamic capital is an optional CAPITAL_SA `islamic` block** (Theme T5, `IslamicCapitalSchema`); absent =
   byte-identical. **The Musharaka ratio is an entered, two-person term** (Theme T6, origination V106.310): stated only
   from a CONFIRMED term with its source, read strictly by pricing; a confirmed term moves the fingerprint to
   `sharia-fingerprint/3` (else `/2`). Losses are never a term. `e2e_islamic_capital`, `e2e_musharaka_terms`.
+```
+
+
+## Integration review fixes
+
+Branch `w4fx-e`, fixing the 15 findings of the week-4 integration review of this lane (key `e`). Each fix is minimal and
+in the style of the code around it; a conventional deal's paths are unchanged. No migration was needed (the floors
+stay decision V99.8.311, origination V106.310, workflow V1.310, risk V109.120, config V2.290).
+
+| Finding | Fix | The check that proves it | Commit |
+|---|---|---|---|
+| e-correctness-1 (medium) · an amendment round before the decision blocked the lifecycle convene for good | decision `ShariaReviewService`: `conveneAmendment` refuses 409 `SHARIA_REREVIEW_BEFORE_DECISION` unless the deal's latest decision is DECIDED (the same refusal as `rereview`, naming the send-back; new `requireDecided`); `convene` treats a local round as blocking only once a DECIDED decision exists | `e2e_sharia_rereview` "before the decision an amendment round is not convened": the amendment round is 409 with the round count unchanged; a local round PLANTED on an undecided deal (test-only SQL, the path that made one being closed) no longer blocks: a send-back, a lifecycle convene 200, two opinions, APPROVED again | `60ffb69f`, `6f222d21` |
+| e-correctness-2 (medium) · a purchase and an amendment approval could interleave, leaving a trade at the old amount | decision `FacilityAmendmentService.approve` takes `KeyedLock("commodity-trade", ref\|facility)` as its first statement (then the servicing lock: the one order everywhere; the purchase takes only `commodity-trade`); `CommodityMurabahaService.purchase`, under the lock, refuses a PROPOSED amendment (409 `MURABAHA_AMENDMENT_PENDING`) and re-reads the amount of record (409 `MURABAHA_AMOUNT_MOVED`); a test-only purchase pause (`CommodityPurchaseTestPause`, `helix.commodity.purchase-test-pause-enabled`, on the deploy lint's C8 list) holds a purchase between its reads and its write | `e2e_commodity_murabaha`: a purchase over a PROPOSED amendment is 409 naming it, no trade, no order sent; a purchase held by the pause while the amendment is approved (200, origination's amount moved) is 409 `MURABAHA_AMOUNT_MOVED`, no trade, no order; a fresh purchase goes out at the amended amount. On SQLite the approve-side lock is a no-op (one writer); the purchase-side re-read is what the suite proves, and the PostgreSQL interleaving has no concurrency proof yet (DEPLOYMENT-HA-DR §4 says so) | `3882f2d6`, `f9eca51d` |
+| e-governance-1 (medium) · a re-send skipped the money preconditions | `resend` re-runs `requireMurabaha`, `requireSanction`, `requireShariaApproved` and `requireCadCompleted`; a refusal is audited `COMMODITY_RESEND_REFUSED`, sends nothing, and names the cancel | `e2e_commodity_murabaha`: SEND_FAILED, then a STALE verdict planted, then the re-send is 409 `SHARIA_REVIEW_STALE`, the stub's order count unchanged, the trade still SEND_FAILED, the refusal audited; restored, the re-send is ACCEPTED | `3882f2d6`, `f9eca51d` |
+| e-correctness-3 · the ownership's owner and quantity were never compared | `land()` records `CONFIRMATION_DIFFERS` when OWNERSHIP_TRANSFERRED names an owner other than the broker record's `buyerId` (or the record has none), or a quantity / unit other than the landed PURCHASE_CONFIRMED step's; the stub names the order's `buyerId`; the contract states it (INTEGRATIONS §2g) | `e2e_commodity_murabaha`: the landed owner is `BANK-ILLUSTRATIVE-1` with the purchase's quantity; stub `wrong_owner` freezes the trade naming both owners; `partial_ownership` freezes it naming 50 of 100 TONNE | `3882f2d6`, `f9eca51d` |
+| e-governance-2 · an order answer after a cancel was dropped | the recording transaction keeps the silent no-op for a true duplicate only; any other answer to a trade no longer ORDERED / SEND_FAILED appends an `ORDER_ANSWER_NOT_APPLIED` step (status, broker reference, evidence) and audits `COMMODITY_ORDER_ANSWER_NOT_APPLIED`; the status is unchanged | `e2e_commodity_murabaha` (stub `delay`): a cancel commits while the order is in flight; the broker's ACCEPTED answer is an `ORDER_ANSWER_NOT_APPLIED` step naming `BRK-…` with its evidence, the trade stays CANCELLED, the event is audited | `3882f2d6`, `f9eca51d` |
+| e-governance-3 · the order answer was parsed without being stored | `send()` stores the answer's bytes in the DMS (subject `CommodityTrade`) before parsing and checks `notServedBecause`; a quarantine is SEND_FAILED with the evidence on the step, audit `COMMODITY_EVIDENCE_QUARANTINED`, 409, nothing read; ORDER_ACCEPTED / ORDER_REJECTED carry the document id and sha256; an empty 2xx body is a failure | `e2e_commodity_murabaha`: ORDER_REJECTED and ORDER_ACCEPTED each carry their own stored answer; stub `eicar_order`: 409 quarantined, SEND_FAILED with the evidence, no broker reference, audited; the re-send is ACCEPTED on a clean answer | `3882f2d6`, `f9eca51d` |
+| e-governance-4 · an alias could make an unscoped code value Islamic | config `IslamicFacilityMasterValidator.validateRegistry` refuses 400 `ISLAMIC_TYPE_UNSCOPED` (submit and approve) an alias whose end target is Islamic while the active CODE_VALUE FACILITY_TYPE record holds that code without jurisdictions; defence in depth: config `CodeValueController`'s unscoped read and origination `codeValueCodesStrict` drop any FACILITY_TYPE value that classifies as Islamic under the live registry | `e2e_islamic_vocabulary`: the alias over an unscoped value is refused at submit and at the checker's approve; an alias PLANTED into the active registry leaves the value off the unscoped and IN-RBI reads and a channel intake naming it is 400 | `05dceb1f`, `6f222d21` |
+| e-conformance-1 · the content file had no CODE_VALUE edit; hand-off line 8 wrong | `islamic-finance.json` gains the CODE_VALUE FACILITY_TYPE `masters` entry (the shipped values unchanged, MURABAHA / IJARA / MUSHARAKA scoped to BH-CBB, illustrative, the bank's maker-checker named); JURISDICTION-PACK-BH-CBB.md rows for it, SHARIA_REVIEW_POLICY and the LIMIT recommendation; line 8 corrected | `e2e_islamic_vocabulary`: the content file's entry equals the live shipped list plus the three scoped values, and it is the record approved through maker-checker | `e1b92c7a` |
+| e-conformance-2 (medium) · the CLAUDE.md proposal named no lines to replace | section 9 quotes each false line and gives its exact replacement (a) the opinion line, (b) the amendment sentence, (c) the Musharaka ratio sentence, then the four new bullets ready to paste, updated for these fixes | read against CLAUDE.md lines 783-784, 796 and 801-803 (unchanged since `f1cd787`) | this file |
+| e-conformance-3 · the PRICING note denied the T6 ratio; a comma lost | the note reads "stated only from a term entered from a served document and confirmed by a second person (Theme T6); until then it reads Not stated"; the comma after "WORKFLOW_DEFINITION" restored | the suites that draft the block from the file (`_islamic_fixture`) still sign it | `e1b92c7a` |
+| e-conformance-4 · the card printed money and times raw | `CommodityMurabahaCard`: the facility amount through `fmt.money` in its currency (Not stated without one); a trade's amount and a step's price as the exact grouped figure with the currency (`exactMoney`, never rounded); `recordedAt` / `brokerStatedAt` through `fmt.dateTime`; plain labels for SEND_FAILED and ORDER_ANSWER_NOT_APPLIED | `stackfree_islamic_depth.mjs`: the facility amount is `fmt.money`'s text and not the raw figure, `2,000,000.000 BHD` / `2,120,000.000 BHD`, the step times are `fmt.dateTime`'s text and no raw ISO time is on the owned card; the two step labels | `ce566e63` |
+| e-conformance-5 · no HA-DR row for the T6 term gate | DEPLOYMENT-HA-DR: the §4 invariant row (`islamic-term`, `e2e_musharaka_terms` on SQLite, no PostgreSQL proof yet) and the human-gate row; the commodity rows name the approval's lock; the test-switch row names the purchase pause | doc review | `3a610353` |
+| e-testhonesty-1 · the stub always answered in order, once | stub modes `ownership_only`, `ownership_first`, `duplicate` | `e2e_commodity_murabaha`: ownership only is NOT_LANDED ("lands on a later fetch"), the trade stays ACCEPTED, no OWNERSHIP_TRANSFERRED step, the sale 409; ownership first lands PURCHASE_CONFIRMED then OWNERSHIP_TRANSFERRED, OWNED; duplicate lands the purchase once, its copy a REPLAY | `f9eca51d` |
+| e-testhonesty-2 · Cancel was only ever asserted absent | positive controls | `stackfree_islamic_depth.mjs`: Cancel offered on SEND_FAILED and ACCEPTED as treasury, and on a FROZEN trade with no OWNERSHIP_TRANSFERRED step | `ce566e63` |
+| e-testhonesty-3 · the re-review consequence check could not fail | `ShariaLocalRounds` exports `localRejectConsequence(round)`; the button uses it | `stackfree_islamic_depth.mjs` asserts it per kind (REREVIEW rejects the deal, AMENDMENT rejects the amendment, each without the other's text); the `\|Reject…` alternation dropped | `ce566e63` |
+
+**Mutation proofs** (each guard reverted on a build of decision-service, the suite run on its private stack, then
+restored and rebuilt clean):
+
+| Mutant | Guard reverted | Suite | Result |
+|---|---|---|---|
+| M1a | `convene`: a local round blocks the lifecycle convene whatever the decision (`&& decidedDecision(reference) != null` removed) | `e2e_sharia_rereview` | 83 passed, **2 failed**: the convene over the planted local round is 409 `SHARIA_ALREADY_CONVENED`, so the deal never reaches APPROVED again |
+| M1b | `conveneAmendment`: the `requireDecided` call removed | `e2e_sharia_rereview` | 84 passed, **1 failed**: the amendment round on an undecided deal is 200 instead of 409 `SHARIA_REREVIEW_BEFORE_DECISION` |
+| M2 | `purchase`: the PROPOSED-amendment refusal and the amount re-read disabled; `resend`: the four preconditions skipped | `e2e_commodity_murabaha` | 91 passed, **5 failed**: the re-send under a STALE verdict is 200 (no refusal, nothing audited, and the trade is ACCEPTED so the restored re-send is 409); the purchase over a PROPOSED amendment is 200; the held purchase after the approval places a trade at the old amount |
+| F | the card's Cancel never rendered, `localRejectConsequence` one text for both kinds, `recordedAt` raw, the facility amount through the exact figure instead of `fmt.money` | `stackfree_islamic_depth.mjs` | 59 passed, **7 failed**: the three positive Cancel controls, the facility-amount, recorded-time and owned-card format checks, and the per-kind consequence |
+| (restored) | the source restored (`git diff` clean), `mvn clean package` | all three | the final runs below |
+
+**Final verification** (clean build `mvn -DskipTests clean package`, then each suite on its own private stack, one at a
+time under the stack lock):
+
+| Step | Result |
+|---|---|
+| `mvn -DskipTests clean package` (after the mutants, source restored) | EXIT 0 |
+| `e2e_commodity_murabaha` | **96 passed, 0 failed** (was 76) |
+| `e2e_sharia_rereview` | **85 passed, 0 failed** (was 80) |
+| `e2e_islamic_vocabulary` | **43 passed, 0 failed** (was 36) |
+| `e2e_islamic_finance` | 74 passed, 0 failed |
+| `e2e_sharia_vote_door` | 27 passed, 0 failed |
+| `e2e_islamic_capital` | 39 passed, 0 failed |
+| `e2e_musharaka_terms` | 59 passed, 0 failed |
+| `e2e_airgap_check` | 73 passed, 0 failed |
+| `e2e_postgres_profile` (private PostgreSQL 16) | **134 passed, 0 failed**: e2e_smoke on PostgreSQL 549 / 0; section 4j's 6 parallel purchases over TWO instances still one trade, the rest 409 `MURABAHA_TRADE_OPEN`, no 5xx (the purchase now reads the amendments and the amount under the lock); failover and point-in-time restore green |
+| `stackfree_islamic_depth.mjs` | **66 passed, 0 failed** (was 58; the floor raised from 56 to 66) |
+| `stackfree_islamic_finance.mjs` | 50 passed, 0 failed |
+| `tsc --noEmit`, `ui-contract-lint --strict` on the two changed screens | 0 errors, 0 violations |
+| `check_migration_parity`, `check_deploy_templates` (38 checks; `--selftest` 116), `check_http_client_timeouts`, `airgap_check` (22 checks) | all clean |
+| `gen_http_client_inventory --check` | out of date, but only by other lanes' clients already on the integration base (`config.staging-preview`, `decision.servicing-*`, `portfolio.cbs-delivery`, `portfolio.feed.origination`); this lane added no client, so the file is left to the integrator |
 
 ---
 
