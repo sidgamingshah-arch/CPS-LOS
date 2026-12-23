@@ -43,7 +43,7 @@ function Section({ title, sec, children }: { title: string; sec?: any; children?
     <Panel title={title} right={<StatusChip status={sec.status} label={SECTION_LABEL[sec.status] ?? "NOT STATED"} />}>
       <div className="stack">
         {sec.status !== "READ" && sec.reason && <Notice kind="info">{sec.reason}</Notice>}
-        {(sec.status === "READ" || sec.status === "STALE") && children}
+        {sec.status !== "NOT_STATED" && children}
         {sec.source && <span className="muted small">Read from <span className="mono">{sec.source}</span></span>}
       </div>
     </Panel>

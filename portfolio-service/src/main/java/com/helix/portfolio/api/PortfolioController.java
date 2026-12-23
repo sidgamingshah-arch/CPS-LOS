@@ -176,6 +176,21 @@ public class PortfolioController {
         return portfolio.scanAll(actor);
     }
 
+    /**
+     * U1e: the same scan, answered with the state of every ratio rule beside its signals — a ratio absent from the
+     * deal's credit inputs is NOT_EVALUATED with its reason, never a pass. The two scans above answer as before.
+     */
+    @PostMapping("/exposures/{reference}/ews/run")
+    public EwsService.ScanRun scanRun(@PathVariable String reference,
+                                      @RequestHeader(value = "X-Actor", required = false) String actor) {
+        return portfolio.scanRun(reference, actor);
+    }
+
+    @PostMapping("/ews/run-all")
+    public List<EwsService.ScanRun> scanRunAll(@RequestHeader(value = "X-Actor", required = false) String actor) {
+        return portfolio.scanRunAll(actor);
+    }
+
     /** Monitoring loop: EWS scan + auto-escalate severe signals into a collections case. */
     @PostMapping("/monitoring/sweep/{reference}")
     public PortfolioService.SweepResult monitorSweep(@PathVariable String reference,

@@ -1,0 +1,11 @@
+{
+  "lane": "u1-e",
+  "items": [
+    {
+      "kind": "MASTER",
+      "type": "EWS_TRIGGER",
+      "key": "RATIO_DATA_GAP",
+      "reason": "ACTIVE record read by the early-warning scan, shipped with enabled:false: it raises no signal until a bank enables it by maker-checker. Declared because the record is active and read; its switch is off."
+    }
+  ]
+}

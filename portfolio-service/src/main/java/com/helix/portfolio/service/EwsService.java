@@ -47,6 +47,16 @@ public class EwsService {
 
     @Transactional
     public List<EwsSignal> scan(ExposureRecord exp) {
+        return scanRun(exp).signals();
+    }
+
+    /**
+     * One scan, with what it could not evaluate: the signals (as {@link #scan} returns them) and, per ratio rule, whether
+     * it was EVALUATED, NOT_EVALUATED (the ratio absent from the deal's latest credit inputs, with the reason) or
+     * RULE_DISABLED.
+     */
+    @Transactional
+    public ScanRun scanRun(ExposureRecord exp) {
         // Replace prior signals for this exposure to avoid duplicates on re-scan.
         signals.deleteAll(signals.findByApplicationReferenceOrderByScoreDesc(exp.getApplicationReference()));
 
@@ -80,10 +90,16 @@ public class EwsService {
 
         // 2) Leverage / coverage stress (internal) — thresholds from the EWS_TRIGGER master,
         //    built-in constants as fallback (early-warning must not go silent if config is down).
+        //    U1e: a ratio ABSENT from the deal's latest credit inputs is NOT_EVALUATED with its reason, never read as a
+        //    healthy 0.0 leverage or a 99.0 DSCR. The run states it per ratio; the optional EWS_TRIGGER/RATIO_DATA_GAP
+        //    (shipped disabled) raises one RATIO_DATA_GAP flag for it.
+        List<RatioCheck> checks = new ArrayList<>();
         var levT = triggers.get("NET_LEVERAGE");
         double levThreshold = levT != null ? levT.amberThreshold(4.0) : 4.0;
-        double netLeverage = ratios.getOrDefault("NET_LEVERAGE", 0.0);
-        if ((levT == null || levT.enabled()) && netLeverage > levThreshold) {
+        Double netLeverage = ratios.get("NET_LEVERAGE");
+        boolean levOn = levT == null || levT.enabled();
+        checks.add(RatioCheck.of("NET_LEVERAGE", levOn, netLeverage, ">", levThreshold, inputs.ratios() == null));
+        if (levOn && netLeverage != null && netLeverage > levThreshold) {
             raised.add(build(exp, "LEVERAGE_SPIKE", SignalSeverity.MEDIUM, "INTERNAL",
                     Math.min(0.5 + (netLeverage - levThreshold) / 10.0, 0.9),
                     "Net leverage %.1fx above %.1fx watch level".formatted(netLeverage, levThreshold),
@@ -91,11 +107,22 @@ public class EwsService {
         }
         var dscrT = triggers.get("DSCR");
         double dscrThreshold = dscrT != null ? dscrT.amberThreshold(1.1) : 1.1;
-        double dscr = ratios.getOrDefault("DSCR", 99.0);
-        if ((dscrT == null || dscrT.enabled()) && dscr < dscrThreshold) {
+        Double dscr = ratios.get("DSCR");
+        boolean dscrOn = dscrT == null || dscrT.enabled();
+        checks.add(RatioCheck.of("DSCR", dscrOn, dscr, "<", dscrThreshold, inputs.ratios() == null));
+        if (dscrOn && dscr != null && dscr < dscrThreshold) {
             raised.add(build(exp, "DSCR_PRESSURE", SignalSeverity.HIGH, "INTERNAL", 0.8,
                     "DSCR %.2f below %.2fx — debt-service pressure".formatted(dscr, dscrThreshold),
                     "Engage RM; consider review trigger"));
+        }
+        List<RatioCheck> gaps = checks.stream().filter(c -> NOT_EVALUATED.equals(c.state())).toList();
+        var gapT = triggers.get(RATIO_DATA_GAP);
+        if (gapT != null && gapT.enabled() && !gaps.isEmpty()) {
+            raised.add(build(exp, RATIO_DATA_GAP, SignalSeverity.MEDIUM, "INTERNAL", 0.5,
+                    "Early-warning ratio(s) not evaluated: %s (EWS_TRIGGER %s)".formatted(
+                            com.helix.common.web.HumanText.list(gaps.stream().map(c -> c.ratio() + " — " + c.reason()).toList()),
+                            RATIO_DATA_GAP),
+                    "Obtain the missing financials so the early-warning ratios can be evaluated"));
         }
 
         // 3) Delinquency (internal/conduct) — watch/severe DPD cutpoints from the EWS_TRIGGER master.
@@ -153,6 +180,14 @@ public class EwsService {
         } else {
             detail = Map.of("signalCount", saved.size());
         }
+        if (!gaps.isEmpty()) {
+            // U1e: the ratios this scan could not evaluate, on the scan's own trail event. Added only when there is one,
+            // so a scan with every ratio present is stamped exactly as before.
+            detail = new LinkedHashMap<>(detail);
+            List<Map<String, Object>> ne = new ArrayList<>();
+            for (RatioCheck c : gaps) ne.add(Map.of("ratio", c.ratio(), "state", c.state(), "reason", c.reason()));
+            detail.put("ratiosNotEvaluated", ne);
+        }
         // ATTRIBUTION: two-branch. Which signals fire, their type, severity, score and proposed
         // action are all decided by the deterministic rules above against the EWS_TRIGGER master;
         // a configured model only REWRITES each signal's rationale prose. `llmDrafted` is this
@@ -178,7 +213,38 @@ public class EwsService {
                 // notification failures never break the scan
             }
         }
-        return saved;
+        return new ScanRun(exp.getApplicationReference(), exp.getCounterpartyRef(), saved, checks);
+    }
+
+    static final String RATIO_DATA_GAP = "RATIO_DATA_GAP";
+    static final String EVALUATED = "EVALUATED";
+    static final String NOT_EVALUATED = "NOT_EVALUATED";
+    static final String RULE_DISABLED = "RULE_DISABLED";
+
+    /** One scan's result: its signals and the state of every ratio rule. */
+    public record ScanRun(String applicationReference, String counterpartyRef, List<EwsSignal> signals,
+                          List<RatioCheck> ratioChecks) {
+    }
+
+    /**
+     * A ratio rule's state on one scan: EVALUATED (the ratio was read and compared), NOT_EVALUATED (the ratio is absent
+     * from the deal's latest credit inputs — never a pass), RULE_DISABLED (its EWS_TRIGGER is disabled). {@code observed}
+     * is null when absent.
+     */
+    public record RatioCheck(String ratio, String state, Double observed, String operator, double threshold,
+                             String reason) {
+        static RatioCheck of(String ratio, boolean ruleOn, Double observed, String op, double threshold, boolean noRatios) {
+            if (!ruleOn) {
+                return new RatioCheck(ratio, RULE_DISABLED, observed, op, threshold,
+                        "the EWS_TRIGGER " + ratio + " rule is disabled");
+            }
+            if (observed == null) {
+                return new RatioCheck(ratio, NOT_EVALUATED, null, op, threshold, noRatios
+                        ? "the deal's latest credit inputs state no ratios"
+                        : ratio + " is not in the deal's latest credit inputs");
+            }
+            return new RatioCheck(ratio, EVALUATED, observed, op, threshold, null);
+        }
     }
 
     @Transactional(readOnly = true)
