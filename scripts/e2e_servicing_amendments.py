@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Theme Q A3 / A4 (BDB week 4, lane a): the settlement quote and the SETTLEMENT, DEFERRAL and POSTPONEMENT servicing
+Theme Q A3 / A4 (week 4, lane a): the settlement quote and the SETTLEMENT, DEFERRAL and POSTPONEMENT servicing
 amendments — e2e through the gateway.
 
   0. Three deals of their own, each drawn, with a schedule of record confirmed by two people.

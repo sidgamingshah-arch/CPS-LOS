@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-BDB Theme K — governed reason codes and the configuration dimensions, through the gateway.
+Theme K — governed reason codes and the configuration dimensions, through the gateway.
 
   * DECLINE_REASON / RETURN_REASON / AMENDMENT_REASON are seeded, maker-checker and validated (a DECLINE code needs
     customer text; a bad key is 400);

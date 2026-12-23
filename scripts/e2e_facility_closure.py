@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Theme Q A2 (BDB week 4, lane a): facility closure for reason REPAID — e2e through the gateway.
+Theme Q A2 (week 4, lane a): facility closure for reason REPAID — e2e through the gateway.
 
   1. The readiness read lists every check with its value and source; the request's gates (X-Actor 400, a reason 400,
      a reason not built 400, no role 403, a SERVICE principal 403).

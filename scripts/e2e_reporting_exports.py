@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Theme M reporting and exports + H.8 AUTO_DECISIONS reporting (BDB week 2, lane c).
+Theme M reporting and exports + H.8 AUTO_DECISIONS reporting (week 2, lane c).
 
 Gateway-driven against the integrated stack (HELIX_GATEWAY, default http://localhost:8080). It asserts:
 
@@ -54,7 +54,7 @@ def has_fields(body, want):
     return all(got.get(k) == t for k, t in want.items()), {k: got.get(k) for k in want}
 
 
-# BDB H.4 / H.5 control events the compliance dataset reads from decision-service.
+# H.4 / H.5 control events the compliance dataset reads from decision-service.
 H4_H5_EVENTS = ["AUTO_DECISION_OVERRIDE_REQUESTED", "AUTO_DECISION_OVERRIDE_ROUTED", "AUTO_DECISION_OVERRIDDEN",
                 "AUTO_DECISION_APPEALED", "REFERRED_ON_APPEAL", "AUTO_DECISION_REVERSAL_ROUTE_FAILED",
                 "APPLICANT_NOTICE_RELEASED", "AUTO_DECISION_KILL_SWITCH_PULLED", "AUTO_DECISION_RESUME_REQUESTED",

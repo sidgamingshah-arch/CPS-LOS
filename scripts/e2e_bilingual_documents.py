@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-BDB week 4, Theme O (lane c): governed clause text and the bilingual customer document, through the gateway.
+Week 4, Theme O (lane c): governed clause text and the bilingual customer document, through the gateway.
 
   --capture-golden   writes scripts/fixtures/docgen_golden_en.json from the RUNNING stack. It was run once, at the
                      week-4 cut (f1cd787), BEFORE the clause text moved out of Java; the suite compares every English

@@ -623,7 +623,7 @@ try:
     st, b = call(U("portfolio"), "POST", "/api/exports/cpr", actor="export.batch")
     check("...and the same export succeeds once the key is free", st == 200, f"{st} {msg(b)}")
 
-    # 4i (BDB H.3) the automated decision lane under a race: parallel routes of ONE scheme-tagged deal across BOTH
+    # 4i (H.3) the automated decision lane under a race: parallel routes of ONE scheme-tagged deal across BOTH
     # decision instances under an active DECLINE_ONLY pack -> exactly one automated decision and one evaluation row.
     adcode = f"g1_auto_race_{SUF}"
     adscheme = f"G1R{SUF}"
@@ -681,7 +681,7 @@ try:
     sts = ad_activate(dict(adpayload, mode="OFF"), "restore OFF")
     check("the race pack is replaced by an OFF head (dual-signed)", sts[:3] == (200, 200, 200), f"{sts[:3]}")
 
-    # 4i-b (BDB week 3, H.3) an automated APPROVAL under the same race: the same pack line (its DECLINE_ONLY version above
+    # 4i-b (week 3, H.3) an automated APPROVAL under the same race: the same pack line (its DECLINE_ONLY version above
     # ran the scheme, so the rollout order holds) as an APPROVE_AND_DECLINE head with every approval evidence item, a
     # scheme-scoped ELIGIBILITY_POLICY, and a deal every item holds for -> ONE AUTO_APPROVE evaluation, ONE decision.
     ev_all = ["spreadConfirmed", "ratingConfirmed", "kycVerified", "screeningClear", "pricingOfRecord",
@@ -746,7 +746,7 @@ try:
                    actor="config.admin")
     call(U("config"), "POST", f"/api/masters/records/{(er2 or {}).get('id')}/approve", actor="config.checker")
 
-    # 4j (BDB week 4, Theme T) the Sharia board and the commodity Murabaha under a race, across BOTH decision instances,
+    # 4j (week 4, Theme T) the Sharia board and the commodity Murabaha under a race, across BOTH decision instances,
     # on one Islamic (BH-CBB) deal built by scripts/_islamic_fixture.py through this stack's gateway.
     import _islamic_fixture as F  # noqa: E402
     import commodity_broker_stub as BRK  # noqa: E402
@@ -831,7 +831,7 @@ try:
     check("[T] the block restores the BH-CBB WORKFLOW_DEFINITION and PRICING lines it activated (dual-signed)",
           all(r[1] == 200 and r[2] == 200 and r[3] for r in restored), str(restored))
 
-    # 4k (BDB week 4, Theme T2, review e-r2-1) the decisions of ONE amendment under its facility's commodity-trade key,
+    # 4k (week 4, Theme T2, review e-r2-1) the decisions of ONE amendment under its facility's commodity-trade key,
     # across BOTH decision instances. The key is held from psql (as a Murabaha purchase on another instance would hold
     # it) while the decisions queue on it; released, exactly one decides and the other reads the amendment as the winner
     # stored it (409 'Amendment is <status>'), never a PROPOSED copy it loaded before the lock. A reject queues on the

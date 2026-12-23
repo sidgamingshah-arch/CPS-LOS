@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-BDB H.5 — monitoring, QA sampling and the kill switch of the automated decision lane.
+H.5 — monitoring, QA sampling and the kill switch of the automated decision lane.
 
 Asserts, through the gateway on the integrated stack:
   * the migration (static, on planted rows): V2.160 absorbs every ACTIVE AUTO_DECISION_SUSPENSION record into ONE
@@ -480,7 +480,7 @@ def body(original, pulled):
         check(f"{ref}: still ONE QA row after the sweep (idempotent)", len(rows) == 1 and rows[0]["sampled"] is want, rows)
 
     print("== 10b. the monitoring read reconciles with the rows ==")
-    # BDB H.4: the RM of record appeals ONE automated decline (the resumed deal's); the appeal rate must count it.
+    # H.4: the RM of record appeals ONE automated decline (the resumed deal's); the appeal rate must count it.
     st, appealed = call("POST", f"/decision/api/decisions/{ref_d}/auto/appeal",
                         {"reason": "H.5 e2e: the borrower's audited accounts were restated after the decline"},
                         actor="rm.user")

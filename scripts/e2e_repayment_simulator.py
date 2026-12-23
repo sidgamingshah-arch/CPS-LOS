@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Theme Q (BDB week 4, lane a) — the stateless repayment simulator, e2e through the gateway.
+Theme Q (week 4, lane a) — the stateless repayment simulator, e2e through the gateway.
 
   1. Rows recomputed in Python Decimal (ROUND_HALF_UP to minor units) equal the answer for EMI, EQUAL_PRINCIPAL and
      BULLET, monthly and quarterly, with a moratorium and in BHD (3 decimals); the principals sum to P exactly.

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-BDB week 3, lane b — the shared automated-decision e2e harness (H.3 APPROVE_AND_DECLINE, H.7 quote, and lane a's
+Week 3, lane b — the shared automated-decision e2e harness (H.3 APPROVE_AND_DECLINE, H.7 quote, and lane a's
 channel suites, which import it inside try/except).
 
 Built on `_knowledge_harness`; everything goes through the gateway and no port is bound. It works on a stack where

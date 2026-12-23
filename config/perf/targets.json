@@ -1,6 +1,6 @@
 {
   "contract": "helix.perf.targets/1",
-  "note": "Theme S2. Response-time targets for scripts/perf_load_suite.py. The class bounds are the BDB RFP's response-time classes as read by the delivery team; which BRD line maps to which endpoint is an open question for the bank, and the endpoint map below is a default. Percentiles are nearest-rank over every successful sample of the class at one load level.",
+  "note": "Theme S2. Response-time targets for scripts/perf_load_suite.py. The class bounds are reference response-time classes read from a bank RFP; which requirement maps to which endpoint is an open question for each bank, and the endpoint map below is a default. Percentiles are nearest-rank over every successful sample of the class at one load level.",
   "classes": {
     "INTERACTIVE_READ": {"boundMs": 2000, "label": "Interactive read"},
     "TRANSACTION_WRITE": {"boundMs": 3000, "label": "Transaction write"},

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-BDB H.4 — override, appeal and the applicant's notice on an AUTOMATED decline.
+H.4 — override, appeal and the applicant's notice on an AUTOMATED decline.
 
 Asserts, through the gateway on the integrated stack, with a dual-signed DECLINE_ONLY AUTO_DECISION_POLICY:
   * OVERRIDE  POST /decision/api/decisions/{ref}/auto/override

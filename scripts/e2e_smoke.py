@@ -2667,7 +2667,7 @@ st, missing_group = call("GET", "/decision/api/decisions/groups/GRP-DOES-NOT-EXI
                          actor="credit.head")
 check("Group insights for unknown group returns 404 (not 502)", st == 404, f"{st}")
 
-print("== 47. Automated decision lane (BDB H.1-H.3): shipped OFF, eligibility shipped inactive ==")
+print("== 47. Automated decision lane (H.1-H.3): shipped OFF, eligibility shipped inactive ==")
 # The shipped AUTO_DECISION_POLICY packs are mode OFF and the seeded ELIGIBILITY_POLICY records are
 # inactive, so the lifecycle above must have been routed and decided by people exactly as before.
 st, hist = call("GET", f"/decision/api/decisions/{ref}/history", actor="rm.user")
