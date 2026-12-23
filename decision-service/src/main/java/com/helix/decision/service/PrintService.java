@@ -82,6 +82,13 @@ public class PrintService {
         // docGen.get(...) runs in DocGenService's own read-only transaction, so the entity
         // comes back detached — building the output can never dirty-flush it. Unknown → 404.
         GeneratedDocument d = docGen.get(id);
+        // Theme O (week 4): RTF / SpreadsheetML / CSV have no right-to-left paragraphs, so a bilingual document is
+        // refused there rather than degraded; it prints to PDF through the HTML page.
+        if (fmt != Fmt.HTML && d.getLanguages() != null && d.getLanguages().size() > 1) {
+            throw ApiException.conflict("BILINGUAL_FORMAT_NOT_SUPPORTED: document " + id + " is bilingual ("
+                    + String.join(" and ", d.getLanguages()) + "); Word, Excel and CSV cannot carry its right-to-left"
+                    + " column — use Print / PDF");
+        }
 
         if (fmt == Fmt.HTML) {
             boolean confirmed = "CONFIRMED".equals(d.getStatus()) || "ISSUED".equals(d.getStatus());
@@ -277,7 +284,9 @@ public class PrintService {
                 ? assembler + " &rarr; HUMAN CONFIRMS &rarr; RENDERED (figures unchanged)"
                 : assembler + " &rarr; awaiting HUMAN CONFIRM";
 
-        return standalone(d.getTitle(), gov.toString(), meta.toString(), flow, d.getHtml());
+        return d.getLanguages() != null && d.getLanguages().size() > 1
+                ? standalone(d.getTitle(), gov.toString(), meta.toString(), flow, d.getHtml(), printFonts.faceCss())
+                : standalone(d.getTitle(), gov.toString(), meta.toString(), flow, d.getHtml());
     }
 
     /**
@@ -319,6 +328,17 @@ public class PrintService {
      * dialog so the caller can save as PDF.
      */
     private String standalone(String title, String govChips, String metaRows, String flow, String bodyHtml) {
+        return standalone(title, govChips, metaRows, flow, bodyHtml, null);
+    }
+
+    /**
+     * Theme O (week 4): {@link #standalone} with embedded font faces — only for a bilingual document. {@code faceCss}
+     * null is the five-argument page byte for byte; otherwise the CSP (still the FIRST head element) gains
+     * {@code font-src data:} after {@code img-src data:;} and the faces are appended to the page's own style.
+     * {@code <html lang="en">} stays: the second language is marked on its own column.
+     */
+    private String standalone(String title, String govChips, String metaRows, String flow, String bodyHtml,
+                              String faceCss) {
         String safeTitle = escape(stripTags(title));
         // DEFENCE IN DEPTH. The frontend opens this page as a blob URL, which runs in the APP's origin (a blob
         // inherits its creator's origin; noopener does not change that), so a script injected into the body
@@ -329,11 +349,12 @@ public class PrintService {
         return "<!DOCTYPE html>\n"
                 + "<html lang=\"en\"><head>"
                 + "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline';"
-                + " img-src data:; script-src 'nonce-" + nonce + "'; base-uri 'none'; form-action 'none'\"/>"
+                + " img-src data:;" + (faceCss == null ? "" : " font-src data:;") + " script-src 'nonce-" + nonce
+                + "'; base-uri 'none'; form-action 'none'\"/>"
                 + "<meta charset=\"utf-8\"/>"
                 + "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"/>"
                 + "<title>" + safeTitle + " — Helix</title>"
-                + "<style>" + PRINT_CSS + "</style></head><body>"
+                + "<style>" + PRINT_CSS + (faceCss == null ? "" : faceCss) + "</style></head><body>"
                 + "<div class=\"toolbar no-print\">"
                 + "<span class=\"tbnote\">Print-optimised rendering. Use “Print / Save as PDF” and choose "
                 + "“Save as PDF” as the destination.</span>"
@@ -358,6 +379,14 @@ public class PrintService {
                 + "<script nonce=\"" + nonce + "\">document.getElementById('helix-print').addEventListener('click',"
                 + "function(){window.print();});setTimeout(function(){try{window.print();}catch(e){}},350);</script>"
                 + "</body></html>";
+    }
+
+    /** Theme O: the Arabic face of a bilingual print page (loaded only when one is printed). */
+    private PrintFonts printFonts;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setPrintFonts(PrintFonts printFonts) {
+        this.printFonts = printFonts;
     }
 
     private static final String PRINT_CSS =
