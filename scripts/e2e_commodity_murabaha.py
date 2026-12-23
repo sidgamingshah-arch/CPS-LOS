@@ -637,6 +637,59 @@ def run():
               and "ORDER_ACCEPTED" not in steps(td3), f"cancel {st_c} {msg(b_c)[:200]}; {st} {msg(b)[:300]}; {na}")
         check("[T2] ...and audited COMMODITY_ORDER_ANSWER_NOT_APPLIED", td3 is not None
               and len(trade_events(td3, "COMMODITY_ORDER_ANSWER_NOT_APPLIED")) == 1, "")
+
+        def in_flight(mode, seen):
+            """Purchase on fd1 while the stub answers after 3 s as <mode>; cancel the trade while its order is in flight.
+            Returns (trade id, cancel status, cancel body, purchase status, purchase body)."""
+            stub.set(mode)
+            res = {}
+            worker = threading.Thread(target=lambda: res.update(res=purchase(dual, fd1)), daemon=True)
+            worker.start()
+            tid, until = None, time.time() + 20
+            while time.time() < until:
+                cand = trade_id_of(dual, fd1)
+                if cand is not None and cand not in seen and trade(cand).get("status") == "ORDERED":
+                    tid = cand
+                    break
+                time.sleep(0.1)
+            sc, bc = cancel(tid, reason=f"e2e: cancelled while the order was in flight ({mode})") if tid else (0, None)
+            worker.join(timeout=30)
+            stub.set("normal")
+            return (tid, sc, bc) + (res.get("res") or (0, None))
+
+        def no_resend_hint(m):
+            return "/resend" not in m and "re-send it" not in m
+
+        # Review e-r2-4: the caller of an order whose trade was cancelled in flight is never told to re-send it.
+        seen = {td1, td2, td3}
+        tdu, st_c, b_c, st, b = in_flight("delay+unstated", seen)
+        seen.add(tdu)
+        na = step_of(tdu, "ORDER_ANSWER_NOT_APPLIED") if tdu else {}
+        check("[T2] an answer Helix cannot use, arriving after a cancel, is recorded beside the trade and answered 409 "
+              "COMMODITY_ORDER_ANSWER_NOT_APPLIED naming the status the trade keeps (CANCELLED), never 'Nothing was "
+              "bought; re-send it' (review e-r2-4)", st_c == 200 and st == 409
+              and "COMMODITY_ORDER_ANSWER_NOT_APPLIED" in msg(b) and "stays CANCELLED" in msg(b)
+              and no_resend_hint(msg(b)) and trade(tdu).get("status") == "CANCELLED"
+              and "could not use" in str(na.get("detail")) and na.get("evidenceDocumentId")
+              and "SEND_FAILED" not in steps(tdu), f"cancel {st_c} {msg(b_c)[:200]}; {st} {msg(b)[:400]}; {na}")
+        tdq, st_c, b_c, st, b = in_flight("delay+eicar_order", seen)
+        seen.add(tdq)
+        na = step_of(tdq, "ORDER_ANSWER_NOT_APPLIED") if tdq else {}
+        check("[T2] ...a quarantined answer after a cancel likewise: 409 COMMODITY_ORDER_ANSWER_NOT_APPLIED naming the "
+              "quarantine and CANCELLED, not the generic quarantine refusal; the trade stays CANCELLED, nothing read",
+              st_c == 200 and st == 409 and "COMMODITY_ORDER_ANSWER_NOT_APPLIED" in msg(b)
+              and "quarantined" in msg(b) and "stays CANCELLED" in msg(b) and no_resend_hint(msg(b))
+              and trade(tdq).get("status") == "CANCELLED" and not trade(tdq).get("brokerOrderRef")
+              and na.get("evidenceDocumentId") and "SEND_FAILED" not in steps(tdq),
+              f"cancel {st_c} {msg(b_c)[:200]}; {st} {msg(b)[:400]}; {na}")
+        tdn, st_c, b_c, st, b = in_flight("delay+down", seen)
+        seen.add(tdn)
+        check("[T2] ...and no answer at all after a cancel is still the broker's 502, saying the trade became "
+              "CANCELLED and is not re-sent, with no re-send hint; nothing is recorded beside it", st_c == 200
+              and st == 502 and "COMMODITY_BROKER_UNAVAILABLE" in msg(b) and "became CANCELLED" in msg(b)
+              and no_resend_hint(msg(b)) and trade(tdn).get("status") == "CANCELLED"
+              and "ORDER_ANSWER_NOT_APPLIED" not in steps(tdn) and "SEND_FAILED" not in steps(tdn),
+              f"cancel {st_c} {msg(b_c)[:200]}; {st} {msg(b)[:400]}")
         stub.set("normal")
         st, b = purchase(dual, fd1)
         td4 = (b or {}).get("tradeId")

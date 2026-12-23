@@ -66,10 +66,12 @@ import java.util.UUID;
  *       order is recorded (PURCHASE_ORDERED) and committed, THEN sent to the broker outside any transaction, then the
  *       answer is stored in the DMS (E1; a quarantined answer is not read: SEND_FAILED) and recorded (ORDER_ACCEPTED /
  *       ORDER_REJECTED; SEND_FAILED when it could not be sent — re-send). An answer arriving after the trade moved (a
- *       cancel) is recorded as ORDER_ANSWER_NOT_APPLIED, never applied. A re-send re-runs every purchase
- *       precondition; it is refused, audited, and sends nothing when one no longer holds. A facility with a PROPOSED
+ *       cancel) is recorded as ORDER_ANSWER_NOT_APPLIED, never applied, and the caller is never told to re-send it.
+ *       A re-send re-runs the Murabaha classification, the decision of record, the Sharia approval and the completed
+ *       CAD checklist; it is refused, audited, and sends nothing when one no longer holds. A facility with a PROPOSED
  *       amendment is not bought on, and the purchase is refused when the amount of record moved since it was read
- *       (an amendment approval takes the purchase's lock first).</li>
+ *       (an amendment approval or reject takes the purchase's lock first). A re-send does not repeat those two: no
+ *       amendment of the facility can be proposed or approved while its trade is live.</li>
  *   <li><b>Confirmations</b> (TRADE): the broker's answer is stored in the DMS first (E1 scans it; a quarantined answer
  *       lands nothing), then each confirmation lands once through the canonical connector + {@link IngestionGuard}
  *       ({@link SourceSystem#COMMODITY_BROKER}); an identical re-delivery is a replay, a differing one — or one whose
@@ -269,8 +271,10 @@ public class CommodityMurabahaService {
                     + "; only an order the broker has not answered is re-sent");
         }
         DealEnvelopeDto env = upstream.envelope(t.getApplicationReference());
-        // Review e-governance-1: nothing was bought yet, so the re-send IS the purchase. It re-runs every purchase
-        // precondition against the deal as it stands now; a refusal is audited, and nothing is sent.
+        // Review e-governance-1: nothing was bought yet, so the re-send IS the purchase. It re-runs the Murabaha
+        // classification, the decision of record, the Sharia approval and the completed CAD checklist against the deal
+        // as it stands now; a refusal is audited, and nothing is sent (review e-r2-5). The amendment checks are not
+        // repeated: while the trade is live no amendment of the facility is proposed or approved.
         String reference = t.getApplicationReference();
         try {
             requireMurabaha(reference, facility(env, reference, t.getFacilityRef()));
@@ -298,6 +302,12 @@ public class CommodityMurabahaService {
     private static String orderBuyer(CommodityTrade t, CommodityBrokerRegistry.Broker broker) {
         return t.getOrderedBuyerId() != null ? t.getOrderedBuyerId() : broker.buyerId();
     }
+
+    /**
+     * Review e-r2-4: the status a trade had moved to while its order was in flight, and the ORDER_ANSWER_NOT_APPLIED
+     * detail recorded beside it (null when nothing was recorded: the answer was a duplicate, or there was none).
+     */
+    private record Moved(String status, String notApplied) { }
 
     /** Send the order outside any transaction, then record the broker's answer. */
     private Map<String, Object> send(CommodityTrade t, CommodityBrokerRegistry.Broker broker, String who) {
@@ -365,7 +375,7 @@ public class CommodityMurabahaService {
                 : "COMMODITY_EVIDENCE_QUARANTINED: broker " + t.getBrokerCode() + "'s answer to the order of trade #"
                         + t.getId() + " was stored as evidence (document " + ev.getId() + ") and quarantined by the "
                         + "document integrity check (" + quarantined + "); nothing of it was read and nothing lands";
-        tx.execute(s -> {
+        Moved moved = tx.execute(s -> {
             keyedLock.lock(LOCK, "trade:" + t.getId());
             CommodityTrade live = trades.findById(t.getId()).orElseThrow();
             if (!ORDERED.equals(live.getStatus()) && !SEND_FAILED.equals(live.getStatus())) {
@@ -377,7 +387,7 @@ public class CommodityMurabahaService {
                                 && !CANCELLED.equals(live.getStatus()))
                             || ("REJECTED".equals(status) && REJECTED.equals(live.getStatus())));
                 // No answer at all (unreachable, a timeout, a non-2xx) states no outcome of the order: nothing to record.
-                if (duplicate || (why != null && evidence == null)) return null;
+                if (duplicate || (why != null && evidence == null)) return new Moved(live.getStatus(), null);
                 CommodityTradeStep st = step(live, ORDER_ANSWER_NOT_APPLIED, "broker:" + live.getBrokerCode(),
                         "EXTERNAL", false);
                 st.setDetail(cut("Recorded, not applied: broker " + live.getBrokerCode() + " answered the order of "
@@ -397,7 +407,7 @@ public class CommodityMurabahaService {
                 audit.external("broker:" + live.getBrokerCode(), "COMMODITY_ORDER_ANSWER_NOT_APPLIED", SUBJECT,
                         String.valueOf(live.getId()), cut(st.getDetail(), 1000), detail(live, "answerStatus", status,
                                 "answerBrokerOrderRef", ref, "evidenceDocumentId", evidence == null ? null : evidence.getId()));
-                return null;
+                return new Moved(live.getStatus(), st.getDetail());
             }
             if (quarantine != null) {
                 CommodityTradeStep st = step(live, STEP_SEND_FAILED, who, "HUMAN", false);
@@ -455,6 +465,18 @@ public class CommodityMurabahaService {
             }
             return null;
         });
+        // Review e-r2-4: a trade that moved while its order was in flight (a cancel) is never offered a re-send, which
+        // it no longer takes. An answer recorded beside it is named as such with the status the trade keeps; no answer
+        // at all is still the broker's outage. A usable answer recorded so is the trade view, as before.
+        if (moved != null && (quarantine != null || why != null)) {
+            if (moved.notApplied() != null) {
+                throw ApiException.conflict("COMMODITY_ORDER_ANSWER_NOT_APPLIED: " + moved.notApplied()
+                        + (evidence == null ? "" : " The answer is kept as document " + evidence.getId() + "."));
+            }
+            throw new ApiException(HttpStatus.BAD_GATEWAY, "COMMODITY_BROKER_UNAVAILABLE: the order of trade #"
+                    + t.getId() + " was sent, but " + why + ". The trade became " + moved.status() + " while the "
+                    + "order was in flight, so nothing of this send was recorded and the trade is not re-sent");
+        }
         if (quarantine != null) throw ApiException.conflict(quarantine);
         if (why != null) {
             throw new ApiException(HttpStatus.BAD_GATEWAY, "COMMODITY_BROKER_UNAVAILABLE: trade #" + t.getId()
