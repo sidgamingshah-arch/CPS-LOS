@@ -52,6 +52,7 @@ export function ServicingCard({ reference, facilities }: { reference: string; fa
       )}
       {fac && <FacilitySchedules key={fac.facilityRef} reference={reference} fac={fac} reload={q.reload} />}
       {fac && <SettlementPanel key={`s-${fac.facilityRef}`} reference={reference} fac={fac} reload={q.reload} />}
+      {fac && <RecutPanel key={`r-${fac.facilityRef}`} reference={reference} fac={fac} reload={q.reload} />}
       {fac && <FacilityClosurePanel key={`c-${fac.facilityRef}`} reference={reference} fac={fac} reload={q.reload} />}
       {fac && <LimitCancelPanel key={`l-${fac.facilityRef}`} reference={reference} fac={fac} reload={q.reload} />}
       <Fold label="Repayment simulator" id="servicing-simulator">
@@ -69,7 +70,8 @@ function FacilitySchedules({ reference, fac, reload }: { reference: string; fac:
   const vq = useAsync<any[]>(() => servicing.schedules(reference, fref), [reference, fref]);
   const versions = [...(vq.data ?? [])].sort((a, b) => b.versionNo - a.versionNo);
   const ofRecord = versions.find((v) => v.status === "ACTIVE");
-  const draft = versions.find((v) => v.status === "DRAFT");
+  const draft = versions.find((v) => v.status === "DRAFT" && (v.basis ?? "ORIGINAL") === "ORIGINAL");
+  const recutDraft = versions.find((v) => v.status === "DRAFT" && (v.basis ?? "ORIGINAL") !== "ORIGINAL");
   const reloadAll = () => { vq.reload(); reload(); };
   const islamic = !!fac.islamic;
   const closing = fac.servicingStatus === "CLOSED" || fac.servicingStatus === "CLOSURE_REQUESTED";
@@ -139,6 +141,8 @@ function FacilitySchedules({ reference, fac, reload }: { reference: string; fac:
       {ofRecord ? <ScheduleView s={ofRecord} ccy={ccy} title={`Schedule of record v${ofRecord.versionNo}`} />
         : <p className="muted">No schedule of record yet.</p>}
       {draft && <ScheduleView s={draft} ccy={ccy} title={`Draft v${draft.versionNo} (proposed by ${draft.proposedBy})`} />}
+      {recutDraft && <ScheduleView s={recutDraft} ccy={ccy}
+        title={`Draft v${recutDraft.versionNo} — ${String(recutDraft.basis).toLowerCase()}, decided through amendment #${recutDraft.amendmentId}`} />}
       {versions.length > 0 && (
         <Fold label="Schedule versions" count={versions.length}>
           <DataTable id={`servicing-versions-${fref}`} minimal rows={versions} rowKey={(v) => String(v.id)}
@@ -385,6 +389,116 @@ function SettlementPanel({ reference, fac, reload }: { reference: string; fac: a
                 reason={ownPending ? "You proposed this settlement — another person decides it" : null}>Approve #{pending.id}</GateButton>
               <GateButton allowed={!ownPending} busy={act.busy} onClick={() => decide(false)}
                 reason={ownPending ? "You proposed this settlement — another person decides it" : null}>Reject #{pending.id}</GateButton>
+            </>
+          )}
+        </div>
+      </div>
+    </Fold>
+  );
+}
+
+/**
+ * Deferral and postponement (A4): each re-cuts the schedule of record into a DRAFT version the server computes and
+ * stores with the proposal; approving the amendment makes it the schedule of record (a postponement also moves the
+ * facility's and the limit's tenor). Proposed by one person, decided by another with the DoA authority.
+ */
+function RecutPanel({ reference, fac, reload }: { reference: string; fac: any; reload: () => void }) {
+  const { actor } = useApp();
+  const act = useAction();
+  const fref = String(fac.facilityRef);
+  const aq = useAsync<any[]>(() => servicing.servicingAmendments(reference, fref), [reference, fref]);
+  const all = aq.data ?? [];
+  const recuts = all.filter((a) => a.amendmentType === "DEFERRAL" || a.amendmentType === "POSTPONEMENT");
+  const pending = recuts.find((a) => a.status === "PROPOSED");
+  const anyPending = all.some((a) => a.status === "PROPOSED");
+  const closing = fac.servicingStatus === "CLOSED" || fac.servicingStatus === "CLOSURE_REQUESTED";
+  const islamic = !!fac.islamic;
+  const ownPending = !!pending && sameActor(pending.proposedBy, actor);
+  const reloadAll = () => { aq.reload(); reload(); };
+  const blocked = islamic ? "Islamic facilities are not re-cut here"
+    : closing ? "The facility is closed or closing"
+    : anyPending ? "A servicing amendment on this facility awaits a decision" : null;
+
+  const num = (v: any) => (String(v ?? "").trim() === "" ? undefined : Number(v));
+  const proposeDeferral = () => act.run((v) => servicing.proposeServicingAmendment(reference, fref, {
+    type: "DEFERRAL", reasonCode: String(v?.reasonCode ?? "").trim(), reason: String(v?.reason ?? "").trim() || undefined,
+    terms: { fromInstalment: num(v?.fromInstalment), count: num(v?.count), recovery: String(v?.recovery ?? "") },
+  }, actor), {
+    confirm: {
+      title: `Propose a deferral on ${fref}`,
+      body: "The instalments deferred carry interest only; their principal is recovered over the later instalments (spread) or on the last one (end). The server stores the re-cut schedule as a draft; another person with the authority decides it.",
+      confirmLabel: "Propose deferral",
+      fields: [
+        { name: "fromInstalment", label: "From instalment", kind: "number", required: true, min: 1 },
+        { name: "count", label: "Instalments deferred", kind: "number", required: true, min: 1 },
+        { name: "recovery", label: "Recovery", kind: "select", required: true,
+          options: [{ code: "SPREAD", label: "Spread over the later instalments" }, { code: "END", label: "On the last instalment" }] },
+        { name: "reasonCode", label: "Reason code (AMENDMENT_REASON)", kind: "text", required: true, placeholder: "AR_DEFERRAL" },
+        { name: "reason", label: "Reason", kind: "textarea" },
+      ],
+    },
+    success: "Deferral proposed", reload: reloadAll,
+  });
+  const proposePostponement = () => act.run((v) => servicing.proposeServicingAmendment(reference, fref, {
+    type: "POSTPONEMENT", reasonCode: String(v?.reasonCode ?? "").trim(), reason: String(v?.reason ?? "").trim() || undefined,
+    terms: { fromInstalment: num(v?.fromInstalment), months: num(v?.months) },
+  }, actor), {
+    confirm: {
+      title: `Propose a postponement on ${fref}`,
+      body: "Interest-only instalments fill the gap and the later instalments move by the months asked. The facility's tenor and its limit's grow by the same months when approved.",
+      confirmLabel: "Propose postponement",
+      fields: [
+        { name: "fromInstalment", label: "From instalment", kind: "number", required: true, min: 1 },
+        { name: "months", label: "Months postponed (a multiple of the period)", kind: "number", required: true, min: 1 },
+        { name: "reasonCode", label: "Reason code (AMENDMENT_REASON)", kind: "text", required: true, placeholder: "AR_POSTPONEMENT" },
+        { name: "reason", label: "Reason", kind: "textarea" },
+      ],
+    },
+    success: "Postponement proposed", reload: reloadAll,
+  });
+  const decide = (approve: boolean) => act.run((v) => (approve
+    ? amendments.approve(pending.id, { comment: String(v?.reason ?? "").trim() || undefined }, actor)
+    : amendments.reject(pending.id, { reason: String(v?.reason ?? "").trim() }, actor)), {
+    confirm: {
+      title: `${approve ? "Approve" : "Reject"} ${String(pending?.amendmentType ?? "").toLowerCase()} #${pending?.id}`,
+      tone: approve ? "default" : "danger", confirmLabel: approve ? "Approve" : "Reject",
+      body: approve ? "Its draft schedule becomes the schedule of record; the one it re-cut is superseded and kept." : undefined,
+      fields: [{ name: "reason", label: approve ? "Comment" : "Reason", kind: "textarea", required: !approve }],
+    },
+    success: approve ? "Amendment approved" : "Amendment rejected", reload: reloadAll,
+  });
+
+  return (
+    <Fold label={`Deferral / postponement · ${fref}`} id={`servicing-recut-${fref}`} defaultOpen={!!pending}>
+      <div className="stack" data-servicing-recut={fref}>
+        {act.refusal && <RefusalNotice message={act.refusal} kind={act.refusalKind ?? undefined} rule="MAKER ≠ CHECKER" />}
+        {aq.error && <Notice kind="err">Servicing amendments cannot be read — {aq.error}</Notice>}
+        {recuts.length > 0 && (
+          <DataTable id={`servicing-recuts-${fref}`} minimal rows={recuts} rowKey={(a) => String(a.id)}
+            columns={[
+              { key: "id", header: "Amendment", render: (a) => `#${a.id}` },
+              { key: "amendmentType", header: "Type" },
+              { key: "status", header: "Status", render: (a) => <StatusChip status={a.status} /> },
+              { key: "fromInstalment", header: "From instalment", render: (a) => a.servicingTerms?.fromInstalment ?? "" },
+              { key: "terms", header: "Terms", render: (a) => a.amendmentType === "DEFERRAL"
+                ? `${a.servicingTerms?.count ?? ""} instalment(s), recovery ${String(a.servicingTerms?.recovery ?? "").toLowerCase()}`
+                : `${a.servicingTerms?.months ?? ""} month(s), tenor ${a.servicingTerms?.newTenorMonths ?? ""} months` },
+              { key: "scheduleVersionNo", header: "Draft", render: (a) => a.servicingTerms?.scheduleVersionNo ? `v${a.servicingTerms.scheduleVersionNo}` : "" },
+              { key: "requiredAuthority", header: "Authority" },
+              { key: "reasonCode", header: "Reason code" },
+              { key: "proposedBy", header: "Proposed by" },
+              { key: "decidedBy", header: "Decided by", render: (a) => a.decidedBy ?? <span className="muted">—</span> },
+            ] as Col<any>[]} />
+        )}
+        <div className="row">
+          <GateButton allowed={!blocked} busy={act.busy} onClick={proposeDeferral} reason={blocked}>Propose deferral</GateButton>
+          <GateButton allowed={!blocked} busy={act.busy} onClick={proposePostponement} reason={blocked}>Propose postponement</GateButton>
+          {pending && (
+            <>
+              <GateButton allowed={!ownPending} busy={act.busy} onClick={() => decide(true)}
+                reason={ownPending ? "You proposed this amendment — another person decides it" : null}>Approve #{pending.id}</GateButton>
+              <GateButton allowed={!ownPending} busy={act.busy} onClick={() => decide(false)}
+                reason={ownPending ? "You proposed this amendment — another person decides it" : null}>Reject #{pending.id}</GateButton>
             </>
           )}
         </div>

@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """
-Theme Q A3 (BDB week 4, lane a): the settlement quote and the SETTLEMENT servicing amendment — e2e through the gateway.
+Theme Q A3 / A4 (BDB week 4, lane a): the settlement quote and the SETTLEMENT, DEFERRAL and POSTPONEMENT servicing
+amendments — e2e through the gateway.
 
   0. Three deals of their own, each drawn, with a schedule of record confirmed by two people.
   1. Gating: with settlement disabled a SETTLEMENT is 409 SERVICING_TYPE_NOT_ENABLED; a reason code is required (400
-     REASON_CODE_REQUIRED) and must be governed (400); enabling a type not built is 400 SERVICING_TYPE_NOT_BUILT.
-     Then SETTLEMENT is enabled maker-checker (prepayment fee 1%), and restored in `finally`.
+     REASON_CODE_REQUIRED) and must be governed (400); with deferral / postponement disabled those are 409 too. Then
+     all three are enabled maker-checker (prepayment fee 1%), and the policy is restored in `finally`.
   2. The quote's gates and refusals: X-Actor 400, no role 403, a SERVICE principal 403; no schedule of record 409
      SCHEDULE_OF_RECORD_REQUIRED; a past date and one beyond maxSettlementDays 400; a date on or after the next due date
      409 SETTLEMENT_DATE_PAST_DUE_DATE; a ledger behind its schedule 409 SETTLEMENT_ARREARS_NOT_STATED.
@@ -24,7 +25,21 @@ Theme Q A3 (BDB week 4, lane a): the settlement quote and the SETTLEMENT servici
   7. The borrower pays the quote less the concession as an ordinary repayment; a SETTLED closure without the amendment,
      or naming another, is 409 SETTLEMENT_NOT_APPROVED; with it the facility closes SETTLED, and exactly one
      LIFECYCLE_SETTLED notice is recorded, with no amount in its vars.
-  8. e2e_amendment and e2e_collections stay green, unchanged (they run in the regression beside this suite).
+  8. DEFERRAL: refusals (no schedule of record 409 SCHEDULE_OF_RECORD_REQUIRED, an instalment already due 409
+     SERVICING_ROW_PAST, a block reaching the last row 409 DEFERRAL_NO_RECOVERY_ROWS, count above maxInstalments,
+     unknown recovery / term, an instalment beyond the schedule: 400); routing equal to a TENOR_EXTENSION's
+     (requiredAuthority, ruleApplied, routedExposure, DoA pack version, FX snapshot, the same audit detail keys); the
+     DRAFT version (basis DEFERRAL, pinned to its base) equals the Python recompute — rows before k byte-identical,
+     the block interest only, the deferred principal spread, the principals' sum unchanged; the version is decided only
+     through its amendment; approval makes it the schedule of record and moves nothing else (facility amount, tenor,
+     limit node, rating / capital / pricing / exposure / ECL byte-identical); an ORIGINAL draft proposed before the
+     approval can no longer be confirmed (409 SCHEDULE_MOVED). An END deferral recovers on the last row; rejecting it
+     marks its version REJECTED and leaves the schedule of record as it was.
+  9. POSTPONEMENT on a QUARTERLY schedule: months not a multiple of the period and above maxMonths 400; the DRAFT
+     version inserts interest-only rows at the gap's original due dates and shifts the rest (Python recompute), tenor
+     + m; approval makes it the schedule of record and moves the facility of record's and the limit node's tenor by m,
+     nothing else.
+ 10. e2e_amendment and e2e_collections stay green, unchanged (they run in the regression beside this suite).
 """
 import copy
 import uuid
@@ -32,6 +47,7 @@ from datetime import date, timedelta
 from decimal import Decimal
 
 from _servicing_fixture import (Suite, add_months, build_deal, call, msg, policy, q, repay, set_policy, snapshot)
+import json
 
 S = Suite("e2e_servicing_amendments")
 SV = "/decision/api/servicing"
@@ -57,6 +73,58 @@ def propose(deal, terms, type_="SETTLEMENT", reason_code="AR_SETTLEMENT", actor=
     return call("POST", f"{SV}/{deal['ref']}/facilities/{deal['fref']}/amendments",
                 {"type": type_, "reasonCode": reason_code, "reason": "settlement concession", "terms": terms},
                 actor=actor)
+
+
+def recut(base_rows, rate, period, k, kind, n=0, recovery=None, months=0, first_due=None):
+    """The servicing re-cut in Python Decimal: rows before k as stored, then the rebuilt rows (last absorbs)."""
+    D = lambda v: Decimal(str(v))
+    out = [{x: (r[x] if x in ("n", "dueDate") else D(r[x])) for x in ("n", "dueDate", "opening", "principal",
+                                                                      "interest", "payment", "closing")}
+           for r in base_rows[:k - 1]]
+    zero = q(Decimal(0), 2)
+    dues, plan = [], []
+    if kind == "DEFERRAL":
+        last_block = k + n - 1
+        moved = sum((D(base_rows[i]["principal"]) for i in range(k - 1, last_block)), zero)
+        share = q(moved / (len(base_rows) - last_block), 2)
+        for i in range(k - 1, len(base_rows)):
+            dues.append(base_rows[i]["dueDate"])
+            if i < last_block:
+                plan.append(zero)
+            else:
+                plan.append(D(base_rows[i]["principal"]) + (share if recovery == "SPREAD" else 0))
+    else:
+        gap = months // period
+        for j in range(gap):
+            dues.append(add_months(first_due, (k - 1 + j) * period).isoformat())
+            plan.append(zero)
+        for i in range(k - 1, len(base_rows)):
+            dues.append(add_months(first_due, (i + gap) * period).isoformat())
+            plan.append(D(base_rows[i]["principal"]))
+    bal = D(base_rows[k - 1]["opening"])
+    for i, due in enumerate(dues):
+        interest = q(bal * rate * period / 12, 2)
+        prin = bal if i == len(dues) - 1 else min(max(plan[i], zero), bal)
+        out.append({"n": k + i, "dueDate": due, "opening": bal, "principal": prin, "interest": interest,
+                    "payment": prin + interest, "closing": bal - prin})
+        bal = bal - prin
+    return out
+
+
+def same_rows(got, want):
+    if len(got) != len(want):
+        return False, f"{len(got)} rows != {len(want)}"
+    for a, e in zip(got, want):
+        if a["n"] != e["n"] or a["dueDate"] != e["dueDate"]:
+            return False, f"row {e['n']}: {a['n']} {a['dueDate']} != {e['dueDate']}"
+        for x in ("opening", "principal", "interest", "payment", "closing"):
+            if Decimal(str(a[x])) != e[x]:
+                return False, f"row {e['n']} {x}: {a[x]} != {e[x]}"
+    return True, ""
+
+
+def versions(deal):
+    return call("GET", f"{SV}/{deal['ref']}/facilities/{deal['fref']}/schedules")[1]
 
 
 def amendments_of(deal):
@@ -92,17 +160,22 @@ try:
     S.check("no X-Actor -> 400", st == 400, (st, b))
     st, b = propose(X, {"quoteId": 1}, type_="TENOR_EXTENSION")
     S.check("an amount / tenor type is not a servicing type -> 400", st == 400, (st, b))
-    bad = copy.deepcopy(ORIGINAL["payload"])
-    bad["deferral"]["enabled"] = True
-    st, b = call("POST", "/config/api/masters/SERVICING_POLICY", {"recordKey": "DEFAULT", "payload": bad},
-                 actor="credit.ops")
-    S.check("enabling DEFERRAL (not built in this tier) -> 400 SERVICING_TYPE_NOT_BUILT",
-            st == 400 and "SERVICING_TYPE_NOT_BUILT" in msg(b), (st, b))
+    S.check("the shipped policy has deferral and postponement disabled",
+            ORIGINAL["payload"]["deferral"]["enabled"] is False and ORIGINAL["payload"]["postponement"]["enabled"] is False)
+    st, b = propose(X, {"fromInstalment": 3, "count": 1, "recovery": "SPREAD"}, type_="DEFERRAL", reason_code="AR_DEFERRAL")
+    S.check("DEFERRAL disabled -> 409 SERVICING_TYPE_NOT_ENABLED", st == 409 and "SERVICING_TYPE_NOT_ENABLED" in msg(b),
+            (st, b))
+    st, b = propose(X, {"fromInstalment": 3, "months": 1}, type_="POSTPONEMENT", reason_code="AR_POSTPONEMENT")
+    S.check("POSTPONEMENT disabled -> 409 SERVICING_TYPE_NOT_ENABLED", st == 409
+            and "SERVICING_TYPE_NOT_ENABLED" in msg(b), (st, b))
     on = copy.deepcopy(ORIGINAL["payload"])
     on["settlement"]["enabled"] = True
+    on["deferral"]["enabled"] = True
+    on["postponement"]["enabled"] = True
     on["quote"]["prepaymentFeeRate"] = 0.01
-    set_policy(S, on, "enable SETTLEMENT, fee 1%")
-    S.check("SETTLEMENT is enabled through maker-checker", policy()["payload"]["settlement"]["enabled"] is True)
+    set_policy(S, on, "enable SETTLEMENT (fee 1%), DEFERRAL and POSTPONEMENT")
+    S.check("the three types are enabled through maker-checker", all(policy()["payload"][x]["enabled"] is True
+            for x in ("settlement", "deferral", "postponement")))
 
     print("\n== 2. The quote's gates and refusals")
     st, b = quote(X, None, actor=None)
@@ -296,6 +369,166 @@ try:
     fac = next(f for f in status["facilities"] if f["facilityRef"] == X["fref"])
     S.check("servicing status reads CLOSED · SETTLED", fac["servicingStatus"] == "CLOSED"
             and fac["closureReason"] == "SETTLED", fac)
+
+    print("\n== 8. DEFERRAL")
+    DF = build_deal(S, "SAD", amount=50_000_000, draw=24_000_000)
+    PP = build_deal(S, "SAP", amount=50_000_000, draw=24_000_000)
+    dterms = {"fromInstalment": 3, "count": 3, "recovery": "SPREAD"}
+    st, b = propose(DF, dterms, type_="DEFERRAL", reason_code="AR_DEFERRAL")
+    S.check("no schedule of record -> 409 SCHEDULE_OF_RECORD_REQUIRED", st == 409
+            and "SCHEDULE_OF_RECORD_REQUIRED" in msg(b), (st, b))
+    sd = schedule(DF, add_months(TODAY, 1), "DF schedule")
+    base_rows = sd["rows"]
+    rate = Decimal(str(sd["annualRate"]))
+    st, b = propose(Z, {"fromInstalment": 1, "count": 1, "recovery": "SPREAD"}, type_="DEFERRAL", reason_code="AR_DEFERRAL")
+    S.check("an instalment already due -> 409 SERVICING_ROW_PAST", st == 409 and "SERVICING_ROW_PAST" in msg(b), (st, b))
+    for label, terms, code, needle in [
+        ("a block reaching the last instalment", {"fromInstalment": 20, "count": 5, "recovery": "END"}, 409,
+         "DEFERRAL_NO_RECOVERY_ROWS"),
+        ("a count above maxInstalments (6)", {"fromInstalment": 3, "count": 7, "recovery": "SPREAD"}, 400, "count"),
+        ("an unknown recovery", {"fromInstalment": 3, "count": 2, "recovery": "BALLOON"}, 400, "recovery"),
+        ("an unknown term", {"fromInstalment": 3, "count": 2, "recovery": "SPREAD", "capitalise": True}, 400, "capitalise"),
+        ("an instalment beyond the schedule", {"fromInstalment": 25, "count": 1, "recovery": "SPREAD"}, 400, "beyond"),
+        ("no fromInstalment", {"count": 1, "recovery": "SPREAD"}, 400, "fromInstalment"),
+    ]:
+        st, b = propose(DF, terms, type_="DEFERRAL", reason_code="AR_DEFERRAL")
+        S.check(f"DEFERRAL refused: {label} ({code})", st == code and needle in msg(b), (st, msg(b)[:200]))
+    S.check("no amendment and no schedule version written by any refusal", amendments_of(DF) == []
+            and len(versions(DF)) == 1, (amendments_of(DF), len(versions(DF))))
+    st, te = call("POST", f"/decision/api/amendments/{DF['ref']}/propose",
+                  {"facilityRef": DF["fref"], "newTenorMonths": 72, "reason": "routing probe"}, actor="rm.user")
+    te = S.must(st, te, "probe TENOR_EXTENSION on DF")
+    S.must(*call("POST", f"/decision/api/amendments/{te['id']}/reject", {"reason": "probe"}, actor="credit.officer"),
+           "reject the DF probe")
+    # An ORIGINAL draft proposed while the deferral is pending: once the deferral is approved it must not undo it.
+    st, da = propose(DF, dterms, type_="DEFERRAL", reason_code="AR_DEFERRAL")
+    da = S.must(st, da, "propose DEFERRAL")
+    S.check("PROPOSED DEFERRAL with its reason code, terms and draft version", da["status"] == "PROPOSED"
+            and da["amendmentType"] == "DEFERRAL" and da["reasonCode"] == "AR_DEFERRAL"
+            and da["scheduleVersionId"] and da["servicingTerms"]["fromInstalment"] == 3, da)
+    S.check("routing equals the tenor extension's: authority, rule, routed exposure, FX snapshot",
+            all(da.get(x) == te.get(x) for x in ("requiredAuthority", "ruleApplied", "routedExposure", "fxSnapshot")),
+            {x: (da.get(x), te.get(x)) for x in ("requiredAuthority", "ruleApplied", "routedExposure")})
+    ev_te = next(e for e in events("FacilityAmendment", str(te["id"])) if e["eventType"] == "FACILITY_AMENDMENT_PROPOSED")
+    ev_da = next(e for e in events("FacilityAmendment", str(da["id"])) if e["eventType"] == "FACILITY_AMENDMENT_PROPOSED")
+    dt, dd = ev_te["detail"], ev_da["detail"]
+    S.check("FACILITY_AMENDMENT_PROPOSED carries the tenor extension's detail keys, the same DoA pack version",
+            set(dt) <= set(dd) and all(dt.get(k) == dd.get(k) for k in (
+                "doaPackCode", "doaPackVersion", "matrixCurrency", "routedExposure", "facilities", "fxSnapshot",
+                "requiredAuthority", "committeeClass", "quorumRequired")),
+            (set(dt) - set(dd), {k: (dt.get(k), dd.get(k)) for k in ("doaPackVersion", "requiredAuthority")}))
+    st, orig_draft = call("POST", f"{SV}/{DF['ref']}/facilities/{DF['fref']}/schedules",
+                          {"method": "EMI", "frequency": "MONTHLY", "firstDueDate": add_months(TODAY, 1).isoformat(),
+                           "tenorMonths": 24}, actor="loan.ops")
+    orig_draft = S.must(st, orig_draft, "an ORIGINAL draft while the deferral is pending")
+    draft = next(v for v in versions(DF) if v["id"] == da["scheduleVersionId"])
+    S.check("the draft version: basis DEFERRAL, DRAFT, pinned to the ACTIVE version and to its amendment",
+            draft["basis"] == "DEFERRAL" and draft["status"] == "DRAFT" and draft["baseVersionId"] == sd["id"]
+            and draft["amendmentId"] == da["id"] and draft["proposedBy"] == "rm.user", draft)
+    want = recut(base_rows, rate, 1, 3, "DEFERRAL", n=3, recovery="SPREAD")
+    ok, why = same_rows(draft["rows"], want)
+    S.check("its rows equal the Python recompute (block interest only, principal spread, interest on the higher balances)",
+            ok, why)
+    S.check("rows before instalment 3 are byte-identical to the schedule of record", draft["rows"][:2] == base_rows[:2],
+            (draft["rows"][:2], base_rows[:2]))
+    S.check("instalments 3..5 carry interest only", all(Decimal(str(r["principal"])) == 0 and Decimal(str(r["interest"])) > 0
+            for r in draft["rows"][2:5]))
+    S.check("the principals sum unchanged, the tenor and row count unchanged",
+            Decimal(str(draft["totalPrincipal"])) == Decimal(str(sd["totalPrincipal"]))
+            and draft["tenorMonths"] == sd["tenorMonths"] and len(draft["rows"]) == len(base_rows))
+    S.check("the deferred principal is stated", Decimal(str(da["servicingTerms"]["deferredPrincipal"]))
+            == sum(Decimal(str(r["principal"])) for r in base_rows[2:5]), da["servicingTerms"])
+    st, b = call("POST", f"{SV}/schedules/{draft['id']}/confirm", actor="loan.checker")
+    S.check("the draft is decided only through its amendment (409 SCHEDULE_DECIDED_BY_AMENDMENT)", st == 409
+            and "SCHEDULE_DECIDED_BY_AMENDMENT" in msg(b), (st, b))
+    figures = snapshot(DF["ref"], DF["cif"])
+    st, b = call("POST", f"/decision/api/amendments/{da['id']}/approve", {}, actor="rm.user")
+    S.check("the proposer cannot approve (403)", st == 403, (st, b))
+    approver = "credit.officer" if RANK.get(da["requiredAuthority"], -1) <= 2 else "cro"
+    st, ok_a = call("POST", f"/decision/api/amendments/{da['id']}/approve", {"comment": "deferral agreed"}, actor=approver)
+    ok_a = S.must(st, ok_a, "approve DEFERRAL")
+    S.check("APPROVED", ok_a["status"] == "APPROVED" and ok_a["decidedBy"] == approver, ok_a)
+    sor = call("GET", f"{SV}/{DF['ref']}/facilities/{DF['fref']}/schedule-of-record")[1]
+    S.check("the deferral version is now the schedule of record", sor["id"] == draft["id"] and sor["status"] == "ACTIVE"
+            and sor["basis"] == "DEFERRAL" and sor["rows"] == draft["rows"], (sor.get("id"), sor.get("status")))
+    S.check("... and the version it re-cut is SUPERSEDED", next(v for v in versions(DF) if v["id"] == sd["id"])["status"]
+            == "SUPERSEDED")
+    S.check("facility amount and tenor, limit node, rating / capital / pricing / exposure / ECL byte-identical",
+            snapshot(DF["ref"], DF["cif"]) == figures)
+    ev = [e for e in events("FacilityAmendment", str(da["id"])) if e["eventType"] == "FACILITY_AMENDMENT_APPROVED"]
+    S.check("FACILITY_AMENDMENT_APPROVED states the type and the version", len(ev) == 1
+            and ev[0]["detail"].get("type") == "DEFERRAL" and ev[0]["detail"].get("scheduleVersionId") == draft["id"], ev)
+    st, b = call("POST", f"{SV}/schedules/{orig_draft['id']}/confirm", actor="loan.checker")
+    S.check("an ORIGINAL draft proposed before the approval cannot undo it (409 SCHEDULE_MOVED)", st == 409
+            and "SCHEDULE_MOVED" in msg(b), (st, b))
+    S.must(*call("POST", f"{SV}/schedules/{orig_draft['id']}/reject", {"reason": "superseded by the deferral"},
+                 actor="loan.checker"), "reject the stale ORIGINAL draft")
+    # END recovery, then a rejection
+    st, de = propose(DF, {"fromInstalment": 8, "count": 2, "recovery": "END"}, type_="DEFERRAL", reason_code="AR_DEFERRAL")
+    de = S.must(st, de, "propose END DEFERRAL")
+    dend = next(v for v in versions(DF) if v["id"] == de["scheduleVersionId"])
+    ok, why = same_rows(dend["rows"], recut(sor["rows"], rate, 1, 8, "DEFERRAL", n=2, recovery="END"))
+    S.check("an END deferral recovers on the last instalment (Python recompute), over the deferral of record", ok, why)
+    S.check("... pinned to the deferral version of record", dend["baseVersionId"] == sor["id"], dend["baseVersionId"])
+    S.must(*call("POST", f"/decision/api/amendments/{de['id']}/reject", {"reason": "not agreed"}, actor="credit.officer"),
+           "reject the END deferral")
+    S.check("rejecting it marks its version REJECTED", next(v for v in versions(DF) if v["id"] == dend["id"])["status"]
+            == "REJECTED")
+    S.check("... and the schedule of record is as it was", call(
+        "GET", f"{SV}/{DF['ref']}/facilities/{DF['fref']}/schedule-of-record")[1] == sor)
+
+    print("\n== 9. POSTPONEMENT on a quarterly schedule")
+    st, b = propose(PP, {"fromInstalment": 2, "months": 6}, type_="POSTPONEMENT", reason_code="AR_POSTPONEMENT")
+    S.check("no schedule of record -> 409 SCHEDULE_OF_RECORD_REQUIRED", st == 409
+            and "SCHEDULE_OF_RECORD_REQUIRED" in msg(b), (st, b))
+    first_q = add_months(TODAY, 3)
+    st, v = call("POST", f"{SV}/{PP['ref']}/facilities/{PP['fref']}/schedules",
+                 {"method": "EQUAL_PRINCIPAL", "frequency": "QUARTERLY", "firstDueDate": first_q.isoformat(),
+                  "tenorMonths": 24}, actor="loan.ops")
+    v = S.must(st, v, "PP schedule propose")
+    sp = S.must(*call("POST", f"{SV}/schedules/{v['id']}/confirm", actor="loan.checker"), "PP schedule confirm")
+    fac_before = next(f for f in call("GET", f"/origination/api/applications/{PP['ref']}/facilities")[1]
+                      if f["reference"] == PP["fref"])
+    node_before = call("GET", f"/limits/api/limits/by-facility?applicationRef={PP['ref']}&facilityRef={PP['fref']}")[1]
+    for label, terms, needle in [("months not a multiple of the quarter", {"fromInstalment": 2, "months": 4}, "multiple"),
+                                 ("months above maxMonths (12)", {"fromInstalment": 2, "months": 15}, "months"),
+                                 ("an unknown term", {"fromInstalment": 2, "months": 6, "count": 1}, "count")]:
+        st, b = propose(PP, terms, type_="POSTPONEMENT", reason_code="AR_POSTPONEMENT")
+        S.check(f"POSTPONEMENT refused: {label} (400)", st == 400 and needle in msg(b), (st, msg(b)[:200]))
+    st, pa = propose(PP, {"fromInstalment": 2, "months": 6}, type_="POSTPONEMENT", reason_code="AR_POSTPONEMENT")
+    pa = S.must(st, pa, "propose POSTPONEMENT")
+    S.check("PROPOSED POSTPONEMENT: the facility's tenor + 6 proposed", pa["status"] == "PROPOSED"
+            and pa["proposedTenorMonths"] == fac_before["tenorMonths"] + 6
+            and pa["servicingTerms"]["gapRows"] == 2, pa)
+    pdraft = next(x for x in versions(PP) if x["id"] == pa["scheduleVersionId"])
+    want = recut(sp["rows"], Decimal(str(sp["annualRate"])), 3, 2, "POSTPONEMENT", months=6, first_due=first_q)
+    ok, why = same_rows(pdraft["rows"], want)
+    S.check("its rows equal the Python recompute: two interest-only rows at the gap's original dates, the rest shifted",
+            ok, why)
+    S.check("row 1 byte-identical; 10 rows; tenor 30; principals sum unchanged", pdraft["rows"][:1] == sp["rows"][:1]
+            and len(pdraft["rows"]) == 10 and pdraft["tenorMonths"] == 30 and pdraft["basis"] == "POSTPONEMENT"
+            and Decimal(str(pdraft["totalPrincipal"])) == Decimal(str(sp["totalPrincipal"])), pdraft["tenorMonths"])
+    figures = json.loads(snapshot(PP["ref"], PP["cif"]))
+    approver = "credit.officer" if RANK.get(pa["requiredAuthority"], -1) <= 2 else "cro"
+    st, ok_p = call("POST", f"/decision/api/amendments/{pa['id']}/approve", {"comment": "postponed"}, actor=approver)
+    ok_p = S.must(st, ok_p, "approve POSTPONEMENT")
+    S.check("APPROVED and applied", ok_p["status"] == "APPROVED" and ok_p.get("appliedAt"), ok_p)
+    fac_after = next(f for f in call("GET", f"/origination/api/applications/{PP['ref']}/facilities")[1]
+                     if f["reference"] == PP["fref"])
+    node_after = call("GET", f"/limits/api/limits/by-facility?applicationRef={PP['ref']}&facilityRef={PP['fref']}")[1]
+    S.check("the facility of record's tenor grew by 6 months", fac_after["tenorMonths"] == fac_before["tenorMonths"] + 6,
+            (fac_before["tenorMonths"], fac_after["tenorMonths"]))
+    S.check("... and the limit node's", node_after["tenorMonths"] == node_before["tenorMonths"] + 6,
+            (node_before.get("tenorMonths"), node_after.get("tenorMonths")))
+    S.check("the facility amount and the limit node's amounts are unchanged",
+            fac_after["amount"] == fac_before["amount"] and all(node_after.get(x) == node_before.get(x) for x in (
+                "sanctionedAmount", "outstanding", "cumulativeDrawn", "reserved")))
+    after = json.loads(snapshot(PP["ref"], PP["cif"]))
+    S.check("rating / capital / pricing / exposure / ECL byte-identical", all(after[x] == figures[x]
+            for x in ("risk", "exposure", "ecl")))
+    sor = call("GET", f"{SV}/{PP['ref']}/facilities/{PP['fref']}/schedule-of-record")[1]
+    S.check("the postponement version is now the schedule of record", sor["id"] == pdraft["id"]
+            and sor["basis"] == "POSTPONEMENT", sor.get("id"))
 finally:
     if ORIGINAL and policy() and policy()["payload"] != ORIGINAL["payload"]:
         set_policy(S, ORIGINAL["payload"], "restore SERVICING_POLICY")

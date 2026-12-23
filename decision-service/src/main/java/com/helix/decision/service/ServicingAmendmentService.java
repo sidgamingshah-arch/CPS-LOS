@@ -7,13 +7,17 @@ import com.helix.common.rbac.ActorDirectory;
 import com.helix.common.rbac.ProtectedAction;
 import com.helix.common.web.ApiException;
 import com.helix.common.web.HumanText;
+import com.helix.decision.client.LimitClient;
 import com.helix.decision.client.ServicingClient;
 import com.helix.decision.client.UpstreamClient;
 import com.helix.decision.client.UpstreamClient.DealEnvelopeDto;
 import com.helix.decision.client.UpstreamClient.RulePackDto;
 import com.helix.decision.entity.FacilityAmendment;
+import com.helix.decision.entity.RepaymentSchedule;
+import com.helix.decision.entity.RepaymentScheduleRow;
 import com.helix.decision.entity.SettlementQuote;
 import com.helix.decision.repo.FacilityAmendmentRepository;
+import com.helix.decision.repo.RepaymentScheduleRepository;
 import com.helix.decision.repo.ServicingAmendmentRepository;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -21,6 +25,9 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -31,7 +38,7 @@ import java.util.TreeSet;
 /**
  * Theme Q: the servicing side of a facility amendment — the closure guard on every proposal (A2) and the servicing
  * amendment types over the schedule of record, each through the amendment + DoA path with a governed reason code:
- * SETTLEMENT (A3) today. Called from {@code FacilityAmendmentService} at its anchors; it never depends on that service.
+ * SETTLEMENT (A3), DEFERRAL and POSTPONEMENT (A4). Called from {@code FacilityAmendmentService} at its anchors; it never depends on that service.
  *
  * <p><b>Propose</b> ({@link #propose}): the type must be enabled in {@code SERVICING_POLICY} (409
  * {@code SERVICING_TYPE_NOT_ENABLED}; the validator refuses enabling one whose implementation has not landed), the
@@ -48,6 +55,18 @@ import java.util.TreeSet;
  * the authority the concession itself routes to as a fresh exposure with a deviation (the write-off pattern), never
  * below it. Approval re-verifies the quote and moves NOTHING: no facility, limit or schedule is written; the payment is
  * an ordinary repayment and the closure (SETTLED) is a second act.
+ *
+ * <p><b>DEFERRAL</b> {@code {fromInstalment k, count n, recovery SPREAD|END}} and <b>POSTPONEMENT</b>
+ * {@code {fromInstalment k, months m}} re-cut the ACTIVE schedule of record (409 {@code SCHEDULE_OF_RECORD_REQUIRED}
+ * without one) into a DRAFT version (basis DEFERRAL / POSTPONEMENT, pinned to its base version) stored at proposal, so
+ * the approver decides the exact rows. Row k must fall due after today (409 {@code SERVICING_ROW_PAST}), at proposal and
+ * again at approval; rows before k are copied byte-identical. A DEFERRAL makes rows k..k+n−1 interest only and recovers
+ * their principal equally over the rows after the block (SPREAD) or on the last row (END); a block that reaches the last
+ * row is 409 {@code DEFERRAL_NO_RECOVERY_ROWS}; interest is recomputed on the higher balances; tenor and amount do not
+ * change. A POSTPONEMENT inserts m / period interest-only rows at the gap's original due dates and shifts rows k.. by m
+ * months; the tenor grows by m (schedule and facility both within {@code schedule.maxTenorMonths}), and on approval the
+ * facility of record and the limit node take the new tenor. Approval activates the version (409 {@code SCHEDULE_MOVED}
+ * when its base is no longer the ACTIVE version); a rejection marks it REJECTED.
  */
 @Service
 public class ServicingAmendmentService {
@@ -64,6 +83,9 @@ public class ServicingAmendmentService {
     private final FacilityAmendmentRepository amendments;
     private final ServicingAmendmentRepository servicingAmendments;
     private final SettlementQuoteService quotes;
+    private final ServicingScheduleService scheduleService;
+    private final RepaymentScheduleRepository schedules;
+    private final LimitClient limits;
     private final PersonGate persons;
     private final ActorDirectory roles;
     private final AuditService audit;
@@ -73,7 +95,8 @@ public class ServicingAmendmentService {
                                      UpstreamClient upstream, DoaRouter doaRouter, DoaExposure exposures,
                                      RoutingFxPin fxPin, FacilityAmendmentRepository amendments,
                                      ServicingAmendmentRepository servicingAmendments, SettlementQuoteService quotes,
-                                     PersonGate persons, ActorDirectory roles, AuditService audit,
+                                     ServicingScheduleService scheduleService, RepaymentScheduleRepository schedules,
+                                     LimitClient limits, PersonGate persons, ActorDirectory roles, AuditService audit,
                                      PlatformTransactionManager txm) {
         this.state = state;
         this.inputs = inputs;
@@ -85,6 +108,9 @@ public class ServicingAmendmentService {
         this.amendments = amendments;
         this.servicingAmendments = servicingAmendments;
         this.quotes = quotes;
+        this.scheduleService = scheduleService;
+        this.schedules = schedules;
+        this.limits = limits;
         this.persons = persons;
         this.roles = roles;
         this.audit = audit;
@@ -130,6 +156,38 @@ public class ServicingAmendmentService {
             detail.put("movesNothing", true);
             summary = "the settlement concession on " + q.getQuoteRef() + " — nothing on the facility, the limit or the"
                     + " schedule moves; the payment is a repayment and the closure (SETTLED) is a second act";
+        } else if ("DEFERRAL".equals(a.getAmendmentType()) || "POSTPONEMENT".equals(a.getAmendmentType())) {
+            RepaymentSchedule v = requireVersionCurrent(a);
+            String amendmentRef = "AMD-" + a.getApplicationReference() + "-" + a.getId();
+            if ("POSTPONEMENT".equals(a.getAmendmentType())) {
+                Integer newTenor = a.getProposedTenorMonths();
+                ServicingInputs.FacilityOfRecord f = inputs.facility(a.getApplicationReference(), a.getFacilityRef());
+                if (newTenor == null
+                        || f.facility().tenorMonths() != a.getCurrentTenorMonths()) {
+                    throw ApiException.conflict("SCHEDULE_MOVED: facility " + a.getFacilityRef() + "'s tenor of record is "
+                            + f.facility().tenorMonths() + " months, not the " + a.getCurrentTenorMonths() + " months"
+                            + " the postponement was proposed on; reject it and propose again");
+                }
+                // Absolute targets, both retry-safe: a failure throws, rolls the transaction back, and leaves the
+                // amendment PROPOSED and its version DRAFT (the TENOR_EXTENSION pattern).
+                upstream.applyFacilityAmendment(a.getApplicationReference(), a.getFacilityRef(), null, newTenor,
+                        amendmentRef, actor);
+                limits.resyncFacility(a.getApplicationReference(), a.getFacilityRef(), null, newTenor, amendmentRef,
+                        actor);
+                a.setAppliedAt(Instant.now());
+                detail.put("newTenorMonths", newTenor);
+            }
+            RepaymentSchedule prior = scheduleService.activate(v, actor, "Activated by the approval of "
+                    + a.getAmendmentType() + " amendment #" + a.getId());
+            detail.put("scheduleVersionId", v.getId());
+            detail.put("scheduleVersionNo", v.getVersionNo());
+            detail.put("supersededVersionNo", prior == null ? 0 : prior.getVersionNo());
+            detail.put("amendmentRef", amendmentRef);
+            summary = "schedule v" + v.getVersionNo() + " (" + a.getAmendmentType() + ") is now the schedule of record"
+                    + (prior == null ? "" : ", v" + prior.getVersionNo() + " superseded")
+                    + ("POSTPONEMENT".equals(a.getAmendmentType())
+                    ? "; facility of record + limit node tenor " + a.getProposedTenorMonths() + " months (" + amendmentRef + ")"
+                    : "; the facility amount, tenor and limit are unchanged");
         } else {
             throw ApiException.conflict("SERVICING_TYPE_NOT_BUILT: amendment #" + a.getId() + " is a "
                     + a.getAmendmentType() + " amendment, whose approval is not built");
@@ -145,9 +203,24 @@ public class ServicingAmendmentService {
         return saved;
     }
 
-    /** A rejected amendment's servicing follow-up (nothing for a SETTLEMENT: it carries no draft). */
+    /**
+     * A rejected amendment's servicing follow-up, inside {@code FacilityAmendmentService.reject}'s transaction: the DRAFT
+     * version a DEFERRAL / POSTPONEMENT carries becomes REJECTED (a SETTLEMENT carries none).
+     */
     public void onRejected(FacilityAmendment a, String actor) {
-        // A SETTLEMENT carries no draft schedule; nothing else to reject.
+        if (a == null || a.getScheduleVersionId() == null) return;
+        state.lock(a.getApplicationReference(), a.getFacilityRef());
+        RepaymentSchedule v = schedules.findById(a.getScheduleVersionId()).orElse(null);
+        if (v == null || !"DRAFT".equals(schedules.statusOf(v.getId()).orElse(null))) return;
+        v.setStatus("REJECTED");
+        v.setDecidedBy(actor);
+        v.setDecidedAt(Instant.now());
+        v.setDecisionNote("Rejected with " + a.getAmendmentType() + " amendment #" + a.getId());
+        schedules.save(v);
+        audit.human(actor, "SERVICING_SCHEDULE_REJECTED", "RepaymentSchedule", String.valueOf(v.getId()),
+                "Schedule v%d (%s) for %s on %s rejected with amendment #%d".formatted(v.getVersionNo(), v.getBasis(),
+                        v.getFacilityRef(), v.getApplicationReference(), a.getId()),
+                Map.of("facilityRef", v.getFacilityRef(), "amendmentId", a.getId(), "basis", v.getBasis()));
     }
 
     // ============================================================ propose
@@ -176,7 +249,7 @@ public class ServicingAmendmentService {
         Map<String, Object> terms = req.terms() == null ? Map.of() : req.terms();
         String reason = req.reason() == null || req.reason().isBlank() ? null : req.reason().strip();
         if ("SETTLEMENT".equals(type)) return proposeSettlement(ref, fac, f, policy, terms, reason, reasonCode, actor);
-        throw ApiException.conflict("SERVICING_TYPE_NOT_ENABLED: the " + type + " servicing amendment is not built");
+        return proposeRecut(ref, fac, f, policy, type, terms, reason, reasonCode, actor);
     }
 
     private FacilityAmendment proposeSettlement(String ref, String fac, ServicingInputs.FacilityOfRecord f,
@@ -285,6 +358,268 @@ public class ServicingAmendmentService {
                     detail);
             return saved;
         });
+    }
+
+    // ============================================================ DEFERRAL / POSTPONEMENT (a re-cut schedule version)
+
+    /** The validated terms of a re-cut: k (1-based), the block / gap size and the recovery. */
+    record Recut(String type, int fromInstalment, int count, String recovery, int months) {
+    }
+
+    static LocalDate today() {
+        return LocalDate.now(ZoneOffset.UTC);
+    }
+
+    private Recut recutTerms(String type, Map<String, Object> terms, ServicingClient.PolicyOfRecord policy) {
+        Set<String> allowed = "DEFERRAL".equals(type) ? Set.of("fromInstalment", "count", "recovery")
+                : Set.of("fromInstalment", "months");
+        for (String k : terms.keySet()) {
+            if (!allowed.contains(k)) {
+                throw ApiException.badRequest("terms." + k + " is not a " + type + " term (allowed: "
+                        + HumanText.sorted(allowed) + ")");
+            }
+        }
+        Long k = longValue(terms.get("fromInstalment"), "terms.fromInstalment");
+        if (k == null || k < 1) throw ApiException.badRequest("terms.fromInstalment (the first instalment, from 1) is required");
+        ServicingPolicy.Policy p = policy.policy();
+        if ("DEFERRAL".equals(type)) {
+            Long n = longValue(terms.get("count"), "terms.count");
+            if (n == null || n < 1 || n > p.deferralMaxInstalments()) {
+                throw ApiException.badRequest("terms.count (the instalments deferred) must be from 1 to "
+                        + p.deferralMaxInstalments() + " (" + policy.label() + ")");
+            }
+            String rec = terms.get("recovery") == null ? null
+                    : String.valueOf(terms.get("recovery")).strip().toUpperCase(Locale.ROOT);
+            if (rec == null || rec.isEmpty()) throw ApiException.badRequest("terms.recovery (SPREAD or END) is required");
+            if (!Set.of("SPREAD", "END").contains(rec)) {
+                throw ApiException.badRequest("terms.recovery must be SPREAD or END, was '" + rec + "'");
+            }
+            if (!p.deferralRecovery().contains(rec)) {
+                throw ApiException.badRequest("Recovery " + rec + " is not allowed by " + policy.label() + " (allowed: "
+                        + HumanText.sorted(p.deferralRecovery()) + ")");
+            }
+            return new Recut(type, k.intValue(), n.intValue(), rec, 0);
+        }
+        Long m = longValue(terms.get("months"), "terms.months");
+        if (m == null || m < 1 || m > p.postponementMaxMonths()) {
+            throw ApiException.badRequest("terms.months (the postponement) must be from 1 to " + p.postponementMaxMonths()
+                    + " months (" + policy.label() + ")");
+        }
+        return new Recut(type, k.intValue(), 0, null, m.intValue());
+    }
+
+    private FacilityAmendment proposeRecut(String ref, String fac, ServicingInputs.FacilityOfRecord f,
+                                           ServicingClient.PolicyOfRecord policy, String type, Map<String, Object> terms,
+                                           String reason, String reasonCode, String actor) {
+        Recut rc = recutTerms(type, terms, policy);
+        int facilityTenor = f.facility().tenorMonths();
+        Integer newFacilityTenor = null;
+        if ("POSTPONEMENT".equals(type)) {
+            newFacilityTenor = facilityTenor + rc.months();
+            if (newFacilityTenor > policy.policy().maxTenorMonths()) {
+                throw ApiException.badRequest("The postponement takes facility " + fac + "'s tenor to " + newFacilityTenor
+                        + " months, above " + policy.policy().maxTenorMonths() + " months (" + policy.label() + ")");
+            }
+        }
+        Route route = route(ref, fac, f);
+        DoaRouter.Routing routing = doaRouter.enforceCommitteeClass(route.base(), route.doaPack().payload());
+        final Integer targetTenor = newFacilityTenor;
+        return tx.execute(st -> {
+            state.requireOpen(ref, fac, "proposing a " + type.toLowerCase(Locale.ROOT));
+            requireNoProposed(ref, fac);
+            RepaymentSchedule base = schedules.findFirstByApplicationReferenceAndFacilityRefAndStatus(ref, fac, "ACTIVE")
+                    .orElseThrow(() -> ApiException.conflict("SCHEDULE_OF_RECORD_REQUIRED: facility " + fac + " on " + ref
+                            + " has no ACTIVE schedule of record; a " + type + " re-cuts the schedule of record"));
+            List<RepaymentScheduleRow> baseRows = scheduleService.rowsOf(base.getId());
+            Cut cut = cut(base, baseRows, rc, policy);
+            RepaymentSchedule v = new RepaymentSchedule();
+            v.setApplicationReference(ref);
+            v.setFacilityRef(fac);
+            v.setVersionNo(schedules.maxVersion(ref, fac) + 1);
+            v.setBasis(type);
+            v.setStatus("DRAFT");
+            v.setMethod(base.getMethod());
+            v.setFrequency(base.getFrequency());
+            v.setPrincipal(base.getPrincipal());
+            v.setCurrency(base.getCurrency());
+            v.setAnnualRate(base.getAnnualRate());
+            v.setRateSource(base.getRateSource());
+            v.setPricingId(base.getPricingId());
+            v.setTenorMonths(base.getTenorMonths() + rc.months());
+            v.setMoratoriumMonths(base.getMoratoriumMonths());
+            v.setFirstDueDate(base.getFirstDueDate());
+            v.setInterestFrom(base.getInterestFrom());
+            v.setPolicyRecordId(policy.recordId());
+            v.setPolicyVersion(policy.version());
+            v.setEngineVersion(base.getEngineVersion());
+            v.setFingerprint(ServicingScheduleService.sha256(String.join("|", "base=" + base.getFingerprint(),
+                    "baseId=" + base.getId(), "type=" + type, "k=" + rc.fromInstalment(), "n=" + rc.count(),
+                    "recovery=" + rc.recovery(), "months=" + rc.months(),
+                    "policy=" + policy.recordId() + "v" + policy.version(), "rows=" + rowsKey(cut.rows()))));
+            v.setBaseVersionId(base.getId());
+            v.setProposedBy(actor);
+            v.setProposedAt(Instant.now());
+            RepaymentSchedule savedV = schedules.save(v);
+            scheduleService.saveRows(savedV.getId(), cut.rows());
+            Map<String, Object> stored = new LinkedHashMap<>();
+            stored.put("fromInstalment", rc.fromInstalment());
+            if ("DEFERRAL".equals(type)) {
+                stored.put("count", rc.count());
+                stored.put("recovery", rc.recovery());
+                stored.put("deferredPrincipal", cut.moved());
+            } else {
+                stored.put("months", rc.months());
+                stored.put("gapRows", cut.gapRows());
+                stored.put("newTenorMonths", targetTenor);
+            }
+            stored.put("baseVersionId", base.getId());
+            stored.put("baseVersionNo", base.getVersionNo());
+            stored.put("scheduleVersionId", savedV.getId());
+            stored.put("scheduleVersionNo", savedV.getVersionNo());
+            stored.put("currency", base.getCurrency());
+            FacilityAmendment a = newRow(ref, fac, f, type, route, routing, reason, reasonCode, actor);
+            if (targetTenor != null) a.setProposedTenorMonths(targetTenor);
+            a.setServicingTerms(stored);
+            a.setScheduleVersionId(savedV.getId());
+            FacilityAmendment saved = amendments.save(a);
+            savedV.setAmendmentId(saved.getId());
+            schedules.save(savedV);
+            Map<String, Object> detail = proposedDetail(fac, type, route, routing, reasonCode);
+            detail.put("servicingTerms", stored);
+            audit.human(actor, "FACILITY_AMENDMENT_PROPOSED", "FacilityAmendment", String.valueOf(saved.getId()),
+                    "%s on %s from instalment %d (%s): draft schedule v%d over v%d; routed to %s on %.2f %s (deal total)%s"
+                            .formatted(type, fac, rc.fromInstalment(), "DEFERRAL".equals(type)
+                                            ? rc.count() + " instalment(s), recovery " + rc.recovery()
+                                            : rc.months() + " month(s), tenor " + facilityTenor + " → " + targetTenor,
+                                    savedV.getVersionNo(), base.getVersionNo(), routing.requiredAuthority(),
+                                    route.total().amount(), route.matrixCurrency(),
+                                    routing.committee() ? " — COMMITTEE-CLASS: no single signature can approve it" : ""),
+                    detail);
+            return saved;
+        });
+    }
+
+    /** The re-cut rows, the principal moved (DEFERRAL) and the interest-only rows inserted (POSTPONEMENT). */
+    record Cut(List<RepaymentScheduleEngine.Row> rows, BigDecimal moved, int gapRows) {
+    }
+
+    /** Pure: the re-cut of {@code base}'s rows under {@code rc}. Rows before k are copied as stored. */
+    static Cut cut(RepaymentSchedule base, List<RepaymentScheduleRow> baseRows, Recut rc,
+                   ServicingClient.PolicyOfRecord policy) {
+        int total = baseRows.size();
+        int k = rc.fromInstalment();
+        if (k > total) {
+            throw ApiException.badRequest("terms.fromInstalment (" + k + ") is beyond the schedule of record's last"
+                    + " instalment (" + total + ")");
+        }
+        RepaymentScheduleRow rowK = baseRows.get(k - 1);
+        requireFuture(rowK, base);
+        int period = RepaymentScheduleEngine.periodMonths(base.getFrequency());
+        int minor = RepaymentScheduleEngine.minorUnits(base.getCurrency());
+        BigDecimal rate = new BigDecimal(base.getAnnualRate());
+        List<RepaymentScheduleEngine.Row> out = new ArrayList<>();
+        for (int i = 0; i < k - 1; i++) {
+            RepaymentScheduleRow r = baseRows.get(i);
+            out.add(new RepaymentScheduleEngine.Row(r.getN(), r.getDueDate(), r.getOpening(), r.getPrincipal(),
+                    r.getInterest(), r.getPayment(), r.getClosing()));
+        }
+        BigDecimal opening = rowK.getOpening();
+        List<LocalDate> dues = new ArrayList<>();
+        List<BigDecimal> plan = new ArrayList<>();
+        BigDecimal moved = BigDecimal.ZERO.setScale(minor);
+        int gap = 0;
+        if ("DEFERRAL".equals(rc.type())) {
+            int lastBlock = k + rc.count() - 1;
+            if (lastBlock >= total) {
+                throw ApiException.conflict("DEFERRAL_NO_RECOVERY_ROWS: deferring instalments " + k + ".." + lastBlock
+                        + " leaves no instalment after the block to recover the principal on (the schedule of record has "
+                        + total + "); defer fewer instalments or start earlier");
+            }
+            for (int i = k - 1; i < lastBlock; i++) moved = moved.add(baseRows.get(i).getPrincipal());
+            if (moved.signum() == 0) {
+                throw ApiException.badRequest("DEFERRAL_NOTHING_DEFERRED: instalments " + k + ".." + lastBlock
+                        + " carry no principal; there is nothing to defer");
+            }
+            int recoveryRows = total - lastBlock;
+            BigDecimal share = RepaymentScheduleEngine.round(moved.divide(BigDecimal.valueOf(recoveryRows),
+                    RepaymentScheduleEngine.MC), minor);
+            for (int i = k - 1; i < total; i++) {
+                RepaymentScheduleRow r = baseRows.get(i);
+                dues.add(r.getDueDate());
+                if (i < lastBlock) plan.add(BigDecimal.ZERO.setScale(minor));
+                else if ("SPREAD".equals(rc.recovery())) plan.add(r.getPrincipal().add(share));
+                else plan.add(r.getPrincipal());
+            }
+        } else {
+            if (rc.months() % period != 0) {
+                throw ApiException.badRequest("terms.months (" + rc.months() + ") must be a multiple of the schedule's"
+                        + " period (" + period + " month(s), " + base.getFrequency() + ")");
+            }
+            int tenor = base.getTenorMonths() + rc.months();
+            if (tenor > policy.policy().maxTenorMonths()) {
+                throw ApiException.badRequest("The postponement takes the schedule's tenor to " + tenor + " months, above "
+                        + policy.policy().maxTenorMonths() + " months (" + policy.label() + ")");
+            }
+            gap = rc.months() / period;
+            LocalDate first = base.getFirstDueDate();
+            for (int j = 0; j < gap; j++) {
+                dues.add(first.plusMonths((long) (k - 1 + j) * period));
+                plan.add(BigDecimal.ZERO.setScale(minor));
+            }
+            for (int i = k - 1; i < total; i++) {
+                dues.add(first.plusMonths((long) (i + gap) * period));
+                plan.add(baseRows.get(i).getPrincipal());
+            }
+        }
+        out.addAll(RepaymentScheduleEngine.rebuild(opening, rate, period, minor, dues, plan, k));
+        return new Cut(List.copyOf(out), moved, gap);
+    }
+
+    static void requireFuture(RepaymentScheduleRow row, RepaymentSchedule base) {
+        if (!row.getDueDate().isAfter(today())) {
+            throw ApiException.conflict("SERVICING_ROW_PAST: instalment " + row.getN() + " of schedule v"
+                    + base.getVersionNo() + " fell due on " + row.getDueDate() + "; a servicing amendment re-cuts only"
+                    + " instalments that fall due after today (" + today() + ")");
+        }
+    }
+
+    static String rowsKey(List<RepaymentScheduleEngine.Row> rows) {
+        StringBuilder b = new StringBuilder();
+        for (RepaymentScheduleEngine.Row r : rows) {
+            b.append(r.n()).append(',').append(r.dueDate()).append(',').append(r.opening().toPlainString()).append(',')
+                    .append(r.principal().toPlainString()).append(',').append(r.interest().toPlainString()).append(';');
+        }
+        return b.toString();
+    }
+
+    /**
+     * The DRAFT version of a DEFERRAL / POSTPONEMENT, re-checked under the lock: still DRAFT, its base still the ACTIVE
+     * version (409 {@code SCHEDULE_MOVED}), and its first re-cut instalment still in the future.
+     */
+    private RepaymentSchedule requireVersionCurrent(FacilityAmendment a) {
+        Long vid = a.getScheduleVersionId();
+        RepaymentSchedule v = vid == null ? null : schedules.findById(vid).orElse(null);
+        if (v == null) {
+            throw ApiException.conflict("SCHEDULE_MOVED: amendment #" + a.getId() + " carries no draft schedule version");
+        }
+        String vs = schedules.statusOf(v.getId()).orElse(null);
+        if (!"DRAFT".equals(vs)) {
+            throw ApiException.conflict("SCHEDULE_MOVED: the draft schedule v" + v.getVersionNo() + " of amendment #"
+                    + a.getId() + " is " + vs + "; reject the amendment and propose again");
+        }
+        RepaymentSchedule active = schedules.findFirstByApplicationReferenceAndFacilityRefAndStatus(
+                a.getApplicationReference(), a.getFacilityRef(), "ACTIVE").orElse(null);
+        if (active == null || !active.getId().equals(v.getBaseVersionId())) {
+            throw ApiException.conflict("SCHEDULE_MOVED: amendment #" + a.getId() + " re-cut schedule version "
+                    + v.getBaseVersionId() + ", which is no longer the ACTIVE schedule of record"
+                    + (active == null ? "" : " (v" + active.getVersionNo() + " is)") + "; reject it and propose again");
+        }
+        Object k = a.getServicingTerms() == null ? null : a.getServicingTerms().get("fromInstalment");
+        if (k instanceof Number kn) {
+            List<RepaymentScheduleRow> baseRows = scheduleService.rowsOf(active.getId());
+            if (kn.intValue() >= 1 && kn.intValue() <= baseRows.size()) requireFuture(baseRows.get(kn.intValue() - 1), active);
+        }
+        return v;
     }
 
     // ============================================================ routing (the TENOR_EXTENSION shape)

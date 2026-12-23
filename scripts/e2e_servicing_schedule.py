@@ -10,7 +10,7 @@ Theme Q (BDB week 4, lane a) — the repayment SCHEDULE OF RECORD, e2e through t
      price-of-record id are pinned.
   4. v2's confirm supersedes v1; only the latest DRAFT confirms; two concurrent confirms leave one ACTIVE.
   5. A confirmed repayment between propose and confirm is 409 SCHEDULE_INPUTS_MOVED.
-  6. SERVICING_POLICY validator refusals at submit (closed keys, ranges, PRINCIPAL, SERVICING_TYPE_NOT_BUILT).
+  6. SERVICING_POLICY validator refusals at submit (closed keys, ranges, PRINCIPAL, recovery).
   7. The computed view GET /api/repayments/{ref}/schedule and the figures of record are byte-identical.
 """
 import threading
@@ -196,8 +196,9 @@ for label, payload, needle in [
     ("waiving PRINCIPAL", variant(["settlement", "waivable"], ["PRINCIPAL"]), "write-off"),
     ("a day count of 364", variant(["quote", "dayCountBasis"], 364), "dayCountBasis"),
     ("a prepayment fee above 10%", variant(["quote", "prepaymentFeeRate"], 0.2), "prepaymentFeeRate"),
-    ("enabling DEFERRAL before it is built", variant(["deferral", "enabled"], True), "SERVICING_TYPE_NOT_BUILT"),
-    ("enabling POSTPONEMENT before it is built", variant(["postponement", "enabled"], True), "SERVICING_TYPE_NOT_BUILT"),
+    ("a deferral of 25 instalments", variant(["deferral", "maxInstalments"], 25), "maxInstalments"),
+    ("a postponement of 37 months", variant(["postponement", "maxMonths"], 37), "maxMonths"),
+    ("an unknown deferral recovery", variant(["deferral", "recovery"], ["BALLOON"]), "BALLOON"),
 ]:
     if label.startswith("a moratorium cap"):
         payload["schedule"]["maxTenorMonths"] = 60

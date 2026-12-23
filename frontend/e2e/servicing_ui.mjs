@@ -10,7 +10,7 @@
  *   3. the closure and limit-cancellation folds: the readiness checks with their values, Request closure disabled while
  *      the facility is drawn, naming the blocker;
  *   3b. the settlement fold: a quote stated with its VALID chip, the concession offered on it, and its print headed
- *      NOT A CLOSURE with the nonce CSP first;
+ *      NOT A CLOSURE with the nonce CSP first; the deferral / postponement fold offering both proposals;
  *   4. Pricing Lab: the repayment simulator, its rows, its source labels, and Print / PDF opening the server's page
  *      (window.open intercepted) headed NOT A SCHEDULE OF RECORD with the nonce CSP first;
  *   5. Master Data lists "Servicing policy";
@@ -143,6 +143,8 @@ try {
   check("... with its total in the facility's currency and a VALID chip", txt.includes("INR") && /VALID/i.test(txt));
   check("... and the concession is offered on it", txt.includes(`Propose concession on ${sq.quoteRef}`));
   check("no raw JSON with the settlement fold open", noRawJson(txt));
+  check("the deferral / postponement fold offers both proposals", txt.includes(`Deferral / postponement · ${D.fref}`)
+    && txt.includes("Propose deferral") && txt.includes("Propose postponement"), txt.slice(0, 600));
   await page.evaluate(() => { window.__opened = undefined; });
   await page.locator(`#ws-servicing [data-servicing-settlement="${D.fref}"] button:has-text("Print / PDF")`).first().click();
   await page.waitForFunction(() => !!window.__opened, null, { timeout: 15000 }).catch(() => {});
@@ -158,6 +160,8 @@ try {
   await openFolds(page, ".content", "[data-servicing-simulator]");
   const sim = page.locator("#pricing-repayment-simulator [data-servicing-simulator]");
   const facSel = sim.locator('label.field:has(span.lbl:text-is("Facility"))');
+  // The deal's facilities arrive by their own read after the fold opens.
+  await facSel.first().waitFor({ timeout: 20000 }).catch(() => {});
   check("Pricing Lab offers the deal's facilities to fill blank inputs from", await facSel.count() === 1
     && (await facSel.innerText()).includes("None"), await sim.innerText().then((t) => t.slice(0, 300)));
   const field = (label) => sim.locator(`label.field:has(span.lbl:text-is("${label}")) input`).first();

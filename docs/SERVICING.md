@@ -1,12 +1,15 @@
 # Servicing (Theme Q)
 
 Helix's post-sanction servicing of a facility. It covers the repayment schedule of record, the stateless repayment
-simulator, the cancellation of a facility's limit and the closure of a repaid facility. Every figure is deterministic.
-Every write is a named person's act, and maker-checker where it changes a record. No figure of record outside the
-servicing records moves: rating, capital, pricing, exposure / ECL and origination's facility are untouched.
+simulator, the settlement quote, the servicing amendments (settlement, deferral, postponement), the cancellation of a
+facility's limit and the closure of a repaid or settled facility. Every figure is deterministic. Every write is a named
+person's act, and maker-checker where it changes a record. No figure of record outside the servicing records moves:
+rating, capital, pricing and exposure / ECL are untouched, and origination's facility is untouched except a
+POSTPONEMENT's approved tenor.
 
-Built this week: tiers **A1** (engine, policy, schedule of record, simulator) and **A2** (limit cancel, facility closure
-REPAID). Not built: A3 settlement, A4 deferral / postponement, A5 restructure linkage (see *Gaps*).
+Built this week: tiers **A1** (engine, policy, schedule of record, simulator), **A2** (limit cancel, facility closure
+REPAID), **A3** (settlement quote, SETTLEMENT amendment, closure SETTLED) and **A4** (DEFERRAL, POSTPONEMENT). Not
+built: A5 restructure linkage (see *Gaps*).
 
 ## The policy — `SERVICING_POLICY/DEFAULT`
 
@@ -23,9 +26,10 @@ REPAID). Not built: A3 settlement, A4 deferral / postponement, A5 restructure li
 | `settlement` | `enabled`, `waivable` ⊆ {ACCRUED_INTEREST, PREPAYMENT_FEE} |
 | `quote` | `dayCountBasis`, `prepaymentFeeRate`, `maxSettlementDays` |
 
-- An amendment type may be switched on only once it is built (`ServicingPolicy.BUILT_TYPES`, empty this week). Any
-  other `enabled: true` is 400 `SERVICING_TYPE_NOT_BUILT`, so no switch can be turned on ahead of its safety net.
-- AMENDMENT_REASON codes `AR_DEFERRAL`, `AR_POSTPONEMENT` and `AR_SETTLEMENT` are seeded for the later tiers.
+- An amendment type may be switched on only once it is built (`ServicingPolicy.BUILT_TYPES`: SETTLEMENT, DEFERRAL,
+  POSTPONEMENT). Any other `enabled: true` is 400 `SERVICING_TYPE_NOT_BUILT`, so no switch can be turned on ahead of
+  its safety net. All three ship `enabled: false`; turning one on is a maker-checker edit of this record.
+- AMENDMENT_REASON codes `AR_DEFERRAL`, `AR_POSTPONEMENT` and `AR_SETTLEMENT` are seeded absent-only.
 
 ## The engine — `RepaymentScheduleEngine` (`servicing-schedule/1`)
 
@@ -131,7 +135,10 @@ REPAID). Not built: A3 settlement, A4 deferral / postponement, A5 restructure li
   - the checks run outside the transaction, and every blocker is refused in one sentence;
   - then, under the `facility-servicing` lock, the local facts are re-checked and the row is inserted REQUESTED
     `FCL-<id>` (`ux_facility_closure_open`);
-  - SETTLED / RESTRUCTURED are 400 `CLOSURE_REASON_NOT_BUILT`.
+  - `{reason: SETTLED, settlementAmendmentId}` needs an APPROVED SETTLEMENT amendment of this facility (409
+    `SETTLEMENT_NOT_APPROVED`, checked at request, inside the transaction and again at approval);
+    `settlementAmendmentId` on any other reason is 400;
+  - RESTRUCTURED is 400 `CLOSURE_REASON_NOT_BUILT`.
 - **Approve** `POST /decision/api/servicing/closures/{id}/approve` (`facility-closure-approve`: CAD_HEAD /
   CREDIT_ADMIN / CREDIT_HEAD, not the requester). Approve and reject of one facility's closure run under a
   `ClusterLock` (`decision.facility-closure-decide/<ref>/<fac>`), because the limit cancellation is irreversible and
@@ -141,6 +148,10 @@ REPAID). Not built: A3 settlement, A4 deferral / postponement, A5 restructure li
   3. under the lock, the closure is stored APPROVED with the cancellation ref and the checks.
   A retry finds the same cancellation by its closure ref.
 - **Reject** `POST …/closures/{id}/reject {reason}`.
+- **Notice.** An APPROVED REPAID or SETTLED closure records one `LIFECYCLE_SETTLED` notice (dedupe `closure:<id>`, in the
+  approval's transaction, delivered after commit). Its vars are the reference, facility, closure ref, reason and a
+  customer-safe sentence ("settled and closed on …" / "repaid in full and closed on …") — no amount, currency or
+  concession.
 - **Interest.** Helix holds no interest receivable, so a closure states `interestReceivable: NOT_STATED`, never 0.
 - **After APPROVED** these are 409 `FACILITY_CLOSED`; while REQUESTED they are 409 `FACILITY_CLOSURE_PENDING`. Each
   guard takes the `facility-servicing` lock inside the act's transaction:
@@ -151,13 +162,74 @@ REPAID). Not built: A3 settlement, A4 deferral / postponement, A5 restructure li
   - a schedule proposal.
 - **What a closure leaves untouched.** Origination's facility amount stays, and `DoaExposure` still counts the facility.
 
+## The settlement quote (decision V99.8.272)
+
+- `POST /decision/api/servicing/{ref}/facilities/{fac}/settlement-quotes {settlementDate?}` (`settlement-quote`, a
+  person; X-Actor 400). The date defaults to today; a past date or one beyond `quote.maxSettlementDays` is 400.
+- It needs the ACTIVE schedule of record (409 `SCHEDULE_OF_RECORD_REQUIRED`) and one currency. Nothing owed is 409
+  `NOTHING_OUTSTANDING`.
+- A date on or after the next due date is 409 `SETTLEMENT_DATE_PAST_DUE_DATE` (the instalment falls due first).
+- A ledger behind its schedule (outstanding above the scheduled balance, or confirmed interest below the interest due)
+  is 409 `SETTLEMENT_ARREARS_NOT_STATED`: Helix holds no arrears figure, so it quotes none.
+- **Figures** (`settlement-quote/1`, BigDecimal, HALF_UP to minor units):
+  - principal = the outstanding principal;
+  - accrued interest = principal × the schedule's rate × days / `dayCountBasis`, from the later of the schedule's
+    interest start and the last due date on or before the settlement date;
+  - prepayment fee = principal × `prepaymentFeeRate`; total = their sum.
+- The row `SQ-<id>` pins the schedule version, policy version, price of record, rate source, engine and the ledger
+  fingerprint; it is append-only. A quote is valid to the end of its settlement date.
+- `GET …/settlement-quotes`, `GET /decision/api/servicing/settlement-quotes/{id}`, `…/{id}/replay` (recompute;
+  `inputsMoved` true / false; writes nothing) and `…/{id}/print` (X-Actor; nonce CSP first; headed SETTLEMENT QUOTE —
+  FOR <date>, NOT A CLOSURE; audited `SETTLEMENT_QUOTE_RENDERED`).
+
+## Servicing amendments (decision V99.8.273)
+
+`POST /decision/api/servicing/{ref}/facilities/{fac}/amendments {type, reasonCode, reason, terms}` (`FACILITY_AMEND_PROPOSE`,
+a person); `GET` the same path lists them. Approve / reject are the existing `/decision/api/amendments/{id}/approve|reject`.
+
+- **Before anything is written:** X-Actor 400; reason code required (400 `REASON_CODE_REQUIRED`) and governed
+  (`AMENDMENT_REASON`); the type enabled (409 `SERVICING_TYPE_NOT_ENABLED`); an Islamic facility 409
+  `SERVICING_ISLAMIC_NOT_SUPPORTED`; the facility open, with no PROPOSED amendment, under the `facility-servicing` lock.
+- **Routing** is the TENOR_EXTENSION shape: the deal total at current amounts (no override), the FX pin when FX is
+  used, the scoped DoA level when the matrix has one, then the committee-class rule. No exposure norm is evaluated.
+  The `FACILITY_AMENDMENT_PROPOSED` event carries the same detail keys. A committee-class route stays unapprovable.
+- **SETTLEMENT** `{quoteId, waive {ACCRUED_INTEREST?, PREPAYMENT_FEE?}}`:
+  - the quote must be this facility's (400), unexpired (409 `SETTLEMENT_QUOTE_EXPIRED`) and unmoved (409
+    `SETTLEMENT_QUOTE_MOVED`), checked at proposal and again at approval;
+  - a principal waiver is 409 `SETTLEMENT_PRINCIPAL_CONCESSION` (the collections write-off is its path); a component
+    not in `waivable` is 409 `SETTLEMENT_WAIVER_NOT_ALLOWED`; a waiver above the quote's figure, an unknown component or
+    term is 400; no concession is 400 `SETTLEMENT_NO_CONCESSION`;
+  - the route is lifted to the authority the concession routes to on its own (as a fresh exposure with a deviation),
+    never below it;
+  - approval moves nothing: no facility, limit or schedule write. The payment is an ordinary repayment and the closure
+    SETTLED is a second act.
+- **DEFERRAL** `{fromInstalment k, count n ≤ maxInstalments, recovery SPREAD | END}` and **POSTPONEMENT**
+  `{fromInstalment k, months m ≤ maxMonths, a multiple of the period}` re-cut the ACTIVE schedule (409
+  `SCHEDULE_OF_RECORD_REQUIRED`) into a DRAFT version (basis DEFERRAL / POSTPONEMENT, `baseVersionId`, `amendmentId`)
+  stored at proposal, so the approver decides the exact rows:
+  - instalment k must fall due after today (409 `SERVICING_ROW_PAST`), at proposal and at approval; rows before k are
+    copied as stored; every later row's interest is recomputed on its opening balance; the last row absorbs the
+    residue;
+  - DEFERRAL: rows k..k+n−1 interest only; their principal recovered equally over the rows after the block (SPREAD) or
+    on the last row (END). A block that reaches the last row is 409 `DEFERRAL_NO_RECOVERY_ROWS`; a block with no
+    principal 400 `DEFERRAL_NOTHING_DEFERRED`. Tenor and amount are unchanged;
+  - POSTPONEMENT: m / period interest-only rows at the gap's original due dates, then rows k.. shifted by m months.
+    The schedule's and the facility's tenor grow by m, both within `schedule.maxTenorMonths` (400);
+  - the version is decided only through its amendment (schedule confirm / reject is 409
+    `SCHEDULE_DECIDED_BY_AMENDMENT`);
+  - approval re-checks that the draft is still DRAFT and its base still ACTIVE (409 `SCHEDULE_MOVED`), then activates
+    it (the base becomes SUPERSEDED). A POSTPONEMENT also applies the new tenor to the facility of record and the limit
+    node (absolute targets, retry-safe; a refusal rolls the approval back), after checking the facility's tenor has not
+    moved since the proposal (409 `SCHEDULE_MOVED`);
+  - a rejection marks the draft REJECTED;
+  - an ORIGINAL draft proposed before a version became the schedule of record can no longer be confirmed (409
+    `SCHEDULE_MOVED`), so a re-cut is never silently undone.
+
 ## Gaps (cut this week, written follow-ups)
 
-- **A3 settlement.**
-  - The settlement quote + print (V99.8.272).
-  - The SETTLEMENT amendment (V99.8.273).
-  - Closure SETTLED and the `LIFECYCLE_SETTLED` notice (also owed on REPAID — not sent this week).
-- **A4.** DEFERRAL and POSTPONEMENT over the schedule of record.
+- **Quote expiry** is asserted only by its rule (valid to the end of its settlement date); no suite drives the clock.
+- **Capitalised interest and floating rates.** A DEFERRAL keeps the original principal plan (it does not re-level an
+  EMI) and never capitalises interest; a floating schedule is not re-cut on a rate reset.
 - **A5.** Restructure linkage (origination V106.270, closure RESTRUCTURED).
 - **Interchangeable lines.** A line in an interchangeable group cannot be cancelled (`LIMIT_CANCEL_INTERCHANGEABLE`).
 - **Pre-existing, reported only.** `resyncFacility` rolls a native-currency delta into the parent's `sanctionedAmount`.

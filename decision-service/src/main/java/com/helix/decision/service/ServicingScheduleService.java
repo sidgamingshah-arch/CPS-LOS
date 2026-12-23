@@ -175,6 +175,14 @@ public class ServicingScheduleService {
                 }
             }
             requireNoServicingAmendment(v.getApplicationReference(), v.getFacilityRef());
+            // A version activated after this draft was proposed (a DEFERRAL / POSTPONEMENT approved meanwhile) is not
+            // silently undone by confirming a draft cut before it.
+            RepaymentSchedule active = activeOrNull(v.getApplicationReference(), v.getFacilityRef());
+            if (active != null && active.getDecidedAt() != null && active.getDecidedAt().isAfter(v.getProposedAt())) {
+                throw ApiException.conflict("SCHEDULE_MOVED: schedule v" + active.getVersionNo() + " (" + active.getBasis()
+                        + ") became the schedule of record after v" + v.getVersionNo() + " was proposed; propose a new"
+                        + " version over it");
+            }
             ServicingLedger.State l = ledger.read(v.getApplicationReference(), v.getFacilityRef());
             String now;
             try {
