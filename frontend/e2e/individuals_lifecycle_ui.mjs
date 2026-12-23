@@ -212,6 +212,9 @@ try {
       && canon(now.data?.payload) === canon(payload), err ?? `${now.status}`);
   };
   if (fpChanged) await restore("FIELD_POLICY", "INDIVIDUAL", fp0, "FIELD_POLICY INDIVIDUAL");
+  // the screens cache a form's field policy for a few seconds: wait it out, so the next browser suite does not open
+  // the register form under this suite's rule (individuals_ui did, once, right after this suite)
+  if (fpChanged) await sleep(6500);
   if (gateOn) await restore("INDIVIDUAL_IDENTITY_POLICY", "DEFAULT", pol0, "the individuals policy");
   await browser.close();
 }
