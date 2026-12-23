@@ -57,11 +57,11 @@
   ],
   "recommendations": [
     {
-      "packType": "LIMIT",
+      "packType": "EXPOSURE_LIMITS",
       "key": "release_required_for_utilisation",
       "value": true,
       "illustrative": true,
-      "rationale": "Theme T2: Helix's money gates (the CAD limit release and the drawdown release) refuse an Islamic deal whose Sharia review is not APPROVED and a Murabaha facility not yet sold to the customer. A product processor's direct UTILISE at limit-service is not behind those gates. With this key true on the BH-CBB limit pack every node of a new tree is created SANCTIONED and is usable only after the CAD limit release, so the gates cover it. Whether it is mandatory is the owner's decision."
+      "rationale": "Theme T2: Helix's money gates (the CAD limit release and the drawdown release) refuse an Islamic deal whose Sharia review is not APPROVED and a Murabaha facility not yet sold to the customer. A product processor's direct UTILISE at limit-service is not behind those gates. With this key true on the BH-CBB EXPOSURE_LIMITS pack (limit-service reads it there or on the DOA_MATRIX), every node of a new tree is created SANCTIONED and is usable only after the CAD limit release, so the gates cover it. Whether it is mandatory is the owner's decision."
     }
   ],
   "masters": [
