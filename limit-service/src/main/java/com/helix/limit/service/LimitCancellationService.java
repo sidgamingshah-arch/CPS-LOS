@@ -416,7 +416,9 @@ public class LimitCancellationService {
         }
         if (ownRef != null) keys.add(LimitLedgerLocks.transactionRef(ownRef));
         if (execution && root != null) {
-            Long facId = nodes.findByApplicationRefAndFacilityRef(app, fac).map(LimitNode::getId).orElse(null);
+            // A scalar, never the entity: an entity read here would sit in the persistence context and be handed back
+            // by facilityNode() after the lock with the balances it had BEFORE it (a concurrent UTILISE lost).
+            Long facId = nodes.idOfFacility(app, fac).orElse(null);
             if (facId != null) {
                 Map<Long, List<Object[]>> byParent = new HashMap<>();
                 Map<Long, String> refOf = new HashMap<>();

@@ -7,6 +7,7 @@ import com.helix.common.rbac.ProtectedAction;
 import com.helix.common.web.ApiException;
 import com.helix.common.web.HumanText;
 import com.helix.decision.client.ServicingClient;
+import com.helix.decision.client.UpstreamClient;
 import com.helix.decision.entity.CadCase;
 import com.helix.decision.entity.ChecklistItem;
 import com.helix.decision.entity.CollectionsCase;
@@ -250,6 +251,15 @@ public class FacilityClosureService {
             out.add(new Check("RESTRUCTURE_NOT_DECIDED", "Restructuring deal decided",
                     !RESTRUCTURE_DECIDED.contains(status), link.applicationReference() + " is " + status,
                     "origination-service GET /api/applications/" + link.applicationReference()));
+            // The take-out facility the link names must still be on that deal: a facility removed after it was linked
+            // takes nothing out.
+            UpstreamClient.DealEnvelopeDto takeOut = upstream.envelope(link.applicationReference());
+            boolean held = takeOut != null && takeOut.facilities() != null && takeOut.facilities().stream()
+                    .anyMatch(x -> link.facilityRef().equals(x.reference()));
+            out.add(new Check("RESTRUCTURE_TAKEOUT_MISSING", "Take-out facility on the restructuring deal", !held,
+                    held ? link.facilityRef() + " is on " + link.applicationReference()
+                            : link.applicationReference() + " holds no facility " + link.facilityRef(),
+                    "origination-service GET /api/applications/" + link.applicationReference() + "/envelope"));
         }
         return out;
     }
@@ -429,21 +439,44 @@ public class FacilityClosureService {
         FacilityClosure c0 = closures.findById(id).orElseThrow(() -> notFound(id));
         String ref = c0.getApplicationReference();
         String fac = c0.getFacilityRef();
-        return underDecideLock(ref, fac, () -> tx.execute(st -> {
-            state.lock(ref, fac);
-            FacilityClosure c = closures.findById(id).orElseThrow(() -> notFound(id));
-            requireRequested(c);
-            requireOther(c, actor, "reject");
-            c.setStatus(REJECTED);
-            c.setDecidedBy(actor);
-            c.setDecidedAt(Instant.now());
-            c.setDecisionNote(req.reason().strip());
-            c = closures.save(c);
-            audit.human(actor, "FACILITY_CLOSURE_REJECTED", "Facility", ref + "/" + fac,
-                    "Closure " + c.getClosureRef() + " rejected: " + c.getDecisionNote(),
-                    Map.of("closureRef", c.getClosureRef(), "reason", c.getDecisionNote()));
-            return view(c);
-        }));
+        return underDecideLock(ref, fac, () -> {
+            requireRequested(closures.findById(id).orElseThrow(() -> notFound(id)));
+            requireOther(c0, actor, "reject");
+            refuseLimitCancelled(c0);
+            return tx.execute(st -> rejectLocked(id, req, actor, ref, fac));
+        });
+    }
+
+    /**
+     * An approval whose limit cancellation committed in limit-service but whose APPROVED never did (a lost answer, a
+     * failed commit) leaves the line CLOSED under this closure's ref for good. Rejecting the closure then would show the
+     * facility OPEN over a cancelled limit, so the reject is refused and the approval is re-run (the door is
+     * idempotent on the closure ref). Read STRICTLY, outside the transaction: an outage is 502.
+     */
+    private void refuseLimitCancelled(FacilityClosure c) {
+        for (ServicingClient.CancellationDto x : client.cancellations(c.getApplicationReference())) {
+            if (c.getClosureRef().equals(x.sourceRef()) && "CANCELLED".equals(x.status())) {
+                throw ApiException.conflict("CLOSURE_LIMIT_ALREADY_CANCELLED: limit-service cancelled facility "
+                        + c.getFacilityRef() + "'s limit under " + c.getClosureRef() + " (" + x.ref() + "), so the"
+                        + " closure cannot be rejected — approve it again to complete it");
+            }
+        }
+    }
+
+    private Map<String, Object> rejectLocked(Long id, DecideRequest req, String actor, String ref, String fac) {
+        state.lock(ref, fac);
+        FacilityClosure c = closures.findById(id).orElseThrow(() -> notFound(id));
+        requireRequested(c);
+        requireOther(c, actor, "reject");
+        c.setStatus(REJECTED);
+        c.setDecidedBy(actor);
+        c.setDecidedAt(Instant.now());
+        c.setDecisionNote(req.reason().strip());
+        c = closures.save(c);
+        audit.human(actor, "FACILITY_CLOSURE_REJECTED", "Facility", ref + "/" + fac,
+                "Closure " + c.getClosureRef() + " rejected: " + c.getDecisionNote(),
+                Map.of("closureRef", c.getClosureRef(), "reason", c.getDecisionNote()));
+        return view(c);
     }
 
     public List<Map<String, Object>> list(String ref, String fac) {

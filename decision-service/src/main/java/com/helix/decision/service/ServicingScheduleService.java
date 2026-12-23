@@ -1,5 +1,6 @@
 package com.helix.decision.service;
 
+import com.helix.common.actor.ActorIdentity;
 import com.helix.common.audit.AuditService;
 import com.helix.common.rbac.ActorDirectory;
 import com.helix.common.rbac.ProtectedAction;
@@ -19,6 +20,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
@@ -39,6 +41,10 @@ import java.util.Set;
  *       benchmark + spread; never an indicative or default rate (409 {@code SCHEDULE_RATE_NOT_STATED}).</li>
  *   <li><b>Tenor</b>: the facility of record's, or shorter (409 {@code SCHEDULE_TENOR_EXCEEDS_FACILITY}); the
  *       {@code SERVICING_POLICY} caps apply (400).</li>
+ *   <li><b>Dates</b> ({@link #requireBounds}, at propose and again at confirm): the first instalment no later than one
+ *       period after today (409 {@code SCHEDULE_FIRST_DUE_TOO_LATE}), the last no later than the facility's maturity
+ *       (409 {@code SCHEDULE_PAST_MATURITY}), and over an ACTIVE version nothing moved later (409
+ *       {@code SCHEDULE_RECUT_DEFERS}) — a deferral or postponement is a servicing amendment routed by DoA.</li>
  *   <li><b>Confirm</b> re-reads every input and recomputes the fingerprint: a moved input is 409
  *       {@code SCHEDULE_INPUTS_MOVED}. Only the latest DRAFT can be confirmed, never while a servicing amendment on the
  *       facility is PROPOSED (409 {@code AMENDMENT_PENDING}).</li>
@@ -118,9 +124,11 @@ public class ServicingScheduleService {
         }
         requireCaps(remote.policy(), method, frequency, tenor, mor);
         return tx.execute(st -> {
-            state.lock(ref, facilityRef);
+            // The lock and the closure re-read inside the act's transaction (the call above is a lock-free fast path).
+            state.requireOpen(ref, facilityRef, "proposing a schedule of record");
             ServicingLedger.State l = ledger.read(ref, facilityRef);
             RepaymentScheduleEngine.Schedule s = compute(remote, l, facilityRef, method, frequency, tenor, mor, first);
+            requireBounds(remote, l, s, ref, facilityRef, activeOrNull(ref, facilityRef));
             RepaymentSchedule v = new RepaymentSchedule();
             v.setApplicationReference(ref);
             v.setFacilityRef(facilityRef);
@@ -154,13 +162,14 @@ public class ServicingScheduleService {
             throw ApiException.conflict("SCHEDULE_DECIDED_BY_AMENDMENT: schedule v" + v.getVersionNo() + " is a "
                     + v.getBasis() + " version; it is decided through its servicing amendment #" + v.getAmendmentId());
         }
-        if (actor.equals(v.getProposedBy())) {
+        if (ActorIdentity.same(actor, v.getProposedBy())) {
             throw ApiException.forbiddenAutonomy("The schedule's proposer (" + actor + ") cannot confirm it: a schedule of"
                     + " record is confirmed by a second person");
         }
         Remote remote = remote(v.getApplicationReference(), v.getFacilityRef(), "a schedule of record");
         return tx.execute(st -> {
-            state.lock(v.getApplicationReference(), v.getFacilityRef());
+            // A DRAFT cut before a closure request is never activated on a closing or closed facility.
+            state.requireOpen(v.getApplicationReference(), v.getFacilityRef(), "confirming a schedule of record");
             String status = schedules.statusOf(id).orElse(null);
             if (!"DRAFT".equals(status)) {
                 throw ApiException.conflict("Schedule v" + v.getVersionNo() + " is " + status + "; only a DRAFT can be"
@@ -185,8 +194,9 @@ public class ServicingScheduleService {
             }
             ServicingLedger.State l = ledger.read(v.getApplicationReference(), v.getFacilityRef());
             String now;
+            RepaymentScheduleEngine.Schedule s;
             try {
-                RepaymentScheduleEngine.Schedule s = compute(remote, l, v.getFacilityRef(), v.getMethod(),
+                s = compute(remote, l, v.getFacilityRef(), v.getMethod(),
                         v.getFrequency(), v.getTenorMonths(), v.getMoratoriumMonths(), v.getFirstDueDate());
                 now = fingerprint(s, remote, l);
             } catch (ApiException e) {
@@ -198,6 +208,9 @@ public class ServicingScheduleService {
                         + " (the outstanding principal, the ledger, the rate of record or the policy) moved since it was"
                         + " proposed; nothing was confirmed — propose a new version");
             }
+            // The date bounds again, on today's facts: the facility's tenor of record, or the schedule of record's
+            // balance against an instalment fallen due since, may have moved without moving the fingerprint.
+            requireBounds(remote, l, s, v.getApplicationReference(), v.getFacilityRef(), active);
             RepaymentSchedule prior = activate(v, actor, null);
             audit.human(actor, "SERVICING_SCHEDULE_CONFIRMED", "RepaymentSchedule", String.valueOf(id),
                     "Confirmed schedule of record v%d for %s on %s%s".formatted(v.getVersionNo(), v.getFacilityRef(),
@@ -218,7 +231,7 @@ public class ServicingScheduleService {
             throw ApiException.conflict("SCHEDULE_DECIDED_BY_AMENDMENT: schedule v" + v.getVersionNo() + " is a "
                     + v.getBasis() + " version; reject its servicing amendment #" + v.getAmendmentId() + " instead");
         }
-        if (actor.equals(v.getProposedBy())) {
+        if (ActorIdentity.same(actor, v.getProposedBy())) {
             throw ApiException.forbiddenAutonomy("The schedule's proposer (" + actor + ") cannot reject it");
         }
         return tx.execute(st -> {
@@ -291,6 +304,110 @@ public class ServicingScheduleService {
         ServicingLedger.requireOneCurrency(l, remote.facility().currency(), facilityRef);
         return RepaymentScheduleEngine.compute(new RepaymentScheduleEngine.Inputs(l.outstanding(),
                 remote.facility().currency(), remote.rate().annualRate(), method, frequency, tenor, mor, first));
+    }
+
+    /**
+     * An ORIGINAL version states a schedule; it never defers one (that is a DEFERRAL / POSTPONEMENT, a servicing
+     * amendment routed by DoA). 409 when:
+     * <ol>
+     *   <li>{@code SCHEDULE_FIRST_DUE_TOO_LATE}: the first instalment falls more than one period after today (UTC);</li>
+     *   <li>{@code SCHEDULE_PAST_MATURITY}: the last instalment falls after the facility's maturity — the first RELEASED
+     *       drawdown's date plus the facility of record's tenor;</li>
+     *   <li>{@code SCHEDULE_RECUT_DEFERS}, over the ACTIVE version {@code active}: a longer period; a first instalment
+     *       after the record's next instalment due on or after today; or, on today or any due date of either schedule
+     *       from today, a scheduled principal balance above the record's (the record's balance plus the principal
+     *       released since it was computed).</li>
+     * </ol>
+     * Reads only; call inside the act's transaction, under the facility lock.
+     */
+    void requireBounds(Remote remote, ServicingLedger.State l, RepaymentScheduleEngine.Schedule s, String ref,
+                       String facilityRef, RepaymentSchedule active) {
+        LocalDate today = LocalDate.now(ZoneOffset.UTC);
+        LocalDate latestFirst = today.plusMonths(s.periodMonths());
+        if (s.firstDueDate().isAfter(latestFirst)) {
+            throw ApiException.conflict("SCHEDULE_FIRST_DUE_TOO_LATE: the first instalment (" + s.firstDueDate() + ") falls"
+                    + " more than one " + s.frequency().toLowerCase(Locale.ROOT) + " period after today (" + today
+                    + ", so " + latestFirst + " at the latest); a later first instalment is a deferral — a servicing"
+                    + " amendment routed by DoA");
+        }
+        Instant firstRelease = null;
+        for (com.helix.decision.entity.Disbursement d : l.drawdowns()) {
+            if ("RELEASED".equals(d.getStatus()) && d.getReleasedAt() != null
+                    && (firstRelease == null || d.getReleasedAt().isBefore(firstRelease))) {
+                firstRelease = d.getReleasedAt();
+            }
+        }
+        if (firstRelease == null) {
+            throw ApiException.conflict("SCHEDULE_MATURITY_NOT_STATED: no released drawdown of " + facilityRef
+                    + " states its release date, so the facility's maturity is not stated and no schedule is bounded");
+        }
+        int facilityTenor = remote.facility().facility().tenorMonths();
+        LocalDate maturity = firstRelease.atZone(ZoneOffset.UTC).toLocalDate().plusMonths(facilityTenor);
+        LocalDate lastDue = s.rows().get(s.rows().size() - 1).dueDate();
+        if (lastDue.isAfter(maturity)) {
+            throw ApiException.conflict("SCHEDULE_PAST_MATURITY: the last instalment (" + lastDue + ") falls after facility "
+                    + facilityRef + "'s maturity (" + maturity + ": first released " + firstRelease.atZone(ZoneOffset.UTC)
+                    .toLocalDate() + " plus its " + facilityTenor + "-month tenor of record); a later maturity is a"
+                    + " facility amendment");
+        }
+        if (active == null) return;
+        String recut = "over schedule of record v" + active.getVersionNo() + " (" + active.getBasis() + "); a re-cut that"
+                + " moves an instalment later is a DEFERRAL or POSTPONEMENT — a servicing amendment routed by DoA";
+        if (s.periodMonths() > RepaymentScheduleEngine.periodMonths(active.getFrequency())) {
+            throw ApiException.conflict("SCHEDULE_RECUT_DEFERS: a " + s.frequency() + " schedule pays less often than the "
+                    + active.getFrequency() + " " + recut);
+        }
+        List<RepaymentScheduleRow> rec = rowsOf(active.getId());
+        for (RepaymentScheduleRow r : rec) {
+            if (r.getDueDate().isBefore(today)) continue;
+            if (s.firstDueDate().isAfter(r.getDueDate())) {
+                throw ApiException.conflict("SCHEDULE_RECUT_DEFERS: the first instalment (" + s.firstDueDate() + ") falls"
+                        + " after the record's next instalment (" + r.getDueDate() + ") " + recut);
+            }
+            break;
+        }
+        BigDecimal releasedSince = l.released().subtract(releasedBy(l, origin(active).getProposedAt()));
+        java.util.TreeSet<LocalDate> dates = new java.util.TreeSet<>();
+        dates.add(today);
+        for (RepaymentScheduleRow r : rec) if (!r.getDueDate().isBefore(today)) dates.add(r.getDueDate());
+        for (RepaymentScheduleEngine.Row r : s.rows()) if (!r.dueDate().isBefore(today)) dates.add(r.dueDate());
+        for (LocalDate t : dates) {
+            BigDecimal proposed = s.principal();
+            for (RepaymentScheduleEngine.Row r : s.rows()) if (!r.dueDate().isAfter(t)) proposed = r.closing();
+            BigDecimal record = active.getPrincipal();
+            for (RepaymentScheduleRow r : rec) if (!r.getDueDate().isAfter(t)) record = r.getClosing();
+            BigDecimal allowed = record.add(releasedSince);
+            if (proposed.compareTo(allowed) > 0) {
+                throw ApiException.conflict("SCHEDULE_RECUT_DEFERS: on " + t + " the proposed schedule leaves "
+                        + proposed.toPlainString() + " " + s.currency() + " of principal scheduled, above the "
+                        + allowed.toPlainString() + " the record leaves (" + record.toPlainString()
+                        + (releasedSince.signum() == 0 ? "" : " plus " + releasedSince.toPlainString() + " released since")
+                        + ") " + recut);
+            }
+        }
+    }
+
+    /** The ORIGINAL version a derived (DEFERRAL / POSTPONEMENT) line descends from: its principal's basis. */
+    private RepaymentSchedule origin(RepaymentSchedule v) {
+        RepaymentSchedule cur = v;
+        for (int hops = 0; cur.getBaseVersionId() != null && !"ORIGINAL".equals(cur.getBasis()) && hops < 1000; hops++) {
+            RepaymentSchedule base = schedules.findById(cur.getBaseVersionId()).orElse(null);
+            if (base == null) break;
+            cur = base;
+        }
+        return cur;
+    }
+
+    /** RELEASED drawdowns released by {@code at} (one with no release date counts as released then). */
+    private static BigDecimal releasedBy(ServicingLedger.State l, Instant at) {
+        BigDecimal sum = BigDecimal.ZERO;
+        for (com.helix.decision.entity.Disbursement d : l.drawdowns()) {
+            if (!"RELEASED".equals(d.getStatus())) continue;
+            if (d.getReleasedAt() == null || at == null || !d.getReleasedAt().isAfter(at)) {
+                sum = sum.add(d.getAmount() == null ? BigDecimal.ZERO : d.getAmount());
+            }
+        }
+        return sum;
     }
 
     static void requireCaps(ServicingClient.PolicyOfRecord p, String method, String frequency, int tenor, int mor) {

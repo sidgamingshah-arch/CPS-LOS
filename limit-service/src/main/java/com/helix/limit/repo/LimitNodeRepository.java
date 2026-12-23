@@ -51,6 +51,11 @@ public interface LimitNodeRepository extends JpaRepository<LimitNode, Long> {
     @Query("select n.country from LimitNode n where n.id = :id")
     Optional<String> countryOfNode(@Param("id") Long id);
 
+    /** Theme Q A2: the facility node's id as a scalar, so a cancellation derives its subtree's keys before the lock. */
+    @Query("select n.id from LimitNode n where n.applicationRef = :applicationRef and n.facilityRef = :facilityRef")
+    Optional<Long> idOfFacility(@Param("applicationRef") String applicationRef,
+                                @Param("facilityRef") String facilityRef);
+
     /** Theme Q A2: every node of a tree as (id, parentId, reference) scalars, to find a facility's subtree before the lock. */
     @Query("select n.id, n.parentId, n.reference from LimitNode n where coalesce(n.rootId, n.id) = :rootId")
     List<Object[]> shapeOfTree(@Param("rootId") Long rootId);

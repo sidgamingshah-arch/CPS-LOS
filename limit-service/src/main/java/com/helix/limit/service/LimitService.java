@@ -223,6 +223,13 @@ public class LimitService {
         locks.lockTreeOfNode(parentId);   // ENG-04: the parent's tree, before the parent / sibling reads
         LimitNode parent = get(parentId);
         locks.requireTree(parent);
+        // Theme Q A2: no sub-limit under a cancelled line — it would book exposure through a CLOSED facility.
+        for (LimitNode up = parent; up != null; up = up.getParentId() == null ? null : nodes.findById(up.getParentId()).orElse(null)) {
+            if (STATUS_CLOSED.equals(up.getStatus())) {
+                throw ApiException.conflict("LIMIT_CLOSED: limit line " + up.getReference() + " is CLOSED"
+                        + (up.getClosureRef() == null ? "" : " (" + up.getClosureRef() + ")") + " — no sub-limit is added under a cancelled line");
+            }
+        }
         int level = parent.getLevel() + 1;
         if (level > MAX_LEVEL) {
             throw ApiException.badRequest("Maximum limit-tree depth is %d levels".formatted(MAX_LEVEL + 1));

@@ -149,6 +149,21 @@ public class ServicingClient {
     }
 
     /**
+     * The deal's limit cancellations ({@code GET /api/limits/cancellations?applicationRef=}), read STRICTLY: an outage
+     * is 502, never an empty list.
+     */
+    public List<CancellationDto> cancellations(String applicationRef) {
+        try {
+            CancellationDto[] r = limits.get().uri(u -> u.path("/api/limits/cancellations")
+                    .queryParam("applicationRef", applicationRef).build()).retrieve().body(CancellationDto[].class);
+            return r == null ? List.of() : List.of(r);
+        } catch (Exception e) {
+            throw new ApiException(HttpStatus.BAD_GATEWAY, "limit-service could not answer the limit cancellations of "
+                    + applicationRef + ": " + UpstreamErrors.reason("limit-service", e));
+        }
+    }
+
+    /**
      * The SERVICE-only facility-closure door ({@code POST /api/limits/cancellations/facility-closure}) as
      * {@link #SERVICE_PRINCIPAL}, naming both persons. Idempotent on {@code closureRef}. A refusal keeps
      * limit-service's own words (409 / 403 as answered); an outage is 502.

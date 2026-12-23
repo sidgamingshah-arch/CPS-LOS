@@ -18,16 +18,19 @@ repaid by an ordinary repayment (nothing is transferred).
      RESTRUCTURE_NOT_DECIDED while the new deal is undecided, readiness saying it closes as RESTRUCTURED; once the new
      deal is decided the link cannot be withdrawn (STRUCTURE_LOCKED), and the RESTRUCTURED closure is requested,
      citing the link and the deal, and approved: the limit line CLOSED, origination's facility unchanged, no
-     LIFECYCLE_SETTLED notice.
+     LIFECYCLE_SETTLED notice; on the old deal's limit tree exactly the closed line (CLOSED) and its ancestors (less
+     the line's sanctioned / base amount, nothing else) moved.
   4. A declined restructure: the facility it named stays refused (RESTRUCTURE_NOT_DECIDED naming DECLINED).
+  5. A take-out facility an ACTIVE link names cannot be removed from its deal (409 RESTRUCTURE_LINKED_FACILITY, the
+     facility and the link kept); once the link is withdrawn it can.
 """
 import copy
 import json
 import threading
 from datetime import date, timedelta
 
-from _servicing_fixture import (Suite, add_months, build_deal, call, drawdown, msg, policy, repay, set_policy, snapshot,
-                               SPREAD)
+from _servicing_fixture import (Suite, add_months, build_deal, call, cancel_deltas, drawdown, limit_nodes, msg, policy,
+                               repay, set_policy, snapshot, SPREAD)
 
 S = Suite("e2e_restructure_link")
 SV = "/decision/api/servicing"
@@ -138,7 +141,7 @@ S.check("the closing lookup is 404 while no link exists", st == 404, (st, b))
 print("\n== 2. The link")
 # A link transfers nothing: both deals' figures of record (rating / capital / pricing, facilities, exposure + ECL,
 # every limit line) are compared before the first link and after the withdraw and the concurrent re-link.
-old_a, new_a = snapshot(OLD["ref"], None), snapshot(NEW["ref"], None)
+old_a, new_a = snapshot(OLD["ref"], None), snapshot(NEW["ref"], None, booked=False)
 lk = S.must(*link(NEW, OLD), "link NEW -> OLD")
 S.check("ACTIVE, naming both facilities, by rm.user", lk["status"] == "ACTIVE" and lk["closesFacilityRef"] == OLD["fref"]
         and lk["facilityRef"] == NEW["fref"] and lk["createdBy"] == "rm.user"
@@ -177,7 +180,7 @@ active = [x for x in links_of(OLD) if x["status"] == "ACTIVE"]
 S.check("... and exactly one ACTIVE link", len(active) == 1, active)
 lk = active[0]
 S.check("linking, withdrawing and re-linking moved no figure of record on either deal",
-        snapshot(OLD["ref"], None) == old_a and snapshot(NEW["ref"], None) == new_a)
+        snapshot(OLD["ref"], None) == old_a and snapshot(NEW["ref"], None, booked=False) == new_a)
 
 print("\n== 3. Closure")
 st, b = close(OLD, "REPAID")
@@ -240,7 +243,8 @@ st, b = call("POST", f"{OR}/restructure-links/{lk['id']}/withdraw", {"reason": "
 S.check("once the new deal is decided the link cannot be withdrawn (409 STRUCTURE_LOCKED)", st == 409
         and "STRUCTURE_LOCKED" in msg(b), (st, b))
 fac_before = next(f for f in call("GET", f"{OR}/applications/{OLD['ref']}/facilities")[1] if f["reference"] == OLD["fref"])
-old_b, new_b = json.loads(snapshot(OLD["ref"], None)), snapshot(NEW["ref"], None)
+old_b, new_b = json.loads(snapshot(OLD["ref"], None)), snapshot(NEW["ref"], None, booked=False)
+tree_b = limit_nodes(OLD["ref"])
 c = S.must(*close(OLD, "RESTRUCTURED"), "request RESTRUCTURED closure")
 S.check("REQUESTED, citing the link and the restructuring deal", c["status"] == "REQUESTED"
         and c["reason"] == "RESTRUCTURED" and c["restructureLinkId"] == lk["id"]
@@ -253,17 +257,14 @@ S.check("the old facility's limit line is CLOSED", node.get("status") == "CLOSED
 fac_after = next(f for f in call("GET", f"{OR}/applications/{OLD['ref']}/facilities")[1] if f["reference"] == OLD["fref"])
 S.check("origination's facility of record is unchanged (nothing transferred)", fac_after == fac_before)
 S.check("the restructuring deal's figures of record are byte-identical (nothing transferred onto NEW)",
-        snapshot(NEW["ref"], None) == new_b)
+        snapshot(NEW["ref"], None, booked=False) == new_b)
 old_c = json.loads(snapshot(OLD["ref"], None))
 S.check("the old deal's rating, facilities, exposure and ECL are unchanged by the closure",
         all(old_c[k] == old_b[k] for k in ("risk", "facilities", "exposure", "ecl")),
         [k for k in ("risk", "facilities", "exposure", "ecl") if old_c[k] != old_b[k]])
-moved = sorted(n["reference"] for n in old_c["limits"][1] if n not in old_b["limits"][1])
-S.check("... and on its limit tree only the closed line (CLOSED) and its ancestors (sanctioned amount) moved",
-        node.get("reference") in moved and all(
-            n["status"] == "CLOSED" or n["sanctionedAmount"] < next(o for o in old_b["limits"][1]
-                                                                    if o["reference"] == n["reference"])["sanctionedAmount"]
-            for n in old_c["limits"][1] if n["reference"] in moved), moved)
+problems = cancel_deltas(tree_b, limit_nodes(OLD["ref"]), node.get("reference"))
+S.check("... and on its limit tree exactly the closed line (CLOSED) and its ancestors (less its sanctioned / base"
+        " amount, every other field equal) moved", problems == [], problems)
 st, notes = call("GET", f"/decision/api/notifications/lifecycle-notices?subjectRef={OLD['ref']}")
 S.check("a RESTRUCTURED closure records no LIFECYCLE_SETTLED notice",
         not [n for n in notes or [] if n.get("eventType") == "LIFECYCLE_SETTLED"], notes)
@@ -285,5 +286,27 @@ S.check("the facility a declined restructure named stays refused (RESTRUCTURE_NO
 st, b = close(OLD2, "REPAID")
 S.check("... and cannot close as REPAID either while the link stands (409 RESTRUCTURE_LINKED)", st == 409
         and "RESTRUCTURE_LINKED" in msg(b), (st, b))
+
+print("\n== 5. A linked take-out facility cannot be removed")
+OLD5 = new_app(CP)
+price(OLD5)
+decide(OLD5, "APPROVE")
+NEW5 = new_app(CP)
+f2 = S.must(*call("POST", f"{OR}/applications/{NEW5['ref']}/facilities", {
+    "facilityType": "TERM_LOAN", "amount": 5_000_000, "currency": "INR", "tenorMonths": 36,
+    "purpose": "take-out tranche"}, actor="rm.user"), "NEW5: a second facility")
+lk5 = S.must(*link(NEW5, OLD5, new_fac=f2["reference"]), "link NEW5/F2 -> OLD5")
+st, b = call("DELETE", f"{OR}/applications/facilities/{f2['id']}", actor="rm.user")
+S.check("removing the take-out facility an ACTIVE link names -> 409 RESTRUCTURE_LINKED_FACILITY naming the link",
+        st == 409 and "RESTRUCTURE_LINKED_FACILITY" in msg(b) and f"#{lk5['id']}" in msg(b), (st, b))
+facs5 = call("GET", f"{OR}/applications/{NEW5['ref']}/facilities")[1] or []
+S.check("... the facility and the link are kept", any(x["reference"] == f2["reference"] for x in facs5)
+        and [x["status"] for x in links_of(NEW5)] == ["ACTIVE"], (facs5, links_of(NEW5)))
+S.must(*call("POST", f"{OR}/restructure-links/{lk5['id']}/withdraw", {"reason": "not taken out after all"},
+             actor="rm.user"), "withdraw NEW5's link")
+st, b = call("DELETE", f"{OR}/applications/facilities/{f2['id']}", actor="rm.user")
+S.check("once the link is withdrawn the facility is removed", st in (200, 204)
+        and not any(x["reference"] == f2["reference"] for x in call("GET", f"{OR}/applications/{NEW5['ref']}/facilities")[1]
+                    or []), (st, b))
 
 S.finish()
