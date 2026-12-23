@@ -28,7 +28,14 @@ export function BranchPicker({ value, onChange, ariaLabel }: {
   value: string; onChange: (code: string) => void; ariaLabel?: string;
 }) {
   const q = useQuery({ queryKey: ["org", "units"], queryFn: () => orgUnits.units(), staleTime: 60_000 });
-  const units: any[] = Array.isArray(q.data) ? q.data : [];
+  const rows: any[] = Array.isArray(q.data) ? q.data : [];
+  // One line per code, the default (no-jurisdiction) line winning, as the server resolves a code.
+  const byCode = new Map<string, any>();
+  for (const u of rows) {
+    const k = String(u?.recordKey ?? "");
+    if (k && (u?.jurisdiction == null || !byCode.has(k))) byCode.set(k, u);
+  }
+  const units = [...byCode.values()];
   const names = new Map(units.map((u) => [String(u.recordKey), String(u?.payload?.name ?? u.recordKey)]));
   const items: EntityPickerItem[] = [{ id: NONE, label: term("None stated") }];
   for (const u of units) {
@@ -36,6 +43,11 @@ export function BranchPicker({ value, onChange, ariaLabel }: {
     if (p.level !== BRANCH_LEVEL || p.active !== true) continue;
     const parent = p.parent ? names.get(String(p.parent)) ?? String(p.parent) : undefined;
     items.push({ id: String(u.recordKey), label: String(p.name ?? u.recordKey), sublabel: parent, meta: String(u.recordKey) });
+  }
+  // A code the form holds that is no longer offered (retired meanwhile) is shown as such, never as "None stated";
+  // the server refuses it on create.
+  if (value && q.isSuccess && !items.some((it) => it.id === value)) {
+    items.push({ id: value, label: value, sublabel: term("No longer an active branch"), meta: value });
   }
   return (<>
     <EntityPicker items={items} value={value ? value : NONE} loading={q.isLoading} ariaLabel={ariaLabel}

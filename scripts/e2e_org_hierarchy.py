@@ -409,6 +409,10 @@ def config_down_proof(svc, path, body, field):
         st, b = call("POST", path, body, actor="rm.user", base=priv.base())
         check(f"{svc}: {field} stated while config-service cannot be read is 502 (never accepted unchecked)",
               st == 502, f"HTTP {st} {msg(b)[:200]}")
+        # The control: the same create with no branch on the same boot is not 502, so the 502 is the branch read's.
+        st0, b0 = call("POST", path, {k: v for k, v in body.items() if k != field}, actor="rm.user", base=priv.base())
+        check(f"{svc}: ... and the same create with no {field} on that boot is not 502 (the 502 is the branch read)",
+              st0 != 502, f"HTTP {st0} {msg(b0)[:200]}")
     finally:
         priv.stop()
         shutil.rmtree(scratch, ignore_errors=True)
@@ -434,7 +438,8 @@ def main():
           ho is not None and (ho.get("payload") or {}).get("level") == "HO"
           and (ho.get("payload") or {}).get("parent") is None and (ho.get("payload") or {}).get("illustrative") is True,
           str(ho))
-    # The seeder does not validate: re-submit the seeded payloads verbatim through the gate (then reject: v1 stands).
+    # The seeder does not validate: re-submit the seeded payloads verbatim through the gate and approve them (the
+    # approval runs the gate again). Each run therefore adds an identical ACTIVE version of each seeded record.
     for mtype, key, payload in (("ORG_STRUCTURE", "DEFAULT", s_payload), ("ORG_UNIT", "HO", (ho or {}).get("payload"))):
         st, rec = submit(mtype, key, payload)
         check(f"the seeded {mtype}/{key} payload, re-submitted through the API, is accepted", st == 200,
@@ -474,7 +479,11 @@ def main():
     put("ORG_UNIT", R2, unit(R2, "REGION", Z))
     put("ORG_UNIT", B, unit(B, "BRANCH", R))
     put("ORG_UNIT", B2, unit(B2, "BRANCH", R))
-    check("a ZONE under HO, two REGIONs under it and two BRANCHes under one REGION are approved", True)
+    tree = {k: (active_record("ORG_UNIT", k) or {}).get("payload") or {} for k in (Z, R, R2, B, B2)}
+    check("a ZONE under HO, two REGIONs under it and two BRANCHes under one REGION read back ACTIVE as approved",
+          [(tree[k].get("level"), tree[k].get("parent"), tree[k].get("active")) for k in (Z, R, R2, B, B2)]
+          == [("ZONE", "HO", True), ("REGION", Z, True), ("REGION", Z, True), ("BRANCH", R, True), ("BRANCH", R, True)],
+          str(tree))
 
     refused("ORG_UNIT whose code differs from its record key is 400",
             *submit("ORG_UNIT", f"E2EX{SUF}", unit(f"E2EY{SUF}", "BRANCH", R)), needle="must equal the record key")
@@ -497,8 +506,10 @@ def main():
             *submit("ORG_UNIT", f"E2EX{SUF}", unit(f"E2EX{SUF}", "DESK", R)), needle="not a level")
     refused("a unit that is its own parent is 400",
             *submit("ORG_UNIT", f"E2EX{SUF}", unit(f"E2EX{SUF}", "BRANCH", f"E2EX{SUF}")), needle="own parent")
-    refused("a cycle (the ZONE re-parented under its own BRANCH descendant) is 400",
-            *submit("ORG_UNIT", Z, unit(Z, "ZONE", B)))
+    # A parent must sit exactly one level up, so levels strictly deepen and no cycle can pass that rule; the cycle walk
+    # in the validator is a second net. This proves the attempt is refused, by the level rule.
+    refused("a cycle attempt (the ZONE re-parented under its own BRANCH descendant) is 400, by the level rule",
+            *submit("ORG_UNIT", Z, unit(Z, "ZONE", B)), needle="exactly one level up")
     refused("a unit with an unknown field is 400",
             *submit("ORG_UNIT", f"E2EX{SUF}", {**unit(f"E2EX{SUF}", "BRANCH", R), "pool": "X"}), needle="not a field")
     refused("a unit without active is 400",
@@ -507,7 +518,7 @@ def main():
     refused("retiring a unit with ACTIVE children is 400", *submit("ORG_UNIT", R, unit(R, "REGION", Z, active=False)),
             needle="ACTIVE child")
     refused("moving a unit with ACTIVE children to another level is 400",
-            *submit("ORG_UNIT", R, unit(R, "ZONE", "HO")))
+            *submit("ORG_UNIT", R, unit(R, "ZONE", "HO")), needle="no longer be exactly one level below")
     refused("ORG_STRUCTURE that removes ZONE while units use it is 400",
             *submit("ORG_STRUCTURE", "DEFAULT", {"levels": [good[0], good[2], good[3]]}), needle="in use")
     refused("ORG_STRUCTURE that moves a level in use is 400",
@@ -519,7 +530,10 @@ def main():
         reject(rec["id"])
     # Retire a leaf branch: accepted (no children). It is then refused as a branch on create (section 3).
     put("ORG_UNIT", B2, unit(B2, "BRANCH", R, active=False))
-    check("a BRANCH with no children is retired (active false) through maker-checker", True)
+    st, b2 = call("GET", "/config/api/masters/ORG_UNIT", actor=None)
+    b2_lines = [r for r in (b2 or []) if r.get("recordKey") == B2]
+    check("a BRANCH with no children is retired through maker-checker (its ACTIVE line reads active false)",
+          len(b2_lines) == 1 and (b2_lines[0].get("payload") or {}).get("active") is False, str(b2_lines)[:300])
     # The approval-time gate: a unit whose parent was retired while it sat in the queue cannot go ACTIVE.
     st, pend = submit("ORG_UNIT", B3, unit(B3, "BRANCH", R2))
     pend = must(st, pend, "submit a branch under the second region")
@@ -541,6 +555,8 @@ def main():
     rec = seed_actor(f"e2e.orgunit.{SUF}", ["RM"], org_unit=B)
     check("ACTOR_ROLE naming an ACTIVE orgUnit is approved, the key kept",
           (rec.get("payload") or {}).get("orgUnit") == B, str(rec.get("payload")))
+    refused("retiring a unit that an ACTIVE ACTOR_ROLE names as its orgUnit is 400",
+            *submit("ORG_UNIT", B, unit(B, "BRANCH", R, active=False)), needle="ACTOR_ROLE")
 
     # ---------------------------------------------------------------- 3
     print("\n== 3. The create fields: branchCode / homeBranchCode ==")
@@ -638,7 +654,7 @@ def main():
 
     # Section 5's "before" reads are taken here, before the deal gains its branch.
     st, norms_before = call("GET", f"/decision/api/decisions/{ref_b}/exposure-norms", actor=None)
-    st, ladder_before = call("GET", "/decision/api/decisions/doa/ladder?jurisdiction=IN-RBI", actor=None)
+    st_lb, ladder_before = call("GET", "/decision/api/decisions/doa/ladder?jurisdiction=IN-RBI", actor=None)
     st, apps_list_before = call("GET", "/origination/api/applications", actor=None)
     st, cps_list_before = call("GET", "/counterparty/api/counterparties", actor=None)
 
@@ -688,7 +704,8 @@ def main():
     check("the exposure-norm routing preview of the deal is byte-identical before and after its branch",
           st == 200 and canon(norms_before) == canon(norms_after), f"HTTP {st}")
     st, ladder_after = call("GET", "/decision/api/decisions/doa/ladder?jurisdiction=IN-RBI", actor=None)
-    check("the DoA ladder is byte-identical", canon(ladder_before) == canon(ladder_after))
+    check("the DoA ladder is read (200 both times) and byte-identical",
+          st_lb == 200 and st == 200 and canon(ladder_before) == canon(ladder_after), f"HTTP {st_lb} / {st}")
     st, apps_list_after = call("GET", "/origination/api/applications", actor=None)
     # The reassigned row itself differs only by its new branch and the write's own updatedAt stamp.
     strip_b = lambda rows_, key: [{k: v for k, v in r.items()
@@ -706,7 +723,23 @@ def main():
              for r in cps_list_before or []]
     check("the counterparty list is byte-identical apart from the reassigned counterparty's own homeBranchCode and "
           "updatedAt", canon(pre_c) == canon(strip_c), hint(canon(pre_c), canon(strip_c)))
-    # Two deals that differ only in their branch route identically.
+    # Two fresh deals that differ only in their branch (one stated on deal AND counterparty, one on neither) rate, price
+    # and route identically. Fresh counterparties, so neither has another live deal of this suite in its aggregate.
+    st, cp_c = call("POST", "/counterparty/api/counterparties", cp_body("C", home=B))
+    cp_c = must(st, cp_c, "counterparty C with a home branch")
+    st, cp_d = call("POST", "/counterparty/api/counterparties", cp_body("D0"))
+    cp_d = must(st, cp_d, "counterparty D with none")
+    st, app_c = call("POST", "/origination/api/applications", app_body(cp_c, 5.0e7, branch=B))
+    app_c = must(st, app_c, "deal C with a branch")
+    st, app_d = call("POST", "/origination/api/applications", app_body(cp_d, 5.0e7))
+    app_d = must(st, app_d, "deal D with none")
+    cp_a, cp_b, ref_a, ref_b = cp_c, cp_d, app_c["reference"], app_d["reference"]
+    st, ga = call("GET", f"/origination/api/applications/{ref_a}", actor=None)
+    st, gb = call("GET", f"/origination/api/applications/{ref_b}", actor=None)
+    check("the pair differs in its branch: deal + counterparty C carry the branch, deal + counterparty D carry none",
+          (ga or {}).get("branchCode") == B and cp_c.get("homeBranchCode") == B
+          and "branchCode" not in (gb or {}) and "homeBranchCode" not in cp_d,
+          f"{(ga or {}).get('branchCode')} {cp_c.get('homeBranchCode')} / {(gb or {}).get('branchCode')} {cp_d.get('homeBranchCode')}")
     rate(ref_a)
     rate(ref_b)
     fig_a, fig_b = figures_of_record(ref_a), figures_of_record(ref_b)
@@ -717,7 +750,7 @@ def main():
           hint(scrub(json.loads(fig_a), sa), scrub(json.loads(fig_b), sb)))
     st_a, da = call("POST", f"/decision/api/decisions/{ref_a}/route", actor="credit.ops")
     st_b, db_ = call("POST", f"/decision/api/decisions/{ref_b}/route", actor="credit.ops")
-    check("both deals route (one with a branch on deal and counterparty, one without until section 4)",
+    check("both deals route (one with a branch on deal and counterparty, one with none on either)",
           st_a == 200 and st_b == 200, f"{st_a} {msg(da)[:150]} / {st_b} {msg(db_)[:150]}")
     if st_a == 200 and st_b == 200:
         keys = ("requiredAuthority", "ruleApplied", "decisionMode", "routedExposure", "doaPackCode", "doaPackVersion",

@@ -3,7 +3,7 @@
  * browser, against the running stack. API proof: scripts/e2e_org_hierarchy.py.
  *   1. It seeds its own little tree under the head office: a ZONE, a REGION, an ACTIVE branch and a RETIRED branch.
  *   2. New counterparty: the "Home branch" field lists the active branch (with its region beside it) and "None
- *      stated"; it never offers the region, the zone, the head office or the retired branch. Onboarding through the
+ *      stated"; it never offers the region, the zone, the head office (searched by name) or the retired branch. Onboarding through the
  *      form records the chosen code as homeBranchCode.
  *   3. New deal for that counterparty: the field is labelled with ORG_STRUCTURE's BRANCH label, offers the same units,
  *      and creating the deal records the chosen code as branchCode.
@@ -66,6 +66,20 @@ async function offered(page, label) {
   opts.first = first;
   return opts;
 }
+/** The options offered for a search text (the picker then closed again). */
+async function search(page, label, text) {
+  await page.locator(`${field(label)} .entity-picker-trigger`).first().click();
+  await page.waitForSelector(".entity-picker-list", { timeout: 10000 });
+  await page.locator('.entity-picker-menu [role="combobox"]').fill(text);
+  await page.waitForTimeout(400);
+  const opts = await page.locator('.entity-picker-list [role="option"]').allInnerTexts();
+  await page.keyboard.press("Escape");
+  return opts;
+}
+async function noHeadOffice(page, where, label) {
+  const opts = await search(page, label, "Head office");
+  ok(`${where}: the head office is not offered`, !opts.some((o) => /Head office/.test(o)), opts.join(" | "));
+}
 async function pick(page, label, text) {
   const opts = await offered(page, label);
   await page.locator('.entity-picker-list [role="option"]', { hasText: text }).first().click();
@@ -92,6 +106,7 @@ let cp;
   await page.locator(`${field("Registration / trade-licence no")} input`).fill(`ORGUI${SUF}`);
   await choose(page, "Jurisdiction", "IN-RBI");
   await choose(page, "Segment", "MID_CORPORATE");
+  await noHeadOffice(page, "onboarding", "Home branch");
   const opts = await pick(page, "Home branch", NAMES[B]);
   ok("onboarding: the picker's first choice is \"None stated\" (the field is optional)", opts.first === "None stated", opts.first);
   checkOffer("onboarding", opts);
@@ -128,6 +143,7 @@ async function newDeal(withBranch) {
   await choose(page, "Currency", "INR");
   await page.locator(`${field("Tenor \\(months\\)")} input`).fill("36");
   if (withBranch) {
+    await noHeadOffice(page, "deal", branchLabel);
     const opts = await pick(page, branchLabel, NAMES[B]);
     checkOffer("deal", opts);
     ok("deal: the picker's first choice is \"None stated\"", opts.first === "None stated", opts.first);

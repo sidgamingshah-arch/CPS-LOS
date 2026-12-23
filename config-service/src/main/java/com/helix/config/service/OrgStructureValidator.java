@@ -118,6 +118,17 @@ public class OrgStructureValidator {
             Map<String, Object> c = e.getValue();
             if (OrgStructurePolicy.unitActive(c) && key.equals(c.get("parent"))) children.add(e.getKey());
         }
+        // A person's ACTOR_ROLE orgUnit must keep naming an ACTIVE unit (ActorDirectory.orgUnit relies on it).
+        if (!active) {
+            List<String> people = new ArrayList<>();
+            for (MasterRecord r : store().listActive("ACTOR_ROLE")) {
+                if (r.getPayload() != null && key.equals(r.getPayload().get("orgUnit"))) people.add(r.getRecordKey());
+            }
+            if (!people.isEmpty()) {
+                throw ApiException.badRequest(type + "ACTIVE ACTOR_ROLE records name it as their orgUnit ("
+                        + HumanText.sorted(people) + "), so it cannot be retired; move those people first.");
+            }
+        }
         if (!children.isEmpty()) {
             if (!active) {
                 throw ApiException.badRequest(type + "it has ACTIVE child units (" + HumanText.sorted(children)
