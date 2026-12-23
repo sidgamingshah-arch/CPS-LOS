@@ -184,15 +184,20 @@ try {
     ok("create modal: jurisdiction dropdown present", !!jur, jur ? JSON.stringify(jur) : "not found");
     if (jur) {
       ok("RBI-only: CBUAE hidden from onboarding", !jur.options.some((o) => /CBUAE/i.test(o)));
-      // The onboarding list is every ACTIVE jurisdiction profile except CBUAE (onboarding-shared.tsx), read
-      // from config — so a seeded profile such as BH-CBB (Theme U) is offered beside IN-RBI. Auto-single
-      // holds only when config leaves exactly one; with several, nothing is chosen for the user.
+      // The onboarding list is every ACTIVE jurisdiction profile less those whose JURISDICTION_AVAILABILITY
+      // record says onboarding:false (onboarding-shared.tsx, U1a), both read from config — as shipped AE-CBUAE and
+      // BH-CBB are hidden, so IN-RBI alone is offered. Auto-single holds only when config leaves exactly one; with
+      // several, nothing is chosen for the user.
       const want = await page.evaluate(async (GW) => {
         const js = await fetch(`${GW}/config/api/jurisdictions`).then((x) => x.json());
-        return (Array.isArray(js) ? js : []).filter((j) => j && j.code && j.active !== false && j.code !== "AE-CBUAE").map((j) => j.code).sort();
+        const av = await fetch(`${GW}/config/api/masters/JURISDICTION_AVAILABILITY`).then((x) => x.json());
+        const hidden = new Set((Array.isArray(av) ? av : []).filter((r) => r && r.payload && r.payload.onboarding === false).map((r) => r.recordKey));
+        return (Array.isArray(js) ? js : []).filter((j) => j && j.code && j.active !== false && !hidden.has(j.code)).map((j) => j.code).sort();
       }, GW);
+      ok("shipped posture: neither BH-CBB nor AE-CBUAE is offered at onboarding",
+        !jur.codes.includes("BH-CBB") && !jur.codes.includes("AE-CBUAE"), `shown=${JSON.stringify(jur.codes)}`);
       const shown = jur.codes.slice().sort();   // option values; the "— choose —" placeholder has none
-      ok("onboarding jurisdictions: exactly the active profiles less CBUAE", JSON.stringify(shown) === JSON.stringify(want),
+      ok("onboarding jurisdictions: exactly the active profiles less those JURISDICTION_AVAILABILITY hides", JSON.stringify(shown) === JSON.stringify(want),
         `shown=${JSON.stringify(shown)} config=${JSON.stringify(want)}`);
       if (want.length === 1) {
         ok(`auto-single: lone option auto-selected (${want[0]})`, jur.value === want[0], `value=${jur.value} n=${jur.options.length}`);

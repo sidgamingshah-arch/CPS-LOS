@@ -69,6 +69,8 @@ public class MasterController {
     private com.helix.config.service.LanguageMasterValidator language;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.helix.config.security.SecurityMasterValidator security;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.helix.config.service.JurisdictionAvailabilityValidator jurisdictionAvailability;
 
     public MasterController(MasterDataService masters, TemplateFormulaValidator formulas,
                             ModelDefinitionValidator models, CpConfigValidator cpConfig,
@@ -146,6 +148,8 @@ public class MasterController {
         if (individualIdentity != null) individualIdentity.validate(masterType, recordKey, payload);
         // Theme M: REPORT_SCHEDULE (an ACTIVE REPORT_DEFINITION, a DAILY / WEEKLY / MONTHLY cadence, recipient ROLES only).
         if (reportSchedules != null) reportSchedules.validate(masterType, recordKey, payload);
+        // U1a: JURISDICTION_AVAILABILITY (a jurisdiction profile's key, exactly {onboarding: boolean}; global, MasterDataService).
+        if (jurisdictionAvailability != null) jurisdictionAvailability.validate(masterType, recordKey, payload);
         // Theme O: LANGUAGE (one active default, ltr / rtl, a script), UI_TRANSLATION and the <EVENT>_APPLICANT_<LANG> templates.
         if (language != null) language.validate(masterType, recordKey, payload);
         // Theme R: LOGIN_POLICY (lockout threshold / window, the session cap, client token life, step-up) and

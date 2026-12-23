@@ -417,9 +417,10 @@ public final class IndividualIdentityPolicySchema {
         Map<String, Object> p = new LinkedHashMap<>();
         p.put("label", "Individuals: identity documents and ID&V (illustrative)");
         List<Object> ids = new ArrayList<>();
-        ids.add(idType("CPR", "Bahrain CPR (personal number)", "^[0-9]{9}$", 3, "BH"));
+        // U1a: a neutral order — PASSPORT first, then the national IDs by issuing country (AE, BH, IN).
         ids.add(idType("PASSPORT", "Passport", "^[A-Z0-9]{6,9}$", 3, null));
         ids.add(idType("EMIRATES_ID", "Emirates ID", "^784[0-9]{12}$", 4, "AE"));
+        ids.add(idType("CPR", "Bahrain CPR (personal number)", "^[0-9]{9}$", 3, "BH"));
         ids.add(idType("PAN", "Permanent Account Number (India)", "^[A-Z]{5}[0-9]{4}[A-Z]$", 4, "IN"));
         p.put("idTypes", ids);
         List<Object> kinds = new ArrayList<>();
