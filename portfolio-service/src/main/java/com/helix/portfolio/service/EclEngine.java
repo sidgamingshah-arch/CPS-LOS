@@ -2,6 +2,7 @@ package com.helix.portfolio.service;
 
 import com.helix.common.model.Enums.EclStage;
 import com.helix.common.model.Enums.IracClass;
+import com.helix.common.provisioning.NpaStagingSchema;
 import com.helix.portfolio.client.PortfolioUpstreamClient.RulePackDto;
 import com.helix.portfolio.entity.EclResult;
 import com.helix.portfolio.entity.ExposureRecord;
@@ -35,22 +36,37 @@ public class EclEngine {
     }
 
     public EclResult compute(ExposureRecord e, RulePackDto pack, RestructureContext restructure) {
+        return compute(e, pack, restructure, StagingRules.LEGACY);
+    }
+
+    /**
+     * Theme Q (Q3): as above, staging under {@code staging}. Only the {@code NPA_STAGING} basis reads the governed
+     * pack's cuts; every other basis reads the PROVISIONING pack's flat keys and literals exactly as before, so its
+     * figures, classifications and trace are unchanged (a non-legacy basis adds only the {@code stagingBasis} /
+     * {@code stagingPack} trace keys).
+     */
+    public EclResult compute(ExposureRecord e, RulePackDto pack, RestructureContext restructure,
+                             StagingRules staging) {
+        StagingRules st = staging == null ? StagingRules.LEGACY : staging;
+        NpaStagingSchema.Rules g = st.rules();
         int dpd = e.getDaysPastDue();
-        int stage2Dpd = (int) pack.number("sicr_dpd_stage2", 30);
-        int stage3Dpd = (int) pack.number("sicr_dpd_stage3", 90);
+        int stage2Dpd = g != null ? g.stage2Dpd() : (int) pack.number("sicr_dpd_stage2", 30);
+        int stage3Dpd = g != null ? g.stage3Dpd() : (int) pack.number("sicr_dpd_stage3", 90);
         double overlay = pack.number("ecl_macro_overlay", 1.0);
-        int iracSubstandardDpd = (int) pack.number("irac_dpd_substandard", 90);
-        int iracDoubtfulDpd = (int) pack.number("irac_dpd_doubtful", 365);
-        int notchThreshold = (int) pack.number("sicr_notch_downgrade_stage2", 3);
+        int iracSubstandardDpd = g != null ? g.substandardDpd() : (int) pack.number("irac_dpd_substandard", 90);
+        int iracDoubtfulDpd = g != null ? g.doubtfulDpd() : (int) pack.number("irac_dpd_doubtful", 365);
+        int notchThreshold = g != null ? g.notchDowngradeStage2() : (int) pack.number("sicr_notch_downgrade_stage2", 3);
 
         int notchDowngrade = GradeLadder.downgradeNotches(e.getOriginationGrade(), e.getFinalGrade());
         boolean sicrByNotch = notchThreshold > 0 && notchDowngrade >= notchThreshold;
-        EclStage stage = stage(dpd, stage2Dpd, stage3Dpd, e.getFinalGrade(), sicrByNotch);
+        EclStage stage = g != null ? stageGoverned(dpd, g, e.getFinalGrade(), sicrByNotch)
+                : stage(dpd, stage2Dpd, stage3Dpd, e.getFinalGrade(), sicrByNotch);
 
         // ---- parallel IRAC classification ----
         Map<String, Object> iracRates = pack.map("irac_provision_rates");
         boolean iracDisabled = iracRates.isEmpty();
-        IracClass iracClass = iracClass(dpd, e.getFinalGrade(), iracDisabled, iracSubstandardDpd, iracDoubtfulDpd);
+        IracClass iracClass = g != null ? iracClassGoverned(dpd, e.getFinalGrade(), iracDisabled, g)
+                : iracClass(dpd, e.getFinalGrade(), iracDisabled, iracSubstandardDpd, iracDoubtfulDpd);
 
         // ---- RBI restructure classification floor (IN-RBI only; hold=0 or no context => inert) ----
         // A pack that PREDATES this key reads 0 and the floor goes quietly inert — under-provisioning
@@ -59,7 +75,7 @@ public class EclEngine {
         // lands exactly here. Distinguish "deliberately disabled" (key present, value 0) from
         // "never authored" (key absent) and say so for the latter: an IRAC-enabled regime is an
         // RBI-style one, and on those the floor is a supervisory rule, not an option.
-        if (!iracDisabled && (pack.payload() == null
+        if (g == null && !iracDisabled && (pack.payload() == null
                 || !pack.payload().containsKey("restructure_npa_hold_months"))) {
             log.warn("Provisioning pack {} v{} enables IRAC but does not declare "
                     + "restructure_npa_hold_months, so the RBI restructure classification floor is "
@@ -68,25 +84,28 @@ public class EclEngine {
                     + "path, or set it to 0 explicitly to confirm the regime has no floor.",
                     pack.code(), pack.version());
         }
-        int holdMonths = (int) pack.number("restructure_npa_hold_months", 0);
+        int holdMonths = g != null ? g.holdMonths() : (int) pack.number("restructure_npa_hold_months", 0);
+        int daysPerMonth = g != null ? g.daysPerMonth() : 30;
         boolean restructureFloorApplied = false;
         if (holdMonths > 0 && !iracDisabled && restructure != null && restructure.restructured()
                 && restructure.restructuredAt() != null
-                && monthsSince(restructure.restructuredAt()) < holdMonths) {
-            IracClass floorClass = parseIrac(
+                && monthsSince(restructure.restructuredAt(), daysPerMonth) < holdMonths) {
+            IracClass floorClass = g != null ? g.classificationFloor() : parseIrac(
                     String.valueOf(pack.payload().getOrDefault("restructure_classification_floor", "SUB_STANDARD")));
+            EclStage stageFloor = g != null ? g.stageFloor() : EclStage.STAGE_2;
             if (floorClass.ordinal() > iracClass.ordinal()) {
                 iracClass = floorClass;
                 restructureFloorApplied = true;
             }
-            if (stage.ordinal() < EclStage.STAGE_2.ordinal()) {
-                stage = EclStage.STAGE_2;
+            if (stage.ordinal() < stageFloor.ordinal()) {
+                stage = stageFloor;
                 restructureFloorApplied = true;
             }
         }
 
         double pd12m = e.getPd();
-        double pdLifetime = Math.min(1.0, 1 - Math.pow(1 - pd12m, 3));   // ~3-year horizon
+        double pdLifetime = g != null ? Math.min(1.0, 1 - Math.pow(1 - pd12m, g.lifetimePdHorizonYears()))
+                : Math.min(1.0, 1 - Math.pow(1 - pd12m, 3));   // ~3-year horizon
         double lgd = e.getLgd();
         double ead = e.getEad();
 
@@ -97,8 +116,9 @@ public class EclEngine {
         } * overlay;
 
         // ---- SMA sub-classification of standard accounts (IN-RBI only; disabled => null) ----
-        boolean smaEnabled = pack.number("sma_enabled", 0) >= 1;
-        String smaClass = smaEnabled ? smaBucket(dpd, iracSubstandardDpd, pack) : null;
+        boolean smaEnabled = g != null ? g.smaEnabled() : pack.number("sma_enabled", 0) >= 1;
+        String smaClass = !smaEnabled ? null
+                : g != null ? smaBucketGoverned(dpd, g) : smaBucket(dpd, iracSubstandardDpd, pack);
 
         // ---- IRAC provision: flat rate, or the RBI doubtful secured/unsecured age-band split ----
         double iracRate = readDouble(iracRates, iracClass.name(), 0.0);
@@ -107,7 +127,8 @@ public class EclEngine {
         double securedPortion = 0, unsecuredPortion = 0, securedProvision = 0, unsecuredProvision = 0;
         Map<String, Object> ageBands = pack.map("irac_doubtful_age_bands");
         if (iracClass == IracClass.DOUBTFUL && !ageBands.isEmpty()) {
-            doubtfulAgeBand = doubtfulBand(dpd, pack);
+            doubtfulAgeBand = g != null ? (dpd <= g.d1MaxDpd() ? "D1" : dpd <= g.d2MaxDpd() ? "D2" : "D3")
+                    : doubtfulBand(dpd, pack);
             double securedRate = readDouble(ageBands, doubtfulAgeBand, iracRate);
             double unsecuredRate = pack.number("irac_doubtful_unsecured_rate", 1.0);
             double collateral = e.getCollateralValue() == null ? 0.0 : e.getCollateralValue();
@@ -183,7 +204,14 @@ public class EclEngine {
         trace.put("reportedProvisionPolicy", policy);
         trace.put("reportedProvision", round2(reported));
         trace.put("provisioningPack", pack.code() + " v" + pack.version());
+        if (!StagingRules.PROVISIONING_KEYS.equals(st.basis())) {
+            trace.put("stagingBasis", st.basis());
+            trace.put("stagingPack", st.packLabel() == null ? "" : st.packLabel());
+        }
         r.setTrace(trace);
+        r.setStagingBasis(st.basis());
+        r.setStagingPackCode(st.governed() ? st.packCode() : null);
+        r.setStagingPackVersion(st.governed() ? st.packVersion() : null);
         return r;
     }
 
@@ -203,9 +231,47 @@ public class EclEngine {
         return "D3";
     }
 
-    private long monthsSince(Instant since) {
+    private long monthsSince(Instant since, int daysPerMonth) {
         long days = java.time.Duration.between(since, Instant.now()).toDays();
-        return days / 30;   // approximate months; the hold period is a coarse supervisory window
+        return days / daysPerMonth;   // approximate months; the hold period is a coarse supervisory window
+    }
+
+    /** NPA_STAGING: the stage under the governed cuts and grade lists. */
+    private EclStage stageGoverned(int dpd, NpaStagingSchema.Rules g, String grade, boolean sicrByNotch) {
+        String k = NpaStagingSchema.gradeKey(grade);
+        if (dpd >= g.stage3Dpd() || g.stage3Grades().contains(k)) {
+            return EclStage.STAGE_3;
+        }
+        if (dpd >= g.stage2Dpd() || g.stage2Grades().contains(k) || sicrByNotch) {
+            return EclStage.STAGE_2;
+        }
+        return EclStage.STAGE_1;
+    }
+
+    /** NPA_STAGING: the IRAC class under the governed cuts (IRAC enablement stays a PROVISIONING matter). */
+    private IracClass iracClassGoverned(int dpd, String grade, boolean iracDisabled, NpaStagingSchema.Rules g) {
+        if (iracDisabled) {
+            return IracClass.STANDARD;
+        }
+        if (g.lossGrades().contains(NpaStagingSchema.gradeKey(grade)) && dpd >= g.lossMinDpd()) {
+            return IracClass.LOSS;
+        }
+        if (dpd >= g.doubtfulDpd()) {
+            return IracClass.DOUBTFUL;
+        }
+        if (dpd >= g.substandardDpd()) {
+            return IracClass.SUB_STANDARD;
+        }
+        return IracClass.STANDARD;
+    }
+
+    /** NPA_STAGING: the SMA bucket under the governed cuts. */
+    private String smaBucketGoverned(int dpd, NpaStagingSchema.Rules g) {
+        if (dpd <= 0 || dpd >= g.substandardDpd()) return "NONE";
+        if (dpd <= g.sma0MaxDpd()) return "SMA_0";
+        if (dpd <= g.sma1MaxDpd()) return "SMA_1";
+        if (dpd <= g.sma2MaxDpd()) return "SMA_2";
+        return "NONE";
     }
 
     private IracClass parseIrac(String v) {

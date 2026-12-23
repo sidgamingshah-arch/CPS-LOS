@@ -21,7 +21,10 @@ import java.util.regex.Pattern;
  *   <li>a record key that differs from the host (one record per host, so a history reads per host);</li>
  *   <li>no channel, or a channel other than {@code LLM} / {@code OCR} / {@code SCAN} (E1: an HTTP malware
  *       scanner that receives a stored document's bytes) / {@code DATA} (D3: an external data provider of the
- *       connector hub, which must ALSO be approved in {@code EXTERNAL_DATA_PROVIDER});</li>
+ *       connector hub, which must ALSO be approved in {@code EXTERNAL_DATA_PROVIDER}) / {@code CBS} (Theme Q: the
+ *       core banking system that receives the bank's export batches, which must ALSO be an approved, enabled
+ *       {@code CBS_ENDPOINT}; a DATA approval never opens CBS, nor the reverse) / {@code BROKER} (Theme T2: a
+ *       commodity broker of the commodity-Murabaha adapter, which must ALSO be an approved {@code COMMODITY_BROKER});</li>
  *   <li>no {@code purpose} (why this endpoint is approved — the checker approves a reason, not a string).</li>
  * </ul>
  * A no-op for every other master type.

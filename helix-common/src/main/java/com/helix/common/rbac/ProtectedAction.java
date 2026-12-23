@@ -289,6 +289,12 @@ public enum ProtectedAction {
      */
     EXTERNAL_DATA_QUOTA_OVERRIDE("external-data-quota-override", Set.of("CREDIT_ADMIN", "CREDIT_HEAD", "CRO")),
     /**
+     * Operate the core-banking write-back outbox (Theme Q, portfolio-service {@code /api/cbs}): read the delivery rows,
+     * their attempts and the coverage, and requeue a REFUSED / FAILED / ANSWER_QUARANTINED delivery with a reason
+     * (person-only). Nothing it does writes a figure, a batch or a status of record.
+     */
+    CBS_DELIVERY_OPERATE("cbs-delivery-operate", Set.of("LOAN_OPS", "CREDIT_ADMIN")),
+    /**
      * Run third-party report intelligence over a stored report (E2, origination-service
      * {@code /api/applications/{ref}/third-party-reports}) and record a response to an observation. A first-line
      * act, so a SOFT gate ({@link ActorDirectory#requireRecognised}) behind a person-only check; extraction is

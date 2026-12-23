@@ -205,6 +205,53 @@ public class PortfolioUpstreamClient {
         }
     }
 
+    /**
+     * Theme Q (Q3): how config answered for a jurisdiction's NPA_STAGING pack. Unlike {@link #pack}, the three cases
+     * are told apart: {@code NONE} (a 404: no pack in force), {@code FOUND} (the pack, still to be checked against the
+     * schema by the caller) and {@code UNREADABLE} (any other failure, with its reason).
+     */
+    public record StagingPackRead(String outcome, RulePackDto pack, String reason) {
+    }
+
+    public StagingPackRead stagingPack(String jurisdiction) {
+        try {
+            RulePackDto p = config.get().uri(uri -> uri.path("/api/rulepacks")
+                            .queryParam("jurisdiction", jurisdiction).queryParam("type", "NPA_STAGING").build())
+                    .retrieve().body(RulePackDto.class);
+            if (p == null) return new StagingPackRead("UNREADABLE", null, "config-service answered with no body");
+            return new StagingPackRead("FOUND", p, null);
+        } catch (org.springframework.web.client.HttpClientErrorException.NotFound nf) {
+            return new StagingPackRead("NONE", null, null);
+        } catch (Exception e) {
+            log.warn("config-service unreachable for NPA_STAGING/{}; staging on the PROVISIONING keys ({})",
+                    jurisdiction, UpstreamErrors.reason(e));
+            return new StagingPackRead("UNREADABLE", null, UpstreamErrors.reason(e));
+        }
+    }
+
+    /** Theme Q (Q5): a pack version by code + version, active or not (config's lookup), read STRICTLY. */
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record PackVersionDto(Long id, String code, String type, String jurisdiction, int version, boolean active,
+                                 Map<String, Object> payload) {
+    }
+
+    public PackVersionDto lookupPackStrict(String code, int version) {
+        try {
+            PackVersionDto p = config.get().uri(uri -> uri.path("/api/rulepacks/lookup")
+                            .queryParam("code", code).queryParam("version", version).build())
+                    .retrieve().body(PackVersionDto.class);
+            if (p == null) throw new ApiException(HttpStatus.BAD_GATEWAY, "config-service answered no pack");
+            return p;
+        } catch (org.springframework.web.client.HttpClientErrorException.NotFound nf) {
+            throw ApiException.notFound("config-service holds no pack " + code + " v" + version);
+        } catch (ApiException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new ApiException(HttpStatus.BAD_GATEWAY, "config-service unavailable for pack " + code + " v"
+                    + version + ": " + UpstreamErrors.reason(e));
+        }
+    }
+
     public CreditInputsDto creditInputs(String reference) {
         try {
             return origination.get().uri("/api/applications/{ref}/credit-inputs", reference)
@@ -240,8 +287,25 @@ public class PortfolioUpstreamClient {
      */
     public RestructureContextDto restructureContext(String reference) {
         try {
+            return restructureFrom(getList("decision", "/api/collections?reference={r}", reference));
+        } catch (Exception e) {
+            log.warn("decision-service restructure context unavailable for {} ({})", reference, e.getMessage());
+            return new RestructureContextDto(false, null);
+        }
+    }
+
+    /**
+     * Theme Q (Q5): the same restructure read, STRICT — an outage throws {@link UpstreamUnavailable} instead of
+     * reading as "not restructured", so a caller that must state its completeness (the Staging Impact Preview) can.
+     */
+    public RestructureContextDto restructureContextStrict(String reference) {
+        return restructureFrom(getListOrThrow("decision", "/api/collections?reference={r}", reference));
+    }
+
+    private static RestructureContextDto restructureFrom(List<Map<String, Object>> cases) {
+        {
             java.time.Instant latest = null;
-            for (Map<String, Object> c : getList("decision", "/api/collections?reference={r}", reference)) {
+            for (Map<String, Object> c : cases) {
                 if (!"RESTRUCTURED".equals(String.valueOf(c.get("status")))) continue;
                 Object ts = c.get("restructuredAt");
                 if (ts == null) continue;
@@ -254,9 +318,6 @@ public class PortfolioUpstreamClient {
                 }
             }
             return new RestructureContextDto(latest != null, latest);
-        } catch (Exception e) {
-            log.warn("decision-service restructure context unavailable for {} ({})", reference, e.getMessage());
-            return new RestructureContextDto(false, null);
         }
     }
 

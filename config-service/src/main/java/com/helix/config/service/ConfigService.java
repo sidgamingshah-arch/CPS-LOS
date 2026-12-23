@@ -248,6 +248,21 @@ public class ConfigService {
             extra.put("mode", String.valueOf(payload.get("mode")).toUpperCase());
             extra.put("illustrative", Boolean.TRUE.equals(payload.get("illustrative")));
         }
+        if (com.helix.common.provisioning.NpaStagingSchema.isNpaStaging(type)) {
+            // Theme Q (Q3): the ECL engine stages, classifies and bands every exposure under this pack, so a draft
+            // it could not read (a missing key, an off-scale grade, a broken ordering) is refused, listing all.
+            List<String> problems = com.helix.common.provisioning.NpaStagingSchema.problems(payload);
+            if (!problems.isEmpty()) {
+                throw ApiException.badRequest("NPA_STAGING draft refused — %d problem(s): %s".formatted(
+                        problems.size(), String.join("; ", problems)));
+            }
+            extra.put("npaStagingValidated", true);
+        }
+        if ("PROVISIONING".equalsIgnoreCase(type)) {
+            // Theme Q (Q5) overlap guard: while an NPA_STAGING is in force, its cuts are not also moved by PROVISIONING.
+            String clash = stagingOverlap(jurisdiction, payload);
+            if (clash != null) throw ApiException.badRequest(clash);
+        }
         if ("WORKFLOW_DEFINITION".equalsIgnoreCase(type)) {
             // Theme K: a stage `when` is a CLOSED deal selector (a typo would keep the stage for every deal).
             List<String> problems = stageWhenProblems(payload);
@@ -688,6 +703,17 @@ public class ConfigService {
                         String.join("; ", problems))));
             }
         }
+        if (com.helix.common.provisioning.NpaStagingSchema.isNpaStaging(pack.getType())) {
+            List<String> problems = com.helix.common.provisioning.NpaStagingSchema.problems(pack.getPayload());
+            if (!problems.isEmpty()) {
+                out.add(new Refusal(409, "NPA_STAGING sign-off refused — the draft does not pass the NPA staging "
+                        + "schema — %d problem(s): %s".formatted(problems.size(), String.join("; ", problems))));
+            }
+        }
+        if ("PROVISIONING".equalsIgnoreCase(pack.getType())) {
+            String clash = stagingOverlap(pack.getJurisdiction(), pack.getPayload());
+            if (clash != null) out.add(new Refusal(409, clash));
+        }
         if ("WORKFLOW_DEFINITION".equalsIgnoreCase(pack.getType())) {
             List<String> problems = stageWhenProblems(pack.getPayload());
             if (!problems.isEmpty()) {
@@ -738,6 +764,14 @@ public class ConfigService {
                     + "/risk/api/risk/calibration/preview?packCode=" + pack.getCode() + "&version=" + pack.getVersion()
                     + ", then POST /config/api/rulepacks/" + pack.getId() + "/preview-ack). The preview is read-only "
                     + "and carries no outcome-based discriminatory evidence."));
+        }
+        if (com.helix.common.provisioning.NpaStagingSchema.isNpaStaging(pack.getType()) && c == Control.MODEL_RISK
+                && !ActorIdentity.same(pack.getPreviewAckBy(), actor)) {
+            out.add(new Refusal(409, "Model-risk sign-off of an NPA_STAGING pack needs the Staging Impact Preview "
+                    + "recorded by the signer: '" + actor + "' has not recorded it (read GET "
+                    + "/portfolio/api/provisioning/staging/preview?packCode=" + pack.getCode() + "&version="
+                    + pack.getVersion() + ", then POST /config/api/rulepacks/" + pack.getId() + "/preview-ack). The "
+                    + "preview is read-only."));
         }
         return out;
     }
@@ -950,6 +984,23 @@ public class ConfigService {
         return rulePacks.save(pack);
     }
 
+    /**
+     * Theme Q (Q5): while an NPA_STAGING pack is in force for the jurisdiction, a PROVISIONING version that changes a
+     * flat staging key from the active PROVISIONING value is refused (the message), else null.
+     */
+    String stagingOverlap(String jurisdiction, Map<String, Object> payload) {
+        RulePack npa = activePackOrNull(jurisdiction, com.helix.common.provisioning.NpaStagingSchema.TYPE);
+        if (npa == null) return null;
+        RulePack active = activePackOrNull(jurisdiction, "PROVISIONING");
+        List<String> changed = com.helix.common.provisioning.NpaStagingSchema.changedStagingKeys(payload,
+                active == null ? null : active.getPayload());
+        if (changed.isEmpty()) return null;
+        return "STAGING_OVERLAP: NPA_STAGING " + npa.getCode() + " v" + npa.getVersion() + " is in force for "
+                + jurisdiction + " and holds the staging cuts, so a PROVISIONING version may not change "
+                + String.join(", ", changed) + " from the active PROVISIONING value; change the cut in a new "
+                + "NPA_STAGING version instead";
+    }
+
     // ================================================================== impact-preview evidence
 
     /**
@@ -970,6 +1021,8 @@ public class ConfigService {
                         + "AUTO_DECISION_POLICY that decides nothing (mode OFF or SHADOW) — the impact preview is "
                         + "required only before a version that decides cases can activate"));
             }
+        } else if (com.helix.common.provisioning.NpaStagingSchema.isNpaStaging(pack.getType())) {
+            // Theme Q (Q5): every inactive NPA_STAGING version needs the Staging Impact Preview before it activates
         } else if (!PdCalibrationValidator.isPdMap(pack.getType())) {
             out.add(new Refusal(409, "Pack " + pack.getCode() + " v" + pack.getVersion() + " is a " + pack.getType()
                     + ", not a RATING_PD_MAP or an AUTO_DECISION_POLICY — the impact preview applies to those only"));
@@ -1026,12 +1079,16 @@ public class ConfigService {
     /** Which service answers this pack's impact preview. */
     public static String previewSource(RulePack pack) {
         return com.helix.common.autodecision.AutoDecisionPolicyValidator.isAutoDecisionPolicy(pack.getType())
-                ? "decision-service" : "risk-service";
+                ? "decision-service"
+                : com.helix.common.provisioning.NpaStagingSchema.isNpaStaging(pack.getType()) ? "portfolio-service"
+                : "risk-service";
     }
 
     static String previewName(RulePack pack) {
         return com.helix.common.autodecision.AutoDecisionPolicyValidator.isAutoDecisionPolicy(pack.getType())
-                ? "automated-decision impact preview" : "Calibration Impact Preview";
+                ? "automated-decision impact preview"
+                : com.helix.common.provisioning.NpaStagingSchema.isNpaStaging(pack.getType()) ? "Staging Impact Preview"
+                : "Calibration Impact Preview";
     }
 
     // ================================================================== readiness (read-only)
