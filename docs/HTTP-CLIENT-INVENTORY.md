@@ -69,7 +69,7 @@ A name shared by several classes (e.g. `risk.config`) is one override key for al
 | `origination.ocr-http` | 120 s — client default [code] | an OCR service reads every page of a scanned document before it answers |
 | `risk.autoscoring` | 180 s — `helix.autoscoring.read-timeout-seconds` (default) [seconds] | with a live model the Auto-scoring module makes one model call per qualitative question |
 
-## Clients (177 construction sites, 151 names)
+## Clients (178 construction sites, 152 names)
 
 Values are those applied when nothing overrides them (levels 2-5 above).
 
@@ -99,6 +99,7 @@ Values are those applied when nothing overrides them (levels 2-5 above).
 | `counterparty.external-rating-fetch-source` | counterparty-service | `com/helix/counterparty/service/ExternalRatingFetchSource.java` | JDK | 5 s — service default [`helix.http.*`: Duration, bare number = ms] | 30 s — service default [`helix.http.*`: Duration, bare number = ms] |
 | `counterparty.origination` | counterparty-service | `com/helix/counterparty/client/DealClient.java` | JDK | 5 s — service default [`helix.http.*`: Duration, bare number = ms] | 30 s — service default [`helix.http.*`: Duration, bare number = ms] |
 | `counterparty.origination-external-data` | counterparty-service | `com/helix/counterparty/extdata/OriginationExternalDataClient.java` | URL_CONNECTION | 2 s — client default [code] | 5 s — client default [code] |
+| `counterparty.portfolio` | counterparty-service | `com/helix/counterparty/client/PortfolioClient.java` | JDK | 5 s — service default [`helix.http.*`: Duration, bare number = ms] | 30 s — service default [`helix.http.*`: Duration, bare number = ms] |
 | `counterparty.privacy-peer` | counterparty-service | `com/helix/counterparty/client/DataProtectionPeers.java` | URL_CONNECTION | 3 s — client default [code] | 60 s — client default [code] |
 | `counterparty.source-feed-fetcher` | counterparty-service | `com/helix/counterparty/service/SourceFeedFetcher.java` | JDK | 5 s — service default [`helix.http.*`: Duration, bare number = ms] | 30 s — service default [`helix.http.*`: Duration, bare number = ms] |
 | `decision.ai-telemetry.<k>` | decision-service | `com/helix/decision/service/AiTelemetryService.java` | JDK | 3 s — client default [code] | 20 s — client default [code] |

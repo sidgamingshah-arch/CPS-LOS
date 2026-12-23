@@ -371,6 +371,22 @@ unapproved stub provider): `SCREENING_RT` (global), `BH_CR_REGISTRY`, `BH_CREDIT
   record id, provider, licence, provider reference, fetched-at, evidence sha256, mapping version). Only a NEW `POST /rate`
   reads; an existing rating never moves (`e2e_bahrain_pack`). Suites: `e2e_data_sources_config`, `e2e_bahrain_pack`.
 
+#### 2d-P. Person screening and eKYC (Theme P)
+
+A person (an individual on the register, `docs/INDIVIDUALS.md`) reaches a provider only through the hub, on a
+counterparty the person holds an active role on, as a named person holding `external-data-fetch`. Two kinds of call:
+
+| Call | Domain | Sent | Landed |
+|---|---|---|---|
+| Online ID&V `POST /counterparty/api/individuals/{ref}/idv/online` | the FACTS domain the individuals policy maps the person's ID type to (`onlineChecks`; CPR → `BH_EKYC` as seeded) | the clear ID as the request's identifier, nothing else of the person | a FACTS record; the check is PENDING_REVIEW for a second person on a match |
+| Per-person screening `POST /counterparty/api/individuals/{ref}/screening` | the SCREENING domain the policy's `screening` block names (`SCREENING_RT_PERSON` seeded, unapproved stub provider) | the name (and nationality); never the date of birth or the ID | hits OPEN on the counterparty's screening list, tagged with the hub record |
+
+Both are attributed to the call: an answer the hub did not land for this call (or a repeat of the person's current
+record) is refused 409 and nothing is recorded. A request identifier is never served from a stored record. Every hub
+rule holds unchanged: an approved provider, the DATA egress channel, quota, evidence in the DMS before parsing,
+routing fallback on an outage, and a 4xx stopping the chain. A new ID type's online check is four maker-checker
+records and no code (`docs/INDIVIDUALS.md` §10, `e2e_individuals_ekyc_config`).
+
 ### 2e. A sales channel's application → origination / counterparty / decision (Theme I + H.7, W3 lane a)
 
 A bank's online journey, a partner or an API consumer delivers a loan application through ONE canonical connector.

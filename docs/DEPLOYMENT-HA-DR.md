@@ -138,6 +138,7 @@ answer **409**, never 500 (`GlobalExceptionHandler`, matched on SQLSTATE only, s
 | one active role per (person, counterparty, role, application) | Theme P `IndividualService.link` / `endRole` | `KeyedLock` `individual-role` + partial unique `uq_individual_role_active` `WHERE ended_at IS NULL` on both lines | a duplicate active link 409 (`e2e_individuals`) |
 | an ID&V check is recorded / decided against the identity it was taken on | Theme P `IndividualIdvService` (manual, online, verify / reject) | `KeyedLock` `individual-idv` `<person ref>` first in the write transaction; the fingerprint re-read under it (STALE 409); the online call runs OUTSIDE the transaction | a correction during the call is STALE, nothing recorded |
 | a candidate named elsewhere (profile key person / PROMOTER holder / PERSON UBO node / deal guarantor) is absorbed, dismissed or reopened at most once per decision | Theme P week 4 `IndividualAbsorptionService` | `KeyedLock.lockAll` `individual-absorption` `<counterparty id>|<kind>|<source key>` + `individual-role` (absorb only) first in the write transaction; the candidate re-read under it (the deal book read before, OUTSIDE it); the latest decision row decides | twenty parallel absorbs: one link, 19 × 409; a dismiss racing an absorb leaves one decision |
+| a person's screening is recorded against the identity it was asked on | Theme P week 4 `IndividualScreeningService.screen` | `KeyedLock` `individual-screening` `<person ref>` first in the write transaction; the identity fingerprint re-read under it (STALE 409); the hub call runs OUTSIDE the transaction | a correction during the call is STALE, nothing recorded |
 | a decision-memory entry is upserted by its key | F2 `DecisionMemoryIndexer` | `KeyedLock` per entry key (`idx_dm_entry_key` was unique already: the loser waits instead of a 409) | — |
 | a value-chain lead is proposed once per (source, relation, name) | F4 `OpportunityService` | the duplicate check repeated inside the write transaction under a per-source `KeyedLock` (it ran before the transaction: a race on SQLite too, now closed on both) | — |
 | a conditional sign-off / acceptance | `markAccepted`, `markSignedOff` | already atomic (`UPDATE … WHERE … IS NULL`): safe as is | — |
@@ -206,6 +207,7 @@ second decision gets today. On SQLite the lock is a no-op and nothing changes:
 | F3 company-narrative review | `CompanyIntelService.review` | `company-intel-narrative` |
 | F4 value-chain lead decision, conversion, opportunity action | `OpportunityService` | `value-chain-lead-decision`, `opportunity-action`, `opportunity` |
 | Theme P week 4 candidate absorb / dismiss / reopen | `IndividualAbsorptionService` | `individual-absorption`, `individual-role` |
+| Theme P week 4 person screening | `IndividualScreeningService` | `individual-screening` |
 | FX proposal approve / reject | limit `FxService` | `fx-proposal`, then the table lock `fx-table` |
 
 `e2e_postgres_profile` races two committee approvers on one PENDING concession (one 200, one 409, one decision event).
@@ -276,6 +278,7 @@ Run the drill quarterly; record the time from crash to the first successful writ
 | SLA sweep | workflow | cron `0 */5 * * * *` | SAFE: `runIfFree` `workflow.sla-sweep` |
 | auto-movement sweep | workflow | cron `0 */5 * * * *` | SAFE: `runIfFree` `workflow.auto-movement-sweep` |
 | report schedule sweep (Theme M) | portfolio | cron `0 41 * * * *` (`helix.reports.schedule-sweep.cron`; `helix.reports.schedule-sweep.enabled`) | SAFE: `ScheduledSweepRunner` (`ClusterLock.runIfFree` `portfolio.report-schedule-sweep`) and, per send, the `report-schedule` KeyedLock + unique index above |
+| individual ID-expiry sweep (Theme P week 4) | counterparty | cron `0 23 4 * * *` (`helix.counterparty.individuals.id-expiry-sweep.cron`); OFF in effect until the policy's `idExpiryReminders` block is set | SAFE: `ScheduledSweepRunner` (`ClusterLock.runIfFree` `counterparty-service.individual-id-expiry-sweep`) and the notice row's unique `event\|subject\|dedupe` key |
 | RATING_PD_MAP coverage scan | risk | once at startup | SAFE: read-only; each instance reports its own scan |
 | PD calibration / DoA matrix health | config | once at startup | SAFE: read-only warnings |
 | seeders and backfills | config, counterparty | at startup | SAFE: `StartupSerialiser` (`<service>.startup`) |

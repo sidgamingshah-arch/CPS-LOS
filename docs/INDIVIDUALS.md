@@ -267,6 +267,28 @@ How a rule is enforced:
   *Register person* disabled while a field the policy requires is blank, naming it.
 - Full name, ID type and the national ID stay required by the service's own rule. A policy cannot hide them.
 
+## 10. The eKYC pattern: a new ID type's online check is configuration (week 4)
+
+The online ID&V path holds no ID type, country or provider in code. A bank adds an online check for another ID type
+with four maker-checker records and no release:
+
+1. **`EXTERNAL_DATA_DOMAIN / <CODE>`** with `landingConnector: FACTS`, the identifier as an `identifierTypes` entry
+   with `source: REQUEST` (its governed `pattern`), the match fact (and, optionally, an expiry fact), the D3 evidence
+   rule, and `jurisdictions` only if the source is country-bound.
+2. **`EXTERNAL_DATA_PROVIDER / <CODE>`**, one per provider: approved, a licence reference, coverage, the exact host,
+   quota and cost. The host must also be on the DATA egress channel.
+3. **`EXTERNAL_DATA_ROUTING / <domain>`**: the order the providers are tried in. A provider that is unavailable or
+   answers unusably passes the call to the next one. A 4xx stops the chain: the subject was refused, so it is not
+   sent on.
+4. **`INDIVIDUAL_IDENTITY_POLICY / DEFAULT`**: one more `onlineChecks` entry `{idType, domain, identifierKey,
+   matchFact, matchValues, expiryFact?}`. Config's validator refuses (400) a domain that is not FACTS or does not
+   declare the identifier as a REQUEST identifier.
+
+Every rule of the shipped CPR check holds unchanged. The match is PENDING_REVIEW for a second person. The check
+counts only when the hub landed a record for this call. The clear number leaves only as the request's identifier and
+is never served from a stored record. `scripts/e2e_individuals_ekyc_config.py` proves the pattern with a suite-only
+passport domain and two providers. It found no CPR-only assumption, so no code changed.
+
 ## 11. The running-bank procedure (week 4)
 
 A deployment that was running before Theme P holds the seeded records it was installed with. The seeds are
@@ -305,6 +327,69 @@ After the four steps every record equals the fresh-install payload. `scripts/e2e
 The KYC sign-off gate (§7) is never switched on by this procedure. It is the bank's own decision, made as a separate
 version of the individuals policy.
 
+## 12. Per-person screening (week 4)
+
+A person is screened on ONE counterparty they hold an active role on, through the SCREENING domain the policy's
+`screening` block names: `{domain, nameKey, nationalityKey?, validForDays, requireScreening? (on a gate entry)}`. Shipped
+absent, so nothing is screened per person until a bank authors it. The seeded `SCREENING_RT_PERSON` domain has an
+unapproved stub provider.
+
+- `POST /counterparty/api/individuals/{ref}/screening {counterpartyId}`: a person holding `individual-maintain` (the hub
+  also needs `external-data-fetch`). The name and nationality are sent; the date of birth and the ID never are.
+- The call runs outside any transaction. The answer counts only when it is attributable to this call (the hub LANDED a
+  record from this call, or repeated the person's current record for the same subject). Otherwise it is 409
+  `INDIVIDUAL_SCREENING_UNATTRIBUTABLE` and nothing is recorded.
+- The write takes `KeyedLock("individual-screening", ref)` first and re-checks the identity. A correction during the
+  call is 409 STALE.
+- Hits land OPEN on the counterparty's own screening list, tagged with the hub record. A named person disposes of them
+  there, as for any screening hit.
+- `GET …/screening?counterpartyId=` derives the state on that counterparty: NONE, CLEAR, MATCH_OPEN, MATCH_EXIT,
+  DISPOSED, STALE (the identity changed since) or EXPIRED (older than `validForDays`). An open hit outranks STALE and
+  EXPIRED.
+- A KYC gate entry with `requireScreening: true` blocks the sign-off unless the person's state is CLEAR or DISPOSED.
+- Rows are `individual_screenings` (V109.301), declared to G3 as `INDIVIDUAL_SCREENINGS`.
+
+Nothing here writes a KYC status, the counterparty master or the person (`e2e_individuals_screening`).
+
+## 13. ID-expiry reminders (week 4)
+
+The `individual-id-expiry-sweep` (counterparty, cron `helix.counterparty.individuals.id-expiry-sweep.cron`, default
+04:23 daily, `ScheduledSweepRunner`) reads the policy's `idExpiryReminders {daysBefore}` block (1 to 365). The block
+is absent as shipped: the run reports NOT_CONFIGURED and records nothing. With it:
+
+- one `INDIVIDUAL_ID_EXPIRING` notice per person per live counterparty when the ID expires within `daysBefore` days,
+  and one `INDIVIDUAL_ID_EXPIRED` once it has expired. A person with several roles on one counterparty gets one notice;
+  a CLOSED, DROPPED or DISCARDED counterparty gets none, and neither does an anonymised person;
+- the notice goes to the counterparty's RM of record (and the `NOTIFICATION_ROUTE` roles, COMPLIANCE as seeded). Its
+  vars are the reference, the role text, the ID type, the MASKED ID, the state, `daysBefore` and the counterparty's
+  reference and name. The expiry date is never sent;
+- the dedupe key is `id-expiry:<ref>:<counterparty>:<keyed digest of the expiry>:<state>`, so a run repeated holds
+  one notice, and a corrected expiry is a new notice;
+- the policy unreadable or invalid fails the run (outcome FAILED, `SCHEDULED_SWEEP_FAILED`), never a silent skip.
+
+The sweep moves no status and no row; `POST /counterparty/api/sweeps/individual-id-expiry-sweep/run-now` is a named
+person's act (`e2e_individuals_exposure_expiry`).
+
+## 14. A person's connected exposure (week 4)
+
+`GET /counterparty/api/individuals/{ref}/exposure?reportingCurrency=`: a person holding `individual-exposure-read`
+(CREDIT_OFFICER, CREDIT_HEAD, RM_HEAD, CRO, COMPLIANCE). Counterparty-service groups the person's active roles:
+
+- **GUARANTOR**: a guarantee scoped to an application reads that application; one on the whole relationship reads
+  the counterparty's book;
+- **CONNECTED**: UBO and KEY_PERSON roles read their counterparties' books.
+
+It sends the groups to portfolio's SERVICE-only `POST /portfolio/api/portfolio/exposures/connected` (callers
+`helix.portfolio.connected-exposure.callers`, default `system.counterparty-service`; on `ApiClientScopes.INTERNAL_ONLY`,
+method by method, so GET portfolio scopes stay grantable). Portfolio counts each ACTIVE exposure once per group and
+states each group in ONE currency with a basis (`BookMoney`). The figure is the EAD of the exposures the person is
+connected to, NOT the guarantee's own amount, and the groups are never added (an exposure can be in both).
+
+A person with no active role is answered with no groups and no portfolio call. Portfolio unreadable is 502
+`INDIVIDUAL_EXPOSURE_UNAVAILABLE`, never an empty exposure. Every read is audited `INDIVIDUAL_EXPOSURE_READ`. Nothing
+is written to portfolio. The People tab shows it as the *Connected exposure* card.
+
 Suites: `scripts/e2e_individuals.py`, `scripts/e2e_individuals_privacy.py`, `scripts/e2e_individuals_lifecycle.py`,
+`scripts/e2e_individuals_screening.py`, `scripts/e2e_individuals_exposure_expiry.py`, `scripts/e2e_individuals_ekyc_config.py`,
 `frontend/e2e/individuals_ui.mjs`, `frontend/e2e/individuals_lifecycle_ui.mjs` (live stack), and the stack-free `frontend/e2e/stackfree_individuals.mjs` (`npm run e2e:stackfree:individuals` in
 `frontend/`: a private Vite on an OS-assigned port and a fake gateway, no Helix service).
