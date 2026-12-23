@@ -112,10 +112,12 @@ public class RestructureLinkService {
         Map<String, Object> out;
         try {
             out = tx.execute(st -> {
-                keyedLock.lock(LOCK, closesRef + "/" + closesFac);
+                // The taken-out facility's key, and the take-out facility's (a facility removal takes it too), in one call.
+                keyedLock.lockAll(LOCK, List.of(closesRef + "/" + closesFac, takeOutKey(ref, facilityRef)));
                 FacilityRestructureLink held = links.findFirstByClosesApplicationReferenceAndClosesFacilityRefAndStatus(
                         closesRef, closesFac, ACTIVE).orElse(null);
                 if (held != null) throw alreadyLinked(closesRef, closesFac, held);
+                requireFacility(app, facilityRef);
                 FacilityRestructureLink l = new FacilityRestructureLink();
                 l.setApplicationReference(ref);
                 l.setFacilityRef(facilityRef);
@@ -211,6 +213,11 @@ public class RestructureLinkService {
     private LoanApplication application(String ref) {
         return applications.findByReference(ref == null ? "" : ref.strip())
                 .orElseThrow(() -> ApiException.notFound("No application: " + ref));
+    }
+
+    /** The lock key of a take-out facility: a link create and that facility's removal serialise on it. */
+    public static String takeOutKey(String applicationReference, String facilityRef) {
+        return "takeout/" + applicationReference + "/" + (facilityRef == null ? null : facilityRef.strip());
     }
 
     private void requireFacility(LoanApplication app, String facilityRef) {

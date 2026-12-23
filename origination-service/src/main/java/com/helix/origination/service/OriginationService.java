@@ -3151,8 +3151,24 @@ public class OriginationService {
     /** Removes a non-primary facility. Honours the structure lock ({@link #assertStructureLockOpen}). */
     public void removeFacility(Long facilityId, String actor) {
         assertStructureLockOpen(facilityApplicationId(facilityId));
-        tx.executeWithoutResult(s -> removeFacilityUnderLock(facilityId, actor));
+        // Theme Q A5: the take-out key, read OUTSIDE the write transaction (the entity is re-read under the lock).
+        ProposedFacility probe = facilities.findById(facilityId)
+                .orElseThrow(() -> ApiException.notFound("No facility: " + facilityId));
+        String appRef = applications.findById(probe.getApplicationId()).map(LoanApplication::getReference).orElse(null);
+        String facRef = probe.getReference();
+        tx.executeWithoutResult(s -> {
+            if (appRef != null && facRef != null) {
+                restructureLocks.lock(RestructureLinkService.LOCK, RestructureLinkService.takeOutKey(appRef, facRef));
+            }
+            removeFacilityUnderLock(facilityId, appRef, actor);
+        });
     }
+
+    /** Theme Q A5: restructure links (a facility an ACTIVE link names is never removed). */
+    @Autowired
+    private com.helix.origination.repo.FacilityRestructureLinkRepository restructureLinks;
+    @Autowired
+    private com.helix.common.db.KeyedLock restructureLocks;
 
     /** The owning application of a facility — a short read OUTSIDE any write transaction. */
     private Long facilityApplicationId(Long facilityId) {
@@ -3160,12 +3176,18 @@ public class OriginationService {
                 .orElseThrow(() -> ApiException.notFound("No facility: " + facilityId)).getApplicationId();
     }
 
-    private void removeFacilityUnderLock(Long facilityId, String actor) {
+    private void removeFacilityUnderLock(Long facilityId, String appRef, String actor) {
         ProposedFacility f = facilities.findById(facilityId)
                 .orElseThrow(() -> ApiException.notFound("No facility: " + facilityId));
         assertStructureEditable(f.getApplicationId());
         if (f.isPrimary()) {
             throw ApiException.badRequest("Cannot remove the primary facility");
+        }
+        List<Long> linked = appRef == null || f.getReference() == null ? List.of()
+                : restructureLinks.activeNaming(appRef, f.getReference());
+        if (!linked.isEmpty()) {
+            throw ApiException.conflict("RESTRUCTURE_LINKED_FACILITY: facility " + f.getReference() + " on " + appRef
+                    + " is named by ACTIVE restructure link #" + linked.get(0) + "; withdraw the link first");
         }
         facilities.delete(f);
         audit.human(actor, "FACILITY_REMOVED", "ProposedFacility", String.valueOf(facilityId),
