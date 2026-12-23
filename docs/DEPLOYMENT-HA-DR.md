@@ -130,6 +130,10 @@ answer **409**, never 500 (`GlobalExceptionHandler`, matched on SQLSTATE only, s
 | version lines (`max + 1`) and one ACTIVE version per line | rule packs (draft, import, sign-off, preview ack), master records (submit, approve, reject), credit proposals, CPT, document versions, IM (`imRef`), escrow budget lines, AI CAM narrative versions | `KeyedLock` per line; `idx_im_ref`, `ux_docver_chain_version` | 10 parallel submits: versions 1..10 |
 | one workflow instance, one exposure per deal | `WorkflowEngine.materialiseWith`, `PortfolioService.register` | `KeyedLock` per deal (the unique `application_reference` existed — the lock makes the loser read the winner, 200 not 409) | 10 + 10 parallel: one row each |
 | CAD complete / limit release once per case | `CadService` | `KeyedLock` per case before the in-transaction re-check | — |
+| one open closure per facility; nothing amends, draws on or repays a closed / closing one (Theme Q) | `FacilityClosureService`, `FacilityServicingState.requireOpen` | `facility-servicing` (`<ref>/<facility>`) first in the closure's and each guarded act's transaction; the closure request re-checks the local facts under it | `ux_facility_closure_open` |
+| one ACTIVE repayment schedule version per facility (Theme Q) | `ServicingScheduleService` | `facility-servicing` before the version read; the superseded version is saved and flushed first | `ux_repayment_schedule_active`, `ux_repayment_schedule_version` |
+| one open limit cancellation per line, executed once (Theme Q) | limit `LimitCancellationService` | ONE `lockAll`: the facility's tree, its obligor, the cancellation / closure ref and, on execution, every RELEASE_RESERVE ref and line key of the subtree | `ux_limit_cancel_open`, `ux_limit_cancel_source` |
+| one ACTIVE restructure link (Theme Q A5, not built this week) | — | — | — |
 | a reference names one record | `References` (random), artifact / escrow / GCF / execution / perfection / annexure / query refs | random 6-8 characters; the declared uniques made physical (G1 indexes); counterparty / deal references were unique already | — |
 | one limit per country / country × department | `CountryAndFiService` upsert | `limit-cap` `COUNTRY/<ISO>` (the key through `CountryKeys.normalise`, as the row) + `idx_country` / `idx_dept` | ' sg ' / 'sg-mas' name the SG cap (`e2e_limit_ledger_partition`) |
 | seeders insert once | config seeders, counterparty backfill | `StartupSerialiser`: the runners of a service run on one instance at a time | two config instances booted at once seed once [9] |
@@ -196,6 +200,8 @@ second decision gets today. On SQLite the lock is a no-op and nothing changes:
 | document confirm-lock, withdraw, add / remove / edit clause | `DocGenService` | `generated-document` (a clause edit never lands on a document confirmed meanwhile) |
 | commentary review / edit | `CommentaryService` | `proposal-commentary` |
 | collections transitions; one OPEN case per facility | `CollectionsService` | `collections-case`; `collections-facility` before the existing-case read |
+| schedule of record propose / confirm / reject; facility closure request / approve / reject (Theme Q) | `ServicingScheduleService`, `FacilityClosureService` | `facility-servicing` |
+| limit cancellation request / approve / reject, the facility-closure door (Theme Q) | limit `LimitCancellationService` | the ledger partition keys (`LimitLedgerLocks`) in one `lockAll` |
 | noting submit / approve / CAD-authorise / reject / reverse / withdraw | `NotingService` | `noting` |
 | monitoring-artifact transitions | portfolio `MonitoringArtifactService` | `monitoring-artifact` |
 | CAP close | portfolio `CorrectiveActionService.close` | `cap-close` |

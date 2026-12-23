@@ -100,7 +100,8 @@ export function RepaymentSimulator({ dealRef, facilities }: {
     }
   };
 
-  const s = result?.schedule;
+  // The simulator answers flat: the schedule's rows and totals sit beside its label and inputs.
+  const s = result && Array.isArray(result.rows) ? result : null;
   const ccy = String(s?.currency ?? "");
   const inputs = Object.entries((result?.inputs ?? {}) as Record<string, any>);
 
