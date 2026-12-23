@@ -104,6 +104,7 @@ public class RulePackSeeder implements CommandLineRunner {
         pack("rbi_scorecard_v1", "SCORECARD", "IN-RBI", scorecard());
         pack("rbi_lgd_foundation", "LGD_MAP", "IN-RBI", lgdMap());
         pack("ind_as_109_sicr_v2", "PROVISIONING", "IN-RBI", provisioningIn());
+        unsignedPack("rbi_npa_staging_v1", "NPA_STAGING", "IN-RBI", npaStagingIn());
         pack("rbi_doa_matrix", "DOA_MATRIX", "IN-RBI", doaMatrix(50_000_000d, 250_000_000d, 1_000_000_000d));
         draftPack("rbi_doa_matrix_v2", "DOA_MATRIX", "IN-RBI",
                 governedDoaMatrix(doaMatrix(50_000_000d, 250_000_000d, 1_000_000_000d), "INR"));
@@ -138,6 +139,7 @@ public class RulePackSeeder implements CommandLineRunner {
         pack("cbuae_scorecard", "SCORECARD", "AE-CBUAE", scorecard());
         pack("cbuae_lgd", "LGD_MAP", "AE-CBUAE", lgdMap());
         pack("ifrs_9_sicr_v1", "PROVISIONING", "AE-CBUAE", provisioningAe());
+        unsignedPack("cbuae_npa_staging_v1", "NPA_STAGING", "AE-CBUAE", npaStagingAe());
         pack("cbuae_doa_matrix", "DOA_MATRIX", "AE-CBUAE", doaMatrix(20_000_000d, 100_000_000d, 500_000_000d));
         draftPack("cbuae_doa_matrix_v2", "DOA_MATRIX", "AE-CBUAE",
                 governedDoaMatrix(doaMatrix(20_000_000d, 100_000_000d, 500_000_000d), "AED"));
@@ -177,6 +179,7 @@ public class RulePackSeeder implements CommandLineRunner {
         unsignedPack("cbb_scorecard_illustrative", "SCORECARD", BH, scorecard());
         unsignedPack("cbb_lgd_illustrative", "LGD_MAP", BH, lgdMap());
         unsignedPack("cbb_ifrs_9_sicr_illustrative", "PROVISIONING", BH, provisioningAe());
+        unsignedPack("cbb_npa_staging_illustrative", "NPA_STAGING", BH, npaStagingAe());
         // BHD tiers (about a tenth of the AED ladder at the shipped rates), declared currency and committee quorums.
         unsignedPack("cbb_doa_matrix_illustrative", "DOA_MATRIX", BH,
                 governedDoaMatrix(doaMatrix(2_000_000d, 10_000_000d, 50_000_000d), "BHD"));
@@ -539,6 +542,20 @@ public class RulePackSeeder implements CommandLineRunner {
                 "irac_provision_rates", Map.of(),
                 "reported_provision_policy", "ecl"
         );
+    }
+
+    /**
+     * Theme Q (Q3): the NPA_STAGING pack (helix-common {@code NpaStagingSchema}) holding the SHIPPED values the ECL
+     * engine reads today from {@link #provisioningIn()} and its own literals. Seeded UNSIGNED and INACTIVE: nothing
+     * moves until two people sign it.
+     */
+    private Map<String, Object> npaStagingIn() {
+        return com.helix.common.provisioning.NpaStagingSchema.shipped(true, 12);
+    }
+
+    /** As {@link #npaStagingIn()}, for an IFRS 9 regime: the engine's code defaults, SMA off, no restructure hold. */
+    private Map<String, Object> npaStagingAe() {
+        return com.helix.common.provisioning.NpaStagingSchema.shipped(false, 0);
     }
 
     /** Group-grade rollup method (D10): exposure-weighted average notch on the AAA..D ladder. */

@@ -97,6 +97,12 @@ public class PortfolioController {
         return portfolio.latestEcl(reference);
     }
 
+    /** Theme Q (Q3): every saved ECL run of the exposure, newest first, each with the staging rules it pinned. */
+    @GetMapping("/exposures/{reference}/ecl/history")
+    public java.util.List<EclResult> eclHistory(@PathVariable String reference) {
+        return portfolio.eclHistory(reference);
+    }
+
     // ---- drawing power (working-capital DP monitoring, advisory) ----
 
     @PostMapping("/exposures/{reference}/drawing-power")

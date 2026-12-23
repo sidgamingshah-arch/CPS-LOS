@@ -76,10 +76,13 @@ public class PortfolioDashboardService {
 
         Map<String, EclResult> ecl = new LinkedHashMap<>();
         Map<String, com.helix.portfolio.client.PortfolioUpstreamClient.RulePackDto> packs = new HashMap<>();   // one pack read per jurisdiction
+        Map<String, StagingRules> staging = new HashMap<>();   // Theme Q (Q3): one staging read per jurisdiction
         for (ExposureRecord e : book) {
             com.helix.portfolio.client.PortfolioUpstreamClient.RulePackDto pack = packs.computeIfAbsent(String.valueOf(e.getJurisdiction()),
                     j -> portfolio.provisioningPack(e.getJurisdiction()));
-            ecl.put(e.getApplicationReference(), portfolio.eclPreview(e, pack));
+            StagingRules st = staging.computeIfAbsent(String.valueOf(e.getJurisdiction()),
+                    j -> portfolio.stagingRules(e.getJurisdiction()));
+            ecl.put(e.getApplicationReference(), portfolio.eclPreview(e, pack, st));
         }
 
         Map<String, Object> out = new LinkedHashMap<>();

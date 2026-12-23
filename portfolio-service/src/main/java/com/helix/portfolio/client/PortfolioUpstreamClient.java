@@ -205,6 +205,30 @@ public class PortfolioUpstreamClient {
         }
     }
 
+    /**
+     * Theme Q (Q3): how config answered for a jurisdiction's NPA_STAGING pack. Unlike {@link #pack}, the three cases
+     * are told apart: {@code NONE} (a 404: no pack in force), {@code FOUND} (the pack, still to be checked against the
+     * schema by the caller) and {@code UNREADABLE} (any other failure, with its reason).
+     */
+    public record StagingPackRead(String outcome, RulePackDto pack, String reason) {
+    }
+
+    public StagingPackRead stagingPack(String jurisdiction) {
+        try {
+            RulePackDto p = config.get().uri(uri -> uri.path("/api/rulepacks")
+                            .queryParam("jurisdiction", jurisdiction).queryParam("type", "NPA_STAGING").build())
+                    .retrieve().body(RulePackDto.class);
+            if (p == null) return new StagingPackRead("UNREADABLE", null, "config-service answered with no body");
+            return new StagingPackRead("FOUND", p, null);
+        } catch (org.springframework.web.client.HttpClientErrorException.NotFound nf) {
+            return new StagingPackRead("NONE", null, null);
+        } catch (Exception e) {
+            log.warn("config-service unreachable for NPA_STAGING/{}; staging on the PROVISIONING keys ({})",
+                    jurisdiction, UpstreamErrors.reason(e));
+            return new StagingPackRead("UNREADABLE", null, UpstreamErrors.reason(e));
+        }
+    }
+
     public CreditInputsDto creditInputs(String reference) {
         try {
             return origination.get().uri("/api/applications/{ref}/credit-inputs", reference)

@@ -248,6 +248,16 @@ public class ConfigService {
             extra.put("mode", String.valueOf(payload.get("mode")).toUpperCase());
             extra.put("illustrative", Boolean.TRUE.equals(payload.get("illustrative")));
         }
+        if (com.helix.common.provisioning.NpaStagingSchema.isNpaStaging(type)) {
+            // Theme Q (Q3): the ECL engine stages, classifies and bands every exposure under this pack, so a draft
+            // it could not read (a missing key, an off-scale grade, a broken ordering) is refused, listing all.
+            List<String> problems = com.helix.common.provisioning.NpaStagingSchema.problems(payload);
+            if (!problems.isEmpty()) {
+                throw ApiException.badRequest("NPA_STAGING draft refused — %d problem(s): %s".formatted(
+                        problems.size(), String.join("; ", problems)));
+            }
+            extra.put("npaStagingValidated", true);
+        }
         if ("WORKFLOW_DEFINITION".equalsIgnoreCase(type)) {
             // Theme K: a stage `when` is a CLOSED deal selector (a typo would keep the stage for every deal).
             List<String> problems = stageWhenProblems(payload);
@@ -678,6 +688,13 @@ public class ConfigService {
                 out.add(new Refusal(409, "AUTO_DECISION_POLICY sign-off refused — the draft does not pass the "
                         + "automated-decision validator — %d problem(s): %s".formatted(problems.size(),
                         String.join("; ", problems))));
+            }
+        }
+        if (com.helix.common.provisioning.NpaStagingSchema.isNpaStaging(pack.getType())) {
+            List<String> problems = com.helix.common.provisioning.NpaStagingSchema.problems(pack.getPayload());
+            if (!problems.isEmpty()) {
+                out.add(new Refusal(409, "NPA_STAGING sign-off refused — the draft does not pass the NPA staging "
+                        + "schema — %d problem(s): %s".formatted(problems.size(), String.join("; ", problems))));
             }
         }
         if ("WORKFLOW_DEFINITION".equalsIgnoreCase(pack.getType())) {
