@@ -2,6 +2,7 @@
 
 **A reference measurement on this host, not a production capacity claim.**
 
+- Source tree: commit `eebc5778` (stated after the run; this report predates the suite's own source-tree line). Changed after it, so not in the measured JVMs: `cbf64d2e` added the cache bus's resync after the first LISTEN, its periodic `SELECT 1` probe and the S3 task-role refresh back-off; the week-4 review fixes then made the resync expire each cache instead of dropping it and reset the reconnect back-off only after a probe answers, put the S3 credentials client on a no-proxy transport with a 2 s failure window and a margin re-poll, and made the module guard exit at once on a lock error that is not contention. On this run's path (PostgreSQL, the bus on, the filesystem DMS) only the bus changes apply: one resync per LISTEN and one `SELECT 1` per instance every 15 s. The figures below were not re-measured.
 - Host: vm · Linux-6.18.44-fc-v5705-x86_64-with-glibc2.39 · 4 CPUs
 - JVM: openjdk version "21.0.13.1" 2026-11-17 · flags `-Xms1g -Xmx1g`
 - PostgreSQL: 16.16 (Ubuntu 16.16-0ubuntu0.24.04.1) (private cluster; durability for the measurement: fsync = on, synchronous_commit = on, full_page_writes = on)
