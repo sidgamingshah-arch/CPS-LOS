@@ -678,6 +678,7 @@
     {"kind": "pack", "jurisdiction": "IN-RBI", "type": "EXPOSURE_LIMITS", "code": "rbi_large_exposure_framework", "reason": "the IN-RBI rule packs, dual-signed by the seed signers: the shipped in-force regime"},
     {"kind": "pack", "jurisdiction": "IN-RBI", "type": "GROUP_GRADE", "code": "rbi_group_grade", "reason": "the IN-RBI rule packs, dual-signed by the seed signers: the shipped in-force regime"},
     {"kind": "pack", "jurisdiction": "IN-RBI", "type": "LGD_MAP", "code": "rbi_lgd_foundation", "reason": "the IN-RBI rule packs, dual-signed by the seed signers: the shipped in-force regime"},
+    {"kind": "pack", "jurisdiction": "IN-RBI", "type": "PRICING", "code": "rbi_pricing_v1", "reason": "the IN-RBI rule packs, dual-signed by the seed signers: the shipped in-force regime"},
     {"kind": "pack", "jurisdiction": "IN-RBI", "type": "PROVISIONING", "code": "ind_as_109_sicr_v2", "reason": "the IN-RBI rule packs, dual-signed by the seed signers: the shipped in-force regime"},
     {"kind": "pack", "jurisdiction": "IN-RBI", "type": "RATING_PD_MAP", "code": "rbi_rating_pd_v3", "reason": "the IN-RBI rule packs, dual-signed by the seed signers: the shipped in-force regime"},
     {"kind": "pack", "jurisdiction": "IN-RBI", "type": "SCORECARD", "code": "rbi_scorecard_v1", "reason": "the IN-RBI rule packs, dual-signed by the seed signers: the shipped in-force regime"},
