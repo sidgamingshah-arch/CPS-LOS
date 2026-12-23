@@ -18,6 +18,7 @@ import { sameActor } from "../authz";
 import { PolicyField, policyMissing, useFormPolicy } from "../policy-field";
 import IndividualCandidates from "./IndividualCandidates";
 import IndividualScreening from "./IndividualScreening";
+import IndividualExposureCard from "./IndividualExposureCard";
 import KycPeopleReadinessCard, { useKycPeopleReadiness } from "./KycPeopleReadiness";
 import {
   Button, Card, CodeSelect, DataTable, DatePicker, DegradedNotice, DeterministicBadge, Field, Fold, GateButton, HumanBadge, KeyValue,
@@ -330,6 +331,7 @@ export default function IndividualsPanel({ cpId }: { cpId: number }) {
       {/* keyed by person: another person's card starts empty (no file, kind, stored document or refusal carried over) */}
       {selected && <IdvHistory key={selected.individualRef ?? selected.reference} cpId={cpId} person={selected} policy={policy} onChange={changed} />}
       {selected && <IndividualScreening key={`scr-${selected.individualRef ?? selected.reference}`} cpId={cpId} person={selected} policy={policy} onChange={changed} />}
+      {selected && <IndividualExposureCard key={`exp-${selected.individualRef ?? selected.reference}`} person={selected} />}
     </div>
   );
 }

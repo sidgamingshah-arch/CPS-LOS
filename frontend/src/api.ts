@@ -875,6 +875,9 @@ export const individuals = {
     call<any>(`/counterparty/api/individuals/${encodeURIComponent(ref)}/screening?counterpartyId=${cpId}`, "GET", undefined, actor),
   screen: (ref: string, cpId: number, actor: string) =>
     call<any>(`/counterparty/api/individuals/${encodeURIComponent(ref)}/screening`, "POST", { counterpartyId: cpId }, actor),
+  // Theme P week 4 (P2c): the EAD of active exposures the person is connected to, per group, never added across groups
+  exposure: (ref: string, actor: string) =>
+    call<any>(`/counterparty/api/individuals/${encodeURIComponent(ref)}/exposure`, "GET", undefined, actor),
 };
 
 // ---- E2: third-party report intelligence (origination-service) ----
