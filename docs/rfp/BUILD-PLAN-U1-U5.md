@@ -34,7 +34,7 @@ This is the final revision. It replaces the earlier plans for this client and th
 
 ### 0.2 Order (D4)
 
-**State** (fetched 2026-12-23, 19:45 UTC; run `git fetch` and check before relying on it):
+**State** (fetched 2026-12-23, 23:30 UTC; run `git fetch` and check before relying on it):
 - **PR #53 (week 4)** is open on `claude/amazing-mayer-kaCZy`, head `08ebe0d1`: the week-4 tip `aa72df5f`, then `a24265b1` (the dependency audit), two browser-suite timing fixes (`8461f064`, `9ff1f2d7`) and `08ebe0d1` (the gateway path normal form, the security-mode boot guard and the route-admin actuator pin).
 - **`product/base`, pushed at `16ad25b8`.** It is PR #53's head `08ebe0d1` plus the six relabel commits (§4.0).
 - **`client/bdb`, pushed at `9a43bd2f`.** It holds the three `client/bdb/**` commits (README, open questions, verbatim copies; tip `e5cce834`) and the forward merge of `product/base` at `16ad25b8`. Only `client/bdb/**` differs from base.
@@ -49,6 +49,10 @@ This is the final revision. It replaces the earlier plans for this client and th
 2. `client/bdb` took its copies and open questions before base rewrote anything (R3).
 3. The relabel series landed on `product/base` (§4.0). Its acceptance grep prints nothing.
 4. `product/base` was pushed, and merged forward into `client/bdb`.
+5. The plan and the seven U1 briefs landed on `product/base` at `3633ce64`, and `client/bdb/BRANCH-PLAN.md` landed on `client/bdb` with a forward merge.
+6. The six U1 lanes were launched from `3633ce64`.
+7. The full regression on the relabelled tip `3633ce64` ran alone on a fresh `HELIX_DATA_DIR` after a clean build: 241 suites, 19,267 assertions passed, 0 failed (4,356 s), and every browser suite passed. No `product/base` fix commit was needed. The count was delivered to the six U1 lane sessions.
+8. **U2 started early (owner: do not wait).** The four U2 lanes with no U1 dependency (b, c, e, f) were cut from the `product/base` commit that adds `docs/handoff/u2-brief-{common,b,c,e,f}.md` and this step (its code is identical to `3633ce64`; each lane's session prompt names the SHA) and run beside the U1 lanes. U2 lanes a and d start after U1 is integrated, with their own briefs. The integrator merges U1 first (one PR), then the four U2 lanes (one PR, together with a and d when they land, or a later PR for a and d with blocks above 459 if the week is split; `docs/handoff/u2-brief-common.md`).
 
 **Remaining, in this order:**
 1. **Commit the plan and briefs on `product/base`.** This file goes to `docs/rfp/BUILD-PLAN-U1-U5.md`, and the seven briefs to `docs/handoff/u1-brief-{common,a,b,c,d,e,f}.md`. Run the acceptance grep of §0.4 again: it must still print nothing, because `docs/rfp/**` is excluded and the briefs name no client. Push `product/base`.
@@ -382,6 +386,8 @@ The briefs are the seven files listed in §5. Lanes are ordered by dependency an
 | f | org hierarchy I: `ORG_STRUCTURE` / `ORG_UNIT`, branch on the application and counterparty, the branch reassign gate, ACTOR_ROLE `orgUnit` | config, origination, counterparty, helix-common, frontend | origination `V106.390`, counterparty `V109.390` (plus twins) | `e2e_org_hierarchy` |
 
 ### 4.2 U2: hierarchy routing, defaults, documents, India pack, charges, committees
+
+**Started early.** Lanes b, c, e and f run beside U1 from the U2 cut (§0.2 Done, step 8). Their briefs are `docs/handoff/u2-brief-{b,c,e,f}.md` under `docs/handoff/u2-brief-common.md`, and where a lane brief corrects a row below, the lane brief wins: lane b takes limit `V2.410` (an FX store-base record), lane c expects no migration, lane f leaves its workflow block unused. Lanes a and d get their briefs after U1 is integrated.
 
 **U2a and the unit-scoped reads are serialised.** The reads (U3b) start only after U2a has merged, because both edit the portfolio `reports/` readers and the decision-memory / opportunity scope code. U2a owns those files in U2. U3b consumes U2a's `OrgUnits` reader.
 
