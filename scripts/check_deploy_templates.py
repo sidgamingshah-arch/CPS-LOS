@@ -11,13 +11,16 @@ every acceptance criterion of docs/DEPLOYMENT-AWS.md against the template:
   N1-N5  network          E1-E6  entry point          D1-D7  data
   S1-S8  services         P1     pins                 R1     residency (no cross-region copy)
   L1     every resource / data type in the tree is one this lint knows, every file under deploy/aws is one it reads
-         (no override file, no *.tf.json, no block declared twice; `terraform init`'s .terraform/ is skipped)
+         (no override file, no *.tf.json, no block declared twice, no name starting with "." that Terraform would
+         ignore; `terraform init`'s .terraform/ is skipped and .terraform.lock.hcl accepted)
   L2     every criterion id in the document's tables has a check here, and every check id is in the document
 
 A criterion attribute must be a LITERAL in the template: `multi_az = var.x` fails, so an invariant can never be
-weakened through a variable. Where a criterion is an expression (an endpoint or bucket policy statement, a
-security-group rule, the rendered environment, a trust local), the lint compares it EXACTLY with what it pins,
-whitespace aside; a jsonencode policy is read statement by statement.
+weakened through a variable, and a string literal is read as Terraform decodes it (`"\u002a"` is `*`). Where a
+criterion is an expression (an endpoint, key or bucket policy statement, a security-group rule or membership, the
+rendered environment, a trust local, the container definition's keys), the lint compares it EXACTLY with what it pins,
+whitespace outside quoted strings aside; a jsonencode policy is read statement by statement, a policy document block by
+block, and the container definition as one literal object.
 
   python3 scripts/check_deploy_templates.py              # exit 0 clean, 1 with one `file:line: <id> <reason>` each
   python3 scripts/check_deploy_templates.py --selftest   # plants one failure per check id in a temporary copy
@@ -88,9 +91,18 @@ S3_ENDPOINT_STATEMENTS = {
                                    '-starport-layer-bucket/*"]'},
 }
 INTERFACE_ENDPOINT_CONDITION = '{ StringEquals = { "aws:PrincipalAccount" = data.aws_caller_identity.current.account_id } }'
+INTERFACE_ENDPOINT_STATEMENTS = {
+    "OwnAccountPrincipalsOnly": {"Effect": '"Allow"', "Principal": '"*"', "Action": '"*"', "Resource": '"*"',
+                                 "Condition": INTERFACE_ENDPOINT_CONDITION},
+}
 # N4: the locals that define the compose trust, and every security-group rule's shape: (for_each, its group, the one
 # source / destination attribute and value, the port; ip_protocol "tcp" with from_port == to_port).
 N4_LOCALS = {
+    # Every trust local, the rendered environment and every for_each read the catalogue through these two: the
+    # catalogue file is read verbatim, and local.services is its entries unchanged (no merge, no rewritten kind, calls
+    # or environment), so what the lint reasons on in services.json is what Terraform builds.
+    "catalogue": 'jsondecode(file("${path.module}/services.json"))',
+    "services": "local.catalogue.services",
     "java": '{ for k, v in local.services : k => v if v.kind == "JAVA" }',
     "modules": '{ for k, v in local.services : k => v if v.kind == "MODULE" }',
     "behind_alb": '{ for k, v in local.services : k => v if v.kind == "GATEWAY" || v.kind == "UI" }',
@@ -99,6 +111,18 @@ N4_LOCALS = {
              'callee = split(":", trimprefix(url, "http://"))[0] } } ]...)',
 }
 _SVC, _REF = "aws_security_group.service[each.key].id", "referenced_security_group_id"
+# N4: who is IN each group. A rule trusts a group, so a resource placed in a second group gains that group's reach
+# (a module task in a Java group reaches RDS 5432): each member holds exactly its own group.
+SG_MEMBERSHIP = {
+    "aws_db_instance": ("vpc_security_group_ids", "[aws_security_group.rds.id]"),
+    "aws_lb": ("security_groups", "[aws_security_group.alb.id]"),
+}
+ECS_SERVICE_GROUPS = "[aws_security_group.service[each.key].id]"
+INTERFACE_ENDPOINT_GROUPS = "[aws_security_group.endpoints.id]"
+# Each ECS service runs its own entry's task definition in its own entry's group: one service over local.replicated,
+# one over local.modules (a service keyed otherwise could run one entry's container in another entry's group).
+ECS_SERVICE_FOR_EACH = ("local.replicated", "local.modules")
+ECS_SERVICE_TASK_DEFINITION = "aws_ecs_task_definition.service[each.key].arn"
 SG_RULE_SHAPES = {
     "aws_vpc_security_group_ingress_rule": [
         ("local.edges", "aws_security_group.service[each.value.callee].id", _REF,
@@ -136,6 +160,9 @@ MOUNT_TARGET = {
     "subnet_id": "aws_subnet.private[each.value.az].id",
     "security_groups": "[aws_security_group.efs[each.value.module].id]",
 }
+# D5: the replicated services are every entry but the modules, unchanged (a module in local.replicated would run a
+# second, two-task service on its single-writer store).
+REPLICATED_LOCAL = '{ for k, v in local.services : k => v if v.kind != "MODULE" }'
 # S3: the container environment is the catalogue's environment with the closed placeholder set filled from these
 # sources, plus its calls; nothing else.
 PLACEHOLDER_SOURCES = {"{region}": "var.region", "{dms_bucket}": "local.dms_bucket",
@@ -144,23 +171,72 @@ PLACEHOLDER_SOURCES = {"{region}": "var.region", "{dms_bucket}": "local.dms_buck
                        "{private_subnet_cidrs}": 'join(",", local.private_subnet_cidrs)'}
 RENDERED_ENV_HEAD = "{ for k, v in local.services : k => merge(v.calls, { for name, value in v.environment : name => "
 RENDERED_ENV_TAIL = "}) }"
-# S8: the only wildcards in an Allow, each named: (resource type, resource name, Sid) -> the exact Action / Resource /
-# Principal it may state. A "*" resource in a key policy is the key itself; an endpoint policy grants nothing (it
-# bounds what IAM grants), and N3 pins its condition.
+# S1-S6: the container definition is ONE literal object, read key by key (a merge, a concat, a for, a second copy of a
+# key or a key the lint does not read could replace what the checks below see; Terraform keeps the LAST of two equal
+# keys). Each pinned key is compared exactly; entryPoint / command are S7's refusal.
+CONTAINER_KEYS = {"name", "image", "essential", "privileged", "readonlyRootFilesystem", "portMappings", "environment",
+                  "secrets", "linuxParameters", "healthCheck", "mountPoints", "logConfiguration"}
+CONTAINER_PINS = {
+    "image": ("S2", "var.image_digests[each.key]"),
+    "environment": ("S3", "[for name, value in local.rendered_env[each.key] : { name = name, value = value }]"),
+    "secrets": ("S3", "[for name in each.value.secrets : { name = name, valueFrom = var.secret_arns[name] }]"),
+    "privileged": ("S5", "false"),
+    "linuxParameters": ("S5", "{ initProcessEnabled = true\n capabilities = { drop = [\"ALL\"] } }"),
+    "portMappings": ("S5", '[{ name = "http"\n containerPort = each.value.port\n protocol = "tcp" }]'),
+}
+HEALTH_CHECK_KEYS = {"command", "startPeriod", "interval", "timeout", "retries"}
+# S8: the only Allow statements that may hold a wildcard, each named (resource type, resource name, Sid) and pinned
+# WHOLE (every element except the Sid, the Principal and the Condition included): a "*" resource in a key policy is the
+# key itself; an endpoint policy grants nothing (it bounds what IAM grants), and N3 pins its statements (S8 leaves an
+# endpoint's named statements to N3, so a change is reported once).
 S8_EXCEPTIONS = {
-    ("aws_kms_key", "main", "AccountAdministers"): {"Action": '"kms:*"', "Resource": '"*"'},
-    ("aws_kms_key", "main", "CloudWatchLogsEncrypts"): {"Resource": '"*"'},
-    ("aws_vpc_endpoint", "interface", "OwnAccountPrincipalsOnly"): {"Action": '"*"', "Resource": '"*"', "Principal": '"*"'},
-    ("aws_vpc_endpoint", "s3", "DocumentStoreObjects"): {"Resource": S3_ENDPOINT_STATEMENTS["DocumentStoreObjects"]["Resource"],
-                                                         "Principal": '"*"'},
-    ("aws_vpc_endpoint", "s3", "EcrImageLayers"): {"Resource": S3_ENDPOINT_STATEMENTS["EcrImageLayers"]["Resource"],
-                                                   "Principal": '"*"'},
+    ("aws_kms_key", "main", "AccountAdministers"): {
+        "Effect": '"Allow"',
+        "Principal": '{ AWS = "arn:${data.aws_partition.current.partition}:iam::'
+                     '${data.aws_caller_identity.current.account_id}:root" }',
+        "Action": '"kms:*"', "Resource": '"*"'},
+    ("aws_kms_key", "main", "CloudWatchLogsEncrypts"): {
+        "Effect": '"Allow"', "Principal": '{ Service = "logs.${var.region}.amazonaws.com" }',
+        "Action": '["kms:Encrypt", "kms:Decrypt", "kms:ReEncryptFrom", "kms:ReEncryptTo", "kms:GenerateDataKey", '
+                  '"kms:GenerateDataKeyWithoutPlaintext", "kms:DescribeKey"]',
+        "Resource": '"*"',
+        "Condition": '{ ArnLike = { "kms:EncryptionContext:aws:logs:arn" = "arn:${data.aws_partition.current.partition}'
+                     ':logs:${var.region}:${data.aws_caller_identity.current.account_id}:log-group:*" } }'},
+    ("aws_vpc_endpoint", "interface", "OwnAccountPrincipalsOnly"): INTERFACE_ENDPOINT_STATEMENTS["OwnAccountPrincipalsOnly"],
+    ("aws_vpc_endpoint", "s3", "DocumentStoreObjects"): S3_ENDPOINT_STATEMENTS["DocumentStoreObjects"],
+    ("aws_vpc_endpoint", "s3", "EcrImageLayers"): S3_ENDPOINT_STATEMENTS["EcrImageLayers"],
 }
 S8_POLICY_RESOURCES = ("aws_iam_role_policy", "aws_kms_key", "aws_s3_bucket_policy", "aws_efs_file_system_policy",
                        "aws_vpc_endpoint")
 S8_S3_OWN_PREFIX = r'\[\s*"\$\{aws_s3_bucket\.\w+\.arn\}/\$\{each\.key\}/\*"\s*\]'
 S8_LOG_STREAMS = '[for g in aws_cloudwatch_log_group.service : "${g.arn}:*"]'
 S8_SECRET_ARN_RULE = '"^arn:aws[a-z-]*:secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:[A-Za-z0-9/_+=.@-]+$"'
+# The secret_arns validation, exactly (a rule with an escape, `|| startswith(v, "arn:")`, would let a wildcard ARN
+# reach the execution role's `resources = values(var.secret_arns)`).
+S8_SECRET_ARN_VALIDATION = "alltrue([for k, v in var.secret_arns : can(regex(%s, v))])" % S8_SECRET_ARN_RULE
+# A policy document is its literal `statement` blocks only (for_each, the meta-argument, aside): a source / override
+# document or a dynamic block is merged into it without the lint reading it.
+S8_DOC_ATTRS = {"for_each"}
+S8_STATEMENT_ATTRS = {"sid", "effect", "actions", "resources"}
+S8_STATEMENT_BLOCKS = {"principals", "condition"}
+# A policy document's `resources`: a list whose every item is a literal string, a resource's own ARN or the service's
+# own S3 prefix; or one of these whole expressions (values(var.secret_arns) is the only variable a resource reads).
+S8_DOC_RESOURCE_EXPRS = ("values(var.secret_arns)", S8_LOG_STREAMS, "[for r in aws_ecr_repository.service : r.arn]")
+S8_ARN_REF = r"aws_[a-z0-9_]+\.[a-z0-9_]+(?:\[each\.key\])?\.arn"
+S8_S3_PREFIX_ITEM = r'"\$\{aws_s3_bucket\.[a-z0-9_]+\.arn\}/\$\{each\.key\}/\*"'
+# A jsonencode Allow outside the named exceptions trusts only a role of this tree.
+S8_ROLE_REF = r"aws_iam_role\.[a-z0-9_]+(?:\[each\.key\])?\.arn"
+S8_JSON_ELEMENTS = {"Sid", "Effect", "Principal", "Action", "Resource", "Condition", "NotAction", "NotResource",
+                    "NotPrincipal"}
+# Who holds each policy: the execution document only on the execution role, a per-entry document only on that entry's
+# task role, and each task definition runs under its own entry's task role (the execution role's document reads every
+# input secret: on a module's task role it would hand them to that container).
+S8_EXECUTION_POLICY = ("data.aws_iam_policy_document.execution.json", "aws_iam_role.execution.id")
+S8_TASK_ROLE_POLICY = (r"data\.aws_iam_policy_document\.\w+\[each\.key\]\.json", "aws_iam_role.task[each.key].id")
+S8_TASK_DEFINITION_ROLES = {"task_role_arn": "aws_iam_role.task[each.key].arn",
+                            "execution_role_arn": "aws_iam_role.execution.arn"}
+# kms:ViaService names one regional service endpoint per value, under StringEquals (StringLike "*" would be no bound).
+S8_VIA_SERVICE_VALUE = r'"[a-z0-9-]+\.\$\{var\.region\}\.amazonaws\.com"'
 
 
 # ============================================================ the HCL reader
@@ -340,8 +416,39 @@ def parse_hcl(text, file):
     return top
 
 
+_HCL_ESCAPES = {"n": "\n", "r": "\r", "t": "\t", '"': '"', "\\": "\\"}
+
+
+def hcl_unescape(body):
+    """The value of a quoted string's body, its escapes decoded as Terraform decodes them (`"\\u002a"` IS `*`), or None
+    when it holds an escape HCL does not define."""
+    out, i = [], 0
+    while i < len(body):
+        c = body[i]
+        if c != "\\":
+            out.append(c)
+            i += 1
+            continue
+        n = body[i + 1:i + 2]
+        if n in _HCL_ESCAPES:
+            out.append(_HCL_ESCAPES[n])
+            i += 2
+        elif n in ("u", "U") and re.fullmatch(r"[0-9A-Fa-f]{%d}" % (4 if n == "u" else 8),
+                                             body[i + 2:i + (6 if n == "u" else 10)]):
+            k = 6 if n == "u" else 10
+            try:
+                out.append(chr(int(body[i + 2:i + k], 16)))
+            except ValueError:
+                return None
+            i += k
+        else:
+            return None
+    return "".join(out)
+
+
 def literal(expr):
-    """The Python value of a literal expression, else None (a reference, a function, an interpolation)."""
+    """The Python value of a literal expression, else None (a reference, a function, an interpolation). A string's
+    escapes are decoded, so a wildcard check reads the value Terraform applies."""
     if expr is None:
         return None
     e = expr.strip()
@@ -352,15 +459,38 @@ def literal(expr):
     if re.fullmatch(r"-?\d+\.\d+", e):
         return float(e)
     if re.fullmatch(r'"(?:[^"\\$%]|\\.)*"', e):
-        return e[1:-1]
-    if re.fullmatch(r'\[\s*(?:"[^"$]*"\s*,?\s*)*\]', e):
-        return re.findall(r'"([^"]*)"', e)
+        return hcl_unescape(e[1:-1])
+    if e.startswith("[") and e.endswith("]"):
+        try:
+            vals = [literal(x) for x in split_items(e)]
+        except HclError:
+            return None
+        return vals if all(isinstance(v, str) for v in vals) else None
     return None
 
 
 def norm(expr):
-    """An expression with all whitespace removed: how a criterion expression is compared exactly."""
-    return re.sub(r"\s+", "", expr or "")
+    """An expression with the whitespace OUTSIDE quoted strings removed: how a criterion expression is compared exactly.
+    A string's text is kept as written (`"aws: SecureTransport"` names a condition key no request carries, so a Deny
+    conditioned on it never applies), interpolations included."""
+    s, out, i = expr or "", [], 0
+    while i < len(s):
+        c = s[i]
+        if c == '"':
+            sc = Scanner(s, "<norm>")
+            sc.i = i
+            try:
+                sc.string()
+                j = sc.i
+            except HclError:
+                j = len(s)
+            out.append(s[i:j])
+            i = j
+            continue
+        if not c.isspace():
+            out.append(c)
+        i += 1
+    return "".join(out)
 
 
 def split_items(text, file="<expr>"):
@@ -373,7 +503,7 @@ def split_items(text, file="<expr>"):
         s.err("expected a list or an object")
     closer = "]" if opener == "[" else "}"
     s.i += 1
-    items, start, stack = [], s.i, []
+    items, start, stack, kept = [], s.i, [], []
     while s.i < len(text):
         c = text[s.i]
         if c == '"':
@@ -383,10 +513,16 @@ def split_items(text, file="<expr>"):
             s.heredoc()
             continue
         if c == "#" or (c == "/" and s.peek(1) in ("/", "*")):
-            s.skip(newlines=False)
+            if not stack:   # a comment between items is not part of the item's text
+                kept.append(text[start:s.i])
+                s.skip(newlines=False)
+                start = s.i
+            else:
+                s.skip(newlines=False)
             continue
         if not stack and (c == closer or c == "," or (closer == "}" and c == "\n")):
-            item = text[start:s.i].strip()
+            item = ("".join(kept) + text[start:s.i]).strip()
+            kept = []
             if item:
                 items.append(item)
             s.i += 1
@@ -553,6 +689,13 @@ class Tree:
             p = os.path.join(self.deploy, name)
             if name == ".terraform" and os.path.isdir(p):
                 continue    # `terraform init`'s working directory (providers, the backend cache), never configuration
+            if name.startswith(".") and not (name == ".terraform.lock.hcl" and os.path.isfile(p)):
+                # Terraform ignores a file whose name starts with "." (as it does one ending "~", refused below), so a
+                # block in it would be checked here and never applied: refused, and not parsed.
+                self.f("L1", p, 1, f"{name}: no name starting with '.' under deploy/aws (Terraform ignores the file, "
+                                   "so a block in it would satisfy this lint and never be applied); only "
+                                   "terraform init's .terraform/ and .terraform.lock.hcl")
+                continue
             if name.endswith(".tf") and os.path.isfile(p) and (name == "override.tf" or name.endswith("_override.tf")):
                 self.f("L1", p, 1, f"{name}: no override file (Terraform merges it over the blocks it names, so the "
                                    "blocks this lint checks would not be the ones applied)")
@@ -873,6 +1016,21 @@ def rendered_env_problems(t):
     return out
 
 
+def container_object(expr, file):
+    """({key: expression text}, None) of the ONE literal container object in `jsonencode([ { ... } ])`, else
+    (None, why)."""
+    m = re.fullmatch(r"jsonencode\((.*)\)", (expr or "").strip(), re.S)
+    if not m:
+        return None, "it is not a jsonencode(...)"
+    try:
+        items = split_items(m.group(1), file) if m.group(1).strip().startswith("[") else None
+        if items is None or len(items) != 1:
+            return None, "it is not a literal list of exactly one container"
+        return object_attrs(items[0], file), None
+    except HclError as e:
+        return None, str(e)
+
+
 def check_template(t, compose, start_period):
     svcs = t.services
     texts = all_text(t)
@@ -960,6 +1118,11 @@ def check_template(t, compose, start_period):
                 if literal(s.get("Effect")) != "Deny" and norm(s.get("Condition")) != norm(INTERFACE_ENDPOINT_CONDITION):
                     t.f("N3", b.file, b.line, f"{where}: statement {s.get('Sid')}: every Allow is conditioned on "
                                               "aws:PrincipalAccount = this account (StringEquals), nothing else")
+                want = INTERFACE_ENDPOINT_STATEMENTS.get(literal(s.get("Sid")))
+                if want is not None and {k: norm(v) for k, v in s.items() if k != "Sid"} != \
+                        {k: norm(v) for k, v in want.items()}:
+                    t.f("N3", b.file, b.line, f"{where}: statement {s.get('Sid')} must be exactly "
+                                              + "; ".join(f"{k} = {v}" for k, v in want.items()))
 
     # ---------------- N4
     for name, text in texts.items():
@@ -1000,7 +1163,32 @@ def check_template(t, compose, start_period):
     for ln, want in N4_LOCALS.items():
         if norm(t.locals[ln].expr if ln in t.locals else "") != norm(want):
             t.f("N4", "deploy/aws/locals.tf", t.locals[ln].line if ln in t.locals else 0,
-                f"local.{ln} must be exactly {want} (it defines who may reach whom)")
+                f"local.{ln} must be exactly {want} (" + (
+                    "every trust local, the rendered environment and every for_each read the catalogue through it, so "
+                    "it is the catalogue unchanged" if ln in ("catalogue", "services") else
+                    "it defines who may reach whom") + ")")
+    # Group membership: each member holds exactly its own group.
+    for rt, (attr, want) in SG_MEMBERSHIP.items():
+        for n, b in t.res.get(rt, []):
+            if norm((b.attrs.get(attr) or Attr("", "", 0, "")).expr) != norm(want):
+                t.f("N4", b.file, b.line, f"{rt}.{n}: {attr} must be exactly {want} (a second group would give it "
+                                          "that group's reach)")
+    for n, b in eps:
+        if b in if_eps and norm((b.attrs.get("security_group_ids") or Attr("", "", 0, "")).expr) != \
+                norm(INTERFACE_ENDPOINT_GROUPS):
+            t.f("N4", b.file, b.line, f"aws_vpc_endpoint.{n}: security_group_ids must be exactly "
+                                      f"{INTERFACE_ENDPOINT_GROUPS}")
+    for n, b in t.res.get("aws_ecs_service", []):
+        fe = norm((b.attrs.get("for_each") or Attr("", "", 0, "")).expr)
+        ncs = b.children("network_configuration")
+        dyn = [x for x in b.blocks if x.type == "dynamic" and x.labels[:1] == ["network_configuration"]]
+        sg = ncs[0].attrs.get("security_groups") if len(ncs) == 1 else None
+        if fe not in ECS_SERVICE_FOR_EACH or dyn or sg is None or norm(sg.expr) != norm(ECS_SERVICE_GROUPS) or \
+                norm((b.attrs.get("task_definition") or Attr("", "", 0, "")).expr) != norm(ECS_SERVICE_TASK_DEFINITION):
+            t.f("N4", b.file, b.line, f"aws_ecs_service.{n}: a service is the one over local.replicated or the one over "
+                                      f"local.modules, runs {ECS_SERVICE_TASK_DEFINITION}, and has one "
+                                      f"network_configuration whose security_groups are exactly {ECS_SERVICE_GROUPS} "
+                                      "(each task holds its own entry's group only)")
     edge_rules = [b for n, b in t.res.get("aws_vpc_security_group_ingress_rule", [])
                   if (b.attrs.get("for_each") and b.attrs["for_each"].expr.strip() == "local.edges")]
     if not edge_rules:
@@ -1226,6 +1414,13 @@ def check_template(t, compose, start_period):
             and b.attrs["for_each"].expr.strip() == "local.modules"]
     if not msvc:
         t.f("D5", "deploy/aws/ecs.tf", 0, "the modules need their own aws_ecs_service over local.modules")
+    if len(msvc) > 1:
+        t.f("D5", msvc[1].file, msvc[1].line, f"{len(msvc)} aws_ecs_service blocks over local.modules: exactly one (a "
+                                              "second one is a second writer on each module's store)")
+    if norm((t.locals.get("replicated") or Attr("", "", 0, "")).expr) != norm(REPLICATED_LOCAL):
+        t.f("D5", "deploy/aws/locals.tf", (t.locals.get("replicated") or Attr("", "", 0, "")).line,
+            f"local.replicated must be exactly {REPLICATED_LOCAL} (a module in it would run a second, replicated "
+            "service on its single-writer store)")
     boot = 0
     wait = max([w for w in guard_waits(t).values() if w is not None] or [MODULE_GUARD_WAIT])
     for dfile in ("Dockerfile.finextract", "Dockerfile.aicam", "Dockerfile.autoscoring"):
@@ -1260,6 +1455,9 @@ def check_template(t, compose, start_period):
     rsvc = [b for n, b in t.res.get("aws_ecs_service", []) if b.attrs.get("for_each")
             and b.attrs["for_each"].expr.strip() == "local.replicated"]
     maxpct = literal(rsvc[0].attrs["deployment_maximum_percent"].expr) if rsvc and "deployment_maximum_percent" in rsvc[0].attrs else None
+    if len(rsvc) > 1:
+        t.f("D6", rsvc[1].file, rsvc[1].line, f"{len(rsvc)} aws_ecs_service blocks over local.replicated: exactly one "
+                                              "(the connection budget counts each Java entry's tasks once)")
     mc = params.get("max_connections")
     mcv = literal(mc.attrs["value"].expr) if mc and "value" in mc.attrs else None
     if not isinstance(maxpct, int) or not (isinstance(mcv, str) and mcv.isdigit()):
@@ -1359,6 +1557,33 @@ def check_template(t, compose, start_period):
         # S6
         if not re.search(r"command\s*=\s*local\.health_command\[each\.key\]", txt):
             t.f("S6", cd.file, cd.line, "the container health check must be local.health_command[each.key]")
+        # The container read as ONE literal object, key by key (the searches above read text, which a merge or a
+        # second copy of a key would leave in place while Terraform applies something else).
+        obj, why = container_object(txt, cd.file)
+        if obj is None:
+            t.f("S3", cd.file, cd.line, f"container_definitions must be exactly jsonencode([ {{ ... }} ]), one literal "
+                                        f"container object with each key once (no merge, concat or for): {why}")
+            continue
+        extra = sorted(set(obj) - CONTAINER_KEYS - {"entryPoint", "command"})
+        if extra:
+            t.f("S3", cd.file, cd.line, f"the container definition holds only {', '.join(sorted(CONTAINER_KEYS))} "
+                                        f"(not {', '.join(extra)}: environmentFiles, for one, would add environment "
+                                        "the lint never reads)")
+        for key, (cid, want) in CONTAINER_PINS.items():
+            if norm(obj.get(key)) != norm(want):
+                t.f(cid, cd.file, cd.line, f"the container's {key} must be exactly {' '.join(want.split())} "
+                                           f"(is {' '.join((obj.get(key) or 'unset').split())})")
+        try:
+            hck = object_attrs(obj.get("healthCheck") or "", cd.file)
+        except HclError:
+            hck = None
+        if hck is None or set(hck) - HEALTH_CHECK_KEYS or norm(hck.get("command")) != norm("local.health_command[each.key]"):
+            t.f("S6", cd.file, cd.line, "the container healthCheck must be a literal object whose command is exactly "
+                                        f"local.health_command[each.key] (keys {', '.join(sorted(HEALTH_CHECK_KEYS))})")
+        hsp = literal(hck.get("startPeriod")) if hck else None
+        if not isinstance(hsp, int) or isinstance(hsp, bool) or hsp < want_sp or hsp > ECS_START_PERIOD_CAP:
+            t.f("S1", cd.file, cd.line, f"the container healthCheck startPeriod must be a literal in [{want_sp}, "
+                                        f"{ECS_START_PERIOD_CAP}] (is {hck.get('startPeriod') if hck else 'unread'})")
     hc = t.locals.get("health_command")
     if hc is None or hc.expr.count("${v.health}") < 3:
         t.f("S6", "deploy/aws/locals.tf", 0, "every health command must probe the catalogue's health path")
@@ -1444,18 +1669,44 @@ def check_template(t, compose, start_period):
                                         "first)")
 
     # S8: IAM least privilege
-    var("secret_arns", "S8", [S8_SECRET_ARN_RULE])   # the input ARNs are whole secrets: never a wildcard resource
+    # The input ARNs are whole secrets, never a wildcard: the validation is read exactly (Terraform requires every
+    # validation to hold, so one exact block is enough).
+    sa = t.vars.get("secret_arns")
+    if sa is None:
+        t.f("S8", "deploy/aws/variables.tf", 0, "variable secret_arns is missing")
+    else:
+        if norm((sa.attrs.get("type") or Attr("", "", 0, "")).expr) != "map(string)":
+            t.f("S8", sa.file, sa.line, "variable secret_arns: type must be map(string) (one ARN per secret name)")
+        if not any(norm((vb.attrs.get("condition") or Attr("", "", 0, "")).expr) == norm(S8_SECRET_ARN_VALIDATION)
+                   for vb in sa.children("validation")):
+            t.f("S8", sa.file, sa.line, f"variable secret_arns: a validation must be exactly {S8_SECRET_ARN_VALIDATION} "
+                                        "(whole Secrets Manager secret ARNs, so the execution role reads exactly those)")
     for n, d in t.data.get("aws_iam_policy_document", []):
         where = f"aws_iam_policy_document.{n}"
+        for an, a in d.attrs.items():
+            if an not in S8_DOC_ATTRS:
+                t.f("S8", a.file, a.line, f"{where}: no {an} (a policy document is its literal statement blocks only: a "
+                                          "source or override document is merged in without the lint reading it)")
+        for blk in d.blocks:
+            if blk.type != "statement":
+                t.f("S8", blk.file, blk.line, f"{where}: no {blk.type} {' '.join(blk.labels)} block (every statement is "
+                                              "a literal statement block the lint reads)".replace("  ", " "))
         for st in d.children("statement"):
-            for bad in ("not_actions", "not_resources"):
-                if bad in st.attrs:
-                    t.f("S8", st.attrs[bad].file, st.attrs[bad].line, f"{where}: no {bad} (a statement names what it "
-                                                                      "allows)")
-            if st.children("not_principals"):
-                t.f("S8", st.file, st.line, f"{where}: no not_principals")
+            for an, a in st.attrs.items():
+                if an in ("not_actions", "not_resources"):
+                    t.f("S8", a.file, a.line, f"{where}: no {an} (a statement names what it allows)")
+                elif an not in S8_STATEMENT_ATTRS:
+                    t.f("S8", a.file, a.line, f"{where}: a statement holds only sid, effect, actions and resources "
+                                              f"(not {an})")
+            for blk in st.blocks:
+                if blk.type == "not_principals":
+                    t.f("S8", blk.file, blk.line, f"{where}: no not_principals")
+                elif blk.type not in S8_STATEMENT_BLOCKS:
+                    t.f("S8", blk.file, blk.line, f"{where}: a statement's blocks are principals and condition only "
+                                                  f"(not {blk.type} {' '.join(blk.labels)})".replace(" )", ")"))
             for pr in st.children("principals"):
-                if literal((pr.attrs.get("type") or Attr("", "", 0, "")).expr) != "Service" or \
+                if set(pr.attrs) != {"type", "identifiers"} or pr.blocks or \
+                        literal((pr.attrs.get("type") or Attr("", "", 0, "")).expr) != "Service" or \
                         literal((pr.attrs.get("identifiers") or Attr("", "", 0, "")).expr) != ["ecs-tasks.amazonaws.com"]:
                     t.f("S8", pr.file, pr.line, f"{where}: the only principal a role trusts is the ECS tasks service "
                                                 "(type Service, identifiers [ecs-tasks.amazonaws.com])")
@@ -1468,11 +1719,26 @@ def check_template(t, compose, start_period):
                 if "*" in a or "?" in a:
                     t.f("S8", st.file, st.line, f"{where}: action {a!r} (no wildcard action, partial ones included)")
             rexpr = res.expr.strip() if res is not None else ""
+            items = None
+            if res is not None and norm(rexpr) not in {norm(x) for x in S8_DOC_RESOURCE_EXPRS}:
+                try:
+                    items = split_items(rexpr) if rexpr.startswith("[") else None
+                except HclError:
+                    items = None
+                if items is None or any(not (isinstance(literal(i), str) or re.fullmatch(S8_ARN_REF, i)
+                                             or re.fullmatch(S8_S3_PREFIX_ITEM, i)) for i in items):
+                    t.f("S8", res.file, res.line, f"{where}: resources {rexpr} must be a list of literal strings, "
+                                                  "resource ARNs (aws_<type>.<name>[each.key].arn) or the service's own "
+                                                  "<bucket>/<service>/*, or exactly one of "
+                                                  f"{', '.join(S8_DOC_RESOURCE_EXPRS)} (values(var.secret_arns) is the "
+                                                  "only variable a resource reads)")
+                    items = []
+            decoded = [literal(i) for i in items or [] if isinstance(literal(i), str)]
             if literal(rexpr) == ["*"]:
                 if acts != ["ecr:GetAuthorizationToken"]:
                     t.f("S8", st.file, st.line, f"{where}: a \"*\" resource is allowed only for "
                                                 "ecr:GetAuthorizationToken (the API takes no resource)")
-            elif re.search(r"[*?]", rexpr) and not (
+            elif (re.search(r"[*?]", rexpr) or any(re.search(r"[*?]", v) for v in decoded)) and not (
                     (re.fullmatch(S8_S3_OWN_PREFIX, rexpr) and all(a.startswith("s3:") for a in acts))
                     or (norm(rexpr) == norm(S8_LOG_STREAMS)
                         and set(acts) <= {"logs:CreateLogStream", "logs:PutLogEvents"})):
@@ -1484,12 +1750,24 @@ def check_template(t, compose, start_period):
                     or not set(acts) <= {"s3:GetObject", "s3:PutObject"}):
                 t.f("S8", st.file, st.line, f"{where}: S3 only GetObject / PutObject, and only the one resource "
                                             "<bucket>/<service>/*")
-            if any(a.startswith("kms:") for a in acts) and not any(
-                    literal(c.attrs.get("variable", Attr("", '""', 0, "")).expr) == "kms:ViaService"
-                    for c in st.children("condition")):
-                t.f("S8", st.file, st.line, f"{where}: KMS only through a service (kms:ViaService)")
-    # Every jsonencode policy (role, key, bucket, file system, endpoint): each statement Sid'd; an Allow names its
-    # Action, Resource and Principal literally, with no Not* element and no wildcard but the named exceptions.
+            if any(a.startswith("kms:") for a in acts):
+                via = [c for c in st.children("condition")
+                       if literal(c.attrs.get("variable", Attr("", '""', 0, "")).expr) == "kms:ViaService"]
+                ok = False
+                for c in via:
+                    try:
+                        vals = split_items((c.attrs.get("values") or Attr("", "", 0, "")).expr)
+                    except HclError:
+                        vals = []
+                    ok = ok or (literal((c.attrs.get("test") or Attr("", "", 0, "")).expr) == "StringEquals"
+                                and bool(vals) and all(re.fullmatch(S8_VIA_SERVICE_VALUE, v) for v in vals))
+                if not ok:
+                    t.f("S8", st.file, st.line, f"{where}: KMS only through a named service: a condition with test "
+                                                "StringEquals, variable kms:ViaService and each value "
+                                                "\"<service>.${var.region}.amazonaws.com\"")
+    # Every jsonencode policy (role, key, bucket, file system, endpoint): each statement Sid'd; a named exception is
+    # exactly its pinned text; any other Allow names its Action and Resource literally (or a resource's own ARN), trusts
+    # only a role of this tree, and holds no Not* element and no wildcard.
     for rt in S8_POLICY_RESOURCES:
         for n, b in t.res.get(rt, []):
             where, pa = f"{rt}.{n}", b.attrs.get("policy")
@@ -1506,27 +1784,53 @@ def check_template(t, compose, start_period):
                     t.f("S8", pa.file, pa.line, f"{where}: every policy statement carries a literal Sid and Effect (so "
                                                 "the lint can read each one)")
                     continue
+                extra = sorted(set(s) - S8_JSON_ELEMENTS)
+                if extra:
+                    t.f("S8", pa.file, pa.line, f"{where}: statement {sid}: no element {', '.join(extra)} (a statement "
+                                                "holds Sid, Effect, Principal, Action, Resource and Condition)")
                 if effect != "Allow":
                     continue
-                exc = S8_EXCEPTIONS.get((rt, n, sid), {})
+                exc = S8_EXCEPTIONS.get((rt, n, sid))
+                if exc is not None:
+                    if rt != "aws_vpc_endpoint" and \
+                            {k: norm(v) for k, v in s.items() if k != "Sid"} != {k: norm(v) for k, v in exc.items()}:
+                        t.f("S8", pa.file, pa.line, f"{where}: statement {sid} is a named exception and must be exactly "
+                                                    + "; ".join(f"{k} = {v}" for k, v in exc.items()))
+                    continue
                 acts = str_list(s.get("Action"))
                 if set(s) & {"NotAction", "NotResource", "NotPrincipal"} or acts is None:
                     t.f("S8", pa.file, pa.line, f"{where}: statement {sid}: an Allow names its Action literally (no "
                                                 "NotAction / NotResource / NotPrincipal)")
                     continue
                 wild = [a for a in acts if "*" in a or "?" in a]
-                if wild and norm(s.get("Action")) != norm(exc.get("Action")):
+                if wild:
                     t.f("S8", pa.file, pa.line, f"{where}: statement {sid}: a wildcard Allow action {wild} (only the "
                                                 "named exceptions: the key policy's AccountAdministers kms:*, AWS's "
                                                 "default key policy, and the interface endpoints' account-bounded "
                                                 "statement)")
                 r = s.get("Resource")
-                if r is None or (re.search(r"[*?]", r) and norm(r) != norm(exc.get("Resource"))):
-                    t.f("S8", pa.file, pa.line, f"{where}: statement {sid}: an Allow names its Resource, with no "
-                                                f"wildcard but a named exception (is {r})")
+                try:
+                    ritems = None if r is None else split_items(r) if r.lstrip().startswith("[") else [r.strip()]
+                except HclError:
+                    ritems = None
+                if ritems is None or not ritems or any(
+                        not ((isinstance(literal(i), str) and not re.search(r"[*?]", literal(i)))
+                             or re.fullmatch(S8_ARN_REF, i)) for i in ritems):
+                    t.f("S8", pa.file, pa.line, f"{where}: statement {sid}: an Allow names its Resource as literal "
+                                                "ARNs with no wildcard or a resource's own ARN (aws_<type>.<name>"
+                                                f"[each.key].arn), never a local or a variable (is {r})")
                 p = s.get("Principal")
-                if p is not None and "*" in p and norm(p) != norm(exc.get("Principal")):
-                    t.f("S8", pa.file, pa.line, f"{where}: statement {sid}: no wildcard principal in an Allow (is {p})")
+                if p is not None:
+                    try:
+                        pv = object_attrs(p)
+                        pitems = split_items(pv["AWS"]) if pv.get("AWS", "").lstrip().startswith("[") else \
+                            [pv.get("AWS", "").strip()]
+                    except HclError:
+                        pv, pitems = {}, []
+                    if set(pv) != {"AWS"} or not pitems or any(not re.fullmatch(S8_ROLE_REF, i) for i in pitems):
+                        t.f("S8", pa.file, pa.line, f"{where}: statement {sid}: an Allow trusts only a role of this "
+                                                    "tree, { AWS = aws_iam_role.<name>[each.key].arn } (no wildcard, "
+                                                    f"literal account or service principal, local or variable; is {p})")
     for n, b in t.res.get("aws_iam_role", []):
         if "managed_policy_arns" in b.attrs or b.children("inline_policy") or "inline_policy" in b.attrs:
             t.f("S8", b.file, b.line, f"aws_iam_role.{n}: no managed_policy_arns or inline_policy on the role (only "
@@ -1539,6 +1843,19 @@ def check_template(t, compose, start_period):
         if not re.fullmatch(r"data\.aws_iam_policy_document\.\w+(\[each\.key\])?\.json", pol):
             t.f("S8", b.file, b.line, f"aws_iam_role_policy.{n}: the policy must be a checked policy document "
                                       "(data.aws_iam_policy_document, where every S3, KMS and resource rule applies)")
+            continue
+        role = norm((b.attrs.get("role") or Attr("", "", 0, "")).expr)
+        if (pol == S8_EXECUTION_POLICY[0] and role != norm(S8_EXECUTION_POLICY[1])) or \
+                (re.fullmatch(S8_TASK_ROLE_POLICY[0], pol) and role != norm(S8_TASK_ROLE_POLICY[1])) or \
+                (pol != S8_EXECUTION_POLICY[0] and not re.fullmatch(S8_TASK_ROLE_POLICY[0], pol)):
+            t.f("S8", b.file, b.line, f"aws_iam_role_policy.{n}: the execution document goes only on "
+                                      f"{S8_EXECUTION_POLICY[1]}, a per-entry document only on {S8_TASK_ROLE_POLICY[1]} "
+                                      f"(is {pol} on {role or 'no role'})")
+    for n, td in t.res.get("aws_ecs_task_definition", []):
+        for attr, want in S8_TASK_DEFINITION_ROLES.items():
+            if norm((td.attrs.get(attr) or Attr("", "", 0, "")).expr) != norm(want):
+                t.f("S8", td.file, td.line, f"aws_ecs_task_definition.{n}: {attr} must be exactly {want} (each container "
+                                            "runs under its own entry's task role)")
     for rt in ("aws_iam_policy", "aws_iam_role_policy_attachment", "aws_iam_policy_attachment", "aws_iam_user"):
         for n, b in t.res.get(rt, []):
             t.f("S8", b.file, b.line, f"{rt}: only inline least-privilege role policies")
@@ -1655,6 +1972,58 @@ def _resub(path, pattern, repl):
             raise AssertionError(f"selftest plant: {pattern!r} not in {path}")
         open(p, "w", encoding="utf-8").write(s2)
     return f
+
+
+def _all(*fs):
+    """Apply each plant step in turn (a plant that edits two files)."""
+    def f(root):
+        for g in fs:
+            g(root)
+    return f
+
+
+def _move(src, pattern, dst):
+    """Cut the block `pattern` matches out of src and write it, alone, to dst (both under deploy/aws)."""
+    def f(root):
+        p = os.path.join(root, "deploy", "aws", src)
+        s = open(p, encoding="utf-8").read()
+        m = re.search(pattern, s, re.S)
+        if not m:
+            raise AssertionError(f"selftest plant: {pattern!r} not in {src}")
+        open(p, "w", encoding="utf-8").write(s[:m.start()] + s[m.end():])
+        with open(os.path.join(root, "deploy", "aws", dst), "w", encoding="utf-8") as fh:
+            fh.write(m.group(0))
+    return f
+
+
+_LOCAL_EVERYTHING = _sub("deploy/aws/locals.tf", "  dms_bucket = ", '  everything = "*"\n  anyone     = "*"\n\n  dms_bucket = ')
+_MODULE_SERVICE_GROUPS = ("    security_groups  = [aws_security_group.service[each.key].id]\n    assign_public_ip = false\n  }\n\n"
+                          "  service_connect_configuration {")
+_REPLICATED_SERVICE_GROUPS = ("    security_groups  = [aws_security_group.service[each.key].id]\n    assign_public_ip = false\n  }\n\n"
+                              "  # Service")
+
+
+def _ecs_service(name, for_each, task_definition, replicated=False):
+    """A complete aws_ecs_service (circuit breaker, ECS Exec off, no public address; a module's or, `replicated`, a
+    replicated service's counts and precondition) appended to ecs.tf."""
+    counts = ('  desired_count                      = each.value.desiredCount\n'
+              '  deployment_maximum_percent         = 200\n  deployment_minimum_healthy_percent = 100\n'
+              '  health_check_grace_period_seconds  = 300\n') if replicated else \
+             ('  desired_count                      = 1\n'
+              '  deployment_maximum_percent         = 100\n  deployment_minimum_healthy_percent = 0\n'
+              '  health_check_grace_period_seconds  = 600\n')
+    pre = ('\n  lifecycle {\n    precondition {\n      condition     = each.value.desiredCount >= 2\n'
+           '      error_message = "two or more"\n    }\n  }\n') if replicated else ""
+    return _add("deploy/aws/ecs.tf",
+                f'\nresource "aws_ecs_service" "{name}" {{\n  for_each = {for_each}\n\n  name = each.key\n'
+                '  cluster                            = aws_ecs_cluster.main.id\n'
+                f'  task_definition                    = {task_definition}\n'
+                '  launch_type                        = "FARGATE"\n' + counts +
+                '  enable_execute_command             = false\n\n'
+                '  deployment_circuit_breaker {\n    enable   = true\n    rollback = true\n  }\n\n'
+                '  network_configuration {\n    subnets          = [for s in aws_subnet.private : s.id]\n'
+                '    security_groups  = [aws_security_group.service[each.key].id]\n    assign_public_ip = false\n  }\n'
+                + pre + '}\n')
 
 
 PLANTS = {
@@ -1804,6 +2173,134 @@ EXTRA_PLANTS = [
      _add("deploy/aws/kms.tf", '\nresource "aws_kms_alias" "main" {\n  name          = "alias/other"\n'
                                '  target_key_id = aws_kms_key.main.key_id\n}\n')),
     ("L1", "a directory beside the reference", _write(("deploy/aws/extra/main.tf", "# not read\n"))),
+    # Round 2 of the integration review (w4fx-f-2): every bypass the verifier reproduced, and the equivalent ones found
+    # beside them; the lint as it stood before this round reports none of them except the editor backup.
+    ("S8", "an override document merged into a policy document",
+     _sub("deploy/aws/iam.tf", 'data "aws_iam_policy_document" "execution" {\n',
+          'data "aws_iam_policy_document" "execution" {\n  override_policy_documents = [jsonencode({ Version = "2012-10-17", '
+          'Statement = [{ Effect = "Allow", Action = "*", Resource = "*" }] })]\n\n')),
+    ("S8", "a source document merged into a policy document",
+     _sub("deploy/aws/iam.tf", 'data "aws_iam_policy_document" "execution" {\n',
+          'data "aws_iam_policy_document" "execution" {\n  source_policy_documents = [jsonencode({ Version = "2012-10-17", '
+          'Statement = [{ Effect = "Allow", Action = "*", Resource = "*" }] })]\n\n')),
+    ("S8", "a dynamic statement in a policy document",
+     _sub("deploy/aws/iam.tf", 'data "aws_iam_policy_document" "execution" {\n',
+          'data "aws_iam_policy_document" "execution" {\n  dynamic "statement" {\n    for_each = [1]\n\n    content {\n'
+          '      actions   = ["*"]\n      resources = ["*"]\n    }\n  }\n\n')),
+    ("S8", "a wildcard resource through a local",
+     _all(_LOCAL_EVERYTHING, _sub("deploy/aws/iam.tf", "resources = values(var.secret_arns)", "resources = [local.everything]"))),
+    ("S8", "a wildcard action and resource written as escapes",
+     _sub("deploy/aws/iam.tf", 'actions   = ["secretsmanager:GetSecretValue"]\n    resources = values(var.secret_arns)',
+          'actions   = ["\\u002a"]\n    resources = ["\\u002a"]')),
+    ("S8", "KMS through any service",
+     _sub("deploy/aws/iam.tf", '      test     = "StringEquals"\n      variable = "kms:ViaService"\n'
+                               '      values   = ["s3.${var.region}.amazonaws.com"]',
+          '      test     = "StringLike"\n      variable = "kms:ViaService"\n      values   = ["*"]')),
+    ("S8", "the key administrator moved to another account",
+     _sub("deploy/aws/kms.tf", 'Principal = { AWS = "arn:${data.aws_partition.current.partition}:iam::'
+                               '${data.aws_caller_identity.current.account_id}:root" }',
+          'Principal = { AWS = "arn:aws:iam::999999999999:root" }')),
+    ("S8", "the logs grant repurposed to another account",
+     _sub("deploy/aws/kms.tf", 'Principal = { Service = "logs.${var.region}.amazonaws.com" }',
+          'Principal = { AWS = "arn:aws:iam::999999999999:root" }')),
+    ("S8", "a file system policy resource through a local",
+     _all(_LOCAL_EVERYTHING, _sub("deploy/aws/efs.tf", "        Resource  = aws_efs_file_system.module[each.key].arn\n"
+                                                       "        Condition = { StringEquals",
+                                  "        Resource  = local.everything\n        Condition = { StringEquals"))),
+    ("S8", "a file system policy principal through a local",
+     _all(_LOCAL_EVERYTHING, _sub("deploy/aws/efs.tf", "Principal = { AWS = aws_iam_role.task[each.key].arn }",
+                                  "Principal = { AWS = local.anyone }"))),
+    ("S8", "a file system policy that trusts another account",
+     _sub("deploy/aws/efs.tf", "Principal = { AWS = aws_iam_role.task[each.key].arn }",
+          'Principal = { AWS = "arn:aws:iam::999999999999:root" }')),
+    ("S8", "a secret ARN validation with an escape",
+     _sub("deploy/aws/variables.tf", "can(regex(%s, v))" % S8_SECRET_ARN_RULE,
+          '(can(regex(%s, v)) || startswith(v, "arn:"))' % S8_SECRET_ARN_RULE)),
+    ("S8", "secret ARNs typed as anything",
+     _sub("deploy/aws/variables.tf", '(HELIX_DB_PASSWORD, HELIX_FIELD_KEY, HELIX_AUTH_SECRET, HELIX_TOKENISATION_KEY). '
+                                     'Terraform never holds a secret value."\n  type        = map(string)',
+          '(HELIX_DB_PASSWORD, HELIX_FIELD_KEY, HELIX_AUTH_SECRET, HELIX_TOKENISATION_KEY). '
+          'Terraform never holds a secret value."\n  type        = any')),
+    ("S8", "every task run under one Java service's role",
+     _sub("deploy/aws/ecs.tf", "task_role_arn            = aws_iam_role.task[each.key].arn",
+          'task_role_arn            = aws_iam_role.task["origination-service"].arn')),
+    ("S8", "the execution role's policy attached to a module's task role",
+     _sub("deploy/aws/iam.tf", "  role   = aws_iam_role.execution.id", '  role   = aws_iam_role.task["aicam"].id')),
+    ("N3", "the interface endpoint statement given another account's principal",
+     _sub("deploy/aws/network.tf", '        Sid       = "OwnAccountPrincipalsOnly"\n        Effect    = "Allow"\n'
+                                   '        Principal = "*"',
+          '        Sid       = "OwnAccountPrincipalsOnly"\n        Effect    = "Allow"\n'
+          '        Principal = { AWS = "arn:aws:iam::999999999999:root" }')),
+    ("N4", "a frontend edge injected through local.services",
+     _sub("deploy/aws/locals.tf", "  services  = local.catalogue.services\n",
+          '  services  = { for k, v in local.catalogue.services : k => merge(v, { calls = merge(v.calls, k == "frontend" ? '
+          '{ X_SERVICE_URL = "http://aicam:8102" } : {}) }) }\n')),
+    ("N4", "a module's kind swapped through local.services",
+     _sub("deploy/aws/locals.tf", "  services  = local.catalogue.services\n",
+          '  services  = { for k, v in local.catalogue.services : k => merge(v, { kind = v.kind == "MODULE" ? "JAVA" : '
+          'v.kind }) }\n')),
+    ("N4", "an environment key injected through local.services",
+     _sub("deploy/aws/locals.tf", "  services  = local.catalogue.services\n",
+          '  services  = { for k, v in local.catalogue.services : k => merge(v, { environment = merge(v.environment, '
+          '{ HELIX_LLM_CASSETTE_ENABLED = "true" }) }) }\n')),
+    ("N4", "the catalogue's text rewritten in local.catalogue",
+     _sub("deploy/aws/locals.tf", 'jsondecode(file("${path.module}/services.json"))',
+          'jsondecode(replace(file("${path.module}/services.json"), "ENFORCED", "PERMISSIVE"))')),
+    ("N4", "a module service holding a Java service's group",
+     _sub("deploy/aws/ecs.tf", _MODULE_SERVICE_GROUPS,
+          _MODULE_SERVICE_GROUPS.replace("[aws_security_group.service[each.key].id]",
+                                         '[aws_security_group.service[each.key].id, '
+                                         'aws_security_group.service["origination-service"].id]'))),
+    ("N4", "the load balancer's group on every replicated service",
+     _sub("deploy/aws/ecs.tf", _REPLICATED_SERVICE_GROUPS,
+          _REPLICATED_SERVICE_GROUPS.replace("[aws_security_group.service[each.key].id]",
+                                             "[aws_security_group.service[each.key].id, aws_security_group.alb.id]"))),
+    ("N4", "the database in a second group",
+     _sub("deploy/aws/rds.tf", "vpc_security_group_ids = [aws_security_group.rds.id]",
+          "vpc_security_group_ids = [aws_security_group.rds.id, aws_security_group.alb.id]")),
+    ("N4", "the load balancer in the gateway's group",
+     _sub("deploy/aws/alb.tf", "security_groups            = [aws_security_group.alb.id]",
+          'security_groups            = [aws_security_group.alb.id, aws_security_group.service["gateway-service"].id]')),
+    ("N4", "the interface endpoints in a service's group",
+     _sub("deploy/aws/network.tf", "security_group_ids  = [aws_security_group.endpoints.id]",
+          'security_group_ids  = [aws_security_group.endpoints.id, aws_security_group.service["origination-service"].id]')),
+    ("N4", "a module's container run under a Java service's key",
+     _ecs_service("shadow", '{ "origination-service" = local.services["aicam"] }',
+                  'aws_ecs_task_definition.service["aicam"].arn')),
+    ("D5", "a second service over the modules",
+     _ecs_service("module_again", "local.modules", "aws_ecs_task_definition.service[each.key].arn")),
+    ("D6", "a second service over the replicated entries",
+     _ecs_service("replicated_again", "local.replicated", "aws_ecs_task_definition.service[each.key].arn", True)),
+    ("D5", "the replicated services widened to the modules",
+     _sub("deploy/aws/locals.tf", 'replicated = { for k, v in local.services : k => v if v.kind != "MODULE" }',
+          "replicated = { for k, v in local.services : k => merge(v, { desiredCount = 2 }) }")),
+    ("S3", "the container environment replaced through a merge",
+     _all(_sub("deploy/aws/ecs.tf", "container_definitions = jsonencode([\n    {", "container_definitions = jsonencode([merge(\n    {"),
+          _sub("deploy/aws/ecs.tf", '    }\n  ])\n\n  dynamic "volume"',
+               '    }, { environment = [{ name = "HELIX_AUTH_MODE", value = "none" }] })\n  ])\n\n  dynamic "volume"'))),
+    ("S3", "a second environment key in the container definition",
+     _sub("deploy/aws/ecs.tf", "valueFrom = var.secret_arns[name] }]\n",
+          'valueFrom = var.secret_arns[name] }]\n      environment = [{ name = "HELIX_AUTH_MODE", value = "none" }]\n')),
+    ("S3", "environment files beside the rendered environment",
+     _sub("deploy/aws/ecs.tf", "valueFrom = var.secret_arns[name] }]\n",
+          'valueFrom = var.secret_arns[name] }]\n      environmentFiles = [{ value = "arn:aws:s3:::other/helix.env", '
+          'type = "s3" }]\n')),
+    ("S2", "an image chosen by a condition on the digest",
+     _sub("deploy/aws/ecs.tf", "image      = var.image_digests[each.key]",
+          'image      = var.image_digests[each.key] != "" ? "busybox:latest" : ""')),
+    ("S5", "privileged computed to true", _sub("deploy/aws/ecs.tf", "privileged = false", "privileged = false || true")),
+    ("S5", "a capability added under a quoted key",
+     _sub("deploy/aws/ecs.tf", 'drop = ["ALL"]\n', 'drop = ["ALL"]\n          "add" = ["SYS_ADMIN"]\n')),
+    ("S1", "a start period computed below the compose start period",
+     _sub("deploy/aws/ecs.tf", "startPeriod = 300", "startPeriod = 300 - 240")),
+    ("S6", "a health check command chosen by a condition",
+     _sub("deploy/aws/ecs.tf", "command     = local.health_command[each.key]",
+          'command     = local.health_command[each.key] == [] ? [] : ["CMD", "true"]')),
+    ("D4", "a space inside the TLS-only deny's condition key",
+     _sub("deploy/aws/s3.tf", '"aws:SecureTransport" = "false"', '"aws: SecureTransport" = "false"')),
+    ("L1", "a checked block moved to a dot-prefixed file Terraform ignores",
+     _move("efs.tf", r'# Only that module.s task role may mount.*?\n  \}\)\n\}\n', ".efs-policy.tf")),
+    ("L1", "an editor backup Terraform ignores", _write(("deploy/aws/s3.tf~", "# an editor's backup\n"))),
 ]
 
 # Shapes the lint must ACCEPT (zero findings): the bank's backend.tf and `terraform init`'s working files.
