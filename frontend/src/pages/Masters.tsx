@@ -66,6 +66,8 @@ const TYPES: MasterType[] = [
   { key: "CHECKLIST_MASTER", label: "Documentation checklist", family: "Documents, CAD & CAM" },
   { key: "DOC_TEMPLATE_MASTER", label: "Doc templates", family: "Documents, CAD & CAM" },
   { key: "TNC_MASTER", label: "T&C master", family: "Documents, CAD & CAM" },
+  { key: "DOC_CLAUSE_TEXT", label: "Document clause text", family: "Documents, CAD & CAM" },
+  { key: "DOCUMENT_LANGUAGE", label: "Document languages", family: "Documents, CAD & CAM" },
   { key: "PROPOSAL_FORMAT", label: "Proposal formats (CAM)", family: "Documents, CAD & CAM" },
   { key: "ANNEXURE_TYPE", label: "CAM annexure types", family: "Documents, CAD & CAM" },
   { key: "NOTING_TYPE", label: "Noting types", family: "Documents, CAD & CAM" },

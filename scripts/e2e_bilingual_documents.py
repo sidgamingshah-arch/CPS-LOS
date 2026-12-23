@@ -564,7 +564,36 @@ def run(_provider):
     check("no AI event on the deal", not ai, ai[:2])
 
 
+def ui_fixture(_provider):
+    """For frontend/e2e/arabic_docs_ui.mjs: an opted-in deal with a bilingual DRAFT whose validity clause's Arabic
+    text is marked to review. Leaves DOCUMENT_LANGUAGE/ar ACTIVE: the caller runs --ui-restore in its finally."""
+    cp, ref = decided_deal("Bilingual UI")
+    set_preference(cp, "ar")
+    cur = record("DOCUMENT_LANGUAGE", "ar")
+    if cur["payload"].get("active") is not True:
+        author("DOCUMENT_LANGUAGE", "ar", dict(cur["payload"], active=True))
+    doc = must(*call("POST", f"/decision/api/decisions/{ref}/sanction-letter", actor="cad.officer"), "letter")
+    check("ui fixture: the letter is bilingual", doc.get("languages") == ["en", "ar"], doc.get("languageNote"))
+    must(*call("POST", f"/decision/api/docs/{doc['id']}/clauses/validity/edit",
+               {"text": "This sanction is valid for 45 days from the date of this letter."}, actor="cad.officer"),
+         "edit validity (English)")
+    print("UI_FIXTURE " + json.dumps({"ref": ref, "docId": doc["id"], "title": doc.get("title"),
+                                      "staleClause": "validity"}))
+
+
+def ui_restore(_provider):
+    cur = record("DOCUMENT_LANGUAGE", "ar")
+    if cur and cur["payload"].get("active") is not False:
+        author("DOCUMENT_LANGUAGE", "ar", dict(cur["payload"], active=False))
+    cur = record("DOCUMENT_LANGUAGE", "ar")
+    check("ui restore: DOCUMENT_LANGUAGE/ar is inactive", cur and cur["payload"].get("active") is False, cur)
+
+
 if __name__ == "__main__":
+    if "--ui-fixture" in sys.argv:
+        H.main_with("e2e_bilingual_documents --ui-fixture", ui_fixture)
+    if "--ui-restore" in sys.argv:
+        H.main_with("e2e_bilingual_documents --ui-restore", ui_restore)
     if "--capture-golden" in sys.argv:
         H.main_with("e2e_bilingual_documents --capture-golden", lambda _p: capture())
     H.main_with("e2e_bilingual_documents", run)
