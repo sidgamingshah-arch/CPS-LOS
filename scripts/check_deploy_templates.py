@@ -238,6 +238,94 @@ S8_TASK_DEFINITION_ROLES = {"task_role_arn": "aws_iam_role.task[each.key].arn",
 # kms:ViaService names one regional service endpoint per value, under StringEquals (StringLike "*" would be no bound).
 S8_VIA_SERVICE_VALUE = r'"[a-z0-9-]+\.\$\{var\.region\}\.amazonaws\.com"'
 
+# Every for_each in the tree, under the criterion of its block: (block kind, type) -> (id, {name: the exact for_each}).
+# A block of one of these types that the table does not name takes NO for_each (a filtered for-expression or an empty
+# collection keeps a checked block in the text while Terraform creates fewer instances, or none). The security-group
+# rules (N4's shapes), the ECS services (N4) and the mount target (D5) pin theirs with the rest of their shape.
+_SUBNET_FOR_EACH = "{ for i, az in var.availability_zones : az => i }"
+_EFS = "local.modules"
+FOR_EACH_PINS = {
+    ("resource", "aws_vpc"): ("N1", {}),
+    ("resource", "aws_subnet"): ("N1", {"private": _SUBNET_FOR_EACH, "alb": _SUBNET_FOR_EACH}),
+    ("resource", "aws_route_table"): ("N2", {}),
+    ("resource", "aws_route_table_association"): ("N2", {"private": "aws_subnet.private", "alb": "aws_subnet.alb"}),
+    ("resource", "aws_vpc_endpoint"): ("N3", {"interface": "local.interface_endpoints"}),
+    ("resource", "aws_security_group"): ("N4", {"service": "local.services", "efs": "local.modules"}),
+    ("resource", "aws_service_discovery_http_namespace"): ("N5", {}),
+    ("resource", "aws_lb"): ("E1", {}),
+    ("resource", "aws_lb_listener"): ("E2", {}),
+    ("resource", "aws_lb_listener_rule"): ("E2", {"host": "local.behind_alb"}),
+    ("resource", "aws_wafv2_web_acl"): ("E5", {}),
+    ("resource", "aws_wafv2_web_acl_association"): ("E5", {}),
+    ("resource", "aws_wafv2_web_acl_logging_configuration"): ("E5", {}),
+    ("resource", "aws_db_subnet_group"): ("D1", {}),
+    ("resource", "aws_db_instance"): ("D1", {}),
+    ("resource", "aws_db_parameter_group"): ("D2", {}),
+    ("resource", "aws_s3_bucket"): ("D4", {}),
+    ("resource", "aws_s3_bucket_ownership_controls"): ("D4", {}),
+    ("resource", "aws_s3_bucket_versioning"): ("D4", {}),
+    ("resource", "aws_s3_bucket_server_side_encryption_configuration"): ("D4", {}),
+    ("resource", "aws_s3_bucket_public_access_block"): ("D4", {}),
+    ("resource", "aws_s3_bucket_policy"): ("D4", {}),
+    ("resource", "aws_efs_file_system"): ("D5", {"module": _EFS}),
+    ("resource", "aws_efs_backup_policy"): ("D5", {"module": _EFS}),
+    ("resource", "aws_efs_access_point"): ("D5", {"module": _EFS}),
+    ("resource", "aws_efs_file_system_policy"): ("D5", {"module": _EFS}),
+    ("resource", "aws_kms_key"): ("D7", {}),
+    ("resource", "aws_kms_alias"): ("D7", {}),
+    ("resource", "aws_cloudwatch_log_group"): ("D7", {"service": "local.services"}),
+    ("resource", "aws_ecs_cluster"): ("S1", {}),
+    ("resource", "aws_ecr_repository"): ("S2", {"service": "local.services"}),
+    ("resource", "aws_ecs_task_definition"): ("S3", {"service": "local.services"}),
+    ("resource", "aws_lb_target_group"): ("S6", {"service": "local.behind_alb"}),
+    ("resource", "aws_iam_role"): ("S8", {"task": "local.services"}),
+    ("resource", "aws_iam_role_policy"): ("S8", {"task_s3": "local.java", "task_efs": "local.modules"}),
+    ("data", "aws_iam_policy_document"): ("S8", {"task_s3": "local.java", "task_efs": "local.modules"}),
+    ("data", "aws_caller_identity"): ("L1", {}),
+    ("data", "aws_partition"): ("L1", {}),
+}
+FOR_EACH_PINNED_ELSEWHERE = {"aws_vpc_security_group_ingress_rule", "aws_vpc_security_group_egress_rule",
+                             "aws_ecs_service", "aws_efs_mount_target"}
+# The types a check reads as ONE object (Tree.one(), or the one load balancer): exactly one block each, under the
+# criterion that reads it (a second one on the same object, applied after the checked one, would replace what was
+# checked: a second public access block, bucket policy or web ACL association).
+SINGLETONS = {
+    "aws_lb": "E1",
+    "aws_wafv2_web_acl": "E5", "aws_wafv2_web_acl_association": "E5", "aws_wafv2_web_acl_logging_configuration": "E5",
+    "aws_db_instance": "D1", "aws_db_subnet_group": "D1", "aws_db_parameter_group": "D2",
+    "aws_s3_bucket": "D4", "aws_s3_bucket_ownership_controls": "D4", "aws_s3_bucket_versioning": "D4",
+    "aws_s3_bucket_server_side_encryption_configuration": "D4", "aws_s3_bucket_public_access_block": "D4",
+    "aws_s3_bucket_policy": "D4",
+    "aws_efs_file_system": "D5", "aws_efs_backup_policy": "D5", "aws_efs_access_point": "D5",
+    "aws_efs_mount_target": "D5", "aws_efs_file_system_policy": "D5",
+    "aws_kms_key": "D7",
+}
+# Each attachment, exactly: what a checked block applies to.
+DB_ATTACHMENTS = {"db_subnet_group_name": ("D1", "aws_db_subnet_group.main.name"),
+                  "parameter_group_name": ("D2", "aws_db_parameter_group.main.name")}
+S3_BUCKET_ATTACHMENT = "aws_s3_bucket.dms.id"
+S3_BUCKET_TYPES = ("aws_s3_bucket_ownership_controls", "aws_s3_bucket_versioning",
+                   "aws_s3_bucket_server_side_encryption_configuration", "aws_s3_bucket_public_access_block",
+                   "aws_s3_bucket_policy")
+WAF_ACL_ARN = "aws_wafv2_web_acl.main.arn"
+WAF_ASSOCIATION = {"resource_arn": "aws_lb.main.arn", "web_acl_arn": WAF_ACL_ARN}
+WAF_LOG_DESTINATION = "[aws_cloudwatch_log_group.waf.arn]"
+EFS_FILE_SYSTEM_ID = "aws_efs_file_system.module[each.key].id"
+EFS_ATTACHED_TYPES = ("aws_efs_backup_policy", "aws_efs_access_point", "aws_efs_file_system_policy")
+# S8: the module store's file system policy is exactly these two statements, whole (the access point condition and the
+# TLS-only deny included: without them the module's role may mount the file system's root, as root, bypassing the
+# access point).
+EFS_POLICY_STATEMENTS = {
+    "ModuleTaskRoleMounts": {"Effect": '"Allow"', "Principal": "{ AWS = aws_iam_role.task[each.key].arn }",
+                             "Action": '["elasticfilesystem:ClientMount", "elasticfilesystem:ClientWrite"]',
+                             "Resource": "aws_efs_file_system.module[each.key].arn",
+                             "Condition": '{ StringEquals = { "elasticfilesystem:AccessPointArn" = '
+                                          'aws_efs_access_point.module[each.key].arn } }'},
+    "DenyInsecureTransport": {"Effect": '"Deny"', "Principal": '{ AWS = "*" }', "Action": '"*"',
+                              "Resource": "aws_efs_file_system.module[each.key].arn",
+                              "Condition": '{ Bool = { "aws:SecureTransport" = "false" } }'},
+}
+
 
 # ============================================================ the HCL reader
 
@@ -1275,9 +1363,7 @@ def check_template(t, compose, start_period):
 
     # ---------------- E1-E4
     lbs = t.res.get("aws_lb", [])
-    if len(lbs) != 1:
-        t.f("E1", "deploy/aws/alb.tf", 0, f"exactly one load balancer ({len(lbs)})")
-    lb = lbs[0][1] if lbs else None
+    lb = lbs[0][1] if lbs else None     # exactly one: SINGLETONS
     t.need("E1", lb, "internal", True)
     t.need("E1", lb, "load_balancer_type", "application")
     listeners = t.res.get("aws_lb_listener", [])
@@ -1332,9 +1418,7 @@ def check_template(t, compose, start_period):
                     rate_ok = True
         if not rate_ok:
             t.f("E5", acl.file, acl.line, "a rate-based rule limited by var.waf_rate_limit must BLOCK")
-    assoc = t.one("aws_wafv2_web_acl_association", "E5")
-    if assoc is not None and not re.fullmatch(r"aws_lb\.\w+\.arn", assoc.attrs.get("resource_arn", Attr("", "", 0, "")).expr.strip()):
-        t.f("E5", assoc.file, assoc.line, "the web ACL must be associated with the load balancer")
+    t.one("aws_wafv2_web_acl_association", "E5")     # what it attaches, exactly: WAF_ASSOCIATION below
     logcfg = t.one("aws_wafv2_web_acl_logging_configuration", "E5")
     if logcfg is not None:
         red = {literal(h.attrs.get("name", Attr("", '""', 0, "")).expr) for r in logcfg.children("redacted_fields")
@@ -1342,9 +1426,7 @@ def check_template(t, compose, start_period):
         for h in ("authorization", "cookie"):
             if h not in red:
                 t.f("E5", logcfg.file, logcfg.line, f"the WAF log must redact the {h} header")
-        dest = logcfg.attrs.get("log_destination_configs")
-        m = re.search(r"aws_cloudwatch_log_group\.(\w+)\.arn", dest.expr if dest else "")
-        grp = [b for n, b in t.res.get("aws_cloudwatch_log_group", []) if m and n == m.group(1)]
+        grp = [b for n, b in t.res.get("aws_cloudwatch_log_group", []) if n == "waf"]   # the destination: below
         if not grp or not re.match(r'"aws-waf-logs-', grp[0].attrs.get("name", Attr("", "", 0, "")).expr.strip()):
             t.f("E5", logcfg.file, logcfg.line, "WAF logs go to a log group named aws-waf-logs-*")
 
@@ -1947,6 +2029,54 @@ def check_template(t, compose, start_period):
         for m in re.finditer(r"\b(replicate_source_db|copy_action|replica_regions|replication_configuration)\b", text):
             t.f("R1", f"deploy/aws/{name}", line_of(text, m.start()), f"{m.group(1)}: no cross-region copy")
 
+    # ---------------- every for_each, every one-object type, every attachment (each under the criterion it protects)
+    # A for_each is exactly the collection its block iterates: a filtered or rewritten collection (`{ for k, v in
+    # local.modules : k => v if false }`, a merge into each.value) keeps the checked block in the text while Terraform
+    # creates it for fewer entries, none, or with other values.
+    for (kind, rtype), (cid, pins) in FOR_EACH_PINS.items():
+        for n, b in (t.res if kind == "resource" else t.data).get(rtype, []):
+            fe, want = b.attrs.get("for_each"), pins.get(n)
+            if want is None and fe is not None:
+                t.f(cid, fe.file, fe.line, f"{kind} {rtype}.{n}: no for_each (only "
+                                           + (", ".join(f"{rtype}.{k} over {v}" for k, v in sorted(pins.items()))
+                                              or "none of this type") + " iterates)")
+            elif want is not None and norm(fe.expr if fe else "") != norm(want):
+                t.f(cid, fe.file if fe else b.file, fe.line if fe else b.line,
+                    f"{kind} {rtype}.{n}: for_each must be exactly {want} (is {fe.expr if fe else 'unset'}; a filtered "
+                    "or rewritten collection would create the checked block for fewer entries, none, or other values)")
+    for rtype, cid in SINGLETONS.items():
+        lst = t.res.get(rtype, [])
+        if len(lst) != 1:
+            b = lst[1][1] if len(lst) > 1 else None
+            t.f(cid, b.file if b else "deploy/aws", b.line if b else 0,
+                f"exactly one {rtype} ({len(lst)}: "
+                + ("a second one on the same object, applied after the checked one, would replace it)" if lst
+                   else "none)"))
+    db_i = (t.res.get("aws_db_instance") or [(None, None)])[0][1]
+    for attr, (cid, want) in DB_ATTACHMENTS.items():
+        if db_i is not None and norm((db_i.attrs.get(attr) or Attr("", "", 0, "")).expr) != norm(want):
+            t.f(cid, db_i.file, db_i.line, f"aws_db_instance: {attr} must be exactly {want} (the checked group is the one "
+                                           "the database uses)")
+    for rtype in S3_BUCKET_TYPES:
+        for n, b in t.res.get(rtype, []):
+            if norm((b.attrs.get("bucket") or Attr("", "", 0, "")).expr) != norm(S3_BUCKET_ATTACHMENT):
+                t.f("D4", b.file, b.line, f"{rtype}.{n}: bucket must be exactly {S3_BUCKET_ATTACHMENT} (the document "
+                                          "store, the bucket D4 checks)")
+    for n, b in t.res.get("aws_wafv2_web_acl_association", []):
+        for attr, want in WAF_ASSOCIATION.items():
+            if norm((b.attrs.get(attr) or Attr("", "", 0, "")).expr) != norm(want):
+                t.f("E5", b.file, b.line, f"aws_wafv2_web_acl_association.{n}: {attr} must be exactly {want} (the "
+                                          "checked web ACL on the load balancer)")
+    for n, b in t.res.get("aws_wafv2_web_acl_logging_configuration", []):
+        for attr, want in (("resource_arn", WAF_ACL_ARN), ("log_destination_configs", WAF_LOG_DESTINATION)):
+            if norm((b.attrs.get(attr) or Attr("", "", 0, "")).expr) != norm(want):
+                t.f("E5", b.file, b.line, f"aws_wafv2_web_acl_logging_configuration.{n}: {attr} must be exactly {want}")
+    for rtype in EFS_ATTACHED_TYPES:
+        for n, b in t.res.get(rtype, []):
+            if norm((b.attrs.get("file_system_id") or Attr("", "", 0, "")).expr) != norm(EFS_FILE_SYSTEM_ID):
+                t.f("D5", b.file, b.line, f"{rtype}.{n}: file_system_id must be exactly {EFS_FILE_SYSTEM_ID} (each "
+                                          "module's own file system)")
+
     # ---------------- L1
     # No `count`: the template uses none, and `count = 0` keeps a checked block in the text while Terraform creates no
     # instance of it (a for_each is pinned per block above, under its criterion).
@@ -2375,7 +2505,7 @@ EXTRA_PLANTS = [
     ("D4", "a space inside the TLS-only deny's condition key",
      _sub("deploy/aws/s3.tf", '"aws:SecureTransport" = "false"', '"aws: SecureTransport" = "false"')),
     ("L1", "a checked block moved to a dot-prefixed file Terraform ignores",
-     _move("efs.tf", r'# Only that module.s task role may mount.*?\n  \}\)\n\}\n', ".efs-policy.tf")),
+     _move("kms.tf", r'resource "aws_kms_alias" "main" \{.*?\n\}\n', ".kms-alias.tf")),
     ("L1", "an editor backup Terraform ignores", _write(("deploy/aws/s3.tf~", "# an editor's backup\n"))),
     # Round 3 of the integration review (w4fx-f-3): every shape below gave 0 findings under the lint as it stood before
     # the round (155adbff) and gives exactly its id now.
@@ -2396,6 +2526,109 @@ EXTRA_PLANTS = [
     ("L1", "count = 0 on the WAF association",
      _sub("deploy/aws/waf.tf", 'resource "aws_wafv2_web_acl_association" "alb" {\n',
           'resource "aws_wafv2_web_acl_association" "alb" {\n  count        = 0\n')),
+    # Every for_each is exactly its collection (a filtered or rewritten one creates the checked block for fewer
+    # entries, none, or with other values).
+    ("S3", "a secret injected through the task definition's for_each",
+     _sub("deploy/aws/ecs.tf", 'resource "aws_ecs_task_definition" "service" {\n  for_each = local.services\n',
+          'resource "aws_ecs_task_definition" "service" {\n  for_each = { for k, v in local.services : k => merge(v, '
+          '{ secrets = concat(v.secrets, k == "aicam" ? ["HELIX_DB_PASSWORD", "HELIX_AUTH_SECRET"] : []) }) }\n')),
+    ("S8", "the document-store policy given to every entry through its for_each",
+     _all(_sub("deploy/aws/iam.tf", 'data "aws_iam_policy_document" "task_s3" {\n  for_each = local.java\n',
+               'data "aws_iam_policy_document" "task_s3" {\n  for_each = local.services\n'),
+          _sub("deploy/aws/iam.tf", 'resource "aws_iam_role_policy" "task_s3" {\n  for_each = local.java\n',
+               'resource "aws_iam_role_policy" "task_s3" {\n  for_each = local.services\n'))),
+    ("S8", "the task roles filtered to the replicated entries",
+     _sub("deploy/aws/iam.tf", 'resource "aws_iam_role" "task" {\n  for_each = local.services\n',
+          'resource "aws_iam_role" "task" {\n  for_each = { for k, v in local.services : k => v if v.kind != "MODULE" }\n')),
+    ("D5", "the module backups filtered to none",
+     _sub("deploy/aws/efs.tf", 'resource "aws_efs_backup_policy" "module" {\n  for_each = local.modules\n',
+          'resource "aws_efs_backup_policy" "module" {\n  for_each = { for k, v in local.modules : k => v if false }\n')),
+    ("N4", "a module's file system group filtered out",
+     _sub("deploy/aws/security.tf", 'resource "aws_security_group" "efs" {\n  for_each = local.modules\n',
+          'resource "aws_security_group" "efs" {\n  for_each = { for k, v in local.modules : k => v if k != "aicam" }\n')),
+    ("D7", "the log groups filtered to the Java services",
+     _sub("deploy/aws/logs.tf", 'resource "aws_cloudwatch_log_group" "service" {\n  for_each = local.services\n',
+          'resource "aws_cloudwatch_log_group" "service" {\n  for_each = local.java\n')),
+    ("S2", "the image repositories filtered",
+     _sub("deploy/aws/ecr.tf", 'resource "aws_ecr_repository" "service" {\n  for_each = local.services\n',
+          'resource "aws_ecr_repository" "service" {\n  for_each = { for k, v in local.services : k => v if v.kind != "UI" }\n')),
+    ("S6", "a target group filtered",
+     _sub("deploy/aws/alb.tf", 'resource "aws_lb_target_group" "service" {\n  for_each = local.behind_alb\n',
+          'resource "aws_lb_target_group" "service" {\n  for_each = { for k, v in local.behind_alb : k => v if v.kind == "GATEWAY" }\n')),
+    # Exactly one block of each type a check reads as one object.
+    ("D4", "a second public access block on the bucket, every block off",
+     _add("deploy/aws/s3.tf", '\nresource "aws_s3_bucket_public_access_block" "dms_relaxed" {\n  bucket = aws_s3_bucket.dms.id\n\n'
+                              '  block_public_acls       = false\n  block_public_policy     = false\n'
+                              '  ignore_public_acls      = false\n  restrict_public_buckets = false\n\n'
+                              '  depends_on = [aws_s3_bucket_public_access_block.dms]\n}\n')),
+    ("D4", "a second bucket policy replacing the two denials",
+     _add("deploy/aws/s3.tf", '\nresource "aws_s3_bucket_policy" "dms_v2" {\n  bucket = aws_s3_bucket.dms.id\n\n'
+                              '  policy = jsonencode({\n    Version = "2012-10-17"\n    Statement = [\n      {\n'
+                              '        Sid       = "DenyDeleteBucket"\n        Effect    = "Deny"\n        Principal = "*"\n'
+                              '        Action    = "s3:DeleteBucket"\n        Resource  = aws_s3_bucket.dms.arn\n      }\n'
+                              '    ]\n  })\n\n  depends_on = [aws_s3_bucket_policy.dms]\n}\n')),
+    ("D4", "a second versioning block suspending versions",
+     _add("deploy/aws/s3.tf", '\nresource "aws_s3_bucket_versioning" "dms_later" {\n  bucket = aws_s3_bucket.dms.id\n\n'
+                              '  versioning_configuration {\n    status = "Suspended"\n  }\n\n'
+                              '  depends_on = [aws_s3_bucket_versioning.dms]\n}\n')),
+    ("E5", "a second web ACL with no rules on the load balancer",
+     _add("deploy/aws/waf.tf", '\nresource "aws_wafv2_web_acl" "open" {\n  name  = "${var.name_prefix}-open"\n'
+                               '  scope = "REGIONAL"\n\n  default_action {\n    allow {}\n  }\n\n  visibility_config {\n'
+                               '    cloudwatch_metrics_enabled = false\n    metric_name                = "open"\n'
+                               '    sampled_requests_enabled   = false\n  }\n}\n\n'
+                               'resource "aws_wafv2_web_acl_association" "alb_open" {\n  resource_arn = aws_lb.main.arn\n'
+                               '  web_acl_arn  = aws_wafv2_web_acl.open.arn\n\n'
+                               '  depends_on = [aws_wafv2_web_acl_association.alb]\n}\n')),
+    ("E5", "a second WAF logging configuration without redaction",
+     _add("deploy/aws/waf.tf", '\nresource "aws_wafv2_web_acl_logging_configuration" "plain" {\n'
+                               '  resource_arn            = aws_wafv2_web_acl.main.arn\n'
+                               '  log_destination_configs = [aws_cloudwatch_log_group.waf.arn]\n\n'
+                               '  depends_on = [aws_wafv2_web_acl_logging_configuration.main]\n}\n')),
+    ("D1", "a second database instance beside the checked one",
+     _add("deploy/aws/rds.tf", '\nresource "aws_db_instance" "scratch" {\n  identifier     = "${var.name_prefix}-scratch"\n'
+                               '  engine         = "postgres"\n  engine_version = var.db_engine_version\n'
+                               '  instance_class = "db.t4g.micro"\n  allocated_storage = 20\n'
+                               '  username                    = "scratch"\n  manage_master_user_password = true\n'
+                               '  db_subnet_group_name   = aws_db_subnet_group.main.name\n'
+                               '  vpc_security_group_ids = [aws_security_group.rds.id]\n'
+                               '  skip_final_snapshot    = true\n}\n')),
+    ("D7", "a second customer-managed key",
+     _add("deploy/aws/kms.tf", '\nresource "aws_kms_key" "other" {\n  description         = "another key"\n'
+                               '  enable_key_rotation = true\n}\n')),
+    ("D5", "a second, disabled backup policy on every module store",
+     _add("deploy/aws/efs.tf", '\nresource "aws_efs_backup_policy" "module_off" {\n  for_each = local.modules\n\n'
+                               '  file_system_id = aws_efs_file_system.module[each.key].id\n\n'
+                               '  backup_policy {\n    status = "DISABLED"\n  }\n\n'
+                               '  depends_on = [aws_efs_backup_policy.module]\n}\n')),
+    ("D5", "a second set of mount targets in the load balancer subnets",
+     _add("deploy/aws/efs.tf", '\nresource "aws_efs_mount_target" "alb" {\n  for_each = { for pair in setproduct('
+                               'keys(local.modules), var.availability_zones) : "${pair[0]}|${pair[1]}" => '
+                               '{ module = pair[0], az = pair[1] } }\n\n'
+                               '  file_system_id  = aws_efs_file_system.module[each.value.module].id\n'
+                               '  subnet_id       = aws_subnet.alb[each.value.az].id\n'
+                               '  security_groups = [aws_security_group.efs[each.value.module].id]\n}\n')),
+    # Each attachment, exactly.
+    ("D2", "the database on AWS's default parameter group",
+     _sub("deploy/aws/rds.tf", "parameter_group_name   = aws_db_parameter_group.main.name",
+          'parameter_group_name   = "default.postgres16"')),
+    ("D1", "the database in another subnet group",
+     _sub("deploy/aws/rds.tf", "db_subnet_group_name   = aws_db_subnet_group.main.name", 'db_subnet_group_name   = "default"')),
+    ("E5", "the load balancer associated with a web ACL outside the template",
+     _sub("deploy/aws/waf.tf", "web_acl_arn  = aws_wafv2_web_acl.main.arn", "web_acl_arn  = var.certificate_arn")),
+    ("E5", "WAF logging configured on another web ACL",
+     _sub("deploy/aws/waf.tf", "resource_arn            = aws_wafv2_web_acl.main.arn",
+          'resource_arn            = "arn:aws:wafv2:eu-west-1:111122223333:regional/webacl/other/0"')),
+    ("D4", "encryption configured on another bucket",
+     _sub("deploy/aws/s3.tf", 'resource "aws_s3_bucket_server_side_encryption_configuration" "dms" {\n'
+                              '  bucket = aws_s3_bucket.dms.id\n',
+          'resource "aws_s3_bucket_server_side_encryption_configuration" "dms" {\n'
+          '  bucket = "${var.name_prefix}-scratch"\n')),
+    ("D4", "the public access block on another bucket",
+     _sub("deploy/aws/s3.tf", 'resource "aws_s3_bucket_public_access_block" "dms" {\n  bucket = aws_s3_bucket.dms.id\n',
+          'resource "aws_s3_bucket_public_access_block" "dms" {\n  bucket = "${var.name_prefix}-scratch"\n')),
+    ("D5", "a module's backups pointed at another module's store",
+     _sub("deploy/aws/efs.tf", "  file_system_id = aws_efs_file_system.module[each.key].id\n\n  backup_policy {",
+          '  file_system_id = aws_efs_file_system.module["aicam"].id\n\n  backup_policy {')),
 ]
 
 # Shapes the lint must ACCEPT (zero findings): the bank's backend.tf and `terraform init`'s working files.
