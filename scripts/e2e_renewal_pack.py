@@ -155,30 +155,6 @@ def section(pk, key):
     return next((s for s in pk["figureSections"] if s["key"] == key), None)
 
 
-def table_equals_source(rows):
-    """Every row's cells equal the live cells at its endpoint + pointer (re-read, byte-for-byte)."""
-    live, bad = {}, []
-    for r in rows or []:
-        ep = r["endpoint"]
-        if ep not in live:
-            st, b = call("GET", ep)
-            live[ep] = b if st == 200 else {"__status": st}
-        try:
-            src = pointer(live[ep], r["pointer"])
-        except Exception as e:
-            bad.append((ep, r["pointer"], "pointer", str(e)))
-            continue
-        for k, v in r["cells"].items():
-            if k == "status":
-                continue            # the pack's reading, not a source cell (checked separately)
-            sk = {"reference": None, "registerStatus": "status", "text": None, "kind": None}.get(k, k)
-            if sk is None:
-                continue
-            if dumps(src.get(sk) if isinstance(src, dict) else None) != dumps(v):
-                bad.append((ep, r["pointer"], k, src.get(sk) if isinstance(src, dict) else src, v))
-    return bad
-
-
 # risk's summary carries the rating, capital and pricing of record; the decision read carries the routing.
 SNAP = ["/risk/api/risk/{ref}", "/risk/api/risk/{ref}/rating",
         "/risk/api/assessments/{ref}/of-record", "/decision/api/decisions/{ref}",
@@ -229,7 +205,8 @@ run = must(st, run, "assessment run")
 vno = run.get("versionNo")
 must(*call("POST", f"/risk/api/assessments/{renewal}/versions/{vno}/confirm", {}, actor="credit.officer"),
      "assessment confirm")
-plain_deal = new_deal(new_counterparty("N"))
+cp_n = new_counterparty("N")
+plain_deal = new_deal(cp_n)
 print(f"  non-renewal {plain_deal}")
 
 before = {r: snapshot(r) for r in (prior, renewal, plain_deal)}
@@ -401,16 +378,43 @@ def drop_sections(md, headings):
 rr = preview(renewal, "RENEWAL_CAM")
 check("RENEWAL_CAM resolves (format code) and lists the three renewal sections",
       rr["format"] == "RENEWAL_CAM" and all(h in rr["markdown"] for h in RENEWAL_HEADINGS), rr.get("format"))
-check("RENEWAL_CAM quotes the assessment of record (version, confirmer) and the prior deal by reference",
-      f"| versionNo | {of_record['versionNo']} |" in rr["markdown"].replace("**", "") or
-      str(of_record["confirmedBy"]) in rr["markdown"], rr["markdown"][rr["markdown"].find(RENEWAL_HEADINGS[0]):][:600])
-seg = rr["markdown"][rr["markdown"].find(RENEWAL_HEADINGS[1]):]
-seg = seg[:seg.find("\n## ", 3)]
-check("RENEWAL_CAM's prior-deal section names the prior deal and every prior CP / covenant / deviation row",
-      prior in seg and all(str(r["cells"]["reference"]) in seg for r in rows), seg[:500])
-seg = rr["markdown"][rr["markdown"].find(RENEWAL_HEADINGS[2]):]
-check("RENEWAL_CAM's projection-validation section follows the same read",
-      (NOT_INSTALLED in seg[:400]) == (pk["pkg"]["notStated"].get("projectionValidation") == NOT_INSTALLED), seg[:300])
+def md_section(md, heading):
+    """The `## heading` section of a markdown document (up to the next `## `), or None when it is absent."""
+    i = md.find(heading + "\n")
+    if i < 0:
+        return None
+    j = md.find("\n## ", i + len(heading))
+    return md[i:] if j < 0 else md[i:j]
+
+
+sa = md_section(rr["markdown"], RENEWAL_HEADINGS[0]) or ""
+want_lines = [f"- **versionNo:** {of_record['versionNo']}", f"- **status:** {of_record['status']}",
+              f"- **confirmedBy:** {of_record['confirmedBy']}", f"- **runBy:** {of_record['runBy']}",
+              f"- **resultSha256:** {of_record['resultSha256']}"]
+check("RENEWAL_CAM's assessment section quotes the of-record read's own facts (version, status, runner, confirmer, "
+      "result hash), inside that section",
+      sa and all(w in sa.split("\n") for w in want_lines), [w for w in want_lines if w not in sa.split("\n")] or sa[:400])
+check("RENEWAL_CAM's assessment section has one table row per assessed facility, each naming its facility and status",
+      sa and all(any(ln.startswith(f"| {f['facilityRef']} | ") and f" | {f['status']} | " in ln for ln in sa.split("\n"))
+                 for f in of_record["result"]["facilities"]), sa[:600])
+seg = md_section(rr["markdown"], RENEWAL_HEADINGS[1]) or ""
+table_lines = [ln for ln in seg.split("\n") if ln.startswith("| ")]
+missing = [r["cells"] for r in rows
+           if not any(ln.startswith(f"| {r['cells']['kind']} | {r['cells']['reference']} | ")
+                      and f" | {r['cells']['status']} | " in ln
+                      and ln.rstrip().endswith(f" | {r['endpoint']}{r['pointer']} |") for ln in table_lines)]
+check("RENEWAL_CAM's prior-deal section names the prior deal and has one table row per package row (kind, reference, "
+      "status and source pointer on the same line)",
+      f"**Prior deal:** {prior}" in seg and len(table_lines) == len(rows) + 1 and not missing,
+      (len(table_lines), len(rows), missing[:3]))
+seg = md_section(rr["markdown"], RENEWAL_HEADINGS[2])
+if pk["pkg"]["notStated"].get("projectionValidation"):
+    check("RENEWAL_CAM's projection-validation section states the same reason as the package",
+          seg is not None and f"_Not stated — {pk['pkg']['notStated']['projectionValidation']}._" in seg, seg)
+else:
+    check("RENEWAL_CAM's projection-validation section quotes the read's status and one row per line",
+          seg is not None and f"- **Status:** {pv_live.get('status')}" in seg
+          and len([ln for ln in seg.split("\n") if ln.startswith("| ")]) == len(pv_live.get("lines") or []) + 1, seg)
 
 nr = preview(plain_deal, "RENEWAL_CAM")
 nf = preview(plain_deal, "FULL_CAM")
@@ -424,15 +428,15 @@ check("FULL_CAM carries none of the renewal sections, and its section list equal
       and nf["sections"] == [s for s in nr["sections"] if s not in ("Facility Assessment of Record",
                                                                       "Prior Deal — Condition & Covenant Compliance",
                                                                       "Projection Validation")], (nf["sections"], nr["sections"]))
-st, conduct = call("GET", f"/portfolio/api/portfolio/conduct/obligor/{cp['reference']}")
-ac = nf["markdown"][nf["markdown"].find("## Account conduct"):]
-ac = ac[:ac.find("\n## ", 3)]
+st, conduct = call("GET", f"/portfolio/api/portfolio/conduct/obligors/{cp_n['reference']}")
+ac = md_section(nf["markdown"], "## Account conduct (banking summary)") or ""
 if st == 200 and conduct.get("stated"):
     check("FULL_CAM account conduct quotes the core-banking read", "**Core-banking account conduct**" in ac, ac[:300])
 else:
     note = (conduct or {}).get("notStated") if isinstance(conduct, dict) else None
-    check("FULL_CAM account conduct states the core-banking read as not stated, with portfolio's own note",
-          "_Core-banking account conduct: not stated — " in ac and (note is None or note in ac), (st, note, ac[:400]))
+    check("FULL_CAM account conduct states the core-banking read as not stated, with portfolio's own note for this "
+          "deal's counterparty", st == 200 and note and f"_Core-banking account conduct: not stated — {note}._" in ac,
+          (st, note, ac[:400]))
 check("the old 'conduct feed is not wired' sentence is gone", "not wired" not in ac, ac[:300])
 
 # ================================================================== D. byte-identical figures of record

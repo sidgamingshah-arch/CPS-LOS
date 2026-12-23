@@ -467,10 +467,14 @@ else:
     check("28 template sections plus 8 CPS-only (Theme A5: the proposed facilities moved beside cps.limits; U1 lane b: "
           "the assessment, the prior deal's conditions and projection validation)",
           len(memo["sections"]) == 36, len(memo["sections"]))
-    check("9 CPS_FIGURES + 8 CPS-only, 14 narrative, 5 not imported (A5: projections rendered; D2: conduct rendered; "
-          "U1 lane b: assessed limits and prior conditions rendered)",
-          chips.count("CPS_FIGURES") == 17 and chips.count("AICAM_NARRATIVE") == 14 and chips.count("NOT_IMPORTED") == 5,
+    check("7 CPS_FIGURES + 8 CPS-only, 14 narrative, 7 not imported (A5: projections rendered; D2: conduct rendered; "
+          "U1 lane b: assessed limits and prior conditions skipped at the module, their content the CPS-only sections)",
+          chips.count("CPS_FIGURES") == 15 and chips.count("AICAM_NARRATIVE") == 14 and chips.count("NOT_IMPORTED") == 7,
           (chips.count("CPS_FIGURES"), chips.count("AICAM_NARRATIVE"), chips.count("NOT_IMPORTED")))
+    shown = [s["figureSection"]["key"] for s in memo["sections"] if s.get("figureSection")]
+    check("no figure section is listed twice in the memo view (U1 lane b: the assessment and the prior deal's "
+          "conditions appear once, as CPS-only sections)", len(shown) == len(set(shown))
+          and shown.count("cps.assessment") == 1 and shown.count("cps.prior_conditions") == 1, shown)
     pk_secs = {s["key"]: s for s in pk["figureSections"]}
     bad = [s["sectionCode"] for s in memo["sections"] if s["sourceChip"] == "CPS_FIGURES"
            and (not s.get("figureSection") or s["figureSection"]["markdown"] != pk_secs[s["figureSection"]["key"]]["markdown"])]

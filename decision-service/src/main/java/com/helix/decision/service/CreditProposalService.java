@@ -142,6 +142,17 @@ public class CreditProposalService {
      */
     @Transactional
     public CreditProposal generate(String reference, String format, String actor, com.helix.decision.service.AiCamMemoService.AiCamWeave weave) {
+        return generate(reference, format, actor, weave, null);
+    }
+
+    /**
+     * Generate with the AI CAM weave AND the renewal pack's reads ({@link RenewalPackReads#pack}) both taken by the
+     * caller outside this transaction. A null {@code pack} reads them here, as each section renders (the older
+     * entry points).
+     */
+    @Transactional
+    public CreditProposal generate(String reference, String format, String actor,
+                                   com.helix.decision.service.AiCamMemoService.AiCamWeave weave, RenewalPackReads.Pack pack) {
         keyedLock.lock("credit-proposal", reference);   // G1: the version line of a deal's proposals
         DealEnvelopeDto env = upstream.envelope(reference);
         RiskSummaryDto rs = upstream.riskSummary(reference);
@@ -187,7 +198,7 @@ public class CreditProposalService {
         // BEFORE the Ctx is built, so the provenance section and CreditProposal.llmDrafted both see
         // the commentary that renderConfirmedCommentary folds in after the section loop.
         markCommentaryModelUse(reference, modelUse, weave);
-        Ctx ctx = new Ctx(env, rs, covs, dec, profile, modelUse);
+        Ctx ctx = new Ctx(env, rs, covs, dec, profile, modelUse, pack);
         Set<String> keys = new LinkedHashSet<>();
         for (Section s : fmt.sections()) keys.add(s.key());
         boolean inlineSublimits = !keys.contains("sublimits");
@@ -267,6 +278,13 @@ public class CreditProposalService {
 
     @Transactional
     public ProposalPreview preview(String reference, String format, String actor, com.helix.decision.service.AiCamMemoService.AiCamWeave weave) {
+        return preview(reference, format, actor, weave, null);
+    }
+
+    /** {@link #preview} with the renewal pack's reads taken by the caller outside this transaction (null: read here). */
+    @Transactional
+    public ProposalPreview preview(String reference, String format, String actor,
+                                   com.helix.decision.service.AiCamMemoService.AiCamWeave weave, RenewalPackReads.Pack pack) {
         DealEnvelopeDto env = upstream.envelope(reference);
         RiskSummaryDto rs = upstream.riskSummary(reference);
         if (rs == null || rs.rating() == null) {
@@ -299,7 +317,7 @@ public class CreditProposalService {
         // BEFORE the Ctx is built, so the provenance section and CreditProposal.llmDrafted both see
         // the commentary that renderConfirmedCommentary folds in after the section loop.
         markCommentaryModelUse(reference, modelUse, weave);
-        Ctx ctx = new Ctx(env, rs, covs, dec, profile, modelUse);
+        Ctx ctx = new Ctx(env, rs, covs, dec, profile, modelUse, pack);
         Set<String> keys = new LinkedHashSet<>();
         for (Section s : fmt.sections()) keys.add(s.key());
         boolean inlineSublimits = !keys.contains("sublimits");
@@ -636,7 +654,7 @@ public class CreditProposalService {
      *  is DESCRIPTIVE borrower master data (extended profile) — best-effort and may be null; it is
      *  never a figure source and never alters an authoritative value. */
     private record Ctx(DealEnvelopeDto env, RiskSummaryDto rs, List<Covenant> covs, CreditDecision dec,
-                       Map<String, Object> profile, ModelUse modelUse) {
+                       Map<String, Object> profile, ModelUse modelUse, RenewalPackReads.Pack pack) {
     }
 
     /**
@@ -1289,7 +1307,8 @@ public class CreditProposalService {
      * "Not stated" with the reason.
      */
     private void secCoreBankingConduct(Md md, Ctx ctx) {
-        RenewalPackReads.Conduct c = renewalReads.accountConduct(ctx.env().applicationReference());
+        RenewalPackReads.Conduct c = ctx.pack() != null ? ctx.pack().conduct()
+                : renewalReads.accountConduct(ctx.env().applicationReference());
         if (c.body() == null) {
             md.muted("Core-banking account conduct: not stated — " + c.note() + ".");
             return;
@@ -1446,7 +1465,8 @@ public class CreditProposalService {
     /** The facility assessment of record (risk-service), quoted; "Not stated" with the reason when none is confirmed. */
     private void secAssessment(Md md, Ctx ctx) {
         md.h2("Facility assessment of record");
-        RenewalPackReads.Quoted q = renewalReads.assessment(ctx.env().applicationReference());
+        RenewalPackReads.Quoted q = ctx.pack() != null ? ctx.pack().assessment()
+                : renewalReads.assessment(ctx.env().applicationReference());
         if (!q.stated()) {
             md.muted("Not stated — " + q.reason() + ".");
             return;
@@ -1482,7 +1502,8 @@ public class CreditProposalService {
     @SuppressWarnings("unchecked")
     private void secPriorConditionCompliance(Md md, Ctx ctx) {
         md.h2("Prior deal — condition and covenant compliance");
-        RenewalPackReads.Prior p = renewalReads.priorConditions(ctx.env().applicationReference());
+        RenewalPackReads.Prior p = ctx.pack() != null ? ctx.pack().prior()
+                : renewalReads.priorConditions(ctx.env().applicationReference());
         if (!p.stated()) {
             md.muted("Not stated — " + p.reason() + ".");
             return;
@@ -1514,7 +1535,8 @@ public class CreditProposalService {
     /** risk-service's projection validation, quoted; "Not stated" with the reason when it does not answer. */
     private void secProjectionValidation(Md md, Ctx ctx) {
         md.h2("Projection validation");
-        RenewalPackReads.Quoted q = renewalReads.projectionValidation(ctx.env().applicationReference());
+        RenewalPackReads.Quoted q = ctx.pack() != null ? ctx.pack().projectionValidation()
+                : renewalReads.projectionValidation(ctx.env().applicationReference());
         if (!q.stated()) {
             md.muted("Not stated — " + q.reason() + ".");
             return;

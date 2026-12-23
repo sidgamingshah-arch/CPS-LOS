@@ -55,6 +55,19 @@ public class RenewalPackReads {
     public record Conduct(String counterpartyRef, JsonNode body, String note) {
     }
 
+    /**
+     * Every renewal-pack read of one deal, taken together by the caller BEFORE a transaction opens (the credit
+     * proposal's sections read it from here, so no upstream call runs while the proposal holds the single
+     * connection).
+     */
+    public record Pack(Quoted assessment, Prior prior, Quoted projectionValidation, Conduct conduct) {
+    }
+
+    /** All four reads for {@code ref}; HTTP, so never call it inside a transaction. */
+    public Pack pack(String ref) {
+        return new Pack(assessment(ref), priorConditions(ref), projectionValidation(ref), accountConduct(ref));
+    }
+
     private final UpstreamClient upstream;
     private final ConditionPrecedentRepository cps;
     private final CovenantRepository covenants;
