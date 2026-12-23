@@ -44,6 +44,8 @@ import { AutoDecisionReversalCard } from "./AutoDecisionGates";
 import { decideConsequence, ratingConfirmConsequence, routeConsequence, spreadConfirmConsequence } from "./gate-consequence";
 import { ExposureNormsTable, normsConsequence } from "./ExposureNorms";
 import { ShariaBoardCard } from "./ShariaBoardCard";
+import { CommodityMurabahaCard } from "./CommodityMurabahaCard";
+import { useDealJurisdiction } from "./deal-jurisdiction";
 import { currentGrade, currentGradeStat } from "./rating-grades";
 import { PerFacilityTable, capitalTraceItems, ratioPct } from "./engine-trace";
 import { ProposalCitations } from "./proposal-citations";
@@ -361,6 +363,7 @@ function WorkspaceBody({ reference, a, reloadApp, section, focusSeq }: {
       <section id="ws-sharia" className="ws-anchor">
         <ShariaBoardCard reference={reference} onChange={reload}
           refreshKey={`${pricing?.id ?? ""}|${pricing?.acceptedBy ?? ""}|${(facs.data ?? []).map((f: any) => `${f.id}:${f.facilityType}:${f.amount}:${f.tenorMonths}:${(f.sublimits ?? []).length}`).join(",")}`} />
+        <CommodityMurabahaCard reference={reference} onChange={reload} refreshKey={`${pricing?.id ?? ""}|${pricing?.acceptedBy ?? ""}`} />
       </section>
 
       <section id="ws-eligibility" className="ws-anchor">
@@ -827,7 +830,7 @@ function FacilityModal({ reference, existing, currency, onClose, onDone }: {
       sub={existing ? "The amount cannot fall below what its sublimits allocate (server-enforced)." : undefined}
       footer={<><Button kind="ghost" onClick={onClose}>Cancel</Button><GateButton allowed={valid} reason={valid ? null : policyGaps.length ? `Required: ${policyGaps.join(", ")}` : "Type, amount, currency and tenor are required"} busy={act.busy} onClick={save}>{existing ? "Save facility" : "Add facility"}</GateButton></>}>
       <div className="form-grid">
-        <PolicyField policy={pol} name="facilityType" label="Facility type" required><CodeSelect domain="FACILITY_TYPE" value={v.facilityType} onChange={(x) => setV({ ...v, facilityType: x })} placeholder="Select" autoSingle={false} /></PolicyField>
+        <PolicyField policy={pol} name="facilityType" label="Facility type" required><CodeSelect domain="FACILITY_TYPE" value={v.facilityType} onChange={(x) => setV({ ...v, facilityType: x })} placeholder="Select" autoSingle={false} jurisdiction={useDealJurisdiction(reference)} /></PolicyField>
         <PolicyField policy={pol} name="amount" label="Amount" required><input type="number" min={0} value={v.amount} onChange={(e) => setV({ ...v, amount: e.target.value })} /></PolicyField>
         <PolicyField policy={pol} name="currency" label="Currency" required><CodeSelect domain="CURRENCY" value={v.currency} onChange={(x) => setV({ ...v, currency: x })} applyMasterDefault={false} autoSingle={false} disabled={!!existing} /></PolicyField>
         <PolicyField policy={pol} name="tenorMonths" label="Tenor (months)" required><input type="number" min={1} value={v.tenorMonths} onChange={(e) => setV({ ...v, tenorMonths: e.target.value })} /></PolicyField>

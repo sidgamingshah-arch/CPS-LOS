@@ -564,6 +564,71 @@ live, and only as a dual-signed RATING_PD_MAP. risk-service stays the only engin
 - **Trail.** RULEPACK_DRAFTED / RULEPACK_PREVIEW_ACKNOWLEDGED / RULEPACK_SIGNOFF are HUMAN,
   RULEPACK_ACTIVATED is SYSTEM. Nothing on this path is AI.
 
+### 2g. A commodity broker → decision (Theme T)
+
+A Murabaha is a sale: the bank BUYS a commodity and SELLS it to the customer at cost plus a disclosed profit, paid on
+deferred terms. The bank may sell only what it owns, so Helix records the purchase, the broker's confirmation that
+ownership passed to the bank, and the sale, in that order, and the money waits for the sale.
+
+**Helix only pulls.** There is no inbound door: a person asks Helix to send an order and, later, to fetch its
+confirmations (`decision-service` `/api/commodity-murabaha/**`). An inbound confirmation door and a confirmation sweep
+are follow-ups.
+
+**Two keys, each maker-checker.**
+- The broker's `COMMODITY_BROKER/<code>` record: `{name, approved, baseUrl, host, buyerId, jurisdictions[],
+  commodities[], currencies[], contract: "helix.commodity-broker/1", licence, illustrative}`. config-service's
+  `IslamicFacilityMasterValidator` refuses it (400, every problem named) at submit and at approval: `host` must be the
+  base URL's exact host, the URL https (plain http only on loopback) with no credential, query or fragment, the three
+  lists non-empty (jurisdictions known profiles), and no secret-shaped key anywhere. **Nothing is seeded.**
+- The broker's host on the `BROKER` egress channel: an `LLM_EGRESS_ALLOWLIST` record naming `BROKER`, or the boot list
+  `helix.llm.egress.broker-allowed-hosts` (`HELIX_BROKER_EGRESS_ALLOWED_HOSTS`, loopback by default).
+
+A refusal before any byte leaves is a 409 and an audit event: `COMMODITY_BROKER_NOT_APPROVED`,
+`COMMODITY_BROKER_OUT_OF_SCOPE` (jurisdiction, commodity or currency), `COMMODITY_BROKER_EGRESS_REFUSED`
+(`BROKER_EGRESS_REFUSED`). The registry is read strictly (502). The client is `HelixRestClients`
+`decision.commodity-broker`: connect 3 s, the whole exchange 10 s, no redirect followed, at most 256 KiB read. No
+credential is sent (broker authentication is an open question; a real key would be the deployment's network secret).
+
+**The contract `helix.commodity-broker/1`.**
+- `POST {baseUrl}/orders {contract, clientOrderId, commodity, amount, currency, buyerId}` →
+  `{brokerOrderRef, status ACCEPTED | REJECTED, reason}`. `clientOrderId` is the idempotency key
+  `COMMODITY/<broker>/<ref>/<facilityRef>/<tradeNo>`: a re-send is the same order.
+- `GET {baseUrl}/orders/{brokerOrderRef}` → `{brokerOrderRef, clientOrderId, confirmations: [{type
+  PURCHASE_CONFIRMED | OWNERSHIP_TRANSFERRED, at, commodity, quantity, unit, price, currency, certificateRef, owner}]}`.
+
+**What Helix does with an answer.**
+- The confirmations' exact bytes go into decision-service's DMS first (E1, subject `CommodityTrade/<id>`). A
+  quarantined answer lands nothing (409 `COMMODITY_EVIDENCE_QUARANTINED`).
+- Each confirmation lands once through the canonical connector and `IngestionGuard` (`SourceSystem.COMMODITY_BROKER`,
+  key `COMMODITY/<broker>/<brokerOrderRef>/<type>`). An identical re-delivery is a replay. A differing one, or a
+  confirmation whose commodity, price or currency is not the order's, is recorded as `CONFIRMATION_DIFFERS`, applies
+  nothing and freezes the trade.
+- The trade is `commodity_trades` + the append-only `commodity_trade_steps` (decision V99.8.310): who, the server's
+  time, the broker's stated time, the figures, the evidence document and its sha256, the ingestion key.
+
+**The sequence and its gates** (X-Actor 400 on every act; each a person).
+1. Purchase (`commodity-murabaha-trade`, TREASURY_OPS; never the RM of record): a MURABAHA facility (strict
+   classification), an APPROVE / CONDITIONAL_APPROVE decision of record, an APPROVED Sharia verdict, a COMPLETED CAD
+   checklist, no open trade on the facility (`MURABAHA_FACILITY_REQUIRED`, `MURABAHA_NOT_SANCTIONED`, the verdict's
+   code, `MURABAHA_CAD_NOT_COMPLETE`, `MURABAHA_TRADE_OPEN`). The amount is the facility amount of record.
+2. Confirmations (the same action).
+3. Sale (`commodity-murabaha-sell`, CREDIT_OPS / CAD_OPS; never the purchase's initiator or the RM of record): only after
+   OWNERSHIP_TRANSFERRED stated at or before now, never on a frozen trade, under an APPROVED verdict, at the accepted
+   price of record's `deferredSalePrice` whose cost is the confirmed purchase price, on a served DMS document of the
+   application stored after ownership was recorded (`MURABAHA_OWNERSHIP_NOT_CONFIRMED`,
+   `MURABAHA_CONFIRMATION_DIFFERS`, `MURABAHA_SALE_PRICE_NOT_STATED`, `MURABAHA_COST_MISMATCH`,
+   `MURABAHA_ACCEPTANCE_NOT_SERVED`, `MURABAHA_ACCEPTANCE_PRECEDES_OWNERSHIP`).
+4. Cancel (a reason), before ownership only (`MURABAHA_CANCEL_AFTER_OWNERSHIP`). Helix does not tell the broker.
+
+**The money.** CAD limit release and a drawdown release of an ISLAMIC deal need an APPROVED verdict, and a MURABAHA
+facility needs its sale (`MURABAHA_SALE_NOT_COMPLETED`, naming the facilities). A conventional deal is unchanged. A
+product processor's direct UTILISE at limit-service is not covered: the BH-CBB content recommends the limit pack's
+`release_required_for_utilisation: true`, and the question is the owner's.
+
+**The stub.** `scripts/commodity_broker_stub.py` (an OS-assigned port) speaks the contract with modes normal, reject,
+differ, no_ownership, future_ownership, wrong_amount, slow, redirect, eicar and down. Nothing in it is a real broker's
+data. Suite: `e2e_commodity_murabaha`.
+
 ### Outbound read: Power BI (and any BI tool) → governed report datasets (`portfolio-service`, Theme M)
 
 A BI tool reads the same governed datasets the Ad-hoc Reports screen runs over, as JSON, through a read-only

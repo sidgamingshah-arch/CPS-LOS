@@ -16,34 +16,53 @@ import { codeValues, CodeValue, CodeValueSet } from "./api";
 const cache = new Map<string, CodeValue[]>();
 const inflight = new Map<string, Promise<CodeValue[]>>();
 
-async function fetchDomain(domain: string): Promise<CodeValue[]> {
-  const cached = cache.get(domain);
+/**
+ * The cache key: the domain alone (the unscoped values, as before), or `domain@jurisdiction` for the jurisdiction-aware
+ * read (Theme T: a value scoped to jurisdictions is offered only where its jurisdiction enables it).
+ */
+function keyOf(domain: string, jurisdiction?: string): string {
+  return jurisdiction ? `${domain}@${jurisdiction}` : domain;
+}
+
+async function fetchDomain(domain: string, jurisdiction?: string): Promise<CodeValue[]> {
+  const key = keyOf(domain, jurisdiction);
+  const cached = cache.get(key);
   if (cached) return cached;
-  const existing = inflight.get(domain);
+  const existing = inflight.get(key);
   if (existing) return existing;
-  const p = codeValues.get(domain)
+  const p = (jurisdiction ? codeValues.get(domain, jurisdiction) : codeValues.get(domain))
     .then((set) => {
       const values = set.values || [];
-      cache.set(domain, values);
+      cache.set(key, values);
       return values;
     })
     .catch(() => {
-      cache.set(domain, []);   // negative cache; an admin re-seed + invalidate refreshes
+      cache.set(key, []);   // negative cache; an admin re-seed + invalidate refreshes
       return [];
     })
-    .finally(() => inflight.delete(domain));
-  inflight.set(domain, p);
+    .finally(() => inflight.delete(key));
+  inflight.set(key, p);
   return p;
 }
 
-/** React hook: returns the ordered values for a domain (empty until first load). */
-export function useCodes(domain: string): CodeValue[] {
-  const [values, setValues] = useState<CodeValue[]>(() => cache.get(domain) || []);
+/** Load (and cache) a domain's values, optionally with the values scoped to a jurisdiction — what `useCodes` reads. */
+export function loadCodes(domain: string, jurisdiction?: string): Promise<CodeValue[]> {
+  return fetchDomain(domain, jurisdiction);
+}
+
+/**
+ * React hook: returns the ordered values for a domain (empty until first load). With a jurisdiction, the values
+ * scoped to it are offered too (cached per domain and jurisdiction).
+ */
+export function useCodes(domain: string, jurisdiction?: string): CodeValue[] {
+  const key = keyOf(domain, jurisdiction);
+  const [values, setValues] = useState<CodeValue[]>(() => cache.get(key) || []);
   useEffect(() => {
     let alive = true;
-    fetchDomain(domain).then((v) => { if (alive) setValues(v); });
+    setValues(cache.get(key) || []);
+    fetchDomain(domain, jurisdiction).then((v) => { if (alive) setValues(v); });
     return () => { alive = false; };
-  }, [domain]);
+  }, [domain, jurisdiction, key]);
   return values;
 }
 
@@ -54,8 +73,9 @@ export function useCodeList(domain: string): string[] {
 
 /** Imperative cache reset — call after an admin approves a new CODE_VALUE revision. */
 export function invalidateCodes(domain?: string) {
-  if (domain) cache.delete(domain);
-  else cache.clear();
+  if (domain) {
+    for (const k of [...cache.keys()]) if (k === domain || k.startsWith(`${domain}@`)) cache.delete(k);
+  } else cache.clear();
 }
 
 /** Boot-time prefetch — preload all domains so dropdowns paint on first render. */

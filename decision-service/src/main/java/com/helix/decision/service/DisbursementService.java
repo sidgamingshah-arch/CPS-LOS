@@ -395,6 +395,14 @@ public class DisbursementService {
     // ============================================================ release
 
     /**
+     * Theme T2: an Islamic deal's drawdown is released only on an APPROVED Sharia verdict and, on a Murabaha facility,
+     * after the commodity was sold to the customer ({@link com.helix.decision.commodity.ShariaMoneyGate}). A
+     * conventional deal is unchanged.
+     */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.helix.decision.commodity.ShariaMoneyGate shariaMoneyGate;
+
+    /**
      * Releases an AUTHORIZED drawdown — calls limit-service to book a UTILISE on
      * the facility's limit node and marks the disbursement RELEASED. SoD: the
      * releaser must differ from both the authoriser and the original requester
@@ -429,6 +437,9 @@ public class DisbursementService {
         // books must reflect the live rate (the request-time figure was indicative).
         // The bank's FX margin is applied, and headroom is re-checked on the refreshed
         // amount; an adverse move that no longer fits the facility blocks the release.
+        if (shariaMoneyGate != null) {
+            shariaMoneyGate.require(d.getApplicationReference(), java.util.List.of(d.getFacilityRef()), "the drawdown release");
+        }
         requoteFxAtRelease(d);
 
         LimitClient.LimitNodeDto node = limits.nodeForFacility(d.getApplicationReference(), d.getFacilityRef());

@@ -1036,6 +1036,10 @@ public class RiskService {
 
     // ------------------------------------------------------------------ capital
 
+    /** Theme T5: the optional CAPITAL_SA islamic treatment (absent block = nothing changes). */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private IslamicCapitalService islamicCapital;
+
     @Transactional
     public CapitalResult computeCapital(String reference, String actor) {
         CreditInputsDto in = origination.creditInputs(reference);
@@ -1054,6 +1058,7 @@ public class RiskService {
         CapitalResult result = (facs != null && facs.size() >= 2)
                 ? capitalEngine.computeAggregate(in, rating.getFinalGrade(), ddRequired, ddDone, capPack, ecraPack)
                 : capitalEngine.compute(in, rating.getFinalGrade(), rating.getEad(), ddRequired, ddDone, capPack, ecraPack);
+        if (islamicCapital != null) islamicCapital.apply(reference, in, capPack, result);   // Theme T5
         CapitalResult saved = capitalResults.save(result);
 
         audit.engine("CAPITAL_COMPUTED", "Application", reference,

@@ -11,6 +11,7 @@
 
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { amendments, initiation, origination, structure, syndication, fmt } from "../api";
+import { ShariaAmendmentStatus } from "./ShariaAmendmentStatus";
 import { useApp } from "../app-context";
 import { sameActor, sodReason } from "../authz";
 import {
@@ -423,7 +424,8 @@ function AmendmentsCard({ refId, ccy, focusId }: { refId: string; ccy: string; f
     { key: "change", header: "Change", sortable: false, render: (a) => describe(a) || "—" },
     { key: "requiredAuthority", header: "Authority", render: (a) => <Badge kind="info">{a.requiredAuthority}</Badge> },
     { key: "proposedBy", header: "Proposed by", render: (a) => <span className="ref">{a.proposedBy ?? "—"}</span> },
-    { key: "status", header: "Status", render: (a) => <StatusChip status={a.status} />, value: (a) => a.status ?? "" },
+    { key: "status", header: "Status", render: (a) => <span className="row gap-6"><StatusChip status={a.status} />
+      <ShariaAmendmentStatus reference={refId} amendmentId={a.id} onChange={history.reload} /></span>, value: (a) => a.status ?? "" },
     { key: "_act", header: "", sortable: false, filterable: false, csv: false, render: (a) => {
       if (a.status !== "PROPOSED") return a.decidedBy ? <span className="muted small">by {a.decidedBy}</span> : null;
       const why = sodReason(ctx.actor, { maker: a.proposedBy, rule: "PROPOSER ≠ APPROVER", makerRole: "proposer" });

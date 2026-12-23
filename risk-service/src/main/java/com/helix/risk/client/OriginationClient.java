@@ -224,6 +224,34 @@ public class OriginationClient {
      * "this sibling's deal is gone" is an exclusion bucket, "origination is down" is a 502 for the
      * whole request.
      */
+    /** Theme T6: one confirmed Islamic contract term of record (today a Musharaka's profit-sharing ratio). */
+    @com.fasterxml.jackson.annotation.JsonIgnoreProperties(ignoreUnknown = true)
+    public record IslamicTermDto(Long id, Long facilityId, String facilityRef, String contract, String termKey,
+                                 java.math.BigDecimal bankShare, java.math.BigDecimal customerShare,
+                                 Long sourceDocumentId, String sourceSha256, String enteredBy, String confirmedBy,
+                                 String confirmedAt) {
+    }
+
+    @com.fasterxml.jackson.annotation.JsonIgnoreProperties(ignoreUnknown = true)
+    public record IslamicTermsDto(String applicationReference, java.util.List<IslamicTermDto> termsOfRecord) {
+    }
+
+    /**
+     * Theme T6: the deal's confirmed Islamic contract terms of record, read STRICTLY: an outage is 502 and nothing is
+     * priced (a Musharaka's ratio is never read as Not stated because origination could not answer).
+     */
+    public java.util.List<IslamicTermDto> islamicTerms(String applicationReference) {
+        try {
+            IslamicTermsDto out = client.get().uri("/api/applications/{ref}/islamic-terms", applicationReference)
+                    .retrieve().body(IslamicTermsDto.class);
+            return out == null || out.termsOfRecord() == null ? java.util.List.of() : out.termsOfRecord();
+        } catch (Exception e) {
+            throw new ApiException(org.springframework.http.HttpStatus.BAD_GATEWAY,
+                    "origination-service unavailable: the Musharaka profit-sharing terms of " + applicationReference
+                            + " cannot be read (" + UpstreamErrors.reason(e) + "); nothing was priced");
+        }
+    }
+
     public CreditInputsDto creditInputsOrNull(String applicationReference) {
         try {
             return creditInputs(applicationReference);

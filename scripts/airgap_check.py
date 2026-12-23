@@ -22,6 +22,7 @@ configuration lets anything leave the bank's network:
                   inline <style> blocks are scanned like a stylesheet), every bundled woff2 is listed, and each family's licence file is present (--frontend-src to check a copy)
   LIVE_*          (with --stack) every running service's effective LLM lane and egress list, and the governed
                   LLM_EGRESS_ALLOWLIST / EXTERNAL_DATA_PROVIDER records, name no outside host
+  EGRESS_BROKER / LIVE_COMMODITY_BROKER  (Theme T2) the BROKER egress list and the approved COMMODITY_BROKER records name no outside host
 
 Usage:
   python3 scripts/airgap_check.py                         # this environment's variables + the repo's shipped config
@@ -196,6 +197,21 @@ def check_ocr_scan(env, internal, lists, rep):
                 "internal and on the SCAN allow-list" if ok else "must be an internal host on HELIX_SCAN_EGRESS_ALLOWED_HOSTS")
     else:
         rep.add("SCAN", "PASS", f"malware scan provider {scan} makes no network call", "")
+
+
+def check_broker_egress(env, internal, rep):
+    """Theme T2: the BROKER channel's boot list (a commodity broker of a Murabaha) names only loopback or internal hosts."""
+    var = "HELIX_BROKER_EGRESS_ALLOWED_HOSTS"
+    listed = hosts(env.get(var, LOOPBACK_DEFAULT))
+    outside = [h for h in listed if not is_loopback(h) and h not in internal]
+    if outside:
+        rep.add("EGRESS_BROKER", "FAIL", "the BROKER egress allow-list names a host outside the bank",
+                f"{var}: {', '.join(outside)} (declare internal hosts with --internal-hosts)")
+    else:
+        extra = [h for h in listed if not is_loopback(h)]
+        rep.add("EGRESS_BROKER", "PASS", "the BROKER egress allow-list is loopback" + (" + internal hosts" if extra else " only"),
+                ", ".join(listed))
+    return {"BROKER": set(listed)}
 
 
 def check_connectors(env, internal, rep):
@@ -519,11 +535,28 @@ def check_live(stack, internal, rep):
         rep.add(f"LIVE_{mtype}", "FAIL" if outside else "PASS",
                 f"the governed {mtype} records name " + ("hosts outside the bank" if outside else "no outside host"),
                 "; ".join(outside))
+    # Theme T2: an APPROVED, active COMMODITY_BROKER record names its broker's host; it must be inside the bank too.
+    try:
+        recs = get_json(f"{base}/config/api/masters/COMMODITY_BROKER")
+        outside = []
+        for r in recs or []:
+            p = (r or {}).get("payload") or {}
+            if p.get("active") is False or p.get("approved") is not True:
+                continue
+            hx = str(p.get("host") or host_of(p.get("baseUrl")) or "").lower()
+            if hx and not is_loopback(hx) and hx not in internal:
+                outside.append(f"{r.get('recordKey')}: {hx}")
+        rep.add("LIVE_COMMODITY_BROKER", "FAIL" if outside else "PASS",
+                "the approved COMMODITY_BROKER records name " + ("hosts outside the bank" if outside else "no outside host"),
+                "; ".join(outside))
+    except Exception as e:  # noqa: BLE001
+        rep.add("LIVE_COMMODITY_BROKER", "WARN", "the governed COMMODITY_BROKER records could not be read", str(e)[:160])
 
 
 def run(env, internal, stack=None, frontend_src=None):
     rep = Report()
     lists = check_egress(env, internal, rep)
+    lists.update(check_broker_egress(env, internal, rep))
     check_llm(env, internal, lists, rep)
     check_ocr_scan(env, internal, lists, rep)
     check_connectors(env, internal, rep)

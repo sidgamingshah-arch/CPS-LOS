@@ -7,6 +7,7 @@ import com.helix.config.service.MasterDataService;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.ArrayList;
@@ -39,14 +40,20 @@ public class CodeValueController {
 
     public record CodeValueSet(String domain, String label, List<CodeValue> values) { }
 
+    /**
+     * The domain's values. Theme T (T1c): a value scoped to jurisdictions ({@code jurisdictions: [..]}) is offered only
+     * when {@code jurisdiction} names one of them; without the parameter scoped values are omitted. A domain with no
+     * scoped value is byte-identical either way.
+     */
     @GetMapping("/{domain}")
-    public CodeValueSet get(@PathVariable String domain) {
+    public CodeValueSet get(@PathVariable String domain,
+                            @RequestParam(value = "jurisdiction", required = false) String jurisdiction) {
         // MasterDataService.active(...) throws 404 itself when no active record exists.
         MasterRecord rec = masters.active("CODE_VALUE", domain);
         if (rec.getPayload() == null) {
             throw ApiException.notFound("No active CODE_VALUE payload for '" + domain + "'");
         }
-        return parse(domain, rec.getPayload());
+        return parse(domain, rec.getPayload(), jurisdiction);
     }
 
     /** All active domains in one call — used by the frontend on app boot. */
@@ -55,7 +62,7 @@ public class CodeValueController {
         List<CodeValueSet> out = new ArrayList<>();
         for (MasterRecord r : masters.listActive("CODE_VALUE")) {
             if (r.getPayload() == null) continue;
-            out.add(parse(r.getRecordKey(), r.getPayload()));
+            out.add(parse(r.getRecordKey(), r.getPayload(), null));
         }
         return out;
     }
@@ -67,9 +74,13 @@ public class CodeValueController {
      * done here is the wire shape: {@code isDefault} stays null rather than false when unset, so
      * the flag is absent from the JSON exactly as before.
      */
-    private CodeValueSet parse(String domain, Map<String, Object> payload) {
+    private CodeValueSet parse(String domain, Map<String, Object> payload, String jurisdiction) {
         List<CodeValue> values = new ArrayList<>();
+        Map<String, List<String>> scoped = CodeValueReader.jurisdictionsByCode(payload);
+        String jur = jurisdiction == null || jurisdiction.isBlank() ? null : jurisdiction.trim();
         for (CodeValueReader.Value v : CodeValueReader.values(payload)) {
+            List<String> only = scoped.get(v.code());
+            if (only != null && (jur == null || only.stream().noneMatch(jur::equalsIgnoreCase))) continue;
             values.add(new CodeValue(v.code(), v.label(), v.score(), v.sortOrder(),
                     v.isDefault() ? Boolean.TRUE : null));
         }

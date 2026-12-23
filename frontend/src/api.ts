@@ -1271,13 +1271,88 @@ export type ShariaVerdict = {
   stageInFlow?: boolean | null; stageInFlowReason?: string | null;
   /** NOT_STATED when the price of record could not be read (with the reason); never read as "moved". */
   currentPricing?: string | null; currentPricingReason?: string | null;
+  /** T3: present only once a decision-local round (AMENDMENT / REREVIEW) exists. */
+  standingRound?: { roundNo?: number; kind?: "LIFECYCLE" | "AMENDMENT" | "REREVIEW" | string; amendmentId?: number } | null;
+  localRounds?: ShariaLocalRound[];
+  reviewPolicy?: { rereviewScholarsMustDiffer?: boolean | null; basis?: "MASTER" | "BUILT_IN_DEFAULT" | "NOT_STATED" | string;
+    reason?: string | null; recordKey?: string | null; illustrative?: boolean } | null;
+};
+/** T3: a decision-local Sharia round, voted in decision-service (never on the workflow engine). */
+export type ShariaLocalRound = {
+  roundNo: number; kind: "AMENDMENT" | "REREVIEW" | string; amendmentId?: number | null; amendmentStatus?: string | null;
+  facilityRef?: string | null; amendmentProposedBy?: string | null; quorum: number; convenedBy?: string | null;
+  convenedAt?: string | null; pricingId?: number | null; opinions?: Array<{ voter: string; outcome: string;
+    rationale?: string | null; conditions?: string[]; castAt?: string | null }>;
+  approvals?: number; dissents?: number; status: string; refusal?: string | null; reason?: string | null;
+  moved?: string[]; open?: boolean; closedByVotes?: boolean;
+  /** The round standing before this one and its scholars (rereviewScholarsMustDiffer keeps them out of this round). */
+  standingRoundBefore?: number | null; standingRoundScholars?: string[];
+};
+/** T3: an amendment's own Sharia verdict (its latest round). */
+export type ShariaAmendmentVerdict = {
+  applicationReference: string; amendmentId: number; facilityRef?: string | null; facilityType?: string | null;
+  amendmentStatus?: string | null; proposedBy?: string | null; contract?: string | null; status: string;
+  refusal?: string | null; reason?: string | null; roundNo?: number | null; quorum?: number | null;
+  convenedBy?: string | null; approvals?: number; dissents?: number; rounds?: ShariaLocalRound[];
+  rmOfRecord?: string | null; rmOfRecordReason?: string | null;
+  reviewPolicy?: ShariaVerdict["reviewPolicy"]; dealStatus?: string | null; dealRefusal?: string | null;
+  dealReason?: string | null; liveMurabahaTrade?: string | null;
 };
 export const sharia = {
   verdict: (ref: string) => call<ShariaVerdict>(`/decision/api/sharia/${encodeURIComponent(ref)}`, "GET"),
   convene: (ref: string, note: string, actor: string) =>
     call<any>(`/decision/api/sharia/${encodeURIComponent(ref)}/convene`, "POST", { note }, actor),
-  opinion: (ref: string, body: { outcome: "APPROVE" | "REJECT"; rationale: string; conditions: string[] }, actor: string) =>
+  opinion: (ref: string, body: { outcome: "APPROVE" | "REJECT"; rationale: string; conditions: string[]; roundNo?: number },
+    actor: string) =>
     call<any>(`/decision/api/sharia/${encodeURIComponent(ref)}/opinions`, "POST", body, actor),
+  // T3 — decision-local rounds after the credit decision
+  amendmentVerdict: (ref: string, amendmentId: number) =>
+    call<ShariaAmendmentVerdict>(`/decision/api/sharia/${encodeURIComponent(ref)}/amendments/${amendmentId}`, "GET"),
+  conveneAmendment: (ref: string, amendmentId: number, note: string, actor: string) =>
+    call<any>(`/decision/api/sharia/${encodeURIComponent(ref)}/amendments/${amendmentId}/convene`, "POST", { note }, actor),
+  rereview: (ref: string, note: string, actor: string) =>
+    call<any>(`/decision/api/sharia/${encodeURIComponent(ref)}/rereview`, "POST", { note }, actor),
+};
+
+/** Theme T2 — the commodity Murabaha sequence (decision-service): purchase, broker confirmations, sale to the customer. */
+export type CommodityPrecondition = { key: string; source: string; met: boolean | null; status?: string; reason?: string };
+export type CommodityStep = {
+  stepId: number; step: string; actor?: string; actorType?: string; recordedAt?: string; brokerStatedAt?: string | null;
+  commodity?: string | null; quantity?: string | null; unit?: string | null; price?: string | null; currency?: string | null;
+  certificateRef?: string | null; owner?: string | null; evidenceDocumentId?: number | null; evidenceSha256?: string | null;
+  ingestionKey?: string | null; detail?: string | null; note?: string | null;
+};
+export type CommodityTradeView = {
+  tradeId: number; applicationReference: string; facilityRef: string; tradeNo: number; brokerCode: string;
+  brokerOrderRef?: string | null; clientOrderId: string; commodity: string; amount?: string | null; currency?: string | null;
+  status: string; createdBy?: string; createdAt?: string; steps: CommodityStep[];
+};
+export type CommodityFacilityView = {
+  facilityRef: string; facilityType: string; contract: string; amount?: number | null; currency?: string | null;
+  trades: CommodityTradeView[]; preconditions: CommodityPrecondition[];
+  nextStep: { step: string; reason: string; tradeId?: number };
+};
+export type CommodityBrokerView = {
+  code: string; name: string; commodities: string[]; currencies: string[]; jurisdictions: string[]; egressAllowed: boolean;
+};
+export type CommodityMurabahaView = {
+  applicationReference: string; deterministic: boolean; status: "APPLICABLE" | "NOT_APPLICABLE"; reason?: string;
+  rmOfRecord?: string | null; rmOfRecordReason?: string; brokers?: CommodityBrokerView[] | null; brokersReason?: string;
+  facilities: CommodityFacilityView[];
+};
+export const commodity = {
+  view: (ref: string) => call<CommodityMurabahaView>(`/decision/api/commodity-murabaha/${encodeURIComponent(ref)}`, "GET"),
+  purchase: (ref: string, facilityRef: string, body: { brokerCode: string; commodity: string; note?: string }, actor: string) =>
+    call<any>(`/decision/api/commodity-murabaha/${encodeURIComponent(ref)}/facilities/${encodeURIComponent(facilityRef)}/purchase`,
+      "POST", body, actor),
+  resend: (tradeId: number, actor: string) =>
+    call<any>(`/decision/api/commodity-murabaha/trades/${tradeId}/resend`, "POST", {}, actor),
+  fetchConfirmations: (tradeId: number, actor: string) =>
+    call<any>(`/decision/api/commodity-murabaha/trades/${tradeId}/confirmations/fetch`, "POST", {}, actor),
+  sale: (tradeId: number, body: { acceptanceDocumentId: number; note?: string }, actor: string) =>
+    call<any>(`/decision/api/commodity-murabaha/trades/${tradeId}/sale`, "POST", body, actor),
+  cancel: (tradeId: number, reason: string, actor: string) =>
+    call<any>(`/decision/api/commodity-murabaha/trades/${tradeId}/cancel`, "POST", { reason }, actor),
 };
 
 // ---- downstream export feeds (ERM · Finance/GL · CPR) ----
@@ -2651,7 +2726,7 @@ export const assessments = {
 export type CodeValue ={ code: string; label: string; score?: number; sortOrder?: number; isDefault?: boolean };
 export type CodeValueSet = { domain: string; label: string; values: CodeValue[] };
 export const codeValues = {
-  get: (domain: string) => call<CodeValueSet>(`/config/api/code-values/${domain}`, "GET"),
+  get: (domain: string, jurisdiction?: string) => call<CodeValueSet>(`/config/api/code-values/${domain}${jurisdiction ? `?jurisdiction=${encodeURIComponent(jurisdiction)}` : ""}`, "GET"),
   all: () => call<CodeValueSet[]>("/config/api/code-values", "GET"),
 };
 

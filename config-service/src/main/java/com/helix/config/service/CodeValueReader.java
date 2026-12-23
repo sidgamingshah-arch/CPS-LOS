@@ -85,4 +85,26 @@ public final class CodeValueReader {
         }
         return out;
     }
+
+    /**
+     * Theme T (T1c): the jurisdictions each value is scoped to, keyed by its verbatim {@code code}. A value with no (or
+     * an empty) {@code jurisdictions} list is unscoped and absent from the map. The {@link Value} record is unchanged:
+     * a reader that ignores scoping reads exactly what it read before.
+     */
+    @SuppressWarnings("unchecked")
+    public static Map<String, List<String>> jurisdictionsByCode(Map<String, Object> payload) {
+        Map<String, List<String>> out = new java.util.LinkedHashMap<>();
+        if (payload == null || !(payload.get("values") instanceof List<?> list)) return out;
+        for (Object o : list) {
+            if (!(o instanceof Map)) continue;
+            Map<String, Object> v = (Map<String, Object>) o;
+            String code = v.get("code") == null ? null : String.valueOf(v.get("code"));
+            if (code == null || code.isBlank()) continue;
+            if (!(v.get("jurisdictions") instanceof List<?> js) || js.isEmpty()) continue;
+            List<String> codes = new ArrayList<>();
+            for (Object j : js) if (j != null && !String.valueOf(j).isBlank()) codes.add(String.valueOf(j).trim());
+            if (!codes.isEmpty()) out.put(code, codes);
+        }
+        return out;
+    }
 }

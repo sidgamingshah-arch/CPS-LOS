@@ -77,6 +77,10 @@ def main():
            "MODULE_AICAM", "MODULE_FINEXTRACT", "MODULE_AUTOSCORING", "TELEMETRY_ENV", "TELEMETRY_BUILD",
            "TELEMETRY_FRONTEND", "TELEMETRY_ACTUATOR", "FONTS"} <= ids, str(sorted(ids)))
 
+    check("...and the Theme T2 BROKER egress check (EGRESS_BROKER), passing on the shipped loopback default",
+          "EGRESS_BROKER" in ids and next((c for c in out.get("checks") or [] if c["check"] == "EGRESS_BROKER"),
+                                          {}).get("status") == "PASS", str(sorted(ids)))
+
     print("\n-- 2. each planted failure is named --")
     planted = [
         ({"HELIX_LLM_EGRESS_ALLOWED_HOSTS": "localhost,api.vendor.example"}, set(), "EGRESS_LLM"),
@@ -86,6 +90,7 @@ def main():
         ({"HELIX_LLM_PROVIDER": "openai", "HELIX_LLM_BASE_URL": "http://llm.bank.internal:8000/v1"},
          {"llm.bank.internal"}, "LLM_BASE_URL"),
         ({"HELIX_OCR_PROVIDER": "http", "HELIX_OCR_HTTP_URL": "https://ocr.cloud.example/v1"}, set(), "OCR"),
+        ({"HELIX_BROKER_EGRESS_ALLOWED_HOSTS": "broker.example.com"}, set(), "EGRESS_BROKER"),
         ({"HELIX_DMS_SCAN_PROVIDER": "http", "HELIX_DMS_SCAN_HTTP_URL": "https://scan.cloud.example"}, set(), "SCAN"),
         ({"HELIX_BUREAU_BASE_URL": "https://bureau.example.com"}, set(), "CONNECTORS"),
         ({"HELIX_DMS_STORE": "s3", "HELIX_DMS_S3_CREDENTIALS": "instance-profile"}, set(), "DMS_S3_CREDENTIALS"),
