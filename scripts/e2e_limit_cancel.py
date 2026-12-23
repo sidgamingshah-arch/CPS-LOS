@@ -1,0 +1,185 @@
+#!/usr/bin/env python3
+"""
+Theme Q A2 (BDB week 4, lane a): limit cancellation — e2e through the gateway.
+
+  1. The person path's gates: X-Actor 400, a reason 400, no role 403, a SERVICE / AI principal 403 naming its kind.
+  2. A utilised line is refused 409 LIMIT_UTILISED naming the outstanding; nothing is written.
+  3. Request -> one REQUESTED per line (409 LIMIT_CANCEL_PENDING) -> the requester cannot approve (403) -> a different
+     person approves: every reservation released through the ledger (RELEASE_RESERVE LCN-<id>/<line>), the line CLOSED
+     with who / when / which, the facility's amount off the root (sanctioned and base), audit LIMIT_CANCELLED.
+  4. The CLOSED guards (409 LIMIT_CLOSED): utilise / reserve / release, freeze / unfreeze, extend, resync, a second
+     cancellation; a replay of an earlier booking still answers.
+  5. Reject: a reason required, the requester cannot reject, the line stays ACTIVE and can be requested again.
+  6. The SERVICE door: a person 403, another service 403, missing fields 400; executes once, idempotent on the
+     closure reference; a line already closed by a person answers that row alreadyClosed.
+  7. The figures of record outside the limit tree are byte-identical.
+"""
+import time
+
+from _servicing_fixture import Suite, build_deal, call, msg, snapshot
+
+S = Suite("e2e_limit_cancel")
+C = "/limits/api/limits/cancellations"
+DOOR = C + "/facility-closure"
+
+
+def node(ref, fref):
+    st, n = call("GET", f"/limits/api/limits/by-facility?applicationRef={ref}&facilityRef={fref}")
+    return S.must(st, n, f"node of {fref}")
+
+
+def root_of(ref):
+    st, nodes = call("GET", f"/limits/api/limits/by-application?applicationRef={ref}")
+    nodes = S.must(st, nodes, "nodes")
+    return min(nodes, key=lambda n: n["level"]), nodes
+
+
+print("== 0. Three deals of their own: A (undrawn), B (drawn), C (undrawn)")
+A = build_deal(S, "LCA", draw=None)
+B = build_deal(S, "LCB", draw=50_000_000)
+Cd = build_deal(S, "LCC", draw=None)
+for d in (A, B, Cd):
+    d["node"] = node(d["ref"], d["fref"])
+S.check("each facility has its own limit line", all(d["node"].get("reference") for d in (A, B, Cd)))
+outside_before = {d["ref"]: snapshot(d["ref"], d["cif"], keep_nodes=set()) for d in (A, B, Cd)}
+
+print("\n== 1. The person path's gates")
+body = {"applicationRef": A["ref"], "facilityRef": A["fref"], "reason": "facility no longer required"}
+st, b = call("POST", C, body, actor=None)
+S.check("no X-Actor -> 400", st == 400, (st, b))
+st, b = call("POST", C, {**body, "reason": " "}, actor="credit.ops")
+S.check("no reason -> 400", st == 400, (st, b))
+st, b = call("POST", C, body, actor="rm.user")
+S.check("an RM (no limit-cancel-request role) -> 403", st == 403, (st, b))
+st, b = call("POST", C, body, actor="system.engine")
+S.check("a system principal -> 403 naming its kind", st == 403 and "principal" in msg(b), (st, b))
+st, b = call("POST", C, {"applicationRef": A["ref"], "facilityRef": "NO-SUCH", "reason": "x"}, actor="credit.ops")
+S.check("an unknown facility -> 404", st == 404, (st, b))
+
+print("\n== 2. A utilised line is refused, nothing written")
+st, b = call("POST", C, {"applicationRef": B["ref"], "facilityRef": B["fref"], "reason": "x"}, actor="credit.ops")
+S.check("drawn facility -> 409 LIMIT_UTILISED naming the outstanding", st == 409 and "LIMIT_UTILISED" in msg(b)
+        and B["node"]["reference"] in msg(b), (st, b))
+st, lst = call("GET", f"{C}?applicationRef={B['ref']}")
+S.check("no cancellation row was written for B", st == 200 and lst == [], (st, lst))
+
+print("\n== 3. Request -> approve, with a reservation released through the ledger")
+line = A["node"]["reference"]
+txn_res = f"RES-LC-{int(time.time() * 1000)}"
+st, r = call("POST", "/limits/api/limits/utilise", {"cif": A["cif"], "productProcessor": "LOAN_SYS",
+             "actions": [{"lineId": line, "action": "RESERVE", "amount": 1_000_000, "currency": "INR",
+                          "transactionRef": txn_res}]}, actor="credit.ops")
+S.check("a reservation on A's line", st == 200 and r.get("success"), (st, r))
+reserved_before = float(node(A["ref"], A["fref"])["reserved"] or 0)
+S.check("the line holds the reservation", reserved_before >= 1_000_000, reserved_before)
+root_before, _ = root_of(A["ref"])
+
+st, req = call("POST", C, body, actor="credit.ops")
+req = S.must(st, req, "request A")
+S.check("REQUESTED with its LCN reference", req["status"] == "REQUESTED" and req["ref"] == f"LCN-{req['id']}", req)
+st, b = call("POST", C, body, actor="cad.maker")
+S.check("a second request on the line -> 409 LIMIT_CANCEL_PENDING", st == 409 and "LIMIT_CANCEL_PENDING" in msg(b),
+        (st, b))
+st, b = call("POST", f"{C}/{req['id']}/approve", {}, actor=None)
+S.check("approve without X-Actor -> 400", st == 400, (st, b))
+st, b = call("POST", f"{C}/{req['id']}/approve", {}, actor="credit.ops")
+S.check("the requester (no approve role) cannot approve -> 403", st == 403, (st, b))
+st, b = call("POST", f"{C}/{req['id']}/approve", {}, actor="rm.user")
+S.check("an RM cannot approve -> 403", st == 403, (st, b))
+st, ok = call("POST", f"{C}/{req['id']}/approve", {"reason": "confirmed with the client"}, actor="credit.head")
+ok = S.must(st, ok, "approve A")
+S.check("CANCELLED, decided by the approver", ok["status"] == "CANCELLED" and ok["decidedBy"] == "credit.head", ok)
+S.check("the released reservation is stated", float(ok["releasedReserved"] or 0) == reserved_before, ok)
+S.check("the closed lines are listed", line in ok["closedNodes"], ok)
+n = node(A["ref"], A["fref"])
+S.check("the line is CLOSED with who / when / which", n["status"] == "CLOSED" and n["closedBy"] == "credit.head"
+        and n["closedAt"] and n["closureRef"] == ok["ref"], n)
+S.check("its reservation is released", float(n["reserved"] or 0) == 0.0, n)
+st, led = call("GET", f"/limits/api/limits/{A['cif']}/ledger")
+rel = [u for u in led or [] if u.get("transactionRef") == f"{ok['ref']}/{line}"]
+S.check("the release is a RELEASE_RESERVE ledger row keyed LCN-<id>/<line>",
+        len(rel) == 1 and rel[0]["action"] == "RELEASE_RESERVE" and rel[0]["status"] == "CONFIRMED", rel)
+root_after, _ = root_of(A["ref"])
+S.check("the facility's sanctioned amount is off the root",
+        round(float(root_before["sanctionedAmount"]) - float(root_after["sanctionedAmount"]), 2)
+        == round(float(A["node"]["sanctionedAmount"]), 2), (root_before["sanctionedAmount"], root_after["sanctionedAmount"]))
+S.check("the facility's base amount is off the root",
+        round(float(root_before["baseAmount"]) - float(root_after["baseAmount"]), 2)
+        == round(float(A["node"]["baseAmount"]), 2), (root_before["baseAmount"], root_after["baseAmount"]))
+st, ev = call("GET", f"/limits/api/audit?subjectType=Limit&subjectId={line}")
+evs = [e.get("eventType") for e in (ev or [])] if isinstance(ev, list) else []
+S.check("LIMIT_CANCELLED on the line's trail, by a person", "LIMIT_CANCELLED" in evs and any(
+    e.get("eventType") == "LIMIT_CANCELLED" and e.get("actorType") == "HUMAN" for e in ev), evs)
+st, b = call("POST", f"{C}/{req['id']}/approve", {}, actor="credit.head")
+S.check("a decided cancellation cannot be approved again -> 409", st == 409 and "LIMIT_CANCEL_DECIDED" in msg(b), (st, b))
+
+print("\n== 4. The CLOSED guards")
+for action in ("UTILISE", "RESERVE", "RELEASE"):
+    st, b = call("POST", "/limits/api/limits/utilise", {"cif": A["cif"], "productProcessor": "LOAN_SYS",
+                 "actions": [{"lineId": line, "action": action, "amount": 1000, "currency": "INR",
+                              "transactionRef": f"X-{action}-{time.time()}"}]}, actor="credit.ops")
+    S.check(f"{action} on a CLOSED line -> 409 LIMIT_CLOSED", st == 409 and "LIMIT_CLOSED" in msg(b), (st, b))
+st, b = call("POST", "/limits/api/limits/utilise", {"cif": A["cif"], "productProcessor": "LOAN_SYS",
+             "actions": [{"lineId": line, "action": "RESERVE", "amount": 1_000_000, "currency": "INR",
+                          "transactionRef": txn_res}]}, actor="credit.ops")
+S.check("a replay of the earlier reservation still answers (idempotent)", st == 200 and b.get("success"), (st, b))
+nid = n["id"]
+st, b = call("POST", f"/limits/api/limits/{nid}/freeze", {"reason": "x"}, actor="credit.ops")
+S.check("freeze a CLOSED line -> 409 LIMIT_CLOSED", st == 409 and "LIMIT_CLOSED" in msg(b), (st, b))
+st, b = call("POST", f"/limits/api/limits/{nid}/unfreeze", actor="credit.ops")
+S.check("unfreeze a CLOSED line -> 409 LIMIT_CLOSED (it is never re-opened)", st == 409 and "LIMIT_CLOSED" in msg(b), (st, b))
+st, b = call("POST", f"/limits/api/limits/{nid}/extend", {"expiryDate": "2040-01-01"}, actor="credit.ops")
+S.check("extend a CLOSED line -> 409 LIMIT_CLOSED", st == 409 and "LIMIT_CLOSED" in msg(b), (st, b))
+st, b = call("POST", "/limits/api/limits/resync-facility", {"applicationRef": A["ref"], "facilityRef": A["fref"],
+             "newAmount": 1.0, "amendmentRef": "AMD-X"}, actor="system.decision-service")
+S.check("resync a CLOSED facility -> 409 LIMIT_CLOSED", st == 409 and "LIMIT_CLOSED" in msg(b), (st, b))
+st, b = call("POST", C, body, actor="credit.ops")
+S.check("a cancellation of a CLOSED line -> 409 LIMIT_CLOSED", st == 409 and "LIMIT_CLOSED" in msg(b), (st, b))
+S.check("the CLOSED line is unchanged by the refusals", node(A["ref"], A["fref"])["status"] == "CLOSED")
+
+print("\n== 5. Reject")
+cbody = {"applicationRef": Cd["ref"], "facilityRef": Cd["fref"], "reason": "client asked"}
+st, rq = call("POST", C, cbody, actor="cad.maker")
+rq = S.must(st, rq, "request C")
+st, b = call("POST", f"{C}/{rq['id']}/reject", {"reason": " "}, actor="credit.head")
+S.check("reject without a reason -> 400", st == 400, (st, b))
+st, rj = call("POST", f"{C}/{rq['id']}/reject", {"reason": "the client withdrew the request"}, actor="credit.head")
+rj = S.must(st, rj, "reject C")
+S.check("REJECTED with the reason", rj["status"] == "REJECTED" and rj["decisionNote"].startswith("the client"), rj)
+S.check("the line stays ACTIVE after a rejection", node(Cd["ref"], Cd["fref"])["status"] != "CLOSED")
+
+print("\n== 6. The SERVICE door")
+door = {"applicationRef": Cd["ref"], "facilityRef": Cd["fref"], "closureRef": f"FCL-T{int(time.time())}",
+        "requestedBy": "loan.ops", "approvedBy": "credit.head", "reason": "REPAID"}
+st, b = call("POST", DOOR, door, actor="credit.head")
+S.check("a person on the SERVICE door -> 403", st == 403, (st, b))
+st, b = call("POST", DOOR, door, actor="system.portfolio-service")
+S.check("another service on the door -> 403", st == 403, (st, b))
+st, b = call("POST", DOOR, {**door, "approvedBy": ""}, actor="system.decision-service")
+S.check("a missing person -> 400", st == 400, (st, b))
+st, d1 = call("POST", DOOR, door, actor="system.decision-service")
+d1 = S.must(st, d1, "door C")
+S.check("the door cancels: CANCELLED, source FACILITY_CLOSURE, keyed by the closure",
+        d1["status"] == "CANCELLED" and d1["source"] == "FACILITY_CLOSURE" and d1["sourceRef"] == door["closureRef"]
+        and d1["requestedBy"] == "loan.ops" and d1["decidedBy"] == "credit.head", d1)
+S.check("C's line is CLOSED", node(Cd["ref"], Cd["fref"])["status"] == "CLOSED")
+st, d2 = call("POST", DOOR, door, actor="system.decision-service")
+S.check("a replay answers the same row (idempotent on the closure ref)", st == 200 and d2["id"] == d1["id"], (st, d2))
+st, d3 = call("POST", DOOR, {**door, "closureRef": door["closureRef"] + "-2", "applicationRef": A["ref"],
+                             "facilityRef": A["fref"]}, actor="system.decision-service")
+S.check("a line already closed by a person answers that row with alreadyClosed",
+        st == 200 and d3.get("alreadyClosed") is True and d3["id"] == ok["id"], (st, d3))
+st, b = call("POST", DOOR, {**door, "closureRef": "FCL-B" + str(time.time()), "applicationRef": B["ref"],
+                            "facilityRef": B["fref"]}, actor="system.decision-service")
+S.check("the door refuses a utilised line the same way (409 LIMIT_UTILISED)", st == 409 and "LIMIT_UTILISED" in msg(b),
+        (st, b))
+st, lst = call("GET", f"{C}?applicationRef={Cd['ref']}")
+S.check("C lists its rejected request and its closure", st == 200 and [x["status"] for x in lst] == ["CANCELLED", "REJECTED"],
+        lst)
+
+print("\n== 7. The figures of record outside the limit tree are byte-identical")
+for d in (A, B, Cd):
+    S.check(f"{d['ref']}: rating / capital / pricing / facilities / exposure / ECL unchanged",
+            snapshot(d["ref"], d["cif"], keep_nodes=set()) == outside_before[d["ref"]])
+
+S.finish()
