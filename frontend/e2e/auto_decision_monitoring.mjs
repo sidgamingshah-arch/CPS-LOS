@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Automated Decision Monitoring on screen (BDB H.5), against a running Vite (:5173) and stack (:8080).
+ * Automated Decision Monitoring on screen (H.5), against a running Vite (:5173) and stack (:8080).
  *
  *  1. cro opens the screen: one page header carrying the det lane, the DETERMINISTIC · POLICY badge, NO AI badge, no
  *     raw JSON, and the Kill switch / QA queue / Monitoring / Drift cards; every rate cell reads "… of …" or Not stated;
@@ -71,7 +71,7 @@ try {
   const rates = await page.locator("#monitoring td").allInnerTexts();
   const pct = rates.filter((t) => /%/.test(t));
   check("every percentage states its numerator and denominator", pct.every((t) => / of \d+/.test(t)), pct.slice(0, 5));
-  // The override / appeal rates (BDB H.4 reversals over the period's automated declines) render the server's own
+  // The override / appeal rates (H.4 reversals over the period's automated declines) render the server's own
   // statement: "n of d" when stated, "Not stated — <reason>" only with no automated decline to reverse.
   const read = (await gw("GET", "/decision/api/auto-decision/monitoring")).data ?? {};
   const kv = await page.evaluate(() => Object.fromEntries(Array.from(document.querySelectorAll("#monitoring .kv .k"))

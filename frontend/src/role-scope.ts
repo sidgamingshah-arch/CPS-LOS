@@ -110,7 +110,7 @@ export const FALLBACK: RoleWorkspaceMap = {
   // (owner decision 2026-12-03), and the RM head reassigns an absent owner, so both must be able to open it.
   // Facility Assessment (Theme B1-B3) is an item for the RM too: a read of the assessed limits against what the RM
   // proposed (the analyst runs it; a credit officer confirms it).
-  // Quick decision (BDB H.7): both hold auto-decision-quote, an indicative read of the automated-decision policy.
+  // Quick decision (H.7): both hold auto-decision-quote, an indicative read of the automated-decision policy.
   // Channel Intake (Theme I): the register is read under channel-intake-review (RM, RM_HEAD, CREDIT_OPS,
   // CREDIT_OFFICER, CREDIT_HEAD, COMPLIANCE) and its one gate is an originating role's, so it is an item of exactly
   // those entries; the analyst (originate, no channel-intake-review) would meet only a 403. A see-all identity (the
@@ -129,7 +129,7 @@ export const FALLBACK: RoleWorkspaceMap = {
   // Disbursement & CPs (same owner default): CREDIT_OFFICER holds DISBURSEMENT_AUTHORIZE (ProtectedAction.java:21).
   // Deal Pipeline (owner default, reversible — docs/NAV-REDESIGN.md §2.2): the list is how a case worker FINDS a
   // case; it is a read, and originating stays refused to these roles (ProtectedAction.ORIGINATE; + New deal hidden).
-  // Automated Decision Monitoring (BDB H.5): the credit officer reviews the QA sample of automated decisions there.
+  // Automated Decision Monitoring (H.5): the credit officer reviews the QA sample of automated decisions there.
   CREDIT_OFFICER:   { groups: [GROUP_ASSESS], items: ["spreading", "disbursement", "deals", "autodecisionmonitor", "portfoliodashboard", "channelintake"], landing: "home" },
   CREDIT_COMMITTEE: { groups: [GROUP_ASSESS], items: ["deals", "portfoliodashboard"], landing: "home" },
   // Compliance is a control function (2nd/3rd line): oversight of governance + audit, NOT origination.

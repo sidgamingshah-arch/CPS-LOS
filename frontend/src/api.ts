@@ -4779,7 +4779,7 @@ export interface EligibilityVerdict {
 }
 export interface EligibilityRead { history: any[]; verdict: EligibilityVerdict | null; verdictNotStated?: string }
 
-// ---- Theme M (BDB w2 lane c): portfolio dashboard + governed report datasets (read-only) ----
+// ---- Theme M (w2 lane c): portfolio dashboard + governed report datasets (read-only) ----
 export type DashboardBucket = {
   bucket: string; exposures: number; dpdMin: number | null; dpdMax: number | null;
   eadByCurrency: Record<string, number | null>; ead: number | null;
@@ -4817,7 +4817,7 @@ export const reportingM = {
     call<any[]>(`/portfolio/api/reports/schedule-runs${schedule ? `?schedule=${encodeURIComponent(schedule)}` : ""}`, "GET", undefined, actor),
 };
 
-// ---- BDB H.4 / H.6: override, appeal and applicant-notice release of an AUTOMATED decline; the impact preview.
+// ---- H.4 / H.6: override, appeal and applicant-notice release of an AUTOMATED decline; the impact preview.
 export interface AutoGate { allowed: boolean; reason: string | null }
 export interface AutoGates { applicationReference: string; automatedDecisionId: number | null; automatedOutcome?: string | null; lastAutomatedDecisionId?: number | null; lastAutomatedOutcome?: string | null; override: AutoGate; appeal: AutoGate; release: AutoGate }
 export const autoDecisionReversal = {
@@ -4834,7 +4834,7 @@ export const autoDecisionReversal = {
     call<any>(`/decision/api/auto-decision/preview?packCode=${encodeURIComponent(packCode)}&version=${version}`, "GET", undefined, actor),
 };
 
-// ---- BDB H.5: automated-decision monitoring, QA sampling and the kill switch (decision-service; DETERMINISTIC · POLICY) ----
+// ---- H.5: automated-decision monitoring, QA sampling and the kill switch (decision-service; DETERMINISTIC · POLICY) ----
 /** A rate as the server states it: numerator and denominator always; value only when STATED. */
 export type AutoDecisionRate = {
   numerator: number; denominator: number; basis: string; status: "STATED" | "NOT_STATED"; value: number | null; reason?: string;
@@ -4865,7 +4865,7 @@ export const autoDecisionMonitor = {
     call<any>(`/decision/api/auto-decision/control/resume-requests/${id}/reject`, "POST", { reason }, actor),
 };
 
-// ---- BDB H.7: the INDICATIVE automated-decision quote (decision-service; DETERMINISTIC · POLICY, never a decision) ----
+// ---- H.7: the INDICATIVE automated-decision quote (decision-service; DETERMINISTIC · POLICY, never a decision) ----
 export interface AutoDecisionQuoteBody {
   jurisdiction: string; currency: string; amount: number; segment: string; scheme: string;
   facilityType?: string; sector?: string; tenorMonths?: number; collateralValue?: number; secured?: boolean;
