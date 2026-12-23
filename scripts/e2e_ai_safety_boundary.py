@@ -164,6 +164,16 @@ def one_boundary():
     check("GovernedLlmClient checks the egress allow-list before it dispatches", "egress.check(LlmEgressPolicy.Channel.LLM" in gov)
     check("GovernedLlmClient screens every answer (PromptSafety.assess) and withholds an unsafe one",
           "PromptSafety.assess(" in gov and "LlmResult.withheld(" in gov)
+    # U1 lane d: AI CAM's narrative is drafted by the module, not through a request built here, so it is not in INVENTORY
+    # (its rule is about request sites); its import is screened with the same PromptSafety.assess instead.
+    dsvc = ROOT / "decision-service/src/main/java/com/helix/decision/service"
+    guard = (dsvc / "NarrativeGuardrails.java").read_text()
+    memo = (dsvc / "AiCamMemoService.java").read_text()
+    check("AI CAM import: every imported section and every held-section rewrite is screened with PromptSafety.assess",
+          "PromptSafety.assess(" in guard and memo.count("NarrativeGuardrails.screen(") >= 2
+          and memo.count("NarrativeGuardrails.holds(") >= 2, str(memo.count("NarrativeGuardrails.screen(")))
+    check("AI CAM import: the documents it screens against are fenced with PromptFence.document",
+          "PromptFence.document(" in guard)
 
 
 def ocr_boundary():
