@@ -14,13 +14,13 @@
  * scroll-margin / scroll-padding: `padding: 0 28px 6px 12px`; one, two or three values are symmetric), and a
  * horizontal linear-gradient (`to left` / `to right`) in a mask or background (a fade on one side).
  *
- *   - studio.css and case-frame.css: ANY physical declaration fails unless its line carries
- *     `/* rtl-ok: <reason> *\/` (a deliberate one: a figure, a chart, a scrollbar).
- *   - styles.css: a physical declaration fails unless it is in the pinned baseline rtl-css-baseline.json
- *     (selector + property): the rules this sheet still holds for week 4. The baseline may only SHRINK — an entry no
- *     longer found is reported so it is deleted.
+ *   - every *.css under src (found by walking the folder, so a new sheet is strict the day it lands): ANY physical
+ *     declaration fails unless its line carries `/* rtl-ok: <reason> *\/` (a deliberate one: a figure, a chart, a
+ *     scrollbar, an edge fade with its [dir="rtl"] mirror).
+ *   - a sheet named in rtl-css-baseline.json WITH entries is checked against them instead (selector + property; the
+ *     list may only SHRINK — an entry no longer found is reported so it is deleted). As of week 4 the list is empty.
  *
- * So a physical declaration another lane adds to these three sheets fails after the merge.
+ * So a physical declaration another lane adds to any sheet fails after the merge.
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -130,13 +130,29 @@ export function check({ strict, baselined, baseline }) {
   return { failures, stale };
 }
 
+/** Every *.css under src, by relative path (week 4: every sheet is strict; a new sheet is strict the day it lands). */
+function listSheets(dir = SRC, rel = "") {
+  const out = [];
+  for (const e of fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+    const r = rel ? `${rel}/${e.name}` : e.name;
+    if (e.isDirectory()) out.push(...listSheets(path.join(dir, e.name), r));
+    else if (e.name.endsWith(".css")) out.push(r);
+  }
+  return out;
+}
+
 function readSheets() {
   const r = (f) => fs.readFileSync(path.join(SRC, f), "utf8");
-  return {
-    strict: { "studio.css": r("studio.css"), "case-frame.css": r("case-frame.css") },
-    baselined: { "styles.css": r("styles.css") },
-    baseline: JSON.parse(fs.readFileSync(BASELINE, "utf8")),
-  };
+  const baseline = JSON.parse(fs.readFileSync(BASELINE, "utf8"));
+  const strict = {};
+  const baselined = {};
+  // A sheet still named in the baseline with entries is checked against it (the list may only shrink); every other
+  // sheet is strict. The week-4 baseline names styles.css with no entries, so every sheet is strict.
+  for (const f of listSheets()) {
+    if (Array.isArray(baseline[f]) && baseline[f].length > 0) baselined[f] = r(f);
+    else strict[f] = r(f);
+  }
+  return { strict, baselined, baseline };
 }
 
 function selftest() {

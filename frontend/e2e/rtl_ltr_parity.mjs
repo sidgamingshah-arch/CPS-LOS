@@ -66,15 +66,15 @@ async function cutSelectors() {
   } finally { fs.rmSync(tmp, { force: true }); }
 }
 
-async function measure(page, selectors) {
-  return page.evaluate(({ selectors, PROPS }) => {
+/** The page-side measurement, one source for both sweeps (section B runs it twice inside one evaluate). */
+const MEASURE_SRC = `
     const dir = getComputedStyle(document.documentElement).direction;
     const side = (v) => (v === "start" || v === "inline-start" ? (dir === "rtl" ? "right" : "left")
       : v === "end" || v === "inline-end" ? (dir === "rtl" ? "left" : "right") : v);
     const out = {};
     for (const sel of selectors) {
       const m = sel.match(/^(.*?)(::?(before|after))$/);
-      const base = m ? m[1] : sel, pseudo = m ? `::${m[3]}` : null;
+      const base = m ? m[1] : sel, pseudo = m ? \`::\${m[3]}\` : null;
       let els = [];
       try { els = [...document.querySelectorAll(base)]; } catch { continue; }
       const set = new Set();
@@ -88,7 +88,11 @@ async function measure(page, selectors) {
       if (set.size) out[sel] = [...set].sort();
     }
     return out;
-  }, { selectors, PROPS });
+`;
+
+async function measure(page, selectors) {
+  return page.evaluate(({ selectors, PROPS, src }) => new Function("selectors", "PROPS", src)(selectors, PROPS),
+    { selectors, PROPS, src: MEASURE_SRC });
 }
 
 async function sweep(page, selectors, ref) {
@@ -102,13 +106,46 @@ async function sweep(page, selectors, ref) {
   return all;
 }
 
+/** A horizontal gradient / position list flipped left ↔ right (to right ↔ to left, at 0 ↔ at 100%, 0% ↔ 100%). */
+function flipImage(v) {
+  return String(v).replace(/to (right|left)/g, (_, d) => `to ${d === "right" ? "left" : "right"}`)
+    .replace(/at (0px|100%) /g, (_, x) => `at ${x === "0px" ? "100%" : "0px"} `);
+}
+function flipPosition(v) {
+  return String(v).split(",").map((p) => p.trim().replace(/^(0%|100%)/, (x) => (x === "0%" ? "100%" : "0%"))).join(", ");
+}
 function mirrored(json) {
   const t = JSON.parse(json);
   const m = {};
-  for (const [k, v] of Object.entries(t)) m[MIRROR[k] ?? k] = k === "text-align" || k === "float"
-    ? (v === "left" ? "right" : v === "right" ? "left" : v) : v;
+  for (const [k, v] of Object.entries(t)) {
+    m[MIRROR[k] ?? k] = k === "text-align" || k === "float" ? (v === "left" ? "right" : v === "right" ? "left" : v)
+      : k === "background-image" || k === "mask-image" || k === "-webkit-mask-image" ? flipImage(v)
+      : k === "background-position" && /to (left|right)|at (0px|100%) /.test(t["background-image"] ?? "") ? flipPosition(v) : v;
+  }
   // ui-contract-allow no-raw-json: a comparison key held in memory
   return JSON.stringify(Object.fromEntries(PROPS.map((p) => [p, m[p]])));
+}
+
+/** Section B: per screen, the app's own right-to-left page measured as it is, then the SAME DOM with dir flipped to
+ *  ltr (same elements, same translated text widths), so the mirror is compared exactly, element set for element set. */
+async function sweepPairs(page, selectors, ref) {
+  const pairs = [];
+  for (const key of SCREENS) {
+    await page.goto(`${BASE}/#/${key}${ref ? `/${ref}` : ""}`, { waitUntil: "domcontentloaded" });
+    await page.waitForTimeout(2200);
+    // Both directions inside ONE synchronous evaluate: getComputedStyle forces style and layout at once, so no data
+    // can render between the two readings (a list still loading would otherwise differ, not the CSS).
+    const { rtl, ltr } = await page.evaluate(({ selectors, PROPS, src }) => {
+      const measureIn = new Function("selectors", "PROPS", src);
+      const r = measureIn(selectors, PROPS);
+      document.documentElement.setAttribute("dir", "ltr");
+      const l = measureIn(selectors, PROPS);
+      document.documentElement.setAttribute("dir", "rtl");
+      return { rtl: r, ltr: l };
+    }, { selectors, PROPS, src: MEASURE_SRC });
+    pairs.push({ key, rtl, ltr });
+  }
+  return pairs;
 }
 
 const { browser, page } = await launch({ width: 1440, height: 900 });
@@ -147,20 +184,31 @@ try {
   R.section("B. right to left: the same selectors mirror");
   await gw("PUT", "/config/api/preferences/me", { language: "ar" }, ACTOR);
   try {
-    await login(page, ACTOR);
-    await page.waitForFunction(() => document.documentElement.getAttribute("dir") === "rtl", null, { timeout: 20000 });
-    const rtl = await sweep(page, Object.keys(fx.ltr), fx.deal);
-    let mirroredOk = 0, sampled = 0;
-    for (const s of Object.keys(fx.ltr)) {
-      if (!ltr[s] || !rtl[s]) continue;
-      sampled++;
-      const want = ltr[s].map(mirrored).sort();
-      const got = new Set(rtl[s]);
-      const missing = want.filter((w) => !got.has(w));
-      if (!missing.length) mirroredOk++;
-      else R.check(`RTL ${s} is the LTR mirrored`, false, `missing ${missing[0]}`);
+    // A fresh context: the first one is signed in already (its session would skip the sign-in page).
+    const ctxR = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    const pageR = await ctxR.newPage();
+    await login(pageR, ACTOR);
+    await pageR.waitForFunction(() => document.documentElement.getAttribute("dir") === "rtl", null, { timeout: 20000 });
+    const pairs = await sweepPairs(pageR, Object.keys(fx.ltr), fx.deal);
+    await ctxR.close();
+    const bad = new Map(), seen = new Set();
+    for (const { key, rtl, ltr: l } of pairs) for (const s of Object.keys(fx.ltr)) {
+      if (!l[s] || !rtl[s]) continue;
+      seen.add(s);
+      // Layout rounds to 1/64 px and the rounding follows the inline direction (an auto margin of 11.7812px under ltr
+      // is 11.7656px under rtl), so a length matches within half a pixel; every other value must be equal.
+      const near = (w, g) => PROPS.every((p) => w[p] === g[p] || (/^-?[0-9.]+px$/.test(w[p] ?? "")
+        && /^-?[0-9.]+px$/.test(g[p] ?? "") && Math.abs(parseFloat(w[p]) - parseFloat(g[p])) < 0.5));
+      const gotT = rtl[s].map((j) => JSON.parse(j));
+      const missing = l[s].map(mirrored).filter((w) => !gotT.some((g) => near(JSON.parse(w), g)));
+      if (missing.length && !bad.has(s)) {
+        const w = JSON.parse(missing[0]), g = JSON.parse(rtl[s][0]);
+        bad.set(s, `${key}: ${PROPS.filter((p) => w[p] !== g[p]).map((p) => `${p} want ${w[p]} got ${g[p]}`).join("; ")}`);
+      }
     }
-    R.check(`${mirroredOk} of ${sampled} sampled selectors mirror left ↔ right under RTL`, sampled > 0 && mirroredOk === sampled);
+    for (const [s, why] of bad) R.check(`RTL ${s} is the LTR mirrored`, false, why);
+    R.check(`${seen.size - bad.size} of ${seen.size} sampled selectors mirror left ↔ right under RTL (same page, dir flipped)`,
+      seen.size > 0 && bad.size === 0);
   } finally {
     await gw("PUT", "/config/api/preferences/me", { language: "en" }, ACTOR);
   }
