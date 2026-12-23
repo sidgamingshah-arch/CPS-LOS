@@ -45,4 +45,5 @@ HEALTHCHECK --interval=15s --timeout=6s --start-period=90s --retries=5 \
   CMD ["python", "-c", "import json,os,sys,urllib.request as u; o=u.build_opener(u.ProxyHandler({})); b=json.load(o.open('http://127.0.0.1:%s/health' % os.environ.get('CPS_FINEXTRACT_PORT','8091'), timeout=5)); sys.exit(0 if b.get('status')=='ok' and b.get('module')=='finextract' else 1)"]
 
 # CPS_EMBEDDED is forced on, whatever the environment says: it is what makes this a CPS module.
-CMD ["/bin/sh", "-c", "set -eu; export CPS_EMBEDDED=1; mkdir -p \"$FINEX_OBJECT_STORE_ROOT\"; echo \"finextract: 0.0.0.0:${CPS_FINEXTRACT_PORT} db=$FINEX_DATABASE_URL\"; exec python -m uvicorn app.main:app --host 0.0.0.0 --port \"${CPS_FINEXTRACT_PORT}\""]
+COPY docker/module_single_writer.py /opt/helix/module_single_writer.py
+CMD ["python", "/opt/helix/module_single_writer.py", "--store", "/data", "--wait-seconds", "180", "--", "/bin/sh", "-c", "set -eu; export CPS_EMBEDDED=1; mkdir -p \"$FINEX_OBJECT_STORE_ROOT\"; echo \"finextract: 0.0.0.0:${CPS_FINEXTRACT_PORT} db=$FINEX_DATABASE_URL\"; exec python -m uvicorn app.main:app --host 0.0.0.0 --port \"${CPS_FINEXTRACT_PORT}\""]

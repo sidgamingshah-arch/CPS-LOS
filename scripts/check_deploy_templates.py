@@ -32,7 +32,7 @@ import tempfile
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 CHECK_IDS = (["C%d" % i for i in range(1, 9)] + ["N%d" % i for i in range(1, 6)] + ["E%d" % i for i in range(1, 7)]
-             + ["D%d" % i for i in range(1, 8)] + ["S%d" % i for i in (1, 2, 3, 4, 5, 6, 8)] + ["P1", "R1", "L1", "L2"])
+             + ["D%d" % i for i in range(1, 8)] + ["S%d" % i for i in range(1, 9)] + ["P1", "R1", "L1", "L2"])
 
 PLACEHOLDERS = {"{region}", "{dms_bucket}", "{db_endpoint}", "{ui_hostname}", "{api_hostname}", "{alb_subnet_cidrs}",
                 "{private_subnet_cidrs}"}
@@ -573,6 +573,67 @@ def check_catalogue(t):
     return compose, start_period
 
 
+# ============================================================ the module guard (S7)
+
+MODULE_DOCKERFILES = {"finextract": "Dockerfile.finextract", "aicam": "Dockerfile.aicam",
+                      "autoscoring": "Dockerfile.autoscoring"}
+GUARD_COPY = "COPY docker/module_single_writer.py /opt/helix/module_single_writer.py"
+
+
+def _module_cmd(t, dfile):
+    lines = t.read("docker", dfile).split("\n")
+    idx = [i for i, ln in enumerate(lines) if ln.startswith("CMD ")]
+    if len(idx) != 1:
+        return lines, None, None
+    try:
+        cmd = json.loads(lines[idx[0]][4:])
+    except ValueError:
+        cmd = None
+    return lines, idx[0], cmd
+
+
+def guard_waits(t):
+    out = {}
+    for k, dfile in MODULE_DOCKERFILES.items():
+        try:
+            _, _, cmd = _module_cmd(t, dfile)
+            out[k] = float(cmd[cmd.index("--wait-seconds") + 1]) if cmd and "--wait-seconds" in cmd else None
+        except (OSError, ValueError, IndexError):
+            out[k] = None
+    return out
+
+
+def guard_problems(t, dfile):
+    lines, i, cmd = _module_cmd(t, dfile)
+    if i is None:
+        return ["exactly one top-level CMD is required"]
+    if cmd is None or not isinstance(cmd, list):
+        return ["the CMD must be the JSON exec form"]
+    out = []
+    volumes = re.findall(r"^VOLUME\s+(\S+)", "\n".join(lines), re.M)
+    store = volumes[0] if len(volumes) == 1 else None
+    if store is None:
+        out.append("exactly one VOLUME (the module store) is required")
+    head = cmd[:7]
+    if len(head) < 7 or head[:2] != ["python", "/opt/helix/module_single_writer.py"] or head[2] != "--store" \
+            or head[4] != "--wait-seconds" or head[6] != "--":
+        out.append("the CMD must start with the guard: python /opt/helix/module_single_writer.py --store <VOLUME> "
+                   "--wait-seconds <n> --")
+    else:
+        if store is not None and head[3] != store:
+            out.append(f"the guard's store {head[3]} is not the image's VOLUME {store}")
+        try:
+            if float(head[5]) <= 0:
+                out.append("the guard's wait must be positive")
+        except ValueError:
+            out.append(f"the guard's wait {head[5]!r} is not a number")
+        if len(cmd) < 8:
+            out.append("the guard has no command to run")
+    if lines.count(GUARD_COPY) != 1 or lines[i - 1] != GUARD_COPY:
+        out.append(f"the line directly before CMD must be the one `{GUARD_COPY}`")
+    return out
+
+
 # ============================================================ template checks
 
 def is_validation_text(tree):
@@ -904,6 +965,7 @@ def check_template(t, compose, start_period):
     if not msvc:
         t.f("D5", "deploy/aws/ecs.tf", 0, "the modules need their own aws_ecs_service over local.modules")
     boot = 0
+    wait = max([w for w in guard_waits(t).values() if w is not None] or [MODULE_GUARD_WAIT])
     for dfile in ("Dockerfile.finextract", "Dockerfile.aicam", "Dockerfile.autoscoring"):
         m = re.search(r"HEALTHCHECK[^\n]*--start-period=(\d+)s", t.read("docker", dfile))
         boot = max(boot, int(m.group(1)) if m else 0)
@@ -911,7 +973,7 @@ def check_template(t, compose, start_period):
         t.need("D5", b, "desired_count", 1)
         t.need("D5", b, "deployment_maximum_percent", 100)
         t.need("D5", b, "deployment_minimum_healthy_percent", 0)
-        t.need("D5", b, "health_check_grace_period_seconds", MODULE_GUARD_WAIT + boot, how=">=")
+        t.need("D5", b, "health_check_grace_period_seconds", int(math.ceil(wait)) + boot, how=">=")
     efs = t.one("aws_efs_file_system", "D5")
     t.need("D5", efs, "encrypted", True)
     bp = t.one("aws_efs_backup_policy", "D5")
@@ -1062,6 +1124,23 @@ def check_template(t, compose, start_period):
         for name in (v.get("environment") or {}):
             if name in ("HELIX_METRICS_SCRAPE_PORT",) or name.startswith("MANAGEMENT_ENDPOINTS_WEB_EXPOSURE"):
                 t.f("S5", "deploy/aws/services.json", 0, f"{k}: {name} would expose metrics")
+    # S7: each module runs under the single-writer guard on its store
+    guard = os.path.join(t.root, "docker", "module_single_writer.py")
+    if not os.path.isfile(guard):
+        t.f("S7", "docker/module_single_writer.py", 0, "the module single-writer guard is missing")
+    for k, v in mods.items():
+        dfile = MODULE_DOCKERFILES.get(k)
+        if dfile is None:
+            t.f("S7", "deploy/aws/services.json", 0, f"{k}: no module Dockerfile is known for it")
+            continue
+        for problem in guard_problems(t, dfile):
+            t.f("S7", f"docker/{dfile}", 0, f"{k}: {problem}")
+    for n, td in tds:
+        txt = td.attrs.get("container_definitions", Attr("", "", 0, td.file)).expr
+        if re.search(r"\b(entryPoint|command)\s*=", re.sub(r"healthCheck\s*=\s*\{[^}]*\}", "", txt)):
+            t.f("S7", td.file, td.line, "a task definition must not override the image's command (the guard runs "
+                                        "first)")
+
     # S8: IAM least privilege
     for n, d in t.data.get("aws_iam_policy_document", []):
         for st in d.children("statement"):
@@ -1224,6 +1303,7 @@ PLANTS = {
     "S5": _sub("deploy/aws/ecs.tf", "enable_execute_command             = false\n  propagate_tags                     = \"SERVICE\"\n\n  deployment_circuit_breaker {\n    enable   = true\n    rollback = true\n  }\n\n  network_configuration {\n    subnets          = [for s in aws_subnet.private : s.id]\n    security_groups  = [aws_security_group.service[each.key].id]\n    assign_public_ip = false\n  }\n\n  # Service",
                "enable_execute_command             = true\n  propagate_tags                     = \"SERVICE\"\n\n  deployment_circuit_breaker {\n    enable   = true\n    rollback = true\n  }\n\n  network_configuration {\n    subnets          = [for s in aws_subnet.private : s.id]\n    security_groups  = [aws_security_group.service[each.key].id]\n    assign_public_ip = false\n  }\n\n  # Service"),
     "S6": _sub("deploy/aws/alb.tf", "path                = each.value.health", 'path                = "/"'),
+    "S7": _sub("docker/Dockerfile.aicam", GUARD_COPY + "\n", ""),
     "S8": _sub("deploy/aws/iam.tf", 'actions   = ["s3:GetObject", "s3:PutObject"]', 'actions   = ["s3:*"]'),
     "P1": _sub("deploy/aws/versions.tf", 'version = "= 5.82.2"', 'version = "~> 5.82"'),
     "R1": _add("deploy/aws/s3.tf", '\nresource "aws_s3_bucket_replication_configuration" "dms" {\n  bucket = aws_s3_bucket.dms.id\n'
@@ -1236,7 +1316,8 @@ PLANTS = {
 def selftest():
     copy_paths = ["deploy/aws", "scripts/run-all.sh", "docker-compose.yml",
                   "gateway-service/src/main/resources/application.yml", "docker/Dockerfile.finextract",
-                  "docker/Dockerfile.aicam", "docker/Dockerfile.autoscoring", "docs/DEPLOYMENT-AWS.md",
+                  "docker/Dockerfile.aicam", "docker/Dockerfile.autoscoring", "docker/module_single_writer.py",
+                  "docs/DEPLOYMENT-AWS.md",
                   "scripts/airgap_check.py", "frontend/src", "frontend/index.html", "frontend/package.json",
                   "frontend/package-lock.json", "pom.xml"]
     fails = 0
