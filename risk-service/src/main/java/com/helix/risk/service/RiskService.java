@@ -1047,7 +1047,7 @@ public class RiskService {
         RulePackDto capPack = config.activePack(in.jurisdiction(), "CAPITAL_SA");
         RulePackDto ecraPack = config.activePack(in.jurisdiction(), "ECRA_MAPPING");
 
-        boolean ddRequired = "IN-RBI".equals(in.jurisdiction());
+        boolean ddRequired = com.helix.common.deployment.DeploymentDefaults.capitalDueDiligenceRequired(in.jurisdiction());
         boolean ddDone = in.spreadConfirmed();   // DD evidence captured in-platform (proxy)
 
         // Multi-facility deals (2+ proposed facilities) capitalise PER FACILITY and aggregate — each
@@ -1168,7 +1168,7 @@ public class RiskService {
         }
         RulePackDto capPack = config.activePack(in.jurisdiction(), "CAPITAL_SA");
         RulePackDto ecraPack = config.activePack(in.jurisdiction(), "ECRA_MAPPING");
-        boolean ddRequired = "IN-RBI".equals(in.jurisdiction());
+        boolean ddRequired = com.helix.common.deployment.DeploymentDefaults.capitalDueDiligenceRequired(in.jurisdiction());
         boolean ddDone = in.spreadConfirmed();
         List<CapitalEngine.FacilityCapital> caps =
                 capitalEngine.perFacilityBreakdown(in, rating.getFinalGrade(), ddRequired, ddDone, capPack, ecraPack);

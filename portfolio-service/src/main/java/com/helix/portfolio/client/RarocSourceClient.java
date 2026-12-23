@@ -352,7 +352,7 @@ public class RarocSourceClient {
      * it this way rather than comparing currency CODES is deliberate on both counts:</p>
      * <ul>
      *   <li>it needs no base-currency constant here. "INR" is limit-service's
-     *       {@code FxService.BASE}; restating it as a portfolio-service literal would be a second
+     *       {@code FxService.base()}; restating it as a portfolio-service literal would be a second
      *       definition of a platform-wide value and would drift the moment the platform's base
      *       changed — while reading it over HTTP would put a fail-SOFT dependency inside a client
      *       whose whole contract is to fail loud;</li>

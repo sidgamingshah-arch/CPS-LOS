@@ -38,9 +38,32 @@ public class EodController {
         this.eod = eod;
     }
 
+    private com.helix.limit.service.FxStoreBaseGuard storeBase;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setStoreBase(com.helix.limit.service.FxStoreBaseGuard storeBase) {
+        this.storeBase = storeBase;
+    }
+
     @GetMapping("/fx")
     public Map<String, Object> fx() {
         return eod.fxView();
+    }
+
+    /**
+     * U2 lane b: the FX base this store was built in (its {@code fx_store_base} record: currency, source and time)
+     * beside the configured {@code helix.deployment.base-currency}. Read-only; once the service is up the two are equal
+     * ({@code FxStoreBaseGuard} refuses a boot where they differ).
+     */
+    @GetMapping("/fx/base")
+    public Map<String, Object> fxBase() {
+        com.helix.limit.entity.FxStoreBase r = storeBase.record();
+        Map<String, Object> out = new java.util.LinkedHashMap<>();
+        out.put("configuredBase", com.helix.limit.service.FxService.base());
+        out.put("recordedBase", r == null ? null : r.getBaseCurrency());
+        out.put("source", r == null ? null : r.getBaseSource());
+        out.put("recordedAt", r == null || r.getRecordedAt() == null ? null : r.getRecordedAt().toString());
+        return out;
     }
 
     /**

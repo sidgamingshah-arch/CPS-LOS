@@ -260,7 +260,7 @@ public class RarocCaseService {
         // due-diligence-uplift rule (so a standalone quote can never understate capital relative
         // to the booked deal it becomes) and the single-facility path — a case is a one-facility
         // quote by construction, so computeAggregate has nothing to aggregate.
-        boolean ddRequired = "IN-RBI".equals(c.getJurisdiction());
+        boolean ddRequired = com.helix.common.deployment.DeploymentDefaults.capitalDueDiligenceRequired(c.getJurisdiction());
         boolean ddDone = c.isDueDiligenceDone();
         CapitalResult capital = capitalEngine.compute(in, c.getAssumedGrade(), nominalEad,
                 ddRequired, ddDone, capPack, ecraPack);

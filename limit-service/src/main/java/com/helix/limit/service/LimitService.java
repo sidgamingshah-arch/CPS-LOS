@@ -360,7 +360,7 @@ public class LimitService {
         root.setCode("OBLIGOR");
         root.setRevolvingSource(RevolvingSource.NOT_A_LINE);   // the root is not a product line
         root.setSanctionedAmount(Money.of(totalBase));
-        root.setCurrency(FxService.BASE);
+        root.setCurrency(FxService.base());
         root.setBaseAmount(Money.of(totalBase));
         root.setSegment(ci.segment());
         root.setSector(ci.segment());
@@ -680,7 +680,7 @@ public class LimitService {
                 round(e.getValue().stream().map(LimitNode::getOutstanding).reduce(Money.ZERO, Money::add).doubleValue()),
                 e.getValue().stream().map(LimitNode::getCode).toList())).toList();
 
-        return new TreeView(cif, FxService.BASE, round(sanctioned), round(outstanding), round(available),
+        return new TreeView(cif, FxService.base(), round(sanctioned), round(outstanding), round(available),
                 views, groupViews);
     }
 

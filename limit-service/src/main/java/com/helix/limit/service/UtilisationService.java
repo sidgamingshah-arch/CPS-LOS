@@ -151,7 +151,7 @@ public class UtilisationService {
                 "Facility status must be ACTIVE",
                 "Country/sector exposure norms apply");
         String msg = success ? "All validations passed" : "One or more validations failed";
-        return new ValidationResult(success, lineId, msg, checks, round(Money.asDouble(n.available())), FxService.BASE, terms);
+        return new ValidationResult(success, lineId, msg, checks, round(Money.asDouble(n.available())), FxService.base(), terms);
     }
 
     /**
