@@ -55,7 +55,8 @@ There were zero 5xx answers and zero connection errors. The figures re-read afte
 | `eebc5778` | F7: the degradation gate, per-endpoint figures, the durable cluster |
 | `cbf64d2e` | Fixes for the independent review's confirmed findings (section 5) |
 | `bb7c1bd8` | F7: one measured load run |
-| (this file's commit) | This hand-off |
+| `4d49d163` | Hand-off draft |
+| (this file's commit) | Hand-off final: the full regression result |
 
 ## 3. Migrations
 
@@ -63,13 +64,14 @@ None. F1–F7 add no column. The lane's block, `.320`–`.329`, is unused, and `
 
 ## 4. Verification
 
-The final code state is `cbf64d2e`. Nothing after it touches code: `bb7c1bd8` is the report, and this commit is the
-hand-off.
+The final code state is `cbf64d2e`. Nothing after it touches code: `bb7c1bd8` is the report, `4d49d163` the hand-off
+draft, and this commit the final hand-off. The clean build, the static guards, the frontend checks and the selftests
+below were all re-run in the resuming session on `4d49d163`, with the same results.
 
 | Step | Result |
 |---|---|
 | Clean build `mvn -DskipTests clean package -Dmaven.compiler.release=21` | OK. The helix-common embedded in the service jars was checked for `ClusterCacheInvalidation`. |
-| Full regression on a FRESH `HELIX_DATA_DIR` after `run-all.sh` (219 entries) | REGRESSION_RESULT |
+| Full regression on a FRESH `HELIX_DATA_DIR` after `run-all.sh` (219 entries) | **PASS: 219 suites, 16,926 passed, 0 failed** (47 min, run on `4d49d163`, whose code equals `cbf64d2e`). Report `regression-reports/20261223T072000.md`. The week-3 head was 214 suites / 16,714; the five new suites add 201 assertions and `e2e_airgap_check` grew. |
 | New suites standalone, on the final code | `e2e_s3_document_store` 47/0 · `e2e_gateway_trusted_proxy` 29/0 · `e2e_deploy_templates` 64/0 · `e2e_cache_invalidation_bus` 40/0 · `e2e_module_single_writer` 21/0 · `e2e_airgap_check` 66/0 |
 | `check_deploy_templates.py` / `--selftest` | 0 findings / 45 passed, 0 failed |
 | `terraform validate` + `fmt -check` (local) | Success / OK |
