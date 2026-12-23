@@ -27,6 +27,24 @@ const FREQUENCY_OPTIONS = [
   { code: "QUARTERLY", label: "Quarterly" },
 ];
 
+/** The servicing statuses under which no servicing act is offered (the server refuses each one too). */
+const CLOSING_STATUSES = new Set(["CLOSED", "CLOSURE_REQUESTED", "LIMIT_CANCELLED"]);
+const isClosing = (f: any) => CLOSING_STATUSES.has(String(f?.servicingStatus ?? ""));
+const closingReason = (f: any) => f?.servicingStatus === "CLOSED" ? "The facility is closed"
+  : f?.servicingStatus === "LIMIT_CANCELLED" ? "The facility's limit is cancelled"
+  : "A closure of this facility awaits a decision";
+
+/** The servicing status as stated: CLOSED with its closure reason, LIMIT_CANCELLED with its cancellation. */
+function ServicingStatus({ f }: { f: any }) {
+  const note = f.servicingStatus === "CLOSED" && f.closureReason ? String(f.closureReason)
+    : f.servicingStatus === "LIMIT_CANCELLED" && f.limitCancellationRef ? String(f.limitCancellationRef) : null;
+  return (
+    <span data-servicing-status={String(f.servicingStatus ?? "")}>
+      <StatusChip status={f.servicingStatus} />{note && <span className="muted"> · {note}</span>}
+    </span>
+  );
+}
+
 export function ServicingCard({ reference, facilities }: { reference: string; facilities?: any[] }) {
   // One revision for the whole card: an act in any panel bumps it, so every panel re-reads (a settlement approved in
   // one fold changes the closure fold's readiness, a re-cut proposed changes the schedule versions, and so on).
@@ -56,7 +74,7 @@ export function ServicingCard({ reference, facilities }: { reference: string; fa
             { key: "outstandingPrincipal", header: "Outstanding principal", render: (f) => amt(f.outstandingPrincipal, f.currency) },
             { key: "scheduleOfRecordVersion", header: "Schedule of record", render: (f) => (
               f.scheduleOfRecordVersion ? `v${f.scheduleOfRecordVersion}` : <span className="muted">None</span>) },
-            { key: "servicingStatus", header: "Servicing", render: (f) => <StatusChip status={f.servicingStatus} /> },
+            { key: "servicingStatus", header: "Servicing", render: (f) => <ServicingStatus f={f} /> },
           ] as Col<any>[]} />
       )}
       {fac && <FacilitySchedules key={fac.facilityRef} reference={reference} fac={fac} reload={reloadCard} rev={rev} />}
@@ -102,7 +120,7 @@ function FacilitySchedules({ reference, fac, reload, rev }: { reference: string;
   const recutDraft = versions.find((v) => v.status === "DRAFT" && (v.basis ?? "ORIGINAL") !== "ORIGINAL");
   const reloadAll = () => { vq.reload(); reload(); };
   const islamic = !!fac.islamic;
-  const closing = fac.servicingStatus === "CLOSED" || fac.servicingStatus === "CLOSURE_REQUESTED";
+  const closing = isClosing(fac);
 
   const propose = () => act.run((v) => servicing.proposeSchedule(reference, fref, {
     method: String(v?.method ?? ""), frequency: String(v?.frequency ?? ""), firstDueDate: String(v?.firstDueDate ?? ""),
@@ -149,7 +167,7 @@ function FacilitySchedules({ reference, fac, reload, rev }: { reference: string;
       <div className="row">
         <GateButton allowed={!islamic && !draft && !closing} busy={act.busy} onClick={propose}
           reason={islamic ? "Islamic facilities are not scheduled here"
-            : closing ? (fac.servicingStatus === "CLOSED" ? "The facility is closed" : "A closure of this facility awaits a decision")
+            : closing ? closingReason(fac)
             : draft ? `Draft v${draft.versionNo} awaits a decision` : null}>
           Propose schedule
         </GateButton>
@@ -331,7 +349,7 @@ function SettlementPanel({ reference, fac, reload, rev, gate }: {
   const settlements = (aq.data ?? []).filter((a) => a.amendmentType === "SETTLEMENT");
   const pending = settlements.find((a) => a.status === "PROPOSED");
   const latest = quotesList.find((x) => !x.expired);
-  const closing = fac.servicingStatus === "CLOSED" || fac.servicingStatus === "CLOSURE_REQUESTED";
+  const closing = isClosing(fac);
   const reloadAll = () => { qq.reload(); aq.reload(); reload(); };
   const ownPending = !!pending && sameActor(pending.proposedBy, actor);
 
@@ -453,7 +471,7 @@ function RecutPanel({ reference, fac, reload, rev, gate, gatePostponement }: {
   const recuts = all.filter((a) => a.amendmentType === "DEFERRAL" || a.amendmentType === "POSTPONEMENT");
   const pending = recuts.find((a) => a.status === "PROPOSED");
   const anyPending = all.some((a) => a.status === "PROPOSED");
-  const closing = fac.servicingStatus === "CLOSED" || fac.servicingStatus === "CLOSURE_REQUESTED";
+  const closing = isClosing(fac);
   const islamic = !!fac.islamic;
   const ownPending = !!pending && sameActor(pending.proposedBy, actor);
   const reloadAll = () => { aq.reload(); reload(); };

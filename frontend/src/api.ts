@@ -2459,6 +2459,16 @@ export const servicing = {
   proposeServicingAmendment: (ref: string, fac: string,
                               body: { type: string; reasonCode: string; reason?: string; terms: any }, actor: string) =>
     call<any>(`${svc(ref, fac)}/amendments`, "POST", body, actor),
+  // Theme Q A5: restructure links (origination). The link UI is not built yet; the client calls sit here for it.
+  restructureLinks: (ref: string) =>
+    call<any[]>(`/origination/api/applications/${encodeURIComponent(ref)}/restructure-links`, "GET"),
+  createRestructureLink: (ref: string, fac: string,
+                          body: { closesApplicationReference: string; closesFacilityRef: string; reason: string },
+                          actor: string) =>
+    call<any>(`/origination/api/applications/${encodeURIComponent(ref)}/facilities/${encodeURIComponent(fac)}`
+      + "/restructure-links", "POST", body, actor),
+  withdrawRestructureLink: (id: number, reason: string, actor: string) =>
+    call<any>(`/origination/api/restructure-links/${id}/withdraw`, "POST", { reason }, actor),
 };
 
 // ---- client planning template (CPT) ----
