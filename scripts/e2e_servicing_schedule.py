@@ -22,15 +22,24 @@ Theme Q (BDB week 4, lane a) — the repayment SCHEDULE OF RECORD, e2e through t
   8. The maturity bound at confirm: a 60-month DRAFT on a deal whose facility tenor is then cut to 36 months by an
      approved TENOR amendment is 409 SCHEDULE_PAST_MATURITY (nothing activated); a 36-month schedule is confirmed, and a
      re-cut after a second tranche (more principal, released since the record) is allowed.
+  9. A re-cut that defers nothing is admitted; one that defers is not (integration review a-r2-1):
+     - same rate: an EMI re-level over a record paid on schedule whose rounding leaves a little more principal than the
+       record on some date (the exact comparison refused it) is within the engine's rounding allowance: 200, rows equal
+       the recompute, confirmed;
+     - a FLOATING facility (a private BENCHMARK record, moved through its maker-checker): after the benchmark rises the
+       same terms at the new rate of record leave far more than the allowance above the record, yet defer nothing, so
+       they are tested at the record's rate: 200, confirmed; a BULLET and a longer moratorium at the new rate are still
+       409 SCHEDULE_RECUT_DEFERS, naming the record's rate, nothing written.
+  Every date bound is computed on the server's day (UTC), never the host's local date.
 """
 import threading
 import time
 import uuid
 from datetime import date, timedelta
-from decimal import Decimal
+from decimal import Decimal, ROUND_CEILING
 
 from _servicing_fixture import (Suite, add_months, call, drawdown, msg, qs, recompute, rows_equal, build_deal, repay,
-                                snapshot, POLICY_PATH, policy)
+                                snapshot, utc_today, POLICY_PATH, policy)
 
 S = Suite("e2e_servicing_schedule")
 SV = "/decision/api/servicing"
@@ -42,7 +51,7 @@ undrawn = build_deal(S, "SCHU", draw=None)
 unacc = build_deal(S, "SCHP", accept_pricing=False, draw=100_000_000)
 before = snapshot(ref, cif)
 view_before = call("GET", f"/decision/api/repayments/{ref}/schedule?facilityRef={fref}&method=EMI&frequency=MONTHLY")
-TODAY = date.today()
+TODAY = utc_today()          # the server's day: every bound is on the UTC date
 # The first instalment within one period of today (the bound), and BEFORE add_months(TODAY, 1) so that a re-cut whose
 # first instalment is one month out falls after the record's next instalment (§3b).
 FIRST = (TODAY + timedelta(days=20)).isoformat()
@@ -324,5 +333,152 @@ S.check("a re-cut after a second tranche (30M over the record's 20M, the 10M rel
 if st == 200:
     S.must(*call("POST", f"{SV}/schedules/{vr['id']}/reject", {"reason": "probe"}, actor="loan.checker"),
            "reject the re-cut probe")
+
+print("\n== 9. A re-cut that defers nothing is admitted; one that defers is not ==")
+
+
+def allowance(rate, rec_rows, prop_rows, minor=2):
+    """ServicingScheduleService.roundingAllowance for two MONTHLY schedules: one minor unit per row of each, carried at
+    the periodic rate, rounded up to minor units."""
+    unit = Decimal(1).scaleb(-minor)
+    r = Decimal(str(rate)) / 12
+
+    def acc(n):
+        return Decimal(n) if r == 0 else ((1 + r) ** n - 1) / r
+    return (unit * (acc(rec_rows) + acc(prop_rows))).quantize(unit, rounding=ROUND_CEILING)
+
+
+def excess(rec_principal, rec_rows, prop_principal, prop_rows):
+    """The largest (proposed - record) scheduled principal on today or any due date from today of either schedule, as
+    requireBounds reads it; returns (excess, date)."""
+    dates = {TODAY} | {date.fromisoformat(r["dueDate"]) for r in list(rec_rows) + list(prop_rows)
+                       if date.fromisoformat(r["dueDate"]) >= TODAY}
+    worst = (None, None)
+    for t in sorted(dates):
+        prop = Decimal(str(prop_principal))
+        for r in prop_rows:
+            if date.fromisoformat(r["dueDate"]) <= t:
+                prop = Decimal(str(r["closing"]))
+        rec = Decimal(str(rec_principal))
+        for r in rec_rows:
+            if date.fromisoformat(r["dueDate"]) <= t:
+                rec = Decimal(str(r["closing"]))
+        if worst[0] is None or prop - rec > worst[0]:
+            worst = (prop - rec, t)
+    return worst
+
+
+# (a) The same rate: a level-payment re-cut over a record paid on schedule. Its first instalment is the record's next
+# (10 days out), its last the record's last, its period the record's; only the rounding of the re-levelled payment
+# differs, and on many rates and tenors it leaves a few paise more principal than the record on some date.
+R = build_deal(S, "SCHR")
+rref, rfac = R["ref"], R["fref"]
+rrate = Decimal(str(call("GET", f"/risk/api/risk/{rref}")[1]["pricing"]["recommendedRate"]))
+NEXT = TODAY + timedelta(days=10)
+if NEXT.day > 28:                       # no month-end clamping in add_months(NEXT, -k)
+    NEXT += timedelta(days=32 - NEXT.day)
+P = Decimal(300_000_000)
+pick = None
+for n in range(24, 61):
+    for k in range(1, 13):
+        rec_exp = recompute(P, "INR", rrate, "EMI", "MONTHLY", n, 0, add_months(NEXT, -k))
+        out = rec_exp[k - 1]["closing"]
+        rl_exp = recompute(out, "INR", rrate, "EMI", "MONTHLY", n - k, 0, NEXT)
+        ex, on = excess(P, rec_exp, out, rl_exp)
+        if ex > 0:
+            pick = (n, k, rec_exp, out, rl_exp, ex, on)
+            break
+    if pick:
+        break
+S.check(f"precondition: at this deal's rate ({rrate}) a same-terms EMI re-level over a record paid on schedule leaves"
+        " more principal than the record on some date (so the exact comparison refused it)", pick is not None, rrate)
+if pick:
+    n, k, rec_exp, out, rl_exp, ex, on = pick
+    allow = allowance(rrate, n, n - k)
+    S.check(f"... by {ex} INR on {on}, within the engine's rounding allowance ({allow} INR for {n} + {n - k} rows)",
+            0 < ex <= allow, (ex, allow))
+    st, vrec = propose(rref, rfac, {"method": "EMI", "frequency": "MONTHLY", "tenorMonths": n, "moratoriumMonths": 0,
+                                    "firstDueDate": add_months(NEXT, -k).isoformat()})
+    vrec = S.must(st, vrec, f"propose the record ({n} rows, the first {k} month(s) ago)")
+    ok, why = rows_equal(vrec["rows"], rec_exp)
+    S.check("the record's rows equal the recompute", ok, why)
+    S.must(*call("POST", f"{SV}/schedules/{vrec['id']}/confirm", actor="loan.checker"), "confirm the record")
+    paid = sum((r["principal"] for r in rec_exp[:k]), Decimal(0))
+    repay(S, rref, rfac, float(paid), label=f"instalments 1..{k} paid on schedule")
+    st, vrl = propose(rref, rfac, {"method": "EMI", "frequency": "MONTHLY", "firstDueDate": NEXT.isoformat(),
+                                   "tenorMonths": n - k, "moratoriumMonths": 0}, actor="credit.ops")
+    S.check("the same-rate EMI re-level (same next and last instalment, same period) is admitted: 200",
+            st == 200 and vrl.get("status") == "DRAFT", f"{st} {msg(vrl)[:500]}")
+    if st == 200:
+        S.check("... on the outstanding the record leaves", Decimal(str(vrl["principal"])) == out,
+                (vrl["principal"], out))
+        ok, why = rows_equal(vrl["rows"], rl_exp)
+        S.check("... its rows equal the recompute (the excess is the engine's own rounding)", ok, why)
+        st, b = call("POST", f"{SV}/schedules/{vrl['id']}/confirm", actor="loan.checker")
+        S.check("... and a second person confirms it (the bounds again at confirm): ACTIVE",
+                st == 200 and b["status"] == "ACTIVE", f"{st} {b}")
+
+# (b) A FLOATING facility on a private benchmark: the rate of record moves with the BENCHMARK master.
+BCODE = "SVB" + uuid.uuid4().hex[:6].upper()
+
+
+def set_benchmark(rate, label):
+    st, rec = call("POST", "/config/api/masters/BENCHMARK", {"recordKey": BCODE, "jurisdiction": None, "payload": {
+        "currency": "INR", "currentRate": rate, "displayName": f"Servicing suite benchmark ({label})"}},
+                   actor="config.admin")
+    rec = S.must(st, rec, f"BENCHMARK {BCODE} {label}: submit")
+    S.must(*call("POST", f"/config/api/masters/records/{rec['id']}/approve", actor="config.checker"),
+           f"BENCHMARK {BCODE} {label}: approve")
+
+
+def to_floating(r):
+    f0 = S.must(*call("GET", f"/origination/api/applications/{r}/facilities"), "SCHF facilities")[0]
+    S.must(*call("POST", f"/origination/api/applications/{r}/facilities/{f0['reference']}/rate-type",
+                 {"rateType": "FLOATING", "benchmarkCode": BCODE, "spreadBps": 200, "resetFrequencyMonths": 3},
+                 actor="rm.user"), "SCHF: FLOATING on the private benchmark")
+
+
+set_benchmark(0.08, "8%")
+F = build_deal(S, "SCHF", structure=to_floating)
+fref_, ffac = F["ref"], F["fref"]
+BODY_F = {"method": "EMI", "frequency": "MONTHLY", "firstDueDate": FIRST, "tenorMonths": 24, "moratoriumMonths": 0}
+st, vf1 = propose(fref_, ffac, BODY_F)
+vf1 = S.must(st, vf1, "propose the floating schedule of record")
+S.check("its rate is the benchmark + spread (8% + 200bps = 10%), sourced from the benchmark",
+        Decimal(str(vf1["annualRate"])) == Decimal("0.1") and vf1["rateSource"].startswith("BENCHMARK:" + BCODE),
+        (vf1["annualRate"], vf1["rateSource"]))
+S.must(*call("POST", f"{SV}/schedules/{vf1['id']}/confirm", actor="loan.checker"), "confirm the floating record")
+set_benchmark(0.095, "9.5%")
+new_rate = Decimal("0.115")
+nf_exp = recompute(300_000_000, "INR", new_rate, "EMI", "MONTHLY", 24, 0, date.fromisoformat(FIRST))
+ex_f, on_f = excess(vf1["principal"], vf1["rows"], 300_000_000, nf_exp)
+allow_f = allowance(Decimal("0.1"), 24, 24)
+S.check(f"precondition: the same terms at the new rate of record (11.5%) leave {ex_f} INR more principal than the"
+        f" record on {on_f}, far above the rounding allowance ({allow_f}): only the rate rule can admit them",
+        ex_f is not None and ex_f > allow_f, (ex_f, allow_f))
+n_f = len(call("GET", f"{SV}/{fref_}/facilities/{ffac}/schedules")[1])
+for label, body in [("a BULLET", dict(BODY_F, method="BULLET")),
+                    ("a 3-month moratorium the record does not have", dict(BODY_F, moratoriumMonths=3))]:
+    st, b = propose(fref_, ffac, body, actor="credit.ops")
+    S.check(f"after the move, {label} at the new rate still defers: 409 SCHEDULE_RECUT_DEFERS, its terms tested at"
+            " the record's rate (10%), the rate of record named (11.5%)",
+            st == 409 and "SCHEDULE_RECUT_DEFERS" in msg(b) and "tested at the record's rate of 0.1" in msg(b)
+            and "moved to 0.115" in msg(b) and "DEFERRAL" in msg(b), f"{st} {msg(b)[:500]}")
+S.check("... and neither refusal wrote a version",
+        len(call("GET", f"{SV}/{fref_}/facilities/{ffac}/schedules")[1]) == n_f, "")
+st, vf2 = propose(fref_, ffac, BODY_F, actor="credit.ops")
+S.check("the same terms at the new rate of record (same first, last and period) are admitted: 200",
+        st == 200 and vf2.get("status") == "DRAFT", f"{st} {msg(vf2)[:500]}")
+if st == 200:
+    S.check("... at the rate the server derives now (11.5%), from the benchmark",
+            Decimal(str(vf2["annualRate"])) == new_rate and vf2["rateSource"].startswith("BENCHMARK:" + BCODE),
+            (vf2["annualRate"], vf2["rateSource"]))
+    ok, why = rows_equal(vf2["rows"], nf_exp)
+    S.check("... its rows equal the recompute at 11.5%", ok, why)
+    st, b = call("POST", f"{SV}/schedules/{vf2['id']}/confirm", actor="loan.checker")
+    S.check("... and a second person confirms it: ACTIVE, the 10% record SUPERSEDED",
+            st == 200 and b["status"] == "ACTIVE" and {v["versionNo"]: v["status"] for v in call(
+                "GET", f"{SV}/{fref_}/facilities/{ffac}/schedules")[1]}.get(vf1["versionNo"]) == "SUPERSEDED",
+            f"{st} {b}")
 
 S.finish()
