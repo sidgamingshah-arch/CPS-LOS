@@ -144,6 +144,8 @@ public class MasterController {
         if (decisioning != null) decisioning.validate(masterType, recordKey, payload);
         // Theme P: INDIVIDUAL_IDENTITY_POLICY (ID types, document kinds, validity, online checks against their domains).
         if (individualIdentity != null) individualIdentity.validate(masterType, recordKey, payload);
+        // Week U2 (lane f): COMMITTEE_MEETING_POLICY (the agenda cap 1..100 and the advisory narrative switch; closed keys).
+        com.helix.common.committee.CommitteeMeetingPolicy.validate(masterType, recordKey, payload);
         // Theme M: REPORT_SCHEDULE (an ACTIVE REPORT_DEFINITION, a DAILY / WEEKLY / MONTHLY cadence, recipient ROLES only).
         if (reportSchedules != null) reportSchedules.validate(masterType, recordKey, payload);
         // Theme O: LANGUAGE (one active default, ltr / rtl, a script), UI_TRANSLATION and the <EVENT>_APPLICANT_<LANG> templates.
