@@ -489,7 +489,8 @@ aggregations, the CAP workflow, and emits the canonical outbound feeds to ERM / 
   A NEW outbound path must be added to the posture table and to `airgap_check.py` (`e2e_airgap_check` plants each
   failure). SBOM / AI-BOM: `scripts/build_sbom.py` (the CycloneDX plugin is managed, never bound to a phase — an offline
   build must not need it); the AI-BOM lists model LABELS only and a hash per prompt site — regenerate `sbom/` when a
-  prompt or a dependency changes.
+  prompt or a dependency changes. Each bundled font is a CycloneDX `file` component in `sbom/helix-frontend.cdx.json`
+  (`build_sbom.py`); regenerate when a font changes.
 - **Personal data is declared by its owner, acted on only on a second person's approval, and the trail is never in
   scope** (G3, helix-common `privacy/`, counterparty `/api/privacy`). A service declares its categories in code
   (`PersonalDataCatalog`: table, export / anonymise columns, retention clock, eligibility, subject link) — never from a
@@ -521,6 +522,22 @@ aggregations, the CAP workflow, and emits the canonical outbound feeds to ERM / 
   helix-common `DocumentReadGuards` — only by a person holding `individual-maintain` / `individual-idv-verify`; an
   RBAC outage refuses (the posture's refusal, or 503), never a false 403 or a silently filtered list.
   `e2e_individuals`, `e2e_individuals_privacy`, `individuals_ui`.
+  **People across the lifecycle** (Theme P week 4, counterparty V109.300 / V109.301). The KYC sign-off people gate is
+  the policy's optional `kycSignOffGate` (shipped absent = OFF; `IndividualKycGate` is the one rule behind the sign-off
+  and `GET …/individuals/kyc-readiness`): in force, every person with an active gated role reads VERIFIED (and, with
+  `requireScreening`, CLEAR or DISPOSED) and every PERSON UBO node is linked, else 409 `KYC_PEOPLE_NOT_VERIFIED` naming
+  references and states only; the policy is not read for a counterparty without people, and is fail closed (502) for
+  one with people. People named elsewhere (profile key persons, PROMOTER holders, PERSON UBO nodes, non-counterparty
+  deal guarantors) are absorption CANDIDATES: a named person links an already-registered individual through the
+  ordinary link rule, never a new person, never an edit to the source; remote reads run before the locked transaction.
+  Per-person screening goes only through the policy's SCREENING domain (name + nationality, never the date of birth),
+  counts only when attributable to the call and only for the counterparty asked. ID-expiry reminders
+  (`idExpiryReminders`, OFF as shipped) are lifecycle notices with no applicant leg, name or date. A person's connected
+  exposure is EAD of ACTIVE exposures per group (GUARANTOR / CONNECTED), one currency with a basis, never summed, read
+  from portfolio's SERVICE-only `POST /api/portfolio/exposures/connected` (on INTERNAL_ONLY). A new eKYC ID type is
+  configuration (domain + providers + routing + mapping), not code. `e2e_individuals_lifecycle`,
+  `e2e_individuals_screening`, `e2e_individuals_exposure_expiry`, `e2e_individuals_ekyc_config`,
+  `individuals_lifecycle_ui`.
 - **Ports 8091-8093 and 8101-8110 belong to the built-in modules** (FinExtract, AI CAM and its ten
   services, Auto-scoring). A suite that boots a private service must bind an OS-assigned free port
   (see `_free_port()` in `e2e_customer_portal.py`), never a fixed one in that range.
@@ -600,19 +617,49 @@ aggregations, the CAP workflow, and emits the canonical outbound feeds to ERM / 
   - **`term()`.** NOMENCLATURE first, then an exact whole-text lookup, else English. A NEW label point calls `term()`;
     never add a second lookup.
   - **Right to left only.** Bidi (Field `dir`, DataTable cell `dir`, `ltrFigure` on figures) applies only under RTL.
-    Layout uses logical CSS (`npm run rtl:selftest`; a physical side needs `/* rtl-ok: <why> */` in a strict sheet
-    or the shrink-only baseline). A direction glyph takes the ONE class `dir-glyph` only under RTL, through
+    Layout uses logical CSS (`npm run rtl:selftest`; a physical side needs `/* rtl-ok: <why> */` on its line (every
+    sheet is strict; `rtl-css-baseline.json` must stay empty — an entry fails the check). A direction glyph takes the ONE class `dir-glyph` only under RTL, through
     `dirGlyph(cls)` / `<Fwd />`; a screen never writes it literally, only `ui.tsx`'s own primitives may, behind
     `isRtl()` (`npm run i18n:selftest`, run by CI).
   - **Fonts.** A new font goes in `src/assets/fonts/fonts-manifest.json` with its sha256 and licence
     (`airgap_check.py` FONTS).
   - **Preference.** The person's language is `GET/PUT /config/api/preferences/me`: a person, `KeyedLock`
     `user-preference`, `USER_LANGUAGE_SET`.
-  - **Applicant notices.** The applicant leg uses `<EVENT>_APPLICANT_<LANG>` only when the counterparty's
-    `APPLICANT_CHANNEL_PREFERENCE.language` is a non-default language, the template resolves and every reason code
-    states `customerTexts.<lang>`. Otherwise it uses the default language, `; language fallback: …` on the row, and
-    `LIFECYCLE_NOTICE_LANGUAGE_FALLBACK`.
-  - **Tests.** `e2e_arabic_rtl`, `frontend/e2e/arabic_rtl_ui.mjs`.
+  - **Shipped vs default (week 4).** The SHIPPED language is `en`, the code's own text (helix-common
+    `ShippedLanguage`, frontend `SHIPPED_LANGUAGE`): never translated, never retired, and the shipped UI byte for byte
+    whatever the default is. Every language rule (catalogue lookup, bidi, `dir-glyph`, the export variants, the
+    validators' "not the shipped language") tests the SHIPPED language, never `isDefault`. The DEFAULT is the LANGUAGE
+    record marked default and moves ONLY through `POST /config/api/languages/default-switch` (request → a DIFFERENT
+    holder of `LANGUAGE_DEFAULT_SWITCH` (ACCESS_ADMIN, COMPLIANCE) approves; no X-Actor 400, a non-person 403; one
+    PENDING switch; STALE / PENDING_RECORDS 409), which rewrites both LANGUAGE records in one transaction under
+    `master-records`/`all`. A single-record default change is refused. With `en` as the default the UI is the shipped UI
+    byte for byte. A notice leg / document with no preference is decided against the governed default
+    (`NoticeMasterReader.defaultLanguageCode()`, throws when unreadable, so the notice retries). A seeder validates only
+    a record it is about to insert.
+  - **Applicant notices.** The applicant leg uses `<EVENT>_APPLICANT_<LANG>` only when its language (the counterparty's
+    `APPLICANT_CHANNEL_PREFERENCE.language`, else the governed default) is not the shipped language, the template
+    resolves and every reason code states `customerTexts.<lang>`. Otherwise it is sent in the shipped `en`
+    (`<EVENT>_APPLICANT`): a fallback row ends `; language fallback: <why>; language: en`, and
+    `LIFECYCLE_NOTICE_LANGUAGE_FALLBACK` reads "told in the shipped language (en)" — the language actually sent.
+  - **Customer documents are governed text.** Clause text is `DOC_CLAUSE_TEXT` `<lang>:<clauseKey>`, global: a record
+    of it or of `DOCUMENT_LANGUAGE` with a jurisdiction is 400 (submit and approval). The `en:` records are the
+    pre-week-4 Java output byte for byte (`scripts/fixtures/docgen_golden_en.json`); a template naming no clauses renders
+    helix-common `DocTemplateClauses.DEFAULT`, which the retirement guard counts too. A non-shipped
+    `approved_facilities` states `labels`. A template is bilingual only while an ACTIVE `DOCUMENT_LANGUAGE/<lang>`
+    (right-to-left languages only; shipped `ar` inactive) lists it; then the counterparty's preference, else the
+    default. Missing text = English only with `languageNote`; an unreadable master 502 `DOCUMENT_LANGUAGE_UNREADABLE`.
+    English edits mark the counterpart stale; confirm 409 `BILINGUAL_TEXT_INCOMPLETE`; Word / Excel 409
+    `BILINGUAL_FORMAT_NOT_SUPPORTED`. The print page embeds its face as `data:` (CSP `font-src data:`). A person's clause
+    text is never parsed as HTML in the app.
+  - **Every sheet is strict.** `rtl-css-check.mjs` walks every `*.css` under `frontend/src` and checks each as strict
+    whatever the baseline lists; a baseline entry fails the check, naming the sheet. A deliberate physical side carries
+    `rtl-ok` beside a `[dir="rtl"]` mirror. `frontend/e2e/rtl_ltr_parity.mjs` proves ltr unchanged since the cut
+    (re-capture with `--capture` at a cut).
+  - **Catalogue.** New screens get a NEW `ar:<namespace>` (never extend a shipped one), pinned as a group in
+    `i18n-pinned-labels.json`; only texts that reach `term()`, none held twice. A text written outside a label point
+    stays English; `node frontend/scripts/i18n-unreached-texts.mjs` lists them per screen and component.
+  - **Tests.** `e2e_arabic_rtl`, `e2e_language_default_switch`, `e2e_arabic_notices`, `e2e_bilingual_documents`,
+    `frontend/e2e/arabic_rtl_ui.mjs`, `frontend/e2e/arabic_docs_ui.mjs`, `frontend/e2e/rtl_ltr_parity.mjs`.
 - **Print / PDF pages run in the APP's origin.** The frontend opens them as blob URLs (`printing.openHtmlWindow`),
   and a blob inherits its creator's origin, so script there could read the signed-in user's token. Every value woven
   into document HTML is HTML-escaped (`DocGenService.h`, `CreditProposalService` builder, `CompanyRating` `esc`), and
@@ -804,6 +851,32 @@ aggregations, the CAP workflow, and emits the canonical outbound feeds to ERM / 
 - **`scripts/perf_load_suite.py` is a reference measurement, not a regression suite** (Theme S2). It runs on a private
   PostgreSQL + `PerfStack` (own JVM flags, OS-assigned ports) with targets from `config/perf/targets.json`. It is NOT
   in `run_regression.py`. CI runs `--selftest` only (`deploy-perf-static`). Exit 2 = not run.
+- **On AWS, the S3 credential is the task role, and only the container endpoint supplies it** (Theme S F1).
+  `helix.dms.s3.credentials` `static` (default) | `task-role`. Task-role reads only the ECS credentials endpoint
+  (`169.254.170.2`, or a loopback FULL_URI literal; never IMDS, never a hostname) and is never mixed with static keys
+  (`S3_CREDENTIALS_AMBIGUOUS`); its client is `urlConnection().noProxy().noRedirects()`. `helix.dms.s3.key-prefix`
+  scopes each service to `<bucket>/<service>/*`. `airgap_check.py` `DMS_S3_CREDENTIALS` mirrors the rule.
+  `e2e_s3_document_store` uses `scripts/s3_stub.py`.
+- **The gateway trusts X-Forwarded-For only from listed proxies, one hop** (F3). `helix.gateway.trusted-proxies` (CIDRs,
+  empty = the header is ignored). The client address for the rate limiter, the login throttle and
+  `X-Helix-Client-Address` comes only from `ClientAddress`. Never read XFF anywhere else. `e2e_gateway_trusted_proxy`.
+- **`deploy/aws` is linted offline, and a `.tf` file the lint does not cover is not allowed** (F2).
+  `scripts/check_deploy_templates.py` (CI, with `--selftest`) checks `services.json` against the repo and the Terraform
+  against `docs/DEPLOYMENT-AWS.md`'s criteria (C/N/E/D/S/P/R/L). A new service is added to `services.json`. A new
+  criterion gets a check id, a selftest plant and a doc row. IAM stays inline, Sid'd and wildcard-free. The lint reads
+  the shapes §2 names, not AWS: §4 lists what it does not check.
+- **A per-instance cache invalidated by an API call goes on the bus** (F4). On PostgreSQL,
+  `ClusterCacheInvalidation.register(cache, invalidate, expire)` and `publish(cache)` reach every instance of the same
+  service (`helix.cache.invalidation.bus` auto | off). A received notice runs `invalidate`; every (re)LISTEN runs
+  `expire`, which must keep the last copy so that a failed refresh still serves it. A NEW cache with an invalidate
+  endpoint registers both. A NEW in-JVM state is added to HA-DR §8's table with its class. `e2e_cache_invalidation_bus`.
+- **A built-in module runs behind its single-writer guard** (F5). Each module image's CMD is
+  `module_single_writer.py --store <volume> --wait-seconds 180 -- <command>`. A second writer exits 75
+  `MODULE_STORE_HELD`; a lock error that is not contention exits 71 `MODULE_STORE_LOCK_UNSUPPORTED` at once. Keep
+  the guard's store equal to the VOLUME, the EFS mount and the module's data paths (lint S7).
+  `e2e_module_single_writer`.
+- **The load suite gates degradation** (F7). `config/perf/targets.json` `degradation` (peak p95 / max(nominal p95,
+  floor) ≤ bound) is configuration. A measured run states its durability settings.
 - **A lifecycle act notifies through its notice row, never inline** (Theme J, helix-common `notify/LifecycleNoticeService`,
   every service's `lifecycle_notices`).
   - **Recording.** The act calls `record(Notice)` in its own transaction: one row, idempotent on `event|subject|dedupe`, no HTTP.
