@@ -51,6 +51,8 @@ export function ServicingCard({ reference, facilities }: { reference: string; fa
           ] as Col<any>[]} />
       )}
       {fac && <FacilitySchedules key={fac.facilityRef} reference={reference} fac={fac} reload={q.reload} />}
+      {fac && <FacilityClosurePanel key={`c-${fac.facilityRef}`} reference={reference} fac={fac} reload={q.reload} />}
+      {fac && <LimitCancelPanel key={`l-${fac.facilityRef}`} reference={reference} fac={fac} reload={q.reload} />}
       <Fold label="Repayment simulator" id="servicing-simulator">
         <RepaymentSimulator dealRef={reference} facilities={facilities} />
       </Fold>
@@ -165,5 +167,153 @@ function ScheduleView({ s, ccy, title }: { s: any; ccy: string; title: string })
       ]} />
       <DataTable id={`servicing-rows-${s.id}`} minimal rows={s.rows ?? []} columns={scheduleColumns(c)} rowKey={(r) => String(r.n)} />
     </Card>
+  );
+}
+
+/** Facility closure (A2): the readiness checks, and request / approve / reject (maker ≠ checker, server-enforced). */
+function FacilityClosurePanel({ reference, fac, reload }: { reference: string; fac: any; reload: () => void }) {
+  const { actor } = useApp();
+  const act = useAction();
+  const fref = String(fac.facilityRef);
+  const rq = useAsync<any>(() => servicing.closureReadiness(reference, fref), [reference, fref]);
+  const cq = useAsync<any[]>(() => servicing.closures(reference), [reference]);
+  const mine = (cq.data ?? []).filter((c) => c.facilityRef === fref);
+  const open = mine.find((c) => c.status === "REQUESTED");
+  const closed = mine.find((c) => c.status === "APPROVED");
+  const reloadAll = () => { rq.reload(); cq.reload(); reload(); };
+  const ready = !!rq.data?.ready;
+  const ownRequest = !!open && sameActor(open.requestedBy, actor);
+
+  const request = () => act.run((v) => servicing.requestClosure(reference, fref, {
+    reason: "REPAID", note: String(v?.note ?? "").trim() || undefined,
+  }, actor), {
+    confirm: {
+      title: `Request the closure of ${fref} (repaid)`,
+      body: "Every readiness check is read again by the server. Another person approves; the approval cancels the facility's limit.",
+      confirmLabel: "Request closure",
+      fields: [{ name: "note", label: "Note", kind: "textarea" }],
+    },
+    success: "Closure requested", reload: reloadAll,
+  });
+  const approve = (c: any) => act.run((v) => servicing.approveClosure(c.id, String(v?.reason ?? "").trim() || undefined, actor), {
+    confirm: {
+      title: `Approve closure ${c.closureRef}`,
+      body: "Re-runs every check, cancels the facility's limit line and closes the facility to drawdowns, repayments and amendments.",
+      confirmLabel: "Approve closure",
+      fields: [{ name: "reason", label: "Comment", kind: "textarea" }],
+    },
+    success: "Facility closed", reload: reloadAll,
+  });
+  const reject = (c: any) => act.run((v) => servicing.rejectClosure(c.id, String(v?.reason ?? "").trim(), actor), {
+    confirm: {
+      title: `Reject closure ${c.closureRef}`, tone: "danger", confirmLabel: "Reject",
+      fields: [{ name: "reason", label: "Reason", kind: "textarea", required: true }],
+    },
+    success: "Closure rejected", reload: reloadAll,
+  });
+
+  return (
+    <Fold label={`Facility closure · ${fref}`} id={`servicing-closure-${fref}`} defaultOpen={!!open}>
+      <div className="stack" data-servicing-closure={fref}>
+        {act.refusal && <RefusalNotice message={act.refusal} kind={act.refusalKind ?? undefined} rule="MAKER ≠ CHECKER" />}
+        {rq.error && <Notice kind="err">Closure readiness cannot be read — {rq.error}</Notice>}
+        {closed && <Notice kind="info">Closed ({closed.reason}) under {closed.closureRef}, approved by {closed.decidedBy}; limit cancellation {closed.limitCancellationRef ?? "not stated"}.</Notice>}
+        {rq.data && (
+          <DataTable id={`servicing-closure-checks-${fref}`} minimal rows={rq.data.checks ?? []} rowKey={(c) => String(c.code)}
+            columns={[
+              { key: "label", header: "Check" },
+              { key: "blocking", header: "Blocks", render: (c) => <StatusChip status={c.blocking ? "BLOCKED" : "OK"} /> },
+              { key: "value", header: "Value", render: (c) => String(c.value ?? "") },
+              { key: "source", header: "Source" },
+            ] as Col<any>[]} />
+        )}
+        {rq.data && <p className="muted">Interest receivable: Not stated — Helix holds no interest receivable; the core-banking system states it.</p>}
+        <div className="row">
+          {!closed && !open && (
+            <GateButton allowed={ready} busy={act.busy} onClick={request}
+              reason={ready ? null : `Blocked: ${(rq.data?.blockers ?? []).join(", ") || "readiness not read"}`}>
+              Request closure (repaid)
+            </GateButton>
+          )}
+          {open && (
+            <>
+              <GateButton allowed={!ownRequest} busy={act.busy} onClick={() => approve(open)}
+                reason={ownRequest ? "You requested this closure — another person approves it" : null}>
+                Approve {open.closureRef}
+              </GateButton>
+              <GateButton allowed={!ownRequest} busy={act.busy} onClick={() => reject(open)}
+                reason={ownRequest ? "You requested this closure — another person decides it" : null}>
+                Reject {open.closureRef}
+              </GateButton>
+            </>
+          )}
+        </div>
+      </div>
+    </Fold>
+  );
+}
+
+/** Limit cancellation (A2): a person requests, a different person approves / rejects. */
+function LimitCancelPanel({ reference, fac, reload }: { reference: string; fac: any; reload: () => void }) {
+  const { actor } = useApp();
+  const act = useAction();
+  const fref = String(fac.facilityRef);
+  const lq = useAsync<any[]>(() => servicing.limitCancellations(reference), [reference]);
+  const rows = (lq.data ?? []).filter((c) => c.facilityRef === fref);
+  const open = rows.find((c) => c.status === "REQUESTED");
+  const done = rows.find((c) => c.status === "CANCELLED");
+  const own = !!open && sameActor(open.requestedBy, actor);
+  const reloadAll = () => { lq.reload(); reload(); };
+
+  const request = () => act.run((v) => servicing.requestLimitCancel(reference, fref, String(v?.reason ?? "").trim(), actor), {
+    confirm: {
+      title: `Request the cancellation of ${fref}'s limit`,
+      body: "Only a line with nothing outstanding can be cancelled. Another person approves; its reservations are then released and the line closed.",
+      confirmLabel: "Request cancellation",
+      fields: [{ name: "reason", label: "Reason", kind: "textarea", required: true }],
+    },
+    success: "Limit cancellation requested", reload: reloadAll,
+  });
+  const decide = (approve: boolean) => act.run((v) => (approve
+    ? servicing.approveLimitCancel(open.id, String(v?.reason ?? "").trim() || undefined, actor)
+    : servicing.rejectLimitCancel(open.id, String(v?.reason ?? "").trim(), actor)), {
+    confirm: {
+      title: approve ? `Approve cancellation ${open?.ref}` : `Reject cancellation ${open?.ref}`,
+      tone: approve ? "default" : "danger", confirmLabel: approve ? "Approve" : "Reject",
+      fields: [{ name: "reason", label: approve ? "Comment" : "Reason", kind: "textarea", required: !approve }],
+    },
+    success: approve ? "Limit cancelled" : "Cancellation rejected", reload: reloadAll,
+  });
+
+  return (
+    <Fold label={`Limit cancellation · ${fref}`} id={`servicing-limit-cancel-${fref}`} defaultOpen={!!open}>
+      <div className="stack" data-servicing-limit-cancel={fref}>
+        {act.refusal && <RefusalNotice message={act.refusal} kind={act.refusalKind ?? undefined} rule="MAKER ≠ CHECKER" />}
+        {lq.error && <Notice kind="err">Limit cancellations cannot be read — {lq.error}</Notice>}
+        {done && <Notice kind="info">Limit cancelled under {done.ref} ({done.source === "FACILITY_CLOSURE" ? `facility closure ${done.sourceRef}` : "a person's request"}), decided by {done.decidedBy}.</Notice>}
+        {rows.length > 0 && (
+          <DataTable id={`servicing-limit-cancels-${fref}`} minimal rows={rows} rowKey={(c) => String(c.id)}
+            columns={[
+              { key: "ref", header: "Cancellation" },
+              { key: "status", header: "Status", render: (c) => <StatusChip status={c.status} /> },
+              { key: "source", header: "Source" },
+              { key: "requestedBy", header: "Requested by" },
+              { key: "decidedBy", header: "Decided by", render: (c) => c.decidedBy ?? <span className="muted">—</span> },
+              { key: "reason", header: "Reason" },
+            ] as Col<any>[]} />
+        )}
+        <div className="row">
+          {!done && !open && <Button kind="ghost" busy={act.busy} onClick={request}>Request limit cancellation</Button>}
+          {open && (
+            <>
+              <GateButton allowed={!own} busy={act.busy} onClick={() => decide(true)}
+                reason={own ? "You requested this cancellation — another person approves it" : null}>Approve {open.ref}</GateButton>
+              <GateButton allowed={!own} busy={act.busy} onClick={() => decide(false)}
+                reason={own ? "You requested this cancellation — another person decides it" : null}>Reject {open.ref}</GateButton>
+            </>
+          )}
+        </div>
+      </div>
+    </Fold>
   );
 }

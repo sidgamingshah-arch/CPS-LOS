@@ -2338,6 +2338,22 @@ export const servicing = {
     call<any>(`/decision/api/servicing/schedules/${id}/confirm`, "POST", {}, actor),
   rejectSchedule: (id: number, reason: string, actor: string) =>
     call<any>(`/decision/api/servicing/schedules/${id}/reject`, "POST", { reason }, actor),
+  closureReadiness: (ref: string, fac: string) => call<any>(`${svc(ref, fac)}/closure-readiness`, "GET"),
+  closures: (ref: string) => call<any[]>(`/decision/api/servicing/${encodeURIComponent(ref)}/closures`, "GET"),
+  requestClosure: (ref: string, fac: string, body: { reason: string; note?: string }, actor: string) =>
+    call<any>(`${svc(ref, fac)}/closure`, "POST", body, actor),
+  approveClosure: (id: number, reason: string | undefined, actor: string) =>
+    call<any>(`/decision/api/servicing/closures/${id}/approve`, "POST", { reason }, actor),
+  rejectClosure: (id: number, reason: string, actor: string) =>
+    call<any>(`/decision/api/servicing/closures/${id}/reject`, "POST", { reason }, actor),
+  limitCancellations: (ref: string) =>
+    call<any[]>(`/limits/api/limits/cancellations?applicationRef=${encodeURIComponent(ref)}`, "GET"),
+  requestLimitCancel: (ref: string, fac: string, reason: string, actor: string) =>
+    call<any>("/limits/api/limits/cancellations", "POST", { applicationRef: ref, facilityRef: fac, reason }, actor),
+  approveLimitCancel: (id: number, reason: string | undefined, actor: string) =>
+    call<any>(`/limits/api/limits/cancellations/${id}/approve`, "POST", { reason }, actor),
+  rejectLimitCancel: (id: number, reason: string, actor: string) =>
+    call<any>(`/limits/api/limits/cancellations/${id}/reject`, "POST", { reason }, actor),
 };
 
 // ---- client planning template (CPT) ----
