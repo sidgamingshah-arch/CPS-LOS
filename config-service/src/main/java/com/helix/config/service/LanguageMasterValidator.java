@@ -31,13 +31,15 @@ import java.util.regex.Pattern;
  *       never from the code. Not the {@code TRANSLATION_LANGUAGE} code list (the E3 machine-translation targets):
  *       neither validates against the other.</li>
  *   <li>{@code UI_TRANSLATION} (record key {@code <lang>:<namespace>}): {@code entries} maps a shipped English text to
- *       its translation. The language must be an ACTIVE, non-default {@code LANGUAGE}; at most
+ *       its translation. The language must be an ACTIVE {@code LANGUAGE} other than the shipped one
+ *       ({@link ShippedLanguage}, whichever language is the default); at most
  *       {@value #MAX_ENTRIES} entries; no key or text over {@value #MAX_TEXT} characters; no {@code <}, {@code >} or
  *       {@code {{} in a text; each text in the language's script unless it equals its key (an acronym kept as is);
  *       and one source text translated by two ACTIVE records of one language is refused (the NOMENCLATURE rule).
  *       A retirement ({@code active: false}) may name a RETIRED language, so a translation never outlives its
  *       language unremovable; its text is still checked against that language's script.</li>
- *   <li>an {@code EMAIL_TEMPLATE} keyed {@code <EVENT>_APPLICANT_<LANG>}: the language a non-default {@code LANGUAGE},
+ *   <li>an {@code EMAIL_TEMPLATE} keyed {@code <EVENT>_APPLICANT_<LANG>}: the language a {@code LANGUAGE} other than
+ *       the shipped one,
  *       active or retired (a template has no retirement of its own, and it is used only while its language is active,
  *       so a retired language's wording can still be corrected); a subject and a body; only {@code {{vars}}} a
  *       customer-facing notice carries ({@link LifecycleNoticeService#APPLICANT_VARS} plus {@code channel}); the text
