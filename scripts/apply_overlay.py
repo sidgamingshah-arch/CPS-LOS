@@ -800,6 +800,8 @@ class Runner:
                 line += f" · after {', '.join(st['after'])}" + (f" (waits on {', '.join(w)})" if w else "")
             print(line)
             if k == "pack-patch":
+                for f in ("base", "latest", "head"):   # a plan reads the line as it is now (a re-plan re-records)
+                    self.rec(sid).pop(f, None)
                 base, latest, headv = self.patch_base(st)
                 print(f"      base {base['code']} v{base['version']} (id {base['id']}) · line latest v{latest} · "
                       f"head v{headv}")
@@ -1288,8 +1290,8 @@ def main(argv=None):
         if a.check:
             return runner.check()
         if a.plan:
-            refusals = runner.production_refusals()
             runner.plan()
+            refusals = runner.production_refusals()
             if refusals:
                 raise Refused("production refuses: " + "; ".join(refusals))
             return 0
