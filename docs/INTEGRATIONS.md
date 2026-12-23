@@ -680,10 +680,13 @@ credential is sent (broker authentication is an open question; a real key would 
 **The contract `helix.commodity-broker/1`.**
 - `POST {baseUrl}/orders {contract, clientOrderId, commodity, amount, currency, buyerId}` →
   `{brokerOrderRef, status ACCEPTED | REJECTED, reason}`. `clientOrderId` is the idempotency key
-  `COMMODITY/<broker>/<ref>/<facilityRef>/<tradeNo>`: a re-send is the same order.
+  `COMMODITY/<broker>/<ref>/<facilityRef>/<tradeNo>`: a re-send is the same order. `buyerId` is the broker record's
+  when the purchase is ordered, recorded with the trade (`ordered_buyer_id`, decision V99.8.312) and sent unchanged by
+  every re-send, whatever the record says since.
 - `GET {baseUrl}/orders/{brokerOrderRef}` → `{brokerOrderRef, clientOrderId, confirmations: [{type
   PURCHASE_CONFIRMED | OWNERSHIP_TRANSFERRED, at, commodity, quantity, unit, price, currency, certificateRef, owner}]}`.
-  An OWNERSHIP_TRANSFERRED confirmation's `owner` is the order's `buyerId` (the broker record's), and its `quantity` and
+  An OWNERSHIP_TRANSFERRED confirmation's `owner` is the order's `buyerId` (the one recorded with the trade; a trade
+  ordered before V99.8.312 recorded none and is compared with the broker record as it stands), and its `quantity` and
   `unit` are the PURCHASE_CONFIRMED ones: ownership of the whole purchase passed to the bank.
 
 **What Helix does with an answer.**
@@ -712,7 +715,8 @@ credential is sent (broker authentication is an open question; a real key would 
    checklist, no open trade on the facility (`MURABAHA_FACILITY_REQUIRED`, `MURABAHA_NOT_SANCTIONED`, the verdict's
    code, `MURABAHA_CAD_NOT_COMPLETE`, `MURABAHA_TRADE_OPEN`). The amount is the facility amount of record: under the
    trade lock the purchase refuses a facility with a PROPOSED amendment (`MURABAHA_AMENDMENT_PENDING`) and re-reads the
-   amount (`MURABAHA_AMOUNT_MOVED`), and an amendment's approval takes the same lock, so the two never interleave.
+   amount (`MURABAHA_AMOUNT_MOVED`), and an amendment's approval and reject take the same lock before they read the
+   amendment, so a purchase and an amendment decision never interleave.
    A re-send of an undelivered order re-runs every one of these preconditions; a refusal sends nothing, is audited
    (`COMMODITY_RESEND_REFUSED`) and names the cancel.
 2. Confirmations (the same action).

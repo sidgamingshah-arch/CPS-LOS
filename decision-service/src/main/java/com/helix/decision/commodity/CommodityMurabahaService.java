@@ -239,6 +239,7 @@ public class CommodityMurabahaService {
             t.setCommodity(comm);
             t.setAmount(amount);
             t.setCurrency(f.currency() == null ? "" : f.currency().toUpperCase(Locale.ROOT));
+            t.setOrderedBuyerId(broker.buyerId());
             t.setStatus(ORDERED);
             t.setCreatedBy(who);
             t.setNote(cut(note, 1000));
@@ -289,6 +290,15 @@ public class CommodityMurabahaService {
         return send(t, broker, who);
     }
 
+    /**
+     * Review e-r2-2: the buyerId the order named, recorded with it, so a re-send is the same order and the ownership is
+     * the bank's under the buyer it was ordered for, whatever the broker record says since; a trade ordered before the
+     * buyer was recorded reads the record as it stands.
+     */
+    private static String orderBuyer(CommodityTrade t, CommodityBrokerRegistry.Broker broker) {
+        return t.getOrderedBuyerId() != null ? t.getOrderedBuyerId() : broker.buyerId();
+    }
+
     /** Send the order outside any transaction, then record the broker's answer. */
     private Map<String, Object> send(CommodityTrade t, CommodityBrokerRegistry.Broker broker, String who) {
         Map<String, Object> body = new LinkedHashMap<>();
@@ -297,7 +307,7 @@ public class CommodityMurabahaService {
         body.put("commodity", t.getCommodity());
         body.put("amount", t.getAmount().stripTrailingZeros().toPlainString());
         body.put("currency", t.getCurrency());
-        body.put("buyerId", broker.buyerId());
+        body.put("buyerId", orderBuyer(t, broker));
         CommodityBrokerHttp.Answer answer = null;
         String failure = null;
         Map<String, Object> parsed = null;
@@ -518,7 +528,7 @@ public class CommodityMurabahaService {
         }
         // A purchase is confirmed before ownership can pass: land them in that order whatever order they were listed.
         confs.sort(Comparator.comparingInt(m -> PURCHASE_CONFIRMED.equals(str(m.get("type"))) ? 0 : 1));
-        List<Map<String, Object>> results = tx.execute(s -> land(t.getId(), confs, ev, who, broker.buyerId()));
+        List<Map<String, Object>> results = tx.execute(s -> land(t.getId(), confs, ev, who, orderBuyer(t, broker)));
         Map<String, Object> out = tradeView(trades.findById(t.getId()).orElseThrow());
         out.put("landed", results);
         out.put("evidenceDocumentId", ev.getId());
