@@ -59,8 +59,20 @@ class FaultProxy:
                 pass
 
             def _any(self):
-                n = int(self.headers.get("Content-Length") or 0)
-                body = self.rfile.read(n) if n else None
+                if "chunked" in (self.headers.get("Transfer-Encoding") or "").lower():
+                    # A Java RestClient may stream a body chunked, with no Content-Length: read every chunk.
+                    parts = []
+                    while True:
+                        size = int(self.rfile.readline().strip().split(b";")[0] or b"0", 16)
+                        if size == 0:
+                            self.rfile.readline()
+                            break
+                        parts.append(self.rfile.read(size))
+                        self.rfile.readline()
+                    body = b"".join(parts) or None
+                else:
+                    n = int(self.headers.get("Content-Length") or 0)
+                    body = self.rfile.read(n) if n else None
                 with proxy.lock:
                     hit = any(p.search(self.path) for p in proxy.patterns)
                     if hit:

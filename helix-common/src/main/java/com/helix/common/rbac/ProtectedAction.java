@@ -190,6 +190,8 @@ public enum ProtectedAction {
      * on the person's latest PENDING_REVIEW check while the identity it pinned is unchanged.
      */
     INDIVIDUAL_IDV_VERIFY("individual-idv-verify", Set.of("COMPLIANCE", "CREDIT_OPS")),
+    /** Theme P (week 4): a person's connected exposure — what they guarantee and what they own or run (HARD). */
+    INDIVIDUAL_EXPOSURE_READ("individual-exposure-read", Set.of("CREDIT_OFFICER", "CREDIT_HEAD", "RM_HEAD", "CRO", "COMPLIANCE")),
     /**
      * Send the deal to the bank's own rating system of record (roadmap D1, risk-service
      * {@code POST /api/risk/{ref}/external-rating/request}): the outbound request is built from CPS's records of

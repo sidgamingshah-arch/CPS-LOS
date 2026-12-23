@@ -27,16 +27,19 @@ public class IndividualController {
     private final IndividualKycGate kycGate;
     private final IndividualAbsorptionService absorption;
     private final IndividualScreeningService screening;
+    private final IndividualExposureService exposure;
     private final org.springframework.beans.factory.ObjectProvider<com.helix.common.fieldpolicy.FieldPolicyService> fieldPolicy;
 
     public IndividualController(IndividualService register, IndividualIdvService idv, IndividualKycGate kycGate,
                                 IndividualAbsorptionService absorption, IndividualScreeningService screening,
+                                IndividualExposureService exposure,
                                 org.springframework.beans.factory.ObjectProvider<com.helix.common.fieldpolicy.FieldPolicyService> fieldPolicy) {
         this.register = register;
         this.idv = idv;
         this.kycGate = kycGate;
         this.absorption = absorption;
         this.screening = screening;
+        this.exposure = exposure;
         this.fieldPolicy = fieldPolicy;
     }
 
@@ -137,6 +140,15 @@ public class IndividualController {
                                            @RequestParam(required = false) Long counterpartyId,
                                            @RequestHeader(value = "X-Actor", required = false) String actor) {
         return screening.read(ref, counterpartyId, actor);
+    }
+
+    // ---- Theme P week 4 (P2c): what the person is connected to in the book of record (read-only)
+
+    @GetMapping("/api/individuals/{ref}/exposure")
+    public Map<String, Object> exposureOf(@PathVariable String ref,
+                                          @RequestParam(required = false) String reportingCurrency,
+                                          @RequestHeader(value = "X-Actor", required = false) String actor) {
+        return exposure.exposure(ref, reportingCurrency, actor);
     }
 
     @PostMapping("/api/individuals/{ref}/idv/{checkId}/verify")
