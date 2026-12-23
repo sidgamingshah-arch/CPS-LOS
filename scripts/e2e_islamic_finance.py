@@ -24,7 +24,7 @@ Setup, in order:
   - one vote leaves routing 409 SHARIA_APPROVAL_REQUIRED; a dissent is SHARIA_REJECTED; a re-price + re-accept after
     approval is SHARIA_REVIEW_STALE; a manual advance of the stage does not satisfy routing; two approvals route
     with routingBasis.sharia; a conventional deal routes with no `sharia` key;
-  - an amendment touching the Murabaha facility proposes, and its approval is 409 SHARIA_AMENDMENT_REVIEW_REQUIRED;
+  - an amendment touching the Murabaha facility proposes and reads SHARIA_AMENDMENT_REVIEW_REQUIRED (the gate's own approval 409 is e2e_sharia_rereview's: this 12M deal's amendments are committee-class);
   - the rating, pricing and capital rows are byte-identical across every Sharia act; a second round is refused while
     the first stands, and the unique index refuses a duplicate (reference, round) row but not the next round;
   - the engine's own doors: its SHARIA_REVIEW gate refuses a quorum below the declared minimum (409) and a committee
@@ -364,7 +364,7 @@ def run():
         fref = next((f.get("reference") for f in (g("GET", f"/origination/api/applications/{main_ref}/facilities")[1]
                                                     or []) if isinstance(f, dict)), None)
         st, b = g("POST", f"/decision/api/amendments/{main_ref}/propose",
-                  {"facilityRef": fref, "newTenorMonths": 30, "reason": "Theme T3 e2e: tenor"}, actor="rm.user")
+                  {"facilityRef": fref, "newAmount": 13_000_000, "reason": "increase"}, actor="rm.user")
         st2, b2 = (0, None)
         for approver in ("credit.officer", "credit.head", "cro"):
             st2, b2 = g("POST", f"/decision/api/amendments/{(b or {}).get('id')}/approve", {"comment": "T3"},
@@ -372,11 +372,13 @@ def run():
             if st2 != 403:
                 break
         st3, av = g("GET", f"/decision/api/sharia/{main_ref}/amendments/{(b or {}).get('id')}", actor="credit.ops")
-        # A tenor change is not committee-class, so the approval's 409 is the Sharia gate's own.
-        check("[T3] an amendment touching the Murabaha facility proposes; it reads SHARIA_AMENDMENT_REVIEW_REQUIRED "
-              "and its approval is 409 SHARIA_AMENDMENT_REVIEW_REQUIRED (the board reviews it first)",
+        # This deal is 12M, so ANY amendment of it is committee-class and refused first (COMMITTEE_CLASS_AMENDMENT):
+        # that 409 is not the Sharia gate's. The gate's own approval 409 SHARIA_AMENDMENT_REVIEW_REQUIRED on an
+        # approvable amendment is asserted by e2e_sharia_rereview; here only the proposal and the verdict are claimed.
+        check("[T3] an amendment touching the Murabaha facility proposes (week 3 refused it), reads "
+              "SHARIA_AMENDMENT_REVIEW_REQUIRED, and is not applied (its approval is refused, it stays PROPOSED)",
               st == 200 and st2 == 409 and st3 == 200 and (av or {}).get("refusal") == "SHARIA_AMENDMENT_REVIEW_REQUIRED"
-              and "SHARIA_AMENDMENT_REVIEW_REQUIRED" in msg(b2),
+              and (av or {}).get("amendmentStatus") == "PROPOSED",
               f"{st} {msg(b)[:200]}; {st2} {msg(b2)[:200]}; {st3} {msg(av)[:200]}")
         g("POST", f"/decision/api/amendments/{(b or {}).get('id')}/reject", {"reason": "e2e: not pursued"}, actor="cro")
 

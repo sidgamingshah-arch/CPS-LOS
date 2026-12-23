@@ -325,6 +325,15 @@ def run():
         st, b = approve_amendment(aid3)
         check("[T3] ...and the rejected amendment's approval is 409 SHARIA_REJECTED",
               st == 409 and "SHARIA_REJECTED" in msg(b), f"{st} {msg(b)[:200]}")
+        st, b = convene_amendment(main, aid3)
+        check("[T3] ...and the board is not convened on it again: a dissent stands (409 SHARIA_REJECTED, nothing "
+              "convened)", st == 409 and "SHARIA_REJECTED" in msg(b)
+              and amendment_verdict(main, aid3)[1].get("status") == "REJECTED", f"{st} {msg(b)[:240]}")
+        last = ((av or {}).get("rounds") or [{}])[-1]
+        check("[T3] the amendment's round states the standing round's scholars and the policy (shown before the click)",
+              last.get("standingRoundBefore") == 5 and A1 in (last.get("standingRoundScholars") or [])
+              and ((av or {}).get("reviewPolicy") or {}).get("rereviewScholarsMustDiffer") is True,
+              f"{last.get('standingRoundBefore')} {last.get('standingRoundScholars')} {(av or {}).get('reviewPolicy')}")
         g("POST", f"/decision/api/amendments/{aid3}/reject", {"reason": "the Sharia board rejected it"}, actor="cro")
 
         print("\n-- [T3] a re-review's dissent rejects the deal; the RM of record --")
@@ -363,6 +372,25 @@ def run():
         check("[T3] ...and a new proposal on that facility is 409 MURABAHA_TRADE_EXISTS",
               st == 409 and "MURABAHA_TRADE_EXISTS" in msg(b), f"{st} {msg(b)[:240]}")
         remove_planted_trades(trade)
+        st, a5 = propose(trade, ft, 18)
+        aid5 = must(st, a5, "amendment 5")["id"]
+        st, av5 = amendment_verdict(trade, aid5)
+        check("[T3] a PROPOSED amendment's verdict states the deal's review (APPROVED) and no live trade, for the "
+              "screen", st == 200 and av5.get("dealStatus") == "APPROVED" and not av5.get("liveMurabahaTrade"),
+              msg(av5)[:300])
+        must(*convene_amendment(trade, aid5), "convene amendment 5")
+        must(*opine(trade, A1), "opinion A1 on amendment 5")
+        must(*opine(trade, A2), "opinion A2 on amendment 5")
+        check("[T3] amendment 5's round is APPROVED", amendment_verdict(trade, aid5)[1].get("status") == "APPROVED", "")
+        plant_trade(trade, ft, "OWNED", "LATE")
+        st, b = approve_amendment(aid5)
+        check("[T3] a commodity trade made after the round convened (planted OWNED) still blocks the approval: 409 "
+              "MURABAHA_TRADE_EXISTS, the amendment stays PROPOSED", st == 409 and "MURABAHA_TRADE_EXISTS" in msg(b)
+              and amendment_status(trade, aid5) == "PROPOSED", f"{st} {msg(b)[:240]}")
+        check("[T3] ...and the amendment's verdict names the live trade before the click",
+              "commodity trade #" in str(amendment_verdict(trade, aid5)[1].get("liveMurabahaTrade")), "")
+        remove_planted_trades(trade)
+        g("POST", f"/decision/api/amendments/{aid5}/reject", {"reason": "e2e"}, actor="cro")
 
         print("\n-- [T3] a conventional amendment is unchanged --")
         st, ac = propose(conv, fc, 72, actor="rm.user")

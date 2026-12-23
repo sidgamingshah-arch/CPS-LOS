@@ -157,6 +157,7 @@ def run():
         deals = (conv1, conv2, mur, ija, mus, multi, ija2, mixed)
         before = {r: stored_capital(r) for r in deals}
         priced = (conv1, mur, ija, mus)
+        F.sign_islamic_packs()   # the PRICING islamic block, so the Islamic deals carry a price of record
         for r in priced:
             F.price_accept(r)
         rp_before = {r: rating_pricing(r) for r in deals}
