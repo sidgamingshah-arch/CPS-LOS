@@ -625,6 +625,7 @@ public class OriginationService {
         detail.put("extractionMethod", extracted.method());
         detail.put("pageCount", extracted.pageCount());
         detail.put("ocrUsed", extracted.ocrUsed());
+        if (extracted.ocrLanguages() != null) detail.put("ocrLanguages", extracted.ocrLanguages());
         detail.put("classifiedType", classifiedType);
         detail.put("confidence", c.confidence());
         detail.put("needsReview", saved.isNeedsReview());

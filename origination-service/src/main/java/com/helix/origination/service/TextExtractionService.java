@@ -43,8 +43,15 @@ public class TextExtractionService {
     /** Cap the returned text so a pathological document can never bloat the DB row / a prompt. */
     static final int MAX_TEXT_CHARS = 40_000;
 
-    /** Extraction outcome: the real text, page count, the method used, whether OCR ran, and a note. */
-    public record ExtractedText(String text, int pageCount, String method, boolean ocrUsed, String note) {
+    /**
+     * Extraction outcome: the real text, page count, the method used, whether OCR ran, a note, and (U2c) the governed
+     * tesseract languages a run passed as {@code -l} ({@code "eng+hin@v<version>"}; null when none was passed).
+     */
+    public record ExtractedText(String text, int pageCount, String method, boolean ocrUsed, String note,
+                                String ocrLanguages) {
+        public ExtractedText(String text, int pageCount, String method, boolean ocrUsed, String note) {
+            this(text, pageCount, method, ocrUsed, note, null);
+        }
     }
 
     /** OCR provider selected at deploy time: {@code none} (default) | {@code tesseract} | {@code http}. */
@@ -62,6 +69,10 @@ public class TextExtractionService {
     /** E3: keep the spacing between a scanned table's cells (tesseract preserve_interword_spaces). */
     @Value("${helix.ocr.tesseract.preserve-layout:false}")
     private boolean tesseractPreserveLayout;
+
+    /** U2c: the governed OCR_LANGUAGES read, once per tesseract extraction (absent = the command as before). */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private OcrLanguageReader ocrLanguageReader;
 
     /**
      * The governed egress allow-list (Theme C2): the {@code http} provider's host must be approved for the
@@ -125,7 +136,7 @@ public class TextExtractionService {
         }
         // Blank strip => scanned / image-only PDF: fall through to the OCR provider.
         ExtractedText ocr = runOcr(bytes, "Scanned/image PDF (no embedded text)");
-        return new ExtractedText(ocr.text(), pdf.pageCount(), ocr.method(), ocr.ocrUsed(), ocr.note());
+        return new ExtractedText(ocr.text(), pdf.pageCount(), ocr.method(), ocr.ocrUsed(), ocr.note(), ocr.ocrLanguages());
     }
 
     /**
@@ -150,6 +161,14 @@ public class TextExtractionService {
     }
 
     private ExtractedText runTesseract(byte[] bytes) {
+        // U2c: the governed language list, read before any temp file is written. A record that cannot be trusted
+        // (unreadable, jurisdiction-scoped or more than one, invalid) runs no OCR and says why.
+        com.helix.common.lang.OcrLanguages.Decision use = ocrLanguageReader == null ? null : ocrLanguageReader.read();
+        if (use != null && !use.runsOcr()) {
+            log.warn("Tesseract OCR not run: {}", use.reason());
+            return new ExtractedText("", 0, "OCR_TESSERACT", false, use.reason());
+        }
+        String langs = use == null ? null : use.provenance();
         File in = null;
         File outBase = null;
         try {
@@ -161,6 +180,7 @@ public class TextExtractionService {
             // view can read a scanned table's columns; off by default (the shipped output is unchanged).
             java.util.List<String> cmd = new java.util.ArrayList<>(java.util.List.of(tesseractCmd, in.getAbsolutePath(),
                     outBase.getAbsolutePath()));
+            if (use != null) cmd.addAll(use.args());
             if (tesseractPreserveLayout) cmd.addAll(java.util.List.of("-c", "preserve_interword_spaces=1"));
             ProcessBuilder pb = new ProcessBuilder(cmd);
             pb.redirectErrorStream(true);
@@ -168,21 +188,21 @@ public class TextExtractionService {
             boolean done = p.waitFor(60, java.util.concurrent.TimeUnit.SECONDS);
             if (!done) {
                 p.destroyForcibly();
-                return new ExtractedText("", 0, "OCR_TESSERACT", true, "Tesseract timed out; no text extracted.");
+                return new ExtractedText("", 0, "OCR_TESSERACT", true, "Tesseract timed out; no text extracted.", langs);
             }
             File txt = new File(outBase.getAbsolutePath() + ".txt");
             if (p.exitValue() != 0 || !txt.exists()) {
                 return new ExtractedText("", 0, "OCR_TESSERACT", true,
-                        "Tesseract returned no output (exit " + p.exitValue() + ").");
+                        "Tesseract returned no output (exit " + p.exitValue() + ").", langs);
             }
             String text = new String(Files.readAllBytes(txt.toPath()), StandardCharsets.UTF_8);
             Files.deleteIfExists(txt.toPath());
             return new ExtractedText(cap(text), text.isBlank() ? 0 : 1, "OCR_TESSERACT", true,
-                    text.isBlank() ? "Tesseract found no text." : null);
+                    text.isBlank() ? "Tesseract found no text." : null, langs);
         } catch (Exception e) {
             log.warn("Tesseract OCR failed: {}", e.getMessage());
             return new ExtractedText("", 0, "OCR_TESSERACT", true,
-                    "Tesseract OCR unavailable (" + e.getMessage() + "); no text extracted.");
+                    "Tesseract OCR unavailable (" + e.getMessage() + "); no text extracted.", langs);
         } finally {
             deleteQuietly(in);
             deleteQuietly(outBase);

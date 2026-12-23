@@ -134,6 +134,8 @@ public class MasterController {
         // RETENTION_RULE (never acting before its own legal obligation ends), LEGAL_HOLD, PII_MASKING_POLICY and the
         // TRANSLATION_GLOSSARY language pairs.
         if (dataProtection != null) dataProtection.validate(masterType, recordKey, payload);
+        // U2c: OCR_LANGUAGES (one DEFAULT record, one to five codes from the closed ISO 639-1 -> tesseract table).
+        com.helix.common.lang.OcrLanguages.validate(masterType, recordKey, payload);
         // Theme J: APPLICANT_CHANNEL_PREFERENCE (EMAIL / SMS with an address for each) and SLA_NOTICE_POLICY (the
         // about-to-breach share of slaHours, strictly between 0 and 1, and the reminder cadence / cap).
         if (notificationGovernance != null) notificationGovernance.validate(masterType, recordKey, payload);
