@@ -1,4 +1,4 @@
 {
- "_comment": "Theme O week 4: every physical left/right declaration in styles.css was converted to logical properties (or marked rtl-ok with its mirrored rule), so this list is EMPTY and every sheet under src is strict. It may never grow back: rtl-css-check.mjs treats a sheet named here with no entries as strict.",
+ "_comment": "Theme O week 4: every physical left/right declaration in styles.css was converted to logical properties (or marked rtl-ok with its mirrored rule), so this list is EMPTY and every sheet under src is strict. It may never grow back: rtl-css-check.mjs checks every sheet as strict whatever is listed here, and fails on any entry, naming the sheet.",
  "styles.css": []
 }

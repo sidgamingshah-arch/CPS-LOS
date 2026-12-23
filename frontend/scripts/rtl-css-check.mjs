@@ -3,7 +3,7 @@
  * rtl-css-check — Theme O (docs/UI-CONTRACT.md §10A): the Studio skin is written in LOGICAL properties, so a right-to-left
  * language mirrors it and a left-to-right one computes exactly as before.
  *
- *   node frontend/scripts/rtl-css-check.mjs            the check against the three sheets (npm run rtl:selftest)
+ *   node frontend/scripts/rtl-css-check.mjs            the check against every sheet under src
  *   node frontend/scripts/rtl-css-check.mjs --selftest the fixtures (one planted failure of each kind) + the check
  *   node frontend/scripts/rtl-css-check.mjs --list     print every physical declaration found (selector + property)
  *
@@ -16,11 +16,11 @@
  *
  *   - every *.css under src (found by walking the folder, so a new sheet is strict the day it lands): ANY physical
  *     declaration fails unless its line carries `/* rtl-ok: <reason> *\/` (a deliberate one: a figure, a chart, a
- *     scrollbar, an edge fade with its [dir="rtl"] mirror).
- *   - a sheet named in rtl-css-baseline.json WITH entries is checked against them instead (selector + property; the
- *     list may only SHRINK — an entry no longer found is reported so it is deleted). As of week 4 the list is empty.
+ *     scrollbar, an edge fade with its [dir="rtl"] mirror). No sheet is exempt: the baseline exempts nothing.
+ *   - rtl-css-baseline.json is EMPTY as of week 4 and may never grow back: an entry for any sheet fails the check,
+ *     naming the sheet.
  *
- * So a physical declaration another lane adds to any sheet fails after the merge.
+ * So a physical declaration another lane adds to any sheet fails after the merge, baseline entry or not.
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -108,26 +108,27 @@ export function physical(css) {
   return declarations(css).filter(isPhysical);
 }
 
-/** The findings of one run: strict sheets fail every unmarked physical; the baselined sheet fails what is new. */
-export function check({ strict, baselined, baseline }) {
+/** The baseline may never grow back: an entry (or a non-list) for any sheet is a failure naming the sheet. */
+export function baselineFailures(baseline) {
+  const out = [];
+  for (const [name, list] of Object.entries(baseline ?? {})) {
+    if (name === "_comment") continue;
+    if (Array.isArray(list) && list.length === 0) continue;
+    out.push(`rtl-css-baseline.json lists ${Array.isArray(list) ? `${list.length} entr${list.length === 1 ? "y" : "ies"}` : "a non-list"} for ${name} — every sheet is strict and the baseline may never grow back; use a logical property or mark the line /* rtl-ok: <reason> */`);
+  }
+  return out;
+}
+
+/** The findings of one run: every sheet is strict (an unmarked physical fails), and any baseline entry fails. */
+export function check({ strict, baseline = {} }) {
   const failures = [];
-  const stale = [];
   for (const [name, css] of Object.entries(strict)) {
     for (const d of physical(css)) {
       if (!/rtl-ok:\s*\S/.test(d.comment)) failures.push(`${name}:${d.line} ${d.selector} { ${d.prop}: ${d.value} } — physical; use a logical property or mark it /* rtl-ok: <reason> */`);
     }
   }
-  for (const [name, css] of Object.entries(baselined)) {
-    const allowed = new Set((baseline[name] ?? []).map((e) => `${e.selector}|${e.prop}`));
-    const found = new Set();
-    for (const d of physical(css)) {
-      const k = `${d.selector}|${d.prop}`;
-      found.add(k);
-      if (!allowed.has(k)) failures.push(`${name}:${d.line} ${d.selector} { ${d.prop}: ${d.value} } — a NEW physical declaration; use a logical property (the baseline may only shrink)`);
-    }
-    for (const k of allowed) if (!found.has(k)) stale.push(`${name}: ${k.replace("|", " { ")} } is no longer physical — delete it from rtl-css-baseline.json`);
-  }
-  return { failures, stale };
+  failures.push(...baselineFailures(baseline));
+  return { failures };
 }
 
 /** Every *.css under src, by relative path (week 4: every sheet is strict; a new sheet is strict the day it lands). */
@@ -144,38 +145,41 @@ function listSheets(dir = SRC, rel = "") {
 function readSheets() {
   const r = (f) => fs.readFileSync(path.join(SRC, f), "utf8");
   const baseline = JSON.parse(fs.readFileSync(BASELINE, "utf8"));
+  // Every sheet is strict, whatever the baseline says: an entry there exempts nothing, it fails (baselineFailures).
   const strict = {};
-  const baselined = {};
-  // A sheet still named in the baseline with entries is checked against it (the list may only shrink); every other
-  // sheet is strict. The week-4 baseline names styles.css with no entries, so every sheet is strict.
-  for (const f of listSheets()) {
-    if (Array.isArray(baseline[f]) && baseline[f].length > 0) baselined[f] = r(f);
-    else strict[f] = r(f);
-  }
-  return { strict, baselined, baseline };
+  for (const f of listSheets()) strict[f] = r(f);
+  return { strict, baseline };
 }
 
 function selftest() {
   let pass = 0, fail = 0;
   const ok = (name, cond, extra = "") => { if (cond) pass++; else { fail++; console.log(`  FAIL  ${name} ${extra}`); } };
   const fx = (f) => fs.readFileSync(path.join(HERE, "lint-fixtures", "rtl", f), "utf8");
-  const strictBad = check({ strict: { "fixture.css": fx("strict-physical.css") }, baselined: {}, baseline: {} });
+  const strictBad = check({ strict: { "fixture.css": fx("strict-physical.css") } });
   ok("a strict sheet's unmarked physical declaration fails", strictBad.failures.length === 1, JSON.stringify(strictBad.failures));
-  const strictOk = check({ strict: { "fixture.css": fx("strict-marked.css") }, baselined: {}, baseline: {} });
+  const strictOk = check({ strict: { "fixture.css": fx("strict-marked.css") } });
   ok("a strict sheet's physical declaration marked rtl-ok passes, logical ones pass", strictOk.failures.length === 0, JSON.stringify(strictOk.failures));
-  const base = { "fixture.css": [{ selector: ".old", prop: "margin-left" }] };
-  const newOne = check({ strict: {}, baselined: { "fixture.css": fx("baselined-new.css") }, baseline: base });
-  ok("a baselined sheet's NEW physical declaration fails", newOne.failures.length === 1 && /\.new/.test(newOne.failures[0]), JSON.stringify(newOne.failures));
-  ok("the baselined one passes", !newOne.failures.some((f) => /\.old/.test(f)));
-  const shrunk = check({ strict: {}, baselined: { "fixture.css": ".old { margin-inline-start: 4px; }" }, baseline: base });
-  ok("a baseline entry no longer found is reported stale", shrunk.stale.length === 1 && shrunk.failures.length === 0);
+  const base = { _comment: "fixture", "fixture.css": [{ selector: ".old", prop: "margin-left" }] };
+  const listed = check({ strict: { "fixture.css": fx("baselined-new.css") }, baseline: base });
+  const sheetFails = listed.failures.filter((f) => f.startsWith("fixture.css:"));
+  ok("a sheet the baseline names is still strict: its listed .old and its new .new physical declarations both fail",
+    sheetFails.length === 2 && sheetFails.some((f) => /\.old/.test(f)) && sheetFails.some((f) => /\.new/.test(f)),
+    JSON.stringify(listed.failures));
+  ok("...and the baseline entry itself fails, naming the sheet",
+    listed.failures.filter((f) => /^rtl-css-baseline\.json lists 1 entry for fixture\.css /.test(f)).length === 1,
+    JSON.stringify(listed.failures));
+  const nonList = check({ strict: {}, baseline: { "fixture.css": "margin-left" } });
+  ok("a baseline value that is not a list fails, naming the sheet",
+    nonList.failures.length === 1 && /a non-list for fixture\.css/.test(nonList.failures[0]), JSON.stringify(nonList.failures));
+  const empty = check({ strict: {}, baseline: { _comment: "fixture", "styles.css": [] } });
+  ok("an empty baseline (its comment, a sheet with no entries) passes", empty.failures.length === 0, JSON.stringify(empty.failures));
   ok("text-align: left is physical, text-align: start is not",
     isPhysical({ prop: "text-align", value: "left" }) && !isPhysical({ prop: "text-align", value: "start" }));
   ok("inset-inline-start is logical", !isPhysical({ prop: "inset-inline-start", value: "0" }));
-  const four = check({ strict: { "fixture.css": fx("strict-four-value.css") }, baselined: {}, baseline: {} });
+  const four = check({ strict: { "fixture.css": fx("strict-four-value.css") } });
   ok("a strict sheet's four-value shorthand with different sides fails (one, two, three or equal sides pass)",
     four.failures.length === 1 && /\.fixture-sided/.test(four.failures[0]), JSON.stringify(four.failures));
-  const grad = check({ strict: { "fixture.css": fx("strict-gradient.css") }, baselined: {}, baseline: {} });
+  const grad = check({ strict: { "fixture.css": fx("strict-gradient.css") } });
   ok("a strict sheet's horizontal gradient fails (vertical, an angle and one marked rtl-ok pass)",
     grad.failures.length === 1 && /\.fixture-fade/.test(grad.failures[0]), JSON.stringify(grad.failures));
   ok("padding: 0 6px 0 8px is physical, padding: 0 6px 0 6px and margin: 0 0 0 0px are not",
@@ -194,15 +198,14 @@ function selftest() {
 const args = process.argv.slice(2);
 if (args.includes("--list")) {
   const s = readSheets();
-  for (const [n, css] of Object.entries({ ...s.strict, ...s.baselined })) {
+  for (const [n, css] of Object.entries(s.strict)) {
     for (const d of physical(css)) console.log(`${n}:${d.line}\t${d.selector}\t${d.prop}: ${d.value}${d.comment ? `\t/*${d.comment.trim()}*/` : ""}`);
   }
   process.exit(0);
 }
 let good = true;
 if (args.includes("--selftest")) good = selftest() && good;
-const { failures, stale } = check(readSheets());
+const { failures } = check(readSheets());
 for (const f of failures) console.log(`  FAIL  ${f}`);
-for (const s of stale) console.log(`  STALE ${s}`);
-console.log(`rtl-css check: ${failures.length} failure(s), ${stale.length} stale baseline entr${stale.length === 1 ? "y" : "ies"}`);
-process.exit(good && failures.length === 0 && stale.length === 0 ? 0 : 1);
+console.log(`rtl-css check: ${failures.length} failure(s)`);
+process.exit(good && failures.length === 0 ? 0 : 1);
