@@ -45,6 +45,11 @@ async function fetchDomain(domain: string, jurisdiction?: string): Promise<CodeV
   return p;
 }
 
+/** Load (and cache) a domain's values, optionally with the values scoped to a jurisdiction — what `useCodes` reads. */
+export function loadCodes(domain: string, jurisdiction?: string): Promise<CodeValue[]> {
+  return fetchDomain(domain, jurisdiction);
+}
+
 /**
  * React hook: returns the ordered values for a domain (empty until first load). With a jurisdiction, the values
  * scoped to it are offered too (cached per domain and jurisdiction).

@@ -28,6 +28,38 @@ export function amendmentConveneBlock(v: ShariaAmendmentVerdict, actor: string, 
   return null;
 }
 
+/** The amendment's Sharia status for a verdict already read (pure: the stack-free suite renders it from fakes). */
+export function ShariaAmendmentStatusView({ verdict, actor, roles, busy, refusal, refusalKind, onConvene, onOpinion }: {
+  verdict: ShariaAmendmentVerdict; actor: string; roles: string[]; busy?: boolean; refusal?: string | null;
+  refusalKind?: string; onConvene: () => void;
+  onOpinion: (round: ShariaLocalRound, outcome: "APPROVE" | "REJECT") => void;
+}) {
+  const v = verdict;
+  if (v.status === "NOT_APPLICABLE") return null;
+  const latest: ShariaLocalRound | undefined = (v.rounds ?? [])[(v.rounds ?? []).length - 1];
+  const cb = amendmentConveneBlock(v, actor, roles);
+  return (
+    <div data-sharia-amendment={v.amendmentId} data-status={v.status}>
+      <StatusChip status={v.status} tone={LOCAL_STATUS_TONE[v.status] ?? "neutral"}
+        label={`Sharia: ${LOCAL_STATUS_LABEL[v.status] ?? v.status}`} title={v.reason ?? undefined} />
+      {refusal && <RefusalNotice message={refusal} kind={refusalKind as never}
+        rule="WORKFLOW_ADVANCE CONVENES · SHARIA_BOARD VOTES · NOT THE PROPOSER" />}
+      {v.status !== "APPROVED" && v.reason && <Notice kind="warn">{v.reason}</Notice>}
+      {v.amendmentStatus === "PROPOSED" && v.status !== "IN_REVIEW" && (
+        <GateButton size="sm" allowed={!cb} reason={cb} busy={busy}
+          consequence="a decision-local round opens on the amendment as proposed, pinned to the price of record and the concessions"
+          onClick={onConvene}>
+          Convene the Sharia board…
+        </GateButton>
+      )}
+      {latest && latest.status === "IN_REVIEW" && (
+        <LocalRoundView round={latest} actor={actor} roles={roles} rmOfRecord={v.rmOfRecord} busy={busy}
+          onOpinion={onOpinion} />
+      )}
+    </div>
+  );
+}
+
 export function ShariaAmendmentStatus({ reference, amendmentId, onChange }: {
   reference: string; amendmentId: number; onChange?: () => void;
 }) {
@@ -36,35 +68,19 @@ export function ShariaAmendmentStatus({ reference, amendmentId, onChange }: {
   const act = useAction();
   if (q.error) return <span className="muted small">Sharia review: Not stated</span>;
   const v = q.data;
-  if (!v || v.status === "NOT_APPLICABLE") return null;
+  if (!v) return null;
   const reload = () => { q.reload(); onChange?.(); };
-  const latest: ShariaLocalRound | undefined = (v.rounds ?? [])[(v.rounds ?? []).length - 1];
-  const cb = amendmentConveneBlock(v, actor, roles);
   return (
-    <div data-sharia-amendment={amendmentId} data-status={v.status}>
-      <StatusChip status={v.status} tone={LOCAL_STATUS_TONE[v.status] ?? "neutral"}
-        label={`Sharia: ${LOCAL_STATUS_LABEL[v.status] ?? v.status}`} title={v.reason ?? undefined} />
-      {act.refusal && <RefusalNotice message={act.refusal} kind={act.refusalKind ?? undefined}
-        rule="WORKFLOW_ADVANCE CONVENES · SHARIA_BOARD VOTES · NOT THE PROPOSER" />}
-      {v.status !== "APPROVED" && v.reason && <Notice kind="warn">{v.reason}</Notice>}
-      {v.amendmentStatus === "PROPOSED" && v.status !== "IN_REVIEW" && (
-        <GateButton size="sm" allowed={!cb} reason={cb} busy={act.busy}
-          consequence="a decision-local round opens on the amendment as proposed, pinned to the price of record and the concessions"
-          onClick={() => act.run(() => sharia.conveneAmendment(reference, amendmentId, "", actor),
-            { success: "The Sharia board is convened on the amendment", onDone: reload })}>
-          Convene the Sharia board…
-        </GateButton>
-      )}
-      {latest && latest.status === "IN_REVIEW" && (
-        <LocalRoundView round={latest} actor={actor} roles={roles} rmOfRecord={v.rmOfRecord} busy={act.busy}
-          onOpinion={(r, outcome) => act.run((i) => sharia.opinion(reference, {
-            outcome, rationale: String(i?.rationale ?? "").trim(), roundNo: r.roundNo,
-            conditions: String(i?.conditions ?? "").split("\n").map((c) => c.trim()).filter(Boolean),
-          }, actor), {
-            confirm: localOpinionConfirm(r, outcome),
-            success: outcome === "REJECT" ? "Your dissent is recorded" : "Your approval is recorded", onDone: reload,
-          })} />
-      )}
-    </div>
+    <ShariaAmendmentStatusView verdict={v} actor={actor} roles={roles} busy={act.busy} refusal={act.refusal}
+      refusalKind={act.refusalKind ?? undefined}
+      onConvene={() => act.run(() => sharia.conveneAmendment(reference, amendmentId, "", actor),
+        { success: "The Sharia board is convened on the amendment", onDone: reload })}
+      onOpinion={(r, outcome) => act.run((i) => sharia.opinion(reference, {
+        outcome, rationale: String(i?.rationale ?? "").trim(), roundNo: r.roundNo,
+        conditions: String(i?.conditions ?? "").split("\n").map((c) => c.trim()).filter(Boolean),
+      }, actor), {
+        confirm: localOpinionConfirm(r, outcome),
+        success: outcome === "REJECT" ? "Your dissent is recorded" : "Your approval is recorded", onDone: reload,
+      })} />
   );
 }
