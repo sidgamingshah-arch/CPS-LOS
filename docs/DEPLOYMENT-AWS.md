@@ -112,7 +112,7 @@ the accepted shapes (the bank's `backend.tf`, a `.terraform/` directory, CRLF li
 | C5 | The gateway calls exactly the `*_SERVICE_URL`s its routes use (`gateway-service/src/main/resources/application.yml`), on the same ports. |
 | C6 | Each health path is the one its image probes: `/actuator/health` for a Java service (the only open actuator path), the module Dockerfile's `HEALTHCHECK` path for a module, and the compose health check's port and path for each. |
 | C7 | No secret-shaped name (`PASSWORD`, `SECRET`, `TOKEN`, `KEY`, `CREDENTIAL`) appears under `environment` (except `HELIX_DMS_S3_KEY_PREFIX` and `HELIX_DMS_S3_CREDENTIALS`, which name a path and a source); every JAVA entry lists `HELIX_DB_PASSWORD` and `HELIX_FIELD_KEY` as secrets; a secret is a name, never a value. |
-| C8 | No entry sets a test-only switch: every `HELIX_*` that `scripts/run-all.sh` exports for its own stack (other than the data directory, the model config file and the database selection), plus `HELIX_LLM_CASSETTE_ENABLED`, `HELIX_ORIGINATION_STATUS_PATCH_MODE`, `HELIX_AUTO_DECISION_CONTROL_TEST_FAULT_ENABLED`, `HELIX_SHARIA_OPINION_TEST_PAUSE_ENABLED`, `HELIX_AUTH_ALLOW_DEV_SECRET` and `HELIX_ALLOW_DEV_KEY`. |
+| C8 | No entry sets a test-only switch: every `HELIX_*` that `scripts/run-all.sh` exports for its own stack (other than the data directory, the model config file and the database selection), plus `HELIX_LLM_CASSETTE_ENABLED`, `HELIX_ORIGINATION_STATUS_PATCH_MODE`, `HELIX_AUTO_DECISION_CONTROL_TEST_FAULT_ENABLED`, `HELIX_SHARIA_OPINION_TEST_PAUSE_ENABLED`, `HELIX_COMMODITY_PURCHASE_TEST_PAUSE_ENABLED`, `HELIX_AUTH_ALLOW_DEV_SECRET` and `HELIX_ALLOW_DEV_KEY`. |
 
 ### Network
 

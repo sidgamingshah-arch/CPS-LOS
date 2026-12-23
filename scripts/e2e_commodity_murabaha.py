@@ -10,9 +10,15 @@ private gateway. decision-service boots with the BROKER egress list = 127.0.0.1 
   - the purchase is refused to no X-Actor (400), a role without the trade action and the RM of record (403), on a
     conventional facility, before the decision, before the CAD checklist, while a trade is open; a rejected order
     closes, the next one is trade no. 2;
-  - a slow broker is SEND_FAILED (502, recorded) and the re-send with the same clientOrderId is accepted; a redirect is
-    never followed; an EICAR answer is stored, quarantined, and lands nothing; a replay is idempotent; a differing
-    re-delivery and a confirmation at the wrong amount freeze the trade (recorded, not applied);
+  - a slow broker is SEND_FAILED (502, recorded) and the re-send with the same clientOrderId is accepted; a re-send
+    re-runs the purchase preconditions (a verdict gone STALE: 409, audited, nothing sent); a redirect is never
+    followed; an EICAR answer (to the order or to the fetch) is stored, quarantined, and lands nothing; each order
+    answer is evidence on its step; an answer arriving after a cancel is recorded, never applied; a replay is
+    idempotent (also a copy in one answer); ownership with no purchase confirmation does not land, and listed first it
+    lands after the purchase; a differing re-delivery, a confirmation at the wrong amount, an ownership for another
+    owner than the buyerId or of part of the quantity freeze the trade (recorded, not applied);
+  - a facility with a PROPOSED amendment is not bought on, and an amendment approved while a purchase is between its
+    reads and its write (the test-only purchase pause) makes the purchase 409 MURABAHA_AMOUNT_MOVED;
   - the sale is refused before ownership, while the broker states ownership in the future, on a frozen trade, at a
     price of record with no deferred sale price or a cost that is not the purchase price, on an acceptance that is not
     the deal's, is quarantined, or was stored before ownership; to the purchase's initiator and the RM of record (403);
@@ -26,6 +32,7 @@ Run:  python3 scripts/e2e_commodity_murabaha.py        (needs the jars: mvn -Dsk
 import json
 import os
 import sys
+import threading
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -81,6 +88,30 @@ def trade(tid):
     return t if st == 200 and isinstance(t, dict) else {}
 
 
+def resend(tid, actor=OPS):
+    return g("POST", f"{BASE}/trades/{tid}/resend", actor=actor)
+
+
+def step_of(tid, name):
+    return next((s for s in trade(tid).get("steps") or [] if s.get("step") == name), {})
+
+
+def trade_events(tid, event):
+    st, ev = g("GET", f"/decision/api/audit/subject?type=CommodityTrade&id={tid}", actor=None)
+    return [e for e in (ev if isinstance(ev, list) else []) if e.get("eventType") == event]
+
+
+def num(x):
+    try:
+        return F.dec(x)
+    except (TypeError, ValueError):
+        return None
+
+
+def outcomes(b, kind=None):
+    return [x.get("outcome") for x in (b or {}).get("landed") or [] if kind is None or x.get("type") == kind]
+
+
 def view(ref):
     st, v = g("GET", f"{BASE}/{ref}", actor=SELLER)
     return v if st == 200 and isinstance(v, dict) else {}
@@ -92,6 +123,49 @@ def steps(tid):
 
 def acceptance(ref, text="The customer accepts the Murabaha sale at the deferred sale price."):
     return must(*F.upload("decision", "LoanApplication", ref, text + " " + str(time.time())), "acceptance")["id"]
+
+
+def propose_amount(ref, fref, amount, actor="rm.user"):
+    return g("POST", f"/decision/api/amendments/{ref}/propose",
+             {"facilityRef": fref, "newAmount": amount, "reason": "Theme T2 e2e: the facility amount"}, actor=actor)
+
+
+def approve_amendment(aid):
+    """Approve as the first approver the authority admits (a 403 is the authority's, tried with the next)."""
+    st, b = 0, None
+    for who in ("credit.officer", "credit.head", "cro"):
+        st, b = g("POST", f"/decision/api/amendments/{aid}/approve", {"comment": "Theme T2 e2e"}, actor=who)
+        if st != 403:
+            return st, b
+    return st, b
+
+
+PAUSE = "/api/commodity-murabaha/_test/purchase-pause"
+
+
+def purchase_held(stack, ref, fref):
+    """Start a REAL purchase that decision's test-only pause (helix.commodity.purchase-test-pause-enabled, set on this
+    private boot only) holds after every read and before its transaction. Returns once it is held."""
+    must(*H.call(stack.url("decision"), "POST", f"{PAUSE}?reference={ref}", actor="config.admin"), "arm the pause")
+    box = {}
+    t = threading.Thread(target=lambda: box.update(res=purchase(ref, fref)), daemon=True)
+    t.start()
+    deadline = time.time() + 30
+    while time.time() < deadline:
+        st, b = H.call(stack.url("decision"), "GET", f"{PAUSE}?reference={ref}", actor=None)
+        if st == 200 and (b or {}).get("holding") is True:
+            return t, box
+        if not t.is_alive():
+            raise RuntimeError(f"the purchase on {ref} returned before it was held: {box.get('res')}")
+        time.sleep(0.2)
+    raise RuntimeError(f"the purchase on {ref} was not held within 30 s")
+
+
+def release_held(stack, ref, t, box):
+    must(*H.call(stack.url("decision"), "POST", f"{PAUSE}/release?reference={ref}", actor="config.admin"),
+         "release the pause")
+    t.join(timeout=90)
+    return box.get("res") or (0, {"error": "the held purchase did not return"})
 
 
 def audit_events(ref, event):
@@ -114,7 +188,10 @@ def islamic_ready(tag, ftype="MURABAHA", rm="rm.user", extra=None):
 
 def run():
     stub = B.Stub()
-    stack = F.boot("commodity-murabaha", per_service_env={"decision": {"HELIX_BROKER_EGRESS_ALLOWED_HOSTS": "127.0.0.1"}})
+    stack = F.boot("commodity-murabaha", per_service_env={"decision": {
+        "HELIX_BROKER_EGRESS_ALLOWED_HOSTS": "127.0.0.1",
+        # TEST-ONLY, this private boot only: holds an armed deal's purchase between its reads and its transaction.
+        "HELIX_COMMODITY_PURCHASE_TEST_PAUSE_ENABLED": "true"}})
     F.bind(stack, check)
     try:
         F.setup()
@@ -154,11 +231,14 @@ def run():
         side = islamic_ready("CommoditySide")
         ijara = islamic_ready("CommodityIjara", ftype="IJARA")
         conv = F.islamic_deal("CommodityConv", ftype="TERM_LOAN", amount=12_000_000, scale=0.05)
+        dual = islamic_ready("CommodityDual", extra={"facilityType": "MURABAHA", "amount": 1_000_000, "currency": "BHD",
+                                                     "tenorMonths": 12, "purpose": "A second Murabaha (e2e)"})
+        fd1, fd2 = F.facility_refs(dual)[:2]
         fm = F.facility_refs(main)[0]
         fs = F.facility_refs(side)[0]
         fj = F.facility_refs(ijara)[0]
         fc = F.facility_refs(conv)[0]
-        before = {r: figures(r) for r in (main, side, ijara, conv)}
+        before = {r: figures(r) for r in (main, side, ijara, conv, dual)}
 
         print("\n-- [T2] the purchase: who, and in what order --")
         st, b = g("POST", f"{BASE}/{main}/facilities/{fm}/purchase", {"brokerCode": "STUB", "commodity": "COPPER"},
@@ -173,7 +253,7 @@ def run():
         st, b = purchase(main, fm)
         check("[T2] before the credit decision: 409 MURABAHA_NOT_SANCTIONED",
               st == 409 and "MURABAHA_NOT_SANCTIONED" in msg(b), f"{st} {msg(b)[:200]}")
-        for r in (main, side, ijara, conv):
+        for r in (main, side, ijara, conv, dual):
             F.decide(r)
         st, b = purchase(conv, fc)
         check("[T2] a conventional facility: 409 MURABAHA_FACILITY_REQUIRED",
@@ -183,8 +263,8 @@ def run():
               st == 409 and "MURABAHA_CAD_NOT_COMPLETE" in msg(b), f"{st} {msg(b)[:200]}")
         check("[T2] ...not one of the role / RM / sanction / contract / CAD refusals reached the broker (the stub's "
               "call count is unchanged)", len(stub.hits()) == hits_pre, f"{hits_pre} -> {len(stub.hits())}")
-        cases = {r: F.cad_completed(r) for r in (main, side, ijara, conv)}
-        for r in (main, side, ijara, conv):
+        cases = {r: F.cad_completed(r) for r in (main, side, ijara, conv, dual)}
+        for r in (main, side, ijara, conv, dual):
             F.build_tree(r)
         hits_pre = len(stub.hits())
         with F.db("decision") as db:
@@ -254,6 +334,13 @@ def run():
         check("[T2] the order sent the facility amount of record, its currency and the contract",
               order.get("contract") == "helix.commodity-broker/1" and float(order.get("amount")) == float(fac.get("amount"))
               and order.get("currency") == "BHD" and order.get("buyerId") == "BANK-ILLUSTRATIVE-1", str(order))
+        rej = step_of((t1 or {}).get("tradeId"), "ORDER_REJECTED")
+        acc = step_of(tid, "ORDER_ACCEPTED")
+        check("[T2] the broker's answers to the orders are evidence, stored before they were read: ORDER_REJECTED and "
+              "ORDER_ACCEPTED each carry their own stored answer's document and sha256 (review e-governance-3)",
+              rej.get("evidenceDocumentId") and len(rej.get("evidenceSha256") or "") == 64
+              and acc.get("evidenceDocumentId") and len(acc.get("evidenceSha256") or "") == 64
+              and acc.get("evidenceDocumentId") != rej.get("evidenceDocumentId"), f"{rej} / {acc}")
         st, b = purchase(main, fm)
         check("[T2] a second purchase while trade no. 2 is open: 409 MURABAHA_TRADE_OPEN",
               st == 409 and "MURABAHA_TRADE_OPEN" in msg(b), f"{st} {msg(b)[:200]}")
@@ -277,6 +364,10 @@ def run():
               "sha256, the ingestion key", st == 200 and b.get("status") == "OWNED" and own.get("brokerStatedAt")
               and own.get("evidenceDocumentId") and len(own.get("evidenceSha256") or "") == 64
               and own.get("ingestionKey", "").startswith("COMMODITY/STUB/"), f"{st} {msg(b)[:300]}")
+        check("[T2] ...its owner is the bank's buyer the order named (buyerId), of the confirmed purchase's quantity",
+              own.get("owner") == "BANK-ILLUSTRATIVE-1"
+              and num(own.get("quantity")) is not None
+              and num(own.get("quantity")) == num(step_of(tid, "PURCHASE_CONFIRMED").get("quantity")), str(own))
         n_steps = len(steps(tid))
         st, b = fetch(tid)
         check("[T2] an identical re-delivery is a replay: nothing new lands",
@@ -384,7 +475,24 @@ def run():
               st == 502 and "COMMODITY_BROKER_UNAVAILABLE" in msg(b) and trade(tside).get("status") == "SEND_FAILED",
               f"{st} {msg(b)[:300]}")
         stub.set("normal")
-        st, b = g("POST", f"{BASE}/trades/{tside}/resend", actor=OPS)
+        # Review e-governance-1: nothing was bought, so the re-send IS the purchase and re-runs its preconditions.
+        hits_pre = len(stub.hits())
+        with F.db("decision") as db:
+            db.execute("UPDATE sharia_reviews SET pricing_id = pricing_id + 1000000 WHERE application_reference = ?",
+                       (side,))
+        st, b = resend(tside)
+        with F.db("decision") as db:
+            db.execute("UPDATE sharia_reviews SET pricing_id = pricing_id - 1000000 WHERE application_reference = ?",
+                       (side,))
+        check("[T2] a re-send while the review is not APPROVED (a pin moved, planted between the SEND_FAILED and the "
+              "re-send): 409 SHARIA_REVIEW_STALE, no second order reached the broker, the trade stays SEND_FAILED",
+              st == 409 and "SHARIA_REVIEW_STALE" in msg(b) and len(stub.hits()) == hits_pre
+              and trade(tside).get("status") == "SEND_FAILED", f"{st} {msg(b)[:300]}; hits {hits_pre} -> "
+              f"{len(stub.hits())}")
+        check("[T2] ...the refusal is audited (COMMODITY_RESEND_REFUSED, naming the trade and the cancel)",
+              any(f"Trade #{tside} was not re-sent" in (e.get("summary") or "")
+                  for e in audit_events(side, "COMMODITY_RESEND_REFUSED")), "")
+        st, b = resend(tside)
         posted = [h["body"].get("clientOrderId") for h in stub.hits() if h["method"] == "POST" and h.get("body")]
         check("[T2] the re-send carries the same clientOrderId and is ACCEPTED",
               st == 200 and b.get("status") == "ACCEPTED" and posted.count(f"COMMODITY/STUB/{side}/{fs}/1") >= 2,
@@ -430,6 +538,134 @@ def run():
         check("[T2] after ownership a trade is not cancelled: 409 MURABAHA_CANCEL_AFTER_OWNERSHIP",
               st == 409 and "MURABAHA_CANCEL_AFTER_OWNERSHIP" in msg(b), f"{st} {msg(b)[:200]}")
         stub.set("normal")
+
+        print("\n-- [T2] an order answer the integrity check quarantines (review e-governance-3) --")
+        stub.set("eicar_order")
+        st, b = purchase(dual, fd1)
+        td1 = trade_id_of(dual, fd1)
+        sf = step_of(td1, "SEND_FAILED")
+        check("[T2] an order answer carrying EICAR is stored and quarantined, never read: 409 "
+              "COMMODITY_EVIDENCE_QUARANTINED, the trade SEND_FAILED with the stored answer as evidence, no broker "
+              "reference taken from it", st == 409 and "COMMODITY_EVIDENCE_QUARANTINED" in msg(b)
+              and trade(td1).get("status") == "SEND_FAILED" and not trade(td1).get("brokerOrderRef")
+              and sf.get("evidenceDocumentId") and "ORDER_ACCEPTED" not in steps(td1), f"{st} {msg(b)[:300]}")
+        check("[T2] ...audited COMMODITY_EVIDENCE_QUARANTINED on the trade",
+              len(trade_events(td1, "COMMODITY_EVIDENCE_QUARANTINED")) == 1, "")
+        stub.set("normal")
+        st, b = resend(td1)
+        check("[T2] ...the re-send (same clientOrderId) is ACCEPTED on a clean answer, stored as evidence",
+              st == 200 and b.get("status") == "ACCEPTED" and step_of(td1, "ORDER_ACCEPTED").get("evidenceDocumentId"),
+              f"{st} {msg(b)[:300]}")
+
+        print("\n-- [T2] confirmations out of order, partial or for another owner (review e-testhonesty-1, "
+              "e-correctness-3) --")
+        stub.set("ownership_only")
+        st, b = fetch(td1)
+        own_row = next((x for x in (b or {}).get("landed") or [] if x.get("type") == "OWNERSHIP_TRANSFERRED"), {})
+        check("[T2] ownership with no purchase confirmation does not land: NOT_LANDED ('lands on a later fetch'), the "
+              "trade stays ACCEPTED, no OWNERSHIP_TRANSFERRED step", st == 200 and own_row.get("outcome") == "NOT_LANDED"
+              and "later fetch" in str(own_row.get("reason")) and trade(td1).get("status") == "ACCEPTED"
+              and "OWNERSHIP_TRANSFERRED" not in steps(td1), f"{st} {msg(b)[:300]}")
+        st, b = sale(td1, acceptance(dual))
+        check("[T2] ...and the sale is refused: 409 MURABAHA_OWNERSHIP_NOT_CONFIRMED",
+              st == 409 and "MURABAHA_OWNERSHIP_NOT_CONFIRMED" in msg(b), f"{st} {msg(b)[:200]}")
+        stub.set("wrong_owner")
+        st, b = fetch(td1)
+        check("[T2] an ownership naming another owner than the order's buyerId is CONFIRMATION_DIFFERS: recorded, not "
+              "applied, the trade FROZEN, the owner named", st == 200 and b.get("status") == "FROZEN"
+              and outcomes(b, "OWNERSHIP_TRANSFERRED") == ["DIFFERS"] and "OWNERSHIP_TRANSFERRED" not in steps(td1)
+              and any("ANOTHER CLIENT" in str(x.get("reason")) and "BANK-ILLUSTRATIVE-1" in str(x.get("reason"))
+                      for x in b.get("landed") or []), f"{st} {msg(b)[:400]}")
+        must(*cancel(td1), "cancel the frozen trade")
+        stub.set("normal")
+        st, b = purchase(dual, fd1)
+        td2 = (b or {}).get("tradeId")
+        stub.set("partial_ownership")
+        st, b = fetch(td2)
+        check("[T2] an ownership of part of the confirmed purchase (50 of 100 TONNE) is CONFIRMATION_DIFFERS, the trade "
+              "FROZEN, the quantity named", st == 200 and b.get("status") == "FROZEN"
+              and outcomes(b) == ["LANDED", "DIFFERS"] and "OWNERSHIP_TRANSFERRED" not in steps(td2)
+              and any("quantity 50" in str(x.get("reason")) for x in b.get("landed") or []), f"{st} {msg(b)[:400]}")
+        must(*cancel(td2), "cancel the frozen trade")
+
+        print("\n-- [T2] an answer that arrives after a cancel (review e-governance-2) --")
+        stub.set("delay")
+        box = {}
+        th = threading.Thread(target=lambda: box.update(res=purchase(dual, fd1)), daemon=True)
+        th.start()
+        td3, deadline = None, time.time() + 20
+        while time.time() < deadline:
+            cand = trade_id_of(dual, fd1)
+            if cand not in (None, td1, td2) and trade(cand).get("status") == "ORDERED":
+                td3 = cand
+                break
+            time.sleep(0.1)
+        st_c, b_c = cancel(td3, reason="e2e: cancelled while the order was in flight") if td3 else (0, None)
+        th.join(timeout=30)
+        st, b = box.get("res") or (0, None)
+        na = step_of(td3, "ORDER_ANSWER_NOT_APPLIED") if td3 else {}
+        check("[T2] the broker's ACCEPTED answer to an order cancelled while in flight is recorded, never applied: an "
+              "ORDER_ANSWER_NOT_APPLIED step with the broker's reference and the stored answer, the trade stays "
+              "CANCELLED", st_c == 200 and st == 200 and trade(td3).get("status") == "CANCELLED"
+              and "ACCEPTED as BRK-" in str(na.get("detail")) and na.get("evidenceDocumentId")
+              and "ORDER_ACCEPTED" not in steps(td3), f"cancel {st_c} {msg(b_c)[:200]}; {st} {msg(b)[:300]}; {na}")
+        check("[T2] ...and audited COMMODITY_ORDER_ANSWER_NOT_APPLIED", td3 is not None
+              and len(trade_events(td3, "COMMODITY_ORDER_ANSWER_NOT_APPLIED")) == 1, "")
+        stub.set("normal")
+        st, b = purchase(dual, fd1)
+        td4 = (b or {}).get("tradeId")
+        stub.set("duplicate")
+        st, b = fetch(td4)
+        check("[T2] the purchase confirmation listed twice in one answer lands once, its copy a REPLAY; ownership "
+              "follows (OWNED)", st == 200 and b.get("status") == "OWNED"
+              and outcomes(b) == ["LANDED", "REPLAY", "LANDED"] and steps(td4).count("PURCHASE_CONFIRMED") == 1,
+              f"{st} {msg(b)[:400]}")
+        stub.set("normal")
+
+        print("\n-- [T2] a pending or approved amendment and the purchase (review e-correctness-2) --")
+        st, am = propose_amount(dual, fd2, 800_000)
+        aid = (am or {}).get("id") if st == 200 else None
+        check("[T2] an amendment of the second Murabaha's amount is PROPOSED", st == 200 and (am or {}).get("status")
+              == "PROPOSED", f"{st} {msg(am)[:240]}")
+        hits_pre = len(stub.hits())
+        st, b = purchase(dual, fd2)
+        check("[T2] a purchase on a facility with a PROPOSED amendment: 409 MURABAHA_AMENDMENT_PENDING naming it, no "
+              "trade recorded and nothing sent", st == 409 and "MURABAHA_AMENDMENT_PENDING" in msg(b)
+              and f"#{aid}" in msg(b) and trade_id_of(dual, fd2) is None and len(stub.hits()) == hits_pre,
+              f"{st} {msg(b)[:300]}; hits {hits_pre} -> {len(stub.hits())}")
+        if st == 200:
+            cancel((b or {}).get("tradeId"), reason="e2e: a mutant run's trade, cancelled to go on")
+        must(*g("POST", f"/decision/api/sharia/{dual}/amendments/{aid}/convene", {"note": "e2e"}, actor=F.CONVENER),
+             "convene the amendment's round")
+        for sch in F.SCHOLARS[:2]:
+            must(*F.opine(dual, sch), f"opinion {sch} on the amendment")
+        t, box = purchase_held(stack, dual, fd2)
+        st_a, b_a = approve_amendment(aid)
+        st, b = release_held(stack, dual, t, box)
+        fac2 = next((f for f in (g("GET", f"/origination/api/applications/{dual}/facilities")[1] or [])
+                     if f.get("reference") == fd2), {})
+        check("[T2] an amendment approved while a purchase was between its reads and its write: the approval commits "
+              "(the amount of record moves) and the purchase is 409 MURABAHA_AMOUNT_MOVED — no trade at the old "
+              "amount, nothing sent", st_a == 200 and float(fac2.get("amount") or 0) == 800_000
+              and st == 409 and "MURABAHA_AMOUNT_MOVED" in msg(b) and trade_id_of(dual, fd2) is None
+              and len(stub.hits()) == hits_pre, f"approve {st_a} {msg(b_a)[:200]}; {st} {msg(b)[:300]}; "
+              f"hits {hits_pre} -> {len(stub.hits())}")
+        if st == 200:
+            cancel((b or {}).get("tradeId"), reason="e2e: a mutant run's trade, cancelled to go on")
+        st, b = purchase(dual, fd2)
+        td5 = (b or {}).get("tradeId")
+        order = next((h for h in reversed(stub.hits()) if h["method"] == "POST"), {}).get("body") or {}
+        check("[T2] ...a purchase ordered again goes out at the amended amount of record",
+              st == 200 and b.get("status") == "ACCEPTED" and num(b.get("amount")) == num(800_000)
+              and float(order.get("amount") or 0) == 800_000, f"{st} {msg(b)[:300]}; {order}")
+        stub.set("ownership_first")
+        st, b = fetch(td5)
+        stub.set("normal")
+        order_of_steps = [x for x in steps(td5) if x in ("PURCHASE_CONFIRMED", "OWNERSHIP_TRANSFERRED")]
+        check("[T2] ownership listed before the purchase confirmation lands after it: PURCHASE_CONFIRMED then "
+              "OWNERSHIP_TRANSFERRED, the trade OWNED", st == 200 and b.get("status") == "OWNED"
+              and order_of_steps == ["PURCHASE_CONFIRMED", "OWNERSHIP_TRANSFERRED"], f"{st} {msg(b)[:300]}; "
+              f"{steps(td5)}")
 
         print("\n-- [T2] the figures of record --")
         check("[T2] the rating, pricing and capital rows of every deal are byte-identical across every step",

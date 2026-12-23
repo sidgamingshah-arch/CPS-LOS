@@ -16,6 +16,9 @@ Theme T, week 4 (T3): a Sharia re-review after the credit decision is a decision
     week-3 row that pinned none); the amendment's approval is then 409 SHARIA_REVIEW_STALE;
   - the re-review: only after a DECIDED decision (409 SHARIA_REREVIEW_BEFORE_DECISION), only on a STALE verdict (409
     SHARIA_REREVIEW_NOT_NEEDED); its dissent rejects the deal (and a further re-review is 409 SHARIA_REJECTED);
+  - an amendment round, too, only after a DECIDED decision (409 SHARIA_REREVIEW_BEFORE_DECISION, nothing recorded);
+    and before the decision a local round (planted) never blocks the workflow's convene: a send-back voids the
+    lifecycle round and the board re-convened there reaches APPROVED;
   - SHARIA_REVIEW_POLICY is refused at submit for a bad shape; absent it reads BUILT_IN_DEFAULT; with
     rereviewScholarsMustDiffer true a scholar of the standing round is 403;
   - with risk-service down the verdict and the amendment's verdict are 502 (never read as unmoved);
@@ -113,6 +116,11 @@ def plant_trade(ref, fref, status, tag):
                    (ref, fref, 90 + len(tag), "PLANT-" + tag, f"COMMODITY/PLANT/{ref}/{fref}/{tag}", status))
 
 
+def rounds_of(ref):
+    with F.db("decision") as db:
+        return db.execute("SELECT count(*) FROM sharia_reviews WHERE application_reference = ?", (ref,)).fetchone()[0]
+
+
 def remove_planted_trades(ref):
     with F.db("decision") as db:
         db.execute("DELETE FROM commodity_trades WHERE application_reference = ? AND broker_code = 'PLANT'", (ref,))
@@ -186,6 +194,46 @@ def run():
               "concession pin covers the approved concession (it differs from the voided round's)",
               v_re.get("status") == "APPROVED" and pin2 is not None and pin2[0] and pin1 is not None
               and pin2[0] != pin1[0], f"{msg(v_re)[:300]}; {pin1} -> {pin2}")
+
+        print("\n-- [T3] before the decision an amendment round is not convened (review e-correctness-1) --")
+        fu = F.facility_refs(undecided)[0]
+        st, au = propose(undecided, fu, 18)
+        aidu = (au or {}).get("id") if st == 200 else None
+        check("[T3] an amendment of the undecided deal's Murabaha facility is PROPOSED (it waits for the decision)",
+              st == 200 and (au or {}).get("status") == "PROPOSED", f"{st} {msg(au)[:240]}")
+        rounds_before = rounds_of(undecided)
+        st, b = convene_amendment(undecided, aidu)
+        check("[T3] its round before a DECIDED credit decision is 409 SHARIA_REREVIEW_BEFORE_DECISION naming the "
+              "amendment, and no round is recorded",
+              st == 409 and "SHARIA_REREVIEW_BEFORE_DECISION" in msg(b) and f"amendment #{aidu}" in msg(b)
+              and rounds_of(undecided) == rounds_before, f"{st} {msg(b)[:300]}; rounds {rounds_before} -> "
+              f"{rounds_of(undecided)}")
+        # TEST-ONLY plant: a local AMENDMENT round left by a deployment from before the fix (the code path above is
+        # closed), pinned as the standing lifecycle round. The workflow's own path must stay open over it.
+        with F.db("decision") as db:
+            db.execute("INSERT INTO sharia_reviews (application_reference, round_no, stage_key, contract, "
+                       "facility_types, quorum, convened_by, pricing_id, pricing_accepted_by, structure_fingerprint, "
+                       "entry_stamp, kind, amendment_id, concession_fingerprint, note, created_at) "
+                       "SELECT application_reference, round_no + 1, stage_key, contract, facility_types, quorum, "
+                       "'e2e.plant', pricing_id, pricing_accepted_by, structure_fingerprint, NULL, 'AMENDMENT', ?, "
+                       "concession_fingerprint, 'TEST-ONLY plant (review e-correctness-1)', created_at "
+                       "FROM sharia_reviews WHERE application_reference = ? ORDER BY round_no DESC LIMIT 1",
+                       (aidu, undecided))
+        st_sb, b_sb = F.send_back(undecided, "CREDIT_PROPOSAL")
+        v_sb = F.verdict(undecided)
+        check("[T3] with a local round newest (planted), a send-back before the decision still voids the lifecycle "
+              "round (NOT_CONVENED)", st_sb == 200 and v_sb.get("status") == "NOT_CONVENED",
+              f"send-back {st_sb} {msg(b_sb)[:200]}; {msg(v_sb)[:300]}")
+        st, b = F.convene(undecided)
+        check("[T3] ...and the board is convened on the workflow again (200, not SHARIA_ALREADY_CONVENED): before the "
+              "decision a local round never blocks the lifecycle path", st == 200, f"{st} {msg(b)[:300]}")
+        if st == 200:
+            for sch in (A1, A2):
+                must(*F.opine(undecided, sch), f"opinion {sch} on the re-convened round")
+        check("[T3] ...so the deal reaches APPROVED again and can route", F.verdict(undecided).get("status") == "APPROVED",
+              msg(F.verdict(undecided))[:300])
+        if aidu is not None:
+            g("POST", f"/decision/api/amendments/{aidu}/reject", {"reason": "e2e: not pursued"}, actor="cro")
 
         print("\n-- [T3] an amendment of a Murabaha facility --")
         st, a1 = propose(main, fm, 18)

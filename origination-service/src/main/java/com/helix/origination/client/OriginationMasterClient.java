@@ -29,6 +29,10 @@ public class OriginationMasterClient {
     private final RestClient client;
     private final Map<String, CachedList> cache = new ConcurrentHashMap<>();
 
+    /** Theme T (review e-governance-4): classifies a FACILITY_TYPE value strictly; absent only without config-service. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.helix.common.facility.FacilityTypeResolver facilityTypes;
+
     public OriginationMasterClient(@Value("${helix.config-service.base-url}") String baseUrl) {
         this.client = HelixRestClients.build("origination.config", baseUrl);
     }
@@ -235,6 +239,13 @@ public class OriginationMasterClient {
                     String code = String.valueOf(v.get("code")).trim();
                     if (!code.isEmpty()) codes.add(code);
                 }
+            }
+            if ("FACILITY_TYPE".equalsIgnoreCase(domain) && !codes.isEmpty()) {
+                // Review e-governance-4 (defence in depth): an unscoped value that is an Islamic contract under the live
+                // vocabulary (read strictly: an outage is 502) is not offered to an unscoped reader either.
+                Map<String, com.helix.common.facility.IslamicContract> islamic =
+                        com.helix.common.facility.IslamicContract.classifyStrict(facilityTypes, codes);
+                codes.removeIf(c -> islamic.get(c) != null);
             }
             return List.copyOf(codes);
         }

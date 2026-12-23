@@ -38,6 +38,7 @@ try {
   const panel = await vite.server.ssrLoadModule("/src/pages/IslamicContractPanel.tsx");
   const codes = await vite.server.ssrLoadModule("/src/code-values.ts");
   const ui = await vite.server.ssrLoadModule("/src/ui.tsx");
+  const api = await vite.server.ssrLoadModule("/src/api.ts");
   const h = React.createElement;
   const ctxFor = (actor, roles) => ({ actor, roles, notify() {}, nav() {}, aiEnabled: {}, view: "x", focusSeq: 0, setDeal() {},
     setCounterparty() {}, setFilter() {}, consumeFocus() {}, refreshAi: async () => {}, recentDeals: [], registerDealBar: () => () => {},
@@ -101,21 +102,31 @@ try {
       && /treasury\.ops/.test(ordered), ordered);
     R.check("...the sale is blocked before the click: the bank does not own the commodity yet (the Sharia rule)",
       /The bank does not own the commodity yet/.test(ordered), ordered);
+    R.check("...an open trade not yet owned offers Cancel to treasury (the positive control for the absent-once-owned checks)",
+      /Cancel the trade…/.test(ordered), ordered);
+    R.check("...the facility amount of record goes through fmt.money in its currency, never the raw figure",
+      ordered.includes(api.fmt.money(2000000, "BHD")) && !/>2000000 BHD</.test(ordered), ordered);
+    R.check("...the trade's amount is the exact grouped figure with its currency (never rounded, never raw)",
+      /2,000,000\.000 BHD/.test(ordered) && !/2000000\.000 BHD/.test(ordered), ordered);
+    R.check("...the step's recorded time goes through fmt.dateTime, never the raw ISO timestamp",
+      ordered.includes(api.fmt.dateTime("2026-12-23T01:00:00Z")) && !/2026-12-23T01:00:00Z/.test(ordered), ordered);
 
     const accepted = show(viewOf(fac([trade("ACCEPTED", [step(1, "PURCHASE_ORDERED"), step(2, "ORDER_ACCEPTED", { actor: "system.decision-service", actorType: "SYSTEM" })])],
       { step: "FETCH", reason: "Fetch the broker's confirmations.", tradeId: 11 })), "treasury.ops", ["TREASURY_OPS"]);
     R.check("accepted: the chip and Fetch offered, the broker's order reference shown",
       /Accepted by the broker/.test(accepted) && /Fetch the broker&#x27;s confirmations|Fetch the broker's confirmations/.test(accepted)
       && /order BO-77/.test(accepted), accepted);
+    R.check("...an accepted trade, not yet owned, offers Cancel to treasury", /Cancel the trade…/.test(accepted), accepted);
 
     const ownedSteps = [step(1, "PURCHASE_ORDERED"), step(2, "ORDER_ACCEPTED"),
       step(3, "PURCHASE_CONFIRMED", { quantity: "250", unit: "MT", price: "2000000.000", currency: "BHD", evidenceDocumentId: 91, evidenceSha256: "ab".repeat(32) }),
       step(4, "OWNERSHIP_TRANSFERRED", { brokerStatedAt: "2026-12-23T03:30:00Z", evidenceDocumentId: 92 })];
     const owned = viewOf(fac([trade("OWNED", ownedSteps)], { step: "SALE", reason: "Record the sale to the customer.", tradeId: 11 }));
     const asCreditOps = show(owned, "credit.ops", ["CREDIT_OPS"]);
-    R.check("owned: the chip, the confirmed figures (250 MT · 2000000.000 BHD), the evidence documents and the broker's time",
-      /Owned by the bank/.test(asCreditOps) && /250 MT · 2000000\.000 BHD/.test(asCreditOps) && /Document #91/.test(asCreditOps)
-      && /Document #92/.test(asCreditOps) && /2026-12-23T03:30:00Z/.test(asCreditOps), asCreditOps);
+    R.check("owned: the chip, the confirmed figures (250 MT · 2,000,000.000 BHD), the evidence documents and the broker's time",
+      /Owned by the bank/.test(asCreditOps) && /250 MT · 2,000,000\.000 BHD/.test(asCreditOps) && /Document #91/.test(asCreditOps)
+      && /Document #92/.test(asCreditOps) && asCreditOps.includes(api.fmt.dateTime("2026-12-23T03:30:00Z"))
+      && !/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(asCreditOps), asCreditOps);
     R.check("...credit operations may record the sale (no blocking reason), and Cancel is gone once owned",
       !/do not hold CREDIT_OPS|PURCHASER ≠ SELLER|RM ≠ SELLER|does not own/.test(asCreditOps)
       && /Record the sale to the customer…/.test(asCreditOps) && !/Cancel the trade…/.test(asCreditOps), asCreditOps);
@@ -132,6 +143,12 @@ try {
       /Frozen — a confirmation differed/.test(frozen) && /Confirmation differs/.test(frozen) && /price 2000001\.000 differs/.test(frozen)
       && /the trade is frozen and cannot be sold/.test(frozen), frozen);
 
+    const frozenEarly = show(viewOf(fac([trade("FROZEN", [step(1, "PURCHASE_ORDERED"), step(2, "ORDER_ACCEPTED"),
+      step(3, "CONFIRMATION_DIFFERS", { detail: "price 2000001.000 differs from the order" })])],
+      { step: "FROZEN", reason: "MURABAHA_CONFIRMATION_DIFFERS: a confirmation differed." })), "treasury.ops", ["TREASURY_OPS"]);
+    R.check("frozen before ownership passed: Cancel IS offered (the ownership condition, not a missing button)",
+      /Frozen — a confirmation differed/.test(frozenEarly) && /Cancel the trade…/.test(frozenEarly), frozenEarly);
+
     const frozenOwned = show(viewOf(fac([trade("FROZEN", [...ownedSteps, step(5, "CONFIRMATION_DIFFERS", { detail: "a later re-delivery differs" })])],
       { step: "FROZEN", reason: "MURABAHA_CONFIRMATION_DIFFERS: a confirmation differed." })), "treasury.ops", ["TREASURY_OPS"]);
     R.check("frozen after ownership passed: Cancel is not offered (server: MURABAHA_CANCEL_AFTER_OWNERSHIP)",
@@ -140,13 +157,19 @@ try {
     const sold = show(viewOf(fac([trade("SOLD", [...ownedSteps, step(5, "SOLD_TO_CUSTOMER", { actor: "credit.ops", price: "2120000.000", currency: "BHD", evidenceDocumentId: 93 })])],
       { step: "DONE", reason: "Sold; the money gates allow the facility's release." })), "credit.ops", ["CREDIT_OPS"]);
     R.check("sold: the chip reads Sold to the customer, the sale step at the deferred sale price, no action is offered",
-      /Sold to the customer/.test(sold) && /2120000\.000 BHD/.test(sold) && !/Record the sale to the customer…/.test(sold)
+      /Sold to the customer/.test(sold) && /2,120,000\.000 BHD/.test(sold) && !/Record the sale to the customer…/.test(sold)
       && !/Re-send the order|Cancel the trade…/.test(sold), sold);
 
-    const cancelled = show(viewOf(fac([trade("CANCELLED", [step(1, "PURCHASE_ORDERED"), step(2, "CANCELLED", { note: "Customer withdrew before ownership." })])],
+    const cancelled = show(viewOf(fac([trade("CANCELLED", [step(1, "PURCHASE_ORDERED"), step(2, "SEND_FAILED", { detail: "the broker was unreachable" }),
+      step(3, "CANCELLED", { note: "Customer withdrew before ownership." }),
+      step(4, "ORDER_ANSWER_NOT_APPLIED", { actor: "system.decision-service", actorType: "SYSTEM",
+        detail: "Recorded, not applied: the broker answered after it became CANCELLED — ACCEPTED as BO-78", evidenceDocumentId: 94 })])],
       { step: "PURCHASE", reason: "Order the commodity purchase." })), "treasury.ops", ["TREASURY_OPS"]);
     R.check("cancelled: the chip, the cancellation's note, and a new order offered", /Cancelled/.test(cancelled)
       && /Customer withdrew before ownership/.test(cancelled) && /Order the commodity purchase…/.test(cancelled), cancelled);
+    R.check("...a failed delivery and a late broker answer read as plain step labels with their evidence, never the raw codes",
+      /Order not delivered/.test(cancelled) && /Broker answer not applied/.test(cancelled) && /ACCEPTED as BO-78/.test(cancelled)
+      && /Document #94/.test(cancelled) && !/ORDER_ANSWER_NOT_APPLIED|>SEND_FAILED</.test(cancelled), cancelled);
 
     const unread = show(viewOf(fac([trade("ORDERED", [step(1, "PURCHASE_ORDERED")], { commodity: "", amount: null, createdBy: "" })],
       { step: "WAIT", reason: "Awaiting the broker." }), { rmOfRecord: null, rmOfRecordReason: "counterparty-service unavailable", brokers: null,
@@ -185,8 +208,12 @@ try {
     R.check("a stale round names what moved and takes no opinion", /Stale — the pins moved/.test(stale)
       && (stale.match(/moved from #41 to #52/g) || []).length >= 1, stale);
     const rereview = lv({ ...round, kind: "REREVIEW", amendmentId: null, amendmentProposedBy: null }, "sharia.bilal", ["SHARIA_BOARD"]);
-    R.check("a re-review round reads as one, its dissent rejecting the deal", /Re-review after the decision/.test(rereview)
-      && /one dissent on a re-review rejects the deal|Reject…/.test(rereview), rereview);
+    R.check("a re-review round reads as one, with its Reject action", /Re-review after the decision/.test(rereview)
+      && /Reject…/.test(rereview), rereview);
+    const reCons = lr.localRejectConsequence({ kind: "REREVIEW" }), amCons = lr.localRejectConsequence({ kind: "AMENDMENT" });
+    R.check("...a dissent on a re-review rejects the deal, and on an amendment round rejects the amendment (each lacks the other's text)",
+      reCons === "one dissent on a re-review rejects the deal" && amCons === "one dissent rejects this amendment"
+      && !/amendment/.test(reCons) && !/re-review|deal/.test(amCons), `${reCons} | ${amCons}`);
     R.check("localVoteBlock on a CLOSED amendment round gives the server's reason",
       lr.localVoteBlock({ ...round, status: "CLOSED", reason: "SHARIA_AMENDMENT_CLOSED: the amendment was rejected." }, "sharia.bilal", ["SHARIA_BOARD"])
       === "SHARIA_AMENDMENT_CLOSED: the amendment was rejected.");
@@ -331,4 +358,4 @@ try {
 } finally {
   await vite.close();
 }
-process.exit(R.done(56) ? 0 : 1);
+process.exit(R.done(66) ? 0 : 1);

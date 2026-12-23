@@ -3,7 +3,7 @@
   "jurisdiction": "BH-CBB",
   "illustrative": true,
   "loaded": false,
-  "note": "Theme T. ILLUSTRATIVE Islamic-finance content for a bank in Bahrain: a Sharia-board stage for the BH-CBB WORKFLOW_DEFINITION a profit-rate block for the BH-CBB PRICING pack and a capital-treatment block for the BH-CBB CAPITAL_SA pack. NOT loaded by any seeder and NOT active: a bank's Sharia supervisory board and credit-policy function review it, then submit each change as a NEW pack draft (POST /config/api/rulepacks) built on the pack in force; a policy signer and a DIFFERENT model-risk signer sign it. The board members themselves are named people the bank adds through ACTOR_ROLE maker-checker with the SHARIA_BOARD role (the shipped seed gives no one that role). The minimum quorum, the payment and rental frequencies and the residual value share below are illustrative, not a reading of any CBB or AAOIFI requirement.",
+  "note": "Theme T. ILLUSTRATIVE Islamic-finance content for a bank in Bahrain: a Sharia-board stage for the BH-CBB WORKFLOW_DEFINITION, a profit-rate block for the BH-CBB PRICING pack and a capital-treatment block for the BH-CBB CAPITAL_SA pack. NOT loaded by any seeder and NOT active: a bank's Sharia supervisory board and credit-policy function review it, then submit each change as a NEW pack draft (POST /config/api/rulepacks) built on the pack in force; a policy signer and a DIFFERENT model-risk signer sign it. The board members themselves are named people the bank adds through ACTOR_ROLE maker-checker with the SHARIA_BOARD role (the shipped seed gives no one that role). The minimum quorum, the payment and rental frequencies and the residual value share below are illustrative, not a reading of any CBB or AAOIFI requirement.",
   "packs": [
     {
       "type": "WORKFLOW_DEFINITION",
@@ -36,7 +36,7 @@
           "MUSHARAKA": {"method": "EXPECTED_PROFIT_RATE"}
         },
         "illustrative": true,
-        "note": "The profit rate is the pack's recommended rate of record; these methods only work the schedule figures from it. A Musharaka's profit-sharing ratio is a contract term no governed record holds, so it reads Not stated."
+        "note": "The profit rate is the pack's recommended rate of record; these methods only work the schedule figures from it. A Musharaka's profit-sharing ratio is stated only from a term entered from a served document and confirmed by a second person (Theme T6); until then it reads Not stated."
       },
       "rationale": "Theme T2: deterministic profit-rate workings per Islamic contract, shown beside the unchanged price of record."
     },
@@ -65,6 +65,32 @@
     }
   ],
   "masters": [
+    {
+      "masterType": "CODE_VALUE",
+      "recordKey": "FACILITY_TYPE",
+      "illustrative": true,
+      "payload": {
+        "domain": "FACILITY_TYPE",
+        "label": "Facility types",
+        "values": [
+          {"code": "TERM_LOAN", "label": "Term loan", "sortOrder": 0},
+          {"code": "WORKING_CAPITAL", "label": "Working capital", "sortOrder": 1},
+          {"code": "CASH_CREDIT", "label": "Cash credit", "sortOrder": 2},
+          {"code": "OVERDRAFT", "label": "Overdraft", "sortOrder": 3},
+          {"code": "LETTER_OF_CREDIT", "label": "Letter of credit", "sortOrder": 4},
+          {"code": "BANK_GUARANTEE", "label": "Bank guarantee", "sortOrder": 5},
+          {"code": "REVOLVING_CREDIT", "label": "Revolving credit", "sortOrder": 6},
+          {"code": "BILL_DISCOUNTING", "label": "Bill discounting", "sortOrder": 7},
+          {"code": "PROJECT_LOAN", "label": "Project loan", "sortOrder": 8},
+          {"code": "GUARANTEE", "label": "Guarantee", "sortOrder": 9},
+          {"code": "TRADE_LINE", "label": "Trade line", "sortOrder": 10},
+          {"code": "MURABAHA", "label": "Murabaha", "sortOrder": 11, "jurisdictions": ["BH-CBB"]},
+          {"code": "IJARA", "label": "Ijara", "sortOrder": 12, "jurisdictions": ["BH-CBB"]},
+          {"code": "MUSHARAKA", "label": "Musharaka", "sortOrder": 13, "jurisdictions": ["BH-CBB"]}
+        ]
+      },
+      "rationale": "Theme T1c: the facility-type picker offers the three Islamic contracts only where they are booked. The record is the one global CODE_VALUE FACILITY_TYPE list: the shipped values unchanged and unscoped, then MURABAHA, IJARA and MUSHARAKA scoped to BH-CBB, so a BH-CBB form (and a channel intake for BH-CBB) offers them and every other jurisdiction does not. An Islamic value without jurisdictions is refused 400 ISLAMIC_TYPE_UNSCOPED. Nothing seeds this: the bank submits it through the master's maker-checker (a maker, then a DIFFERENT checker), on the list as it then stands."
+    },
     {
       "masterType": "SHARIA_REVIEW_POLICY",
       "recordKey": "BH-CBB",

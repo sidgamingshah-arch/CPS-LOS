@@ -7,7 +7,7 @@
  * is recorded by credit / CAD operations, never the purchase initiator or the RM of record); the server re-checks every
  * rule, including the Sharia rule that the bank owns the commodity before it sells it.
  */
-import { commodity, type CommodityFacilityView, type CommodityMurabahaView, type CommodityPrecondition,
+import { commodity, fmt, type CommodityFacilityView, type CommodityMurabahaView, type CommodityPrecondition,
   type CommodityStep, type CommodityTradeView } from "../api";
 import { useApp } from "../app-context";
 import { sameActor } from "../authz";
@@ -40,6 +40,8 @@ const STEP_LABEL: Record<string, string> = {
   CONFIRMATION_DIFFERS: "Confirmation differs",
   SOLD_TO_CUSTOMER: "Sold to the customer",
   CANCELLED: "Cancelled",
+  SEND_FAILED: "Order not delivered",
+  ORDER_ANSWER_NOT_APPLIED: "Broker answer not applied",
 };
 const OPEN = new Set(["ORDERED", "SEND_FAILED", "ACCEPTED", "PURCHASED", "OWNED", "FROZEN"]);
 
@@ -91,9 +93,29 @@ export function saleBlock(view: CommodityMurabahaView, t: CommodityTradeView, ac
   return null;
 }
 
+/** The facility amount of record, compact through `fmt.money` in its own currency; Not stated without both. */
+function facilityMoney(amount: unknown, currency: unknown) {
+  const n = amount == null || amount === "" ? NaN : Number(amount);
+  if (!Number.isFinite(n) || !currency) return notStated;
+  return <span className="num">{fmt.money(n, String(currency))}</span>;
+}
+
+/**
+ * A trade or step figure exactly as the server stated it, grouped, with its currency: the digits after the point are
+ * kept as given (never rounded to 0 dp, never re-scaled). Not stated without a figure or a currency.
+ */
+export function exactMoney(amount: unknown, currency: unknown): string | null {
+  if (amount == null || amount === "" || !currency) return null;
+  const text = String(amount).trim();
+  const m = /^(-?)(\d+)(\.\d+)?$/.exec(text);
+  if (m) return `${m[1]}${m[2].replace(/\B(?=(\d{3})+(?!\d))/g, ",")}${m[3] ?? ""} ${String(currency)}`;
+  const n = Number(text);
+  return Number.isFinite(n) ? `${n.toLocaleString("en-US", { maximumFractionDigits: 20 })} ${String(currency)}` : null;
+}
+
 function money(amount: unknown, currency: unknown) {
-  if (amount == null || amount === "") return notStated;
-  return <span className="num">{`${String(amount)}${currency ? ` ${String(currency)}` : ""}`}</span>;
+  const s = exactMoney(amount, currency);
+  return s == null ? notStated : <span className="num">{s}</span>;
 }
 
 function PreconditionsTable({ rows, id }: { rows: CommodityPrecondition[]; id: string }) {
@@ -113,11 +135,12 @@ function StepsTable({ rows, id }: { rows: CommodityStep[]; id: string }) {
   const cols: Col<CommodityStep>[] = [
     { key: "step", header: "Step", render: (r) => STEP_LABEL[r.step] ?? r.step },
     { key: "actor", header: "By", render: (r) => (r.actor ? <span className="ref">{r.actor}</span> : notStated) },
-    { key: "recordedAt", header: "Recorded", render: (r) => r.recordedAt || notStated },
-    { key: "brokerStatedAt", header: "Broker's time", render: (r) => r.brokerStatedAt || <span className="muted">—</span> },
+    { key: "recordedAt", header: "Recorded", render: (r) => (r.recordedAt ? fmt.dateTime(r.recordedAt) : notStated) },
+    { key: "brokerStatedAt", header: "Broker's time", render: (r) => (r.brokerStatedAt ? fmt.dateTime(r.brokerStatedAt)
+      : <span className="muted">—</span>) },
     { key: "price", header: "Figures", render: (r) => (r.price != null || r.quantity != null
       ? <span>{[r.quantity != null ? `${r.quantity}${r.unit ? ` ${r.unit}` : ""}` : null,
-        r.price != null ? `${r.price}${r.currency ? ` ${r.currency}` : ""}` : null].filter(Boolean).join(" · ")}</span>
+        r.price != null ? (exactMoney(r.price, r.currency) ?? `${String(r.price)} (currency not stated)`) : null].filter(Boolean).join(" · ")}</span>
       : <span className="muted">—</span>) },
     { key: "evidenceDocumentId", header: "Evidence", render: (r) => (r.evidenceDocumentId != null
       ? <span className="ref" title={r.evidenceSha256 ? `sha256 ${r.evidenceSha256}` : undefined}>{`Document #${r.evidenceDocumentId}`}</span>
@@ -155,7 +178,7 @@ export function CommodityMurabahaPanel({ view, actor, roles, busy, onPurchase, o
             <div className="row">
               <span className="ref">{f.facilityRef}</span>
               <span className="muted">{f.facilityType}</span>
-              {money(f.amount, f.currency)}
+              {facilityMoney(f.amount, f.currency)}
               {latest ? <StatusChip status={latest.status} tone={TRADE_TONE[latest.status] ?? "neutral"}
                 label={TRADE_LABEL[latest.status] ?? latest.status} />
                 : <StatusChip status="NO_TRADE" tone="neutral" label="No trade yet" />}
