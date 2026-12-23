@@ -16,7 +16,7 @@ individuals policy mapping PASSPORT to that domain.
      providers asked once;
   5. the first provider refusing the subject (a 4xx): the chain stops, the second provider is never asked, nothing is
      recorded and the person's ID&V history is unchanged;
-  6. the CPR check through BH_EKYC still answers as shipped (the policy's other mapping untouched);
+  6. the policy's CPR mapping to BH_EKYC is byte-identical (the payload; e2e_individuals drives the CPR check itself);
   7. no clear passport number, date of birth or expiry in any response or trail read.
 On exit both suite providers are unapproved and the individuals policy is restored exactly as found.
 """
@@ -183,11 +183,16 @@ def run(stub, state):
 
     print("\n-- 6. the shipped CPR mapping untouched --")
     cur = (master_get(POLICY, "DEFAULT") or {}).get("payload") or {}
-    check("the CPR mapping is byte-identical to the shipped one",
+    # the policy payload only: no CPR online check is driven here (e2e_individuals covers BH_EKYC end to end)
+    check("the CPR mapping in the policy payload is byte-identical to the shipped one",
           [c for c in cur.get("onlineChecks") or [] if c.get("idType") == "CPR"]
           == [c for c in base.get("onlineChecks") or [] if c.get("idType") == "CPR"], "")
 
     print("\n-- 7. clear values --")
+    # the hub's call rows for the counterparty are swept too, not only the responses (review T4)
+    st, calls = call("GET", f"/counterparty/api/external-data/calls?counterpartyRef={K.q(cp['reference'])}")
+    check("non-vacuity: the hub's call rows for the counterparty are read (the suite's own calls among them)",
+          st == 200 and any(isinstance(r, dict) and r.get("domain") == DOMAIN for r in (calls or [])), f"{st}")
     trail = K.audit("counterparty", "Individual", ref)
     NEW.append(json.dumps(trail, default=str))
     leaked = sorted({v for v in CLEAR if any(v in t for t in NEW)})
@@ -201,7 +206,15 @@ def cleanup(state):
         check(f"cleanup: {code} unapproved and disconnected", st == 200, str(st))
     if state.get("policy_changed") and state.get("policy") is not None:
         st = approve(POLICY, "DEFAULT", state["policy"])[0]
-        check("cleanup: the individuals policy restored as found", st == 200, str(st))
+        now = (master_get(POLICY, "DEFAULT") or {}).get("payload")
+        check("cleanup: the individuals policy restored as found (read back)", st == 200
+              and json.dumps(now, sort_keys=True) == json.dumps(state["policy"], sort_keys=True), str(st))
+    # the master engine has no retire: the suite-only domain and its routing stay under ONE fixed key, and every
+    # provider it routes to is read back unapproved with no endpoint, so nothing can be called through it
+    for code in (state.get("providers") or {}):
+        p = (master_get("EXTERNAL_DATA_PROVIDER", code) or {}).get("payload") or {}
+        check(f"cleanup: {code} reads back unapproved with no endpoint", p.get("approved") is False
+              and not p.get("baseUrl"), json.dumps(p)[:200])
 
 
 def main():

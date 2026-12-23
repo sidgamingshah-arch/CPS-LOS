@@ -32,6 +32,8 @@ async function approve(type, key, payload) {
   const sub = must(await gw("POST", `/config/api/masters/${type}`, { recordKey: key, payload, comment: "individuals_lifecycle_ui" }, MAKER), `submit ${type}`);
   must(await gw("POST", `/config/api/masters/records/${sub.id}/approve`, undefined, CHECKER), `approve ${type}`);
 }
+const canon = (o) => JSON.stringify(o, (k, v) => (v && typeof v === "object" && !Array.isArray(v)
+  ? Object.fromEntries(Object.keys(v).sort().map((x) => [x, v[x]])) : v));
 const rand = (lo, hi) => Math.floor(lo + Math.random() * (hi - lo));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const today = new Date().toISOString().slice(0, 10);
@@ -184,14 +186,33 @@ try {
   check("...given, it is enabled", await regBtn.isEnabled(), "");
   await p2.close();
 
-  console.log("== 6. no clear ID or date of birth ==");
-  const body = await page.locator(".content").innerText();
+  console.log("== 6. no clear ID or date of birth; no raw JSON ==");
+  // the whole document, dialogs and portals included (review T8), not only the content pane
+  const body = await page.locator("body").innerText();
   check("no clear national ID or date of birth on the page", !clear.some((c) => body.includes(c)) && !dobs.some((d) => body.includes(d)), "");
+  const rawJson = await page.evaluate(() => {
+    const out = [];
+    const walk = (n) => {
+      if (n.nodeType === 1 && (n.closest?.("[data-raw-json-editor]") || ["SCRIPT", "STYLE"].includes(n.tagName))) return;
+      if (n.nodeType === 3 && /\{\s*"[^"]+"\s*:|"[A-Za-z_]+"\s*:\s*["{\[\d]/.test(n.textContent ?? "")) out.push(n.textContent.slice(0, 120));
+      for (const c of n.childNodes ?? []) walk(c);
+    };
+    walk(document.body);
+    return out;
+  });
+  check("no raw JSON anywhere on the People tab (outside an Advanced · raw JSON editor)", rawJson.length === 0, rawJson.join(" | "));
 } catch (e) {
   check("the suite ran to completion", false, e?.stack ?? e);
 } finally {
-  if (fpChanged) await approve("FIELD_POLICY", "INDIVIDUAL", fp0).catch((e) => console.log(`  WARN restore field policy: ${e.message}`));
-  if (gateOn) await approve("INDIVIDUAL_IDENTITY_POLICY", "DEFAULT", pol0).catch((e) => console.log(`  WARN restore policy: ${e.message}`));
+  // a failed restore leaves the shared stack changed: it is a FAIL, read back, never a warning (review T6)
+  const restore = async (type, key, payload, label) => {
+    const err = await approve(type, key, payload).then(() => null, (e) => e.message);
+    const now = await gw("GET", `/config/api/masters/${type}/${key}`);
+    check(`cleanup: ${label} restored as found (read back)`, !err && now.status === 200
+      && canon(now.data?.payload) === canon(payload), err ?? `${now.status}`);
+  };
+  if (fpChanged) await restore("FIELD_POLICY", "INDIVIDUAL", fp0, "FIELD_POLICY INDIVIDUAL");
+  if (gateOn) await restore("INDIVIDUAL_IDENTITY_POLICY", "DEFAULT", pol0, "the individuals policy");
   await browser.close();
 }
 console.log(`\nindividuals_lifecycle_ui: ${pass} passed, ${fail} failed`);

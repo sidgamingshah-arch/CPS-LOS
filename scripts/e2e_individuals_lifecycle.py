@@ -202,11 +202,15 @@ def decision(verb, cp, cand, reason, actor="rm.user"):
     return call("POST", f"{IND}/candidates/{verb}", body, actor=actor)
 
 
-def individuals_count():
+def individuals_count(cp_ref):
+    """The individuals row count of the LIVE store, or None. The file must hold this run's counterparty: a stale
+    ./data/counterparty.db of another stack would make the count 'match' whatever the absorb did (review T5)."""
     if not os.path.exists(COUNTERPARTY_DB):
         return None
     conn = sqlite3.connect(f"file:{COUNTERPARTY_DB}?mode=ro", uri=True, timeout=30)
     try:
+        if conn.execute("SELECT count(*) FROM counterparties WHERE reference = ?", (cp_ref,)).fetchone()[0] != 1:
+            return None
         return conn.execute("SELECT count(*) FROM individuals").fetchone()[0]
     finally:
         conn.close()
@@ -416,10 +420,14 @@ def absorption(state):
         _, pr = call("GET", f"{CP}/{cp['id']}/profile", new=False)
         _, g = call("GET", f"{CP}/{cp['id']}/ubo/graph", new=False)
         _, s = call("GET", f"/origination/api/applications/{aref}/structure", new=False)
-        return canon({"profile": {k: (pr or {}).get(k) for k in ("keyPersons", "shareholding")},
+        # the profile's lists sit under "profile" (review T1: read at the top level they were always None)
+        return canon({"profile": {k: ((pr or {}).get("profile") or {}).get(k) for k in ("keyPersons", "shareholding")},
                       "graph": {k: (g or {}).get(k) for k in ("nodes", "edges")},
                       "structure": (s or {}).get("participants"), "master": master_snap(cp)})
     snap0 = snaps()
+    p0 = json.loads(snap0)["profile"] if isinstance(snap0, str) else snap0["profile"]
+    check("non-vacuity: the snapshot holds the profile's key persons and shareholding",
+          bool(p0.get("keyPersons")) and bool(p0.get("shareholding")), json.dumps(p0)[:300])
 
     st, b = candidates(cp, actor=None)
     check("candidates: no X-Actor -> 400", st == 400, str(st))
@@ -453,7 +461,7 @@ def absorption(state):
     refs = {k: register(person(n)) for k, n in (("kp", "Ravi Kumar"), ("kp2", "Sunil Rao"), ("sh", "Meena Kumar"),
                                                  ("un", "Arjun Kumar"), ("dg", "Leela Kumar"))}
     rk = register(person("Kiran Shah"))
-    n0 = individuals_count()
+    n0 = individuals_count(cp["reference"])
 
     st, b = absorb(cp, kp, refs["kp"], "GUARANTOR")
     check("a key person absorbed as GUARANTOR (not allowed for the kind) -> 400", st == 400, f"{st} {msg(b)[:200]}")
@@ -536,11 +544,11 @@ def absorption(state):
     st, b = absorb(cp, kp3, rk, "KEY_PERSON", designation="KEY_MANAGEMENT")
     check("reopened, it absorbs", st == 200 and (b or {}).get("state") == "LINKED", f"{st} {msg(b)[:200]}")
 
-    n1 = individuals_count()
-    if n0 is None:
-        print(f"  SKIP  individuals row count: {COUNTERPARTY_DB} is not reachable; NOT asserted on this run")
-    else:
-        check("no individuals row was created by any absorb (only POST /api/individuals registers)", n1 == n0, f"{n0} -> {n1}")
+    n1 = individuals_count(cp["reference"])
+    # an unreachable or stale store is a FAIL, never a skip: export the stack's HELIX_DATA_DIR to this run (review T5)
+    check("no individuals row was created by any absorb (only POST /api/individuals registers)",
+          n0 is not None and n1 == n0, f"{n0} -> {n1}" if n0 is not None else
+          f"{COUNTERPARTY_DB} is not the live store (absent, or without {cp['reference']}): export the stack's HELIX_DATA_DIR")
     check("the profile's key persons / shareholding, the UBO graph, the counterparty master and the deal structure are"
           " byte-identical", snaps() == snap0, "")
     ev = K.audit("counterparty", "Counterparty", cp["reference"])
@@ -742,10 +750,18 @@ def integrator(state):
         check(f"simulated pre-Theme-P install: {mtype}/{key} without the Theme P items", st == 200, f"{st} {msg(b)[:200]}")
         if st == 200:
             state["procedure_changed"].add((mtype, key))
-    st, b = approve("CODE_VALUE", "COUNTRY", country_add(copy.deepcopy(master_get("CODE_VALUE", "COUNTRY")["payload"]),
-                                                          fresh[("CODE_VALUE", "COUNTRY")]),
-                    maker="config.admin", checker="config.admin")
+    st, sub = call("POST", "/config/api/masters/CODE_VALUE", {"recordKey": "COUNTRY", "payload": country_add(
+        copy.deepcopy(master_get("CODE_VALUE", "COUNTRY")["payload"]), fresh[("CODE_VALUE", "COUNTRY")])},
+        actor="config.admin", new=False)
+    st, b = (call("POST", f"/config/api/masters/records/{sub.get('id')}/approve", actor="config.admin", new=False)
+             if st == 200 else (st, sub))
     check("a procedure step approved by its own maker is refused", st in (403, 409), f"{st} {msg(b)[:200]}")
+    if isinstance(sub, dict) and sub.get("id"):
+        # leave no pending maker-only version in the approval queue (review T7)
+        rst, rb = call("POST", f"/config/api/masters/records/{sub['id']}/reject?comment=suite%20cleanup",
+                       actor="config.checker", new=False)
+        check("...and that pending self-approved version is rejected (nothing left in the queue)", rst == 200,
+              f"{rst} {msg(rb)[:200]}")
     for mtype, key, _, add in steps:
         if (mtype, key) not in fresh:
             continue

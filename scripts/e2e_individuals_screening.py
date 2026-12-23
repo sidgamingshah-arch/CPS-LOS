@@ -134,7 +134,8 @@ def rows_of(ref, cp):
 
 
 def hits_of(cp):
-    st, b = call("GET", f"{CP}/{cp['id']}/screening", new=False)
+    # the hits and call rows are swept for the clear ID and date of birth too (review T4)
+    st, b = call("GET", f"{CP}/{cp['id']}/screening")
     return b if st == 200 and isinstance(b, list) else []
 
 
@@ -151,6 +152,15 @@ def master_snap(cp):
     c = dict(c or {})
     # the sign-off itself writes the KYC status and its stamps; everything else must not move
     for k in ("lastActivityAt", "updatedAt", "kycStatus", "verifiedAt", "verifiedBy", "reKycDueDate"):
+        c.pop(k, None)
+    return canon(c)
+
+
+def master_full(cp):
+    """The whole counterparty master, KYC status and its stamps included (review T3): a screening writes none of it."""
+    _, c = call("GET", f"{CP}/{cp['id']}", new=False)
+    c = dict(c or {})
+    for k in ("lastActivityAt", "updatedAt"):
         c.pop(k, None)
     return canon(c)
 
@@ -180,7 +190,7 @@ def screening_payload(base, **over):
 
 
 def last_call(cp):
-    st, b = call("GET", f"{XD}/calls?counterpartyRef={K.q(cp['reference'])}", new=False)
+    st, b = call("GET", f"{XD}/calls?counterpartyRef={K.q(cp['reference'])}")
     rows = [r for r in (b or []) if isinstance(r, dict) and r.get("domain") == DOMAIN] if st == 200 else []
     return max(rows, key=lambda r: r.get("id") or 0) if rows else {}
 
@@ -237,8 +247,16 @@ def run(stub, state):
     state["policy_changed"] = True
 
     print("\n-- 2. unapproved provider; no role --")
+    full_a0 = master_full(cp_a)
+    # pointed at the stub but NOT approved, so the refusal can only be the approval check (review T2: with no endpoint
+    # the hub refuses on "not connected" with the same code, which would hide a missing approval check)
+    st, _ = approve("EXTERNAL_DATA_PROVIDER", PROVIDER, dict(state["provider"], baseUrl=f"{stub.base}/{PREFIX}",
+                                                             host="127.0.0.1", approved=False))
+    check("the provider pointed at the stub, still unapproved, by maker-checker", st == 200, str(st))
+    state["provider_changed"] = True
     st, b = screen(p1, cp_a)
-    check("the shipped provider unapproved: the hub's refusal passes through (409)", st == 409, f"{st} {msg(b)[:200]}")
+    check("the provider unapproved: the hub's refusal passes through (409), naming the approval",
+          st == 409 and "not approved in the governed registry" in json.dumps(b, default=str), f"{st} {msg(b)[:300]}")
     check("...the stub was never called", len(stub.hits(PREFIX)) == 0, str(len(stub.hits(PREFIX))))
     check("...audited INDIVIDUAL_SCREENING_NOT_PERFORMED, nothing recorded",
           events(p1, "INDIVIDUAL_SCREENING_NOT_PERFORMED") and rows_of(p1, cp_a) == [], "")
@@ -297,6 +315,8 @@ def run(stub, state):
           len(tagged) == 1 and tagged[0].get("disposition") == "OPEN", json.dumps(tagged)[:300])
     check("the person screened first still reads CLEAR (their own pinned record)", state_of(p1, cp_a) == "CLEAR",
           state_of(p1, cp_a))
+    check("every screening so far (refused, clean, repeat, adverse) left the counterparty master byte-identical, its "
+          "KYC status included", master_full(cp_a) == full_a0, "")
     master_before = master_snap(cp_a)
     st, b = call("POST", f"{CP}/{cp_a['id']}/kyc/verify", actor="compliance.officer")
     check("the KYC sign-off is 409 while the person's hit is open", st == 409, f"{st} {msg(b)[:200]}")

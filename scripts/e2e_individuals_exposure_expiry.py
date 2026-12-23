@@ -26,6 +26,7 @@ import json
 import os
 import random
 import sys
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _knowledge_harness as K  # noqa: E402
@@ -173,6 +174,11 @@ def exposure(state):
     b1 = book(cp_b, 3_000_000, "USD")
     e_a1, e_a2, e_b1 = exposure_of(a1), exposure_of(a2), exposure_of(b1)
     ex_before = all_exposures()
+    # limit-service's view of both counterparties, so "exposures and limits byte-identical" holds for both (review T9)
+    def limits_view():
+        return canon({c["reference"]: call("GET", f"/limits/api/limits/view?cif={K.q(c['reference'])}", new=False)
+                      for c in (cp_a, cp_b)})
+    lim_before = limits_view()
     p = register(person("Exposure Guarantor", day(900)))
     link(cp_a, p, "GUARANTOR", applicationRef=a1)
     link(cp_b, p, "KEY_PERSON", designation="DIRECTOR")
@@ -229,6 +235,7 @@ def exposure(state):
     check("every read is audited INDIVIDUAL_EXPOSURE_READ naming the reader", len(ev) >= 2
           and any(e.get("actor") == "credit.officer" for e in ev), json.dumps(ev)[:300])
     check("exposures of record byte-identical after every read", all_exposures() == ex_before, "")
+    check("limit-service's view of both counterparties byte-identical after every read", limits_view() == lim_before, "")
     state["cp_a"] = cp_a
 
 
@@ -343,6 +350,12 @@ def private(state):
         check("portfolio unreadable -> 502 INDIVIDUAL_EXPOSURE_UNAVAILABLE (never an empty exposure)",
               st == 502 and "INDIVIDUAL_EXPOSURE_UNAVAILABLE" in msg(b) and port.faulted >= 1, f"{st} {msg(b)[:300]}")
         port.fail()
+        # reminders ON first, so "nothing recorded" below could fail: the person's ID expires in 5 days (review T9)
+        on = copy.deepcopy(state.get("policy") or {})
+        on["idExpiryReminders"] = {"daysBefore": 30}
+        st, _ = approve(POLICY, "DEFAULT", on)
+        check("reminders ON for the private boot's run (maker-checker)", st == 200, str(st))
+        state["policy_changed"] = True
         cfg.fail(r"/api/masters/INDIVIDUAL_IDENTITY_POLICY")
         st, b = pcall(priv, "POST", "/api/sweeps/individual-id-expiry-sweep/run-now", actor="compliance.officer")
         check("the policy unreadable: the sweep run is FAILED with the reason, nothing recorded",
@@ -352,6 +365,17 @@ def private(state):
         check("...no notice on the private boot", st == 200 and not [x for x in n or [] if
                                                                      str(x.get("eventType")).startswith("INDIVIDUAL_ID_")], "")
         cfg.fail()
+        for _ in range(8):  # a policy read the private boot cached before the switch may still say OFF for a moment
+            pcall(priv, "POST", "/api/sweeps/individual-id-expiry-sweep/run-now", actor="compliance.officer")
+            st, n = pcall(priv, "GET", f"/api/notifications/lifecycle-notices?subjectRef={K.q(ref)}", actor="compliance.officer")
+            if any(str(x.get("eventType")).startswith("INDIVIDUAL_ID_") for x in n or []):
+                break
+            time.sleep(2)
+        check("non-vacuity: the policy readable again, the same run records the person's INDIVIDUAL_ID_EXPIRING",
+              st == 200 and [x.get("eventType") for x in n or [] if str(x.get("eventType")).startswith("INDIVIDUAL_ID_")]
+              == ["INDIVIDUAL_ID_EXPIRING"], json.dumps(n)[:300])
+        st, _ = approve(POLICY, "DEFAULT", state.get("policy") or {})
+        check("reminders OFF again", st == 200, str(st))
     finally:
         priv.stop()
         cfg.stop()
