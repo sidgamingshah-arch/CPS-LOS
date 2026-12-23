@@ -132,7 +132,7 @@ def test_only_finished_runs_contribute_a_draft_time():
 
 
 def test_a_partial_run_counts_as_a_memo():
-    """The format is 26 sections; a partial run still produces a memo, with the
+    """The format is 28 sections; a partial run still produces a memo, with the
     sections that failed named in its data-gap trailer. Counting it as a failure
     understates what the bank has produced."""
     out = summarise([_run(status="partial")], scope="all")

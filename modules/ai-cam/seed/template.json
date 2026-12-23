@@ -401,6 +401,32 @@
     },
     {
       "order": 26,
+      "section_code": "p2_assessed_limits",
+      "part": "PART II: CREDIT ASSESSMENT AND DUE DILIGENCE",
+      "mandatory": false,
+      "include_if_doctype": null,
+      "length_guidance": "",
+      "fixed_format": false,
+      "depends_on": [],
+      "depends_on_all": false,
+      "subject": "transaction",
+      "commentary": "combined"
+    },
+    {
+      "order": 27,
+      "section_code": "p2_prior_conditions",
+      "part": "PART II: CREDIT ASSESSMENT AND DUE DILIGENCE",
+      "mandatory": false,
+      "include_if_doctype": null,
+      "length_guidance": "",
+      "fixed_format": false,
+      "depends_on": [],
+      "depends_on_all": false,
+      "subject": "transaction",
+      "commentary": "combined"
+    },
+    {
+      "order": 28,
       "section_code": "p3_attachments",
       "part": "PART III: REFERENCE AND SUPPORTING MATERIALS",
       "mandatory": true,

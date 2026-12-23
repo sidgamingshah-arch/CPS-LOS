@@ -54,6 +54,12 @@ public class AiCamSectionMap {
         // (each account's latest-period governed metrics, verbatim; "not stated" with the reason when the core-banking
         // system has delivered nothing). No model drafts it.
         fig("p2_account_conduct", "cps.account_conduct");
+        // U1 lane b (renewal pack): the module's assessed-limits and prior-conditions sections are CPS's render of
+        // the facility assessment of record and of the prior deal's registers. No model drafts either. A module
+        // store installed before these two sections existed keeps its 26-section template, so neither code appears
+        // in its plan (nothing is skipped for them, and the CPS-only sections still render).
+        fig("p2_assessed_limits", "cps.assessment");
+        fig("p2_prior_conditions", "cps.prior_conditions");
         for (String c : List.of("p1_proposal_request", "p1_relationship_strategy", "p1_credit_summary",
                 "p1_security_collateral_summary", "p1_material_exceptions", "p2_transaction_summary",
                 "p2_group_strategy", "p2_esg_assessment")) {

@@ -31,7 +31,7 @@ from .worker import POLICY_STATUSES, RAC_STATUSES
 NOT_STATED = "__not_stated__"
 
 # Which run statuses count as "the memo got drafted". `partial` does: the format
-# is 26 sections and a partial run still produces a memo, with the sections that
+# is 28 sections and a partial run still produces a memo, with the sections that
 # failed named in its data-gap trailer. Counting it as a failure would understate
 # what the bank has actually produced.
 DRAFTED = ("complete", "partial")
