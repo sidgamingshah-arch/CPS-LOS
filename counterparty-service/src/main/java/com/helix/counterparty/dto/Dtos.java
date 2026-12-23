@@ -43,7 +43,10 @@ public final class Dtos {
             // Config-defined risk flags BEYOND the six typed booleans above (RISK_FLAG master keys
             // -> boolean). Optional/nullable; lets a newly-authored catalogue flag be captured
             // without a schema change. The six known keys still ride the typed booleans.
-            Map<String, Object> extraRiskFlags) {
+            Map<String, Object> extraRiskFlags,
+            // Org hierarchy I (U1): the counterparty's home branch, an ACTIVE BRANCH-level ORG_UNIT code (optional;
+            // else 400). Governed through FIELD_POLICY COUNTERPARTY_ONBOARDING; nothing reads it in U1.
+            String homeBranchCode) {
     }
 
     /** A named-human rationale recorded against a screening hit when no LLM drafted one. */

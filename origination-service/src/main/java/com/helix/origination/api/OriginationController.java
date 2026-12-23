@@ -123,7 +123,19 @@ public class OriginationController {
                                   @RequestHeader(value = "X-Actor", defaultValue = "rm.user") String actor) {
         // First-line gate: a second/third-line actor (e.g. COMPLIANCE) may not originate a deal.
         roles.requireRecognised(actor, com.helix.common.rbac.ProtectedAction.ORIGINATE);
+        // Org hierarchy I (U1): a stated branch must be an ACTIVE BRANCH-level ORG_UNIT (400; 502 when config is down).
+        branches.requireBranch(req.branchCode());
         return origination.create(req, actor);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.helix.origination.service.ApplicationBranchService branches;
+
+    /** Org hierarchy I (U1): reassign the deal's branch — a person holding org-branch-reassign, with a reason. */
+    @PostMapping("/{ref}/branch")
+    public Map<String, Object> reassignBranch(@PathVariable String ref, @RequestBody(required = false) Map<String, Object> body,
+                                              @RequestHeader(value = "X-Actor", required = false) String actor) {
+        return branches.reassign(ref, body, actor);
     }
 
     @GetMapping

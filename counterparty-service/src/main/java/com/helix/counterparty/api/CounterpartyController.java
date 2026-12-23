@@ -138,7 +138,20 @@ public class CounterpartyController {
     public Counterparty create(@Valid @RequestBody CreateCounterpartyRequest req,
                                @RequestHeader(value = "X-Actor", defaultValue = "rm.user") String actor) {
         enforceForm("COUNTERPARTY_ONBOARDING", req);   // the form's FIELD_POLICY, before anything is written
+        // Org hierarchy I (U1): a stated home branch must be an ACTIVE BRANCH-level ORG_UNIT (400; 502 when config is down).
+        homeBranches.requireBranch(req.homeBranchCode());
         return counterparties.create(req, actor);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.helix.counterparty.service.HomeBranchService homeBranches;
+
+    /** Org hierarchy I (U1): reassign the home branch — a person holding org-branch-reassign, with a reason. */
+    @PostMapping("/{id}/home-branch")
+    public Map<String, Object> reassignHomeBranch(@PathVariable Long id,
+                                                  @RequestBody(required = false) Map<String, Object> body,
+                                                  @RequestHeader(value = "X-Actor", required = false) String actor) {
+        return homeBranches.reassign(id, body, actor);
     }
 
     /**

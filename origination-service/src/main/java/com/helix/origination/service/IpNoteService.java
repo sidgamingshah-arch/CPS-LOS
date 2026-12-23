@@ -263,7 +263,7 @@ public class IpNoteService {
                 n.getCounterpartyId(), n.getCounterpartyRef(), n.getCounterpartyName(),
                 n.getJurisdiction(), n.getSegment(), n.getFacilityType(),
                 n.getProposedAmount(), n.getCurrency(), n.getTenorMonths(), n.getPurpose(),
-                str(p, "collateralType", null), dbl(p, "collateralValue", 0d), bool(p, "secured", false), null, null);
+                str(p, "collateralType", null), dbl(p, "collateralValue", 0d), bool(p, "secured", false), null, null, null);
         // Reuse the existing application-creation path (audits APPLICATION_CREATED, mirrors workflow).
         LoanApplication app = origination.create(car, actor);
         app.setIpNoteRef(n.getIpNoteRef());
