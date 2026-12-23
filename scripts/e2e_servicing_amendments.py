@@ -21,7 +21,9 @@ amendments — e2e through the gateway.
   5. Routing: the SETTLEMENT's routed exposure, DoA pack version, matrix currency and FX snapshot equal those of a
      TENOR_EXTENSION proposed (then rejected) on the same facility a moment before, its FACILITY_AMENDMENT_PROPOSED
      event carries the same detail keys, and its authority is never below the tenor extension's or the concession's own.
-     On this single-currency deal both pin NO FX snapshot (stated, not compared as equal).
+     On this single-currency deal both pin NO FX snapshot (stated, not compared as equal). The proposer's name
+     upper-cased (its own directory record, holding CREDIT_HEAD) can neither approve nor reject a TENOR_EXTENSION it
+     proposed (403, segregation of duties); the amendment stays PROPOSED.
   5b. A multi-currency deal (an INR term loan and a USD facility, on the INR DOA matrix): a TENOR_EXTENSION probe pins
      limit-service's FX snapshot with both legs at the governed rates and routes on the converted deal total; a
      DEFERRAL on the INR facility pins the SAME snapshot and routes identically; a SETTLEMENT on the USD facility (a USD
@@ -56,6 +58,7 @@ amendments — e2e through the gateway.
  10. e2e_amendment and e2e_collections stay green, unchanged (they run in the regression beside this suite).
 """
 import copy
+import time
 import uuid
 from datetime import date, timedelta
 from decimal import Decimal
@@ -337,6 +340,32 @@ try:
     te = S.must(st, te, "probe TENOR_EXTENSION")
     S.must(*call("POST", f"/decision/api/amendments/{te['id']}/reject", {"reason": "probe"}, actor="credit.officer"),
            "reject the probe")
+    # Integration review a-r2-6: the proposer's name in another letter case is the same person. AMK (RM) proposes; its
+    # upper-case twin is its own directory record holding CREDIT_HEAD, so only the comparison can refuse the twin.
+    AMK = "amd.maker." + uuid.uuid4().hex[:6]
+    for key, held in ((AMK, ["RM"]), (AMK.upper(), ["CREDIT_HEAD"])):
+        st, rec = call("POST", "/config/api/masters/ACTOR_ROLE", {"recordKey": key, "payload": {
+            "displayName": "Amendment maker (" + key + ")", "roles": held}}, actor="config.admin")
+        rec = S.must(st, rec, f"register {key}")
+        S.must(*call("POST", f"/config/api/masters/records/{rec['id']}/approve", actor="config.checker"),
+               f"approve {key}")
+    st, tc = None, None
+    for _ in range(20):          # the maker's record arrives within decision-service's directory refresh
+        st, tc = call("POST", f"/decision/api/amendments/{X['ref']}/propose",
+                      {"facilityRef": X["fref"], "newTenorMonths": 72, "reason": "letter-case probe"}, actor=AMK)
+        if st == 200:
+            break
+        time.sleep(3)
+    tc = S.must(st, tc, "the maker proposes a TENOR_EXTENSION")
+    time.sleep(3)                # ... and the twin's, so that only the proposer comparison stands between it and a decision
+    for verb, body in (("approve", {"comment": "letter-case probe"}), ("reject", {"reason": "letter-case probe"})):
+        st, b = call("POST", f"/decision/api/amendments/{tc['id']}/{verb}", body, actor=AMK.upper())
+        S.check(f"the proposer upper-cased cannot {verb} it (403, segregation of duties)", st == 403
+                and "different from the proposer" in msg(b), (st, b))
+    S.check("... and the amendment stays PROPOSED",
+            next(x for x in amendments_of(X) if x["id"] == tc["id"])["status"] == "PROPOSED")
+    S.must(*call("POST", f"/decision/api/amendments/{tc['id']}/reject", {"reason": "letter-case probe"},
+                 actor="credit.officer"), "reject the letter-case probe")
     waive = {"ACCRUED_INTEREST": float(accrued), "PREPAYMENT_FEE": float(fee)}
     st, sa = propose(X, {"quoteId": qx["id"], "waive": waive})
     sa = S.must(st, sa, "propose SETTLEMENT")
