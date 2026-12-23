@@ -22,7 +22,9 @@ Runs on a PRIVATE stack (scripts/_islamic_fixture.py over _ai_safety_harness.Sta
     and a request without the parameter (and the all-domains read) do not; an unscoped domain is byte-identical;
   - an Islamic FACILITY_TYPE value (literal or alias) without jurisdictions is 400 ISLAMIC_TYPE_UNSCOPED, at submit and
     at approve; a malformed jurisdictions list is 400 on any domain;
-  - a channel's intake of an Islamic type is refused (the unscoped reader never sees a scoped value);
+  - a channel's intake of an Islamic type is refused (the unscoped reader never sees a scoped value); an authored
+    FACILITY_TYPE list the unscoped read withholds every value of (planted) refuses every type, and with no list
+    authored (planted) an Islamic type is refused explicitly;
   - an alias of an Islamic contract over a FACILITY_TYPE value approved unscoped before it is 400 ISLAMIC_TYPE_UNSCOPED,
     at submit and at approve; with such an alias in force anyway (planted), the unscoped readers (the code-value read
     and a channel's intake) skip the value.
@@ -270,6 +272,45 @@ def run():
         _, back, _ = codes("FACILITY_TYPE")
         check(f"[T1c] ...the registry restored, {ALIAS3} is a plain unscoped value again", ALIAS3 in back, str(back))
         master("CODE_VALUE", "FACILITY_TYPE", cv_now)
+
+        print("\n-- [T1c] an authored FACILITY_TYPE list a channel may take nothing from (review e-r2-3) --")
+        st_cv, cv_rec = g("GET", "/config/api/masters/CODE_VALUE/FACILITY_TYPE", actor=None)
+        cv_live = copy.deepcopy((cv_rec or {}).get("payload") or {})
+        _, before_plant, _ = codes("FACILITY_TYPE")
+
+        def channel_intake(tag, ftype):
+            e = copy.deepcopy(env)
+            e["idempotencyKey"] = f"ISL-{tag}-{F.SUF}"
+            e["payload"]["customer"]["legalName"] = f"Channel {tag} {F.SUF} W.L.L."
+            e["payload"]["facilityType"] = ftype
+            return H.call(stack.url("origination"), "POST", "/api/intake/applications", e, actor=CHANNEL_CLIENT)
+
+        # PLANTED past the validator (an unscoped Islamic value is ISLAMIC_TYPE_UNSCOPED at submit and approve): a list
+        # holding only MURABAHA, unscoped, which the unscoped read withholds; then a record with no values list at all.
+        only_islamic = dict(copy.deepcopy(cv_live), values=[{"code": "MURABAHA", "label": "Murabaha"}])
+        set_master_payload(cv_rec["id"], only_islamic)
+        _, withheld_all, _ = codes("FACILITY_TYPE")
+        st_t, b_t = channel_intake("EmptyConv", "TERM_LOAN")
+        st_m, b_m = channel_intake("EmptyIsl", "MURABAHA")
+        no_list = {k: v for k, v in copy.deepcopy(cv_live).items() if k != "values"}
+        set_master_payload(cv_rec["id"], no_list)
+        st_n, b_n = channel_intake("NoListIsl", "MURABAHA")
+        set_master_payload(cv_rec["id"], cv_live)
+        check("[T1c] setup: the FACILITY_TYPE record could be read for the plant, and the planted list offers an "
+              "unscoped reader nothing", st_cv == 200 and bool(cv_live.get("values")) and withheld_all == [],
+              f"{st_cv} {withheld_all}")
+        check("[T1c] an authored list withheld to nothing is not 'no list': a channel's intake of a conventional type "
+              "(TERM_LOAN) is refused, 400 naming the list (review e-r2-3)",
+              st_t == 400 and "TERM_LOAN" in msg(b_t) and "FACILITY_TYPE" in msg(b_t)
+              and "none of them" in msg(b_t), f"{st_t} {msg(b_t)[:300]}")
+        check("[T1c] ...and of the withheld MURABAHA itself (400)",
+              st_m == 400 and "MURABAHA" in msg(b_m) and "FACILITY_TYPE" in msg(b_m), f"{st_m} {msg(b_m)[:300]}")
+        check("[T1c] with NO FACILITY_TYPE list authored (planted), a channel's intake of an Islamic type is still "
+              "refused explicitly: 400, an Islamic contract (review e-r2-3)",
+              st_n == 400 and "MURABAHA" in msg(b_n) and "Islamic contract" in msg(b_n), f"{st_n} {msg(b_n)[:300]}")
+        _, restored, _ = codes("FACILITY_TYPE")
+        check("[T1c] ...the FACILITY_TYPE record restored, the unscoped read is the list it was",
+              bool(before_plant) and restored == before_plant, f"{before_plant} / {restored}")
 
         print("\n-- [T1b] config-service stopped (the last section) --")
         lit = F.islamic_deal("VocabLiteral")
