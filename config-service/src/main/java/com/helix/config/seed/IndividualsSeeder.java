@@ -109,9 +109,12 @@ public class IndividualsSeeder implements CommandLineRunner {
         Map<String, Object> fresh = new LinkedHashMap<>();
         fresh.put("servedFromRecord", false);
         p.put("freshness", fresh);
+        // asked only through the individuals screening door, never the counterparty's external-data doors (d-privacy-2)
+        p.put("personScreening", true);
         p.put("illustrative", true);
         p.put("note", "Theme P: a person (UBO, guarantor, key person) screened by name and nationality; the hits land OPEN "
-                + "on the counterparty through the existing screening connector. No date of birth is sent.");
+                + "on the counterparty through the existing screening connector. No date of birth is sent. Asked only "
+                + "through POST /counterparty/api/individuals/{ref}/screening.");
         String why = ExternalDataDomains.validate("SHIPPED_CHECK", p);
         if (why != null) throw new IllegalStateException("shipped domain " + PERSON_SCREENING + " fails its own payload gate: " + why);
         return p;

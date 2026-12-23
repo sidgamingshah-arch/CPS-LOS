@@ -27,6 +27,12 @@ public class IndividualScreening {
     public static final String LANDED = "LANDED";
     /** The provider repeated the person's own current record on this counterparty: a fresh screening date, no new hits. */
     public static final String REPEATED_CURRENT = "REPEATED_CURRENT";
+    /**
+     * The provider repeated the CURRENT record of (counterparty, domain) that no person's screening pins, landed on this
+     * person's masked subject by an earlier screening that was then refused (e.g. STALE): attributed to this screening,
+     * its hits as they stand (review d-correctness-3).
+     */
+    public static final String ADOPTED_CURRENT = "ADOPTED_CURRENT";
 
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)

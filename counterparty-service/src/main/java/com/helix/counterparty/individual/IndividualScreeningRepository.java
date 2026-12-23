@@ -9,4 +9,7 @@ public interface IndividualScreeningRepository extends JpaRepository<IndividualS
     List<IndividualScreening> findByIndividualIdAndCounterpartyIdOrderByIdDesc(Long individualId, Long counterpartyId);
 
     List<IndividualScreening> findByIndividualIdOrderByIdDesc(Long individualId);
+
+    /** Whether any person's screening pins the hub record (an orphan is adopted only when none does). */
+    boolean existsByHubRecordId(Long hubRecordId);
 }
