@@ -21,7 +21,9 @@ import java.util.regex.Pattern;
  *   <li>a record key that differs from the host (one record per host, so a history reads per host);</li>
  *   <li>no channel, or a channel other than {@code LLM} / {@code OCR} / {@code SCAN} (E1: an HTTP malware
  *       scanner that receives a stored document's bytes) / {@code DATA} (D3: an external data provider of the
- *       connector hub, which must ALSO be approved in {@code EXTERNAL_DATA_PROVIDER});</li>
+ *       connector hub, which must ALSO be approved in {@code EXTERNAL_DATA_PROVIDER}) / {@code CBS} (Theme Q: the
+ *       core banking system that receives the bank's export batches, which must ALSO be an approved, enabled
+ *       {@code CBS_ENDPOINT}; a DATA approval never opens CBS, nor the reverse);</li>
  *   <li>no {@code purpose} (why this endpoint is approved — the checker approves a reason, not a string).</li>
  * </ul>
  * A no-op for every other master type.
@@ -60,12 +62,12 @@ public class LlmEgressAllowlistValidator {
         }
         Object ch = p.get("channels");
         if (!(ch instanceof Collection<?> channels) || channels.isEmpty()) {
-            throw bad(recordKey, "payload.channels is required: a list of LLM, OCR, SCAN and / or DATA");
+            throw bad(recordKey, "payload.channels is required: a list of " + com.helix.common.web.HumanText.list(List.of(LlmEgressPolicy.Channel.values())));
         }
         for (Object c : channels) {
             String s = c == null ? "" : String.valueOf(c).trim().toUpperCase(Locale.ROOT);
-            if (!List.of("LLM", "OCR", "SCAN", "DATA").contains(s)) {
-                throw bad(recordKey, "channel '" + c + "' is not one of LLM, OCR, SCAN, DATA");
+            if (java.util.Arrays.stream(LlmEgressPolicy.Channel.values()).noneMatch(x -> x.name().equals(s))) {
+                throw bad(recordKey, "channel '" + c + "' is not one of " + com.helix.common.web.HumanText.list(List.of(LlmEgressPolicy.Channel.values())));
             }
         }
         Object purpose = p.get("purpose");

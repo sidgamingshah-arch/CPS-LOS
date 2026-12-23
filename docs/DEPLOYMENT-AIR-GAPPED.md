@@ -19,6 +19,7 @@ Every path that could leave the bank, its shipped default, and what an air-gappe
 | OCR (`helix.ocr.provider`) | `none` | `none`, `tesseract` (local binary), or `http` to an internal OCR host on `HELIX_OCR_EGRESS_ALLOWED_HOSTS` | `EGRESS_OCR`, `OCR` |
 | Malware scan (`helix.dms.scan.provider`) | `builtin` (EICAR / executable check, in process) | `builtin`, `command` (local scanner), or `http` to an internal scanner on `HELIX_SCAN_EGRESS_ALLOWED_HOSTS` | `EGRESS_SCAN`, `SCAN` |
 | External data connectors (D3) | providers shipped NOT approved; `HELIX_DATA_EGRESS_ALLOWED_HOSTS` loopback | keep unapproved, or approve only an internal relay | `EGRESS_DATA`, `LIVE_EXTERNAL_DATA_PROVIDER` |
+| Core-banking write-back (Theme Q) | no `CBS_ENDPOINT` record shipped (delivery OFF); `HELIX_CBS_EGRESS_ALLOWED_HOSTS` loopback; the CBS channel is separate from DATA | approve the CBS's internal relay as an enabled `CBS_ENDPOINT` AND put its exact host on the CBS channel (two keys, each maker-checker) | `EGRESS_CBS`, `LIVE_CBS_ENDPOINT` |
 | Source-system connectors (CRM, bureau, registry, market data, rating agency, inbound mail) | every base-url empty | empty, or internal hosts | `CONNECTORS` |
 | Document store | filesystem | filesystem, or an internal S3-compatible endpoint | `CONNECTORS` |
 | Identity provider | `helix.security.mode=none` (demo) | the bank's internal OIDC issuer / LDAP | `CONNECTORS` |

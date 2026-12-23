@@ -51,11 +51,14 @@ public class DownstreamFeedClient {
 
     private final RestClient decision;
     private final RestClient limit;
+    private final RestClient origination;
 
     public DownstreamFeedClient(@Value("${helix.decision-service.base-url}") String decisionUrl,
-                                @Value("${helix.limit-service.base-url}") String limitUrl) {
+                                @Value("${helix.limit-service.base-url}") String limitUrl,
+                                @Value("${helix.origination-service.base-url}") String originationUrl) {
         this.decision = timed("portfolio.feed.decision", decisionUrl);
         this.limit = timed("portfolio.feed.limit", limitUrl);
+        this.origination = timed("portfolio.feed.origination", originationUrl);
     }
 
     private static RestClient timed(String name, String baseUrl) {
@@ -92,7 +95,51 @@ public class DownstreamFeedClient {
                             String expiryDate) {
     }
 
+    /**
+     * origination-service {@code Collateral} — the fields the COLLATERAL feed quotes, in origination's own types. The
+     * free-text fields (description, owner, location, insurer, counterparty name) are deliberately not bound here at
+     * all, so they can never reach a batch. Dates stay origination's ISO text.
+     */
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record CollateralOfRecord(Long id, Long facilityId, String collateralType, String currency,
+                                     double marketValue, String valuationDate, String valuationSource, double haircut,
+                                     String perfectionStatus, String perfectionDate, Integer chargeRanking,
+                                     String priorChargeStatus, String registryAssetId, String instrumentRef,
+                                     Double instrumentQuantity, String insurancePolicyRef, String insuranceExpiry) {
+    }
+
+    /** origination-service {@code ProposedFacility} — only its id and reference (the facility lookup). */
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record FacilityRef(Long id, String reference) {
+    }
+
     // ------------------------------------------------------------------ reads
+
+    /**
+     * The deal's collaterals, origination's own read. Unlike the proposal / decision reads a 404 is NOT a skip: a
+     * booked exposure whose application origination cannot find is a book / origination divergence, so the COLLATERAL
+     * feed fails loud (502 naming the path) rather than ship a register missing that deal's security.
+     */
+    public List<CollateralOfRecord> collaterals(String applicationRef) {
+        try {
+            CollateralOfRecord[] arr = origination.get().uri("/api/applications/{ref}/collaterals", applicationRef)
+                    .retrieve().body(CollateralOfRecord[].class);
+            return arr == null ? List.of() : List.of(arr);
+        } catch (Exception e) {
+            throw unavailable("origination-service", "/api/applications/" + applicationRef + "/collaterals", e);
+        }
+    }
+
+    /** The deal's proposed facilities (id and reference only), origination's own read; fails loud like collaterals. */
+    public List<FacilityRef> facilities(String applicationRef) {
+        try {
+            FacilityRef[] arr = origination.get().uri("/api/applications/{ref}/facilities", applicationRef)
+                    .retrieve().body(FacilityRef[].class);
+            return arr == null ? List.of() : List.of(arr);
+        } catch (Exception e) {
+            throw unavailable("origination-service", "/api/applications/" + applicationRef + "/facilities", e);
+        }
+    }
 
     /** The latest credit proposal of record, or {@code null} when none has been generated (404). */
     public ProposalOfRecord proposal(String applicationRef) {

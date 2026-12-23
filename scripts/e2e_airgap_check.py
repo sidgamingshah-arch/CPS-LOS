@@ -71,7 +71,7 @@ def main():
           rc == 0 and out.get("failed") == 0 and len(out.get("checks") or []) >= 15, json.dumps(out)[:300])
     ids = {c["check"] for c in out.get("checks") or []}
     check("...the report names the egress, model, OCR, scan, connector, module and telemetry checks",
-          {"EGRESS_LLM", "EGRESS_OCR", "EGRESS_SCAN", "EGRESS_DATA", "LLM_BASE_URL", "OCR", "SCAN", "CONNECTORS",
+          {"EGRESS_LLM", "EGRESS_OCR", "EGRESS_SCAN", "EGRESS_DATA", "EGRESS_CBS", "LLM_BASE_URL", "OCR", "SCAN", "CONNECTORS",
            "MODULE_AICAM", "MODULE_FINEXTRACT", "MODULE_AUTOSCORING", "TELEMETRY_ENV", "TELEMETRY_BUILD",
            "TELEMETRY_FRONTEND", "TELEMETRY_ACTUATOR", "FONTS"} <= ids, str(sorted(ids)))
 
@@ -80,6 +80,7 @@ def main():
         ({"HELIX_LLM_EGRESS_ALLOWED_HOSTS": "localhost,api.vendor.example"}, set(), "EGRESS_LLM"),
         ({"HELIX_OCR_EGRESS_ALLOWED_HOSTS": "127.0.0.1,ocr.cloud.example"}, set(), "EGRESS_OCR"),
         ({"HELIX_DATA_EGRESS_ALLOWED_HOSTS": "bureau.example.com"}, set(), "EGRESS_DATA"),
+        ({"HELIX_CBS_EGRESS_ALLOWED_HOSTS": "cbs.vendor.example"}, set(), "EGRESS_CBS"),
         ({"HELIX_LLM_PROVIDER": "openai"}, set(), "LLM_BASE_URL"),
         ({"HELIX_LLM_PROVIDER": "openai", "HELIX_LLM_BASE_URL": "http://llm.bank.internal:8000/v1"},
          {"llm.bank.internal"}, "LLM_BASE_URL"),

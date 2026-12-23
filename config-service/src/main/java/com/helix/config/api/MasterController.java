@@ -149,6 +149,7 @@ public class MasterController {
         // API_CLIENT (a client's owner, route scopes, rate tier and expiry; never a secret).
         if (security != null) security.validate(masterType, recordKey, payload);
         com.helix.common.ingest.ChannelIntakePolicy.validate(masterType, recordKey, payload);
+        com.helix.common.export.CbsEndpointPolicy.validate(masterType, recordKey, payload);
     }
 
     @GetMapping("/{type}")

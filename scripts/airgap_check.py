@@ -3,7 +3,7 @@
 Air-gapped deployment self-check (G2, docs/DEPLOYMENT-AIR-GAPPED.md). Reports, check by check, whether a deployment's
 configuration lets anything leave the bank's network:
 
-  EGRESS_*        every boot egress allow-list (LLM / OCR / SCAN / DATA) names only loopback or a declared internal host
+  EGRESS_*        every boot egress allow-list (LLM / OCR / SCAN / DATA / CBS) names only loopback or a declared internal host
   LLM_BASE_URL    the model is `none`, or an OpenAI-compatible server on an internal host that IS on the LLM allow-list
                   (a provider with no base-url would use the vendor's public endpoint)
   OCR / SCAN      an `http` OCR or malware-scan provider points at an internal host on its channel's list
@@ -137,7 +137,8 @@ def toml_section(path, section):
 
 def check_egress(env, internal, rep):
     for var, chan in (("HELIX_LLM_EGRESS_ALLOWED_HOSTS", "LLM"), ("HELIX_OCR_EGRESS_ALLOWED_HOSTS", "OCR"),
-                      ("HELIX_SCAN_EGRESS_ALLOWED_HOSTS", "SCAN"), ("HELIX_DATA_EGRESS_ALLOWED_HOSTS", "DATA")):
+                      ("HELIX_SCAN_EGRESS_ALLOWED_HOSTS", "SCAN"), ("HELIX_DATA_EGRESS_ALLOWED_HOSTS", "DATA"),
+                      ("HELIX_CBS_EGRESS_ALLOWED_HOSTS", "CBS")):
         listed = hosts(env.get(var, LOOPBACK_DEFAULT))
         outside = [h for h in listed if not is_loopback(h) and h not in internal]
         if outside:
@@ -149,7 +150,8 @@ def check_egress(env, internal, rep):
                     ", ".join(listed))
     return {chan: set(hosts(env.get(var, LOOPBACK_DEFAULT))) for var, chan in
             (("HELIX_LLM_EGRESS_ALLOWED_HOSTS", "LLM"), ("HELIX_OCR_EGRESS_ALLOWED_HOSTS", "OCR"),
-             ("HELIX_SCAN_EGRESS_ALLOWED_HOSTS", "SCAN"), ("HELIX_DATA_EGRESS_ALLOWED_HOSTS", "DATA"))}
+             ("HELIX_SCAN_EGRESS_ALLOWED_HOSTS", "SCAN"), ("HELIX_DATA_EGRESS_ALLOWED_HOSTS", "DATA"),
+             ("HELIX_CBS_EGRESS_ALLOWED_HOSTS", "CBS"))}
 
 
 def check_llm(env, internal, lists, rep):
@@ -457,7 +459,7 @@ def check_live(stack, internal, rep):
                     problems.append(f"{chan} allow-list: {hx}")
         rep.add(f"LIVE_{s.upper()}", "FAIL" if problems else "PASS",
                 f"{s}-service: lane {(eff or {}).get('lane')}, provider {(eff or {}).get('provider')}", "; ".join(problems))
-    for mtype, field in (("LLM_EGRESS_ALLOWLIST", "host"), ("EXTERNAL_DATA_PROVIDER", "host")):
+    for mtype, field in (("LLM_EGRESS_ALLOWLIST", "host"), ("EXTERNAL_DATA_PROVIDER", "host"), ("CBS_ENDPOINT", "host")):
         try:
             recs = get_json(f"{base}/config/api/masters/{mtype}")
         except Exception as e:  # noqa: BLE001
@@ -467,6 +469,8 @@ def check_live(stack, internal, rep):
         for r in recs or []:
             p = (r or {}).get("payload") or {}
             if p.get("active") is False or (mtype == "EXTERNAL_DATA_PROVIDER" and not p.get("approved")):
+                continue
+            if mtype == "CBS_ENDPOINT" and p.get("enabled") is False:
                 continue
             hx = str(p.get(field) or host_of(p.get("endpoint")) or "").lower()
             if hx and not is_loopback(hx) and hx not in internal:
