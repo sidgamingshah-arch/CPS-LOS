@@ -318,9 +318,19 @@ public class FacilityAmendmentService {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private ServicingAmendmentService servicing;   // Theme Q: closure guard + servicing amendment types
 
+    /** Theme T2: the commodity purchase's own lock, which an amendment approval takes first (review e-correctness-2). */
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.helix.common.db.KeyedLock keyedLock;
+
     @Transactional
     public FacilityAmendment approve(Long id, String comment, String actor) {
         FacilityAmendment a = get(id);
+        // Theme T2 (review e-correctness-2): an approval and a Murabaha's commodity purchase on the same facility are
+        // serialised on the purchase's lock, taken before anything here reads the trades: the purchase that commits
+        // first is seen by the approval's live-trade re-check, and an approval that commits first is seen by the
+        // purchase (a pending amendment, a moved amount). A facility no purchase can hold never contends for it.
+        keyedLock.lock(com.helix.decision.commodity.CommodityMurabahaService.LOCK,
+                a.getApplicationReference() + "|" + a.getFacilityRef());
         if (!"PROPOSED".equals(a.getStatus())) {
             throw ApiException.conflict("Amendment is " + a.getStatus());
         }

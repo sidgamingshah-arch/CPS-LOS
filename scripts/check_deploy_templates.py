@@ -51,7 +51,7 @@ SECRET_SHAPE_ALLOWED = {"HELIX_DMS_S3_KEY_PREFIX": "a path prefix, not a key",
                         "HELIX_DMS_S3_CREDENTIALS": "the credential SOURCE (static | task-role), not a credential"}
 S5_TEST_SWITCHES = ["HELIX_LLM_CASSETTE_ENABLED", "HELIX_ORIGINATION_STATUS_PATCH_MODE",
                     "HELIX_AUTO_DECISION_CONTROL_TEST_FAULT_ENABLED", "HELIX_SHARIA_OPINION_TEST_PAUSE_ENABLED",
-                    "HELIX_AUTH_ALLOW_DEV_SECRET", "HELIX_ALLOW_DEV_KEY"]
+                    "HELIX_COMMODITY_PURCHASE_TEST_PAUSE_ENABLED", "HELIX_AUTH_ALLOW_DEV_SECRET", "HELIX_ALLOW_DEV_KEY"]
 TLS_POLICIES = {"ELBSecurityPolicy-TLS13-1-2-2021-06", "ELBSecurityPolicy-TLS13-1-2-Res-2021-06",
                 "ELBSecurityPolicy-TLS13-1-3-2021-06", "ELBSecurityPolicy-TLS-1-2-2017-01",
                 "ELBSecurityPolicy-TLS-1-2-Ext-2018-06", "ELBSecurityPolicy-FS-1-2-Res-2020-10"}

@@ -64,12 +64,18 @@ import java.util.UUID;
  *       (strict classification), under an APPROVE / CONDITIONAL_APPROVE decision of record, an APPROVED Sharia verdict
  *       and a COMPLETED CAD checklist, one open trade per facility. The amount is the facility amount of record. The
  *       order is recorded (PURCHASE_ORDERED) and committed, THEN sent to the broker outside any transaction, then the
- *       answer is recorded (ORDER_ACCEPTED / ORDER_REJECTED; SEND_FAILED when it could not be sent — re-send).</li>
+ *       answer is stored in the DMS (E1; a quarantined answer is not read: SEND_FAILED) and recorded (ORDER_ACCEPTED /
+ *       ORDER_REJECTED; SEND_FAILED when it could not be sent — re-send). An answer arriving after the trade moved (a
+ *       cancel) is recorded as ORDER_ANSWER_NOT_APPLIED, never applied. A re-send re-runs every purchase
+ *       precondition; it is refused, audited, and sends nothing when one no longer holds. A facility with a PROPOSED
+ *       amendment is not bought on, and the purchase is refused when the amount of record moved since it was read
+ *       (an amendment approval takes the purchase's lock first).</li>
  *   <li><b>Confirmations</b> (TRADE): the broker's answer is stored in the DMS first (E1 scans it; a quarantined answer
  *       lands nothing), then each confirmation lands once through the canonical connector + {@link IngestionGuard}
  *       ({@link SourceSystem#COMMODITY_BROKER}); an identical re-delivery is a replay, a differing one — or one whose
- *       commodity, price or currency is not the order's — is CONFIRMATION_DIFFERS, applies nothing and freezes the
- *       trade.</li>
+ *       commodity, price or currency is not the order's, or an ownership naming an owner other than the order's
+ *       buyerId or a quantity other than the confirmed purchase's — is CONFIRMATION_DIFFERS, applies nothing and
+ *       freezes the trade.</li>
  *   <li><b>Sale</b> ({@code COMMODITY_MURABAHA_SELL}, never the purchase's initiator or the RM of record): only after
  *       OWNERSHIP_TRANSFERRED (stated by the broker at or before now), never on a frozen trade, under an APPROVED
  *       verdict, at the accepted price of record's {@code deferredSalePrice} for this facility whose cost is the
@@ -114,6 +120,8 @@ public class CommodityMurabahaService {
     public static final String PURCHASE_CONFIRMED = "PURCHASE_CONFIRMED";
     public static final String OWNERSHIP_TRANSFERRED = "OWNERSHIP_TRANSFERRED";
     public static final String CONFIRMATION_DIFFERS = "CONFIRMATION_DIFFERS";
+    /** Review e-governance-2: a broker's answer that arrived after the trade moved, recorded and never applied. */
+    public static final String ORDER_ANSWER_NOT_APPLIED = "ORDER_ANSWER_NOT_APPLIED";
     public static final String SOLD_TO_CUSTOMER = "SOLD_TO_CUSTOMER";
     public static final String STEP_CANCELLED = "CANCELLED";
 
@@ -135,6 +143,14 @@ public class CommodityMurabahaService {
     private final KeyedLock keyedLock;
     private final TransactionTemplate tx;
     private final ObjectMapper json;
+
+    /** Review e-correctness-2: a facility with a PROPOSED amendment is not bought on. */
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.helix.decision.repo.FacilityAmendmentRepository amendments;
+
+    /** TEST-ONLY, absent unless {@code helix.commodity.purchase-test-pause-enabled=true}: see {@link CommodityPurchaseTestPause}. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private CommodityPurchaseTestPause testPause;
 
     public CommodityMurabahaService(UpstreamClient upstream, ShariaReviewService sharia,
                                     CommodityBrokerRegistry registry, CommodityBrokerHttp http,
@@ -185,11 +201,33 @@ public class CommodityMurabahaService {
         CommodityBrokerRegistry.Broker broker = callableBroker(reference, brokerCode, env.jurisdiction(), comm,
                 f.currency(), who);
         BigDecimal amount = BigDecimal.valueOf(f.amount());
+        // TEST-ONLY: absent unless helix.commodity.purchase-test-pause-enabled is true (no bean otherwise).
+        if (testPause != null) testPause.holdIfArmed(reference);
 
         CommodityTrade trade = tx.execute(s -> {
             keyedLock.lock(LOCK, reference + "|" + f.reference());
             CommodityTrade again = openTrade(reference, f.reference());
             if (again != null) throw tradeOpen(reference, f.reference(), again);
+            // Review e-correctness-2: an amendment approval of this facility takes this lock first too. Under it, a
+            // pending amendment is decided before the commodity is bought, and the amount of record is read again: an
+            // approval that committed since the read above moved it, and the order is refused rather than placed on it.
+            List<com.helix.decision.entity.FacilityAmendment> pending = amendments
+                    .findByApplicationReferenceAndFacilityRefAndStatus(reference, f.reference(), "PROPOSED");
+            if (!pending.isEmpty()) {
+                throw ApiException.conflict("MURABAHA_AMENDMENT_PENDING: " + f.reference() + " of " + reference
+                        + " has amendment #" + pending.get(0).getId() + " PROPOSED. The commodity is bought at the "
+                        + "facility amount of record, so the amendment is approved or rejected first; nothing was "
+                        + "ordered and nothing was sent");
+            }
+            FacilityViewDto now = facility(upstream.envelope(reference), reference, f.reference());
+            String ccyNow = now.currency() == null ? "" : now.currency().toUpperCase(Locale.ROOT);
+            String ccyRead = f.currency() == null ? "" : f.currency().toUpperCase(Locale.ROOT);
+            if (BigDecimal.valueOf(now.amount()).compareTo(amount) != 0 || !ccyNow.equals(ccyRead)) {
+                throw ApiException.conflict("MURABAHA_AMOUNT_MOVED: the amount of record of " + f.reference() + " on "
+                        + reference + " moved while the purchase was being ordered (" + plain(amount) + " " + ccyRead
+                        + " -> " + plain(BigDecimal.valueOf(now.amount())) + " " + ccyNow + "). Order the purchase "
+                        + "again on the facility as it stands; nothing was ordered and nothing was sent");
+            }
             int n = trades.findFirstByApplicationReferenceAndFacilityRefOrderByTradeNoDesc(reference, f.reference())
                     .map(CommodityTrade::getTradeNo).orElse(0) + 1;
             CommodityTrade t = new CommodityTrade();
@@ -230,6 +268,22 @@ public class CommodityMurabahaService {
                     + "; only an order the broker has not answered is re-sent");
         }
         DealEnvelopeDto env = upstream.envelope(t.getApplicationReference());
+        // Review e-governance-1: nothing was bought yet, so the re-send IS the purchase. It re-runs every purchase
+        // precondition against the deal as it stands now; a refusal is audited, and nothing is sent.
+        String reference = t.getApplicationReference();
+        try {
+            requireMurabaha(reference, facility(env, reference, t.getFacilityRef()));
+            requireSanction(reference);
+            requireShariaApproved(reference, "re-sending the commodity purchase");
+            requireCadCompleted(reference);
+        } catch (ApiException e) {
+            if (!e.getStatus().is4xxClientError()) throw e;
+            String m = e.getMessage() + ". Trade #" + t.getId() + " was not re-sent and nothing was sent to the broker; "
+                    + "cancel it (POST /decision/api/commodity-murabaha/trades/" + t.getId() + "/cancel) if the "
+                    + "purchase is no longer wanted";
+            refusal(reference, "COMMODITY_RESEND_REFUSED", m, who, t.getBrokerCode());
+            throw new ApiException(e.getStatus(), m);
+        }
         CommodityBrokerRegistry.Broker broker = callableBroker(t.getApplicationReference(), t.getBrokerCode(),
                 env.jurisdiction(), t.getCommodity(), t.getCurrency(), who);
         return send(t, broker, who);
@@ -244,7 +298,7 @@ public class CommodityMurabahaService {
         body.put("amount", t.getAmount().stripTrailingZeros().toPlainString());
         body.put("currency", t.getCurrency());
         body.put("buyerId", broker.buyerId());
-        CommodityBrokerHttp.Answer answer;
+        CommodityBrokerHttp.Answer answer = null;
         String failure = null;
         Map<String, Object> parsed = null;
         try {
@@ -255,8 +309,8 @@ public class CommodityMurabahaService {
             } else if (answer.status() < 200 || answer.status() >= 300) {
                 failure = "the broker answered HTTP " + answer.status()
                         + (answer.status() >= 300 && answer.status() < 400 ? " (a redirect is never followed)" : "");
-            } else {
-                parsed = json.readValue(answer.body(), new TypeReference<Map<String, Object>>() { });
+            } else if (answer.body().length == 0) {
+                failure = "the broker answered an empty body";
             }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
@@ -264,26 +318,98 @@ public class CommodityMurabahaService {
         } catch (Exception e) {
             failure = "the broker could not be reached or answered no readable JSON: " + UpstreamErrors.reason(e);
         }
+        // E1 (review e-governance-3): the order answer's exact bytes are evidence, stored (and scanned) BEFORE anything
+        // of them is read, as the confirmations are. A quarantined answer is not read: nothing of it lands.
+        StoredDocument ev = null;
+        String quarantined = null;
+        if (failure == null) {
+            try {
+                ev = dms.store(SUBJECT, String.valueOf(t.getId()),
+                        "commodity-order-answer-" + t.getId() + "-" + Instant.now().toEpochMilli() + ".json",
+                        "application/json", answer.body(), who);
+                quarantined = dms.notServedBecause(ev.getId());
+            } catch (Exception e) {
+                failure = "the broker's answer could not be stored as evidence: " + UpstreamErrors.reason(e);
+            }
+        }
+        if (failure == null && quarantined == null) {
+            try {
+                parsed = json.readValue(answer.body(), new TypeReference<Map<String, Object>>() { });
+            } catch (Exception e) {
+                failure = "the broker answered a body that is not readable JSON (kept as document " + ev.getId() + ")";
+            }
+        }
         String status = parsed == null ? null : str(parsed.get("status"));
         String ref = parsed == null ? null : str(parsed.get("brokerOrderRef"));
-        if (failure == null && !"ACCEPTED".equals(status) && !"REJECTED".equals(status)) {
+        if (failure == null && quarantined == null && !"ACCEPTED".equals(status) && !"REJECTED".equals(status)) {
             failure = "the broker's answer states no status ACCEPTED or REJECTED";
         }
-        if (failure == null && "ACCEPTED".equals(status) && (ref == null || ref.isBlank() || ref.length() > 120)) {
+        if (failure == null && quarantined == null && "ACCEPTED".equals(status)
+                && (ref == null || ref.isBlank() || ref.length() > 120)) {
             failure = "the broker accepted the order without a usable brokerOrderRef";
         }
         final String why = failure;
         final Map<String, Object> ans = parsed;
+        final StoredDocument evidence = ev;
+        final String quarantine = quarantined == null ? null
+                : "COMMODITY_EVIDENCE_QUARANTINED: broker " + t.getBrokerCode() + "'s answer to the order of trade #"
+                        + t.getId() + " was stored as evidence (document " + ev.getId() + ") and quarantined by the "
+                        + "document integrity check (" + quarantined + "); nothing of it was read and nothing lands";
         tx.execute(s -> {
             keyedLock.lock(LOCK, "trade:" + t.getId());
             CommodityTrade live = trades.findById(t.getId()).orElseThrow();
             if (!ORDERED.equals(live.getStatus()) && !SEND_FAILED.equals(live.getStatus())) {
-                return null;   // another re-send already recorded the answer
+                // Review e-governance-2: the trade moved while the order was in flight (a cancel, another re-send).
+                // Only a true duplicate — the answer already recorded — is a no-op; any other answer is recorded beside
+                // the trade, append-only, and its status is left as it is.
+                boolean duplicate = ans != null && quarantine == null && why == null
+                        && (("ACCEPTED".equals(status) && Objects.equals(ref, live.getBrokerOrderRef())
+                                && !CANCELLED.equals(live.getStatus()))
+                            || ("REJECTED".equals(status) && REJECTED.equals(live.getStatus())));
+                // No answer at all (unreachable, a timeout, a non-2xx) states no outcome of the order: nothing to record.
+                if (duplicate || (why != null && evidence == null)) return null;
+                CommodityTradeStep st = step(live, ORDER_ANSWER_NOT_APPLIED, "broker:" + live.getBrokerCode(),
+                        "EXTERNAL", false);
+                st.setDetail(cut("Recorded, not applied: broker " + live.getBrokerCode() + " answered the order of "
+                        + "trade #" + live.getId() + " after it became " + live.getStatus() + " — "
+                        + (quarantine != null ? "an answer quarantined by the document integrity check"
+                                : why != null ? "an answer Helix could not use (" + why + ")"
+                                : status + (ref == null ? "" : " as " + ref)
+                                        + (str(ans.get("reason")) == null ? "" : " (" + str(ans.get("reason")) + ")"))
+                        + ". The trade stays " + live.getStatus() + "; treasury takes it up with the broker "
+                        + "(clientOrderId " + live.getClientOrderId() + ").", 4000));
+                st.setNote("sent by " + who);
+                if (evidence != null) {
+                    st.setEvidenceDocumentId(evidence.getId());
+                    st.setEvidenceSha256(evidence.getSha256());
+                }
+                steps.save(st);
+                audit.external("broker:" + live.getBrokerCode(), "COMMODITY_ORDER_ANSWER_NOT_APPLIED", SUBJECT,
+                        String.valueOf(live.getId()), cut(st.getDetail(), 1000), detail(live, "answerStatus", status,
+                                "answerBrokerOrderRef", ref, "evidenceDocumentId", evidence == null ? null : evidence.getId()));
+                return null;
+            }
+            if (quarantine != null) {
+                CommodityTradeStep st = step(live, STEP_SEND_FAILED, who, "HUMAN", false);
+                st.setDetail(cut(quarantine + ". Whether the broker accepted the order is not read from it; re-send it "
+                        + "(the same clientOrderId, so the broker treats it as the same order) or cancel the trade.", 4000));
+                st.setEvidenceDocumentId(evidence.getId());
+                st.setEvidenceSha256(evidence.getSha256());
+                steps.save(st);
+                live.setStatus(SEND_FAILED);
+                trades.save(live);
+                audit.engine("COMMODITY_EVIDENCE_QUARANTINED", SUBJECT, String.valueOf(live.getId()), cut(quarantine, 1000),
+                        detail(live, "evidenceDocumentId", evidence.getId()));
+                return null;
             }
             if (why != null) {
                 CommodityTradeStep st = step(live, STEP_SEND_FAILED, who, "HUMAN", false);
                 st.setDetail(cut("The order was not answered: " + why + ". Nothing was bought; re-send it (the same "
                         + "clientOrderId, so the broker treats it as the same order).", 4000));
+                if (evidence != null) {
+                    st.setEvidenceDocumentId(evidence.getId());
+                    st.setEvidenceSha256(evidence.getSha256());
+                }
                 steps.save(st);
                 live.setStatus(SEND_FAILED);
                 trades.save(live);
@@ -295,25 +421,31 @@ public class CommodityMurabahaService {
                 CommodityTradeStep st = step(live, ORDER_ACCEPTED, "broker:" + live.getBrokerCode(), "EXTERNAL", true);
                 st.setDetail("Broker " + live.getBrokerCode() + " accepted the order as " + str(ans.get("brokerOrderRef")));
                 st.setNote("sent by " + who);
+                st.setEvidenceDocumentId(evidence.getId());
+                st.setEvidenceSha256(evidence.getSha256());
                 steps.save(st);
                 live.setBrokerOrderRef(str(ans.get("brokerOrderRef")));
                 live.setStatus(ACCEPTED);
                 trades.save(live);
                 audit.external("broker:" + live.getBrokerCode(), "COMMODITY_ORDER_ACCEPTED", SUBJECT,
-                        String.valueOf(live.getId()), st.getDetail(), detail(live, "brokerOrderRef", live.getBrokerOrderRef()));
+                        String.valueOf(live.getId()), st.getDetail(), detail(live, "brokerOrderRef", live.getBrokerOrderRef(),
+                                "evidenceDocumentId", evidence.getId()));
             } else {
                 CommodityTradeStep st = step(live, ORDER_REJECTED, "broker:" + live.getBrokerCode(), "EXTERNAL", true);
                 st.setDetail(cut("Broker " + live.getBrokerCode() + " rejected the order"
                         + (str(ans.get("reason")) == null ? "" : ": " + str(ans.get("reason"))), 4000));
                 st.setNote("sent by " + who);
+                st.setEvidenceDocumentId(evidence.getId());
+                st.setEvidenceSha256(evidence.getSha256());
                 steps.save(st);
                 live.setStatus(REJECTED);
                 trades.save(live);
                 audit.external("broker:" + live.getBrokerCode(), "COMMODITY_ORDER_REJECTED", SUBJECT,
-                        String.valueOf(live.getId()), st.getDetail(), detail(live));
+                        String.valueOf(live.getId()), st.getDetail(), detail(live, "evidenceDocumentId", evidence.getId()));
             }
             return null;
         });
+        if (quarantine != null) throw ApiException.conflict(quarantine);
         if (why != null) {
             throw new ApiException(HttpStatus.BAD_GATEWAY, "COMMODITY_BROKER_UNAVAILABLE: trade #" + t.getId()
                     + " was recorded as ordered, but " + why + ". Nothing was bought; re-send it with "
@@ -386,14 +518,15 @@ public class CommodityMurabahaService {
         }
         // A purchase is confirmed before ownership can pass: land them in that order whatever order they were listed.
         confs.sort(Comparator.comparingInt(m -> PURCHASE_CONFIRMED.equals(str(m.get("type"))) ? 0 : 1));
-        List<Map<String, Object>> results = tx.execute(s -> land(t.getId(), confs, ev, who));
+        List<Map<String, Object>> results = tx.execute(s -> land(t.getId(), confs, ev, who, broker.buyerId()));
         Map<String, Object> out = tradeView(trades.findById(t.getId()).orElseThrow());
         out.put("landed", results);
         out.put("evidenceDocumentId", ev.getId());
         return out;
     }
 
-    private List<Map<String, Object>> land(Long tradeId, List<Map<String, Object>> confs, StoredDocument ev, String who) {
+    private List<Map<String, Object>> land(Long tradeId, List<Map<String, Object>> confs, StoredDocument ev, String who,
+                                           String buyerId) {
         keyedLock.lock(LOCK, "trade:" + tradeId);
         CommodityTrade t = trades.findById(tradeId).orElseThrow();
         List<Map<String, Object>> results = new ArrayList<>();
@@ -453,6 +586,21 @@ public class CommodityMurabahaService {
             }
             if (!t.getCurrency().equalsIgnoreCase(c.currency())) {
                 mismatch.add("currency " + c.currency() + " is not the order's " + t.getCurrency());
+            }
+            if (OWNERSHIP_TRANSFERRED.equals(type)) {
+                // Review e-correctness-3: ownership passes to the bank — the order's buyerId — of the whole quantity
+                // whose purchase was confirmed; another owner or a part of it is not the bank's ownership.
+                String owner = c.owner() == null ? null : c.owner().trim();
+                if (buyerId == null || buyerId.isBlank() || !buyerId.trim().equals(owner)) {
+                    mismatch.add("owner " + c.owner() + " is not the bank's buyer " + buyerId + " named in the order");
+                }
+                CommodityTradeStep bought = steps.findFirstByTradeIdAndStepOrderByIdDesc(t.getId(), PURCHASE_CONFIRMED)
+                        .orElse(null);
+                if (bought != null && (!eq(bought.getQuantity(), c.quantity())
+                        || !Objects.equals(bought.getUnit(), c.unit()))) {
+                    mismatch.add("quantity " + plain(c.quantity()) + " " + c.unit() + " is not the confirmed purchase's "
+                            + plain(bought.getQuantity()) + " " + bought.getUnit());
+                }
             }
             if (!mismatch.isEmpty()) {
                 differs(t, type, c, fp, ev, brokerActor, who, "the " + type + " confirmation is not the order's: "
