@@ -843,6 +843,7 @@ public class CreditProposalService {
             case "covenants" -> secCovenants(md, ctx);
             case "routing" -> secRouting(md, ctx);
             case "provenance" -> secProvenance(md, ctx);
+            case "charges" -> secCharges(md, ctx);
             // segment-specific — render already-computed figures only (no new authoritative math)
             case "dscr_waterfall" -> secDscrWaterfall(md, ctx);
             case "rent_roll" -> secRentRoll(md, ctx);
@@ -1570,6 +1571,37 @@ public class CreditProposalService {
         if (key == null || key.isBlank()) return key;
         String s = key.replace('_', ' ').trim().toLowerCase(Locale.UK);
         return Character.toUpperCase(s.charAt(0)) + s.substring(1);
+    }
+
+    // ---- U2 lane e: the charges schedule section (fail-soft: an outage reads NOT_STATED, the proposal is never refused) ----
+
+    private com.helix.decision.charges.ChargesProposalSection chargesSection;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setChargesSection(com.helix.decision.charges.ChargesProposalSection chargesSection) {
+        this.chargesSection = chargesSection;
+    }
+
+    private void secCharges(Md md, Ctx ctx) {
+        md.h2("Charges schedule");
+        com.helix.decision.charges.ChargesProposalSection.View v =
+                chargesSection.view(ctx.env().applicationReference());
+        if (!v.stated()) {
+            md.muted("Charges: " + v.reason());
+        } else if (v.rows().isEmpty()) {
+            md.muted("No charge schedule in force applies to this deal's facilities.");
+        } else {
+            md.table(com.helix.decision.charges.ChargesProposalSection.COLUMNS);
+            for (String[] r : v.rows()) md.row(r);
+            Map<String, String> kv = new LinkedHashMap<>();
+            for (String t : v.totals()) {
+                int i = t.indexOf(": ");
+                kv.put("Total in " + t.substring(0, i), t.substring(i + 2));
+            }
+            if (v.dealTotal() != null) kv.put("Deal total", v.dealTotal());
+            md.kvBlock(kv);
+        }
+        md.muted("Read from " + v.source() + " (deterministic; charges are not part of the price of record).");
     }
 
     // ----------------------------------------------------------- format resolution
