@@ -125,7 +125,10 @@ for (const [ns, entries] of Object.entries(shipped.namespaces)) for (const [k, v
 }
 const pinned = JSON.parse(fs.readFileSync(path.join(here, "i18n-pinned-labels.json"), "utf8"));
 const pinnedAll = new Set();
-for (const group of ["navigation", "shell", "onboarding", "pipeline"]) for (const l of pinned[group]) {
+// The groups are the file's own keys (week 4): a group pinned later is checked without editing this test.
+const groups = Object.keys(pinned).filter((k) => k !== "_about");
+eq("the pinned groups include the week-3 and week-4 ones", ["navigation", "shell", "onboarding", "pipeline", "workspace", "case", "docgen"].every((g) => groups.includes(g)), true);
+for (const group of groups) for (const l of pinned[group]) {
   pinnedAll.add(l);
   eq(`pinned ${group} label has Arabic: ${l}`, held.has(l), true);
 }
