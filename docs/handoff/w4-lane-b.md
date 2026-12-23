@@ -40,7 +40,7 @@ so nothing moves on any deployment until people approve a record or sign a pack.
 | `d01fc39a` | Integration review fixes: CBS outbox ack race, attempt rows, cut-off and global records |
 | `7f8c673a` | Integration review fixes: the CBS write-back suite proves the ack race, cut-off and outage paths |
 | `2f60b284` | Integration review fixes: the NPA staging suite exercises the restructure floor, the notch rule and the transient reads |
-| the docs commit | Integration review fixes: §2f, HA-DR §4 and this hand-off ("Integration review fixes" below) |
+| `a09c9139` | Integration review fixes: §2f, HA-DR §4 and this hand-off ("Integration review fixes" below) |
 
 ## 3. Migrations
 | Service | SQLite | PostgreSQL twin |
@@ -225,7 +225,7 @@ asynchronous acknowledgement) and the **Staging Impact Preview** `/api/provision
 Nineteen findings from the week-4 integration review of lane b (`fix-args-b`, all CONFIRMED), fixed on `w4fx-b`. No
 migration was needed (no column added: the attempt row's outcome is a free-text column, IN_FLIGHT / OUTCOME_UNKNOWN /
 LATE are new values in it). Commits: `d01fc39a` (backend), `7f8c673a` (the CBS suite and stub), `2f60b284` (the NPA suite),
-the docs commit (docs and this section).
+`a09c9139` (docs and this section).
 
 | Finding | Fix | Proved by |
 |---|---|---|
