@@ -432,6 +432,8 @@ public class LimitService {
 
     public static final String STATUS_SANCTIONED = "SANCTIONED";
     public static final String STATUS_ACTIVE = "ACTIVE";
+    /** Theme Q A2: a cancelled line; nothing books against it and no maintenance re-opens it. */
+    public static final String STATUS_CLOSED = "CLOSED";
 
     /**
      * Applies the build-time status. ACTIVE leaves the node exactly as it always was (status ACTIVE,
@@ -705,6 +707,10 @@ public class LimitService {
         locks.lockTreeOfFacility(applicationRef, facilityRef);   // ENG-04: the facility's tree (the delta rolls to its root)
         LimitNode node = nodeByFacility(applicationRef, facilityRef);
         locks.requireTree(node);
+        if (STATUS_CLOSED.equals(node.getStatus())) {
+            throw ApiException.conflict("LIMIT_CLOSED: limit line " + node.getReference() + " is CLOSED"
+                    + (node.getClosureRef() == null ? "" : " (" + node.getClosureRef() + ")") + " — a cancelled facility is not re-synced");
+        }
         BigDecimal oldAmount = node.getSanctionedAmount();
         BigDecimal delta = newAmount == null ? Money.ZERO : Money.sub(Money.of(newAmount), oldAmount);
         if (newAmount != null && delta.signum() != 0) {
@@ -908,6 +914,10 @@ public class LimitService {
         locks.lockTreeOfNode(id);   // ENG-04: the node's tree
         LimitNode n = get(id);
         locks.requireTree(n);
+        if (STATUS_CLOSED.equals(n.getStatus())) {
+            throw ApiException.conflict("LIMIT_CLOSED: limit line " + n.getReference() + " is CLOSED"
+                    + (n.getClosureRef() == null ? "" : " (" + n.getClosureRef() + ")") + " — a cancelled line is never re-opened");
+        }
         if (STATUS_ACTIVE.equals(status) && n.awaitingRelease()) {
             // An unfreeze is not a release. A SANCTIONED node becomes ACTIVE only through the
             // named-human release; a FROZEN node that still awaits its release goes back to SANCTIONED.
@@ -930,6 +940,10 @@ public class LimitService {
         locks.lockTreeOfNode(id);   // ENG-04: the node's tree
         LimitNode n = get(id);
         locks.requireTree(n);
+        if (STATUS_CLOSED.equals(n.getStatus())) {
+            throw ApiException.conflict("LIMIT_CLOSED: limit line " + n.getReference() + " is CLOSED"
+                    + (n.getClosureRef() == null ? "" : " (" + n.getClosureRef() + ")") + " — a cancelled line is not extended");
+        }
         n.setExpiryDate(expiry);
         audit.human(actor, "LIMIT_EXTENDED", "Limit", n.getReference(),
                 "Expiry extended to " + expiry, Map.of("expiry", expiry.toString()));

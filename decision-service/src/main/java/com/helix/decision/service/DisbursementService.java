@@ -73,6 +73,9 @@ public class DisbursementService {
 
     // ============================================================ request
 
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private FacilityServicingState servicingState;   // Theme Q A2: FACILITY_CLOSED / FACILITY_CLOSURE_PENDING
+
     /**
      * Drafts a drawdown request. Validates the facility exists on the application,
      * the amount sits within the unutilised headroom, and the currency matches the
@@ -85,6 +88,7 @@ public class DisbursementService {
                                 Integer milestoneSequence, String actor) {
         requireActor(actor);
         roles.require(actor, ProtectedAction.DISBURSEMENT_REQUEST);
+        if (servicingState != null) servicingState.requireOpen(applicationReference, facilityRef, "requesting a drawdown");
         DealEnvelopeDto env = upstream.envelope(applicationReference);
         if (env == null) throw ApiException.notFound("No deal envelope for " + applicationReference);
         FacilityViewDto facility = findFacility(env, facilityRef);

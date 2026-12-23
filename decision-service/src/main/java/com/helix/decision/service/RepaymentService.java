@@ -198,12 +198,16 @@ public class RepaymentService {
 
     // ============================================================ manual lane (maker-checker)
 
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private FacilityServicingState servicingState;   // Theme Q A2: FACILITY_CLOSED / FACILITY_CLOSURE_PENDING
+
     @Transactional
     public Repayment record(String applicationReference, String facilityRef, double amount,
                             Double principalComponent, Double interestComponent,
                             String valueDate, String narrative, String actor) {
         requireActor(actor);
         roles.require(actor, ProtectedAction.REPAYMENT_RECORD);
+        if (servicingState != null) servicingState.requireOpen(applicationReference, facilityRef, "recording a repayment");
         DealEnvelopeDto env = upstream.envelope(applicationReference);
         if (env == null) throw ApiException.notFound("No deal envelope for " + applicationReference);
         FacilityViewDto facility = findFacility(env, facilityRef);
@@ -330,6 +334,7 @@ public class RepaymentService {
         if (raw == null || raw.amount() <= 0) {
             throw ApiException.badRequest("payload with a positive amount is required");
         }
+        if (servicingState != null) servicingState.requireOpen(applicationReference, raw.facilityRef(), "ingesting a repayment");
         DealEnvelopeDto env = upstream.envelope(applicationReference);
         if (env == null) throw ApiException.notFound("No deal envelope for " + applicationReference);
         FacilityViewDto facility = findFacility(env, raw.facilityRef());

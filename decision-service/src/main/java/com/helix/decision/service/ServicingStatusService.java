@@ -20,9 +20,11 @@ public class ServicingStatusService {
     private final ServicingLedger ledger;
     private final ServicingScheduleService schedules;
     private final UpstreamClient upstream;
+    private final com.helix.decision.repo.FacilityClosureRepository closures;
 
     public ServicingStatusService(ServicingInputs inputs, ServicingLedger ledger, ServicingScheduleService schedules,
-                                  UpstreamClient upstream) {
+                                  UpstreamClient upstream, com.helix.decision.repo.FacilityClosureRepository closures) {
+        this.closures = closures;
         this.inputs = inputs;
         this.ledger = ledger;
         this.schedules = schedules;
@@ -48,7 +50,10 @@ public class ServicingStatusService {
                 RepaymentSchedule s = schedules.activeOrNull(ref, f.reference());
                 m.put("scheduleOfRecordId", s == null ? null : s.getId());
                 m.put("scheduleOfRecordVersion", s == null ? null : s.getVersionNo());
-                m.put("servicingStatus", "OPEN");
+                com.helix.decision.entity.FacilityClosure c = closures.openOf(ref, f.reference()).orElse(null);
+                m.put("servicingStatus", c == null ? "OPEN" : "APPROVED".equals(c.getStatus()) ? "CLOSED" : "CLOSURE_REQUESTED");
+                m.put("closureRef", c == null ? null : c.getClosureRef());
+                m.put("closureReason", c == null ? null : c.getReason());
                 facs.add(m);
             }
         }

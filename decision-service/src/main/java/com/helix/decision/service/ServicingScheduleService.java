@@ -100,6 +100,7 @@ public class ServicingScheduleService {
         requireActor(actor, "proposing a schedule of record");
         persons.requirePerson(actor, "proposing a repayment schedule of record");
         roles.require(actor, ProtectedAction.SERVICING_SCHEDULE_PROPOSE);
+        state.requireOpen(ref, facilityRef, "proposing a schedule of record");
         if (req == null) throw ApiException.badRequest("A body {method, frequency, firstDueDate} is required");
         String method = upper(req.method());
         String frequency = upper(req.frequency());

@@ -126,6 +126,7 @@ public class FacilityAmendmentService {
         if (actor == null || actor.isBlank()) {
             throw ApiException.forbiddenAutonomy("A named human actor is required to propose an amendment");
         }
+        if (servicing != null) servicing.guardPropose(applicationReference, facilityRef);
         DealEnvelopeDto env = upstream.envelope(applicationReference);
         if (env == null) throw ApiException.notFound("No deal envelope for " + applicationReference);
         FacilityViewDto facility = findFacility(env, facilityRef);
@@ -299,6 +300,9 @@ public class FacilityAmendmentService {
 
     // ============================================================ approve / reject
 
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private ServicingAmendmentService servicing;   // Theme Q: closure guard + servicing amendment types
+
     @Transactional
     public FacilityAmendment approve(Long id, String comment, String actor) {
         FacilityAmendment a = get(id);
@@ -328,6 +332,7 @@ public class FacilityAmendmentService {
         // Apply to the systems of record — absolute targets, both retry-safe. Any
         // failure throws, rolls this transaction back, and leaves the amendment
         // PROPOSED for a clean retry.
+        if (servicing != null && servicing.handles(a)) return servicing.approveServicing(a, comment, actor);
         String amendmentRef = "AMD-" + a.getApplicationReference() + "-" + a.getId();
         Double proposedD = a.getProposedAmount() == null ? null : a.getProposedAmount().doubleValue();
         upstream.applyFacilityAmendment(a.getApplicationReference(), a.getFacilityRef(),
@@ -369,6 +374,7 @@ public class FacilityAmendmentService {
         a.setDecidedAt(Instant.now());
         a.setDecisionComment(reason);
         FacilityAmendment saved = repo.save(a);
+        if (servicing != null) servicing.onRejected(saved, actor);
         audit.human(actor, "FACILITY_AMENDMENT_REJECTED", "FacilityAmendment", String.valueOf(id),
                 "Rejected %s on %s — %s".formatted(a.getAmendmentType(), a.getFacilityRef(), reason),
                 Map.of("facilityRef", a.getFacilityRef(), "reason", reason == null ? "" : reason));

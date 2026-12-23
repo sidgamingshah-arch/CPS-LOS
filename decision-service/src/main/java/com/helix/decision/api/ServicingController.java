@@ -1,5 +1,6 @@
 package com.helix.decision.api;
 
+import com.helix.decision.service.FacilityClosureService;
 import com.helix.decision.service.PrintService;
 import com.helix.decision.service.RepaymentScheduleEngine;
 import com.helix.decision.service.RepaymentSimulatorService;
@@ -32,9 +33,11 @@ public class ServicingController {
     private final RepaymentSimulatorService simulator;
     private final ServicingStatusService status;
     private final PrintService print;
+    private final FacilityClosureService closures;
 
     public ServicingController(ServicingScheduleService schedules, RepaymentSimulatorService simulator,
-                               ServicingStatusService status, PrintService print) {
+                               ServicingStatusService status, PrintService print, FacilityClosureService closures) {
+        this.closures = closures;
         this.schedules = schedules;
         this.simulator = simulator;
         this.status = status;
@@ -102,6 +105,45 @@ public class ServicingController {
     public Map<String, Object> reject(@PathVariable Long id, @RequestBody(required = false) ReasonRequest req,
                                       @RequestHeader(value = "X-Actor", required = false) String actor) {
         return schedules.reject(id, req == null ? null : req.reason(), actor);
+    }
+
+    // ------------------------------------------------------------------ facility closure (A2)
+
+    @GetMapping("/{reference}/facilities/{facilityRef}/closure-readiness")
+    public Map<String, Object> closureReadiness(@PathVariable String reference, @PathVariable String facilityRef) {
+        return closures.readiness(reference, facilityRef);
+    }
+
+    @PostMapping("/{reference}/facilities/{facilityRef}/closure")
+    public Map<String, Object> requestClosure(@PathVariable String reference, @PathVariable String facilityRef,
+                                              @RequestBody(required = false) FacilityClosureService.CloseRequest req,
+                                              @RequestHeader(value = "X-Actor", required = false) String actor) {
+        return closures.request(reference, facilityRef, req, actor);
+    }
+
+    @GetMapping("/{reference}/closures")
+    public List<Map<String, Object>> closuresOf(@PathVariable String reference,
+                                                @RequestParam(required = false) String facilityRef) {
+        return closures.list(reference, facilityRef);
+    }
+
+    @GetMapping("/closures/{id}")
+    public Map<String, Object> closure(@PathVariable Long id) {
+        return closures.get(id);
+    }
+
+    @PostMapping("/closures/{id}/approve")
+    public Map<String, Object> approveClosure(@PathVariable Long id,
+                                              @RequestBody(required = false) FacilityClosureService.DecideRequest req,
+                                              @RequestHeader(value = "X-Actor", required = false) String actor) {
+        return closures.approve(id, req, actor);
+    }
+
+    @PostMapping("/closures/{id}/reject")
+    public Map<String, Object> rejectClosure(@PathVariable Long id,
+                                             @RequestBody(required = false) FacilityClosureService.DecideRequest req,
+                                             @RequestHeader(value = "X-Actor", required = false) String actor) {
+        return closures.reject(id, req, actor);
     }
 
     // ------------------------------------------------------------------ status

@@ -107,6 +107,7 @@ public final class ApiClientScopes {
             "POST /origination/api/applications/*/facilities/*/amend",
             "POST /limits/api/limits/resync-facility",
             "POST /limits/api/limits/*/extend",
+            "POST /limits/api/limits/cancellations/facility-closure",
             // Limit construction outside a deal: a root (origination's SCF programme limit is the one service
             // caller) and a child under any node, neither with a person or sanction gate. A product processor
             // consumes limits (view / validate / utilise), it never creates one. POST .../build/{ref} is not
