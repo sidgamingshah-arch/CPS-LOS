@@ -417,7 +417,10 @@ def run(stack):
     try:
         orig_payload = con.execute("select payload from rule_packs where id = ?", (pid,)).fetchone()[0]
         broken = json.loads(orig_payload)
+        # 500 / 400 breaks the ordering AND would stage the 100-DPD exposure STAGE_1, so a transient read that
+        # staged on this invalid pack is told apart from the PROVISIONING keys' STAGE_3
         broken["eclStaging"]["stage2Dpd"] = 500
+        broken["eclStaging"]["stage3Dpd"] = 400
         con.execute("update rule_packs set payload = ? where id = ?", (json.dumps(broken), pid))
         con.commit()
     finally:
@@ -432,7 +435,8 @@ def run(stack):
     st, ex = p("GET", "/api/portfolio/exposures")
     row = next((e for e in (ex or []) if e.get("applicationReference") == ae), {})
     check("a transient read stages on the PROVISIONING keys (the exposures list still answers, the stage unchanged)",
-          st == 200 and row.get("stage") == after[ae]["stage"], f"{st} {row.get('stage')} vs {after[ae]['stage']}")
+          st == 200 and after[ae]["stage"] == "STAGE_3" and row.get("stage") == "STAGE_3",
+          f"{st} {row.get('stage')} vs {after[ae]['stage']}")
     con = sqlite3.connect(cdb, timeout=30)
     try:
         con.execute("update rule_packs set payload = ? where id = ?", (orig_payload, pid))
@@ -443,11 +447,53 @@ def run(stack):
     check("restored: the run saves again on NPA_STAGING v1", st == 200 and r.get("stagingBasis") == "NPA_STAGING",
           f"{st} {r.get('stagingBasis')}")
 
+    print("== 5d. every other governed cut reaches the engine (probe previews against v2 in force; nothing signed) ==")
+    # Under v2: 0 CCC STAGE_2 / STANDARD / NONE; 20 STAGE_2 SMA_0; 45 STAGE_2 SMA_1; 75 STAGE_2 SUB_STANDARD NONE;
+    # 100 STAGE_3 SUB_STANDARD; 400 D STAGE_3 LOSS; 800 STAGE_3 DOUBTFUL D2; 1500 STAGE_3 DOUBTFUL D3.
+    v2grades = mutate(mutate(v2pl, "eclStaging.stage2Grades", ["CC", "C"]), "eclStaging.stage3Grades", ["D", "CCC"])
+    probes = [
+        ("stage3Dpd 90 -> 70", mutate(v2pl, "eclStaging.stage3Dpd", 70),
+         {75: {"stage": {"inForce": "STAGE_2", "candidate": "STAGE_3"}}}),
+        ("CCC moved to stage3Grades", v2grades, {0: {"stage": {"inForce": "STAGE_2", "candidate": "STAGE_3"}}}),
+        ("lossMinDpd 365 -> 500", mutate(v2pl, "irac.lossMinDpd", 500),
+         {400: {"iracClass": {"inForce": "LOSS", "candidate": "DOUBTFUL"},
+                "doubtfulAgeBand": {"inForce": None, "candidate": "D1"}}}),
+        ("d1MaxDpd 730 -> 900", mutate(v2pl, "irac.doubtfulBands.d1MaxDpd", 900),
+         {800: {"doubtfulAgeBand": {"inForce": "D2", "candidate": "D1"}}}),
+        ("doubtfulDpd 365 -> 90", mutate(v2pl, "irac.doubtfulDpd", 90),
+         {100: {"iracClass": {"inForce": "SUB_STANDARD", "candidate": "DOUBTFUL"},
+                "doubtfulAgeBand": {"inForce": None, "candidate": "D1"}}}),
+        ("sma.enabled false", mutate(v2pl, "sma.enabled", False),
+         {d: {"smaClass": {"inForce": cls, "candidate": None}} for d, cls in
+          ((0, "NONE"), (20, "SMA_0"), (45, "SMA_1"), (75, "NONE"), (100, "NONE"), (400, "NONE"), (800, "NONE"),
+           (1500, "NONE"))}),
+        ("lifetimePdHorizonYears 3 -> 5", mutate(v2pl, "eclStaging.lifetimePdHorizonYears", 5),
+         {d: {} for d in (0, 20, 45, 75)}),
+    ]
+    by_ref = {in_ref[d]: d for d in IN_DPD}
+    for n, (label, pl, expect) in enumerate(probes):
+        pr = must(*draft("IN-RBI", pl, f"rbi_npa_staging_probe{n}"), f"probe {label}")
+        st, pv = preview(f"rbi_npa_staging_probe{n}", pr["version"])
+        got = {by_ref[m["applicationReference"]]: m for m in (pv or {}).get("moved") or []
+               if m["applicationReference"] in by_ref}
+        bad = []
+        if sorted(got) != sorted(expect):
+            bad.append(f"moved {sorted(got)} expected {sorted(expect)}")
+        for d, chg in expect.items():
+            if d in got and got[d].get("changes") != chg:
+                bad.append(f"{d} DPD changes {got[d].get('changes')} expected {chg}")
+            if d in got and not chg and got[d]["ecl"]["candidate"] <= got[d]["ecl"]["inForce"]:
+                bad.append(f"{d} DPD ecl {got[d]['ecl']} did not rise")
+        check(f"probe '{label}': the preview moves exactly the expected exposures, with the expected changes",
+              st == 200 and not bad, f"{st} {'; '.join(bad)} {str(pv)[:200] if st != 200 else ''}")
+    st2, a5 = active("IN-RBI")
+    check("...and no probe moved the pack in force (v2)", a5.get("version") == 2, str(a5.get("version")))
+
     print("== 5c. a truncated preview cannot be acknowledged ==")
     REFS_EXTRA = book("IN-RBI", "NPA IN extra", 40, 10, None)
     v3 = must(*draft("IN-RBI", mutate(v2pl, "eclStaging.stage2Dpd", 20), "rbi_npa_staging_v3"), "v3 draft")
     must(*sign(v3["id"], "policy", POLICY), "v3 policy")
-    st, pv3 = preview("rbi_npa_staging_v3", 3)
+    st, pv3 = preview("rbi_npa_staging_v3", v3["version"])
     check("with more booked exposures than the cap the preview says truncated, with in-scope and evaluated counts",
           st == 200 and pv3.get("truncated") is True and pv3.get("exposuresInScope") == len(IN_DPD) + 1
           and pv3.get("exposuresEvaluated") == len(IN_DPD), f"{st} {str(pv3)[:300]}")

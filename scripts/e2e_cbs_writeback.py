@@ -345,7 +345,8 @@ def run(stack, stub, outside):
     check("3b a bulk upsert with one bad row is refused 400 as a whole", st == 400, f"{st} {r}")
     rec = must(*submit("SELF_APPROVED", good), "submit SELF_APPROVED")
     st, r = H.approve_master(stack, rec["id"], actor=MAKER)
-    check("3c the maker cannot approve their own CBS_ENDPOINT (maker != checker)", st in (400, 403, 409), f"{st} {r}")
+    check("3c the maker cannot approve their own CBS_ENDPOINT (maker != checker, 403)",
+          st == 403 and "segregation of duties" in str(r).lower(), f"{st} {r}")
     H.call(cfg, "POST", f"/api/masters/records/{rec['id']}/reject", {"reason": "e2e"}, actor=CHECKER)
     st, active = H.call(cfg, "GET", "/api/masters/CBS_ENDPOINT")
     check("3d no CBS_ENDPOINT is ACTIVE yet (none ships; nothing refused became active)", st == 200 and active == [],
@@ -516,7 +517,8 @@ def run(stack, stub, outside):
     st, r = p_call("POST", f"/api/cbs/deliveries/{qid}/requeue", {}, actor=OPS)
     check("8b ...without a reason is 400", st == 400, f"{st} {r}")
     st, r = p_call("POST", f"/api/cbs/deliveries/{qid}/requeue", {"reason": "x"}, actor="system.cbs-ops")
-    check("8c ...by a SERVICE principal is 403", st == 403, f"{st} {r}")
+    check("8c ...by a SERVICE principal is 403, refused as not a person (before any role is read)",
+          st == 403 and "Only a named person" in str(r), f"{st} {r}")
     st, r = p_call("POST", f"/api/cbs/deliveries/{qid}/requeue", {"reason": "x"}, actor="rm.user")
     check("8c ...by a person without cbs-delivery-operate is 403", st == 403, f"{st} {r}")
     st, r = p_call("POST", f"/api/cbs/deliveries/{row['CBS_NACK']['id']}/requeue", {"reason": "x"}, actor=OPS)
