@@ -60,12 +60,12 @@ public class LlmEgressAllowlistValidator {
         }
         Object ch = p.get("channels");
         if (!(ch instanceof Collection<?> channels) || channels.isEmpty()) {
-            throw bad(recordKey, "payload.channels is required: a list of LLM, OCR, SCAN and / or DATA");
+            throw bad(recordKey, "payload.channels is required: a list of " + com.helix.common.web.HumanText.list(List.of(LlmEgressPolicy.Channel.values())));
         }
         for (Object c : channels) {
             String s = c == null ? "" : String.valueOf(c).trim().toUpperCase(Locale.ROOT);
-            if (!List.of("LLM", "OCR", "SCAN", "DATA").contains(s)) {
-                throw bad(recordKey, "channel '" + c + "' is not one of LLM, OCR, SCAN, DATA");
+            if (java.util.Arrays.stream(LlmEgressPolicy.Channel.values()).noneMatch(x -> x.name().equals(s))) {
+                throw bad(recordKey, "channel '" + c + "' is not one of " + com.helix.common.web.HumanText.list(List.of(LlmEgressPolicy.Channel.values())));
             }
         }
         Object purpose = p.get("purpose");

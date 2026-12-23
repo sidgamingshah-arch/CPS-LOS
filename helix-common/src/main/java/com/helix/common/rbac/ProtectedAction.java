@@ -405,7 +405,28 @@ public enum ProtectedAction {
      * The shipped seed gives no one {@code SHARIA_BOARD}: a board member is a named person the bank adds through
      * ACTOR_ROLE maker-checker.
      */
-    SHARIA_BOARD_VOTE("sharia-board-vote", Set.of("SHARIA_BOARD"));
+    SHARIA_BOARD_VOTE("sharia-board-vote", Set.of("SHARIA_BOARD")),
+    /**
+     * Order, re-send, cancel and fetch the confirmations of a Murabaha's commodity purchase from a governed commodity
+     * broker (Theme T2, decision-service {@code /api/commodity-murabaha}). A HUMAN principal, never the deal's RM of
+     * record: the bank's treasury operations buy the commodity the bank then sells to the customer.
+     */
+    COMMODITY_MURABAHA_TRADE("commodity-murabaha-trade", Set.of("TREASURY_OPS")),
+    /**
+     * Record a Murabaha's sale of the commodity to the customer (Theme T2): only once the bank's ownership is confirmed,
+     * at the accepted price of record, on a served acceptance stored after ownership. A HUMAN principal, never the
+     * purchase's initiator and never the RM of record.
+     */
+    COMMODITY_MURABAHA_SELL("commodity-murabaha-sell", Set.of("CREDIT_OPS", "CAD_OPS")),
+    /**
+     * Enter an Islamic facility's contract term from a served document (Theme T6: the Musharaka profit-sharing ratio).
+     * A HUMAN principal; the term counts only once a different person confirms it ({@link #ISLAMIC_TERM_CONFIRM}).
+     */
+    ISLAMIC_TERM_ENTER("islamic-term-enter", Set.of("RM", "CREDIT_OPS")),
+    /**
+     * Confirm an entered Islamic contract term (Theme T6). A HUMAN principal, never the person who entered it.
+     */
+    ISLAMIC_TERM_CONFIRM("islamic-term-confirm", Set.of("CREDIT_OFFICER", "CREDIT_HEAD"));
 
     private final String key;
     private final Set<String> allowedRoles;

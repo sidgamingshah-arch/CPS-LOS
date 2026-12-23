@@ -464,3 +464,98 @@ def approve_board(ref, scholars=None):
     for s in who:
         must(*opine(ref, s), f"opinion {s} on {ref}")
     return verdict(ref)
+
+
+# ------------------------------------------------------------------ after the decision (T2 / T3 suites)
+
+_AUTH_RANK = {"RM_HEAD": 1, "CREDIT_OFFICER": 2, "CREDIT_HEAD": 2, "CREDIT_COMMITTEE": 3, "CRO": 3,
+              "BOARD_COMMITTEE": 4}
+_MEMBERS = ["cro", "credit.committee", "credit.head", "credit.officer.bot", "demo.user", "credit.officer"]
+
+
+def _members(authority, router, quorum):
+    need = _AUTH_RANK.get(str(authority), 99)
+    st, recs = g("GET", "/config/api/masters/ACTOR_ROLE", actor=None)
+    held = {r.get("recordKey"): ((r.get("payload") or {}).get("roles") or [])
+            for r in (recs or []) if isinstance(r, dict)} if st == 200 else {}
+    out = []
+    for a in _MEMBERS:
+        if a in out or a.lower() == str(router or "").lower():
+            continue
+        if held and not any(_AUTH_RANK.get(r, -1) >= need for r in held.get(a, [])):
+            continue
+        out.append(a)
+    return out[:max(2, int(quorum or 2))]
+
+
+def decide(ref, outcome="APPROVE"):
+    """Route (the board must have APPROVED) and decide: a single signature, or the committee's votes. The decision."""
+    d = must(*route(ref), f"route {ref}")
+    body = {"outcome": outcome, "role": d.get("requiredAuthority"), "rationale": "Theme T fixture: " + outcome}
+    if not d.get("committeeMode"):
+        return must(*g("POST", f"/decision/api/decisions/{ref}/decide", body, actor="cro"), f"decide {ref}")
+    out = d
+    for m in _members(d.get("requiredAuthority"), d.get("routedBy"), d.get("quorumRequired")):
+        st, out = g("POST", f"/decision/api/decisions/{ref}/decide", body, actor=m)
+        must(st, out, f"committee vote {m} on {ref}")
+        if isinstance(out, dict) and out.get("status") == "DECIDED":
+            break
+    if not (isinstance(out, dict) and out.get("status") == "DECIDED"):
+        raise RuntimeError(f"decide {ref}: not DECIDED after the committee's votes: {msg(out)[:300]}")
+    return out
+
+
+def cad_completed(ref):
+    """A CAD case for `ref`, every item complied by cad.officer and completed by cad.maker. The case id."""
+    cad = must(*g("POST", "/decision/api/cad/cases", {"applicationRef": ref, "counterpartyName": ref, "cpType": "NEW"},
+                  actor="cad.officer"), f"CAD case {ref}")
+    for it in cad["items"]:
+        must(*g("POST", f"/decision/api/cad/items/{it['id']}", {"status": "COMPLIED", "docRef": f"DMS-{ref}"},
+                actor="cad.officer"), f"comply {ref}")
+    case_id = cad["cadCase"]["id"]
+    must(*g("POST", f"/decision/api/cad/cases/{case_id}/complete", actor="cad.maker"), f"CAD complete {ref}")
+    return case_id
+
+
+RELEASE_BODY = {"processingFeeAmortised": True, "lienMarked": True, "cashMarginCaptured": True,
+                "comment": "Theme T fixture release"}
+
+
+def build_tree(ref):
+    return must(*g("POST", f"/limits/api/limits/build/{ref}", actor="credit.ops"), f"limit tree {ref}")
+
+
+def limit_release(case_id):
+    return g("POST", f"/decision/api/cad/cases/{case_id}/limit-release", RELEASE_BODY, actor="cad.maker")
+
+
+def drawdown(ref, fref, amount, currency="BHD"):
+    """Seed and clear the CPs, request and authorise a drawdown. Its id (release is the caller's act)."""
+    g("POST", f"/decision/api/cps/{ref}/seed", actor="credit.ops")
+    st, reg = g("GET", f"/decision/api/cps/{ref}")
+    for c in (reg or []) if st == 200 and isinstance(reg, list) else []:
+        if c.get("mandatory") and c.get("status") == "OPEN":
+            g("POST", f"/decision/api/cps/{c['id']}/clear", {"evidenceRef": "DOC-" + str(c.get("code"))},
+              actor="cad.maker")
+    d = must(*g("POST", f"/decision/api/disbursement/{ref}/request",
+                {"facilityRef": fref, "amount": amount, "currency": currency, "purpose": "Theme T tranche"},
+                actor="credit.ops"), f"drawdown request {ref}")
+    must(*g("POST", f"/decision/api/disbursement/{d['id']}/authorize", {}, actor="credit.officer"),
+         f"drawdown authorise {ref}")
+    return d["id"]
+
+
+def release_drawdown(did):
+    return g("POST", f"/decision/api/disbursement/{did}/release", actor="treasury.ops")
+
+
+def upload(svc_prefix, subject_type, subject_ref, text, actor="credit.ops", filename="acceptance.txt"):
+    import base64
+    return g("POST", f"/{svc_prefix}/api/documents", {"subjectType": subject_type, "subjectRef": subject_ref,
+                                                     "filename": filename, "contentType": "text/plain",
+                                                     "contentBase64": base64.b64encode(text.encode()).decode()},
+             actor=actor)
+
+
+def db(name):
+    return sqlite3.connect(os.path.join(STACK.data_dir, f"{name}.db"), timeout=30)

@@ -61,7 +61,7 @@ public class LlmEgressPolicy {
      * CRILC, GSTN, Account Aggregator, litigation, ratings, news). A provider is called only when its governed
      * {@code EXTERNAL_DATA_PROVIDER} record approves it AND its exact host is on this channel's list — two keys.
      */
-    public enum Channel { LLM, OCR, SCAN, DATA }
+    public enum Channel { LLM, OCR, SCAN, DATA, BROKER }
 
     /** The master type that carries maker-checker approvals. */
     public static final String MASTER_TYPE = "LLM_EGRESS_ALLOWLIST";
@@ -128,9 +128,29 @@ public class LlmEgressPolicy {
         return new LlmEgressPolicy(llmHosts, ocrHosts, LOOPBACK_DEFAULT, LOOPBACK_DEFAULT, "", 0L);
     }
 
+    /*
+     * Theme T2: the BROKER channel (a commodity broker of decision-service's commodity-Murabaha adapter). A policy
+     * built outside Spring keeps the loopback default; under Spring the setter below reads the boot list.
+     */
+    {
+        boot.put(Channel.BROKER, hosts(LOOPBACK_DEFAULT));
+    }
+
+    /**
+     * The BROKER channel's boot list ({@code HELIX_BROKER_EGRESS_ALLOWED_HOSTS}, loopback by default): a commodity
+     * broker is called only when its governed {@code COMMODITY_BROKER} record approves it AND its exact host is on
+     * this channel — two keys, as for the DATA channel.
+     */
+    @Autowired
+    void setBrokerHosts(@Value("${helix.llm.egress.broker-allowed-hosts:${HELIX_BROKER_EGRESS_ALLOWED_HOSTS:" + LOOPBACK_DEFAULT + "}}") String brokerHosts) {
+        boot.put(Channel.BROKER, hosts(brokerHosts));
+        log.info("LLM egress allow-list: BROKER={}", boot.get(Channel.BROKER));
+    }
+
     /** The boot property that lists a channel's hosts. */
     public static String bootKey(Channel channel) {
         return switch (channel) {
+            case BROKER -> "helix.llm.egress.broker-allowed-hosts";
             case LLM -> "helix.llm.egress.allowed-hosts";
             case OCR -> "helix.llm.egress.ocr-allowed-hosts";
             case SCAN -> "helix.llm.egress.scan-allowed-hosts";

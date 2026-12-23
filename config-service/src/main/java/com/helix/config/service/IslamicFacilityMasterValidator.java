@@ -30,6 +30,7 @@ public class IslamicFacilityMasterValidator {
     static final String FACILITY_MASTER = "FACILITY_MASTER";
     static final String FACILITY_TYPE_REGISTRY = "FACILITY_TYPE_REGISTRY";
     static final String CODE_VALUE = "CODE_VALUE";
+    static final String COMMODITY_BROKER = "COMMODITY_BROKER";
 
     private final FacilityTypeRegistry registry;
 
@@ -47,6 +48,7 @@ public class IslamicFacilityMasterValidator {
         switch (type) {
             case FACILITY_TYPE_REGISTRY -> validateRegistry(recordKey, payload);
             case CODE_VALUE -> validateCodeValue(recordKey, payload);
+            case COMMODITY_BROKER -> validateBroker(recordKey, payload);
             default -> { }
         }
         if (!FACILITY_MASTER.equals(type)) return;
@@ -177,6 +179,101 @@ public class IslamicFacilityMasterValidator {
         if (!problems.isEmpty()) {
             throw ApiException.badRequest("CODE_VALUE '" + recordKey + "' is refused: " + String.join("; ", problems)
                     + ". Nothing was saved.");
+        }
+    }
+
+    /** The loopback hosts a broker may be reached on over plain http (a test stub); every other host needs https. */
+    private static final Set<String> LOOPBACK = Set.of("localhost", "127.0.0.1", "::1");
+    /** A payload key that looks like it carries a secret: a broker's credential is never configuration. */
+    private static final java.util.regex.Pattern SECRET_KEY = java.util.regex.Pattern.compile(
+            "(?i).*(secret|password|passwd|token|api[-_]?key|credential|private[-_]?key|authori[sz]ation|bearer).*");
+    private static final java.util.regex.Pattern BROKER_CODE = java.util.regex.Pattern.compile("^[A-Z0-9_]{2,40}$");
+
+    /**
+     * Theme T2: a {@code COMMODITY_BROKER} record — {@code {name, approved, baseUrl, host, buyerId, jurisdictions[],
+     * commodities[], currencies[], contract, licence, illustrative}}. Refused (400, every problem named, nothing saved) at
+     * maker submit and again at approval: a record key that is not an upper-case code; no name, buyer id or licence; a
+     * contract other than {@code helix.commodity-broker/1}; a base URL that does not parse, carries a credential, a query
+     * or a fragment, is not https (plain http only for a loopback host), or whose host is not exactly {@code host}; an
+     * empty jurisdiction / commodity / currency list, or a jurisdiction that is not a known profile; a non-boolean
+     * {@code approved}; a key that looks like a secret anywhere in the payload. A broker is called only when the record
+     * is approved AND its host is on the BROKER egress channel.
+     */
+    private void validateBroker(String recordKey, Map<String, Object> payload) {
+        Map<String, Object> p = payload == null ? Map.of() : payload;
+        java.util.List<String> problems = new java.util.ArrayList<>();
+        if (recordKey == null || !BROKER_CODE.matcher(recordKey).matches()) {
+            problems.add("the record key must be an upper-case broker code (letters, digits, underscore)");
+        }
+        for (String k : java.util.List.of("name", "buyerId", "licence")) {
+            if (p.get(k) == null || String.valueOf(p.get(k)).isBlank()) problems.add(k + " is required");
+        }
+        if (!"helix.commodity-broker/1".equals(p.get("contract"))) {
+            problems.add("contract must be helix.commodity-broker/1");
+        }
+        if (p.containsKey("approved") && !(p.get("approved") instanceof Boolean)) {
+            problems.add("approved must be true or false");
+        }
+        Object rawUrl = p.get("baseUrl");
+        Object rawHost = p.get("host");
+        String host = rawHost == null ? null : String.valueOf(rawHost).trim();
+        if (host == null || host.isEmpty() || !host.equals(host.toLowerCase(Locale.ROOT))) {
+            problems.add("host is required: the exact, lower-case host of baseUrl");
+        }
+        if (rawUrl == null || String.valueOf(rawUrl).isBlank()) {
+            problems.add("baseUrl is required");
+        } else {
+            try {
+                java.net.URI u = java.net.URI.create(String.valueOf(rawUrl).trim());
+                String scheme = u.getScheme() == null ? "" : u.getScheme().toLowerCase(Locale.ROOT);
+                String uh = u.getHost() == null ? null : u.getHost().toLowerCase(Locale.ROOT).replace("[", "").replace("]", "");
+                if (u.getRawUserInfo() != null) problems.add("baseUrl must carry no credential (user information)");
+                if (u.getRawQuery() != null || u.getRawFragment() != null) problems.add("baseUrl must carry no query or fragment");
+                if (uh == null || uh.isEmpty()) {
+                    problems.add("baseUrl names no host");
+                } else {
+                    if (host != null && !uh.equals(host)) problems.add("host '" + host + "' is not baseUrl's host '" + uh + "'");
+                    if (!scheme.equals("https") && !(scheme.equals("http") && LOOPBACK.contains(uh))) {
+                        problems.add("baseUrl must be https (plain http only on a loopback host)");
+                    }
+                }
+            } catch (IllegalArgumentException e) {
+                problems.add("baseUrl is not a valid web address");
+            }
+        }
+        Set<String> known = knownJurisdictions();
+        for (String k : java.util.List.of("jurisdictions", "commodities", "currencies")) {
+            Object v = p.get(k);
+            if (!(v instanceof java.util.Collection<?> c) || c.isEmpty()
+                    || c.stream().anyMatch(x -> x == null || String.valueOf(x).isBlank())) {
+                problems.add(k + " must be a non-empty list");
+            } else if (k.equals("jurisdictions") && known != null) {
+                for (Object x : c) {
+                    if (!known.contains(String.valueOf(x).trim().toUpperCase(Locale.ROOT))) {
+                        problems.add("jurisdiction " + x + " is not a known jurisdiction profile");
+                    }
+                }
+            }
+        }
+        secretKeys(p, "", problems);
+        if (!problems.isEmpty()) {
+            throw ApiException.badRequest("COMMODITY_BROKER '" + recordKey + "': "
+                    + com.helix.common.web.HumanText.list(problems) + ". Nothing was saved.");
+        }
+    }
+
+    private static void secretKeys(Object o, String path, java.util.List<String> problems) {
+        if (o instanceof Map<?, ?> m) {
+            for (Map.Entry<?, ?> e : m.entrySet()) {
+                String k = String.valueOf(e.getKey());
+                String at = path.isEmpty() ? k : path + "." + k;
+                if (SECRET_KEY.matcher(k).matches()) {
+                    problems.add("'" + at + "' looks like a secret; a broker credential is never configuration");
+                }
+                secretKeys(e.getValue(), at, problems);
+            }
+        } else if (o instanceof java.util.Collection<?> c) {
+            for (Object x : c) secretKeys(x, path, problems);
         }
     }
 
