@@ -71,6 +71,7 @@ function FacilitySchedules({ reference, fac, reload }: { reference: string; fac:
   const draft = versions.find((v) => v.status === "DRAFT");
   const reloadAll = () => { vq.reload(); reload(); };
   const islamic = !!fac.islamic;
+  const closing = fac.servicingStatus === "CLOSED" || fac.servicingStatus === "CLOSURE_REQUESTED";
 
   const propose = () => act.run((v) => servicing.proposeSchedule(reference, fref, {
     method: String(v?.method ?? ""), frequency: String(v?.frequency ?? ""), firstDueDate: String(v?.firstDueDate ?? ""),
@@ -115,8 +116,10 @@ function FacilitySchedules({ reference, fac, reload }: { reference: string; fac:
       {vq.error && <Notice kind="err">Schedules cannot be read — {vq.error}</Notice>}
       {islamic && <Notice kind="info">An Islamic facility has no interest schedule here: servicing of Murabaha / Ijara / Musharaka is not built.</Notice>}
       <div className="row">
-        <GateButton allowed={!islamic && !draft} busy={act.busy} onClick={propose}
-          reason={islamic ? "Islamic facilities are not scheduled here" : draft ? `Draft v${draft.versionNo} awaits a decision` : null}>
+        <GateButton allowed={!islamic && !draft && !closing} busy={act.busy} onClick={propose}
+          reason={islamic ? "Islamic facilities are not scheduled here"
+            : closing ? (fac.servicingStatus === "CLOSED" ? "The facility is closed" : "A closure of this facility awaits a decision")
+            : draft ? `Draft v${draft.versionNo} awaits a decision` : null}>
           Propose schedule
         </GateButton>
         {draft && (
@@ -125,7 +128,10 @@ function FacilitySchedules({ reference, fac, reload }: { reference: string; fac:
               reason={ownDraft ? "You proposed this draft — another person confirms it" : null}>
               Confirm v{draft.versionNo}
             </GateButton>
-            <Button kind="ghost" busy={act.busy} onClick={() => rejectDraft(draft)}>Reject v{draft.versionNo}</Button>
+            <GateButton allowed={!ownDraft} busy={act.busy} onClick={() => rejectDraft(draft)}
+              reason={ownDraft ? "You proposed this draft — another person decides it" : null}>
+              Reject v{draft.versionNo}
+            </GateButton>
           </>
         )}
       </div>
@@ -216,7 +222,9 @@ function FacilityClosurePanel({ reference, fac, reload }: { reference: string; f
     <Fold label={`Facility closure · ${fref}`} id={`servicing-closure-${fref}`} defaultOpen={!!open}>
       <div className="stack" data-servicing-closure={fref}>
         {act.refusal && <RefusalNotice message={act.refusal} kind={act.refusalKind ?? undefined} rule="MAKER ≠ CHECKER" />}
-        {rq.error && <Notice kind="err">Closure readiness cannot be read — {rq.error}</Notice>}
+        {rq.error && (String(rq.error).includes("LIMIT_NODE_NOT_FOUND")
+          ? <Notice kind="info">No limit line is built for {fref} yet — a closure applies once the facility is booked on the limit tree.</Notice>
+          : <Notice kind="err">Closure readiness cannot be read — {rq.error}</Notice>)}
         {closed && <Notice kind="info">Closed ({closed.reason}) under {closed.closureRef}, approved by {closed.decidedBy}; limit cancellation {closed.limitCancellationRef ?? "not stated"}.</Notice>}
         {rq.data && (
           <DataTable id={`servicing-closure-checks-${fref}`} minimal rows={rq.data.checks ?? []} rowKey={(c) => String(c.code)}

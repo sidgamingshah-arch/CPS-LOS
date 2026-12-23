@@ -12,6 +12,7 @@ import { printing, servicing } from "../api";
 import { useApp } from "../app-context";
 import {
   Button, Card, type Col, DataTable, DatePicker, DeterministicBadge, Field, Fold, KeyValue, Notice, RefusalNotice, Select, useAction,
+  useAsync,
 } from "../ui";
 
 const METHODS = [
@@ -91,10 +92,16 @@ export function RepaymentSimulator({ dealRef, facilities }: {
         : null)
     : null;
 
-  const run = () => act.run(() => servicing.simulate(params()), { onDone: (r: any) => setResult(r) });
+  // The print page is the simulation ON SCREEN: it reuses the parameters that produced it, not the form as edited since.
+  const [shown, setShown] = useState<Record<string, string | undefined> | null>(null);
+  const run = () => {
+    const p = params();
+    return act.run(() => servicing.simulate(p), { onDone: (r: any) => { setResult(r); setShown(p); } });
+  };
   const print = async () => {
+    if (!shown) return;
     try {
-      printing.openHtmlWindow(await servicing.simulatePrintHtml(params(), actor), notify);
+      printing.openHtmlWindow(await servicing.simulatePrintHtml(shown, actor), notify);
     } catch (e: any) {
       notify(e?.message ?? String(e), true);
     }
@@ -170,9 +177,13 @@ export function RepaymentSimulator({ dealRef, facilities }: {
 
 /** The simulator folded away, for Pricing Lab (one mount line there). */
 export function RepaymentSimulatorFold({ dealRef }: { dealRef?: string | null }) {
+  // The deal's facilities of record, so a blank input can be filled from one (the server says which input came from it).
+  const fq = useAsync<any>(() => (dealRef ? servicing.status(dealRef) : Promise.resolve(null)), [dealRef]);
+  const facilities = ((fq.data?.facilities ?? []) as any[])
+    .map((f) => ({ reference: f.facilityRef, facilityType: f.facilityType }));
   return (
     <Fold label="Repayment simulator" id="pricing-repayment-simulator">
-      <RepaymentSimulator dealRef={dealRef} />
+      <RepaymentSimulator dealRef={dealRef} facilities={facilities} />
     </Fold>
   );
 }

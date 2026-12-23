@@ -99,6 +99,9 @@ try {
   const confirmBtn = sec.locator(`button:has-text("Confirm v${D.v1.versionNo}")`);
   check("Confirm is disabled for the proposer", await confirmBtn.isDisabled());
   check("... and its SoD reason is shown before the click", txt.includes("another person confirms it"), txt.slice(0, 600));
+  const rejectBtn = sec.locator(`button:has-text("Reject v${D.v1.versionNo}")`);
+  check("Reject is disabled for the proposer too", await rejectBtn.isDisabled());
+  check("... with its SoD reason shown", txt.includes("another person decides it"), txt.slice(0, 600));
   check("no raw JSON in the section", noRawJson(txt));
 
   console.log("\n== 2. As the checker (loan.checker): confirm");
@@ -133,6 +136,9 @@ try {
   await page.waitForSelector("#pricing-repayment-simulator", { timeout: 30000 });
   await openFolds(page, ".content", "[data-servicing-simulator]");
   const sim = page.locator("#pricing-repayment-simulator [data-servicing-simulator]");
+  const facSel = sim.locator('label.field:has(span.lbl:text-is("Facility"))');
+  check("Pricing Lab offers the deal's facilities to fill blank inputs from", await facSel.count() === 1
+    && (await facSel.innerText()).includes("None"), await sim.innerText().then((t) => t.slice(0, 300)));
   const field = (label) => sim.locator(`label.field:has(span.lbl:text-is("${label}")) input`).first();
   await field("Principal").fill("1200000");
   await field("Currency").fill("INR");
@@ -145,11 +151,14 @@ try {
   check("it is labelled a simulation, not a schedule of record", txt.includes("not a schedule of record"));
   check("each input states its source", txt.includes("Entered") && txt.includes("Default"), txt.slice(0, 400));
   check("no raw JSON in the simulator", noRawJson(txt));
+  await field("Tenor (months)").fill("24");
   await sim.locator('button:has-text("Print / PDF")').click();
   await page.waitForFunction(() => !!window.__opened, null, { timeout: 15000 });
   const html = await page.evaluate(async () => (await fetch(window.__opened)).text());
   check("Print / PDF opens the server's page headed NOT A SCHEDULE OF RECORD",
     html.includes("NOT A SCHEDULE OF RECORD"), html.slice(0, 300));
+  const printRows = (html.match(/<tr><td>\d+<\/td><td>\d{4}-\d\d-\d\d/g) || []).length;
+  check("... and prints the 12-row simulation on screen, not the form as edited since", printRows === 12, printRows);
   const headFirst = /<head>\s*<meta http-equiv="Content-Security-Policy"/i.test(html);
   check("... its first head element is the Content-Security-Policy", headFirst, html.slice(0, 300));
 

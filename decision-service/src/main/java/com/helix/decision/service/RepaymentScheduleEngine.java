@@ -87,7 +87,18 @@ public final class RepaymentScheduleEngine {
                 .divide(TWELVE, MC), minor);
     }
 
+    /**
+     * The engine's own ceiling, whatever the caller: the highest {@code schedule.maxTenorMonths} the SERVICING_POLICY
+     * validator accepts. The simulator takes no policy, so without it a request could make the engine build an
+     * unbounded row list.
+     */
+    public static final int MAX_TENOR_MONTHS = 480;
+
     public static Schedule compute(Inputs in) {
+        if (in.tenorMonths() > MAX_TENOR_MONTHS) {
+            throw ApiException.badRequest("The tenor (" + in.tenorMonths() + " months) is above the schedule engine's"
+                    + " ceiling of " + MAX_TENOR_MONTHS + " months");
+        }
         if (in.principal() == null || in.principal().signum() <= 0) {
             throw ApiException.badRequest("The principal must be positive");
         }

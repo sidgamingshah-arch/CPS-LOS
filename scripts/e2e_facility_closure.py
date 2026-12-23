@@ -5,14 +5,17 @@ Theme Q A2 (BDB week 4, lane a): facility closure for reason REPAID — e2e thro
   1. The readiness read lists every check with its value and source; the request's gates (X-Actor 400, a reason 400,
      a reason not built 400, no role 403, a SERVICE principal 403).
   2. Every blocker open at once is refused in ONE sentence naming each value: FACILITY_OUTSTANDING,
-     REPAYMENT_PENDING, DRAWDOWN_IN_FLIGHT, LIMIT_UTILISED, MER_ITEMS_OPEN, AMENDMENT_PENDING, COLLECTIONS_OPEN.
+     REPAYMENT_PENDING, DRAWDOWN_IN_FLIGHT, LIMIT_UTILISED, CAD_ITEMS_OPEN, MER_ITEMS_OPEN, AMENDMENT_PENDING,
+     COLLECTIONS_OPEN.
      Each is cleared in turn and leaves the blockers; a recurring MER renewal is listed, never blocking.
   3. Repay in full, then request (loan.ops): REQUESTED, interestReceivable NOT_STATED. While REQUESTED: a second
-     closure, a repayment record, a drawdown request and an amendment propose are 409 FACILITY_CLOSURE_PENDING.
-  4. Approve: the requester role cannot approve (403); the same person holding both roles cannot (403 SoD); a
+     closure, a repayment record, a drawdown request, an amendment propose and a schedule proposal are 409
+     FACILITY_CLOSURE_PENDING.
+  4. Approve: the requester role cannot approve (403); a SERVICE principal by name, a DECLARED SERVICE and an AI
+     principal are 403 naming their kind; the same person holding both roles cannot (403 SoD); a
      different person approves -> APPROVED with the limit cancellation, the limit line CLOSED (source
      FACILITY_CLOSURE), the checks kept.
-  5. After APPROVED: amend / draw / repay / core-banking ingest are 409 FACILITY_CLOSED (the ingest writes no row
+  5. After APPROVED: amend / draw / repay / schedule proposal / core-banking ingest are 409 FACILITY_CLOSED (the ingest writes no row
      and no guard record), a second closure 409; reject needs a reason and a different person.
   6. Concurrency: a closure request racing an amendment propose (and a repayment record): exactly one wins.
   Throughout: the figures of record outside the closed limit line are byte-identical, origination's facility amount
@@ -93,15 +96,21 @@ amd = S.must(st, amd, "a pending amendment")
 st, cc = call("POST", f"/decision/api/collections/{ref}/open", {"facilityRef": fref, "daysPastDue": 5,
               "overdueAmount": 1_000_000}, actor="collections.ops")
 cc = S.must(st, cc, "an open collections case")
-want = {"FACILITY_OUTSTANDING", "REPAYMENT_PENDING", "DRAWDOWN_IN_FLIGHT", "LIMIT_UTILISED", "MER_ITEMS_OPEN",
-        "AMENDMENT_PENDING", "COLLECTIONS_OPEN"}
-S.check("readiness names all seven blockers", blockers(ref, fref) == want, blockers(ref, fref))
+st, cad = call("POST", "/decision/api/cad/cases", {"applicationRef": ref, "counterpartyName": "Servicing FCX",
+              "cpType": "NEW"}, actor="cad.officer")
+cad = S.must(st, cad, "a CAD case with its checklist")
+cad_items = [i for i in cad.get("items") or [] if i.get("status") == "PENDING"]
+S.check("the CAD case holds PENDING checklist items", len(cad_items) >= 1, cad.get("items"))
+want = {"FACILITY_OUTSTANDING", "REPAYMENT_PENDING", "DRAWDOWN_IN_FLIGHT", "LIMIT_UTILISED", "CAD_ITEMS_OPEN",
+        "MER_ITEMS_OPEN", "AMENDMENT_PENDING", "COLLECTIONS_OPEN"}
+S.check("readiness names all eight blockers", blockers(ref, fref) == want, blockers(ref, fref))
 st, b = close(ref, fref)
 m = msg(b)
 S.check("the request is 409 naming every blocker in one sentence", st == 409 and all(c in m for c in want), (st, m))
 S.check("... with each value: the repayment, the drawdown, the MER item, the amendment, the case",
         f"repayment #{rp['id']}" in m and f"drawdown #{dd['drawdownNo']}" in m and f"#{mer['id']}" in m
         and f"#{amd['id']}" in m and f"case #{cc['id']}" in m, m)
+S.check("... and the CAD item by its code", cad_items[0]["code"] in m if cad_items else False, m)
 renew = next((c for c in readiness(ref, fref)["checks"] if c["code"] == "MER_RENEWALS_LISTED"), None)
 S.check("the recurring renewal is listed, not blocking", renew is not None and not renew["blocking"], renew)
 
@@ -122,6 +131,11 @@ call("POST", f"/decision/api/collections/{cc['id']}/dpd", {"daysPastDue": 0, "ov
 S.must(*call("POST", f"/decision/api/collections/{cc['id']}/cure", {"note": "cured"}, actor="collections.ops"),
        "cure the case")
 S.check("curing the case clears COLLECTIONS_OPEN", "COLLECTIONS_OPEN" not in blockers(ref, fref))
+for it in cad.get("items") or []:
+    if it.get("status") == "PENDING":
+        S.must(*call("POST", f"/decision/api/cad/items/{it['id']}", {"status": "COMPLIED", "docRef": "DMS-FCX"},
+                     actor="cad.officer"), f"comply CAD item {it.get('code')}")
+S.check("complying every CAD item clears CAD_ITEMS_OPEN", "CAD_ITEMS_OPEN" not in blockers(ref, fref))
 S.check("the outstanding still blocks", blockers(ref, fref) == {"FACILITY_OUTSTANDING", "LIMIT_UTILISED"},
         blockers(ref, fref))
 
@@ -151,6 +165,11 @@ S.check("a drawdown request -> 409 FACILITY_CLOSURE_PENDING", st == 409 and "FAC
 st, b = call("POST", f"/decision/api/amendments/{ref}/propose", {"facilityRef": fref, "newTenorMonths": 72,
              "reason": "x"}, actor="rm.user")
 S.check("an amendment propose -> 409 FACILITY_CLOSURE_PENDING", st == 409 and "FACILITY_CLOSURE_PENDING" in msg(b), (st, b))
+first_due = time.strftime("%Y-%m-%d", time.gmtime(time.time() + 31 * 86400))
+schedules_before = call("GET", f"{SV}/{ref}/facilities/{fref}/schedules")[1]
+st, b = call("POST", f"{SV}/{ref}/facilities/{fref}/schedules", {"method": "EMI", "frequency": "MONTHLY",
+             "firstDueDate": first_due}, actor="loan.ops")
+S.check("a schedule proposal -> 409 FACILITY_CLOSURE_PENDING", st == 409 and "FACILITY_CLOSURE_PENDING" in msg(b), (st, b))
 
 print("\n== 4. Approve")
 st, b = call("POST", f"{SV}/closures/{c['id']}/approve", {}, actor=None)
@@ -158,7 +177,26 @@ S.check("approve without X-Actor -> 400", st == 400, (st, b))
 st, b = call("POST", f"{SV}/closures/{c['id']}/approve", {}, actor="loan.ops")
 S.check("the requester (no approve role) -> 403", st == 403, (st, b))
 st, b = call("POST", f"{SV}/closures/{c['id']}/approve", {}, actor="system.decision-service")
-S.check("a SERVICE principal -> 403", st == 403, (st, b))
+S.check("a SERVICE principal by name -> 403 naming its kind", st == 403 and "SERVICE" in msg(b), (st, b))
+for key, payload, kind in (
+        ("closure.svc." + uuid.uuid4().hex[:6], {"displayName": "Declared service", "principalKind": "SERVICE",
+                                                 "roles": ["CREDIT_HEAD"]}, "SERVICE"),
+        ("closure.ai." + uuid.uuid4().hex[:6], {"displayName": "An AI agent", "roles": ["AI_AGENT", "CREDIT_HEAD"]},
+         "AI_AGENT")):
+    st, rec = call("POST", "/config/api/masters/ACTOR_ROLE", {"recordKey": key, "payload": payload}, actor="config.admin")
+    if st == 200:
+        call("POST", f"/config/api/masters/records/{rec['id']}/approve", actor="config.checker")
+    for _ in range(25):          # decision-service caches the directory; the identity arrives within its refresh
+        st, b = call("POST", f"{SV}/closures/{c['id']}/approve", {}, actor=key)
+        if st == 403 and kind in msg(b):
+            break
+        time.sleep(3)
+    S.check(f"a declared {kind} principal holding the approve role -> 403 naming its kind",
+            st == 403 and kind in msg(b), (st, b))
+    st, b = call("POST", f"{SV}/closures/{c['id']}/reject", {"reason": "x"}, actor=key)
+    S.check(f"... and its reject -> 403 naming its kind", st == 403 and kind in msg(b), (st, b))
+S.check("the closure is still REQUESTED after every refusal",
+        call("GET", f"{SV}/closures/{c['id']}")[1]["status"] == "REQUESTED")
 st, ok = call("POST", f"{SV}/closures/{c['id']}/approve", {"reason": "verified with the LMS"}, actor="credit.head")
 ok = S.must(st, ok, "approve closure")
 S.check("APPROVED by the approver with its limit cancellation", ok["status"] == "APPROVED"
@@ -188,6 +226,11 @@ S.check("draw -> 409 FACILITY_CLOSED", st == 409 and "FACILITY_CLOSED" in msg(b)
 st, b = call("POST", f"/decision/api/repayments/{ref}/record", {"facilityRef": fref, "amount": 1000,
              "principalComponent": 0, "interestComponent": 1000}, actor="loan.ops")
 S.check("repay -> 409 FACILITY_CLOSED", st == 409 and "FACILITY_CLOSED" in msg(b), (st, b))
+st, b = call("POST", f"{SV}/{ref}/facilities/{fref}/schedules", {"method": "EMI", "frequency": "MONTHLY",
+             "firstDueDate": first_due}, actor="loan.ops")
+S.check("a schedule proposal -> 409 FACILITY_CLOSED", st == 409 and "FACILITY_CLOSED" in msg(b), (st, b))
+S.check("... and no schedule version was written while closing or closed",
+        call("GET", f"{SV}/{ref}/facilities/{fref}/schedules")[1] == schedules_before)
 reps_before = call("GET", f"/decision/api/repayments/{ref}")[1]
 key = f"LMS-{ref}-CLOSED-{uuid.uuid4().hex[:6]}"
 env = {"vendor": "FlexLMS", "idempotencyKey": key, "payloadVersion": "v1",

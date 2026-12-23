@@ -13,9 +13,14 @@ Theme Q A2 (BDB week 4, lane a): limit cancellation — e2e through the gateway.
   6. The SERVICE door: a person 403, another service 403, missing fields 400; executes once, idempotent on the
      closure reference; a line already closed by a person answers that row alreadyClosed.
   7. The figures of record outside the limit tree are byte-identical.
+  8. A facility with a sublimit beside a sibling facility: a person holding both roles cannot approve or reject their
+     own request (403 segregation of duties); a declared SERVICE and an AI principal are refused 403 naming their kind;
+     a line utilised after the request is refused at approval (409 LIMIT_UTILISED, still REQUESTED); on approval the
+     sublimit's reservation is released ONCE (the root keeps the sibling's), and the sibling line is byte-identical.
 """
 import threading
 import time
+import uuid
 
 from _servicing_fixture import Suite, build_deal, call, msg, snapshot
 
@@ -209,5 +214,118 @@ print("\n== 7. The figures of record outside the limit tree are byte-identical")
 for d in (A, B, Cd):
     S.check(f"{d['ref']}: rating / capital / pricing / facilities / exposure / ECL unchanged",
             snapshot(d["ref"], d["cif"], keep_nodes=set()) == outside_before[d["ref"]])
+
+print("\n== 8. A facility with a sublimit beside a sibling: SoD, principal kinds, the approval re-check, one release")
+WC = {}
+
+
+def _structure(ref):
+    st, f = call("POST", f"/origination/api/applications/{ref}/facilities",
+                 {"facilityType": "WORKING_CAPITAL", "amount": 150_000_000, "currency": "INR", "tenorMonths": 12,
+                  "purpose": "Working capital line", "indicativeRate": 0.105}, actor="rm.user")
+    WC["fac"] = S.must(st, f, "M: working-capital facility")
+    st, sl = call("POST", f"/origination/api/applications/facilities/{WC['fac']['id']}/sublimits",
+                  {"code": "BG", "productType": "BANK_GUARANTEE", "amount": 50_000_000, "currency": "INR",
+                   "tenorMonths": 12, "purpose": "BG", "interchangeableGroup": None}, actor="analyst.user")
+    S.must(st, sl, "M: BG sublimit")
+
+
+M = build_deal(S, "LCM", draw=None, structure=_structure)
+wc_ref = WC["fac"]["reference"]
+wc_node = node(M["ref"], wc_ref)
+_, m_nodes = root_of(M["ref"])
+bg_nodes = [x for x in m_nodes if x.get("parentId") == wc_node["id"]]
+S.check("M's tree: the WC line has its BG sublimit line", len(bg_nodes) == 1, [x.get("reference") for x in m_nodes])
+bg = bg_nodes[0]
+tl_ref = M["node_ref"] = node(M["ref"], M["fref"])["reference"]
+
+
+def utilise(line_ref, action, amount, tag):
+    return call("POST", "/limits/api/limits/utilise", {"cif": M["cif"], "productProcessor": "LOAN_SYS",
+                "actions": [{"lineId": line_ref, "action": action, "amount": amount, "currency": "INR",
+                             "transactionRef": f"LCM-{tag}-{uuid.uuid4().hex[:8]}"}]}, actor="credit.ops")
+
+
+st, r = utilise(bg["reference"], "RESERVE", 1_000_000, "bg")
+S.check("a reservation of 1,000,000 on the BG sublimit", st == 200 and r.get("success"), (st, r))
+st, r = utilise(tl_ref, "RESERVE", 2_000_000, "tl")
+S.check("a reservation of 2,000,000 on the sibling term-loan line", st == 200 and r.get("success"), (st, r))
+m_root_before, _ = root_of(M["ref"])
+S.check("the root holds both reservations", round(float(m_root_before["reserved"] or 0), 2) == 3_000_000.0,
+        m_root_before["reserved"])
+sibling_before = snapshot(M["ref"], M["cif"], keep_nodes={tl_ref})
+
+
+def register(key, payload):
+    st, rec = call("POST", "/config/api/masters/ACTOR_ROLE", {"recordKey": key, "payload": payload},
+                   actor="config.admin")
+    if st == 200:
+        call("POST", f"/config/api/masters/records/{rec['id']}/approve", actor="config.checker")
+    return st
+
+
+DUAL = "limitcancel.dual." + uuid.uuid4().hex[:6]
+SVC = "limitcancel.svc." + uuid.uuid4().hex[:6]
+AIA = "limitcancel.ai." + uuid.uuid4().hex[:6]
+register(DUAL, {"displayName": "Limit cancel maker and checker", "roles": ["CREDIT_OPS", "CREDIT_HEAD"]})
+register(SVC, {"displayName": "Declared service", "roles": ["CREDIT_OPS", "CREDIT_HEAD"], "principalKind": "SERVICE"})
+register(AIA, {"displayName": "An AI agent", "roles": ["AI_AGENT", "CREDIT_OPS", "CREDIT_HEAD"]})
+mbody = {"applicationRef": M["ref"], "facilityRef": wc_ref, "reason": "working-capital line not required"}
+for who, kind in ((SVC, "SERVICE"), (AIA, "AI_AGENT")):
+    st, b = None, None
+    for _ in range(25):              # limit-service caches the directory; the new identity arrives within its refresh
+        st, b = call("POST", C, mbody, actor=who)
+        if st == 403 and kind in msg(b):
+            break
+        time.sleep(3)
+    S.check(f"a request by a declared {kind} principal -> 403 naming its kind", st == 403 and kind in msg(b), (st, b))
+mreq = None
+for _ in range(25):
+    st, mreq = call("POST", C, mbody, actor=DUAL)
+    if st == 200:
+        break
+    time.sleep(3)
+mreq = S.must(st, mreq, "M: request by the dual-role person")
+st, b = call("POST", f"{C}/{mreq['id']}/approve", {}, actor=DUAL)
+S.check("the requester holding the approve role too cannot approve -> 403 segregation of duties",
+        st == 403 and "Segregation" in msg(b), (st, b))
+st, b = call("POST", f"{C}/{mreq['id']}/reject", {"reason": "self"}, actor=DUAL)
+S.check("... nor reject -> 403 segregation of duties", st == 403 and "Segregation" in msg(b), (st, b))
+for who, kind in ((SVC, "SERVICE"), (AIA, "AI_AGENT")):
+    st, b = call("POST", f"{C}/{mreq['id']}/approve", {}, actor=who)
+    S.check(f"approve by a {kind} principal -> 403 naming its kind", st == 403 and kind in msg(b), (st, b))
+    st, b = call("POST", f"{C}/{mreq['id']}/reject", {"reason": "x"}, actor=who)
+    S.check(f"reject by a {kind} principal -> 403 naming its kind", st == 403 and kind in msg(b), (st, b))
+
+st, r = utilise(bg["reference"], "UTILISE", 500_000, "draw")
+S.check("the BG line is utilised AFTER the request", st == 200 and r.get("success"), (st, r))
+st, b = call("POST", f"{C}/{mreq['id']}/approve", {}, actor="credit.head")
+S.check("approval re-checks: 409 LIMIT_UTILISED naming the line", st == 409 and "LIMIT_UTILISED" in msg(b)
+        and bg["reference"] in msg(b), (st, b))
+st, cur = call("GET", f"{C}/{mreq['id']}")
+S.check("... the cancellation stays REQUESTED and the WC line ACTIVE", st == 200 and cur["status"] == "REQUESTED"
+        and node(M["ref"], wc_ref)["status"] != "CLOSED", (st, cur))
+st, r = utilise(bg["reference"], "RELEASE", 500_000, "repay")
+S.check("the utilisation is released", st == 200 and r.get("success"), (st, r))
+
+st, mok = call("POST", f"{C}/{mreq['id']}/approve", {"reason": "agreed"}, actor="credit.head")
+mok = S.must(st, mok, "M: approve")
+S.check("CANCELLED; the released reservation is the sublimit's 1,000,000, counted once",
+        mok["status"] == "CANCELLED" and round(float(mok["releasedReserved"] or 0), 2) == 1_000_000.0, mok)
+S.check("both the WC line and its BG sublimit are CLOSED", set(mok["closedNodes"].split(","))
+        == {wc_node["reference"], bg["reference"]}, mok["closedNodes"])
+m_root_after, m_after = root_of(M["ref"])
+S.check("the root keeps the sibling's 2,000,000 reservation (the sublimit's is not taken off twice)",
+        round(float(m_root_after["reserved"] or 0), 2) == 2_000_000.0, m_root_after["reserved"])
+S.check("the root's sanctioned amount loses exactly the WC line's",
+        round(float(m_root_before["sanctionedAmount"]) - float(m_root_after["sanctionedAmount"]), 2)
+        == round(float(wc_node["sanctionedAmount"]), 2), (m_root_before["sanctionedAmount"], m_root_after["sanctionedAmount"]))
+rel = [u for u in (call("GET", f"/limits/api/limits/{M['cif']}/ledger")[1] or [])
+       if str(u.get("transactionRef", "")).startswith(mok["ref"] + "/")]
+S.check("one RELEASE_RESERVE row, on the sublimit, for its own 1,000,000",
+        len(rel) == 1 and rel[0]["action"] == "RELEASE_RESERVE" and rel[0]["transactionRef"].endswith("/" + bg["reference"])
+        and round(float(rel[0]["amount"]), 2) == 1_000_000.0, rel)
+S.check("the sibling term-loan line and every figure outside the tree are byte-identical",
+        snapshot(M["ref"], M["cif"], keep_nodes={tl_ref}) == sibling_before)
 
 S.finish()

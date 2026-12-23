@@ -93,8 +93,9 @@ SPREAD = {"periods": [{"label": "FY2024", "gaap": "IND_AS", "currency": "INR", "
 
 
 def build_deal(suite, tag, amount=600_000_000, draw=300_000_000, tenor=60, accept_pricing=True, release=True,
-               facility_type="TERM_LOAN"):
-    """A deal of its own: returns {ref, fref, cif, drawdownId}. `release=False` stops before any drawdown."""
+               facility_type="TERM_LOAN", structure=None):
+    """A deal of its own: returns {ref, fref, cif, drawdownId}. `release=False` stops before any drawdown.
+    `structure(ref)`, when given, runs before the spread: more facilities / sublimits, so the limit tree has them."""
     st, cp = call("POST", "/counterparty/api/counterparties", {
         "legalName": f"Servicing {tag} Ltd {int(time.time() * 1000) % 10_000_000}", "legalForm": "PUBLIC_LTD",
         "registrationNo": f"SV-{tag}-{int(time.time() * 1000)}", "jurisdiction": "IN-RBI", "segment": "MID_CORPORATE",
@@ -110,6 +111,8 @@ def build_deal(suite, tag, amount=600_000_000, draw=300_000_000, tenor=60, accep
     ref = app["reference"]
     st, facs = call("GET", f"/origination/api/applications/{ref}/facilities")
     fref = suite.must(st, facs, f"{tag}: facilities")[0]["reference"]
+    if structure:
+        structure(ref)
     call("POST", f"/origination/api/applications/{ref}/spread", SPREAD, actor="analyst.user")
     call("POST", f"/origination/api/applications/{ref}/spread/confirm", actor="credit.officer")
     suite.must(*call("POST", f"/risk/api/risk/{ref}/rate", actor="analyst.user"), f"{tag}: rate")

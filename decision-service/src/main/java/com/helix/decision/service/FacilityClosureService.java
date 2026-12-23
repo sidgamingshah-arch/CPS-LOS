@@ -1,5 +1,6 @@
 package com.helix.decision.service;
 
+import com.helix.common.db.ClusterLock;
 import com.helix.common.audit.AuditService;
 import com.helix.common.rbac.ActorDirectory;
 import com.helix.common.rbac.ProtectedAction;
@@ -28,6 +29,7 @@ import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.math.BigDecimal;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -64,6 +66,8 @@ public class FacilityClosureService {
     private static final Set<String> MER_BLOCKING_CATEGORIES = Set.of("DOCUMENT", "CONDITION");
 
     private final FacilityClosureRepository closures;
+    /** Serialises approve and reject of one facility's closure across the remote limit call (not one transaction). */
+    private final ClusterLock decideLock;
     private final ServicingInputs inputs;
     private final ServicingLedger ledger;
     private final ServicingClient client;
@@ -84,7 +88,8 @@ public class FacilityClosureService {
                                   DeviationRepository deviations, MerItemRepository mer,
                                   FacilityAmendmentRepository amendments, CollectionsCaseRepository collections,
                                   FacilityServicingState state, PersonGate persons, ActorDirectory roles,
-                                  AuditService audit, PlatformTransactionManager txm) {
+                                  AuditService audit, PlatformTransactionManager txm, ClusterLock decideLock) {
+        this.decideLock = decideLock;
         this.closures = closures;
         this.inputs = inputs;
         this.ledger = ledger;
@@ -310,6 +315,15 @@ public class FacilityClosureService {
         requireOther(c, actor, "approve");
         String ref = c.getApplicationReference();
         String fac = c.getFacilityRef();
+        // The limit cancellation below is irreversible and outside the write transaction, so approve and reject of
+        // this facility's closure run one at a time: a reject cannot commit while an approval's cancellation is in
+        // flight, and the approval re-reads the closure as REQUESTED under the lock before it calls limit-service.
+        return underDecideLock(ref, fac, () -> approveLocked(id, req, actor, ref, fac));
+    }
+
+    private Map<String, Object> approveLocked(Long id, DecideRequest req, String actor, String ref, String fac) {
+        FacilityClosure c = closures.findById(id).orElseThrow(() -> notFound(id));
+        requireRequested(c);
         // 1. Every check fresh, outside the transaction. A retry after a cancelled limit reads the line CLOSED with
         // nothing outstanding, which passes; the door below then answers the same cancellation.
         ServicingInputs.FacilityOfRecord f = inputs.facility(ref, fac);
@@ -353,7 +367,7 @@ public class FacilityClosureService {
         FacilityClosure c0 = closures.findById(id).orElseThrow(() -> notFound(id));
         String ref = c0.getApplicationReference();
         String fac = c0.getFacilityRef();
-        return tx.execute(st -> {
+        return underDecideLock(ref, fac, () -> tx.execute(st -> {
             state.lock(ref, fac);
             FacilityClosure c = closures.findById(id).orElseThrow(() -> notFound(id));
             requireRequested(c);
@@ -367,7 +381,7 @@ public class FacilityClosureService {
                     "Closure " + c.getClosureRef() + " rejected: " + c.getDecisionNote(),
                     Map.of("closureRef", c.getClosureRef(), "reason", c.getDecisionNote()));
             return view(c);
-        });
+        }));
     }
 
     public List<Map<String, Object>> list(String ref, String fac) {
@@ -381,6 +395,25 @@ public class FacilityClosureService {
     }
 
     // ============================================================ helpers
+
+    private <T> T underDecideLock(String ref, String fac, java.util.function.Supplier<T> body) {
+        String name = "decision.facility-closure-decide/" + ref + "/" + fac;
+        ClusterLock.Held held;
+        try {
+            held = decideLock.acquire(name, Duration.ofSeconds(60));
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw ApiException.conflict("FACILITY_CLOSURE_BUSY: interrupted while another decision on this closure was"
+                    + " in flight; nothing was written — try again");
+        }
+        if (held == null) {
+            throw ApiException.conflict("FACILITY_CLOSURE_BUSY: another decision on facility " + fac + "'s closure"
+                    + " is in flight; nothing was written — try again");
+        }
+        try (held) {
+            return body.get();
+        }
+    }
 
     private static void requireRequested(FacilityClosure c) {
         if (!REQUESTED.equals(c.getStatus())) {

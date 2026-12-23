@@ -346,9 +346,23 @@ public class LimitCancellationService {
         List<Object[]> ancestors = ancestorAdjustments(n);
         String ref = txnBase;
         // 1. Release every reservation BEFORE any node is CLOSED (the utilisation refuses every action on a CLOSED line).
+        // A reservation rolls up the parent chain (UtilisationService.adjust), so a node's `reserved` already holds its
+        // children's. Release only each node's OWN share (its reserved less its direct children's, taken before any
+        // release) — releasing every node's whole figure would take a sublimit's reservation off the ancestors twice.
+        Map<Long, BigDecimal> childReserved = new HashMap<>();
+        for (LimitNode x : sub) {
+            if (x != n && x.getParentId() != null && x.getReserved() != null) {
+                childReserved.merge(x.getParentId(), x.getReserved(), BigDecimal::add);
+            }
+        }
+        Map<Long, BigDecimal> own = new HashMap<>();
+        for (LimitNode x : sub) {
+            BigDecimal total = x.getReserved() == null ? BigDecimal.ZERO : x.getReserved();
+            own.put(x.getId(), nonNegative(total.subtract(childReserved.getOrDefault(x.getId(), BigDecimal.ZERO))));
+        }
         BigDecimal released = BigDecimal.ZERO;
         for (LimitNode x : sub) {
-            BigDecimal r = x.getReserved();
+            BigDecimal r = own.get(x.getId());
             if (r == null || r.signum() <= 0) continue;
             UtilisationResponse res = utilisation.apply(new UtilisationRequest(x.getCif(), List.of(new UtilisationAction(
                     x.getReference(), "RELEASE_RESERVE", r.doubleValue(), FxService.BASE, ref + "/" + x.getReference())),

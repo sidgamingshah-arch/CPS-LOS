@@ -11,6 +11,7 @@ Theme Q (BDB week 4, lane a) — the stateless repayment simulator, e2e through 
   5. The print page: the nonce CSP is the first head element, it is headed NOT A SCHEDULE OF RECORD, no other script.
 """
 import re
+import time
 import uuid
 from datetime import date
 from decimal import Decimal
@@ -112,6 +113,15 @@ S.check("a percentage entered as a rate is 400 (a decimal is asked)", st == 400 
 st, b = call("GET", f"{SIM}?" + qs({"applicationReference": ref, "method": "EMI", "frequency": "MONTHLY"}),
              actor=None)
 S.check("a deal without its facility is 400", st == 400, f"{st} {b}")
+t0 = time.time()
+st, b = call("GET", f"{SIM}?" + qs({"principal": 1, "currency": "USD", "annualRate": "0.1", "tenorMonths": 2_000_000_000,
+                                     "method": "EQUAL_PRINCIPAL", "frequency": "MONTHLY"}), actor=None)
+S.check("a tenor above the engine's 480-month ceiling is 400, refused at once (no unbounded schedule is built)",
+        st == 400 and "ceiling" in msg(b) and time.time() - t0 < 10, f"{st} {b}")
+for path in (SIM + "/print",):
+    st, b = call("GET", f"{path}?" + qs({"principal": 1, "currency": "USD", "annualRate": "0.1", "tenorMonths": 481,
+                                          "method": "EMI", "frequency": "MONTHLY"}), actor=None, raw=True)
+    S.check("... and the print page refuses it too", st == 400, st)
 
 print("\n== 4. The simulator and its print write nothing ==")
 probe = "sim.probe." + uuid.uuid4().hex[:8]
@@ -119,8 +129,11 @@ st, latest = call("GET", "/decision/api/audit?limit=1")
 before_id = latest[0]["id"] if latest else 0
 st, sched_before = call("GET", f"/decision/api/servicing/{ref}/facilities/{fref}/schedules")
 for path in (SIM, SIM + "/print"):
-    call("GET", f"{path}?" + qs({"applicationReference": ref, "facilityRef": fref, "method": "EMI",
-                                  "frequency": "MONTHLY"}), actor=probe, raw=path.endswith("print"))
+    st, body = call("GET", f"{path}?" + qs({"applicationReference": ref, "facilityRef": fref, "method": "EMI",
+                                             "frequency": "MONTHLY"}), actor=probe, raw=path.endswith("print"))
+    answered = st == 200 and (("<td" in body) if path.endswith("print") else bool((body or {}).get("rows")))
+    S.check(f"the prefilled {'print' if path.endswith('print') else 'simulation'} answered with its rows "
+            "(so 'writes nothing' below is measured on a call that ran)", answered, f"{st} {str(body)[:200]}")
 st, by_probe = call("GET", f"/decision/api/audit?actor={probe}")
 S.check("no audit event by the caller", st == 200 and by_probe == [], f"{st} {by_probe}")
 st, newer = call("GET", "/decision/api/audit?limit=200")

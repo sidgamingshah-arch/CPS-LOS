@@ -34,6 +34,8 @@ REPAID). Not built: A3 settlement, A4 deferral / postponement, A5 restructure li
 - **Period.** MONTHLY = 1 month, QUARTERLY = 3. The tenor and the moratorium must be whole multiples of the period.
   Periodic interest = opening balance × annual rate × period / 12. No day count is used in a schedule.
 - **Moratorium rows** carry interest only.
+- **Ceiling.** The engine refuses a tenor above 480 months (400), the highest `schedule.maxTenorMonths` the policy
+  validator accepts, whoever calls it. The simulator takes no policy, so this is its bound.
 - **The three methods:**
   - EMI: the level payment is rounded, and each row's principal = level − interest.
   - EQUAL_PRINCIPAL: P / the amortising rows, rounded.
@@ -86,8 +88,10 @@ REPAID). Not built: A3 settlement, A4 deferral / postponement, A5 restructure li
   - `POST /{id}/reject {reason}`;
   - `GET ?applicationRef=`, `GET /{id}`.
 - **Execution** (one transaction, nothing written on any refusal):
-  1. every `reserved` in the facility's subtree is released through `UtilisationService.apply` (RELEASE_RESERVE,
-     txnRef `<LCN or FCL ref>/<line>`);
+  1. every reservation in the facility's subtree is released through `UtilisationService.apply` (RELEASE_RESERVE,
+     txnRef `<LCN or FCL ref>/<line>`). Each node releases only its OWN share: its `reserved` less its direct
+     children's, taken before any release. A reservation rolls up the parent chain, so this takes each one off the
+     ancestors exactly once.
   2. every node of the subtree becomes CLOSED with `closed_at`, `closed_by` and `closure_ref`;
   3. the facility's base amount comes off every ancestor, and its sanctioned amount too (in the ancestor's currency, or
      its base amount for a base-currency ancestor).
@@ -129,8 +133,10 @@ REPAID). Not built: A3 settlement, A4 deferral / postponement, A5 restructure li
     `FCL-<id>` (`ux_facility_closure_open`);
   - SETTLED / RESTRUCTURED are 400 `CLOSURE_REASON_NOT_BUILT`.
 - **Approve** `POST /decision/api/servicing/closures/{id}/approve` (`facility-closure-approve`: CAD_HEAD /
-  CREDIT_ADMIN / CREDIT_HEAD, not the requester):
-  1. every check is re-run fresh;
+  CREDIT_ADMIN / CREDIT_HEAD, not the requester). Approve and reject of one facility's closure run under a
+  `ClusterLock` (`decision.facility-closure-decide/<ref>/<fac>`), because the limit cancellation is irreversible and
+  outside the write transaction: a reject cannot commit while an approval's cancellation is in flight.
+  1. the closure is re-read as REQUESTED and every check is re-run fresh;
   2. the limit is cancelled through the SERVICE door, naming both persons;
   3. under the lock, the closure is stored APPROVED with the cancellation ref and the checks.
   A retry finds the same cancellation by its closure ref.
