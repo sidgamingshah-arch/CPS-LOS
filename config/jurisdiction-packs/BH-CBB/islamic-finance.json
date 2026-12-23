@@ -49,5 +49,13 @@
       "illustrative": true,
       "rationale": "Theme T2: Helix's money gates (the CAD limit release and the drawdown release) refuse an Islamic deal whose Sharia review is not APPROVED and a Murabaha facility not yet sold to the customer. A product processor's direct UTILISE at limit-service is not behind those gates. With this key true on the BH-CBB limit pack every node of a new tree is created SANCTIONED and is usable only after the CAD limit release, so the gates cover it. Whether it is mandatory is the owner's decision."
     }
+  ],
+  "masters": [
+    {
+      "masterType": "SHARIA_REVIEW_POLICY",
+      "recordKey": "BH-CBB",
+      "payload": {"rereviewScholarsMustDiffer": false, "illustrative": true},
+      "rationale": "Theme T3: whether a re-review after the credit decision (an amendment's round or a re-review of a stale review) must be given by scholars other than those of the standing round. Illustrative false = the built-in default; the bank's Sharia board decides it, through maker-checker."
+    }
   ]
 }

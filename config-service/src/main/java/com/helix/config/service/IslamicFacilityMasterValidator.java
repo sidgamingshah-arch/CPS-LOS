@@ -31,6 +31,7 @@ public class IslamicFacilityMasterValidator {
     static final String FACILITY_TYPE_REGISTRY = "FACILITY_TYPE_REGISTRY";
     static final String CODE_VALUE = "CODE_VALUE";
     static final String COMMODITY_BROKER = "COMMODITY_BROKER";
+    static final String SHARIA_REVIEW_POLICY = "SHARIA_REVIEW_POLICY";
 
     private final FacilityTypeRegistry registry;
 
@@ -49,6 +50,7 @@ public class IslamicFacilityMasterValidator {
             case FACILITY_TYPE_REGISTRY -> validateRegistry(recordKey, payload);
             case CODE_VALUE -> validateCodeValue(recordKey, payload);
             case COMMODITY_BROKER -> validateBroker(recordKey, payload);
+            case SHARIA_REVIEW_POLICY -> validateReviewPolicy(recordKey, payload);
             default -> { }
         }
         if (!FACILITY_MASTER.equals(type)) return;
@@ -258,6 +260,41 @@ public class IslamicFacilityMasterValidator {
         secretKeys(p, "", problems);
         if (!problems.isEmpty()) {
             throw ApiException.badRequest("COMMODITY_BROKER '" + recordKey + "': "
+                    + com.helix.common.web.HumanText.list(problems) + ". Nothing was saved.");
+        }
+    }
+
+    /**
+     * Theme T3: {@code SHARIA_REVIEW_POLICY/<jurisdiction>} {rereviewScholarsMustDiffer: boolean, illustrative?:
+     * boolean}, checked at maker submit and again at approval. The key is a known jurisdiction profile; the switch is a
+     * real boolean (never a string read as one); no other key is accepted, so a misspelt switch is never read as false.
+     */
+    private void validateReviewPolicy(String recordKey, Map<String, Object> payload) {
+        java.util.List<String> problems = new java.util.ArrayList<>();
+        String key = norm(recordKey);
+        Set<String> known = knownJurisdictions();
+        if (key == null) {
+            problems.add("the record key must be a jurisdiction code");
+        } else if (known != null && !known.contains(key)) {
+            problems.add("the record key " + recordKey + " is not a known jurisdiction profile");
+        }
+        Map<String, Object> p = payload == null ? Map.of() : payload;
+        if (!(p.get("rereviewScholarsMustDiffer") instanceof Boolean)) {
+            problems.add("rereviewScholarsMustDiffer must be true or false");
+        }
+        if (p.containsKey("illustrative") && !(p.get("illustrative") instanceof Boolean)) {
+            problems.add("illustrative must be true or false");
+        }
+        java.util.List<String> unknown = new java.util.ArrayList<>();
+        for (String k : p.keySet()) {
+            if (!k.equals("rereviewScholarsMustDiffer") && !k.equals("illustrative")) unknown.add(k);
+        }
+        if (!unknown.isEmpty()) {
+            problems.add("unknown key(s) " + com.helix.common.web.HumanText.list(unknown)
+                    + " (only rereviewScholarsMustDiffer and illustrative are read)");
+        }
+        if (!problems.isEmpty()) {
+            throw ApiException.badRequest("SHARIA_REVIEW_POLICY '" + recordKey + "': "
                     + com.helix.common.web.HumanText.list(problems) + ". Nothing was saved.");
         }
     }

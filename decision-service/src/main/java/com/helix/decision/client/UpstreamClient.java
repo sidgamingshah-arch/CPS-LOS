@@ -435,6 +435,25 @@ public class UpstreamClient {
         }
     }
 
+    /** Theme T3: one pricing concession (risk-service {@code PricingException}) as the Sharia pins read it. */
+    @com.fasterxml.jackson.annotation.JsonIgnoreProperties(ignoreUnknown = true)
+    public record ConcessionDto(Long id, String status, Double proposedRate, String decidedAt) {
+    }
+
+    /**
+     * Theme T3: the deal's pricing concessions, read STRICTLY ({@code GET /api/risk/{ref}/pricing/exception}): an
+     * outage is the 502 naming it, never "no concession" (a Sharia pin is never read as unmoved on doubt).
+     */
+    public List<ConcessionDto> pricingConcessions(String reference) {
+        try {
+            ConcessionDto[] out = risk.get().uri("/api/risk/{ref}/pricing/exception", reference).retrieve()
+                    .body(ConcessionDto[].class);
+            return out == null ? List.of() : List.of(out);
+        } catch (Exception e) {
+            throw readFailure("risk-service", "pricing concessions for " + reference, e);
+        }
+    }
+
     public RiskSummaryDto riskSummaryOrNull(String reference) {
         try {
             return risk.get().uri("/api/risk/{ref}", reference).retrieve().body(RiskSummaryDto.class);

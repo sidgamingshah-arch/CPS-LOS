@@ -104,7 +104,7 @@ public class CommodityMurabahaService {
     static final String SOLD = "SOLD";
     static final String CANCELLED = "CANCELLED";
     /** A trade in one of these states no longer holds the facility: a new purchase may be ordered. */
-    static final Set<String> CLOSED = Set.of(REJECTED, CANCELLED);
+    public static final Set<String> CLOSED = Set.of(REJECTED, CANCELLED);
 
     // steps
     public static final String PURCHASE_ORDERED = "PURCHASE_ORDERED";

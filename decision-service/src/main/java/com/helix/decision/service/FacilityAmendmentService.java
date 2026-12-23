@@ -89,6 +89,19 @@ public class FacilityAmendmentService {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.helix.common.facility.FacilityTypeResolver facilityTypes;
 
+    /** Theme T3: the Sharia review of an amendment touching an Islamic facility (absent = refused, fail closed). */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.helix.decision.service.ShariaReviewService shariaReviews;
+
+    /** Theme T3: an amendment of an Islamic facility is approved only on its APPROVED Sharia round (409 otherwise). */
+    private void requireShariaAmendmentApproved(FacilityAmendment a) {
+        if (shariaReviews == null) {
+            throw ApiException.conflict("SHARIA_AMENDMENT_REVIEW_REQUIRED: the Sharia review of amendment #" + a.getId()
+                    + " cannot be read here; it stays PROPOSED");
+        }
+        shariaReviews.requireAmendmentApproved(a);
+    }
+
     @Transactional
     public FacilityAmendment propose(String applicationReference, String facilityRef,
                                      Double newAmount, Integer newTenorMonths,
@@ -132,15 +145,17 @@ public class FacilityAmendmentService {
         if (facility == null) {
             throw ApiException.badRequest("No facility '" + facilityRef + "' on " + applicationReference);
         }
-        // Theme T: an Islamic facility was reviewed by the Sharia board on its amount and tenor; amending it needs a
-        // re-review first, which is not available yet — refused before anything is read or written further.
+        // Theme T3: an Islamic facility's amendment is proposed, then reviewed by the Sharia board (an AMENDMENT round)
+        // before it is approved. Only a Murabaha whose commodity was ordered, bought or sold is refused here: its
+        // amount is the trade's.
         com.helix.common.facility.IslamicContract islamic =
                 com.helix.common.facility.IslamicContract.ofStrict(facilityTypes, facility.facilityType());
-        if (islamic != null) {
-            throw ApiException.conflict("SHARIA_REREVIEW_REQUIRED: facility " + facilityRef + " on "
-                    + applicationReference + " is a " + islamic.name() + " (a " + islamic.nature().toLowerCase()
-                    + "), reviewed by the Sharia board as it stands. An amendment needs a Sharia re-review, which is not "
-                    + "available yet; nothing was proposed");
+        if (islamic == com.helix.common.facility.IslamicContract.MURABAHA) {
+            if (shariaReviews == null) {
+                throw ApiException.conflict("MURABAHA_TRADE_EXISTS: the commodity trades of " + facilityRef
+                        + " cannot be read here, so a Murabaha amendment is refused; nothing was proposed");
+            }
+            shariaReviews.requireNoLiveMurabahaTrade(applicationReference, facilityRef, "an amendment of the facility");
         }
         if (!repo.findByApplicationReferenceAndFacilityRefAndStatus(
                 applicationReference, facilityRef, "PROPOSED").isEmpty()) {
@@ -324,6 +339,7 @@ public class FacilityAmendmentService {
                     + " reject it, or re-propose within a delegated individual tier");
         }
         requireAuthorityRank(actor, a.getRequiredAuthority(), a.getId());
+        requireShariaAmendmentApproved(a);
 
         // Apply to the systems of record — absolute targets, both retry-safe. Any
         // failure throws, rolls this transaction back, and leaves the amendment

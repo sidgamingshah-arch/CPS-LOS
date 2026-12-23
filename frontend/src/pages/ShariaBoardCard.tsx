@@ -10,6 +10,8 @@
  */
 import { useState } from "react";
 import { sharia, type ShariaOpinion, type ShariaVerdict } from "../api";
+import { LocalRoundView, localOpinionConfirm } from "./ShariaLocalRounds";
+import { WORKFLOW_ADVANCE_ROLES } from "./ShariaAmendmentStatus";
 import { useApp } from "../app-context";
 import { sameActor } from "../authz";
 import {
@@ -42,6 +44,7 @@ export function conveneBlock(v: ShariaVerdict | null | undefined, actor: string)
   if (v.status === "STALE") {
     return "The review no longer covers the deal — a send-back of the workflow to or before the SHARIA_REVIEW stage voids this round, and the board is then convened again on the deal as it stands";
   }
+  if (v.standingRound) return "After the credit decision the board is convened through the re-review or an amendment's review";
   if (v.status !== "NOT_CONVENED") return "The board is already convened on this deal — a send-back of the workflow voids this round";
   if (v.stageInFlow === false) {
     return "The deal's lifecycle carries no SHARIA_REVIEW stage for the Sharia board — the bank's WORKFLOW_DEFINITION adds it before the deal is created";
@@ -108,11 +111,33 @@ export function recordedNoteOf(result: unknown): string | null {
   return typeof note === "string" && note.trim() ? note : null;
 }
 
+/**
+ * T3: why the signed-in person may not convene a re-review now, or null. A re-review is for a STALE review after the
+ * credit decision (the server refuses it before a DECIDED decision, naming the send-back), never over a dissent.
+ */
+export function rereviewBlock(v: ShariaVerdict | null | undefined, actor: string, roles: string[]): string | null {
+  if (!actor) return "Sign in as a named person first";
+  if (!v) return "Reading the review…";
+  const open = (v.localRounds ?? []).find((r) => r.open);
+  if (open) return `Round ${open.roundNo} is open — one round is open per deal at a time`;
+  if (v.status === "REJECTED") return "The board rejected the deal — a dissent stands, so it is not re-reviewed";
+  if (v.status !== "STALE") return "A re-review is for a STALE review after the credit decision";
+  if (roles.length > 0 && !roles.some((r) => WORKFLOW_ADVANCE_ROLES.includes(r))) {
+    return `You (${actor}) do not hold a role with WORKFLOW_ADVANCE — convening the board is that action`;
+  }
+  return null;
+}
+
 type StandingDissent = NonNullable<ShariaVerdict["standingDissents"]>[number];
 
-export function ShariaBoardView({ verdict, actor, roles, busy, onConvene, onOpinion, recordedNote }: {
+export function ShariaBoardView({ verdict, actor, roles, busy, onConvene, onOpinion, recordedNote, onRereview,
+  onLocalOpinion }: {
   verdict: ShariaVerdict; actor: string; roles: string[]; busy?: boolean;
   onConvene: () => void; onOpinion: (outcome: "APPROVE" | "REJECT") => void;
+  /** T3: convene a re-review of a STALE review after the credit decision. */
+  onRereview?: () => void;
+  /** T3: an opinion on a decision-local round. */
+  onLocalOpinion?: (round: NonNullable<ShariaVerdict["localRounds"]>[number], outcome: "APPROVE" | "REJECT") => void;
   /** The server's note on the signed-in person's last opinion (`recorded.note`), when it landed on another entry. */
   recordedNote?: string | null;
 }) {
@@ -189,6 +214,24 @@ export function ShariaBoardView({ verdict, actor, roles, busy, onConvene, onOpin
       )}
       {opinions.length > 0 && <DataTable id="sharia-opinions" minimal rows={opinions} columns={cols}
         rowKey={(r) => `${r.voter}-${r.castAt ?? ""}`} />}
+      {onRereview && (v.status === "STALE" || v.standingRound) && (
+        <div className="row">
+          <GateButton allowed={!rereviewBlock(v, actor, roles)} reason={rereviewBlock(v, actor, roles)} busy={busy}
+            consequence="after the credit decision a decision-local round opens on the deal as it stands, pinned afresh; before it the server refuses and names the send-back"
+            onClick={onRereview}>Convene a re-review…</GateButton>
+        </div>
+      )}
+      {v.standingRound && (
+        <KeyValue keyPrefix="sharia-standing" items={[
+          ["Standing round", `Round ${v.standingRound.roundNo ?? ""} (${String(v.standingRound.kind ?? "").toLowerCase()})`],
+          ["Re-review policy", v.reviewPolicy?.basis === "NOT_STATED" ? (v.reviewPolicy?.reason || "Not stated")
+            : `${v.reviewPolicy?.rereviewScholarsMustDiffer ? "Scholars of the standing round must differ" : "Scholars may give an opinion again"}${v.reviewPolicy?.basis === "BUILT_IN_DEFAULT" ? " (built-in default)" : ""}`],
+        ]} />
+      )}
+      {(v.localRounds ?? []).map((r) => (
+        <LocalRoundView key={r.roundNo} round={r} actor={actor} roles={roles} rmOfRecord={v.rmOfRecord} busy={busy}
+          onOpinion={(round, outcome) => onLocalOpinion?.(round, outcome)} />
+      ))}
     </div>
   );
 }
@@ -250,6 +293,20 @@ export function ShariaBoardCardBody({ reference, verdict, onChanged }: {
             },
           success: outcome === "REJECT" ? "Your dissent is recorded" : "Your approval is recorded",
           onDone: (r) => { setRecordedNote(recordedNoteOf(r)); reload(); },
+        })}
+        onRereview={() => act.run((i) => sharia.rereview(reference, String(i?.note ?? "").trim(), actor), {
+          confirm: {
+            title: "Convene a Sharia re-review", confirmLabel: "Convene",
+            fields: [{ name: "note", label: "Note to the board (optional)", kind: "textarea" }],
+          },
+          success: "The Sharia board is convened on a re-review", onDone: () => reload(),
+        })}
+        onLocalOpinion={(round, outcome) => act.run((i) => sharia.opinion(reference, {
+          outcome, rationale: String(i?.rationale ?? "").trim(), roundNo: round.roundNo,
+          conditions: String(i?.conditions ?? "").split("\n").map((c) => c.trim()).filter(Boolean),
+        }, actor), {
+          confirm: localOpinionConfirm(round, outcome),
+          success: outcome === "REJECT" ? "Your dissent is recorded" : "Your approval is recorded", onDone: () => reload(),
         })} />
     </Card>
   );
