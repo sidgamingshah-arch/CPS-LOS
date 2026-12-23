@@ -357,6 +357,10 @@ public class FacilityAmendmentService {
     @Transactional
     public FacilityAmendment reject(Long id, String reason, String actor) {
         FacilityAmendment a = get(id);
+        // A servicing amendment is decided under the facility-servicing lock (approveServicing takes it first and
+        // re-reads the status as stored): the reject takes the same lock and re-reads, so a concurrent approval that
+        // committed first is seen and refused here, never overwritten.
+        if (servicing != null && servicing.handles(a)) a = servicing.lockForReject(a);
         if (!"PROPOSED".equals(a.getStatus())) {
             throw ApiException.conflict("Amendment is " + a.getStatus());
         }

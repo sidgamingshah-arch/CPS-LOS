@@ -151,8 +151,8 @@ public class SettlementQuoteService {
             q.setQuoteRef("SQ-" + q.getId());
             q = quotes.save(q);
             audit.human(actor, "SETTLEMENT_QUOTED", "SettlementQuote", String.valueOf(q.getId()),
-                    "Settlement quote %s for %s on %s: %s %s on %s (principal %s, accrued interest %s over %d days,"
-                            + " prepayment fee %s)".formatted(q.getQuoteRef(), fac, ref, q.getTotal().toPlainString(),
+                    ("Settlement quote %s for %s on %s: %s %s on %s (principal %s, accrued interest %s over %d days,"
+                            + " prepayment fee %s)").formatted(q.getQuoteRef(), fac, ref, q.getTotal().toPlainString(),
                             q.getCurrency(), q.getSettlementDate(), fig.principal().toPlainString(),
                             fig.accruedInterest().toPlainString(), fig.accrualDays(), fig.prepaymentFee().toPlainString()),
                     Map.of("applicationReference", ref, "facilityRef", fac, "quoteRef", q.getQuoteRef(),

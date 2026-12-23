@@ -9,8 +9,9 @@
  *   2. the same section as loan.checker: Confirm is offered; confirming makes it the schedule of record;
  *   3. the closure and limit-cancellation folds: the readiness checks with their values, Request closure disabled while
  *      the facility is drawn, naming the blocker;
- *   3b. the settlement fold: a quote stated with its VALID chip, the concession offered on it, and its print headed
- *      NOT A CLOSURE with the nonce CSP first; the deferral / postponement fold offering both proposals;
+ *   3b. the settlement fold: a quote's row stating its total and its VALID chip; on the shipped policy the concession
+ *      and both re-cut proposals disabled naming the policy, offered once the policy enables them (restored after);
+ *      the quote's print headed NOT A CLOSURE with the nonce CSP first;
  *   4. Pricing Lab: the repayment simulator, its rows, its source labels, and Print / PDF opening the server's page
  *      (window.open intercepted) headed NOT A SCHEDULE OF RECORD with the nonce CSP first;
  *   5. Master Data lists "Servicing policy";
@@ -67,6 +68,18 @@ async function deal() {
 }
 
 /** A fresh signed-in browser context per person (window.open captured for the print check). */
+let originalPolicy = null;
+async function setPolicy(payload, label) {
+  const rec = must(await gw("POST", "/config/api/masters/SERVICING_POLICY", { recordKey: "DEFAULT", payload, comment: label },
+    "credit.ops"), label + " submit");
+  let r;
+  for (const checker of ["credit.head", "policy.officer", "cro"]) {
+    r = await gw("POST", `/config/api/masters/records/${rec.id}/approve`, {}, checker);
+    if (r.status === 200) return r.data;
+  }
+  must(r, label + " approve");
+}
+
 async function asPerson(actor) {
   const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
   await ctx.addInitScript(() => { window.open = (u) => { window.__opened = String(u); return null; }; });
@@ -140,11 +153,41 @@ try {
   await page.waitForFunction((r) => document.querySelector("#ws-servicing")?.innerText.includes(r), sq.quoteRef, { timeout: 20000 }).catch(() => {});
   txt = await page.locator("#ws-servicing").innerText();
   check("the settlement fold lists the quote", txt.includes(`Settlement · ${D.fref}`) && txt.includes(sq.quoteRef), txt.slice(0, 600));
-  check("... with its total in the facility's currency and a VALID chip", txt.includes("INR") && /VALID/i.test(txt));
-  check("... and the concession is offered on it", txt.includes(`Propose concession on ${sq.quoteRef}`));
+  // Scoped to the quote's own row: other folds carry INR, and the column header reads "Valid".
+  const qrow = page.locator(`#ws-servicing [data-servicing-settlement="${D.fref}"] tbody tr`, { hasText: sq.quoteRef }).first();
+  const qrowText = await qrow.innerText().catch(() => "");
+  const totalText = `${sq.currency} ${Number(sq.total).toLocaleString("en-US", { minimumFractionDigits: 0, maximumFractionDigits: 8 })}`;
+  check("... the quote's row states its total in the facility's currency", sq.currency === "INR" && qrowText.includes(totalText),
+    `${totalText} | ${qrowText}`);
+  check("... and carries the VALID chip", await qrow.locator('.status-chip[data-status="VALID"]').count() === 1, qrowText);
   check("no raw JSON with the settlement fold open", noRawJson(txt));
-  check("the deferral / postponement fold offers both proposals", txt.includes(`Deferral / postponement · ${D.fref}`)
+  // The shipped SERVICING_POLICY has every amendment type disabled: the proposals are shown, disabled, naming why.
+  const btn = (label) => page.locator(`#ws-servicing button:has-text("${label}")`).first();
+  check("on the shipped policy the concession is disabled", await btn(`Propose concession on ${sq.quoteRef}`).isDisabled());
+  check("... naming the policy", txt.includes("Settlement is not enabled in the servicing policy"), txt.slice(0, 900));
+  check("the deferral / postponement fold shows both proposals", txt.includes(`Deferral / postponement · ${D.fref}`)
     && txt.includes("Propose deferral") && txt.includes("Propose postponement"), txt.slice(0, 600));
+  check("... both disabled on the shipped policy", await btn("Propose deferral").isDisabled()
+    && await btn("Propose postponement").isDisabled());
+  check("... naming the policy", txt.includes("Deferral is not enabled in the servicing policy")
+    && txt.includes("Postponement is not enabled in the servicing policy"));
+  // Enable the three types (restored in finally), then the same fold offers them.
+  const pol = must(await gw("GET", "/config/api/masters/SERVICING_POLICY/DEFAULT"), "servicing policy");
+  originalPolicy = pol.payload;
+  const enabledPayload = JSON.parse(JSON.stringify(pol.payload));
+  for (const k of ["settlement", "deferral", "postponement"]) enabledPayload[k].enabled = true;
+  await setPolicy(enabledPayload, "servicing_ui: enable the servicing amendments");
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await page.waitForSelector("#ws-servicing [data-servicing-facility]", { timeout: 30000 });
+  await openFolds(page, "#ws-servicing");
+  await page.waitForFunction((r) => document.querySelector("#ws-servicing")?.innerText.includes(r), sq.quoteRef, { timeout: 20000 }).catch(() => {});
+  await page.waitForFunction(() => !document.querySelector("#ws-servicing")?.innerText.includes("Reading the servicing policy"),
+    null, { timeout: 20000 }).catch(() => {});
+  txt = await page.locator("#ws-servicing").innerText();
+  check("with the types enabled the concession is offered on the quote", !(await btn(`Propose concession on ${sq.quoteRef}`).isDisabled()),
+    txt.slice(0, 900));
+  check("... and so are both re-cut proposals", !(await btn("Propose deferral").isDisabled())
+    && !(await btn("Propose postponement").isDisabled()));
   await page.evaluate(() => { window.__opened = undefined; });
   await page.locator(`#ws-servicing [data-servicing-settlement="${D.fref}"] button:has-text("Print / PDF")`).first().click();
   await page.waitForFunction(() => !!window.__opened, null, { timeout: 15000 }).catch(() => {});
@@ -203,6 +246,10 @@ try {
   fail++;
   console.log(`  ERROR ${e?.stack ?? e}`);
 } finally {
+  if (originalPolicy) {
+    try { await setPolicy(originalPolicy, "servicing_ui: restore the servicing policy"); }
+    catch (e) { fail++; console.log(`  FAIL  restoring the servicing policy  ${e}`); }
+  }
   await browser.close();
 }
 console.log(`\nservicing_ui: ${pass} passed, ${fail} failed`);

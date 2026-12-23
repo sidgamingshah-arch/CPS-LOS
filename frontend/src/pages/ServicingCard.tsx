@@ -8,7 +8,7 @@
  * computes a figure.
  */
 import { useState } from "react";
-import { amendments, printing, servicing } from "../api";
+import { amendments, masters, printing, servicing } from "../api";
 import { useApp } from "../app-context";
 import { sameActor } from "../authz";
 import {
@@ -28,7 +28,16 @@ const FREQUENCY_OPTIONS = [
 ];
 
 export function ServicingCard({ reference, facilities }: { reference: string; facilities?: any[] }) {
-  const q = useAsync<any>(() => servicing.status(reference), [reference]);
+  // One revision for the whole card: an act in any panel bumps it, so every panel re-reads (a settlement approved in
+  // one fold changes the closure fold's readiness, a re-cut proposed changes the schedule versions, and so on).
+  const [rev, setRev] = useState(0);
+  const q = useAsync<any>(() => servicing.status(reference), [reference, rev]);
+  const reloadCard = () => setRev((r) => r + 1);
+  // The servicing policy in force decides which amendment types are offered (the server refuses a disabled type).
+  const pq = useAsync<any>(() => masters.active("SERVICING_POLICY", "DEFAULT"), [rev]);
+  // Every amendment on the deal: the server refuses a servicing proposal while ANY amendment on the facility is
+  // PROPOSED, an ordinary tenor / amount change included.
+  const hq = useAsync<any[]>(() => amendments.history(reference), [reference, rev]);
   const facs: any[] = q.data?.facilities ?? [];
   const [picked, setPicked] = useState<string>("");
   const fac = facs.find((f) => f.facilityRef === picked) ?? facs[0];
@@ -50,11 +59,13 @@ export function ServicingCard({ reference, facilities }: { reference: string; fa
             { key: "servicingStatus", header: "Servicing", render: (f) => <StatusChip status={f.servicingStatus} /> },
           ] as Col<any>[]} />
       )}
-      {fac && <FacilitySchedules key={fac.facilityRef} reference={reference} fac={fac} reload={q.reload} />}
-      {fac && <SettlementPanel key={`s-${fac.facilityRef}`} reference={reference} fac={fac} reload={q.reload} />}
-      {fac && <RecutPanel key={`r-${fac.facilityRef}`} reference={reference} fac={fac} reload={q.reload} />}
-      {fac && <FacilityClosurePanel key={`c-${fac.facilityRef}`} reference={reference} fac={fac} reload={q.reload} />}
-      {fac && <LimitCancelPanel key={`l-${fac.facilityRef}`} reference={reference} fac={fac} reload={q.reload} />}
+      {fac && <FacilitySchedules key={fac.facilityRef} reference={reference} fac={fac} reload={reloadCard} rev={rev} />}
+      {fac && <SettlementPanel key={`s-${fac.facilityRef}`} reference={reference} fac={fac} reload={reloadCard} rev={rev}
+        gate={gateFor(pq, hq, fac, "settlement")} />}
+      {fac && <RecutPanel key={`r-${fac.facilityRef}`} reference={reference} fac={fac} reload={reloadCard} rev={rev}
+        gate={gateFor(pq, hq, fac, "deferral")} gatePostponement={gateFor(pq, hq, fac, "postponement")} />}
+      {fac && <FacilityClosurePanel key={`c-${fac.facilityRef}`} reference={reference} fac={fac} reload={reloadCard} rev={rev} />}
+      {fac && <LimitCancelPanel key={`l-${fac.facilityRef}`} reference={reference} fac={fac} reload={reloadCard} rev={rev} />}
       <Fold label="Repayment simulator" id="servicing-simulator">
         <RepaymentSimulator dealRef={reference} facilities={facilities} />
       </Fold>
@@ -62,12 +73,29 @@ export function ServicingCard({ reference, facilities }: { reference: string; fa
   );
 }
 
-function FacilitySchedules({ reference, fac, reload }: { reference: string; fac: any; reload: () => void }) {
+/**
+ * Why a servicing amendment of one kind cannot be proposed on this facility now, or null when it can: the type is not
+ * enabled in the servicing policy in force (or the policy cannot be read), or an amendment of any type on the facility
+ * awaits a decision. The server checks both again; this only says so before the click.
+ */
+function gateFor(pq: { data?: any; error?: any }, hq: { data?: any[] | null; error?: any },
+                 fac: any, kind: "settlement" | "deferral" | "postponement"): string | null {
+  const label = kind[0].toUpperCase() + kind.slice(1);
+  if (pq.error) return "The servicing policy cannot be read";
+  if (!pq.data) return "Reading the servicing policy";
+  if (pq.data?.payload?.[kind]?.enabled !== true) return `${label} is not enabled in the servicing policy`;
+  if (hq.error) return "The deal's amendments cannot be read";
+  const pending = (hq.data ?? []).find((a) => a.facilityRef === fac.facilityRef && a.status === "PROPOSED");
+  if (pending) return `Amendment #${pending.id} (${String(pending.amendmentType ?? "").toLowerCase()}) on this facility awaits a decision`;
+  return null;
+}
+
+function FacilitySchedules({ reference, fac, reload, rev }: { reference: string; fac: any; reload: () => void; rev: number }) {
   const { actor } = useApp();
   const act = useAction();
   const fref = String(fac.facilityRef);
   const ccy = String(fac.currency ?? "");
-  const vq = useAsync<any[]>(() => servicing.schedules(reference, fref), [reference, fref]);
+  const vq = useAsync<any[]>(() => servicing.schedules(reference, fref), [reference, fref, rev]);
   const versions = [...(vq.data ?? [])].sort((a, b) => b.versionNo - a.versionNo);
   const ofRecord = versions.find((v) => v.status === "ACTIVE");
   const draft = versions.find((v) => v.status === "DRAFT" && (v.basis ?? "ORIGINAL") === "ORIGINAL");
@@ -182,19 +210,19 @@ function ScheduleView({ s, ccy, title }: { s: any; ccy: string; title: string })
 }
 
 /** Facility closure (A2): the readiness checks, and request / approve / reject (maker ≠ checker, server-enforced). */
-function FacilityClosurePanel({ reference, fac, reload }: { reference: string; fac: any; reload: () => void }) {
+function FacilityClosurePanel({ reference, fac, reload, rev }: { reference: string; fac: any; reload: () => void; rev: number }) {
   const { actor } = useApp();
   const act = useAction();
   const fref = String(fac.facilityRef);
-  const rq = useAsync<any>(() => servicing.closureReadiness(reference, fref), [reference, fref]);
-  const cq = useAsync<any[]>(() => servicing.closures(reference), [reference]);
+  const rq = useAsync<any>(() => servicing.closureReadiness(reference, fref), [reference, fref, rev]);
+  const cq = useAsync<any[]>(() => servicing.closures(reference), [reference, rev]);
   const mine = (cq.data ?? []).filter((c) => c.facilityRef === fref);
   const open = mine.find((c) => c.status === "REQUESTED");
   const closed = mine.find((c) => c.status === "APPROVED");
   const reloadAll = () => { rq.reload(); cq.reload(); reload(); };
   const ready = !!rq.data?.ready;
   const ownRequest = !!open && sameActor(open.requestedBy, actor);
-  const aq = useAsync<any[]>(() => servicing.servicingAmendments(reference, fref), [reference, fref]);
+  const aq = useAsync<any[]>(() => servicing.servicingAmendments(reference, fref), [reference, fref, rev]);
   const settlement = (aq.data ?? []).find((a) => a.amendmentType === "SETTLEMENT" && a.status === "APPROVED");
 
   const restructured = rq.data?.closesAs === "RESTRUCTURED";
@@ -290,13 +318,15 @@ function FacilityClosurePanel({ reference, fac, reload }: { reference: string; f
  * Settlement (A3): the settlement quotes and their print, and the SETTLEMENT concession — proposed with a governed
  * reason code, decided through the amendment approve / reject (the proposer never decides). Figures are the server's.
  */
-function SettlementPanel({ reference, fac, reload }: { reference: string; fac: any; reload: () => void }) {
+function SettlementPanel({ reference, fac, reload, rev, gate }: {
+  reference: string; fac: any; reload: () => void; rev: number; gate: string | null;
+}) {
   const { actor, notify } = useApp();
   const act = useAction();
   const fref = String(fac.facilityRef);
   const ccy = String(fac.currency ?? "");
-  const qq = useAsync<any[]>(() => servicing.settlementQuotes(reference, fref), [reference, fref]);
-  const aq = useAsync<any[]>(() => servicing.servicingAmendments(reference, fref), [reference, fref]);
+  const qq = useAsync<any[]>(() => servicing.settlementQuotes(reference, fref), [reference, fref, rev]);
+  const aq = useAsync<any[]>(() => servicing.servicingAmendments(reference, fref), [reference, fref, rev]);
   const quotesList = qq.data ?? [];
   const settlements = (aq.data ?? []).filter((a) => a.amendmentType === "SETTLEMENT");
   const pending = settlements.find((a) => a.status === "PROPOSED");
@@ -390,8 +420,8 @@ function SettlementPanel({ reference, fac, reload }: { reference: string; fac: a
           <GateButton allowed={!closing} busy={act.busy} onClick={quote}
             reason={closing ? "The facility is closed or closing" : null}>Quote a settlement</GateButton>
           {latest && !pending && (
-            <GateButton allowed={!closing} busy={act.busy} onClick={() => propose(latest)}
-              reason={closing ? "The facility is closed or closing" : null}>Propose concession on {latest.quoteRef}</GateButton>
+            <GateButton allowed={!closing && !gate} busy={act.busy} onClick={() => propose(latest)}
+              reason={closing ? "The facility is closed or closing" : gate}>Propose concession on {latest.quoteRef}</GateButton>
           )}
           {pending && (
             <>
@@ -412,11 +442,13 @@ function SettlementPanel({ reference, fac, reload }: { reference: string; fac: a
  * stores with the proposal; approving the amendment makes it the schedule of record (a postponement also moves the
  * facility's and the limit's tenor). Proposed by one person, decided by another with the DoA authority.
  */
-function RecutPanel({ reference, fac, reload }: { reference: string; fac: any; reload: () => void }) {
+function RecutPanel({ reference, fac, reload, rev, gate, gatePostponement }: {
+  reference: string; fac: any; reload: () => void; rev: number; gate: string | null; gatePostponement: string | null;
+}) {
   const { actor } = useApp();
   const act = useAction();
   const fref = String(fac.facilityRef);
-  const aq = useAsync<any[]>(() => servicing.servicingAmendments(reference, fref), [reference, fref]);
+  const aq = useAsync<any[]>(() => servicing.servicingAmendments(reference, fref), [reference, fref, rev]);
   const all = aq.data ?? [];
   const recuts = all.filter((a) => a.amendmentType === "DEFERRAL" || a.amendmentType === "POSTPONEMENT");
   const pending = recuts.find((a) => a.status === "PROPOSED");
@@ -501,8 +533,10 @@ function RecutPanel({ reference, fac, reload }: { reference: string; fac: any; r
             ] as Col<any>[]} />
         )}
         <div className="row">
-          <GateButton allowed={!blocked} busy={act.busy} onClick={proposeDeferral} reason={blocked}>Propose deferral</GateButton>
-          <GateButton allowed={!blocked} busy={act.busy} onClick={proposePostponement} reason={blocked}>Propose postponement</GateButton>
+          <GateButton allowed={!blocked && !gate} busy={act.busy} onClick={proposeDeferral}
+            reason={blocked ?? gate}>Propose deferral</GateButton>
+          <GateButton allowed={!blocked && !gatePostponement} busy={act.busy} onClick={proposePostponement}
+            reason={blocked ?? gatePostponement}>Propose postponement</GateButton>
           {pending && (
             <>
               <GateButton allowed={!ownPending} busy={act.busy} onClick={() => decide(true)}
@@ -518,11 +552,11 @@ function RecutPanel({ reference, fac, reload }: { reference: string; fac: any; r
 }
 
 /** Limit cancellation (A2): a person requests, a different person approves / rejects. */
-function LimitCancelPanel({ reference, fac, reload }: { reference: string; fac: any; reload: () => void }) {
+function LimitCancelPanel({ reference, fac, reload, rev }: { reference: string; fac: any; reload: () => void; rev: number }) {
   const { actor } = useApp();
   const act = useAction();
   const fref = String(fac.facilityRef);
-  const lq = useAsync<any[]>(() => servicing.limitCancellations(reference), [reference]);
+  const lq = useAsync<any[]>(() => servicing.limitCancellations(reference), [reference, rev]);
   const rows = (lq.data ?? []).filter((c) => c.facilityRef === fref);
   const open = rows.find((c) => c.status === "REQUESTED");
   const done = rows.find((c) => c.status === "CANCELLED");

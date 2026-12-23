@@ -202,8 +202,8 @@ try:
     st, b = quote(Z, TODAY)
     S.check("a ledger behind its schedule -> 409 SETTLEMENT_ARREARS_NOT_STATED", st == 409
             and "SETTLEMENT_ARREARS_NOT_STATED" in msg(b), (st, b))
-    S.check("no quote was written by any refusal", call("GET", f"{SV}/{X['ref']}/facilities/{X['fref']}/settlement-quotes")[1]
-            == [] and call("GET", f"{SV}/{Z['ref']}/facilities/{Z['fref']}/settlement-quotes")[1] == [])
+    S.check("no quote was written by any refusal", all(
+        call("GET", f"{SV}/{d['ref']}/facilities/{d['fref']}/settlement-quotes")[1] == [] for d in (X, Y, Z)))
 
     print("\n== 3. The quote, recomputed")
     when = TODAY + timedelta(days=5)
@@ -244,6 +244,23 @@ try:
             and qx["fingerprint"] in html)
     S.check("the print is audited SETTLEMENT_QUOTE_RENDERED", any(e["eventType"] == "SETTLEMENT_QUOTE_RENDERED"
             for e in events("SettlementQuote", qx["quoteRef"])))
+
+    print("\n== 3b. After a paid instalment, interest accrues from its due date")
+    sz = call("GET", f"{SV}/{Z['ref']}/facilities/{Z['fref']}/schedule-of-record")[1]
+    r1 = sz["rows"][0]
+    S.check("precondition: Z's first due date is past and after the schedule's interest start",
+            date.fromisoformat(r1["dueDate"]) < TODAY and r1["dueDate"] > sz["interestFrom"], (r1["dueDate"], sz["interestFrom"]))
+    repay(S, Z["ref"], Z["fref"], float(r1["principal"]), float(r1["interest"]), label="Z first instalment")
+    st, qz = quote(Z, TODAY + timedelta(days=1))
+    qz = S.must(st, qz, "quote Z after its first instalment is paid")
+    pz = q(Decimal("20000000") - Decimal(str(r1["principal"])), 2)
+    days_z = (TODAY + timedelta(days=1) - date.fromisoformat(r1["dueDate"])).days
+    S.check("the accrual runs from the paid instalment's due date", qz["accrualFrom"] == r1["dueDate"]
+            and qz["accrualDays"] == days_z, (qz["accrualFrom"], qz["accrualDays"], r1["dueDate"], days_z))
+    S.check("... on the principal outstanding after it, recomputed",
+            Decimal(str(qz["principal"])) == pz
+            and Decimal(str(qz["accruedInterest"])) == q(pz * Decimal(str(sz["annualRate"])) * days_z / 365, 2),
+            (qz["principal"], qz["accruedInterest"], pz))
 
     print("\n== 4. The SETTLEMENT's refusals")
     before = amendments_of(X)
@@ -313,8 +330,19 @@ try:
                 sa.get("ruleApplied"))
     st, b = propose(X, {"quoteId": qx["id"], "waive": {"PREPAYMENT_FEE": 10}})
     S.check("a second servicing amendment while one is PROPOSED -> 409", st == 409, (st, b))
-    st, b = call("POST", f"{SV}/schedules/{sx['id']}/confirm", actor="loan.checker")
-    S.check("the schedule line is not re-confirmed while the settlement is PROPOSED", st == 409, (st, b))
+    # A fresh ORIGINAL draft, proposed while the settlement is PROPOSED: its confirm reaches the pending-amendment
+    # guard (confirming the ACTIVE sx would be refused by the DRAFT-status check first, whatever the guard did).
+    st, xd = call("POST", f"{SV}/{X['ref']}/facilities/{X['fref']}/schedules",
+                  {"method": "EMI", "frequency": "MONTHLY", "firstDueDate": add_months(TODAY, 1).isoformat(),
+                   "tenorMonths": 24}, actor="loan.ops")
+    xd = S.must(st, xd, "an ORIGINAL draft on X while the settlement is PROPOSED")
+    st, b = call("POST", f"{SV}/schedules/{xd['id']}/confirm", actor="loan.checker")
+    S.check("a draft is not confirmed while the settlement is PROPOSED -> 409 AMENDMENT_PENDING", st == 409
+            and "AMENDMENT_PENDING" in msg(b), (st, b))
+    S.check("... and sx is still the schedule of record", call("GET", f"{SV}/{X['ref']}/facilities/{X['fref']}"
+            "/schedule-of-record")[1].get("id") == sx["id"])
+    S.must(*call("POST", f"{SV}/schedules/{xd['id']}/reject", {"reason": "probe"}, actor="loan.checker"),
+           "reject the probe draft")
 
     print("\n== 6. Approval moves nothing")
     figures_before = snapshot(X["ref"], X["cif"])
@@ -369,6 +397,66 @@ try:
     fac = next(f for f in status["facilities"] if f["facilityRef"] == X["fref"])
     S.check("servicing status reads CLOSED · SETTLED", fac["servicingStatus"] == "CLOSED"
             and fac["closureReason"] == "SETTLED", fac)
+
+    print("\n== 7b. A concession that outranks the deal's tier lifts the route")
+    # A deal small enough to route to the ladder's first tier (RM_HEAD, up to 50M at BBB or better): the concession
+    # routes as a fresh exposure WITH a deviation, which the shipped DOA_MATRIX escalates one level (CREDIT_OFFICER),
+    # so the settlement must be lifted above the deal's own tier.
+    L = build_deal(S, "SAL", amount=20_000_000, draw=10_000_000)
+    schedule(L, add_months(TODAY, 1), "L schedule")
+    st, tl = call("POST", f"/decision/api/amendments/{L['ref']}/propose",
+                  {"facilityRef": L["fref"], "newTenorMonths": 72, "reason": "routing probe"}, actor="rm.user")
+    tl = S.must(st, tl, "probe TENOR_EXTENSION on L")
+    S.must(*call("POST", f"/decision/api/amendments/{tl['id']}/reject", {"reason": "probe"}, actor="credit.officer"),
+           "reject the L probe")
+    S.check("precondition: L's tenor extension routes to RM_HEAD", tl["requiredAuthority"] == "RM_HEAD",
+            (tl["requiredAuthority"], tl.get("ruleApplied")))
+    st, ql = quote(L, TODAY + timedelta(days=5))
+    ql = S.must(st, ql, "quote L")
+    st, sl = propose(L, {"quoteId": ql["id"], "waive": {"PREPAYMENT_FEE": float(ql["prepaymentFee"])}})
+    sl = S.must(st, sl, "propose SETTLEMENT on L")
+    S.check("the concession routes to CREDIT_OFFICER (its own tier, escalated for the deviation)",
+            sl["servicingTerms"]["concessionAuthority"] == "CREDIT_OFFICER", sl["servicingTerms"])
+    S.check("... the settlement is lifted to it", sl["servicingTerms"]["liftedByConcession"] is True
+            and sl["requiredAuthority"] == "CREDIT_OFFICER", (sl["requiredAuthority"], sl["servicingTerms"]))
+    S.check("... and the rule text says so", "settlement concession" in (sl.get("ruleApplied") or ""), sl.get("ruleApplied"))
+    st, b = call("POST", f"/decision/api/amendments/{sl['id']}/approve", {}, actor="rm.head")
+    S.check("an RM_HEAD (the deal's own tier) cannot approve the lifted settlement (403)", st == 403, (st, b))
+    S.must(*call("POST", f"/decision/api/amendments/{sl['id']}/reject", {"reason": "lift probe"}, actor="credit.officer"),
+           "reject the L settlement")
+
+    print("\n== 7c. The quote is re-checked at approval; the waivable list; nothing to defer")
+    st, sl2 = propose(L, {"quoteId": ql["id"], "waive": {"PREPAYMENT_FEE": float(ql["prepaymentFee"])}})
+    sl2 = S.must(st, sl2, "propose SETTLEMENT on L again")
+    repay(S, L["ref"], L["fref"], 100_000, label="L part-payment after the proposal")
+    st, b = call("POST", f"/decision/api/amendments/{sl2['id']}/approve", {}, actor="credit.officer")
+    S.check("the ledger moved after the proposal -> approval 409 SETTLEMENT_QUOTE_MOVED", st == 409
+            and "SETTLEMENT_QUOTE_MOVED" in msg(b), (st, b))
+    S.check("... and the settlement is still PROPOSED", next(a for a in amendments_of(L) if a["id"] == sl2["id"])["status"]
+            == "PROPOSED")
+    S.must(*call("POST", f"/decision/api/amendments/{sl2['id']}/reject", {"reason": "quote moved"}, actor="credit.officer"),
+           "reject the moved L settlement")
+    narrow = copy.deepcopy(on)
+    narrow["settlement"]["waivable"] = ["ACCRUED_INTEREST"]
+    set_policy(S, narrow, "settlement waivable: accrued interest only")
+    try:
+        st, ql2 = quote(L, TODAY + timedelta(days=5))
+        ql2 = S.must(st, ql2, "quote L under the narrowed policy")
+        st, b = propose(L, {"quoteId": ql2["id"], "waive": {"PREPAYMENT_FEE": float(ql2["prepaymentFee"])}})
+        S.check("a component the policy does not list as waivable -> 409 SETTLEMENT_WAIVER_NOT_ALLOWED", st == 409
+                and "SETTLEMENT_WAIVER_NOT_ALLOWED" in msg(b), (st, b))
+        S.check("... and nothing was proposed", not any(a["status"] == "PROPOSED" for a in amendments_of(L)))
+    finally:
+        set_policy(S, on, "restore the enabled policy")
+    st, bl = call("POST", f"{SV}/{L['ref']}/facilities/{L['fref']}/schedules",
+                  {"method": "BULLET", "frequency": "MONTHLY", "firstDueDate": add_months(TODAY, 1).isoformat(),
+                   "tenorMonths": 24}, actor="loan.ops")
+    bl = S.must(st, bl, "a BULLET schedule on L")
+    S.must(*call("POST", f"{SV}/schedules/{bl['id']}/confirm", actor="loan.checker"), "confirm L's BULLET schedule")
+    st, b = propose(L, {"fromInstalment": 2, "count": 3, "recovery": "SPREAD"}, type_="DEFERRAL", reason_code="AR_DEFERRAL")
+    S.check("deferring instalments that carry no principal (a BULLET's) -> 400 DEFERRAL_NOTHING_DEFERRED", st == 400
+            and "DEFERRAL_NOTHING_DEFERRED" in msg(b), (st, b))
+    S.check("... and no version was written", [v["id"] for v in versions(L) if v["status"] == "DRAFT"] == [])
 
     print("\n== 8. DEFERRAL")
     DF = build_deal(S, "SAD", amount=50_000_000, draw=24_000_000)
@@ -510,6 +598,29 @@ try:
             and Decimal(str(pdraft["totalPrincipal"])) == Decimal(str(sp["totalPrincipal"])), pdraft["tenorMonths"])
     figures = json.loads(snapshot(PP["ref"], PP["cif"]))
     approver = "credit.officer" if RANK.get(pa["requiredAuthority"], -1) <= 2 else "cro"
+    # The policy in force at APPROVAL governs too: caps lowered below the proposal, or the type switched off, refuse it.
+    capped = copy.deepcopy(on)
+    capped["schedule"]["maxTenorMonths"] = fac_before["tenorMonths"] + 4
+    set_policy(S, capped, "lower schedule.maxTenorMonths below the proposed facility tenor")
+    try:
+        st, b = propose(PP, {"fromInstalment": 2, "months": 6}, type_="POSTPONEMENT", reason_code="AR_POSTPONEMENT")
+        S.check("a postponement taking the facility tenor above schedule.maxTenorMonths -> 400", st == 400
+                and "above" in msg(b) and str(capped["schedule"]["maxTenorMonths"]) in msg(b), (st, msg(b)[:200]))
+        st, b = call("POST", f"/decision/api/amendments/{pa['id']}/approve", {}, actor=approver)
+        S.check("approving a postponement the lowered cap no longer allows -> 409 SERVICING_POLICY_MOVED", st == 409
+                and "SERVICING_POLICY_MOVED" in msg(b), (st, b))
+        off = copy.deepcopy(on)
+        off["postponement"]["enabled"] = False
+        set_policy(S, off, "switch POSTPONEMENT off while one is PROPOSED")
+        st, b = call("POST", f"/decision/api/amendments/{pa['id']}/approve", {}, actor=approver)
+        S.check("approving a postponement once the type is switched off -> 409 SERVICING_TYPE_NOT_ENABLED", st == 409
+                and "SERVICING_TYPE_NOT_ENABLED" in msg(b), (st, b))
+    finally:
+        set_policy(S, on, "re-enable POSTPONEMENT")
+    S.check("... and the refused approvals left it PROPOSED, its draft DRAFT and the facility tenor unmoved",
+            next(a for a in amendments_of(PP) if a["id"] == pa["id"])["status"] == "PROPOSED"
+            and next(x for x in versions(PP) if x["id"] == pa["scheduleVersionId"])["status"] == "DRAFT"
+            and json.loads(snapshot(PP["ref"], PP["cif"])) == figures)
     st, ok_p = call("POST", f"/decision/api/amendments/{pa['id']}/approve", {"comment": "postponed"}, actor=approver)
     ok_p = S.must(st, ok_p, "approve POSTPONEMENT")
     S.check("APPROVED and applied", ok_p["status"] == "APPROVED" and ok_p.get("appliedAt"), ok_p)
@@ -526,6 +637,20 @@ try:
     after = json.loads(snapshot(PP["ref"], PP["cif"]))
     S.check("rating / capital / pricing / exposure / ECL byte-identical", all(after[x] == figures[x]
             for x in ("risk", "exposure", "ecl")))
+    fa = {f["reference"]: f for f in after["facilities"][1]}
+    fb = {f["reference"]: f for f in figures["facilities"][1]}
+    fdiff = sorted(k for k in set(fa[PP["fref"]]) | set(fb[PP["fref"]]) if fa[PP["fref"]].get(k) != fb[PP["fref"]].get(k))
+    S.check("on the facility of record only the tenor moved (and its updatedAt stamp)", "tenorMonths" in fdiff
+            and set(fdiff) <= {"tenorMonths", "updatedAt"}
+            and {r: f for r, f in fa.items() if r != PP["fref"]} == {r: f for r, f in fb.items() if r != PP["fref"]}, fdiff)
+    la = {n["reference"]: n for n in after["limits"][1]}
+    lb = {n["reference"]: n for n in figures["limits"][1]}
+    fnode = node_after["reference"]
+    ldiff = sorted(k for k in la[fnode] if la[fnode].get(k) != lb[fnode].get(k))
+    S.check("on the limit tree only the facility's line moved, and only its tenor", ldiff == ["tenorMonths"]
+            and {r: n for r, n in la.items() if r != fnode} == {r: n for r, n in lb.items() if r != fnode}, ldiff)
+    S.check("the version it was cut from is SUPERSEDED", next(x for x in versions(PP) if x["id"] == sp["id"])["status"]
+            == "SUPERSEDED")
     sor = call("GET", f"{SV}/{PP['ref']}/facilities/{PP['fref']}/schedule-of-record")[1]
     S.check("the postponement version is now the schedule of record", sor["id"] == pdraft["id"]
             and sor["basis"] == "POSTPONEMENT", sor.get("id"))

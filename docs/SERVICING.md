@@ -194,6 +194,14 @@ a person); `GET` the same path lists them. Approve / reject are the existing `/d
 - **Routing** is the TENOR_EXTENSION shape: the deal total at current amounts (no override), the FX pin when FX is
   used, the scoped DoA level when the matrix has one, then the committee-class rule. No exposure norm is evaluated.
   The `FACILITY_AMENDMENT_PROPOSED` event carries the same detail keys. A committee-class route stays unapprovable.
+- **Approval and rejection** both run under the `facility-servicing` lock and re-read the amendment's status as stored
+  (a decision another person committed first is 409, never overwritten). Approval also applies the `SERVICING_POLICY` in
+  force THEN: a type switched off since the proposal is 409 `SERVICING_TYPE_NOT_ENABLED`; DEFERRAL / POSTPONEMENT terms
+  outside the caps as they now stand (count, months, recovery, the facility tenor within `schedule.maxTenorMonths`) are
+  409 `SERVICING_POLICY_MOVED`. The amendment stays PROPOSED; reject it and propose again.
+- **UI.** The Servicing card's Settlement and Deferral / postponement folds offer each proposal only when the policy in
+  force enables its type and no amendment of any type on the facility awaits a decision; otherwise the button is
+  disabled and says why. Every act in any fold re-reads every fold.
 - **SETTLEMENT** `{quoteId, waive {ACCRUED_INTEREST?, PREPAYMENT_FEE?}}`:
   - the quote must be this facility's (400), unexpired (409 `SETTLEMENT_QUOTE_EXPIRED`) and unmoved (409
     `SETTLEMENT_QUOTE_MOVED`), checked at proposal and again at approval;
@@ -221,7 +229,8 @@ a person); `GET` the same path lists them. Approve / reject are the existing `/d
   - approval re-checks that the draft is still DRAFT and its base still ACTIVE (409 `SCHEDULE_MOVED`), then activates
     it (the base becomes SUPERSEDED). A POSTPONEMENT also applies the new tenor to the facility of record and the limit
     node (absolute targets, retry-safe; a refusal rolls the approval back), after checking the facility's tenor has not
-    moved since the proposal (409 `SCHEDULE_MOVED`);
+    moved since the proposal (409 `SCHEDULE_MOVED`). A tenor that already equals the target is accepted, so a retry
+    after an attempt whose origination write committed before a later step failed completes rather than being refused;
   - a rejection marks the draft REJECTED;
   - an ORIGINAL draft proposed before a version became the schedule of record can no longer be confirmed (409
     `SCHEDULE_MOVED`), so a re-cut is never silently undone.

@@ -21,9 +21,13 @@ repaid by an ordinary repayment (nothing is transferred).
      LIFECYCLE_SETTLED notice.
   4. A declined restructure: the facility it named stays refused (RESTRUCTURE_NOT_DECIDED naming DECLINED).
 """
+import copy
+import json
 import threading
+from datetime import date, timedelta
 
-from _servicing_fixture import Suite, build_deal, call, drawdown, msg, repay, SPREAD
+from _servicing_fixture import (Suite, add_months, build_deal, call, drawdown, msg, policy, repay, set_policy, snapshot,
+                               SPREAD)
 
 S = Suite("e2e_restructure_link")
 SV = "/decision/api/servicing"
@@ -132,6 +136,9 @@ st, b = call("GET", f"{OR}/restructure-links/closing?applicationReference={OLD['
 S.check("the closing lookup is 404 while no link exists", st == 404, (st, b))
 
 print("\n== 2. The link")
+# A link transfers nothing: both deals' figures of record (rating / capital / pricing, facilities, exposure + ECL,
+# every limit line) are compared before the first link and after the withdraw and the concurrent re-link.
+old_a, new_a = snapshot(OLD["ref"], None), snapshot(NEW["ref"], None)
 lk = S.must(*link(NEW, OLD), "link NEW -> OLD")
 S.check("ACTIVE, naming both facilities, by rm.user", lk["status"] == "ACTIVE" and lk["closesFacilityRef"] == OLD["fref"]
         and lk["facilityRef"] == NEW["fref"] and lk["createdBy"] == "rm.user"
@@ -169,6 +176,8 @@ S.check("two concurrent links: exactly one 200, the other 409", sorted(results) 
 active = [x for x in links_of(OLD) if x["status"] == "ACTIVE"]
 S.check("... and exactly one ACTIVE link", len(active) == 1, active)
 lk = active[0]
+S.check("linking, withdrawing and re-linking moved no figure of record on either deal",
+        snapshot(OLD["ref"], None) == old_a and snapshot(NEW["ref"], None) == new_a)
 
 print("\n== 3. Closure")
 st, b = close(OLD, "REPAID")
@@ -178,8 +187,46 @@ repay(S, OLD["ref"], OLD["fref"], 4_000_000, label="the take-out repayment")
 st, b = close(OLD, "REPAID")
 S.check("REPAID once repaid -> 409 RESTRUCTURE_LINKED (it closes only as RESTRUCTURED)", st == 409
         and msg(b).startswith("RESTRUCTURE_LINKED"), (st, b))
-st, b = close(OLD, "SETTLED")
-S.check("SETTLED is refused too (409)", st == 409, (st, b))
+
+# SETTLED on the linked facility, with a settlement amendment APPROVED: refused by the link itself, not by the missing
+# amendment. OLD is repaid in full above, so the settlement is set up on its own drawn copy, OLDS.
+OLDS = build_deal(S, "RLS", amount=10_000_000, draw=0, release=False)
+decide(OLDS, "APPROVE")
+call("POST", f"/decision/api/cps/{OLDS['ref']}/seed", actor="credit.ops")
+for c in call("GET", f"/decision/api/cps/{OLDS['ref']}")[1] or []:
+    if c["mandatory"] and c["status"] == "OPEN":
+        call("POST", f"/decision/api/cps/{c['id']}/clear", {"evidenceRef": "DOC-" + c["code"]}, actor="cad.maker")
+drawdown(S, OLDS["ref"], OLDS["fref"], 4_000_000, "OLDS drawdown")
+CPS_ = call("GET", f"{OR}/applications/{OLDS['ref']}")[1]
+NEWS = new_app(CPS_)
+st, v = call("POST", f"{SV}/{OLDS['ref']}/facilities/{OLDS['fref']}/schedules",
+             {"method": "EMI", "frequency": "MONTHLY", "firstDueDate": add_months(date.today(), 1).isoformat(),
+              "tenorMonths": 24}, actor="loan.ops")
+v = S.must(st, v, "OLDS schedule propose")
+S.must(*call("POST", f"{SV}/schedules/{v['id']}/confirm", actor="loan.checker"), "OLDS schedule confirm")
+ORIGINAL = policy()
+on = copy.deepcopy(ORIGINAL["payload"])
+on["settlement"]["enabled"] = True
+set_policy(S, on, "enable SETTLEMENT for the linked-settlement check")
+try:
+    sq = S.must(*call("POST", f"{SV}/{OLDS['ref']}/facilities/{OLDS['fref']}/settlement-quotes",
+                      {"settlementDate": (date.today() + timedelta(days=2)).isoformat()}, actor="loan.ops"), "OLDS quote")
+    S.check("precondition: the quote accrues interest to waive", float(sq["accruedInterest"]) > 0, sq)
+    sa = S.must(*call("POST", f"{SV}/{OLDS['ref']}/facilities/{OLDS['fref']}/amendments",
+                      {"type": "SETTLEMENT", "reasonCode": "AR_SETTLEMENT", "reason": "settlement before the take-out",
+                       "terms": {"quoteId": sq["id"], "waive": {"ACCRUED_INTEREST": float(sq["accruedInterest"])}}},
+                      actor="rm.user"), "OLDS settlement propose")
+    approver = "credit.officer" if sa["requiredAuthority"] in ("RM_HEAD", "CREDIT_OFFICER") else "cro"
+    sa = S.must(*call("POST", f"/decision/api/amendments/{sa['id']}/approve", {}, actor=approver), "OLDS settlement approve")
+    S.check("precondition: the settlement amendment is APPROVED", sa["status"] == "APPROVED", sa.get("status"))
+    S.must(*link(NEWS, OLDS), "link NEWS -> OLDS")
+    st, b = call("POST", f"{SV}/{OLDS['ref']}/facilities/{OLDS['fref']}/closure",
+                 {"reason": "SETTLED", "settlementAmendmentId": sa["id"]}, actor="loan.ops")
+    S.check("SETTLED on a linked facility, settlement APPROVED -> 409 RESTRUCTURE_LINKED", st == 409
+            and "RESTRUCTURE_LINKED" in msg(b), (st, b))
+    S.check("... and no closure was written", call("GET", f"{SV}/{OLDS['ref']}/closures")[1] == [])
+finally:
+    set_policy(S, ORIGINAL["payload"], "restore the servicing policy")
 st, b = close(OLD, "RESTRUCTURED")
 S.check("RESTRUCTURED while the new deal is undecided -> 409 RESTRUCTURE_NOT_DECIDED", st == 409
         and "RESTRUCTURE_NOT_DECIDED" in msg(b) and NEW["ref"] in msg(b), (st, b))
@@ -193,6 +240,7 @@ st, b = call("POST", f"{OR}/restructure-links/{lk['id']}/withdraw", {"reason": "
 S.check("once the new deal is decided the link cannot be withdrawn (409 STRUCTURE_LOCKED)", st == 409
         and "STRUCTURE_LOCKED" in msg(b), (st, b))
 fac_before = next(f for f in call("GET", f"{OR}/applications/{OLD['ref']}/facilities")[1] if f["reference"] == OLD["fref"])
+old_b, new_b = json.loads(snapshot(OLD["ref"], None)), snapshot(NEW["ref"], None)
 c = S.must(*close(OLD, "RESTRUCTURED"), "request RESTRUCTURED closure")
 S.check("REQUESTED, citing the link and the restructuring deal", c["status"] == "REQUESTED"
         and c["reason"] == "RESTRUCTURED" and c["restructureLinkId"] == lk["id"]
@@ -204,6 +252,18 @@ node = call("GET", f"/limits/api/limits/by-facility?applicationRef={OLD['ref']}&
 S.check("the old facility's limit line is CLOSED", node.get("status") == "CLOSED", node.get("status"))
 fac_after = next(f for f in call("GET", f"{OR}/applications/{OLD['ref']}/facilities")[1] if f["reference"] == OLD["fref"])
 S.check("origination's facility of record is unchanged (nothing transferred)", fac_after == fac_before)
+S.check("the restructuring deal's figures of record are byte-identical (nothing transferred onto NEW)",
+        snapshot(NEW["ref"], None) == new_b)
+old_c = json.loads(snapshot(OLD["ref"], None))
+S.check("the old deal's rating, facilities, exposure and ECL are unchanged by the closure",
+        all(old_c[k] == old_b[k] for k in ("risk", "facilities", "exposure", "ecl")),
+        [k for k in ("risk", "facilities", "exposure", "ecl") if old_c[k] != old_b[k]])
+moved = sorted(n["reference"] for n in old_c["limits"][1] if n not in old_b["limits"][1])
+S.check("... and on its limit tree only the closed line (CLOSED) and its ancestors (sanctioned amount) moved",
+        node.get("reference") in moved and all(
+            n["status"] == "CLOSED" or n["sanctionedAmount"] < next(o for o in old_b["limits"][1]
+                                                                    if o["reference"] == n["reference"])["sanctionedAmount"]
+            for n in old_c["limits"][1] if n["reference"] in moved), moved)
 st, notes = call("GET", f"/decision/api/notifications/lifecycle-notices?subjectRef={OLD['ref']}")
 S.check("a RESTRUCTURED closure records no LIFECYCLE_SETTLED notice",
         not [n for n in notes or [] if n.get("eventType") == "LIFECYCLE_SETTLED"], notes)

@@ -145,10 +145,37 @@ public class ServicingAmendmentService {
             throw ApiException.conflict("SERVICING_TYPE_NOT_BUILT: amendment #" + a.getId() + " is a "
                     + a.getAmendmentType() + " amendment, whose approval is not built");
         }
+        // The policy in force NOW governs the approval as well as the proposal: a type switched off since, or caps
+        // lowered below the proposed terms, refuse the approval (the amendment stays PROPOSED; reject it).
+        ServicingClient.PolicyOfRecord policy = client.policy();
+        if (!policy.policy().enabled(a.getAmendmentType())) {
+            throw ApiException.conflict("SERVICING_TYPE_NOT_ENABLED: the " + a.getAmendmentType() + " servicing amendment"
+                    + " is no longer enabled in " + policy.label() + "; amendment #" + a.getId() + " was not approved");
+        }
+        if ("DEFERRAL".equals(a.getAmendmentType()) || "POSTPONEMENT".equals(a.getAmendmentType())) {
+            Map<String, Object> stored = a.getServicingTerms() == null ? Map.of() : a.getServicingTerms();
+            Set<String> inputKeys = "DEFERRAL".equals(a.getAmendmentType()) ? Set.of("fromInstalment", "count", "recovery")
+                    : Set.of("fromInstalment", "months");
+            Map<String, Object> proposed = new LinkedHashMap<>();
+            for (String k : inputKeys) if (stored.containsKey(k)) proposed.put(k, stored.get(k));
+            try {
+                recutTerms(a.getAmendmentType(), proposed, policy);
+            } catch (ApiException e) {
+                throw ApiException.conflict("SERVICING_POLICY_MOVED: amendment #" + a.getId() + "'s terms are outside "
+                        + policy.label() + " as it stands now (" + e.getMessage() + "); it was not approved");
+            }
+            if ("POSTPONEMENT".equals(a.getAmendmentType()) && a.getProposedTenorMonths() != null
+                    && a.getProposedTenorMonths() > policy.policy().maxTenorMonths()) {
+                throw ApiException.conflict("SERVICING_POLICY_MOVED: the postponement takes facility " + a.getFacilityRef()
+                        + "'s tenor to " + a.getProposedTenorMonths() + " months, above " + policy.policy().maxTenorMonths()
+                        + " months (" + policy.label() + " as it stands now); it was not approved");
+            }
+        }
         Map<String, Object> detail = new LinkedHashMap<>();
         detail.put("facilityRef", a.getFacilityRef());
         detail.put("type", a.getAmendmentType());
         detail.put("requiredAuthority", a.getRequiredAuthority());
+        detail.put("policyVersion", policy.version());
         String summary;
         if ("SETTLEMENT".equals(a.getAmendmentType())) {
             SettlementQuote q = requireQuoteCurrent(a.getSettlementQuoteId(), "approved");
@@ -162,8 +189,11 @@ public class ServicingAmendmentService {
             if ("POSTPONEMENT".equals(a.getAmendmentType())) {
                 Integer newTenor = a.getProposedTenorMonths();
                 ServicingInputs.FacilityOfRecord f = inputs.facility(a.getApplicationReference(), a.getFacilityRef());
-                if (newTenor == null
-                        || f.facility().tenorMonths() != a.getCurrentTenorMonths()) {
+                // The facility's tenor of record is either the tenor proposed on or, after an earlier attempt whose
+                // origination write committed before a later step failed and rolled back here, the target itself; both
+                // writes below are absolute targets, idempotent on the amendment ref, so the retry completes.
+                int tenorOfRecord = f.facility().tenorMonths();
+                if (newTenor == null || (tenorOfRecord != a.getCurrentTenorMonths() && tenorOfRecord != newTenor)) {
                     throw ApiException.conflict("SCHEDULE_MOVED: facility " + a.getFacilityRef() + "'s tenor of record is "
                             + f.facility().tenorMonths() + " months, not the " + a.getCurrentTenorMonths() + " months"
                             + " the postponement was proposed on; reject it and propose again");
@@ -207,6 +237,18 @@ public class ServicingAmendmentService {
      * A rejected amendment's servicing follow-up, inside {@code FacilityAmendmentService.reject}'s transaction: the DRAFT
      * version a DEFERRAL / POSTPONEMENT carries becomes REJECTED (a SETTLEMENT carries none).
      */
+    /**
+     * The reject of a servicing amendment, first in {@code FacilityAmendmentService.reject}'s transaction: takes the
+     * facility lock, then re-reads the status as stored (a scalar read, since the managed instance may be stale) and
+     * refuses one another decision already moved.
+     */
+    public FacilityAmendment lockForReject(FacilityAmendment a) {
+        state.lock(a.getApplicationReference(), a.getFacilityRef());
+        String status = servicingAmendments.statusOf(a.getId()).orElse(null);
+        if (!"PROPOSED".equals(status)) throw ApiException.conflict("Amendment is " + status);
+        return a;
+    }
+
     public void onRejected(FacilityAmendment a, String actor) {
         if (a == null || a.getScheduleVersionId() == null) return;
         state.lock(a.getApplicationReference(), a.getFacilityRef());
