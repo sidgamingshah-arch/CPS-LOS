@@ -9,6 +9,8 @@
  *   2. the same section as loan.checker: Confirm is offered; confirming makes it the schedule of record;
  *   3. the closure and limit-cancellation folds: the readiness checks with their values, Request closure disabled while
  *      the facility is drawn, naming the blocker;
+ *   3b. the settlement fold: a quote stated with its VALID chip, the concession offered on it, and its print headed
+ *      NOT A CLOSURE with the nonce CSP first;
  *   4. Pricing Lab: the repayment simulator, its rows, its source labels, and Print / PDF opening the server's page
  *      (window.open intercepted) headed NOT A SCHEDULE OF RECORD with the nonce CSP first;
  *   5. Master Data lists "Servicing policy";
@@ -129,6 +131,25 @@ try {
   check("... naming the blocker", txt.includes("FACILITY_OUTSTANDING"), txt.slice(0, 600));
   check("the limit-cancellation fold is there", txt.includes(`Limit cancellation · ${D.fref}`));
   check("no raw JSON with the folds open", noRawJson(txt));
+
+  console.log("\n== 3b. Settlement: the quote, its Valid chip and its print");
+  const sq = must(await gw("POST", `/decision/api/servicing/${D.ref}/facilities/${D.fref}/settlement-quotes`, {}, "loan.ops"), "quote");
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await page.waitForSelector("#ws-servicing [data-servicing-facility]", { timeout: 30000 });
+  await openFolds(page, "#ws-servicing");
+  await page.waitForFunction((r) => document.querySelector("#ws-servicing")?.innerText.includes(r), sq.quoteRef, { timeout: 20000 }).catch(() => {});
+  txt = await page.locator("#ws-servicing").innerText();
+  check("the settlement fold lists the quote", txt.includes(`Settlement · ${D.fref}`) && txt.includes(sq.quoteRef), txt.slice(0, 600));
+  check("... with its total in the facility's currency and a VALID chip", txt.includes("INR") && /VALID/i.test(txt));
+  check("... and the concession is offered on it", txt.includes(`Propose concession on ${sq.quoteRef}`));
+  check("no raw JSON with the settlement fold open", noRawJson(txt));
+  await page.evaluate(() => { window.__opened = undefined; });
+  await page.locator(`#ws-servicing [data-servicing-settlement="${D.fref}"] button:has-text("Print / PDF")`).first().click();
+  await page.waitForFunction(() => !!window.__opened, null, { timeout: 15000 }).catch(() => {});
+  const qhtml = await page.evaluate(async () => window.__opened ? (await fetch(window.__opened)).text() : "");
+  check("the quote's print is headed NOT A CLOSURE", qhtml.includes("NOT A CLOSURE"), qhtml.slice(0, 300));
+  check("... its first head element is the Content-Security-Policy",
+    /<head>\s*<meta http-equiv="Content-Security-Policy"/i.test(qhtml), qhtml.slice(0, 300));
 
   console.log("\n== 4. Pricing Lab (as an analyst): the repayment simulator and its print");
   page = await asPerson("analyst.user");
