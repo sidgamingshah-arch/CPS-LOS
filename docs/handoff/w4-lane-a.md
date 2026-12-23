@@ -53,6 +53,7 @@ Each SQLite migration has a PostgreSQL twin with the same version and descriptio
 | decision | `V99.8.272__q_settlement_quotes` | new `settlement_quotes` (append-only) |
 | decision | `V99.8.273__q_servicing_amendment_terms` | `facility_amendments` + nullable `servicing_terms`, `settlement_quote_id`, `schedule_version_id` (the schedule's `base_version_id` / `amendment_id` and the closure's `settlement_amendment_id` were already in V99.8.270 / .271) |
 | decision | `V99.8.274__q_closure_restructure_link` | `facility_closures` + nullable `restructure_link_id`, `restructuring_application_reference` (V99.8.271 lacked them) |
+| decision | `V99.8.330__q_closure_limit_in_doubt` | `facility_closures` + nullable `limit_in_doubt_at` (integration review round 2, a-r2-3; lane a's integration-fix block 330–334) |
 | limit | `V2.270__q_limit_cancellations` | `limit_nodes` + nullable `closed_at`, `closed_by`, `closure_ref`; new `limit_cancellations` |
 | origination | `V106.270__q_restructure_links` | new `facility_restructure_links`; partial unique `ux_restructure_link_active` WHERE status = 'ACTIVE' |
 
@@ -230,27 +231,28 @@ balance; ancestors reduced in one currency; the closure's limit step is the SERV
 
 ## 9. Proposed CLAUDE.md text
 
-Complete and exact as of the integration review fixes (§ Integration review fixes); it replaces the earlier draft.
+Complete and exact as of the integration review's round 2 (§ Integration review fixes, Round 2); it replaces every earlier draft.
 
-> - **Servicing is governed, deterministic and closes in two acts** (Theme Q, decision `Servicing*` / `SettlementQuoteService` / `FacilityClosureService`, limit `LimitCancellationService`, origination `RestructureLinkService`; decision V99.8.270–274, limit V2.270, origination V106.270).
+> - **Servicing is governed, deterministic and closes in two acts** (Theme Q, decision `Servicing*` / `SettlementQuoteService` / `FacilityClosureService`, limit `LimitCancellationService`, origination `RestructureLinkService`; decision V99.8.270–274 and V99.8.330, limit V2.270, origination V106.270).
 >   - **Policy.** `SERVICING_POLICY/DEFAULT` (helix-common `ServicingPolicy`, one validator at submit, approval and read) holds the schedule vocabulary and the amendment types.
 >     - A type is enabled only when it is in `ServicingPolicy.BUILT_TYPES` (SETTLEMENT, DEFERRAL, POSTPONEMENT; else 400 `SERVICING_TYPE_NOT_BUILT`). All ship disabled; never add a type ahead of its suite.
->     - Approval re-reads the policy (409 `SERVICING_TYPE_NOT_ENABLED` / `SERVICING_POLICY_MOVED`).
+>     - Approval re-reads the policy (409 `SERVICING_TYPE_NOT_ENABLED` / `SERVICING_POLICY_MOVED`). An amendment's approver and rejecter differ from its proposer by `ActorIdentity.same`.
 >   - **Schedule of record.** `RepaymentScheduleEngine` (`servicing-schedule/1`, HALF_UP to minor units, no model). Maker ≠ confirmer by `ActorIdentity.same` (trimmed, case-insensitive), both persons, and every change is a new version.
->     - An ORIGINAL version states a schedule, it never defers one (`requireBounds`, at propose and again at confirm): the first instalment at most one period after today (409 `SCHEDULE_FIRST_DUE_TOO_LATE`); the last on or before the first RELEASED drawdown's date + the facility's tenor (409 `SCHEDULE_PAST_MATURITY`; no release date is `SCHEDULE_MATURITY_NOT_STATED`); over an ACTIVE version no longer period, no first instalment after the record's next one, and no more principal left scheduled on any date from today than the record leaves plus what was released since (409 `SCHEDULE_RECUT_DEFERS`, pointing to a DEFERRAL / POSTPONEMENT).
+>     - An ORIGINAL version states a schedule, it never defers one (`requireBounds`, at propose and again at confirm): the first instalment at most one period after today (409 `SCHEDULE_FIRST_DUE_TOO_LATE`); the last on or before the first RELEASED drawdown's date + the facility's tenor (409 `SCHEDULE_PAST_MATURITY`; no release date is `SCHEDULE_MATURITY_NOT_STATED`); over an ACTIVE version no longer period, no first instalment after the record's next one, and no more principal left scheduled on any date from today than the record leaves plus what was released since, beyond the engine's rounding allowance `u × (s(N_record) + s(N_proposed))`, `s(n) = ((1+r)^n − 1) / r` at the record's periodic rate (409 `SCHEDULE_RECUT_DEFERS`, pointing to a DEFERRAL / POSTPONEMENT). When the re-cut's rate is the server's CURRENT rate of record (a moved benchmark, a newly accepted price; no request carries a rate) and differs from the record's, that test runs on the proposed terms recomputed at the record's rate — never skipped.
 >     - A DEFERRAL / POSTPONEMENT re-cut is a DRAFT version stored at proposal and decided only through its amendment (409 `SCHEDULE_DECIDED_BY_AMENDMENT`).
 >     - A POSTPONEMENT also moves the facility and limit tenor by absolute, retry-safe targets.
 >   - **Settlement.** A settlement quote (`SQ-<id>`) is stated only on a current ledger (409 `SETTLEMENT_ARREARS_NOT_STATED`): the outstanding at most the scheduled balance, and the interest CONFIRMED on repayments value-dated after the schedule's `interestFrom` at least its interest due — interest paid before the schedule never masks an unpaid instalment. It is re-verified by fingerprint at proposal and approval. Its print is a person's act (a SERVICE / AI principal is 403; the render is audited HUMAN). A SETTLEMENT waives only accrued interest / the fee, is lifted to the concession's own tier (converted into the DOA_MATRIX currency at limit-service's governed FX), and moves nothing.
 >   - **Closure.**
 >     - A facility closes only through `FacilityClosureService` (REPAID; SETTLED on an APPROVED settlement; RESTRUCTURED when an ACTIVE origination restructure link names it, its take-out facility is still on the new deal (`RESTRUCTURE_TAKEOUT_MISSING`) and the new deal is sanctioned — a linked facility closes no other way).
 >     - Readiness names every blocker with its source; requester ≠ approver.
->     - The limit leaves the book only through limit-service's SERVICE door. Approve and reject of one closure share `ClusterLock decision.facility-closure-decide/<ref>/<fac>`, and a reject is 409 `CLOSURE_LIMIT_ALREADY_CANCELLED` once limit-service holds a CANCELLED cancellation sourced from the closure (the approval is re-run; the door is idempotent on the closure ref).
+>     - The limit leaves the book only through limit-service's SERVICE door. Approve and reject of one closure share `ClusterLock decision.facility-closure-decide/<ref>/<fac>`, and a reject is 409 `CLOSURE_LIMIT_ALREADY_CANCELLED` once limit-service holds a CANCELLED cancellation sourced from the closure (the approval is re-run; the door is idempotent on the closure ref; the refusal names the blockers the approval meets now).
+>     - A door call answered 502 (outage, timeout, 5xx; its client reads 45 s) is in doubt: the closure is marked `limitInDoubtAt` and a reject is 409 `CLOSURE_LIMIT_IN_DOUBT` until `helix.servicing.closure.limit-in-doubt-seconds` (120) have passed, then decided by the strict read; a completed approval or reject clears the mark. A door refusal (4xx) marks nothing.
 >     - REPAID / SETTLED record one `LIFECYCLE_SETTLED`.
 >   - **Status.** `GET /decision/api/servicing/{ref}` states per facility `servicingStatus` CLOSED / CLOSURE_REQUESTED from the closure of record, else `LIMIT_CANCELLED` (with `limitCancellationRef`) when the limit line is CLOSED, else OPEN; `limitStatus` is read fail-soft (`NO_LIMIT_NODE`, or `NOT_STATED` with its reason).
 >   - **Guards.**
 >     - Every servicing write calls `FacilityServicingState.requireOpen` first INSIDE its transaction (`KeyedLock("facility-servicing", "<ref>/<fac>")`, then the closure re-read) — schedule propose AND confirm included. So do the approve AND reject of a servicing amendment; a new servicing write does the same.
 >     - A CLOSED limit node refuses utilise / reserve / status / extend / resync, and a sub-limit under it or under any CLOSED ancestor (409 `LIMIT_CLOSED`). `LimitCancellationService` takes its ENG-04 keys from scalar projections only (`idOfFacility`, `rootIdOfFacility`) and reads nodes after `lockAll`.
->     - A facility an ACTIVE restructure link names on either side is never removed (409 `RESTRUCTURE_LINKED_FACILITY`); the link and the removal share the `restructure-link` key `takeout/<ref>/<fac>`.
+>     - A facility an ACTIVE restructure link names on either side is never removed (409 `RESTRUCTURE_LINKED_FACILITY`); the link and the removal share the `restructure-link` key `takeout/<ref>/<fac>`, built from the records' own references (a link stores those, never the path's spelling).
 >   - **Suites:** `e2e_repayment_simulator`, `e2e_servicing_schedule`, `e2e_limit_cancel`, `e2e_facility_closure`, `e2e_servicing_amendments`, `e2e_restructure_link`, `e2e_limit_ledger_partition` (g), `frontend/e2e/servicing_ui.mjs`. The fixture books each deal's exposure and ECL, so a figures-of-record snapshot never compares two 404s.
 
 ## Integration review fixes
@@ -309,7 +311,9 @@ the final run.
     draft.
 37. An ORIGINAL re-cut over an ACTIVE version may pay no later than the record: same or shorter period, first
     instalment no later than the record's next, and on every date from today no more principal outstanding than the
-    record plus what was released since its ORIGINAL version was proposed. Anything else is a DEFERRAL / POSTPONEMENT.
+    record plus what was released since its ORIGINAL version was proposed — beyond the engine's rounding allowance, and
+    with the proposed terms tested at the record's rate when the rate of record has moved (round 2, decisions 41–42).
+    Anything else is a DEFERRAL / POSTPONEMENT.
 38. A closure reject is refused only on a cancellation sourced from that closure; a person's own cancellation of the
     line does not block it.
 39. The servicing status reads the limit line fail-soft (a read-only view); an outage is NOT_STATED with its reason and
@@ -357,4 +361,111 @@ e15909ed e2e_servicing_schedule: date bounds, the re-cut that defers, SoD across
 d577ed5d e2e_limit_ledger_partition g: a UTILISE racing a limit cancellation on PostgreSQL
 383b7134 servicing_ui: every maker-checker gate, for its requester and for another person
 (then this handoff and the docs)
+```
+
+### Round 2
+
+**How it ran.** The review's second round read the round-1 fixes on the merged tree (`w4fx-a`, merged at b888ddde)
+and returned 7 findings: 1 medium (a-r2-1, CONFIRMED), 5 low (a-r2-2 to a-r2-6; a-r2-3 PLAUSIBLE, fixed the way its
+verifier proposed) and 1 nit (a-r2-7). All 7 are fixed on branch `w4fx-a2`. One migration, in lane a's
+integration-fix block: decision `V99.8.330__q_closure_limit_in_doubt` on both lines (one nullable column; §3).
+
+| Finding | Fix | Proof |
+|---|---|---|
+| **a-r2-1** (medium) — decision 37's exact balance test refused ORIGINAL re-cuts that defer nothing: an EMI re-levelled on the same terms (its balances re-spread the record's rounding residue and can sit a few minor units above the record's), and any re-cut of a FLOATING facility after its benchmark rose (a higher rate re-levels every balance upward) | `requireBounds` (2b5336d9). (1) A **rounding allowance** `u × (s(N_record) + s(N_proposed))`, `s(n) = ((1+r)^n − 1) / r` (`n` at `r` = 0) at the record's periodic rate, rounded up to the minor unit; the refusal states it. The verifier's "rows × one minor unit" was measured too small: the drift compounds as the residue is re-spread. With the real engine (`RepaymentScheduleEngine`, run from the built classes), 10 000 random same-terms re-levels of a record paid on schedule (EMI and EQUAL_PRINCIPAL, MONTHLY and QUARTERLY, moratoria, rates 0–30 %, tenors to 480 months, INR / JPY / BHD / USD) were all admitted, the largest excess 0.54 of the allowance; the exact test refused 2 990 of them. (2) **A moved rate of record is not a deferral**: only when the re-cut's rate is the server's CURRENT rate of record (`ServicingInputs.rateOfRecord`, read again inside `requireBounds`; no request carries a rate) and differs from the ACTIVE version's rate, the balance test runs on the proposed TERMS recomputed at the RECORD's rate — never skipped (the verifier's skip would admit a BULLET or a longer moratorium on any moved rate). The refusal then says the terms were tested at the record's rate and names the rate of record | `e2e_servicing_schedule` §9 (058e58a6). (a) Deal SCHR at its accepted price: the suite searches tenor `n` 24–60 and paid instalments `k` 1–12 for the first same-terms EMI re-level whose excess over the record is above 0 and within the allowance (precondition, both stated), proposes and confirms the record with its first due `k` months back, repays instalments 1..k as the schedule states, then the re-level (first due the record's next, last the record's last, same period): **200 DRAFT, then ACTIVE**, its rows equal to the Python recompute. (b) A private benchmark `SVB<hex>` driven through the governed `BENCHMARK` master's maker-checker path — `POST /config/api/masters/BENCHMARK {recordKey, payload {currency INR, currentRate, displayName}}` as `config.admin`, `POST /config/api/masters/records/{id}/approve` as `config.checker` — at 0.08; deal SCHF made FLOATING on it at +200 bps (`POST /origination/api/applications/{ref}/facilities/{fac}/rate-type`, before the spread); v1 at 0.10, `rateSource` `BENCHMARK:<code>…`, confirmed. The benchmark is then moved to 0.095 by the same two calls (rate of record 0.115; precondition: at 0.115 the plain test's excess is far above the allowance). A BULLET and a 3-month moratorium are each **409 `SCHEDULE_RECUT_DEFERS`** saying "tested at the record's rate of 0.1 … moved to 0.115" and pointing to DEFERRAL, no version written; the same EMI terms are **200** at 0.115 from the benchmark, rows equal to the recompute, confirmed ACTIVE with v1 SUPERSEDED. The earlier refusals (§3b BULLET / moratorium / QUARTERLY / later first due, §4 EMI back over EQUAL_PRINCIPAL, `e2e_servicing_amendments` §7c) still refuse. Mutations: the allowance off fails (a); the exemption off fails (b)'s admitted case and both refusal texts; the balance test dropped admits every deferring case (§3b, §4, §9(b), `e2e_servicing_amendments` §7c) — see the table below |
+| **a-r2-2** — the suites took the host's local date while the server bounds dates on its UTC day | `_servicing_fixture.utc_today()`; every bound-sensitive date in `e2e_servicing_schedule`, `e2e_servicing_amendments`, `e2e_facility_closure` and `e2e_restructure_link` is computed from it (ef5a9c3e). `servicing_ui.mjs` already used UTC | The four suites, live |
+| **a-r2-3** (PLAUSIBLE) — the door call used the default 30 s read while limit-service's KeyedLock may wait 30 s: an approval could time out, a reject commit REJECTED, and limit-service then cancel the line | (615ae5b0) The door has its own client `decision.servicing-limit-door`, read 45 s. A door call answered 502 (outage, timeout, 5xx) marks the closure `limitInDoubtAt` in its own transaction (an engine audit event `FACILITY_CLOSURE_LIMIT_IN_DOUBT` naming the approver) and the 502 says so; a reject is **409 `CLOSURE_LIMIT_IN_DOUBT`** until `helix.servicing.closure.limit-in-doubt-seconds` (120) have passed since the mark, then the strict read of limit-service's cancellations decides (a CANCELLED one sourced from the closure keeps it refused; none lets it commit). A completed approval or reject clears the mark; `limitInDoubtAt` is in the closure view only while set, so every path where the door answers is byte-identical. Not airtight; the residual is stated in SERVICING.md (a request still running or undelivered more than the window after the approval gave up; a decision-service that stops before it records the mark) | `e2e_facility_closure` §6d (dd5fae44, a4c03efe, 92113712): a private decision-service on a free port, empty data dir, window 8 s, every service URL the stack's except limit-service, reached through a forwarding proxy; one REJECTED floor row in its private database numbers its closures above the shared stack's (limit-service's door is idempotent on the closure reference, so a private FCL-1 would meet the shared FCL-1's cancellation). **late**: the proxy answers the door 503 and forwards it 3 s later: the approval is 502 "marked in doubt", the closure REQUESTED with `limitInDoubtAt`; a reject at once is 409 `CLOSURE_LIMIT_IN_DOUBT` (limit-service had not cancelled yet); the held request then cancels the line; after the window the reject is 409 `CLOSURE_LIMIT_ALREADY_CANCELLED` naming the LCN, and the approval re-run is 200 APPROVED on that LCN with no `limitInDoubtAt`; the event is on the trail. **drop**: the door never reaches limit-service: in-window reject 409; after the window the reject commits REJECTED (mark cleared), the line open with no cancellation for the closure. Mutation: `refuseInDoubt` removed, the in-window rejects commit and, in **late**, limit-service then cancels the line under the REJECTED closure (the reported split) — see the table below |
+| **a-r2-4** — once the door had committed, an approval refused on a blocker and the reject refused on the cancellation, and neither said how to get out | (615ae5b0) The reject's `CLOSURE_LIMIT_ALREADY_CANCELLED` adds "it is approved once its blockers clear: <each blocker with its value>"; an approval refused on a blocker adds that limit-service has already cancelled the limit under the closure (the LCN), so it can no longer be rejected and is approved again once they clear. Both reads fail-soft (unreadable: the refusal as before); with no blocker the reject's text is unchanged | `e2e_facility_closure` §6c: after the door was called alone, an MER DOCUMENT item is raised: the reject names `MER_ITEMS_OPEN` and the item; the approval is 409 `MER_ITEMS_OPEN` naming the closure's cancellation and "can no longer be rejected"; the closure stays REQUESTED; once the item is waived the approval re-run completes on the same LCN. Mutation: both notes off, both texts fail — see the table below |
+| **a-r2-5** — `RestructureLinkService.create` stored the path's `ref` / `facilityRef` as given and keyed the take-out lock on them | The resolved application's and facility's own references are stored, used for the structure-lock check, the audit and the `lockAll` keys (aed3c04f); a facility removal keys on the facility's own reference, so the two now always meet | `e2e_restructure_link` §2: a link through a path padded with spaces (`%20<ref>%20` / `%20<fac>%20`) stores the deal's and the facility's own references and is listed on the take-out deal; it is withdrawn before the concurrent-link race. Mutation: the path's spelling stored again, the two checks fail and the withdrawal is 404 — see the table below |
+| **a-r2-6** — `FacilityAmendmentService.approve` / `reject` compared the decider with the proposer by `String.equals` | `ActorIdentity.same` in exactly those two comparisons (fully qualified, so no import moves: lane e's branch edits the top of `approve()`) (adbbd14b) | `e2e_servicing_amendments` §5 (adbbd14b, b0a1079e): `amd.maker.<hex>` (RM) proposes a TENOR_EXTENSION; its upper-case twin is its own directory record holding CRO (preconditions: decision-service reads the twin as a person holding CRO, and the amendment's authority is an individual tier CRO meets, so only the comparison can refuse it). The twin is 403 "different from the proposer" on approve and on reject, and the amendment stays PROPOSED (then rejected by credit.officer). Mutation: `String.equals` back, the twin APPROVES the amendment (200) — see the table below |
+| **a-r2-7** (nit) — `asPerson()` never closed a context | `servicing_ui.mjs` closes the previous person's context before opening the next, and the last one in `finally` (620e8f33) | `servicing_ui` live; `node --check` |
+
+**Mutation proofs.** Each guarded line was reverted on a clean build (`mvn … clean package`), the suite run on a fresh
+`HELIX_DATA_DIR`, then the source restored from HEAD (`git show HEAD:<file> > <file>`) and rebuilt clean. Mutations
+read by different suites, or by different named checks, shared one build: rA (M1, M4, M6), rB (M2, M4, M5), rC (M3,
+M7), rD (M6). rA's M4 result is not used: it showed the private closures' references meeting the shared stack's at
+limit-service (fixed in 92113712, then M4 re-run in rB); rA's M6 is superseded by rD (the twin's authority, b0a1079e).
+The bracketed counts are the final unmutated run.
+
+| Finding | Mutation | Suite | Result with the mutation (unmutated in brackets) |
+|---|---|---|---|
+| a-r2-1 | M1: the allowance removed from the comparison (`proposed > allowed`) | `e2e_servicing_schedule` (rA) | 83 passed, 1 failed: §9(a) the same-rate EMI re-level is 409 `SCHEDULE_RECUT_DEFERS` ("leaves 265231568.79 INR … above the 265231568.78 the record leaves"), one minor unit over; the 3 checks on the admitted version not reached (87 / 0) |
+| a-r2-1 | M2: the moved-rate rule off (`rateMoved = false && …`) | `e2e_servicing_schedule` (rB) | 81 passed, 3 failed: §9(b) the same EMI terms at 0.115 are 409 (the plain test: 288822905.41 against the record's 288656522.1, allowance 0.53); the BULLET and the moratorium are still 409 but no longer say "tested at the record's rate of 0.1 … moved to 0.115"; the 3 checks on the admitted version not reached (87 / 0) |
+| a-r2-1 | M3: the balance test dropped (the loop over no dates) | `e2e_servicing_schedule`, `e2e_servicing_amendments` (rC) | schedule 77 passed, 10 failed: §3b the BULLET and the longer moratorium are 200 DRAFT (versions written, numbering and ACTIVE checks follow), §4 the EMI back over EQUAL_PRINCIPAL 200, §9(b) the BULLET and the moratorium after the move 200 and versions written (87 / 0); amendments 158 passed, 2 failed: §7c the BULLET re-cut over L's EMI is 200 and a version written (160 / 0) |
+| a-r2-3 | M4: `refuseInDoubt(current)` removed from the reject | `e2e_facility_closure` (rB) | 101 passed, 6 failed: **late** the in-window reject commits REJECTED (200), the closure is not REQUESTED, the held request then cancels the line under it (the precondition passes: a REJECTED closure beside a CLOSED line), after the window the reject and the approval re-run are 409 `FACILITY_CLOSURE_DECIDED`; **drop** the in-window reject commits 200 and the after-window one is 409 (107 / 0) |
+| a-r2-4 | M7: both way-out notes off (`blockersNote` returns "", `withCancelledNote` returns the refusal as it was) | `e2e_facility_closure` (rC) | 105 passed, 2 failed: §6c the reject's `CLOSURE_LIMIT_ALREADY_CANCELLED` no longer names `MER_ITEMS_OPEN` and the item; the approval's `MER_ITEMS_OPEN` no longer names the cancellation under the closure (107 / 0) |
+| a-r2-5 | M5: origination stores the path's `ref` / `facilityRef` again | `e2e_restructure_link` (rB) | 23 passed, 2 failed, then stopped: the link stored `' HLX-… '` / `' FAC-… '` and is not listed on the take-out deal; its withdrawal is 404 "No application:  HLX-… " (61 / 0) |
+| a-r2-6 | M6: `String.equals` back in both comparisons | `e2e_servicing_amendments` (rD) | 51 passed, 3 failed, then stopped: the twin's approval is **200 APPROVED** (tenor 60 → 72 applied), its reject 409 "Amendment is APPROVED", the amendment no longer PROPOSED, the clean-up reject 409 (160 / 0). On the first run (rA, the twin then holding CREDIT_HEAD, off the ladder) the twin was still 403 for its rank and only the message check failed; the twin now holds CRO (b0a1079e) |
+
+**Behaviour changes** (what an existing caller sees differently):
+- An ORIGINAL re-cut whose balances exceed the record's by no more than the rounding allowance is now admitted (it was
+  409 `SCHEDULE_RECUT_DEFERS`); the refusal text now states the allowance.
+- **Floating rate (and a newly accepted price).** When the rate of record has moved since the ACTIVE version, an
+  ORIGINAL re-cut at the new rate is admitted if its terms, recomputed at the record's rate, defer nothing; the version
+  stored is computed at the new rate. A re-cut that defers (BULLET, longer moratorium, later plan) is still 409, its
+  refusal naming both rates. The rate is always the server's own; a maker cannot enter one.
+- A closure approval whose door call is answered 502 now marks the closure `limitInDoubtAt` and says so in the 502; a
+  reject within 120 s of the mark is 409 `CLOSURE_LIMIT_IN_DOUBT`. The door's read timeout is 45 s (was 30 s).
+- `CLOSURE_LIMIT_ALREADY_CANCELLED` names the approval's current blockers; an approval's blocker refusal names a
+  cancellation already made under the closure.
+- A restructure link created through a path with surrounding spaces stores the records' references.
+- A facility amendment's proposer in another letter case can no longer approve or reject it (403).
+
+**Decisions taken by the round-2 fixes** (each the conservative reading; the owner may revisit):
+
+41. The rounding allowance is `u × (s(N_record) + s(N_proposed))` at the record's periodic rate, not rows × one minor
+    unit: measured, the drift compounds, and the smaller bound still refused most same-terms re-levels.
+42. A moved rate of record changes what is compared, never whether it is compared: the proposed terms are recomputed at
+    the record's rate and tested. The exemption applies only when the proposal's rate equals the server's current rate
+    of record and differs from the ACTIVE version's.
+43. The in-doubt window is 120 s from the mark (the door's read is 45 s, limit-service's KeyedLock wait 30 s). A door
+    refusal (400 / 403 / 404 / 409) is limit-service's answer and marks nothing; only a 502 does. The mark is written in
+    its own transaction; if that write fails it is logged and the 502 answered unmarked (residual, SERVICING.md).
+44. The way-out texts read fail-soft: they add guidance to a refusal that already stands and never change its status.
+45. No gateway route change. The approval's own chain is the checks' reads plus the door's 45 s, inside the 120 s
+    `decision-service` route; only a second decision on the same closure already holding the decide lock (a wait of up
+    to 60 s, as before this round) can stretch it past the route, and then the server still completes and the closure
+    view shows the outcome.
+
+**Verification**
+
+| Check | Result |
+|---|---|
+| Build while iterating: `mvn -B -q -DskipTests -Dmaven.compiler.release=21 -pl decision-service,origination-service -am package` | OK |
+| Clean full build (`… clean package`) before every live run (r0, rA–rD, the final run) and after restoring the last mutation | OK each time; `git diff HEAD` shows no Java / SQL / suite change before the final run |
+| `python3 scripts/check_migration_parity.py` (V99.8.330 on both lines) | `migration parity: OK` |
+| `python3 scripts/check_http_client_timeouts.py` (the new `decision.servicing-limit-door` client) | OK |
+| The rounding allowance against the real engine: 10 000 random same-terms re-levels (EMI / EQUAL_PRINCIPAL, MONTHLY / QUARTERLY, moratoria, 0–30 %, tenors to 480, INR / JPY / BHD / USD) run on the built classes | all admitted, largest excess 0.54 of the allowance; the exact test refused 2 990 |
+| `npx tsc --noEmit -p .` (frontend) | exit 0 |
+| `node scripts/ui-contract-lint.mjs --strict e2e/servicing_ui.mjs` | 48 violations, the same 48 (36 no-fabricated-actor, 9 no-swallowed-read, 3 no-raw-json) as the file at b888ddde: the lint is for `src/` screens; none added |
+| `node --check frontend/e2e/servicing_ui.mjs`; `py_compile` of every changed suite and `_servicing_fixture.py` | OK |
+| Final live run: clean jars, fresh stack, fresh `HELIX_DATA_DIR`, Vite on a free port | `e2e_servicing_schedule` 87 / 0 · `e2e_servicing_amendments` 160 / 0 · `e2e_facility_closure` 107 / 0 · `e2e_restructure_link` 61 / 0 · `e2e_repayment_simulator` 73 / 0 · `e2e_amendment` 42 / 0 · `e2e_limit_cancel` 81 / 0 · `servicing_ui` 57 / 0 |
+| First live run (r0, before the 6d proxy and floor fixes) | the same suites green except `e2e_facility_closure` 103 / 3 (the proxy read a chunked body as empty, a4c03efe) |
+
+Not run, and why:
+- **The full regression.** The fixes touch lane a's own classes (`ServicingScheduleService`, `FacilityClosureService`,
+  `ServicingClient`), two comparisons in `FacilityAmendmentService` (`e2e_amendment` ran too), and origination's
+  `RestructureLinkService.create`; every suite that drives them ran.
+- **`gen_http_client_inventory --check`** still fails on the merged tree (round 1: the merge lost lane a and lane b
+  rows); this round adds `decision.servicing-limit-door`. Regenerate once every lane is merged.
+- **PostgreSQL.** The in-doubt mark adds no invariant of the check-then-act shape: it is read under the decide lock
+  (`ClusterLock`, session advisory lock on PostgreSQL) that already serialises approve and reject. The column's twin
+  is checked by `check_migration_parity.py`; `e2e_postgres_profile` (about 20 minutes, its own cluster) was not run.
+
+**Commits** (on `w4fx-a2`, above b888ddde):
+
+```
+ef5a9c3e Servicing suites compute every bound-sensitive date on the server's UTC day
+2b5336d9 Schedule re-cut: a rounding allowance, and a moved rate of record is not a deferral
+058e58a6 e2e_servicing_schedule §9: a re-cut that defers nothing is admitted, one that defers is not
+615ae5b0 Facility closure: a door call that fails without an answer marks the closure in doubt
+aed3c04f Restructure link: store and lock on the records' own references, never the path's spelling
+adbbd14b Facility amendments: the proposer in another letter case cannot approve or reject
+620e8f33 servicing_ui: close each signed-in person's browser context
+dd5fae44 e2e_facility_closure: the in-doubt door call (6d) and the refusals' way out (6c)
+0cd66db5 SERVICING.md: the re-cut allowance and moved-rate rule, the in-doubt closure, canonical link refs
+a4c03efe e2e_facility_closure 6d: the proxy reads a chunked request body
+92113712 e2e_facility_closure 6d: number the private closures above the shared stack's
+b0a1079e e2e_servicing_amendments 5: the letter-case twin holds an authority above the amendment's tier
+(and the commit carrying this section, SERVICING.md's allowance wording and DEPLOYMENT-HA-DR's two rows)
 ```

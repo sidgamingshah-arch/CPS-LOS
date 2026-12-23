@@ -101,8 +101,8 @@ REPAID), **A3** (settlement quote, SETTLEMENT amendment, closure SETTLED), **A4*
       record's rounding residue, so its balances can sit a few minor units above the record's without deferring
       anything. The allowance is `u × (s(N_record) + s(N_proposed))`, rounded up to the minor unit `u`, where
       `s(n) = ((1+r)^n − 1) / r` (`n` when `r` = 0) at the record's periodic rate and each schedule's row count. It is
-      at least two minor units per row and grows only with how rounding compounds; a deferral moves principal by whole
-      instalments, far above it. The refusal states the allowance.
+      at least one minor unit per row of either schedule and grows only as rounding compounds; a deferral moves
+      principal by whole instalments, far above it. The refusal states the allowance.
     - **A moved rate of record is not a deferral.** When the re-cut's rate is the server's CURRENT rate of record (the
       FLOATING facility's benchmark + spread, read now from the governed `BENCHMARK` master, or a newly ACCEPTED price)
       and differs from the ACTIVE version's rate, a higher rate re-levels every balance upward without deferring
