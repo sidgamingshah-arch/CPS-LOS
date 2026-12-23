@@ -55,7 +55,10 @@ All on this session, JDK 21 (`-Dmaven.compiler.release=21` on the command line o
    (`e2e_cbs_writeback` 3a `BAD_TRAILDOT`; `e2e_npa_staging_pack` 5e ×3): the fixed scripts were committed mid-run while
    the stack still ran the pre-fix jars, so this run doubles as the proof that the new checks fail on the unfixed code.
    Every other suite green, including every suite on the brief's stay-green list.
-3. **Full regression, run 2** (fresh `HELIX_DATA_DIR`, final build `681d1cc`): RUNNING when this draft was committed; the result replaces this line in the final handoff commit.
+3. **Full regression, run 2** (a second fresh `HELIX_DATA_DIR`, final code `681d1cc`, run at the handoff-draft commit
+   `80ae214`, report `regression-reports/20261223T082839`): **216 suites, 16,960 passed, 0 failed**, 63 min, Overall PASS
+   (the week-3 head ran 214 suites / 16,714; the two new suites add 245). `e2e_cbs_writeback` 102 / 0,
+   `e2e_npa_staging_pack` 143 / 0, `e2e_lifecycle_rekyc` last.
 4. Lane suites on the fixed build (private stacks, a scratch copy of the tree): `e2e_cbs_writeback` **102 passed, 0
    failed**; `e2e_npa_staging_pack` **143 passed, 0 failed**.
 5. `e2e_flyway_migration.py --service portfolio-service --version 1.281 --base <populated pre-1.281 copy>`: **28 passed,
