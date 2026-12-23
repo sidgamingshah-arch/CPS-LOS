@@ -205,6 +205,11 @@ Taken in this session:
 8. Who may read a person's exposure? Should RMs read it for their own book? Should a guarantee's own amount be captured?
 9. Should non-PROMOTER shareholders be offered as candidates?
 10. Should origination's `deal_participants` (guarantor names in plain text) be declared in `OriginationPersonalData`?
+    And should `COUNTERPARTY_IDENTIFIERS` anonymise the profile's `shareholding` names, as it empties the key persons?
+    Integration review d-privacy-1 shows why it matters. A source name survives a person's erasure only in these two
+    places: key persons are emptied by `COUNTERPARTY_IDENTIFIERS`, and UBO node names by `BENEFICIAL_OWNERS`. The
+    candidates list no longer shows an anonymised person beside a source name, but the name itself stays in the
+    shareholding / deal participant row until the owner decides. Both gaps predate the lane.
 11. Should `screening_hits` (encrypted matched names, now tied to people) join the data-protection catalog?
 12. The channel-persons design (candidates only, no ID): confirm before it is built.
 13. (Decision 16) Is the short window between the strict guarantor read and the locked absorb acceptable, or must the
@@ -232,3 +237,90 @@ Append to the **individuals** bullet (after "`e2e_individuals`, `e2e_individuals
 > `POST /api/portfolio/exposures/connected` (on INTERNAL_ONLY). A new eKYC ID type is configuration (domain + providers +
 > routing + mapping), not code. `e2e_individuals_lifecycle`, `e2e_individuals_screening`,
 > `e2e_individuals_exposure_expiry`, `e2e_individuals_ekyc_config`, `individuals_lifecycle_ui`.
+
+## Integration review fixes
+
+The week-4 integration review raised 18 findings on this lane: 17 CONFIRMED, and d-privacy-1 PLAUSIBLE, fixed as its
+verifier proposed. All 18 are fixed on `w4fx-d`. No migration was needed: `personScreening` is a key on the
+`EXTERNAL_DATA_DOMAIN` payload, and the screening row already had `call_uid` and `evidence_sha256`.
+
+Code commits:
+- `1fb2f7de`: d-privacy-2, d-correctness-3, d-correctness-1.
+- `b55a2c55`: d-correctness-2, d-conformance-2, d-privacy-1.
+- `98503049`: d-conformance-1.
+
+Suite commits: `0d7ab002` (screening), `b521381d` (lifecycle), `910e744c` (exposure / expiry and privacy), `0d08c27c`
+(browser).
+
+| Finding | Fix | Check that proves it |
+|---|---|---|
+| d-correctness-3: a refused STALE screening's LANDED record stayed CURRENT and unpinned, so every retry was 409 UNATTRIBUTABLE for good | A DUPLICATE of a record that is not the person's latest is `ADOPTED_CURRENT` when the record is CURRENT, pinned by no screening (`existsByHubRecordId`), and its landing call is a non-duplicate on this counterparty and domain with this composite mask. It is re-checked under `lockAll(individual-screening: [ref, hub-record:<id>])`. The STALE refusal now says to screen again | `e2e_individuals_screening` §5b: a date-of-birth correction during an in-flight call gives 409 STALE and an unpinned LANDED record; the next screening is ADOPTED_CURRENT on it (CLEAR, audited), and a further one is REPEATED_CURRENT |
+| d-correctness-1: a REPEATED_CURRENT row pinned the landing call's uid and evidence | Every row pins the call the hub verified for THIS screening: `verified.getCallUid()` and `getResponseSha256()`, in the row and the audit detail. `hubRecordId` is unchanged | §3: the repeat's `callUid` equals the latest (DUPLICATE) call's, differs from the landing call's, and its `evidenceSha256` equals that call's `responseSha256`. §5b checks the same for an adoption |
+| d-correctness-2: a named UBO node with any absorption row (DISMISSED, reopened) stayed listed | The skip reads the LATEST row for (UBO_NODE, key): a named node stays listed only while that row is LINKED | `e2e_individuals_lifecycle` §4: the second PERSON node, dismissed and then linked through the ordinary door, is no longer offered, while the absorbed node stays LINKED |
+| d-privacy-1 (PLAUSIBLE): an anonymised person was shown LINKED beside the source's clear name, and the LINKED audit kept a keyed source fingerprint | `candidateView` withholds `individualRef`, `roleId`, `role` and `roleActive` for an anonymised linked person (`idIndex` null), and states `personAnonymised: true` with a note. `INDIVIDUAL_CANDIDATE_LINKED` (on `Individual/<ref>`) no longer carries `sourceKey`. DISMISSED / REOPENED keep it: they are on the counterparty's trail and name no person | `e2e_individuals_privacy` §10: absorb, close, erase; the candidate reads LINKED with `personAnonymised` true and no reference, role or role id; the person's trail carries no source key. The shareholding / deal-participant names are open question 10 |
+| d-privacy-2: the person domain was reachable through the hub's generic counterparty doors | `EXTERNAL_DATA_DOMAIN` gains `personScreening` (parse, validate, view; seeded true on `SCREENING_RT_PERSON`). `ExternalDataHub.fetch` and `realtimeScreening` refuse a marked domain with 409 `EXTERNAL_DATA_PERSON_SCREENING_DOOR` before anything is sent or logged. Only `realtimeScreeningOfPerson` passes the fence. The panel skips the domain. The individuals door and the policy validator refuse an unmarked domain | `e2e_individuals_screening` §2b: both generic doors are 409 naming the individuals door, with no stub hit and no call row; `/domains` shows `personScreening: true`; the panel does not list it; re-authored without the flag, the person door is 409 NOT_CONFIGURED with nothing sent. §1: the validator rejects an unmarked SCREENING domain (400) |
+| d-conformance-1: the People tab did not offer "register, then absorb into that reference" | An OPEN candidate row gets a *Register this person* gate. It opens the register form with the name prefilled and editable. A success, or the 409 naming the held `IND-…`, opens the absorb form on that reference (*Absorb into IND-…*). An anonymised LINKED row shows a note | `individuals_lifecycle_ui` §3b: the name is prefilled and the ID empty; after registering, the absorb button names the new reference; the server then reads LINKED to it |
+| d-conformance-2: the DEAL_GUARANTOR NOT_STATED reason did not quote the upstream | `DealClient.Book` carries `UpstreamErrors.reason("origination-service", e)`. The NOT_STATED sentence and the absorb 502 quote it | `e2e_individuals_lifecycle` private boot: the source reason and the 502 both contain the fault proxy's own message |
+| d-conformance-3: the live browser suite never screened a person | The live suite starts `external_data_stub.py` on an OS-assigned port, approves the screening block and the provider, screens through the UI, and restores both in `finally` | `individuals_lifecycle_ui` §4b: the chip goes NONE → CLEAR; its `data-status`, tone and label match the server's state; the dialog says the date of birth is never sent; no clear ID or date of birth is on the page |
+| d-testhonesty-1: the "SERVICE → 403" checks used role-less names, so the role check alone passed them | `seed_principal` seeds an AI_AGENT and a declared-SERVICE principal that hold each door's roles. Every new door asserts 403 and the `resolves as a <KIND> principal` wording. The role-less case is kept and asserts the wording too | Lifecycle (readiness, candidates, absorb, dismiss, reopen), screening (act and read), exposure (read) |
+| d-testhonesty-2: only NONE and VERIFIED ID&V states were put in front of the gate | §2 puts a PENDING REVIEW check (recorded, not decided), a REJECTED one and a STALE one (date of birth corrected behind a verified check) in front of readiness and sign-off | `e2e_individuals_lifecycle` §2: blocked and 409 naming each state; the master is byte-identical |
+| d-testhonesty-3: the docstring claimed a STALE screening blocks the gate, which no check read | §6 keeps the `requireScreening` gate on a second counterparty. After a name correction, with the ID&V check re-verified so only the screening blocks, it reads readiness and the sign-off, then re-screens | §6: readiness shows `screening` STALE, `passes` false and the blocking reason; sign-off is 409 naming the STALE screening; after re-screening it passes |
+| d-testhonesty-4: `person_row` dropped `idv`, and no person had a check | `person_row` keeps `idv`. Two people get a VERIFIED check, and every person's `GET …/idv` history is compared after the OFF run, both ON runs and the run after the correction | `e2e_individuals_exposure_expiry` §2 `unmoved(...)` |
+| d-testhonesty-5: missing X-Actor / non-person cases on absorb, dismiss, reopen and the screening read | Added on each | Lifecycle §4; screening §6 |
+| d-testhonesty-6: a missing shipped master was a printed SKIP | `check(f"{mtype}/{key} is held (a shipped seed)", ...)`; only that step's later checks are skipped | Lifecycle §5 |
+| d-testhonesty-7: the encrypted reason was never read at rest | `absorption_reasons` reads `individual_absorptions.reason` read-only from the live store (the store must hold this run's counterparty, else FAIL) | Lifecycle §4: two non-empty reasons, neither holding the clear text |
+| d-testhonesty-8: no fixture reached one deal twice inside a group | A person holds a GUARANTOR role scoped to a1 and a whole-relationship one on the same counterparty. No read audit detail carries a figure | Exposure §1: a1 listed once, `exposureCount` 2, `totalEad` = ead(a1) + ead(a2); no `ead`, `totalEad`, `eadByCurrency`, `amount` key and no EAD string in any INDIVIDUAL_EXPOSURE_READ detail |
+| d-testhonesty-9: no case absorbed one person into a second candidate with the same role | The same person is absorbed from a second key-person candidate, serially and as a parallel pair | Lifecycle §4: 409 `INDIVIDUAL_ROLE_ALREADY_ACTIVE`, the loser stays OPEN, exactly one active KEY_PERSON role |
+| d-testhonesty-10: NOT_APPLICABLE sign-offs never read their KYC_VERIFIED detail | IN-RBI, NO_PEOPLE, NOT_YET_EFFECTIVE and (private boot) CREATED_BEFORE_EFFECTIVE_FROM each assert no `peopleGate` key | Lifecycle §2 and the private boot |
+
+### Mutation proofs (each guarded line reverted, the suite run, the line restored)
+
+Each mutation ran on a clean build and a fresh stack. Each named assertion failed; everything else passed.
+
+- **M1, one build:**
+  - d-testhonesty-1: the person rule was dropped (X-Actor 400 kept) on readiness, candidates, the exposure read, the
+    screening act and the screening read.
+    - Lifecycle 157 / 6: the readiness and candidates AI_AGENT / declared-SERVICE cases got 200, and the role-less
+      SERVICE cases got the role refusal, not the kind wording.
+    - Exposure 51 / 5 (3 of the 5): AI_AGENT / declared-SERVICE got 200, role-less got the role wording.
+    - Screening 83 / 8 (4 of the 8): the act gave 409 NOT_CONFIGURED instead of 403, and the read gave 200 / role
+      wording.
+  - d-correctness-3: the adoption was replaced by the pre-fix refusal. Screening §5b failed 4 checks: 409 UNATTRIBUTABLE,
+    no row, no ADOPTED_CURRENT audit, and the repeat was still refused.
+  - d-testhonesty-4: the sweep set every due person's checks to EXPIRED. Exposure §2 `unmoved` failed after both ON
+    runs (2 of the 5), naming the verified person.
+- **M2, one build:**
+  - d-testhonesty-2: the gate blocked only on NONE (`if ("NONE".equals(state))`). Lifecycle 156 / 7: PENDING REVIEW,
+    REJECTED and STALE readiness all failed, and so did the sign-offs (200) and the byte-identical master.
+  - d-privacy-2: both `personScreeningFence` calls were removed. Screening 86 / 5: both generic doors answered 200, the
+    stub was hit twice, the call log grew, and §3's first screening was no longer a LANDED answer, because the generic
+    door had already landed that subject.
+
+The sources were restored from copies and checked with `git diff` (no change), then rebuilt clean for the final run.
+
+### Verification of the fixes
+
+- **Build.** A clean build (`mvn -DskipTests clean package`) of the restored sources, with no mutation left in the jar.
+- **Live run.** One fresh stack (`run-all.sh`, fresh data directory), every suite in one run, the stack stopped after:
+
+  | Suite | Result |
+  |---|---|
+  | `e2e_individuals` | 84 / 0 |
+  | `e2e_individuals_privacy` | 121 / 0 |
+  | `e2e_individuals_lifecycle` | 163 / 0 |
+  | `e2e_individuals_screening` | 91 / 0 |
+  | `e2e_individuals_exposure_expiry` | 56 / 0 |
+  | `e2e_individuals_ekyc_config` | 25 / 0 |
+  | `e2e_connector_hub` | 98 / 0 |
+  | `e2e_data_sources_config` | 81 / 0 |
+  | `e2e_bahrain_pack` | 52 / 0 |
+  | `individuals_ui` (Vite on a free port) | 26 / 0 |
+  | `individuals_lifecycle_ui` (Vite on a free port) | 24 / 0 |
+
+- **Stack-free and static.**
+  - `stackfree_individuals` 31 / 0.
+  - `tsc --noEmit` clean.
+  - `ui-contract-lint --strict` on the three changed screens: 0 violations.
+  - Selftests: `i18n` 402 / 0, `screens` 18 / 0, `nomenclature` 14 / 0; `rtl-css-check` 0 failures.
+  - `check_migration_parity` OK.
+- **Registry.** The `run_regression.py` descriptions of the four changed suites now name the new cases.

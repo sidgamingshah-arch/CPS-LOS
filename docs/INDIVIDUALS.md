@@ -207,7 +207,9 @@ Before Theme P, people were named in four places that are not the register:
 - origination's deal guarantors.
 
 `GET /counterparty/api/individuals/candidates?counterpartyId=` lists them as candidates. One source per kind is stated
-`READ` or `NOT_STATED` with its reason; the deal book is a remote read, and its failure is never "no guarantors".
+`READ` or `NOT_STATED` with its reason; the deal book is a remote read, and its failure is never "no guarantors". The
+`DEAL_GUARANTOR` reason quotes origination's own message through `UpstreamErrors.reason` ("the deal book of CP-… could
+not be read (origination-service: …)"), and the absorb 502 quotes the same.
 
 What each kind offers:
 
@@ -215,12 +217,17 @@ What each kind offers:
 |---|---|---|
 | `PROFILE_KEY_PERSON` | each named key person; a KMP suggests the KEY_MANAGEMENT designation | KEY_PERSON |
 | `PROFILE_SHAREHOLDER` | PROMOTER holders only (a public or institutional holder is not a person to register), flagged `mayBeEntity` | UBO, KEY_PERSON |
-| `UBO_NODE` | PERSON nodes no active UBO role names | UBO (on that node) |
+| `UBO_NODE` | PERSON nodes no active UBO role names; a named node stays listed only while its latest decision is LINKED (a DISMISSED or reopened node an active role names drops out) | UBO (on that node) |
 | `DEAL_GUARANTOR` | GUARANTOR participants on the counterparty's deals whose external reference is not a counterparty | GUARANTOR (on that deal) |
 
 A candidate's key is a keyed digest (`BlindIndex` purpose `individual.absorption-source`) of its kind, the
 counterparty and its natural key, so it carries no name. Each candidate is `OPEN`, `LINKED` (with the person, the role
 and whether the role is still active) or `DISMISSED` (with who, when and why).
+
+A LINKED candidate whose person has been anonymised (G3 erasure) withholds the reference, the role and the role id:
+it reads `personAnonymised: true` with a note, so the source's clear name is never shown beside the person it named.
+The `INDIVIDUAL_CANDIDATE_LINKED` event on the person's trail carries the absorption id and kind, never the source
+key; the dismiss and reopen events, on the counterparty's trail with no person, keep it.
 
 **Absorbing a candidate never registers anyone.**
 
@@ -232,6 +239,11 @@ and whether the role is still active) or `DISMISSED` (with who, when and why).
 - Under `KeyedLock("individual-absorption")` plus the role lock, twenty parallel absorbs give one link and 19 × 409.
 - A deal guarantor while the deal book cannot be read is 502 `INDIVIDUAL_CANDIDATES_UNAVAILABLE`.
 - A PROMOTER holder absorbed as UBO names the PERSON node of the graph (`uboNodeKey`); the People tab asks for it.
+- The same person absorbed from a second candidate with the same role (two entries for one director) is 409
+  `INDIVIDUAL_ROLE_ALREADY_ACTIVE`, serially or in parallel; the second candidate stays OPEN.
+- On the People tab an OPEN candidate offers *Register this person*: the register form opens with the candidate's name
+  prefilled and editable. A registration (or the 409 naming an already registered `IND-…`) offers *Absorb into IND-…*,
+  which absorbs that reference into the candidate. The registration is the ordinary `POST /counterparty/api/individuals`.
 - Every remote read (origination's guarantors, the PERSON_TYPE codes, the deal book) is made BEFORE the locked write
   transaction, as the ordinary link door does; inside it only the profile, the UBO graph and the decision history are
   re-read. A guarantor is checked against the strict read made just before the lock.
@@ -342,17 +354,30 @@ unapproved stub provider.
 
 - `POST /counterparty/api/individuals/{ref}/screening {counterpartyId}`: a person holding `individual-maintain` (the hub
   also needs `external-data-fetch`). The name and nationality are sent; the date of birth and the ID never are.
-- The call runs outside any transaction. The answer counts only when it is attributable to this call (the hub LANDED a
-  record from this call, or repeated the person's current record for the same subject). Otherwise it is 409
-  `INDIVIDUAL_SCREENING_UNATTRIBUTABLE` and nothing is recorded.
+- The domain must be marked `personScreening: true` on its `EXTERNAL_DATA_DOMAIN` record (seeded on
+  `SCREENING_RT_PERSON`; the individuals policy validator refuses a screening block naming an unmarked domain, 400, and
+  the act refuses one, 409 `INDIVIDUAL_SCREENING_NOT_CONFIGURED`). A marked domain is fenced from the hub's generic
+  doors: `POST /counterparty/api/external-data/counterparties/{id}/{domain}/fetch` and `…/screening/realtime` answer
+  409 `EXTERNAL_DATA_PERSON_SCREENING_DOOR` naming this door, before anything is sent or logged, and the counterparty's
+  external-data panel does not offer it.
+- The call runs outside any transaction. The answer counts only when it is attributable to this call. Otherwise it is
+  409 `INDIVIDUAL_SCREENING_UNATTRIBUTABLE` and nothing is recorded. Attributable is one of:
+  - `LANDED`: the hub landed a record from this call;
+  - `REPEATED_CURRENT`: the hub repeated the person's own latest record for the same subject;
+  - `ADOPTED_CURRENT`: the hub repeated a record that is CURRENT, pinned by no person's screening, and landed by a
+    non-duplicate call on this counterparty and domain with this masked subject (the record a refused STALE screening
+    left behind). It is re-checked under the lock.
+- Every row pins ITS OWN call: the call uid and evidence hash of the call this screening made (for a repeat, the
+  DUPLICATE call), never the landing call's.
 - The write takes `KeyedLock("individual-screening", ref)` first and re-checks the identity. A correction during the
-  call is 409 STALE.
+  call is 409 STALE and nothing is recorded; the next screening adopts the record that call landed.
 - Hits land OPEN on the counterparty's own screening list, tagged with the hub record. A named person disposes of them
   there, as for any screening hit.
 - `GET …/screening?counterpartyId=` derives the state on that counterparty: NONE, CLEAR, MATCH_OPEN, MATCH_EXIT,
   DISPOSED, STALE (the identity changed since) or EXPIRED (older than `validForDays`). An open hit outranks STALE and
   EXPIRED.
-- A KYC gate entry with `requireScreening: true` blocks the sign-off unless the person's state is CLEAR or DISPOSED.
+- A KYC gate entry with `requireScreening: true` blocks the sign-off unless the person's state is CLEAR or DISPOSED
+  (a STALE screening after a name correction blocks it, naming the STALE screening).
 - Rows are `individual_screenings` (V109.301), declared to G3 as `INDIVIDUAL_SCREENINGS`.
 
 Nothing here writes a KYC status, the counterparty master or the person (`e2e_individuals_screening`).
