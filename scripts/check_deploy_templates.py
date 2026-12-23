@@ -246,6 +246,26 @@ EXACT_VALIDATIONS = {
     "image_digests": ("S2", "map(string)", r'alltrue([for k, v in var.image_digests : '
                                            r'can(regex("^[^@\\s]+@sha256:[0-9a-f]{64}$", v))])'),
 }
+# S8: each policy document's closed action vocabulary, exactly as the shipped template grants (an action is compared as
+# written: `KMS:Decrypt` is not `kms:Decrypt`, which the ViaService rule reads). A document not named here is refused. The
+# trust document is the only one that may name an sts: or iam: action, and every role assumes it.
+S8_DOC_ACTIONS = {
+    "ecs_tasks_assume": ("sts:AssumeRole",),
+    "execution": ("ecr:GetAuthorizationToken", "ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer",
+                  "ecr:BatchCheckLayerAvailability", "logs:CreateLogStream", "logs:PutLogEvents",
+                  "secretsmanager:GetSecretValue", "kms:Decrypt"),
+    "task_s3": ("s3:GetObject", "s3:PutObject", "kms:GenerateDataKey", "kms:Decrypt"),
+    "task_efs": ("elasticfilesystem:ClientMount", "elasticfilesystem:ClientWrite"),
+}
+S8_TRUST_DOCUMENT = "ecs_tasks_assume"
+S8_TRUST_POLICY = "data.aws_iam_policy_document.ecs_tasks_assume.json"
+# The trust document's one condition (a role assumed on behalf of another account's task would be a confused deputy).
+S8_TRUST_CONDITION = {"test": '"StringEquals"', "variable": '"aws:SourceAccount"',
+                      "values": "[data.aws_caller_identity.current.account_id]"}
+# The whole-expression resources are the execution document's only (values(var.secret_arns) reads every input secret).
+S8_EXECUTION_DOCUMENT = "execution"
+# The key policy is exactly its two named exceptions.
+S8_KEY_POLICY_SIDS = ("AccountAdministers", "CloudWatchLogsEncrypts")
 # kms:ViaService names one regional service endpoint per value, under StringEquals (StringLike "*" would be no bound).
 S8_VIA_SERVICE_VALUE = r'"[a-z0-9-]+\.\$\{var\.region\}\.amazonaws\.com"'
 
@@ -1860,6 +1880,19 @@ def check_template(t, compose, start_period):
                                         "(whole Secrets Manager secret ARNs, so the execution role reads exactly those)")
     for n, d in t.data.get("aws_iam_policy_document", []):
         where = f"aws_iam_policy_document.{n}"
+        vocab = S8_DOC_ACTIONS.get(n)
+        if vocab is None:
+            t.f("S8", d.file, d.line, f"{where}: not a policy document this lint knows ({', '.join(sorted(S8_DOC_ACTIONS))}"
+                                      "): add its action vocabulary and checks, or remove it")
+        if n == S8_TRUST_DOCUMENT:
+            for st in d.children("statement"):
+                conds = st.children("condition")
+                if len(conds) != 1 or conds[0].blocks or \
+                        {k: norm(v.expr) for k, v in conds[0].attrs.items()} != \
+                        {k: norm(v) for k, v in S8_TRUST_CONDITION.items()}:
+                    t.f("S8", st.file, st.line, f"{where}: the trust statement's one condition is exactly StringEquals "
+                                                "aws:SourceAccount = [data.aws_caller_identity.current.account_id] (no "
+                                                "other account's task may assume a role)")
         for an, a in d.attrs.items():
             if an not in S8_DOC_ATTRS:
                 t.f("S8", a.file, a.line, f"{where}: no {an} (a policy document is its literal statement blocks only: a "
@@ -1895,7 +1928,18 @@ def check_template(t, compose, start_period):
             for a in acts:
                 if "*" in a or "?" in a:
                     t.f("S8", st.file, st.line, f"{where}: action {a!r} (no wildcard action, partial ones included)")
+                elif re.match(r"(?i)(iam|sts):", a) and n != S8_TRUST_DOCUMENT:
+                    t.f("S8", st.file, st.line, f"{where}: action {a!r}: no iam: or sts: action outside the trust "
+                                                f"document {S8_TRUST_DOCUMENT} (a role that may change a policy or assume "
+                                                "a role may grant itself anything)")
+                elif vocab is not None and a not in vocab:
+                    t.f("S8", st.file, st.line, f"{where}: action {a!r} is not in this document's vocabulary "
+                                                f"({', '.join(vocab)}, each spelled exactly so)")
             rexpr = res.expr.strip() if res is not None else ""
+            if res is not None and n != S8_EXECUTION_DOCUMENT and norm(rexpr) in {norm(x) for x in S8_DOC_RESOURCE_EXPRS}:
+                t.f("S8", res.file, res.line, f"{where}: resources {rexpr} only in the execution document (the "
+                                              "input secrets, every log group and every repository are the execution "
+                                              "role's alone)")
             items = None
             if res is not None and norm(rexpr) not in {norm(x) for x in S8_DOC_RESOURCE_EXPRS}:
                 try:
@@ -1922,12 +1966,12 @@ def check_template(t, compose, start_period):
                 t.f("S8", st.file, st.line, f"{where}: resources {rexpr} hold a wildcard (the only ones are the "
                                             "service's own <bucket>/<service>/*, its own log groups' streams and the "
                                             "ecr:GetAuthorizationToken \"*\")")
-            if any(a.startswith("s3:") for a in acts) and (
+            if any(a.lower().startswith("s3:") for a in acts) and (
                     res is None or not re.fullmatch(S8_S3_OWN_PREFIX, rexpr)
                     or not set(acts) <= {"s3:GetObject", "s3:PutObject"}):
                 t.f("S8", st.file, st.line, f"{where}: S3 only GetObject / PutObject, and only the one resource "
                                             "<bucket>/<service>/*")
-            if any(a.startswith("kms:") for a in acts):
+            if any(a.lower().startswith("kms:") for a in acts):
                 via = [c for c in st.children("condition")
                        if literal(c.attrs.get("variable", Attr("", '""', 0, "")).expr) == "kms:ViaService"]
                 ok = False
@@ -1979,6 +2023,10 @@ def check_template(t, compose, start_period):
                     t.f("S8", pa.file, pa.line, f"{where}: statement {sid}: an Allow names its Action literally (no "
                                                 "NotAction / NotResource / NotPrincipal)")
                     continue
+                for a in acts:
+                    if re.match(r"(?i)(iam|sts):", a):
+                        t.f("S8", pa.file, pa.line, f"{where}: statement {sid}: no iam: or sts: action ({a}) outside the "
+                                                    f"trust document {S8_TRUST_DOCUMENT}")
                 wild = [a for a in acts if "*" in a or "?" in a]
                 if wild:
                     t.f("S8", pa.file, pa.line, f"{where}: statement {sid}: a wildcard Allow action {wild} (only the "
@@ -2008,13 +2056,27 @@ def check_template(t, compose, start_period):
                         t.f("S8", pa.file, pa.line, f"{where}: statement {sid}: an Allow trusts only a role of this "
                                                     "tree, { AWS = aws_iam_role.<name>[each.key].arn } (no wildcard, "
                                                     f"literal account or service principal, local or variable; is {p})")
+    for n, b in t.res.get("aws_kms_key", []):
+        stmts = policy_statements((b.attrs.get("policy") or Attr("", "", 0, "")).expr, b.file) \
+            if "policy" in b.attrs else None
+        if stmts is not None and sorted(str(literal(x.get("Sid"))) for x in stmts) != sorted(S8_KEY_POLICY_SIDS):
+            t.f("S8", b.file, b.line, f"aws_kms_key.{n}: the key policy is exactly {' and '.join(S8_KEY_POLICY_SIDS)} "
+                                      "(each pinned whole; any other grant on the key is refused)")
+    for n, b in t.res.get("aws_efs_file_system_policy", []):
+        stmts = policy_statements((b.attrs.get("policy") or Attr("", "", 0, "")).expr, b.file) or []
+        got = {literal(x.get("Sid")): x for x in stmts}
+        if not stmts or len(got) != len(stmts) or set(got) != set(EFS_POLICY_STATEMENTS) or any(
+                {k: norm(v) for k, v in got[sid].items() if k != "Sid"} != {k: norm(v) for k, v in want.items()}
+                for sid, want in EFS_POLICY_STATEMENTS.items()):
+            t.f("S8", b.file, b.line, f"aws_efs_file_system_policy.{n}: the module store's policy is exactly "
+                                      "ModuleTaskRoleMounts (ClientMount / ClientWrite for its own task role, only "
+                                      "through its access point) and DenyInsecureTransport (TLS only), each whole")
     for n, b in t.res.get("aws_iam_role", []):
         if "managed_policy_arns" in b.attrs or b.children("inline_policy") or "inline_policy" in b.attrs:
             t.f("S8", b.file, b.line, f"aws_iam_role.{n}: no managed_policy_arns or inline_policy on the role (only "
                                       "aws_iam_role_policy from a checked policy document)")
-        if not re.fullmatch(r"data\.aws_iam_policy_document\.\w+\.json",
-                            (b.attrs.get("assume_role_policy") or Attr("", "", 0, "")).expr.strip()):
-            t.f("S8", b.file, b.line, f"aws_iam_role.{n}: the trust policy must be a checked policy document")
+        if norm((b.attrs.get("assume_role_policy") or Attr("", "", 0, "")).expr) != norm(S8_TRUST_POLICY):
+            t.f("S8", b.file, b.line, f"aws_iam_role.{n}: the trust policy must be exactly {S8_TRUST_POLICY}")
     for n, b in t.res.get("aws_iam_role_policy", []):
         pol = (b.attrs.get("policy") or Attr("", "", 0, "")).expr.strip()
         if not re.fullmatch(r"data\.aws_iam_policy_document\.\w+(\[each\.key\])?\.json", pol):
@@ -2285,6 +2347,9 @@ _WAF_ALLOW_ALL_RULE = ('    name     = "allow-all"\n    priority = 1\n\n    acti
                        '          priority = 0\n          type     = "NONE"\n        }\n      }\n    }\n\n'
                        '    visibility_config {\n      cloudwatch_metrics_enabled = false\n'
                        '      metric_name                = "allow-all"\n      sampled_requests_enabled   = false\n    }\n')
+
+_TASK_EFS_DOC = 'data "aws_iam_policy_document" "task_efs" {\n  for_each = local.modules\n'
+_TASK_S3_DOC = 'data "aws_iam_policy_document" "task_s3" {\n  for_each = local.java\n'
 
 
 PLANTS = {
@@ -2730,6 +2795,50 @@ EXTRA_PLANTS = [
           '  description = "Helix PostgreSQL"\n  vpc_id      = aws_vpc.main.id\n\n  dynamic "ingress" {\n'
           '    for_each = local.modules\n\n    content {\n      from_port       = 5432\n      to_port         = 5432\n'
           '      protocol        = "tcp"\n      security_groups = [aws_security_group.service[ingress.key].id]\n    }\n  }\n')),
+    # S8: each document's closed action vocabulary, no iam: / sts: outside the trust document, the trust condition, the
+    # file system and key policies whole.
+    ("S8", "every input secret read through a module's task-role document",
+     _sub("deploy/aws/iam.tf", _TASK_EFS_DOC, _TASK_EFS_DOC + '\n  statement {\n    sid       = "Diagnostics"\n'
+                                              '    actions   = ["secretsmanager:GetSecretValue"]\n'
+                                              '    resources = values(var.secret_arns)\n  }\n')),
+    ("S8", "a task role that may rewrite its own policy",
+     _sub("deploy/aws/iam.tf", _TASK_EFS_DOC, _TASK_EFS_DOC + '\n  statement {\n    sid       = "SelfService"\n'
+                                              '    actions   = ["iam:PutRolePolicy", "iam:AttachRolePolicy"]\n'
+                                              '    resources = [aws_iam_role.task[each.key].arn]\n  }\n')),
+    ("S8", "a task role that may assume the execution role",
+     _sub("deploy/aws/iam.tf", _TASK_S3_DOC, _TASK_S3_DOC + '\n  statement {\n    sid       = "BecomeExecution"\n'
+                                            '    actions   = ["sts:AssumeRole"]\n'
+                                            '    resources = [aws_iam_role.execution.arn]\n  }\n')),
+    ("S8", "a KMS action spelled in capitals, outside the ViaService rule",
+     _sub("deploy/aws/iam.tf", _TASK_S3_DOC, _TASK_S3_DOC + '\n  statement {\n    sid       = "DecryptAnywhere"\n'
+                                            '    actions   = ["KMS:Decrypt"]\n    resources = [aws_kms_key.main.arn]\n  }\n')),
+    ("S8", "the execution role allowed to push images",
+     _sub("deploy/aws/iam.tf", '"ecr:BatchCheckLayerAvailability"]', '"ecr:BatchCheckLayerAvailability", "ecr:PutImage"]')),
+    ("S8", "a module's mount as root without its access point",
+     _sub("deploy/aws/efs.tf", '        Action    = ["elasticfilesystem:ClientMount", "elasticfilesystem:ClientWrite"]\n'
+                               '        Resource  = aws_efs_file_system.module[each.key].arn\n'
+                               '        Condition = { StringEquals = { "elasticfilesystem:AccessPointArn" = '
+                               'aws_efs_access_point.module[each.key].arn } }\n',
+          '        Action    = ["elasticfilesystem:ClientMount", "elasticfilesystem:ClientWrite", '
+          '"elasticfilesystem:ClientRootAccess"]\n        Resource  = aws_efs_file_system.module[each.key].arn\n')),
+    ("S8", "the module store's TLS-only deny removed",
+     _resub("deploy/aws/efs.tf", r',\n      \{\n        Sid       = "DenyInsecureTransport".*?\n      \}\n    \]', "\n    ]")),
+    ("S8", "a third statement in the key policy",
+     _sub("deploy/aws/kms.tf", "        }\n      }\n    ]\n  })",
+          '        }\n      },\n      {\n        Sid       = "ExecutionRoleDecrypts"\n        Effect    = "Allow"\n'
+          '        Principal = { AWS = aws_iam_role.execution.arn }\n        Action    = ["kms:Decrypt"]\n'
+          '        Resource  = "arn:aws:kms:eu-west-1:111122223333:key/any"\n      }\n    ]\n  })')),
+    ("S8", "the trust policy's source-account condition removed",
+     _resub("deploy/aws/iam.tf", r'\n\n    condition \{\n      test     = "StringEquals"\n      variable = "aws:SourceAccount"\n'
+                                 r'.*?\n    \}', "")),
+    ("S8", "a role trusting another document",
+     _sub("deploy/aws/iam.tf", '  name               = "${var.name_prefix}-execution"\n'
+                               '  assume_role_policy = data.aws_iam_policy_document.ecs_tasks_assume.json',
+          '  name               = "${var.name_prefix}-execution"\n'
+          '  assume_role_policy = data.aws_iam_policy_document.execution.json')),
+    ("S8", "a policy document this lint has no vocabulary for",
+     _add("deploy/aws/iam.tf", '\ndata "aws_iam_policy_document" "diagnostics" {\n  statement {\n    sid       = "DescribeTasks"\n'
+                               '    actions   = ["ecs:DescribeTasks"]\n    resources = [aws_ecs_cluster.main.arn]\n  }\n}\n')),
 ]
 
 # Shapes the lint must ACCEPT (zero findings): the bank's backend.tf and `terraform init`'s working files.
