@@ -1,0 +1,529 @@
+{
+  "contract": "helix.base-posture/1",
+  "lane": "u1-a",
+  "note": "Every seed shipped IN FORCE (ACTIVE and read by a running path) before and in U1a, by master type or by jurisdiction's rule packs, each with its reason. e2e_base_posture fails an in-force seed no file in this directory declares.",
+  "inForce": [
+    {
+      "kind": "master",
+      "type": "ACCOUNT_CONDUCT_METRIC",
+      "key": "*",
+      "reason": "the governed core-banking conduct metric vocabulary; the D2 ingest refuses an ungoverned code (no value ships)"
+    },
+    {
+      "kind": "master",
+      "type": "ACTION_ROLE",
+      "key": "*",
+      "reason": "the protected-action to role map every RBAC gate resolves"
+    },
+    {
+      "kind": "master",
+      "type": "ACTOR_ROLE",
+      "key": "*",
+      "reason": "the shipped demo / test personas and their roles (the directory every gate reads)"
+    },
+    {
+      "kind": "master",
+      "type": "AICAM_MEMO_POLICY",
+      "key": "*",
+      "reason": "AI CAM memo policy (proceed_with_gaps false): read when a memo is drafted"
+    },
+    {
+      "kind": "master",
+      "type": "AI_GOVERNANCE",
+      "key": "*",
+      "reason": "per-capability AI controls (autonomy levels, on / off) read before every model call"
+    },
+    {
+      "kind": "master",
+      "type": "AMENDMENT_REASON",
+      "key": "*",
+      "reason": "illustrative amendment reason codes offered on amendments (validated on use)"
+    },
+    {
+      "kind": "master",
+      "type": "ANNEXURE_TYPE",
+      "key": "*",
+      "reason": "annexure vocabulary of the credit proposal"
+    },
+    {
+      "kind": "master",
+      "type": "ASSIGNMENT_POOL",
+      "key": "*",
+      "reason": "work queues the workflow engine assigns tasks to"
+    },
+    {
+      "kind": "master",
+      "type": "AUTOSCORING_MAP",
+      "key": "*",
+      "reason": "which qualitative questions the built-in Auto-scoring module may answer (advisory)"
+    },
+    {
+      "kind": "master",
+      "type": "BENCHMARK",
+      "key": "*",
+      "reason": "pricing / RAROC benchmarks read by the pricing engine"
+    },
+    {
+      "kind": "master",
+      "type": "BORROWER_PROFILE_POLICY",
+      "key": "*",
+      "reason": "borrower profile completeness rules read at origination"
+    },
+    {
+      "kind": "master",
+      "type": "CHARGE_AGENCY",
+      "key": "*",
+      "reason": "charge registration agency per jurisdiction"
+    },
+    {
+      "kind": "master",
+      "type": "CHECKLIST_MASTER",
+      "key": "*",
+      "reason": "CAD checklists (illustrative until the bank's CAD policy supplies them)"
+    },
+    {
+      "kind": "master",
+      "type": "CODE_VALUE",
+      "key": "*",
+      "reason": "dropdown domains (no Islamic facility type offered; e2e_base_posture asserts it)"
+    },
+    {
+      "kind": "master",
+      "type": "COLLATERAL_MASTER",
+      "key": "*",
+      "reason": "collateral types and haircuts read by origination and limits"
+    },
+    {
+      "kind": "master",
+      "type": "COVENANT_LIBRARY",
+      "key": "*",
+      "reason": "standard covenant definitions offered on deals"
+    },
+    {
+      "kind": "master",
+      "type": "CP_MASTER",
+      "key": "*",
+      "reason": "conditions-precedent templates seeded per facility type (some per jurisdiction)"
+    },
+    {
+      "kind": "master",
+      "type": "DECLINE_REASON",
+      "key": "*",
+      "reason": "illustrative decline reason codes with customer texts (validated on decide)"
+    },
+    {
+      "kind": "master",
+      "type": "DEDUP_RULES",
+      "key": "*",
+      "reason": "counterparty dedup rule read at initiation"
+    },
+    {
+      "kind": "master",
+      "type": "DOCUMENT_VALIDITY_RULE",
+      "key": "*",
+      "reason": "document validity rules read by the E1 integrity check"
+    },
+    {
+      "kind": "master",
+      "type": "DOC_CLAUSE_TEXT",
+      "key": "*",
+      "reason": "clause text of the generated documents (the en records are the shipped output byte for byte)"
+    },
+    {
+      "kind": "master",
+      "type": "DOC_TEMPLATE_MASTER",
+      "key": "*",
+      "reason": "document templates of document generation"
+    },
+    {
+      "kind": "master",
+      "type": "DRAFT_CLEANUP",
+      "key": "*",
+      "reason": "draft cleanup sweep settings"
+    },
+    {
+      "kind": "master",
+      "type": "EMAIL_TEMPLATE",
+      "key": "*",
+      "reason": "notice wording of every lifecycle / SLA notice"
+    },
+    {
+      "kind": "master",
+      "type": "ESG_BAND",
+      "key": "*",
+      "reason": "ESG band vocabulary"
+    },
+    {
+      "kind": "master",
+      "type": "EVAL_ACCEPTANCE",
+      "key": "*",
+      "reason": "illustrative evaluation thresholds read only by scripts/eval_harness.py"
+    },
+    {
+      "kind": "master",
+      "type": "EWS_TRIGGER",
+      "key": "*",
+      "reason": "early-warning triggers the EWS sweep evaluates"
+    },
+    {
+      "kind": "master",
+      "type": "EXTERNAL_DATA_DOMAIN",
+      "key": "*",
+      "reason": "the D3 / Theme U domain vocabulary; no provider is approved, so nothing is called"
+    },
+    {
+      "kind": "master",
+      "type": "EXTERNAL_DATA_ROUTING",
+      "key": "*",
+      "reason": "provider fallback order per domain; inert while no provider is approved"
+    },
+    {
+      "kind": "master",
+      "type": "EXTERNAL_RATING_AGENCY",
+      "key": "*",
+      "reason": "external rating agency vocabulary"
+    },
+    {
+      "kind": "master",
+      "type": "EXTERNAL_RATING_EQUIVALENCE",
+      "key": "*",
+      "reason": "external grade equivalences"
+    },
+    {
+      "kind": "master",
+      "type": "EXTERNAL_RATING_POLICY",
+      "key": "*",
+      "reason": "external rating usage policy"
+    },
+    {
+      "kind": "master",
+      "type": "FACILITY_MASTER",
+      "key": "*",
+      "reason": "facility products and their classification read across the lifecycle"
+    },
+    {
+      "kind": "master",
+      "type": "FACILITY_TYPE_REGISTRY",
+      "key": "*",
+      "reason": "canonical facility vocabulary and aliases"
+    },
+    {
+      "kind": "master",
+      "type": "FIELD_ACCESS",
+      "key": "*",
+      "reason": "field access rules"
+    },
+    {
+      "kind": "master",
+      "type": "FIELD_POLICY",
+      "key": "*",
+      "reason": "one record per governed form, with no rule (a bank adds rules by version)"
+    },
+    {
+      "kind": "master",
+      "type": "FINANCIAL_TEMPLATE",
+      "key": "*",
+      "reason": "spreading templates with their formulas (deterministic figure path)"
+    },
+    {
+      "kind": "master",
+      "type": "FTP_CURVE",
+      "key": "*",
+      "reason": "funds transfer pricing curves read by pricing"
+    },
+    {
+      "kind": "master",
+      "type": "FX_RATE",
+      "key": "*",
+      "reason": "reference FX rates (limit-service's governed table is the rate of record)"
+    },
+    {
+      "kind": "master",
+      "type": "GOVERNANCE_POSTURE",
+      "key": "*",
+      "reason": "the RBAC posture record (fail-closed)"
+    },
+    {
+      "kind": "master",
+      "type": "INACTIVITY_THRESHOLD",
+      "key": "*",
+      "reason": "inactivity threshold of the dormancy check"
+    },
+    {
+      "kind": "master",
+      "type": "INDIVIDUAL_IDENTITY_POLICY",
+      "key": "*",
+      "reason": "illustrative identity policy (PASSPORT first; every switch in it off)"
+    },
+    {
+      "kind": "master",
+      "type": "INDUSTRY_BENCHMARK",
+      "key": "*",
+      "reason": "industry ratio benchmarks"
+    },
+    {
+      "kind": "master",
+      "type": "INTERNAL_RATING_FIELD_MAP",
+      "key": "*",
+      "reason": "field map of the internal rating system adapter (inert in the INTERNAL lane)"
+    },
+    {
+      "kind": "master",
+      "type": "INTERNAL_RATING_SYSTEM",
+      "key": "*",
+      "reason": "illustrative internal rating system definition (inert in the INTERNAL lane)"
+    },
+    {
+      "kind": "master",
+      "type": "JURISDICTION_AVAILABILITY",
+      "key": "*",
+      "reason": "U1a: hides AE-CBUAE and BH-CBB from onboarding until a bank turns them on"
+    },
+    {
+      "kind": "master",
+      "type": "LANGUAGE",
+      "key": "*",
+      "reason": "en (the default) and ar (offered, never the default)"
+    },
+    {
+      "kind": "master",
+      "type": "LLM_CONFIG",
+      "key": "*",
+      "reason": "the model lane, provider none (no model is called)"
+    },
+    {
+      "kind": "master",
+      "type": "LOGIN_POLICY",
+      "key": "*",
+      "reason": "lockout, throttle, session cap; step-up off"
+    },
+    {
+      "kind": "master",
+      "type": "MODEL_DEFINITION",
+      "key": "*",
+      "reason": "scoring model definitions read by the rating engine"
+    },
+    {
+      "kind": "master",
+      "type": "NEGATIVE_LIST",
+      "key": "*",
+      "reason": "negative-list entries checked at initiation"
+    },
+    {
+      "kind": "master",
+      "type": "NOTIFICATION_ROUTE",
+      "key": "*",
+      "reason": "who each notice goes to"
+    },
+    {
+      "kind": "master",
+      "type": "OPPORTUNITY_SCORING",
+      "key": "*",
+      "reason": "next-best-action weights (value-chain leads off)"
+    },
+    {
+      "kind": "master",
+      "type": "PEER_PRICING",
+      "key": "*",
+      "reason": "peer pricing references"
+    },
+    {
+      "kind": "master",
+      "type": "PII_MASKING_POLICY",
+      "key": "*",
+      "reason": "display masking of personal data"
+    },
+    {
+      "kind": "master",
+      "type": "PROCESSING_PURPOSE",
+      "key": "*",
+      "reason": "illustrative DPDP processing purposes"
+    },
+    {
+      "kind": "master",
+      "type": "PROJECTION_SCENARIO_SET",
+      "key": "*",
+      "reason": "projection scenarios"
+    },
+    {
+      "kind": "master",
+      "type": "PROJECTION_TEMPLATE",
+      "key": "*",
+      "reason": "projection template with its formulas"
+    },
+    {
+      "kind": "master",
+      "type": "PROPOSAL_FORMAT",
+      "key": "*",
+      "reason": "credit proposal formats"
+    },
+    {
+      "kind": "master",
+      "type": "RAROC_BENCHMARK",
+      "key": "*",
+      "reason": "RAROC hurdle per jurisdiction"
+    },
+    {
+      "kind": "master",
+      "type": "RAROC_CCF",
+      "key": "*",
+      "reason": "RAROC credit conversion factors"
+    },
+    {
+      "kind": "master",
+      "type": "RAROC_FTP",
+      "key": "*",
+      "reason": "RAROC funds transfer pricing"
+    },
+    {
+      "kind": "master",
+      "type": "RAROC_LIQUIDITY_PREMIUM",
+      "key": "*",
+      "reason": "RAROC liquidity premium"
+    },
+    {
+      "kind": "master",
+      "type": "RAROC_OPERATING_COST",
+      "key": "*",
+      "reason": "RAROC operating cost"
+    },
+    {
+      "kind": "master",
+      "type": "RAROC_PD_TERM_STRUCTURE",
+      "key": "*",
+      "reason": "RAROC PD term structure"
+    },
+    {
+      "kind": "master",
+      "type": "RATING_MODIFIER_POLICY",
+      "key": "*",
+      "reason": "rating modifier caps"
+    },
+    {
+      "kind": "master",
+      "type": "RATING_SYSTEM_OF_RECORD",
+      "key": "*",
+      "reason": "INTERNAL_OF_RECORD for both shipped jurisdictions"
+    },
+    {
+      "kind": "master",
+      "type": "RATING_VALIDITY_POLICY",
+      "key": "*",
+      "reason": "rating validity periods"
+    },
+    {
+      "kind": "master",
+      "type": "RELEND_POLICY",
+      "key": "*",
+      "reason": "relend policy"
+    },
+    {
+      "kind": "master",
+      "type": "REPORT_DEFINITION",
+      "key": "*",
+      "reason": "saved report definitions (read only when a report is run)"
+    },
+    {
+      "kind": "master",
+      "type": "REPORT_INTEL_POLICY",
+      "key": "*",
+      "reason": "illustrative third-party report variance thresholds"
+    },
+    {
+      "kind": "master",
+      "type": "RETENTION_RULE",
+      "key": "*",
+      "reason": "illustrative retention rules; a sweep is a dry run until a second person approves"
+    },
+    {
+      "kind": "master",
+      "type": "RETURN_REASON",
+      "key": "*",
+      "reason": "illustrative send-back reason codes"
+    },
+    {
+      "kind": "master",
+      "type": "RISK_FLAG",
+      "key": "*",
+      "reason": "risk flag vocabulary"
+    },
+    {
+      "kind": "master",
+      "type": "SCORING_APPROVAL_POLICY",
+      "key": "*",
+      "reason": "scoring approval policy"
+    },
+    {
+      "kind": "master",
+      "type": "SEGMENT_RECLASS_POLICY",
+      "key": "*",
+      "reason": "segment reclassification policy"
+    },
+    {
+      "kind": "master",
+      "type": "SERVICING_POLICY",
+      "key": "*",
+      "reason": "illustrative servicing policy with every amendment type disabled"
+    },
+    {
+      "kind": "master",
+      "type": "SLA_NOTICE_POLICY",
+      "key": "*",
+      "reason": "SLA about-to-breach share and reminder cadence"
+    },
+    {
+      "kind": "master",
+      "type": "SYNDICATION_FEE_MASTER",
+      "key": "*",
+      "reason": "syndication fee vocabulary"
+    },
+    {
+      "kind": "master",
+      "type": "TNC_MASTER",
+      "key": "*",
+      "reason": "terms and conditions clauses of generated documents"
+    },
+    {
+      "kind": "master",
+      "type": "TRANSLATION_GLOSSARY",
+      "key": "*",
+      "reason": "illustrative translation glossaries (used only when a model is configured)"
+    },
+    {
+      "kind": "master",
+      "type": "UI_TRANSLATION",
+      "key": "*",
+      "reason": "illustrative ar screen translations (used only when a person picks ar)"
+    },
+    {
+      "kind": "master",
+      "type": "USER_HIERARCHY",
+      "key": "*",
+      "reason": "reporting lines for SLA escalation"
+    },
+    {
+      "kind": "master",
+      "type": "VALIDATION_PARAMETER",
+      "key": "*",
+      "reason": "validation parameters"
+    },
+    {
+      "kind": "master",
+      "type": "VALUATION_AGENCY",
+      "key": "*",
+      "reason": "valuation agency vocabulary"
+    },
+    {
+      "kind": "pack",
+      "jurisdiction": "IN-RBI",
+      "type": "*",
+      "reason": "the IN-RBI rule packs, dual-signed by the seed signers: the shipped in-force regime"
+    },
+    {
+      "kind": "pack",
+      "jurisdiction": "AE-CBUAE",
+      "type": "*",
+      "reason": "the AE-CBUAE rule packs, dual-signed by the seed signers (offered for rule packs and pricing; hidden from onboarding)"
+    }
+  ]
+}
