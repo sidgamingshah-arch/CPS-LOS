@@ -1,7 +1,7 @@
 {
  "bomFormat": "Helix-AI-BOM",
  "specVersion": "1",
- "generatedAt": "2026-12-23T20:35:29+00:00",
+ "generatedAt": "2026-12-23T21:05:20+00:00",
  "generatedFrom": "the repository's own configuration (scripts/ai_bom.py); no model identifier is recorded",
  "boundary": {
   "client": "helix-common GovernedLlmClient (the one LLM boundary: fence, egress allow-list, answer screen, ledger)",
@@ -271,7 +271,7 @@
     "capabilities": [
      "proposal-draft"
     ],
-    "sha256": "1c9e63f1c4f04338aa8b18ae03b18253be62e4e71dd92eb80e4b01edb007ed7a",
+    "sha256": "87c3930a4796cf837ea030a44295b39cd49a47c1708306c15298998180774805",
     "fencesDocuments": false
    },
    {
@@ -611,7 +611,7 @@
   },
   {
    "file": "modules/ai-cam/seed/template.json",
-   "sha256": "0dacabb8566ad5b7312dbe52bed010f2590299adb375ff171332ecd2c1eefc49"
+   "sha256": "f070de4bf86991ced0654d2f1f56ad97f229dce87ea5f625f6f48ea639a4dce7"
   },
   {
    "file": "modules/ai-cam/seed/templates/ca-short-note.json",
