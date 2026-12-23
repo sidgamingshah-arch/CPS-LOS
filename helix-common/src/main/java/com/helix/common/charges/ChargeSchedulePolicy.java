@@ -154,7 +154,7 @@ public final class ChargeSchedulePolicy {
         if (basis != null) {
             for (Map.Entry<String, Set<String>> e : BASIS_FIELDS.entrySet().stream()
                     .sorted(Map.Entry.comparingByKey()).toList()) {
-                for (String f : sorted(e.getValue())) {
+                for (String f : new TreeSet<>(e.getValue())) {
                     boolean own = e.getKey().equals(basis);
                     if (own && !payload.containsKey(f)) out.add(f + " is required for basis " + basis);
                     if (!own && payload.containsKey(f)) {
