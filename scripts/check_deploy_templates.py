@@ -235,6 +235,17 @@ S8_EXECUTION_POLICY = ("data.aws_iam_policy_document.execution.json", "aws_iam_r
 S8_TASK_ROLE_POLICY = (r"data\.aws_iam_policy_document\.\w+\[each\.key\]\.json", "aws_iam_role.task[each.key].id")
 S8_TASK_DEFINITION_ROLES = {"task_role_arn": "aws_iam_role.task[each.key].arn",
                             "execution_role_arn": "aws_iam_role.execution.arn"}
+# Each criterion variable's validation, exactly (and its type): a validation that merely CONTAINS the rule can escape it
+# (`(c != "0.0.0.0/0" || c == "0.0.0.0/0")`). Terraform requires every validation of a variable to hold, so one exact
+# block is enough. secret_arns is S8's (S8_SECRET_ARN_VALIDATION), log_retention_days D7's.
+EXACT_VALIDATIONS = {
+    "availability_zones": ("N1", "list(string)", "length(var.availability_zones) >= 2"),
+    "client_cidrs": ("N4", "list(string)", 'length(var.client_cidrs) > 0 && alltrue([for c in var.client_cidrs : '
+                                           'can(cidrhost(c, 0)) && c != "0.0.0.0/0" && c != "::/0"])'),
+    "db_engine_version": ("D1", "string", r'can(regex("^16\\.", var.db_engine_version))'),
+    "image_digests": ("S2", "map(string)", r'alltrue([for k, v in var.image_digests : '
+                                           r'can(regex("^[^@\\s]+@sha256:[0-9a-f]{64}$", v))])'),
+}
 # kms:ViaService names one regional service endpoint per value, under StringEquals (StringLike "*" would be no bound).
 S8_VIA_SERVICE_VALUE = r'"[a-z0-9-]+\.\$\{var\.region\}\.amazonaws\.com"'
 
@@ -911,6 +922,12 @@ class Tree:
                    f"{'.'.join(blk.labels)}: {attr} must be {what} (is {a.expr if a else 'unset'})")
 
 
+def _only_empty(blocks, kind):
+    """`blocks` is exactly one block holding exactly one empty `kind {}` block (`override_action { none {} }`)."""
+    return (len(blocks) == 1 and not blocks[0].attrs and len(blocks[0].blocks) == 1 and blocks[0].blocks[0].type == kind
+            and not blocks[0].blocks[0].attrs and not blocks[0].blocks[0].blocks)
+
+
 def all_text(tree):
     """Each parsed .tf file's text, exactly as the reader parsed it (newline='', CRLF one newline)."""
     return {name: tree.text[name] for name in tree.tf}
@@ -1172,18 +1189,21 @@ def check_template(t, compose, start_period):
     texts = all_text(t)
     vspans = is_validation_text(t)
 
-    def var(name, cid, need_validation=None, no_default=False):
+    def var(name, cid, no_default=False):
         v = t.vars.get(name)
         if v is None:
             t.f(cid, "deploy/aws/variables.tf", 0, f"variable {name} is missing")
             return None
         if no_default and "default" in v.attrs:
             t.f(cid, v.file, v.attrs["default"].line, f"variable {name} must have no default")
-        if need_validation:
-            conds = " ".join(vb.attrs.get("condition").expr for vb in v.children("validation") if vb.attrs.get("condition"))
-            for needle in need_validation:
-                if needle not in conds:
-                    t.f(cid, v.file, v.line, f"variable {name}: its validation must test {needle}")
+        if name in EXACT_VALIDATIONS:
+            vcid, vtype, cond = EXACT_VALIDATIONS[name]
+            if norm((v.attrs.get("type") or Attr("", "", 0, "")).expr) != norm(vtype):
+                t.f(vcid, v.file, v.line, f"variable {name}: type must be {vtype}")
+            if not any(norm((vb.attrs.get("condition") or Attr("", "", 0, "")).expr) == norm(cond)
+                       for vb in v.children("validation")):
+                t.f(vcid, v.file, v.line, f"variable {name}: a validation must be exactly {cond} (a condition that only "
+                                          "contains the rule can escape it)")
         return v
 
     # ---------------- N1
@@ -1198,7 +1218,7 @@ def check_template(t, compose, start_period):
         if fe is None or "var.availability_zones" not in fe.expr:
             t.f("N1", b.file, b.line, f"aws_subnet.{name}: one subnet per var.availability_zones entry (for_each)")
         t.need("N1", b, "map_public_ip_on_launch", False)
-    var("availability_zones", "N1", ["length(var.availability_zones) >= 2"], no_default=True)
+    var("availability_zones", "N1", no_default=True)
 
     # ---------------- N2
     for rt in N2_TYPES:
@@ -1269,8 +1289,10 @@ def check_template(t, compose, start_period):
         for m in re.finditer(r"\bcidr_blocks\b|\bipv6_cidr_blocks\b|\bcidr_ipv6\b", text):
             t.f("N4", f"deploy/aws/{name}", line_of(text, m.start()), f"{m.group(0)}: CIDR rules are refused")
     for name, b in t.res.get("aws_security_group", []):
-        if b.children("ingress") or b.children("egress") or "ingress" in b.attrs or "egress" in b.attrs:
-            t.f("N4", b.file, b.line, f"aws_security_group.{name}: rules are separate rule resources, never inline")
+        inline = [x for x in b.blocks if x.type in ("ingress", "egress", "dynamic")]
+        if inline or "ingress" in b.attrs or "egress" in b.attrs:
+            t.f("N4", b.file, b.line, f"aws_security_group.{name}: rules are separate rule resources, never inline (no "
+                                      "ingress / egress attribute or block, and no dynamic block of any kind)")
     for rt in ("aws_vpc_security_group_ingress_rule", "aws_vpc_security_group_egress_rule"):
         for name, b in t.res.get(rt, []):
             kinds = [k for k in ("referenced_security_group_id", "cidr_ipv4", "prefix_list_id") if k in b.attrs]
@@ -1331,7 +1353,7 @@ def check_template(t, compose, start_period):
         t.f("N4", "deploy/aws/security.tf", 0, "the service-to-service ingress must be generated from local.edges")
     if "edges" not in t.locals or ".calls" not in t.locals["edges"].expr:
         t.f("N4", "deploy/aws/locals.tf", 0, "local.edges must be derived from each entry's calls")
-    var("client_cidrs", "N4", ['"0.0.0.0/0"', '"::/0"'], no_default=True)
+    var("client_cidrs", "N4", no_default=True)
     for k, v in svcs.items():
         if v.get("kind") != "MODULE":
             continue
@@ -1409,6 +1431,31 @@ def check_template(t, compose, start_period):
                                                     "413 is the limit of record)")
         if "AWSManagedRulesKnownBadInputsRuleSet" not in groups:
             t.f("E5", acl.file, acl.line, "AWSManagedRulesKnownBadInputsRuleSet is required")
+        # Every rule is a literal block, and each one acts: a managed group's override_action is exactly `none {}` (a
+        # `count {}` puts the whole group in count mode, so it blocks nothing), and any other rule's action is exactly
+        # `block {}` (an allow or count rule ahead of the groups would let requests past them). The one rule action
+        # override is SizeRestrictions_BODY to count, and no statement is scoped down to a subset of the requests.
+        for b in acl.walk():
+            if b.type == "dynamic" or b.type == "scope_down_statement":
+                t.f("E5", b.file, b.line, f"aws_wafv2_web_acl: no {' '.join([b.type] + b.labels)} block (every rule is a "
+                                          "literal block the lint reads, inspecting every request)")
+        for rule in acl.children("rule"):
+            rname = literal((rule.attrs.get("name") or Attr("", '""', 0, "")).expr)
+            if any(b.type == "managed_rule_group_statement" for b in rule.walk()):
+                if not _only_empty(rule.children("override_action"), "none") or rule.children("action"):
+                    t.f("E5", rule.file, rule.line, f"rule {rname}: a managed rule group's override_action must be "
+                                                    "exactly none {} (count would put the whole group in count mode)")
+            elif not _only_empty(rule.children("action"), "block") or rule.children("override_action"):
+                t.f("E5", rule.file, rule.line, f"rule {rname}: a rule's action must be exactly block {{}} (an allow or "
+                                                "count rule would let requests past the managed groups)")
+        for g in [b for b in acl.walk() if b.type == "managed_rule_group_statement"]:
+            gname = literal((g.attrs.get("name") or Attr("", '""', 0, "")).expr)
+            for o in g.children("rule_action_override"):
+                if not (gname == "AWSManagedRulesCommonRuleSet" and set(o.attrs) == {"name"}
+                        and literal(o.attrs["name"].expr) == "SizeRestrictions_BODY"
+                        and len(o.blocks) == 1 and _only_empty(o.children("action_to_use"), "count")):
+                    t.f("E5", o.file, o.line, f"{gname}: the only rule action override is the common rule set's "
+                                              "SizeRestrictions_BODY, to exactly action_to_use { count {} }")
         rate_ok = False
         for rule in acl.children("rule"):
             for b in rule.walk():
@@ -1454,7 +1501,7 @@ def check_template(t, compose, start_period):
         t.need("D1", db, attr, want)
     t.ref("D1", db, "kms_key_id", r"aws_kms_key\.\w+\.arn", "the CMK")
     t.ref("D1", db, "engine_version", r"var\.db_engine_version", "var.db_engine_version")
-    var("db_engine_version", "D1", ['"^16\\\\."'])
+    var("db_engine_version", "D1")
     for name, text in texts.items():
         for m in re.finditer(r"^\s*(password|master_password)\s*=", text, re.M):
             t.f("D1", f"deploy/aws/{name}", line_of(text, m.start()), "no password in Terraform (RDS manages it)")
@@ -1610,7 +1657,7 @@ def check_template(t, compose, start_period):
     for n, b in t.res.get("aws_cloudwatch_log_group", []):
         t.ref("D7", b, "kms_key_id", r"aws_kms_key\.\w+\.arn", "the CMK")
         t.ref("D7", b, "retention_in_days", r"var\.log_retention_days", "var.log_retention_days")
-    lrd = var("log_retention_days", "D7", ["var.log_retention_days"], no_default=True)
+    lrd = var("log_retention_days", "D7", no_default=True)
     floors = []
     for vb in (lrd.children("validation") if lrd is not None else []):
         c = norm((vb.attrs.get("condition") or Attr("", "", 0, "")).expr)
@@ -1722,7 +1769,7 @@ def check_template(t, compose, start_period):
             if h is None or h.attrs.get("path", Attr("", "", 0, "")).expr.strip() != "each.value.health":
                 t.f("S6", b.file, b.line, "the target group health check path must be the catalogue's health")
     # S2 (repositories, variable)
-    var("image_digests", "S2", ["@sha256:[0-9a-f]{64}"], no_default=True)
+    var("image_digests", "S2", no_default=True)
     for n, b in t.res.get("aws_ecr_repository", []):
         t.need("S2", b, "image_tag_mutability", "IMMUTABLE")
         for sc in b.children("image_scanning_configuration") or [b]:
@@ -1734,7 +1781,7 @@ def check_template(t, compose, start_period):
     for problem in rendered_env_problems(t):
         t.f("S3", "deploy/aws/locals.tf", (t.locals.get("rendered_env") or Attr("", "", 0, "")).line, problem)
     # S3 (variable, no stored secret)
-    var("secret_arns", "S3", ["secretsmanager"], no_default=True)
+    var("secret_arns", "S3", no_default=True)       # its type and validation, exactly: S8
     for rt in ("aws_secretsmanager_secret_version", "aws_ssm_parameter"):
         for n, b in t.res.get(rt, []):
             t.f("S3", b.file, b.line, f"{rt}: Terraform never holds a secret value")
@@ -2019,7 +2066,7 @@ def check_template(t, compose, start_period):
             rg = b.attrs.get("region")
             if rg is None or rg.expr.strip() != "var.region":
                 t.f("R1", b.file, b.line, "the provider's region must be var.region (never a literal)")
-    var("region", "R1", None, no_default=True)
+    var("region", "R1", no_default=True)
 
     # ---------------- R1
     for rt in R1_TYPES:
@@ -2230,6 +2277,14 @@ def _ecs_service(name, for_each, task_definition, replicated=False):
                 '  network_configuration {\n    subnets          = [for s in aws_subnet.private : s.id]\n'
                 '    security_groups  = [aws_security_group.service[each.key].id]\n    assign_public_ip = false\n  }\n'
                 + pre + '}\n')
+
+
+_WAF_ALLOW_ALL_RULE = ('    name     = "allow-all"\n    priority = 1\n\n    action {\n      allow {}\n    }\n\n    statement {\n'
+                       '      size_constraint_statement {\n        comparison_operator = "GE"\n        size                = 0\n\n'
+                       '        field_to_match {\n          uri_path {}\n        }\n\n        text_transformation {\n'
+                       '          priority = 0\n          type     = "NONE"\n        }\n      }\n    }\n\n'
+                       '    visibility_config {\n      cloudwatch_metrics_enabled = false\n'
+                       '      metric_name                = "allow-all"\n      sampled_requests_enabled   = false\n    }\n')
 
 
 PLANTS = {
@@ -2629,6 +2684,52 @@ EXTRA_PLANTS = [
     ("D5", "a module's backups pointed at another module's store",
      _sub("deploy/aws/efs.tf", "  file_system_id = aws_efs_file_system.module[each.key].id\n\n  backup_policy {",
           '  file_system_id = aws_efs_file_system.module["aicam"].id\n\n  backup_policy {')),
+    # E5: every rule acts (a managed group's override_action exactly none {}, any other rule's action exactly
+    # block {}), one rule action override, no scope-down, no dynamic rule.
+    ("E5", "the common rule set in count mode",
+     _sub("deploy/aws/waf.tf", "priority = 10\n\n    override_action {\n      none {}", "priority = 10\n\n    override_action {\n      count {}")),
+    ("E5", "the known-bad-inputs rule set in count mode",
+     _sub("deploy/aws/waf.tf", "priority = 20\n\n    override_action {\n      none {}", "priority = 20\n\n    override_action {\n      count {}")),
+    ("E5", "a second rule action override in the common rule set",
+     _sub("deploy/aws/waf.tf", '        rule_action_override {\n          name = "SizeRestrictions_BODY"',
+          '        rule_action_override {\n          name = "CrossSiteScripting_BODY"\n\n          action_to_use {\n'
+          '            count {}\n          }\n        }\n\n        rule_action_override {\n          name = "SizeRestrictions_BODY"')),
+    ("E5", "the common rule set scoped down to one path",
+     _sub("deploy/aws/waf.tf", '        vendor_name = "AWS"\n\n        rule_action_override {',
+          '        vendor_name = "AWS"\n\n        scope_down_statement {\n          byte_match_statement {\n'
+          '            positional_constraint = "STARTS_WITH"\n            search_string         = "/never"\n\n'
+          '            field_to_match {\n              uri_path {}\n            }\n\n            text_transformation {\n'
+          '              priority = 0\n              type     = "NONE"\n            }\n          }\n        }\n\n'
+          '        rule_action_override {')),
+    ("E5", "an allow rule ahead of the managed rule groups",
+     _sub("deploy/aws/waf.tf", '  rule {\n    name     = "common"',
+          "  rule {\n" + _WAF_ALLOW_ALL_RULE + '  }\n\n  rule {\n    name     = "common"')),
+    ("E5", "a dynamic rule in the web ACL",
+     _sub("deploy/aws/waf.tf", '  rule {\n    name     = "common"',
+          '  dynamic "rule" {\n    for_each = [1]\n\n    content {\n'
+          + "".join("  " + ln + "\n" for ln in _WAF_ALLOW_ALL_RULE.rstrip("\n").split("\n")).replace("  \n", "\n")
+          + '    }\n  }\n\n  rule {\n    name     = "common"')),
+    # Each criterion variable's validation, exactly.
+    ("N4", "a client CIDR validation that admits the internet",
+     _sub("deploy/aws/variables.tf", 'c != "0.0.0.0/0" &&', '(c != "0.0.0.0/0" || c == "0.0.0.0/0") &&')),
+    ("S2", "an image validation that admits a tag",
+     _sub("deploy/aws/variables.tf", r'can(regex("^[^@\\s]+@sha256:[0-9a-f]{64}$", v))',
+          r'(can(regex("^[^@\\s]+@sha256:[0-9a-f]{64}$", v)) || can(regex(":", v)))')),
+    ("S2", "image digests typed as anything",
+     _sub("deploy/aws/variables.tf", 'Keyed exactly by services.json."\n  type        = map(string)',
+          'Keyed exactly by services.json."\n  type        = any')),
+    ("D1", "a database version validation that admits any version",
+     _sub("deploy/aws/variables.tf", r'can(regex("^16\\.", var.db_engine_version))',
+          r'(can(regex("^16\\.", var.db_engine_version)) || true)')),
+    ("N1", "an Availability Zone validation that admits one zone",
+     _sub("deploy/aws/variables.tf", "condition     = length(var.availability_zones) >= 2",
+          "condition     = length(var.availability_zones) >= 2 || length(var.availability_zones) == 1")),
+    # N4: no rule inside a security group, a dynamic block included.
+    ("N4", "a dynamic ingress block on the database's group",
+     _sub("deploy/aws/security.tf", '  description = "Helix PostgreSQL"\n  vpc_id      = aws_vpc.main.id\n',
+          '  description = "Helix PostgreSQL"\n  vpc_id      = aws_vpc.main.id\n\n  dynamic "ingress" {\n'
+          '    for_each = local.modules\n\n    content {\n      from_port       = 5432\n      to_port         = 5432\n'
+          '      protocol        = "tcp"\n      security_groups = [aws_security_group.service[ingress.key].id]\n    }\n  }\n')),
 ]
 
 # Shapes the lint must ACCEPT (zero findings): the bank's backend.tf and `terraform init`'s working files.
