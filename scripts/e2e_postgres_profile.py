@@ -36,6 +36,8 @@ SKIPS the rest with a NOTE (exit 0).
        Theme T on one BH-CBB Islamic deal across both decision instances: 8 parallel Sharia convenes -> one round;
           6 parallel opinions of one scholar -> one row; 6 parallel commodity purchases -> one trade; 6 parallel
           re-review convenes -> one local round (the BH-CBB workflow and pricing lines restored after)
+       two approvals, then an approval and a reject, of ONE amendment queued on its facility's commodity-trade key
+          held from psql, one per decision instance -> each waits; released, one decision, the other 409 naming it
   6  the database-level backstop: a duplicate PENDING transfer / a duplicate notification key / a duplicate Sharia
      round / a duplicate one-time commodity step inserted straight into PostgreSQL is refused by the unique indexes
   7  the runtime twin rule: a service booted with a planted one-line-only migration REFUSES to start on the postgres
@@ -828,6 +830,79 @@ try:
         restored.append((ptype, st_, st2_, bool((b_ or {}).get("active"))))
     check("[T] the block restores the BH-CBB WORKFLOW_DEFINITION and PRICING lines it activated (dual-signed)",
           all(r[1] == 200 and r[2] == 200 and r[3] for r in restored), str(restored))
+
+    # 4k (BDB week 4, Theme T2, review e-r2-1) the decisions of ONE amendment under its facility's commodity-trade key,
+    # across BOTH decision instances. The key is held from psql (as a Murabaha purchase on another instance would hold
+    # it) while the decisions queue on it; released, exactly one decides and the other reads the amendment as the winner
+    # stored it (409 'Amendment is <status>'), never a PROPOSED copy it loaded before the lock. A reject queues on the
+    # same key, so an approval and a reject of one amendment are one decision, never an approval over a REJECTED one.
+    cpm = H.make_counterparty(stack, f"G1 Amendment Race {SUF} Ltd", f"U27100MH2021PLC{SUF}")
+    mref = H.make_deal(stack, cpm["legalName"], "G1 amendment race", 60_000_000, cp=cpm)
+    st, _t = call(U("limit"), "POST", f"/api/limits/build/{mref}", actor="credit.ops")
+    check("[T2] the amendment race deal has a limit tree (built on PostgreSQL)", st == 200, f"{st} {msg(_t)}")
+    _s, mfacs = call(U("origination"), "GET", f"/api/applications/{mref}/facilities")
+    mfac = ((mfacs or [{}])[0] or {}).get("reference")
+    mkey = f"{jhash('commodity-trade')}, {jhash(f'{mref}|{mfac}')}"
+
+    def queued_decisions(label, decisions):
+        """POST each (base, path, body) as credit.officer while psql holds the facility's key; release; the answers."""
+        held_ = HeldLock(pg, mkey)
+        with cf.ThreadPoolExecutor(max_workers=len(decisions)) as ex:
+            futs = [ex.submit(call, b_, "POST", p_, body_, "credit.officer", 120) for b_, p_, body_ in decisions]
+            time.sleep(4)
+            waited_ = not any(f_.done() for f_ in futs)
+            held_.release()
+            res_ = [f_.result(timeout=120) for f_ in futs]
+        check(f"[T2] {label}: each one WAITS on the facility's commodity-trade key held from psql",
+              held_.held and waited_, f"held={held_.held} waited={waited_} {[(s_, msg(b_)) for s_, b_ in res_]}")
+        return res_
+
+    def facility_amount():
+        _s2, fs_ = call(U("origination"), "GET", f"/api/applications/{mref}/facilities")
+        return next((f_.get("amount") for f_ in (fs_ or []) if f_.get("reference") == mfac), None)
+
+    def decision_events(aid_):
+        return int(pg.rows("select count(*) from decision.audit_events where event_type in "
+                           "('FACILITY_AMENDMENT_APPROVED', 'FACILITY_AMENDMENT_REJECTED') and subject_type = "
+                           f"'FacilityAmendment' and subject_id = '{aid_}'")[0][0])
+
+    st, am1 = call(U("decision"), "POST", f"/api/amendments/{mref}/propose",
+                   {"facilityRef": mfac, "newAmount": 50_000_000, "reason": "G1 amendment race (decrease)"},
+                   actor="rm.user")
+    aid1 = (am1 or {}).get("id")
+    check("[T2] a decrease of the race deal's facility is PROPOSED on PostgreSQL",
+          st == 200 and (am1 or {}).get("status") == "PROPOSED", f"{st} {msg(am1)}")
+    res = queued_decisions("two approvals of one amendment, one per decision instance",
+                           [(U("decision"), f"/api/amendments/{aid1}/approve", {"comment": "G1 race (instance A)"}),
+                            (UB, f"/api/amendments/{aid1}/approve", {"comment": "G1 race (instance B)"})])
+    lost = [msg(b_) or "" for s_, b_ in res if s_ == 409]
+    row = pg.rows(f"select status from decision.facility_amendments where id = {aid1 or 0}")
+    check(f"[T2] released: ONE approval 200 and the other 409 'Amendment is APPROVED' (the winner's decision, read "
+          f"once the lock was held), ONE decision event ({decision_events(aid1)}), the amendment APPROVED ({row})",
+          sorted(s_ for s_, _ in res) == [200, 409] and len(lost) == 1 and "Amendment is APPROVED" in lost[0]
+          and decision_events(aid1) == 1 and row == [["APPROVED"]],
+          f"{[(s_, msg(b_)) for s_, b_ in res]}")
+    check("[T2] ...and the facility of record carries the amendment once (50,000,000)",
+          abs((facility_amount() or 0) - 50_000_000) < 1, str(facility_amount()))
+    st, am2 = call(U("decision"), "POST", f"/api/amendments/{mref}/propose",
+                   {"facilityRef": mfac, "newAmount": 45_000_000, "reason": "G1 amendment race (approve or reject)"},
+                   actor="rm.user")
+    aid2 = (am2 or {}).get("id")
+    check("[T2] a second decrease is PROPOSED", st == 200 and (am2 or {}).get("status") == "PROPOSED",
+          f"{st} {msg(am2)}")
+    res = queued_decisions("an approval (instance A) and a reject (instance B) of one amendment",
+                           [(U("decision"), f"/api/amendments/{aid2}/approve", {"comment": "G1 race approve"}),
+                            (UB, f"/api/amendments/{aid2}/reject", {"reason": "G1 race reject"})])
+    won = [kind for kind, (s_, _) in zip(("APPROVED", "REJECTED"), res) if s_ == 200]
+    lost = [msg(b_) or "" for s_, b_ in res if s_ == 409]
+    row = pg.rows(f"select status from decision.facility_amendments where id = {aid2 or 0}")
+    amount = facility_amount()
+    check(f"[T2] released: ONE decision ({won}), the other 409 naming it, ONE decision event "
+          f"({decision_events(aid2)}), the amendment as the winner stored it ({row}) and the facility of record "
+          f"amended only when it was approved ({amount})",
+          len(won) == 1 and len(lost) == 1 and f"Amendment is {won[0]}" in lost[0] and decision_events(aid2) == 1
+          and row == [[won[0]]] and abs((amount or 0) - (45_000_000 if won[0] == "APPROVED" else 50_000_000)) < 1,
+          f"{[(s_, msg(b_)) for s_, b_ in res]}")
 
     # ================================================================= 6. database backstop
     section("6. the database-level backstop: the G1 unique indexes refuse a duplicate written past the service")

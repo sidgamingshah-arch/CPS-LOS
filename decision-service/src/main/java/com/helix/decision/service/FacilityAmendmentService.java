@@ -318,19 +318,19 @@ public class FacilityAmendmentService {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private ServicingAmendmentService servicing;   // Theme Q: closure guard + servicing amendment types
 
-    /** Theme T2: the commodity purchase's own lock, which an amendment approval takes first (review e-correctness-2). */
+    /** Theme T2: the commodity purchase's own lock, which an amendment's approval and reject take first (e-r2-1). */
     @org.springframework.beans.factory.annotation.Autowired
     private com.helix.common.db.KeyedLock keyedLock;
 
     @Transactional
     public FacilityAmendment approve(Long id, String comment, String actor) {
-        FacilityAmendment a = get(id);
         // Theme T2 (review e-correctness-2): an approval and a Murabaha's commodity purchase on the same facility are
         // serialised on the purchase's lock, taken before anything here reads the trades: the purchase that commits
         // first is seen by the approval's live-trade re-check, and an approval that commits first is seen by the
         // purchase (a pending amendment, a moved amount). A facility no purchase can hold never contends for it.
-        keyedLock.lock(com.helix.decision.commodity.CommodityMurabahaService.LOCK,
-                a.getApplicationReference() + "|" + a.getFacilityRef());
+        // Review e-r2-1: the amendment itself is loaded only once the lock is held (lockFacilityOf).
+        lockFacilityOf(id);
+        FacilityAmendment a = get(id);
         if (!"PROPOSED".equals(a.getStatus())) {
             throw ApiException.conflict("Amendment is " + a.getStatus());
         }
@@ -382,6 +382,9 @@ public class FacilityAmendmentService {
 
     @Transactional
     public FacilityAmendment reject(Long id, String reason, String actor) {
+        // Review e-r2-1: a reject takes the approval's lock first, so an approval and a reject of one amendment never
+        // both act on PROPOSED (the second reads the first's decision); the amendment is loaded once the lock is held.
+        lockFacilityOf(id);
         FacilityAmendment a = get(id);
         // A servicing amendment is decided under the facility-servicing lock (approveServicing takes it first and
         // re-reads the status as stored): the reject takes the same lock and re-reads, so a concurrent approval that
@@ -409,6 +412,20 @@ public class FacilityAmendmentService {
                 "Rejected %s on %s — %s".formatted(a.getAmendmentType(), a.getFacilityRef(), reason),
                 Map.of("facilityRef", a.getFacilityRef(), "reason", reason == null ? "" : reason));
         return saved;
+    }
+
+    /**
+     * Review e-r2-1: the decision lock of an amendment — the facility's {@code commodity-trade} key, which a Murabaha
+     * purchase takes too — as the first act of the deciding transaction. The facility is read as scalars (never the
+     * entity), the key taken, and only then may the caller load the amendment: a load before the lock would leave the
+     * managed instance read then in place, and the second of two decisions would act on its stale PROPOSED copy (G1).
+     * A missing amendment is the 404 {@link #get} answers.
+     */
+    private void lockFacilityOf(Long id) {
+        List<Object[]> facility = repo.facilityOf(id);
+        if (facility.isEmpty()) throw ApiException.notFound("No amendment: " + id);
+        keyedLock.lock(com.helix.decision.commodity.CommodityMurabahaService.LOCK,
+                facility.get(0)[0] + "|" + facility.get(0)[1]);
     }
 
     // ============================================================ reads

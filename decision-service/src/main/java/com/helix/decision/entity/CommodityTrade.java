@@ -64,6 +64,14 @@ public class CommodityTrade {
     private String currency;
 
     /**
+     * Review e-r2-2: the buyerId the order named (the COMMODITY_BROKER record's when the purchase was ordered), sent again
+     * by every re-send of the order and compared with the ownership confirmation's owner, so a later edit of the record
+     * never re-reads it. Null on a trade ordered before decision V99.8.312, which reads the record as it stands.
+     */
+    @Column(length = 200)
+    private String orderedBuyerId;
+
+    /**
      * ORDERED (sent, or about to be) · SEND_FAILED (the broker could not be reached; re-send) · ACCEPTED · REJECTED ·
      * PURCHASED · OWNED · FROZEN (a confirmation differed) · SOLD · CANCELLED.
      */

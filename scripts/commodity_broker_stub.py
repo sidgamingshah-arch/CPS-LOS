@@ -13,7 +13,11 @@ in decision-service (`/api/commodity-murabaha`) can be driven end to end. Its da
                                     normal           both confirmations, at the order's own time (default)
                                     reject           POST /orders answers REJECTED
                                     delay            POST /orders waits 3 s, then answers as normal (within the 10 s
-                                                     exchange: an order in flight)
+                                                     exchange: an order in flight); `delay+<mode>` waits 3 s, then
+                                                     answers as <mode> (review e-r2-4: `delay+unstated`,
+                                                     `delay+eicar_order`, `delay+down`)
+                                    unstated         POST /orders answers 200 with status QUEUED (neither ACCEPTED nor
+                                                     REJECTED: an answer Helix cannot use; the order is registered)
                                     eicar_order      POST /orders accepts the order with the EICAR anti-virus test
                                                      string raw in its reason (the order is registered)
                                     differ           the purchase confirmation re-delivered with another time and
@@ -134,8 +138,9 @@ class Stub:
                     return self._send(404, {"message": "no such path"})
                 if mode == "slow":
                     time.sleep(12)
-                if mode == "delay":
+                if mode == "delay" or mode.startswith("delay+"):
                     time.sleep(3)
+                    mode = mode[len("delay+"):] if mode.startswith("delay+") else "normal"
                 if mode == "redirect":
                     return self._send(302, {}, headers={"Location": "http://127.0.0.1:9/elsewhere"})
                 if mode == "down":
@@ -158,6 +163,8 @@ class Stub:
                 if mode == "eicar_order":
                     out = json.dumps({"brokerOrderRef": ref, "status": "ACCEPTED", "reason": EICAR})
                     return self._send(200, raw=out.replace(EICAR.replace("\\", "\\\\"), EICAR).encode())
+                if mode == "unstated":
+                    return self._send(200, {"brokerOrderRef": ref, "status": "QUEUED", "reason": None})
                 return self._send(200, {"brokerOrderRef": ref, "status": "ACCEPTED", "reason": None})
 
         if port in RESERVED:

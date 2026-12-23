@@ -59,6 +59,7 @@ All inside the lane's 310–319 block, each with its PostgreSQL twin of the same
 | decision-service | `V99.8.310__t_commodity_murabaha.sql` | `V99.8.310__t_commodity_murabaha.sql` | `commodity_trades` (unique trade number per facility, unique broker order reference), `commodity_trade_steps` (`once_key` unique: one step of each one-time kind); one open trade per facility is the service's `KeyedLock` check |
 | decision-service | `V99.8.311__t_sharia_rereview.sql` | `V99.8.311__t_sharia_rereview.sql` | `sharia_reviews.kind`, `amendment_id`, `concession_fingerprint` (nullable) + index on `amendment_id`; a week-3 row reads as a LIFECYCLE round |
 | origination-service | `V106.310__t_islamic_terms.sql` | `V106.310__t_islamic_terms.sql` | `facility_islamic_terms` + index on (application_reference, facility_ref) |
+| decision-service | `V99.8.312__t_commodity_ordered_buyer.sql` | `V99.8.312__t_commodity_ordered_buyer.sql` | `commodity_trades.ordered_buyer_id` (nullable; review e-r2-2): the buyerId the order named; NULL on a trade ordered before it, which reads the broker record |
 
 No migration touches an existing table's rows; the added columns are nullable, so `e2e_flyway_migration` /
 `e2e_rebuild_migration` shapes do not apply.
@@ -221,22 +222,26 @@ with
   unreadable vocabulary is 502, never conventional); pricing stays cached. An Islamic CODE_VALUE value must carry
   `jurisdictions`, and so must a value a FACILITY_TYPE_REGISTRY alias would make Islamic (400 `ISLAMIC_TYPE_UNSCOPED`
   at submit and approve, on either record); the unscoped read and origination's strict read drop any value that
-  classifies as Islamic, and channel intake never sees a scoped value. `e2e_sharia_vote_door`,
+  classifies as Islamic, and channel intake never sees a scoped value: an authored FACILITY_TYPE list withheld to
+  nothing refuses every type, and an Islamic type is refused even with no list. `e2e_sharia_vote_door`,
   `e2e_islamic_vocabulary`.
 - **A Murabaha's commodity is bought and sold only through the broker adapter, and the money waits for the sale**
-  (Theme T2, decision `commodity/`, V99.8.310). A broker is called only with an APPROVED record AND its exact host on
-  the BROKER egress channel. Every broker answer (the order's and the confirmations) goes into the DMS before it is
-  parsed, and a quarantined one is read for nothing; an order answer arriving after the trade moved on (a cancel in
-  flight) is an `ORDER_ANSWER_NOT_APPLIED` step, never dropped. A confirmation lands once (a replay is compared at the
-  stored precision); a differing one (commodity, price, currency, an owner other than the order's `buyerId`, a
-  quantity other than the purchase's) freezes the trade, never relabels a SOLD one; ownership lands only after the
-  purchase. Purchase: decided, Sharia APPROVED, CAD complete, under `KeyedLock("commodity-trade", ref|facility)`,
-  refused over a PROPOSED amendment (409 `MURABAHA_AMENDMENT_PENDING`) or a moved amount (409
-  `MURABAHA_AMOUNT_MOVED`); an amendment's approval takes the same key first. A re-send re-runs every purchase
-  precondition (a refusal sends nothing, `COMMODITY_RESEND_REFUSED`). Sale: confirmed ownership, a person other than
-  the purchaser and the RM, priced from the accepted deferred sale price. `ShariaMoneyGate` holds CAD limit release
-  and drawdown release. The test-only purchase pause (`helix.commodity.purchase-test-pause-enabled`) is set only on
-  a suite's private boot. `e2e_commodity_murabaha` (on `scripts/commodity_broker_stub.py`).
+  (Theme T2, decision `commodity/`, V99.8.310, V99.8.312). A broker is called only with an APPROVED record AND its
+  exact host on the BROKER egress channel. Every broker answer (the order's and the confirmations) goes into the DMS
+  before it is parsed, and a quarantined one is read for nothing; an order answer arriving after the trade moved on
+  (a cancel in flight) is an `ORDER_ANSWER_NOT_APPLIED` step, never dropped, and the caller is never told to re-send
+  that trade. The order's `buyerId` is recorded with the trade and sent unchanged by every re-send. A confirmation
+  lands once (a replay is compared at the stored precision); a differing one (commodity, price, currency, an owner
+  other than the `buyerId` the order named, a quantity other than the purchase's) freezes the trade, never relabels
+  a SOLD one; ownership lands only after the purchase. Purchase: decided, Sharia APPROVED, CAD complete, under
+  `KeyedLock("commodity-trade", ref|facility)`, refused over a PROPOSED amendment (409 `MURABAHA_AMENDMENT_PENDING`)
+  or a moved amount (409 `MURABAHA_AMOUNT_MOVED`); an amendment's approval and reject take the same key first, its
+  key read as scalars before the amendment is. A re-send re-runs the Murabaha, decision of record, Sharia approval
+  and CAD checks (a refusal sends nothing, `COMMODITY_RESEND_REFUSED`); while the trade is live no amendment of the
+  facility is proposed or approved. Sale: confirmed ownership, a person other than the purchaser and the RM, priced
+  from the accepted deferred sale price. `ShariaMoneyGate` holds CAD limit release and drawdown release. The
+  test-only purchase pause (`helix.commodity.purchase-test-pause-enabled`) is set only on a suite's private boot.
+  `e2e_commodity_murabaha` (on `scripts/commodity_broker_stub.py`).
 - **After the credit decision a Sharia round is decision-local** (Theme T3, V99.8.311): AMENDMENT or REREVIEW rows,
   one open per deal, pinned to the price, the post-amendment fingerprint and the concessions, convened ONLY over a
   DECIDED decision (409 `SHARIA_REREVIEW_BEFORE_DECISION`; before it a STALE or voided review is re-reviewed through a
@@ -305,6 +310,57 @@ time under the stack lock):
 | `tsc --noEmit`, `ui-contract-lint --strict` on the two changed screens | 0 errors, 0 violations |
 | `check_migration_parity`, `check_deploy_templates` (38 checks; `--selftest` 116), `check_http_client_timeouts`, `airgap_check` (22 checks) | all clean |
 | `gen_http_client_inventory --check` | out of date, but only by other lanes' clients already on the integration base (`config.staging-preview`, `decision.servicing-*`, `portfolio.cbs-delivery`, `portfolio.feed.origination`); this lane added no client, so the file is left to the integrator |
+
+### Round 2
+
+Branch `w4fx-e2`, fixing the five findings of the round-2 integration review of this lane (key `e2`). A conventional
+deal's paths, and every successful response, are unchanged. One migration: decision `V99.8.312` (both lines, in the
+lane's 310–319 block, strictly above V99.8.311; `check_migration_parity.py` OK). Section 9's proposed T1a and T2
+bullets are updated to match (the buyer of record, the amendment reject's lock, the re-send's checks, the intake
+refusals).
+
+| Finding | Fix | The check that proves it | Commit |
+|---|---|---|---|
+| e-r2-1 (medium) · an amendment approval loaded the amendment before it took the facility's `commodity-trade` lock | decision `FacilityAmendmentService.approve` reads only the amendment's (reference, facility) as scalars (`FacilityAmendmentRepository.facilityOf`; 404 when there is none), takes `KeyedLock("commodity-trade", ref\|facility)`, and only then loads the amendment and checks PROPOSED (the servicing lock after it, the one order). `reject` takes the same key the same way first (the finding's "approval racing a reject"), then its servicing `lockForReject` as before. Refusal texts unchanged; the proposer comparisons untouched (lane a's round-2 edit). DEPLOYMENT-HA-DR §4: the row names approve / reject and the scalar read, and section 4k as its proof | `e2e_postgres_profile` section 4k (new): on two decision instances over one PostgreSQL, with the facility's key held from psql, two approvals of one amendment both WAIT; released, one is 200 and the other 409 `Amendment is APPROVED`, ONE `FACILITY_AMENDMENT_APPROVED` event, the row APPROVED, the facility at the amended amount; then an approval and a reject of a second amendment: both wait, exactly one decides, the other 409 naming it, one event, the facility amount following the winner | `229a0c0f` |
+| e-r2-2 · the ownership's owner was compared with the broker record's buyerId as it stands | decision `CommodityTrade.orderedBuyerId` (`commodity_trades.ordered_buyer_id`, V99.8.312, nullable, not in the trade view): set from the broker record when the order is recorded; every send of the order (the first and each re-send) names it, and `land()` compares OWNERSHIP_TRANSFERRED's owner with it. A trade ordered before V99.8.312 (NULL) reads the record as it stands, as before. INTEGRATIONS §2g says so | `e2e_commodity_murabaha`: the STUB record re-approved with another buyerId while the trade is open, the ownership naming the order's buyer still LANDS (no CONFIRMATION_DIFFERS, OWNED); a re-send after the same edit sends the order's buyerId with the same clientOrderId; `wrong_owner` still freezes | `19b8c038` |
+| e-r2-3 · a FACILITY_TYPE list the bank authored, withheld to nothing, read as "no list" at channel intake | origination `OriginationMasterClient.codeValueUnscopedStrict` returns the unscoped codes AND how many authored values it withheld (scoped, or Islamic under the live registry); `ChannelIntakeService`: a non-empty list is the membership check as before; an empty list with values withheld refuses every type (400 naming the FACILITY_TYPE list); with no list at all an Islamic type (`IslamicContract.ofStrict`, a registry outage 502) is refused 400 naming the contract, and any other type passes as before. The shipped list (nine conventional values) takes the first branch, byte-identical | `e2e_islamic_vocabulary`: a FACILITY_TYPE record holding only an unscoped MURABAHA is planted (past the validator, which refuses it): a channel intake of TERM_LOAN is 400 naming the list ("none of them"), and of MURABAHA 400; a record with no values is planted: MURABAHA is 400 "an Islamic contract"; the record restored and the shipped list read back unchanged | `70c0beb3` |
+| e-r2-4 · a late answer to a cancelled order was answered with the quarantine 409 or "Nothing was bought; re-send it" | decision `CommodityMurabahaService.send`: the recording transaction reports whether the trade had moved while the order was in flight and what it recorded beside it. Then a quarantined or unusable answer recorded as ORDER_ANSWER_NOT_APPLIED is 409 `COMMODITY_ORDER_ANSWER_NOT_APPLIED` quoting the step (the status the trade keeps, the clientOrderId, the evidence document); no answer at all is the broker's 502 saying the trade became `<status>` and is not re-sent. A usable late answer is the trade view as before; a trade that did not move answers exactly as before | `e2e_commodity_murabaha` (stub `delay+<mode>`, new `unstated`): an order cancelled in flight and answered QUEUED is 409 `COMMODITY_ORDER_ANSWER_NOT_APPLIED` "stays CANCELLED" with no re-send hint, the step recorded with its evidence, no SEND_FAILED; answered with EICAR the same, naming the quarantine; answered 503, a 502 "became CANCELLED", no hint, nothing recorded; the ACCEPTED-after-cancel case still 200 | `4793dec4` |
+| e-r2-5 (nit) · "a re-send re-runs every purchase precondition" overstated the code | the class javadoc, the `resend` comment, INTEGRATIONS §2g and section 9's T2 bullet list the checks a re-send re-runs (Murabaha, decision of record, Sharia approval, CAD completed) and say why the two amendment checks are not repeated: no amendment of the facility is proposed (`MURABAHA_TRADE_EXISTS`) or approved while its trade is live | doc review against `resend()` and `ShariaReviewService.requireNoLiveMurabahaTrade` (called at propose and at approval) | `4793dec4`, this file |
+
+**Mutation proofs** (the four guards reverted together on one build of decision-service and origination-service — the
+amendment service and the intake as they were before this round, `orderBuyer` reading the broker record, the moved-trade
+answer skipped — each suite run on its own private stack, then the source restored, `git diff` clean, and
+`mvn -DskipTests clean package`):
+
+| Mutant | Guard reverted | Suite | Result |
+|---|---|---|---|
+| M1 (e-r2-1) | `approve` loads the amendment before the lock; `reject` takes no `commodity-trade` lock | `e2e_postgres_profile` (`HELIX_G1_SMOKE=0`) | 138 passed, **3 failed**: the two queued approvals BOTH 200 with two `FACILITY_AMENDMENT_APPROVED` events (the second acted on its stale PROPOSED copy; the waits themselves still pass, the lock being taken after the read); the reject does not wait on the held key, and the queued approval then approves the REJECTED amendment (both 200, two events, the row APPROVED, the facility amended) |
+| M2 (e-r2-2) | the order and the ownership read the record's buyerId as it stands | `e2e_commodity_murabaha` | with M4: 80 passed, **22 failed**; M2's 19: the ownership after the record's buyerId was edited is CONFIRMATION_DIFFERS and FREEZES the trade (and every later step of that trade — replay, sale gates, the sale, the money release, the deal read — fails behind it), and the re-send names `BANK-ILLUSTRATIVE-2` |
+| M3 (e-r2-3) | the intake's FACILITY_TYPE check as it was (an empty unscoped list = no list) | `e2e_islamic_vocabulary` | 45 passed, **3 failed**: TERM_LOAN and MURABAHA are ACCEPTED (200) under the list withheld to nothing, and MURABAHA is ACCEPTED with no list |
+| M4 (e-r2-4) | the moved-trade answer skipped | `e2e_commodity_murabaha` | M4's 3: the QUEUED and 503 answers after a cancel are 502 "Nothing was bought; re-send it with …/resend", the EICAR answer the generic `COMMODITY_EVIDENCE_QUARANTINED` 409 |
+| (restored) | the source restored (`git diff` clean), `mvn clean package` | all | the final runs below |
+
+**Final verification** (`mvn -DskipTests clean package` after the mutants, then each suite once; the shared-stack suites
+on one fresh `run-all.sh` stack, the rest on their private stacks, all under the stack lock):
+
+| Step | Result |
+|---|---|
+| `mvn -DskipTests clean package` (source restored) | EXIT 0 |
+| `e2e_commodity_murabaha` | **102 passed, 0 failed** (was 96) |
+| `e2e_islamic_vocabulary` | **48 passed, 0 failed** (was 43) |
+| `e2e_postgres_profile` (private PostgreSQL 16, two decision instances) | **142 passed, 0 failed** (was 134): e2e_smoke on PostgreSQL 549 / 0; section 4k's 8 checks (new): the two queued approvals both waited, then one 200 and one 409 `Amendment is APPROVED` with ONE event; the queued approval and reject both waited, then one decided (the approval, in this run) and the other 409 naming it, ONE event; section 4j, failover and point-in-time restore green |
+| `e2e_amendment` (shared stack) | 42 passed, 0 failed |
+| `e2e_servicing_amendments` (shared stack; the servicing reject / approve under both locks) | 155 passed, 0 failed |
+| `e2e_collections`, `e2e_restructure_link`, `e2e_facility_closure` (shared stack; amendments approved through the same path) | 32 / 59 / 88 passed, 0 failed |
+| `e2e_channel_intake`, `e2e_channel_intake_safeguards` (shared stack; the shipped FACILITY_TYPE path) | 144 / 83 passed, 0 failed |
+| `e2e_islamic_finance`, `e2e_sharia_rereview`, `e2e_musharaka_terms`, `e2e_sharia_vote_door` | 74 / 85 / 59 / 27 passed, 0 failed (unchanged) |
+| `check_migration_parity` (decision tip V99.8.312 on both lines), `check_deploy_templates` (38 checks), `check_http_client_timeouts`, `airgap_check` (22 checks), `check_pinned_supply_chain` | all clean |
+| `gen_http_client_inventory --check` | out of date only by the same other lanes' clients as in round 1 (`config.staging-preview`, `decision.servicing-*`, `portfolio.cbs-delivery`, `portfolio.feed.origination`); this round added no client |
+
+Notes for the integrator: a re-send now sends the buyerId recorded with the order (the same `clientOrderId`), which
+differs from before only when the broker record's buyerId was edited after the order; an amendment REJECT now takes
+the facility's `commodity-trade` key before the servicing lock, like the approval; lane a's round-2 edit of the two
+proposer comparisons in `approve` / `reject` touches lines this round left unchanged.
 
 ---
 

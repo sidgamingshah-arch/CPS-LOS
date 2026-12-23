@@ -730,10 +730,13 @@ credential is sent (broker authentication is an open question; a real key would 
 **The contract `helix.commodity-broker/1`.**
 - `POST {baseUrl}/orders {contract, clientOrderId, commodity, amount, currency, buyerId}` →
   `{brokerOrderRef, status ACCEPTED | REJECTED, reason}`. `clientOrderId` is the idempotency key
-  `COMMODITY/<broker>/<ref>/<facilityRef>/<tradeNo>`: a re-send is the same order.
+  `COMMODITY/<broker>/<ref>/<facilityRef>/<tradeNo>`: a re-send is the same order. `buyerId` is the broker record's
+  when the purchase is ordered, recorded with the trade (`ordered_buyer_id`, decision V99.8.312) and sent unchanged by
+  every re-send, whatever the record says since.
 - `GET {baseUrl}/orders/{brokerOrderRef}` → `{brokerOrderRef, clientOrderId, confirmations: [{type
   PURCHASE_CONFIRMED | OWNERSHIP_TRANSFERRED, at, commodity, quantity, unit, price, currency, certificateRef, owner}]}`.
-  An OWNERSHIP_TRANSFERRED confirmation's `owner` is the order's `buyerId` (the broker record's), and its `quantity` and
+  An OWNERSHIP_TRANSFERRED confirmation's `owner` is the order's `buyerId` (the one recorded with the trade; a trade
+  ordered before V99.8.312 recorded none and is compared with the broker record as it stands), and its `quantity` and
   `unit` are the PURCHASE_CONFIRMED ones: ownership of the whole purchase passed to the bank.
 
 **What Helix does with an answer.**
@@ -745,7 +748,10 @@ credential is sent (broker authentication is an open question; a real key would 
 - An order answer that arrives after the trade moved on (a cancel committed while the order was in flight) is recorded,
   not applied: an `ORDER_ANSWER_NOT_APPLIED` step with the broker's status, its order reference and the evidence, and
   the audit event `COMMODITY_ORDER_ANSWER_NOT_APPLIED`; the trade keeps its status. Only a true duplicate (the same
-  answer already recorded) is a no-op.
+  answer already recorded) is a no-op. The caller is never told to re-send such a trade: a usable late answer is
+  answered with the trade view (200, as before), a quarantined or unusable one with 409
+  `COMMODITY_ORDER_ANSWER_NOT_APPLIED` naming the status the trade keeps, and no answer at all with 502
+  `COMMODITY_BROKER_UNAVAILABLE` saying the trade moved and is not re-sent.
 - Each confirmation lands once through the canonical connector and `IngestionGuard` (`SourceSystem.COMMODITY_BROKER`,
   key `COMMODITY/<broker>/<brokerOrderRef>/<type>`). An identical re-delivery is a replay. A differing one, or a
   confirmation whose commodity, price or currency is not the order's, is recorded as `CONFIRMATION_DIFFERS`, applies
@@ -762,9 +768,12 @@ credential is sent (broker authentication is an open question; a real key would 
    checklist, no open trade on the facility (`MURABAHA_FACILITY_REQUIRED`, `MURABAHA_NOT_SANCTIONED`, the verdict's
    code, `MURABAHA_CAD_NOT_COMPLETE`, `MURABAHA_TRADE_OPEN`). The amount is the facility amount of record: under the
    trade lock the purchase refuses a facility with a PROPOSED amendment (`MURABAHA_AMENDMENT_PENDING`) and re-reads the
-   amount (`MURABAHA_AMOUNT_MOVED`), and an amendment's approval takes the same lock, so the two never interleave.
-   A re-send of an undelivered order re-runs every one of these preconditions; a refusal sends nothing, is audited
-   (`COMMODITY_RESEND_REFUSED`) and names the cancel.
+   amount (`MURABAHA_AMOUNT_MOVED`), and an amendment's approval and reject take the same lock before they read the
+   amendment, so a purchase and an amendment decision never interleave.
+   A re-send of an undelivered order re-runs the Murabaha classification, the decision of record, the Sharia approval
+   and the completed CAD checklist; a refusal sends nothing, is audited (`COMMODITY_RESEND_REFUSED`) and names the
+   cancel. It does not repeat the two amendment checks: while the trade is live no amendment of the facility is
+   proposed or approved (`MURABAHA_TRADE_EXISTS`).
 2. Confirmations (the same action).
 3. Sale (`commodity-murabaha-sell`, CREDIT_OPS / CAD_OPS; never the purchase's initiator or the RM of record): only after
    OWNERSHIP_TRANSFERRED stated at or before now, never on a frozen trade, under an APPROVED verdict, at the accepted

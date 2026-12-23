@@ -16,7 +16,9 @@ private gateway. decision-service boots with the BROKER egress list = 127.0.0.1 
     answer is evidence on its step; an answer arriving after a cancel is recorded, never applied; a replay is
     idempotent (also a copy in one answer); ownership with no purchase confirmation does not land, and listed first it
     lands after the purchase; a differing re-delivery, a confirmation at the wrong amount, an ownership for another
-    owner than the buyerId or of part of the quantity freeze the trade (recorded, not applied);
+    owner than the buyerId or of part of the quantity freeze the trade (recorded, not applied); the buyerId is the one
+    the order named, recorded with it: a re-send names it and an ownership to it lands after the broker record's buyerId
+    was edited;
   - a facility with a PROPOSED amendment is not bought on, and an amendment approved while a purchase is between its
     reads and its write (the test-only purchase pause) makes the purchase 409 MURABAHA_AMOUNT_MOVED;
   - the sale is refused before ownership, while the broker states ownership in the future, on a frozen trade, at a
@@ -86,6 +88,13 @@ def cancel(tid, reason="e2e: cancelled before ownership", actor=OPS):
 def trade(tid):
     st, t = g("GET", f"{BASE}/trades/{tid}", actor=SELLER)
     return t if st == 200 and isinstance(t, dict) else {}
+
+
+def stub_buyer():
+    """The buyerId the ACTIVE STUB broker record names now (config-service's read, the one decision-service makes)."""
+    st, recs = g("GET", "/config/api/masters/COMMODITY_BROKER", actor=None)
+    return next(((r.get("payload") or {}).get("buyerId") for r in (recs if isinstance(recs, list) else [])
+                 if r.get("recordKey") == "STUB"), None)
 
 
 def resend(tid, actor=OPS):
@@ -357,8 +366,18 @@ def run():
         st, b = sale(tid, early)
         check("[T2] ...still no sale without ownership", st == 409 and "MURABAHA_OWNERSHIP_NOT_CONFIRMED" in msg(b),
               f"{st} {msg(b)[:200]}")
+        # Review e-r2-2: the broker record's buyerId is edited (re-approved) while trade no. 2 is open. The broker confirms
+        # ownership to the buyer the ORDER named, and that is what Helix compares with: the confirmation still lands.
+        must(*broker("STUB", good_broker(stub.base, buyerId="BANK-ILLUSTRATIVE-2")), "STUB re-approved, another buyerId")
+        check("[T2] the STUB record now names buyerId BANK-ILLUSTRATIVE-2, edited while trade no. 2 is open",
+              stub_buyer() == "BANK-ILLUSTRATIVE-2", str(stub_buyer()))
         stub.set("normal")
         st, b = fetch(tid)
+        must(*broker("STUB", good_broker(stub.base)), "STUB buyerId restored")
+        check("[T2] an ownership naming the buyer the ORDER named lands although the record names another since "
+              "(review e-r2-2): LANDED, no CONFIRMATION_DIFFERS, the trade not frozen",
+              st == 200 and outcomes(b, "OWNERSHIP_TRANSFERRED") == ["LANDED"]
+              and "CONFIRMATION_DIFFERS" not in steps(tid) and b.get("status") == "OWNED", f"{st} {msg(b)[:400]}")
         own = next((s for s in trade(tid).get("steps") or [] if s.get("step") == "OWNERSHIP_TRANSFERRED"), {})
         check("[T2] ownership lands: OWNED, the step with the broker's stated time, the evidence document and its "
               "sha256, the ingestion key", st == 200 and b.get("status") == "OWNED" and own.get("brokerStatedAt")
@@ -552,10 +571,17 @@ def run():
         check("[T2] ...audited COMMODITY_EVIDENCE_QUARANTINED on the trade",
               len(trade_events(td1, "COMMODITY_EVIDENCE_QUARANTINED")) == 1, "")
         stub.set("normal")
+        # Review e-r2-2: a re-send is the same order, so it names the buyer the order named, not the record edited since.
+        must(*broker("STUB", good_broker(stub.base, buyerId="BANK-ILLUSTRATIVE-2")), "STUB re-approved, another buyerId")
         st, b = resend(td1)
+        resent = next((h for h in reversed(stub.hits()) if h["method"] == "POST"), {}).get("body") or {}
+        must(*broker("STUB", good_broker(stub.base)), "STUB buyerId restored")
         check("[T2] ...the re-send (same clientOrderId) is ACCEPTED on a clean answer, stored as evidence",
               st == 200 and b.get("status") == "ACCEPTED" and step_of(td1, "ORDER_ACCEPTED").get("evidenceDocumentId"),
               f"{st} {msg(b)[:300]}")
+        check("[T2] ...and it names the buyer the order named (BANK-ILLUSTRATIVE-1), not the record's buyerId edited "
+              "since the order (review e-r2-2)", resent.get("buyerId") == "BANK-ILLUSTRATIVE-1"
+              and resent.get("clientOrderId") == trade(td1).get("clientOrderId"), str(resent))
 
         print("\n-- [T2] confirmations out of order, partial or for another owner (review e-testhonesty-1, "
               "e-correctness-3) --")
@@ -611,6 +637,59 @@ def run():
               and "ORDER_ACCEPTED" not in steps(td3), f"cancel {st_c} {msg(b_c)[:200]}; {st} {msg(b)[:300]}; {na}")
         check("[T2] ...and audited COMMODITY_ORDER_ANSWER_NOT_APPLIED", td3 is not None
               and len(trade_events(td3, "COMMODITY_ORDER_ANSWER_NOT_APPLIED")) == 1, "")
+
+        def in_flight(mode, seen):
+            """Purchase on fd1 while the stub answers after 3 s as <mode>; cancel the trade while its order is in flight.
+            Returns (trade id, cancel status, cancel body, purchase status, purchase body)."""
+            stub.set(mode)
+            res = {}
+            worker = threading.Thread(target=lambda: res.update(res=purchase(dual, fd1)), daemon=True)
+            worker.start()
+            tid, until = None, time.time() + 20
+            while time.time() < until:
+                cand = trade_id_of(dual, fd1)
+                if cand is not None and cand not in seen and trade(cand).get("status") == "ORDERED":
+                    tid = cand
+                    break
+                time.sleep(0.1)
+            sc, bc = cancel(tid, reason=f"e2e: cancelled while the order was in flight ({mode})") if tid else (0, None)
+            worker.join(timeout=30)
+            stub.set("normal")
+            return (tid, sc, bc) + (res.get("res") or (0, None))
+
+        def no_resend_hint(m):
+            return "/resend" not in m and "re-send it" not in m
+
+        # Review e-r2-4: the caller of an order whose trade was cancelled in flight is never told to re-send it.
+        seen = {td1, td2, td3}
+        tdu, st_c, b_c, st, b = in_flight("delay+unstated", seen)
+        seen.add(tdu)
+        na = step_of(tdu, "ORDER_ANSWER_NOT_APPLIED") if tdu else {}
+        check("[T2] an answer Helix cannot use, arriving after a cancel, is recorded beside the trade and answered 409 "
+              "COMMODITY_ORDER_ANSWER_NOT_APPLIED naming the status the trade keeps (CANCELLED), never 'Nothing was "
+              "bought; re-send it' (review e-r2-4)", st_c == 200 and st == 409
+              and "COMMODITY_ORDER_ANSWER_NOT_APPLIED" in msg(b) and "stays CANCELLED" in msg(b)
+              and no_resend_hint(msg(b)) and trade(tdu).get("status") == "CANCELLED"
+              and "could not use" in str(na.get("detail")) and na.get("evidenceDocumentId")
+              and "SEND_FAILED" not in steps(tdu), f"cancel {st_c} {msg(b_c)[:200]}; {st} {msg(b)[:400]}; {na}")
+        tdq, st_c, b_c, st, b = in_flight("delay+eicar_order", seen)
+        seen.add(tdq)
+        na = step_of(tdq, "ORDER_ANSWER_NOT_APPLIED") if tdq else {}
+        check("[T2] ...a quarantined answer after a cancel likewise: 409 COMMODITY_ORDER_ANSWER_NOT_APPLIED naming the "
+              "quarantine and CANCELLED, not the generic quarantine refusal; the trade stays CANCELLED, nothing read",
+              st_c == 200 and st == 409 and "COMMODITY_ORDER_ANSWER_NOT_APPLIED" in msg(b)
+              and "quarantined" in msg(b) and "stays CANCELLED" in msg(b) and no_resend_hint(msg(b))
+              and trade(tdq).get("status") == "CANCELLED" and not trade(tdq).get("brokerOrderRef")
+              and na.get("evidenceDocumentId") and "SEND_FAILED" not in steps(tdq),
+              f"cancel {st_c} {msg(b_c)[:200]}; {st} {msg(b)[:400]}; {na}")
+        tdn, st_c, b_c, st, b = in_flight("delay+down", seen)
+        seen.add(tdn)
+        check("[T2] ...and no answer at all after a cancel is still the broker's 502, saying the trade became "
+              "CANCELLED and is not re-sent, with no re-send hint; nothing is recorded beside it", st_c == 200
+              and st == 502 and "COMMODITY_BROKER_UNAVAILABLE" in msg(b) and "became CANCELLED" in msg(b)
+              and no_resend_hint(msg(b)) and trade(tdn).get("status") == "CANCELLED"
+              and "ORDER_ANSWER_NOT_APPLIED" not in steps(tdn) and "SEND_FAILED" not in steps(tdn),
+              f"cancel {st_c} {msg(b_c)[:200]}; {st} {msg(b)[:400]}")
         stub.set("normal")
         st, b = purchase(dual, fd1)
         td4 = (b or {}).get("tradeId")
