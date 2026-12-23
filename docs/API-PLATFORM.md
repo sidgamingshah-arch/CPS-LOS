@@ -48,9 +48,10 @@ verified principal. Neither reads or changes a credential.
   passes 10 000). At 50 000 buckets a NEW principal is counted on its caller address's bucket instead, so inventing a
   fresh `X-Actor` per request (PERMISSIVE) neither grows the table without bound nor escapes the limit past that point.
   Under PERMISSIVE the limit is advisory; under ENFORCED it is per verified subject. Under `oidc` / `ldap` the gateway
-  strips the client `X-Actor` before this filter, so every caller is keyed on the socket address: behind one load
-  balancer, all users share one bucket per route. Until the limiter keys on the verified token there, raise the
-  limits for those modes or rely on the load balancer's own limiting.
+  strips the client `X-Actor` before this filter, so every caller is keyed on its address (`ClientAddress`, next
+  bullet). Without `helix.gateway.trusted-proxies` that is the socket peer: behind one load balancer, all users share
+  one bucket per route, so for that case only raise the limits for those modes or rely on the load balancer's own
+  limiting. With the balancer's subnets listed (the AWS reference lists them) it is each caller's own client address.
 - **A forwarded header is trusted only from a listed proxy, one hop** (Theme S, F3; gateway `ClientAddress`). By
   default (`helix.gateway.trusted-proxies` / `HELIX_GATEWAY_TRUSTED_PROXIES` empty) no forwarded header is trusted: an
   unauthenticated request (login, `/auth/mode`) is keyed on the socket address, and behind a load balancer every such
