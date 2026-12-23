@@ -19,16 +19,22 @@ public class ActorRbacCacheController {
 
     private final ActorDirectory directory;
     private final String serviceName;
+    private final com.helix.common.cache.ClusterCacheInvalidation bus;
 
     public ActorRbacCacheController(ActorDirectory directory,
-                                    @Value("${spring.application.name:unknown}") String serviceName) {
+                                    @Value("${spring.application.name:unknown}") String serviceName,
+                                    com.helix.common.cache.ClusterCacheInvalidation bus) {
         this.directory = directory;
         this.serviceName = serviceName;
+        this.bus = bus;
+        // A received notice runs the LOCAL invalidate only, never this endpoint (it is not re-published).
+        bus.register("rbac", directory::invalidate);
     }
 
     @PostMapping("/api/governance/rbac/cache/invalidate")
     public Map<String, Object> invalidate() {
         directory.invalidate();
+        bus.publish("rbac");
         return Map.of("invalidated", true, "service", serviceName);
     }
 

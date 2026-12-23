@@ -25,16 +25,21 @@ public class FacilityTypeCacheController {
 
     private final FacilityTypeResolver resolver;
     private final String serviceName;
+    private final com.helix.common.cache.ClusterCacheInvalidation bus;
 
     public FacilityTypeCacheController(FacilityTypeResolver resolver,
-                                       @Value("${spring.application.name:unknown}") String serviceName) {
+                                       @Value("${spring.application.name:unknown}") String serviceName,
+                                       com.helix.common.cache.ClusterCacheInvalidation bus) {
         this.resolver = resolver;
         this.serviceName = serviceName;
+        this.bus = bus;
+        bus.register("facility-types", resolver::invalidate);
     }
 
     @PostMapping("/api/facility-types/cache/invalidate")
     public Map<String, Object> invalidate() {
         resolver.invalidate();
+        bus.publish("facility-types");
         // The status is read AFTER the invalidate, so the response describes the vocabulary the
         // next lookup will actually use — which is the whole point of calling this.
         Map<String, Object> out = new LinkedHashMap<>();

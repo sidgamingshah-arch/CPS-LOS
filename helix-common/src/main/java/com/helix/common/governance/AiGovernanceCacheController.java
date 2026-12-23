@@ -23,16 +23,21 @@ public class AiGovernanceCacheController {
 
     private final AiGovernanceClient client;
     private final String serviceName;
+    private final com.helix.common.cache.ClusterCacheInvalidation bus;
 
     public AiGovernanceCacheController(AiGovernanceClient client,
-                                       @Value("${spring.application.name:unknown}") String serviceName) {
+                                       @Value("${spring.application.name:unknown}") String serviceName,
+                                       com.helix.common.cache.ClusterCacheInvalidation bus) {
         this.client = client;
         this.serviceName = serviceName;
+        this.bus = bus;
+        bus.register("ai-governance", client::invalidate);
     }
 
     @PostMapping("/api/governance/ai/cache/invalidate")
     public Map<String, Object> invalidate() {
         client.invalidate();
+        bus.publish("ai-governance");
         return Map.of("invalidated", true, "service", serviceName);
     }
 }
