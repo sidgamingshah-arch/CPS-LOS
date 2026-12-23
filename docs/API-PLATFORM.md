@@ -28,6 +28,21 @@ Two global filters of their own (`RequestSizeLimitFilter` order -90, `RateLimitF
 authentication filter (order -100), so an unauthenticated caller still gets 401 and the limits count against the
 verified principal. Neither reads or changes a credential.
 
+Before all of them, `PathNormalFormFilter` (a WebFilter at the highest precedence, so it runs before every handler mapping, the route lookup included,
+and before every global filter, in every posture) refuses with **400** `{"code":"PATH_NOT_NORMAL"}` and one plain sentence any
+raw path that is not in normal form: an empty segment, a `.` / `..` segment, a percent-encoded `/`, `\` or `.` at any depth
+(`%2F`, `%252F`, …), a backslash, or a `;` parameter on a module route. It applies on every module route and every route
+with a `-blocked` twin (as shipped `/config`, `/finextract`, `/aicam`, `/autoscoring`, read from the route table and logged
+at startup), because a literal `-blocked` predicate matches only the normal form while the module behind it decodes
+whatever it is sent (review 2026-12-23, `e2e_gateway_path_normal_form`). A route is a module route when its id ends
+`-module` (or contains `-module-`) or it strips `X-CPS-Roles`, and a blocked twin when its id ends `-blocked` or it
+answers a `SetStatus` itself; either signal is enough, and the gateway's `PathNormalFormScopeTest` fails the CI build on a
+shipped route that carries one without the other, or that forwards to an upstream other than the nine Java services
+without being a module route. Only routes bound from the gateway's configuration are read (nothing else ships a route). It is counted with route `none`. Other routes reach Java services:
+`StripPrefix` collapses an empty segment there and the service's own firewall refuses the encoded and dot spellings, so
+their existing answers are unchanged. The refusal is written before CORS processing, so a cross-origin browser sees it
+as a CORS failure rather than the sentence; no path the UI builds is ever refused.
+
 | Setting | Env | Shipped |
 |---|---|---|
 | `helix.gateway.limits.rate.enabled` | `HELIX_GATEWAY_LIMITS_RATE_ENABLED` | `true` |

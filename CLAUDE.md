@@ -416,7 +416,15 @@ aggregations, the CAP workflow, and emits the canonical outbound feeds to ERM / 
   allowlist (default loopback, any port; no credentials); a NEW request header the UI sends must be added to
   `allowedHeaders`. Only `/actuator/health`, `/actuator/health/**` and `/actuator/info` are open on the services.
   `docker-compose.yml` publishes only the gateway and the UI; `docker-compose.debug.yml` binds the services to
-  loopback.
+  loopback. In both postures `PathNormalFormFilter` (a WebFilter, before any route is chosen) refuses a raw path that is
+  not in normal form (an empty or dot segment, an encoded `/` `\` `.` at any depth, a backslash, a `;` on a module
+  route) with 400 `PATH_NOT_NORMAL` on every module route (id `-module`, or it strips `X-CPS-Roles`) and every route
+  with a `-blocked` twin (id `-blocked`, or a `SetStatus` route), read from the route table, because a literal
+  `-blocked` predicate matches only the normal form; a new block or module route carries both signals, and
+  a route to an upstream that is not one of the nine Java services must be a module route (`PathNormalFormScopeTest`
+  fails the CI build otherwise; the local `-DskipTests` build does not run it). The gateway's actuator never publishes the route-admin endpoint
+  (`management.endpoint.gateway.access: none`), and an unknown or blank `helix.security.mode` refuses to boot everywhere
+  (`SECURITY_MODE_UNKNOWN`, helix-auth `SecurityModes`; `e2e_gateway_path_normal_form`).
 - **"Is this a person?" is the principal KIND, not the name** (P0-3c). helix-common
   `ActorDirectory.principalKind` (config-service resolves the same rule in-process): the
   `system` / `engine` name rule, then the ACTOR_ROLE record's declared `payload.principalKind`, then the

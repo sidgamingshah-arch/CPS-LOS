@@ -1,0 +1,3 @@
+# Review 2026-12-23: an unknown or blank helix.security.mode refuses to boot (SECURITY_MODE_UNKNOWN; helix-auth SecurityModes)
+org.springframework.boot.env.EnvironmentPostProcessor=\
+com.helix.gateway.SecurityModeGuard
