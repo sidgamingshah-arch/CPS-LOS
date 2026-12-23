@@ -52,8 +52,12 @@ import java.util.concurrent.atomic.AtomicLong;
  *   <li>Repeats coalesce on the TRAILING edge: a notice for a cache applied less than {@code coalesce-ms} ago is
  *       applied once more when that window ends, never dropped — an invalidate always leads to a reload that started
  *       after it.</li>
- *   <li>On any connection loss it reconnects with backoff (WARN, never ERROR) and then invalidates EVERY registered
- *       cache, since notices sent while it was away are gone ({@code lastResyncAt}).</li>
+ *   <li>Every {@code probe-ms} (15 s) it sends {@code SELECT 1} on the listener connection, whose
+ *       {@code socketTimeout} is {@code probe-timeout-seconds} (10 s), so a peer that vanished without a reset is
+ *       noticed rather than polled forever.</li>
+ *   <li>After EVERY successful LISTEN, the first one included, it invalidates every registered cache once
+ *       ({@code lastResyncAt}): notices sent before it listened (during boot, or a failed first connect) are gone. On
+ *       any connection loss it reconnects with backoff (WARN, never ERROR) and resyncs the same way.</li>
  * </ul>
  */
 @Component
@@ -73,6 +77,8 @@ public class ClusterCacheInvalidation {
     private final long pollMs;
     private final long backoffMaxMs;
     private final long backoffInitialMs;
+    private final long probeMs;
+    private final long probeTimeoutSeconds;
     private final ObjectProvider<DataSource> dataSource;
 
     private final Map<String, Runnable> handlers = new ConcurrentSkipListMap<>();
@@ -96,7 +102,9 @@ public class ClusterCacheInvalidation {
                                     @Value("${helix.cache.invalidation.coalesce-ms:1000}") long coalesceMs,
                                     @Value("${helix.cache.invalidation.poll-ms:250}") long pollMs,
                                     @Value("${helix.cache.invalidation.reconnect-initial-ms:1000}") long backoffInitialMs,
-                                    @Value("${helix.cache.invalidation.reconnect-max-ms:30000}") long backoffMaxMs) {
+                                    @Value("${helix.cache.invalidation.reconnect-max-ms:30000}") long backoffMaxMs,
+                                    @Value("${helix.cache.invalidation.probe-ms:15000}") long probeMs,
+                                    @Value("${helix.cache.invalidation.probe-timeout-seconds:10}") long probeTimeoutSeconds) {
         String mode = bus == null ? "auto" : bus.strip().toLowerCase(Locale.ROOT);
         if (!mode.equals("auto") && !mode.equals("off")) {
             throw new IllegalStateException("CACHE_INVALIDATION_BUS_INVALID: helix.cache.invalidation.bus is '" + bus
@@ -112,6 +120,8 @@ public class ClusterCacheInvalidation {
         this.backoffInitialMs = Math.max(100, backoffInitialMs);
         this.backoffMaxMs = Math.max(this.backoffInitialMs, backoffMaxMs);
         this.dataSource = dataSource;
+        this.probeMs = Math.max(1000, probeMs);
+        this.probeTimeoutSeconds = Math.max(1, probeTimeoutSeconds);
     }
 
     /** Whether the bus carries anything on this instance (PostgreSQL and not {@code off}). */
@@ -198,8 +208,10 @@ public class ClusterCacheInvalidation {
                 Object pg = c.unwrap(iface);
                 Method get = iface.getMethod("getNotifications", int.class);
                 listening = true;
+                // Resync after EVERY successful LISTEN, the first included: notices sent before it (while this
+                // instance was booting and already serving, or while the first connect was failing) are gone.
+                resync();
                 if (connectedBefore) {
-                    resync();
                     log.info("Cache invalidation bus: {} listening again; every registered cache was dropped once "
                             + "(notices sent while it was away are lost).", service);
                 } else {
@@ -207,6 +219,7 @@ public class ClusterCacheInvalidation {
                 }
                 connectedBefore = true;
                 backoff = backoffInitialMs;
+                long nextProbe = System.currentTimeMillis() + probeMs;
                 while (!stopped) {
                     Object[] notes = (Object[]) get.invoke(pg, (int) pollMs);
                     if (notes != null) {
@@ -214,6 +227,14 @@ public class ClusterCacheInvalidation {
                     }
                     applyDeferred();
                     if (c.isClosed()) throw new java.sql.SQLException("the listener connection closed");
+                    if (System.currentTimeMillis() >= nextProbe) {
+                        // A read with a timeout never notices a peer that vanished without a reset; a round trip
+                        // does (bounded by the connection's socketTimeout), and its failure reconnects + resyncs.
+                        try (Statement s = c.createStatement()) {
+                            s.execute("SELECT 1");
+                        }
+                        nextProbe = System.currentTimeMillis() + probeMs;
+                    }
                 }
             } catch (Throwable e) {
                 listening = false;
@@ -242,6 +263,7 @@ public class ClusterCacheInvalidation {
         p.setProperty("ApplicationName", "helix-cache-bus:" + service);
         p.setProperty("tcpKeepAlive", "true");
         p.setProperty("connectTimeout", "5");
+        p.setProperty("socketTimeout", String.valueOf(Math.max(1, probeTimeoutSeconds)));
         Connection c = DriverManager.getConnection(url, p);
         c.setAutoCommit(true);
         return c;

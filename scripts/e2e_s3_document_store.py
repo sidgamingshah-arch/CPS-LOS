@@ -248,7 +248,9 @@ def main():
 
     # rotation inside the margin
     second_kid = stub.set_creds(expires_in=300 + 12, rotate=True)
-    time.sleep(max(0.0, 20.5 - (time.time() - t0)))
+    # Measured from the stub's own record of the first fetch (not from before the upload): the refresh boundary is
+    # that fetch + 20 s (Expiration truncated to whole seconds), so 20.5 s after it is always past the boundary.
+    time.sleep(max(0.0, 20.5 - (time.time() - stub.creds_fetches[0]["at"])))
     b3 = payload("task-3")
     st3, d3 = upload(task["base"], subj_t, b3)
     last_put = [r for r in stub.requests if r["method"] == "PUT"][-1]
@@ -269,6 +271,13 @@ def main():
             str(len(stub.creds_fetches)))
     R.check("the still-valid key signed it", last_put["accessKeyId"] == second_kid and last_put["verified"],
             last_put["accessKeyId"])
+    failed_at = stub.creds_fetches[-1]["at"]
+    st4b, _ = upload(task["base"], subj_t, payload("task-4b"))
+    R.check("inside the 10 s back-off the next upload makes NO fetch and is signed by the still-valid key",
+            st4b == 200 and len(stub.creds_fetches) == 3
+            and [r for r in stub.requests if r["method"] == "PUT"][-1]["accessKeyId"] == second_kid,
+            f"{st4b} fetches {len(stub.creds_fetches)}")
+    time.sleep(max(0.0, 10.5 - (time.time() - failed_at)))
 
     # expiry with the endpoint down
     stub.set_creds(outage=False, expires_in=5, rotate=True)

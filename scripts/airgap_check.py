@@ -238,6 +238,10 @@ def check_dms_credentials(env, internal, rep):
         rep.add("DMS_S3_CREDENTIALS", "FAIL", f"HELIX_DMS_S3_CREDENTIALS is '{mode}', neither static nor task-role",
                 "the service refuses to boot (S3_CREDENTIALS_UNKNOWN)")
         return
+    if (env.get("HELIX_DMS_S3_ACCESS_KEY") or "").strip() or (env.get("HELIX_DMS_S3_SECRET_KEY") or "").strip():
+        rep.add("DMS_S3_CREDENTIALS", "FAIL", "task-role credentials with a static key also set",
+                "the service refuses to boot (S3_CREDENTIALS_AMBIGUOUS): two credential sources are never mixed")
+        return
     rel = (env.get("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI") or "").strip()
     full = (env.get("AWS_CONTAINER_CREDENTIALS_FULL_URI") or "").strip()
     if rel:
@@ -248,7 +252,11 @@ def check_dms_credentials(env, internal, rep):
         return
     if full:
         h = host_of(full) or ""
-        ok = h == "169.254.170.2" or is_loopback(h) and h != "localhost"
+        p = urllib.parse.urlsplit(full) if "://" in full else None
+        literal = re.fullmatch(r"127\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})", h)
+        # The same closed rule as S3Credentials.allowedFullUriHost: literal addresses only, never a name.
+        ok = (p is not None and p.scheme.lower() in ("http", "https") and "@" not in (p.netloc or "")
+              and (h in ("169.254.170.2", "::1") or bool(literal and all(int(x) <= 255 for x in literal.groups()))))
         rep.add("DMS_S3_CREDENTIALS", "PASS" if ok else "FAIL",
                 f"the task role's credentials are read from {h or full}" if ok
                 else f"AWS_CONTAINER_CREDENTIALS_FULL_URI's host {h or full} is neither loopback nor 169.254.170.2",

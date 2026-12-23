@@ -151,6 +151,8 @@ public interface S3Credentials {
     final class TaskRole implements S3Credentials {
         private static final Logger log = LoggerFactory.getLogger(TaskRole.class);
         static final Duration REFRESH_MARGIN = Duration.ofMinutes(5);
+        /** After a failed refresh while the key is still valid, the next attempt waits this long (no per-call retry). */
+        static final Duration RETRY_BACKOFF = Duration.ofSeconds(10);
         static final String UNREADABLE = "The document store could not be reached: the task role's credentials could "
                 + "not be read";
 
@@ -165,6 +167,7 @@ public interface S3Credentials {
         private final Clock clock;
         private final ReentrantLock refresh = new ReentrantLock();
         private volatile Key cached;
+        private volatile Instant retryAfter;
         private volatile long fetches;
 
         TaskRole(URI endpoint, String authToken, String authTokenFile, Clock clock) {
@@ -188,19 +191,21 @@ public interface S3Credentials {
         public Key current() {
             Key k = cached;
             Instant now = clock.instant();
-            if (k != null && now.isBefore(k.expiration().minus(REFRESH_MARGIN))) return k;
+            if (usable(k, now)) return k;
             refresh.lock();
             try {
                 k = cached;
                 now = clock.instant();
-                if (k != null && now.isBefore(k.expiration().minus(REFRESH_MARGIN))) return k;
+                if (usable(k, now)) return k;
                 try {
                     Key fresh = fetch();
                     cached = fresh;
+                    retryAfter = null;
                     return fresh;
                 } catch (RuntimeException e) {
                     String why = e instanceof ApiException ae ? ae.getMessage() : UpstreamErrors.reason("the credentials endpoint", e);
                     if (k != null && now.isBefore(k.expiration())) {
+                        retryAfter = now.plus(RETRY_BACKOFF);
                         log.warn("DMS S3 task-role credentials refresh failed; the current key is still valid until {} "
                                 + "and stays in use ({})", k.expiration(), why);
                         return k;
@@ -210,6 +215,17 @@ public interface S3Credentials {
             } finally {
                 refresh.unlock();
             }
+        }
+
+        /**
+         * The cached key needs no fetch: outside the refresh margin, or (still valid) inside the back-off after a failed
+         * refresh, so callers never queue one failing fetch each behind the lock while a valid key is held.
+         */
+        private boolean usable(Key k, Instant now) {
+            if (k == null) return false;
+            if (now.isBefore(k.expiration().minus(REFRESH_MARGIN))) return true;
+            Instant r = retryAfter;
+            return r != null && now.isBefore(r) && now.isBefore(k.expiration());
         }
 
         @SuppressWarnings("unchecked")

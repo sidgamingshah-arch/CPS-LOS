@@ -1135,6 +1135,20 @@ def check_template(t, compose, start_period):
             continue
         for problem in guard_problems(t, dfile):
             t.f("S7", f"docker/{dfile}", 0, f"{k}: {problem}")
+    stores = {k: (_module_cmd(t, d)[2] or [None] * 4)[3] for k, d in MODULE_DOCKERFILES.items()}
+    for n, td in tds:
+        txt = td.attrs.get("container_definitions", Attr("", "", 0, td.file)).expr
+        mounts = re.findall(r'containerPath\s*=\s*"([^"]*)"', txt)
+        if len(set(stores.values())) != 1 or mounts != [next(iter(stores.values()))]:
+            t.f("S7", td.file, td.line, f"the module task mounts its store at {mounts}, the guard locks "
+                                        f"{sorted(set(map(str, stores.values())))}: they must be the one path")
+    for k, v in mods.items():
+        st = stores.get(k)
+        for name, val in (v.get("environment") or {}).items():
+            if re.search(r"(_DIR|_DB|_ROOT|_PATH|_DATABASE_URL|_LOG|_STORE)$", name):
+                path = re.sub(r"^sqlite:///", "", str(val))
+                if not st or not (path == st or path.startswith(st.rstrip("/") + "/")):
+                    t.f("S7", "deploy/aws/services.json", 0, f"{k}: {name}={val} is outside the guarded store {st}")
     for n, td in tds:
         txt = td.attrs.get("container_definitions", Attr("", "", 0, td.file)).expr
         if re.search(r"\b(entryPoint|command)\s*=", re.sub(r"healthCheck\s*=\s*\{[^}]*\}", "", txt)):
@@ -1150,14 +1164,19 @@ def check_template(t, compose, start_period):
                 t.f("S8", st.file, st.line, f"aws_iam_policy_document.{n}: actions must be a literal list")
                 continue
             for a in acts:
-                if a == "*" or a.endswith(":*"):
-                    t.f("S8", st.file, st.line, f"aws_iam_policy_document.{n}: action {a!r} (no wildcard action)")
+                if "*" in a or "?" in a:
+                    t.f("S8", st.file, st.line, f"aws_iam_policy_document.{n}: action {a!r} (no wildcard action, "
+                                                "partial ones included)")
             if res is not None and '"*"' in res.expr:
                 if acts != ["ecr:GetAuthorizationToken"] and acts != ["sts:AssumeRole"]:
                     t.f("S8", st.file, st.line, f"aws_iam_policy_document.{n}: a \"*\" resource is allowed only for "
                                                 "ecr:GetAuthorizationToken (the API requires it)")
-            if any(a.startswith("s3:") for a in acts) and (res is None or "/${each.key}/*" not in res.expr):
-                t.f("S8", st.file, st.line, f"aws_iam_policy_document.{n}: S3 only on <bucket>/<service>/*")
+            if any(a.startswith("s3:") for a in acts) and (
+                    res is None or not re.fullmatch(r'\[\s*"\$\{aws_s3_bucket\.\w+\.arn\}/\$\{each\.key\}/\*"\s*\]',
+                                                    res.expr.strip())
+                    or not set(acts) <= {"s3:GetObject", "s3:PutObject"}):
+                t.f("S8", st.file, st.line, f"aws_iam_policy_document.{n}: S3 only GetObject / PutObject, and only the "
+                                            "one resource <bucket>/<service>/*")
             if any(a.startswith("kms:") for a in acts) and not any(
                     literal(c.attrs.get("variable", Attr("", '""', 0, "")).expr) == "kms:ViaService"
                     for c in st.children("condition")):
@@ -1167,12 +1186,34 @@ def check_template(t, compose, start_period):
         ptxt = (b.attrs.get("policy") or Attr("", "", 0, "")).expr
         if not ptxt.strip().startswith("jsonencode("):
             continue
-        for sm in re.finditer(r"\{\s*Sid\s*=\s*\"([^\"]+)\"(.*?)\n\s*\}", ptxt, re.S):
+        stmts = list(re.finditer(r"\{\s*Sid\s*=\s*\"([^\"]+)\"(.*?)\n\s*\}", ptxt, re.S))
+        if not stmts or len(stmts) != len(re.findall(r"\bEffect\s*=", ptxt)):
+            t.f("S8", b.file, b.line, f"{b.labels[0]}.{b.labels[1]}: every policy statement must carry a Sid (so the "
+                                      "lint can read each one)")
+        for sm in stmts:
             body = sm.group(2)
-            if re.search(r'Effect\s*=\s*"Allow"', body) and re.search(r'Action\s*=\s*"(\*|[a-z0-9]+:\*)"', body):
-                if sm.group(1) != "AccountAdministers":
-                    t.f("S8", b.file, b.line, f"statement {sm.group(1)}: a wildcard Allow action (only the key "
-                                              "policy's AccountAdministers, AWS's default key policy, may)")
+            if not re.search(r'Effect\s*=\s*"Allow"', body):
+                continue
+            am = re.search(r'Action\s*=\s*(\[[^\]]*\]|"[^"]*")', body)
+            actions = re.findall(r'"([^"]*)"', am.group(1)) if am else []
+            if not am or re.search(r'\bNotAction\b|\bNotResource\b|\bNotPrincipal\b', body):
+                t.f("S8", b.file, b.line, f"statement {sm.group(1)}: an Allow names its Action literally (no NotAction / "
+                                          "NotResource / NotPrincipal)")
+                continue
+            wild = [a for a in actions if "*" in a or "?" in a]
+            if wild and not (sm.group(1) == "AccountAdministers" and actions == ["kms:*"]
+                             and b.labels[0] == "aws_kms_key"):
+                t.f("S8", b.file, b.line, f"statement {sm.group(1)}: a wildcard Allow action {wild} (only the key "
+                                          "policy's AccountAdministers kms:*, AWS's default key policy, may)")
+    for n, b in t.res.get("aws_iam_role", []):
+        if "managed_policy_arns" in b.attrs or b.children("inline_policy") or "inline_policy" in b.attrs:
+            t.f("S8", b.file, b.line, f"aws_iam_role.{n}: no managed_policy_arns or inline_policy on the role (only "
+                                      "aws_iam_role_policy from a checked policy document)")
+    for n, b in t.res.get("aws_iam_role_policy", []):
+        pol = (b.attrs.get("policy") or Attr("", "", 0, "")).expr.strip()
+        if not (re.fullmatch(r"data\.aws_iam_policy_document\.\w+(\[each\.key\])?\.json", pol)
+                or pol.startswith("jsonencode(")):
+            t.f("S8", b.file, b.line, f"aws_iam_role_policy.{n}: the policy must be a checked policy document")
     for rt in ("aws_iam_policy", "aws_iam_role_policy_attachment", "aws_iam_policy_attachment", "aws_iam_user"):
         for n, b in t.res.get(rt, []):
             t.f("S8", b.file, b.line, f"{rt}: only inline least-privilege role policies")
@@ -1313,6 +1354,19 @@ PLANTS = {
 }
 
 
+EXTRA_PLANTS = [
+    ("S8", "managed policy on a role", _sub("deploy/aws/iam.tf", 'resource "aws_iam_role" "task" {\n',
+                                            'resource "aws_iam_role" "task" {\n  managed_policy_arns = ["arn:aws:iam::aws:policy/AdministratorAccess"]\n')),
+    ("S8", "partial wildcard action", _sub("deploy/aws/iam.tf", '["s3:GetObject", "s3:PutObject"]', '["s3:Get*", "s3:PutObject"]')),
+    ("S8", "wider S3 resource beside the prefix", _sub("deploy/aws/iam.tf", 'resources = ["${aws_s3_bucket.dms.arn}/${each.key}/*"]',
+                                                       'resources = ["${aws_s3_bucket.dms.arn}/${each.key}/*", "${aws_s3_bucket.dms.arn}/*"]')),
+    ("S8", "list-form wildcard in a jsonencode Allow", _sub("deploy/aws/efs.tf", '["elasticfilesystem:ClientMount", "elasticfilesystem:ClientWrite"]',
+                                                            '["elasticfilesystem:*"]')),
+    ("S7", "EFS mounted away from the guarded store", _sub("deploy/aws/ecs.tf", 'containerPath = "/data"', 'containerPath = "/srv"')),
+    ("S7", "a module data directory outside the store", _cat(lambda s: s["aicam"]["environment"].update({"CAM_DATA_DIR": "/var/cam"}))),
+]
+
+
 def selftest():
     copy_paths = ["deploy/aws", "scripts/run-all.sh", "docker-compose.yml",
                   "gateway-service/src/main/resources/application.yml", "docker/Dockerfile.finextract",
@@ -1363,7 +1417,19 @@ def selftest():
         ok = got == {cid}
         fails += 0 if ok else 1
         print(f"  {'PASS' if ok else 'FAIL'}  plant {cid} fails exactly {cid}" + ("" if ok else f" (got {sorted(got)})"))
-    total = len(CHECK_IDS) + 1
+    for cid, what, plant in EXTRA_PLANTS:
+        tmp = fresh()
+        try:
+            plant(tmp)
+            got = {f[2] for f in lint(tmp)}
+        except Exception as e:
+            got = {f"error: {e}"}
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+        ok = got == {cid}
+        fails += 0 if ok else 1
+        print(f"  {'PASS' if ok else 'FAIL'}  plant {cid} ({what}) fails exactly {cid}" + ("" if ok else f" (got {sorted(got)})"))
+    total = len(CHECK_IDS) + 1 + len(EXTRA_PLANTS)
     print(f"check_deploy_templates selftest: {total - fails} passed, {fails} failed")
     return 0 if fails == 0 else 1
 

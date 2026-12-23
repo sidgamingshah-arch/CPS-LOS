@@ -107,6 +107,8 @@ try:
     b_env = stack._env("decision")
     b_env["SERVER_PORT"] = str(b_port)
     b_env["HELIX_CACHE_INVALIDATION_RECONNECT_INITIAL_MS"] = "6000"
+    b_env["HELIX_CACHE_INVALIDATION_PROBE_MS"] = "2000"
+    b_env["HELIX_CACHE_INVALIDATION_PROBE_TIMEOUT_SECONDS"] = "3"
     b_log = os.path.join(stack.log_dir, "decision-b.log")
     jar = os.path.join(H.ROOT, "decision-service", "target", "decision-service.jar")
     with open(b_log, "w") as lf:
@@ -124,6 +126,10 @@ try:
         check(f"{name}: cacheInvalidation mode LISTEN_NOTIFY, listening", bool(s) and s.get("mode") == "LISTEN_NOTIFY"
               and s.get("listening") is True, str(s))
         check(f"{name}: the five caches are registered", bool(s) and sorted(s.get("caches") or []) == CACHES, str(s))
+    for name, base in (("A", A), ("B", B)):
+        s = bus(base) or {}
+        check(f"{name}: the first LISTEN resynced every cache once (lastResyncAt set, applied >= 1 each)",
+              s.get("lastResyncAt") is not None and all((s.get("applied") or {}).get(c, 0) >= 1 for c in CACHES), str(s))
     b_pids = bus_pids(pg) - a_pids
     check("each instance holds ONE dedicated listener connection named helix-cache-bus:decision-service",
           len(a_pids) == 1 and len(b_pids) == 1, f"A {a_pids} B {b_pids}")
@@ -192,6 +198,22 @@ try:
           and back["reconnects"] > rc0 and back.get("lastResyncAt") not in (None, resync0), str(back))
     check("after the resync B is fresh for the second probe", roles(B, probe2) == ["CREDIT_OPS"], str(roles(B, probe2)))
     check("B holds one listener connection again", len(bus_pids(pg) - a_pids) == 1, str(bus_pids(pg)))
+
+    section("5b. a peer that vanishes WITHOUT a reset (the backend frozen with SIGSTOP) is noticed by the probe")
+    b_pid = next(iter(bus_pids(pg) - a_pids))
+    probed = wait_for(lambda: any(r[0] == "SELECT 1" for r in pg.rows(
+        f"select query from pg_stat_activity where pid = {b_pid}")), timeout=10)
+    check("B's listener sends its periodic round trip (SELECT 1)", bool(probed))
+    rc1 = bus(B)["reconnects"]
+    os.kill(int(b_pid), 19)  # SIGSTOP: the socket stays open, nothing answers, no reset is sent
+    try:
+        lost = wait_for(lambda: bus(B)["reconnects"] > rc1, timeout=20)
+        check("B notices the silent peer and counts a reconnect (probe 2 s, socket timeout 3 s)", bool(lost), str(bus(B)))
+    finally:
+        os.kill(int(b_pid), 18)  # SIGCONT, then end the frozen backend
+        pg.rows(f"select pg_terminate_backend({b_pid})")
+    back2 = wait_for(lambda: bus(B)["listening"] and len(bus_pids(pg) - a_pids - {b_pid}) == 1, timeout=30)
+    check("B listens again on a new connection", bool(back2), str(bus(B)))
 
     section("6. no ERROR line in either decision log")
     for name, path in (("A", os.path.join(stack.log_dir, "decision.log")), ("B", b_log)):
