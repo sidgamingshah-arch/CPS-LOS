@@ -18,6 +18,12 @@ It answers the `helix.cbs.delivery/1` post per Idempotency-Key with a `helix.cbs
   SLOW:<ms>    sleeps before answering ACK (longer than the endpoint's timeout)
   EICAR        200 whose body is the EICAR test string (the DMS integrity scan quarantines it)
   OVERSIZED    200 whose body is larger than the outbox's answer bound
+  GARBLED      200 whose body is not JSON at all (an HTML error page)
+  BADSTATUS    200 {status MAYBE} echoing the key (a status outside the vocabulary)
+  NOCOUNTS     200 {status ACK} echoing the key, with no record counts
+  SLOWRECV:<ms> sleeps, then answers RECEIVED (an ASYNC receipt that is slow to come back)
+
+The request is recorded BEFORE any sleep, so a caller can see a post that is still waiting for its answer.
 
 Control (JSON):
   POST /_mode      {"default": "<MODE>", "byKey": {"<idempotency key>": "<MODE>"}, "byFeed": {"LIMIT_SANCTION": "<MODE>"},
@@ -186,6 +192,18 @@ class CbsStub:
                         return None
                 if mode == "EICAR":
                     return self._send(200, EICAR.encode(), ctype="text/plain")
+                if mode == "GARBLED":
+                    return self._send(200, b"<html><body>502 Bad Gateway (upstream)</body></html>", ctype="text/html")
+                if mode == "BADSTATUS":
+                    return self._json(200, {"status": "MAYBE", "cbsReference": ref, "idempotencyKey": key})
+                if mode == "NOCOUNTS":
+                    return self._json(200, {"status": "ACK", "cbsReference": ref, "idempotencyKey": key})
+                if mode.startswith("SLOWRECV:"):
+                    time.sleep(int(mode.split(":", 1)[1]) / 1000.0)
+                    try:
+                        return self._json(200, {"status": "RECEIVED", "cbsReference": ref, "idempotencyKey": key})
+                    except Exception:
+                        return None
                 if mode == "OVERSIZED":
                     big = json.dumps({"status": "ACK", "idempotencyKey": key, "recordsAccepted": count,
                                       "recordsRejected": 0, "padding": "x" * 400_000}).encode()
