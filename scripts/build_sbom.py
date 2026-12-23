@@ -56,12 +56,48 @@ def frontend_bom(lock_path=None):
         if p.get("resolved"):
             c["externalReferences"] = [{"type": "distribution", "url": p["resolved"]}]
         comps.append(c)
+    comps.extend(font_components())
     return {"bomFormat": "CycloneDX", "specVersion": "1.5", "version": 1,
             "metadata": {"component": {"type": "application", "name": root.get("name") or lock.get("name"),
                                        "version": root.get("version") or lock.get("version")},
                          "tools": [{"name": "scripts/build_sbom.py", "version": "1"}],
                          "properties": [{"name": "source", "value": "frontend/package-lock.json"}]},
             "components": comps}
+
+
+FONTS_MANIFEST = os.path.join(ROOT, "frontend", "src", "assets", "fonts", "fonts-manifest.json")
+
+
+def font_components(manifest_path=None):
+    """Theme O week 4: every bundled font file is a CycloneDX `file` component, from fonts-manifest.json (the list
+    airgap_check FONTS already verifies): its name, its sha256, its licence by name, its source, and a version only
+    where the manifest states one (NOT STATED is left out, never guessed). A font is not an npm package, so it has no
+    purl."""
+    path = manifest_path or FONTS_MANIFEST
+    if not os.path.exists(path):
+        return []
+    m = json.load(open(path, encoding="utf-8"))
+    out = []
+    for f in sorted(m.get("files") or [], key=lambda x: x.get("file") or ""):
+        name = f.get("file")
+        if not name:
+            continue
+        c = {"type": "file", "bom-ref": f"file:frontend/src/assets/fonts/{name}", "name": name}
+        ver = f.get("version")
+        if ver and ver != "NOT STATED":
+            c["version"] = ver
+        if f.get("sha256"):
+            c["hashes"] = [{"alg": "SHA-256", "content": f["sha256"]}]
+        if f.get("licence"):
+            c["licenses"] = [{"license": {"name": f["licence"]}}]
+        if f.get("source"):
+            c["externalReferences"] = [{"type": "website", "url": f["source"]}]
+        props = [{"name": k, "value": str(f[k])} for k in ("family", "weight", "style", "subset", "licenceFile")
+                 if f.get(k) is not None]
+        if props:
+            c["properties"] = props
+        out.append(c)
+    return out
 
 
 def maven_bom(online):

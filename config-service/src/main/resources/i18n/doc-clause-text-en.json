@@ -1,0 +1,363 @@
+{
+ "_about": "Theme O (BDB week 4, lane c): the shipped English clause text of customer-facing documents, seeded once by DocumentLanguageSeeder as DOC_CLAUSE_TEXT records en:<clauseKey>. Byte-identical to the text DocGenService rendered in Java before week 4 (scripts/fixtures/docgen_golden_en.json). Placeholders and the processing order: docs/ARABIC-RTL.md.",
+ "records": {
+  "sanction_summary": {
+   "language": "en",
+   "clauseKey": "sanction_summary",
+   "variants": [
+    {
+     "requires": [],
+     "body": "Helix Bank is pleased to advise the sanction of credit facilities to **{{borrower}}** aggregating {{currency}} {{amount}}, on the terms set out below and subject to the conditions of sanction. Rating assigned: **{{grade}}**. This letter, once accepted, together with the executed facility documentation, constitutes the agreement between the Borrower and the Lender in respect of the facilities and supersedes all prior term sheets and indicative offers."
+    }
+   ]
+  },
+  "approved_facilities": {
+   "language": "en",
+   "clauseKey": "approved_facilities",
+   "variants": [
+    {
+     "requires": [
+      "facilities"
+     ],
+     "body": "{{facilitiesTable}}"
+    },
+    {
+     "requires": [],
+     "body": "Facility: {{currency}} {{amount}} for a tenor of {{tenorMonths}} months."
+    }
+   ],
+   "labels": {
+    "facility": "Facility",
+    "type": "Type",
+    "amount": "Amount",
+    "tenor": "Tenor (months)",
+    "rate": "Indicative rate"
+   }
+  },
+  "pricing_terms": {
+   "language": "en",
+   "clauseKey": "pricing_terms",
+   "variants": [
+    {
+     "requires": [
+      "rate",
+      "raroc"
+     ],
+     "body": "Indicative all-in rate: **{{rate}} per annum** (risk-adjusted return {{raroc}}), reset in line with the applicable benchmark. Interest is computed on the daily outstanding on an actual/365 basis and is payable monthly in arrears. Rate resets take effect on each benchmark reset date; the Lender's schedule of charges governs processing, commitment, documentation and other fees."
+    },
+    {
+     "requires": [
+      "rate"
+     ],
+     "body": "Indicative all-in rate: **{{rate}} per annum**, reset in line with the applicable benchmark. Interest is computed on the daily outstanding on an actual/365 basis and is payable monthly in arrears. Rate resets take effect on each benchmark reset date; the Lender's schedule of charges governs processing, commitment, documentation and other fees."
+    },
+    {
+     "requires": [],
+     "body": "Pricing shall be as advised by the Lender in accordance with its schedule of charges. Interest is computed on the daily outstanding on an actual/365 basis and is payable monthly in arrears. Rate resets take effect on each benchmark reset date; the Lender's schedule of charges governs processing, commitment, documentation and other fees."
+    }
+   ]
+  },
+  "conditions_precedent": {
+   "language": "en",
+   "clauseKey": "conditions_precedent",
+   "variants": [
+    {
+     "requires": [
+      "conditions"
+     ],
+     "body": "The following conditions must be satisfied prior to drawdown:{{conditionsList}}"
+    },
+    {
+     "requires": [],
+     "body": "The facilities are sanctioned subject to the Lender's standard conditions precedent to drawdown."
+    }
+   ]
+  },
+  "conditions_general": {
+   "language": "en",
+   "clauseKey": "conditions_general",
+   "variants": [
+    {
+     "requires": [],
+     "body": "The Borrower shall comply with the Lender's general covenants and reporting obligations, maintain the agreed security, and furnish periodic financials and compliance certificates throughout the currency of the facilities. The Borrower shall utilise the facilities solely for the sanctioned purpose, permit inspection of the charged assets and books of account, and promptly notify the Lender of any event that could constitute an event of default or a material adverse change."
+    }
+   ]
+  },
+  "validity": {
+   "language": "en",
+   "clauseKey": "validity",
+   "variants": [
+    {
+     "requires": [],
+     "body": "This sanction is valid for 90 days from the date of this letter, within which the facility documentation must be executed and the conditions precedent satisfied, failing which the sanction shall lapse unless extended in writing by the Lender. The Lender reserves the right to review, modify or withdraw the sanction on the occurrence of any material adverse change in the Borrower's financial position or the security prior to first drawdown."
+    }
+   ]
+  },
+  "acceptance": {
+   "language": "en",
+   "clauseKey": "acceptance",
+   "variants": [
+    {
+     "requires": [],
+     "body": "Kindly signify acceptance of this sanction by returning a countersigned copy of this letter together with the board resolution authorising acceptance of the facilities. Acceptance shall be unconditional; any qualification or counter-proposal shall be treated as a fresh request and shall not bind the Lender until re-sanctioned."
+    }
+   ]
+  },
+  "security_summary": {
+   "language": "en",
+   "clauseKey": "security_summary",
+   "variants": [
+    {
+     "requires": [],
+     "body": "The facilities shall be secured by the security described in the facility documentation, including the charge(s) over the assets offered as collateral, duly registered with the applicable registries (ROC / CERSAI, or the relevant registry in {{jurisdiction}}), together with the guarantee(s), if any, of the named guarantors. All security shall rank in favour of the Lender and shall be perfected prior to first drawdown."
+    }
+   ]
+  },
+  "covenants_summary": {
+   "language": "en",
+   "clauseKey": "covenants_summary",
+   "variants": [
+    {
+     "requires": [],
+     "body": "The facilities are subject to the affirmative, negative, information and financial covenants set out in the credit decision of even date, including the financial covenants tested at the agreed frequency. Breach of a covenant, uncured within the applicable cure period, entitles the Lender to exercise its rights under the events-of-default provisions."
+    }
+   ]
+  },
+  "insurance_summary": {
+   "language": "en",
+   "clauseKey": "insurance_summary",
+   "variants": [
+    {
+     "requires": [],
+     "body": "The Borrower shall keep the charged assets comprehensively insured for their full reinstatement value against all usual risks, with the Lender named as loss payee / mortgagee, and shall assign the policies to the Lender and produce evidence of renewal on each due date."
+    }
+   ]
+  },
+  "fees_summary": {
+   "language": "en",
+   "clauseKey": "fees_summary",
+   "variants": [
+    {
+     "requires": [],
+     "body": "Processing, commitment, documentation and other fees are payable per the Lender's schedule of charges as intimated separately, together with all applicable stamp duty, registration charges and taxes, which shall be borne by the Borrower."
+    }
+   ]
+  },
+  "definitions": {
+   "language": "en",
+   "clauseKey": "definitions",
+   "variants": [
+    {
+     "requires": [],
+     "body": "In this Agreement, '**{{borrower}}**' means the Borrower, '**Facility**' means the credit facility of {{currency}} {{amount}} described herein, and '**Lender**' means Helix Bank. '**Business Day**' means a day on which banks are open for general business in the jurisdiction of the Lender's head office; '**Security**' means the security created or to be created under the Security Documents; and '**Event of Default**' has the meaning given in the events-of-default clause. References to a party include its permitted successors and assigns."
+    }
+   ]
+  },
+  "facility": {
+   "language": "en",
+   "clauseKey": "facility",
+   "variants": [
+    {
+     "requires": [],
+     "body": "The Lender hereby agrees to make available to the Borrower a credit facility in the amount of {{currency}} {{amount}} for a tenor of {{tenorMonths}} months, on the terms and subject to the conditions of this Agreement. The Facility shall be availed in one or more drawdowns during the availability period and shall be repaid in accordance with the agreed repayment schedule; amounts repaid on a term facility may not be redrawn unless expressly agreed in writing."
+    }
+   ]
+  },
+  "drawdown": {
+   "language": "en",
+   "clauseKey": "drawdown",
+   "variants": [
+    {
+     "requires": [],
+     "body": "Each drawdown shall be made by an irrevocable drawdown request delivered to the Lender not less than two Business Days before the proposed drawdown date, specifying the amount and the value date. A drawdown is subject to the satisfaction (or waiver in writing) of all conditions precedent, the accuracy of the representations and warranties on the drawdown date, and no Event of Default having occurred and being continuing. The proceeds shall be applied solely towards the sanctioned purpose."
+    }
+   ]
+  },
+  "interest": {
+   "language": "en",
+   "clauseKey": "interest",
+   "variants": [
+    {
+     "requires": [
+      "rate"
+     ],
+     "body": "Interest shall accrue at {{rate}} per annum and shall be payable monthly in arrears. Interest is calculated on the daily outstanding balance on an actual/365-day basis. Where the rate is linked to a benchmark, it shall be reset on each reset date by reference to the then-prevailing benchmark plus the agreed spread."
+    },
+    {
+     "requires": [],
+     "body": "Interest shall accrue at the rate determined by the Lender from time to time and shall be payable monthly in arrears. Interest is calculated on the daily outstanding balance on an actual/365-day basis. Where the rate is linked to a benchmark, it shall be reset on each reset date by reference to the then-prevailing benchmark plus the agreed spread."
+    }
+   ]
+  },
+  "default_interest": {
+   "language": "en",
+   "clauseKey": "default_interest",
+   "variants": [
+    {
+     "requires": [],
+     "body": "Without prejudice to the Lender's other rights, default interest at 2.00% per annum above the applicable rate shall accrue on any amount not paid when due, from the due date until actual payment, and shall be compounded at monthly rests. The levy of default interest shall not be construed as a waiver of any Event of Default arising from the non-payment."
+    }
+   ]
+  },
+  "security_and_perfection": {
+   "language": "en",
+   "clauseKey": "security_and_perfection",
+   "variants": [
+    {
+     "requires": [],
+     "body": "As continuing security for the facilities the Borrower shall create and perfect, prior to first drawdown, a first-ranking charge over the assets described in the Security Documents, duly registered with the Registrar of Companies (Form CHG-1) and CERSAI where applicable, or with the relevant registry in {{jurisdiction}}. The Borrower shall not create or permit any further charge, lien or encumbrance over the secured assets without the Lender's prior written consent."
+    }
+   ]
+  },
+  "financial_covenants": {
+   "language": "en",
+   "clauseKey": "financial_covenants",
+   "variants": [
+    {
+     "requires": [],
+     "body": "The Borrower shall maintain, and test at the agreed frequency, the financial covenants specified in the credit decision of even date (including, without limitation, the debt-service coverage, leverage and current-ratio covenants). Compliance shall be certified in each compliance certificate; the Lender may recompute any covenant from the Borrower's audited or management financials, and its computation shall prevail in the event of a discrepancy."
+    }
+   ]
+  },
+  "information_covenants": {
+   "language": "en",
+   "clauseKey": "information_covenants",
+   "variants": [
+    {
+     "requires": [],
+     "body": "The Borrower shall furnish to the Lender: audited financial statements within 180 days of each financial year-end; management accounts and a covenant compliance certificate at the agreed frequency; the annual business plan; and such other information as the Lender may reasonably require. The Borrower shall promptly notify the Lender of any litigation, regulatory action or event that is or may become material to its ability to perform its obligations."
+    }
+   ]
+  },
+  "covenants": {
+   "language": "en",
+   "clauseKey": "covenants",
+   "variants": [
+    {
+     "requires": [],
+     "body": "The Borrower shall observe and perform the affirmative, negative and financial covenants set out in the credit decision dated of even date, including (without limitation) maintaining the financial covenants tested at quarterly frequency. The Borrower shall preserve its corporate existence and material authorisations, comply with all applicable laws, and refrain from any change of control, merger, material disposal or dividend that breaches the negative covenants without the Lender's prior written consent."
+    }
+   ]
+  },
+  "prepayment": {
+   "language": "en",
+   "clauseKey": "prepayment",
+   "variants": [
+    {
+     "requires": [],
+     "body": "The Borrower may prepay the Facility in whole or in part on giving not less than seven Business Days' prior written notice, together with accrued interest and any applicable prepayment premium and break costs. Amounts prepaid on a term facility may not be redrawn. The Lender may require mandatory prepayment on the occurrence of specified events, including a change of control or a material asset disposal."
+    }
+   ]
+  },
+  "fees_and_charges": {
+   "language": "en",
+   "clauseKey": "fees_and_charges",
+   "variants": [
+    {
+     "requires": [],
+     "body": "The Borrower shall pay the processing, commitment, documentation, agency and other fees set out in the Lender's schedule of charges, together with all stamp duty, registration and other charges and all applicable taxes. All payments shall be made free and clear of, and without deduction for, any taxes save as required by law, in which case the Borrower shall gross up the payment."
+    }
+   ]
+  },
+  "events_of_default": {
+   "language": "en",
+   "clauseKey": "events_of_default",
+   "variants": [
+    {
+     "requires": [],
+     "body": "An Event of Default shall occur upon non-payment of any amount when due, breach of any covenant uncured beyond the cure period, insolvency, cross-default, or material adverse change. On an Event of Default the Lender may declare the Facility immediately due and payable. Further Events of Default include a misrepresentation, the invalidity or unenforceability of any Security Document, the levy of distress or attachment on the secured assets, and the cessation or material change of the Borrower's business."
+    }
+   ]
+  },
+  "cross_default": {
+   "language": "en",
+   "clauseKey": "cross_default",
+   "variants": [
+    {
+     "requires": [],
+     "body": "An Event of Default shall be deemed to occur if any financial indebtedness of the Borrower or any guarantor is not paid when due (after any applicable grace period) or becomes, or becomes capable of being declared, due and payable prior to its stated maturity by reason of an event of default (howsoever described), or any commitment for such indebtedness is cancelled or suspended by a creditor by reason of a default."
+    }
+   ]
+  },
+  "representations": {
+   "language": "en",
+   "clauseKey": "representations",
+   "variants": [
+    {
+     "requires": [],
+     "body": "The Borrower represents and warrants that it is duly incorporated, has full power to enter into this Agreement, that the obligations herein are legal, valid, binding and enforceable, and that the rating assigned to it is '**{{grade}}**' on the Lender's scale. The Borrower further represents that its most recent financial statements fairly present its financial position, that no Event of Default is continuing, and that no litigation is pending or threatened that could have a material adverse effect."
+    }
+   ]
+  },
+  "indemnity": {
+   "language": "en",
+   "clauseKey": "indemnity",
+   "variants": [
+    {
+     "requires": [],
+     "body": "The Borrower shall indemnify the Lender on demand against any loss, cost, claim, liability or expense (including legal fees) incurred by the Lender as a consequence of the occurrence of any Event of Default, any drawdown not made by reason of the Borrower's default, any funding break cost, or the enforcement or preservation of the Lender's rights under the facility documentation."
+    }
+   ]
+  },
+  "force_majeure": {
+   "language": "en",
+   "clauseKey": "force_majeure",
+   "variants": [
+    {
+     "requires": [],
+     "body": "Neither party shall be liable for any failure or delay in performing its obligations (other than a payment obligation) to the extent caused by an event beyond its reasonable control, provided that it notifies the other party and uses reasonable endeavours to mitigate the effect. A payment obligation is never excused by force majeure."
+    }
+   ]
+  },
+  "confidentiality": {
+   "language": "en",
+   "clauseKey": "confidentiality",
+   "variants": [
+    {
+     "requires": [],
+     "body": "Each party shall keep confidential all non-public information received from the other in connection with the facilities and shall not disclose it save to its officers, advisers, regulators and permitted assignees on a need-to-know basis, or as required by law or by a court or regulator of competent jurisdiction."
+    }
+   ]
+  },
+  "set_off": {
+   "language": "en",
+   "clauseKey": "set_off",
+   "variants": [
+    {
+     "requires": [],
+     "body": "The Lender may, without prior notice, combine or consolidate all or any of the Borrower's accounts and set off any matured obligation owed by the Borrower against any obligation of the Lender to the Borrower, applying for that purpose any applicable rate of exchange. The Lender shall notify the Borrower promptly after any exercise of this right."
+    }
+   ]
+  },
+  "assignment": {
+   "language": "en",
+   "clauseKey": "assignment",
+   "variants": [
+    {
+     "requires": [],
+     "body": "The Borrower shall not assign or transfer any of its rights or obligations under the facility documentation without the Lender's prior written consent. The Lender may assign, transfer or novate any of its rights and obligations, or grant a participation, to any bank, financial institution or other person, and may disclose to a prospective assignee such information as is reasonably required."
+    }
+   ]
+  },
+  "governing_law_jurisdiction": {
+   "language": "en",
+   "clauseKey": "governing_law_jurisdiction",
+   "variants": [
+    {
+     "requires": [],
+     "body": "This Agreement and any non-contractual obligations arising out of or in connection with it are governed by the laws of {{jurisdiction}}. The parties submit to the exclusive jurisdiction of the courts at the Lender's head office, save that the Lender may bring proceedings in any other court of competent jurisdiction to enforce its security."
+    }
+   ]
+  },
+  "governing_law": {
+   "language": "en",
+   "clauseKey": "governing_law",
+   "variants": [
+    {
+     "requires": [],
+     "body": "This Agreement shall be governed by and construed in accordance with the laws of {{jurisdiction}}, and the parties submit to the exclusive jurisdiction of the courts at the Lender's head office."
+    }
+   ]
+  }
+ }
+}

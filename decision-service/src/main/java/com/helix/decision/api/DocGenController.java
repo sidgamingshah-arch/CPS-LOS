@@ -76,7 +76,7 @@ public class DocGenController {
     public GeneratedDocument editClause(@PathVariable Long id, @PathVariable String clauseRef,
                                         @RequestBody EditClauseRequest req,
                                         @RequestHeader(value = "X-Actor", defaultValue = "cad.officer") String actor) {
-        return docs.editClause(id, clauseRef, req.text(), actor);
+        return docs.editClause(id, clauseRef, req.text(), req.language(), req.title(), actor);
     }
 
     /**

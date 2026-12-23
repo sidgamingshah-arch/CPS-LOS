@@ -10,12 +10,20 @@ public final class DocGenDtos {
     public record GenerateRequest(String templateKey, Map<String, Object> variables) {
     }
 
-    /** Add a clause from TNC_MASTER (or a custom inline clause). */
+    /**
+     * Add a clause from TNC_MASTER (or a custom inline clause). Theme O: on a bilingual document a custom clause may carry
+     * its second-language counterpart, {@code customTexts: {<lang>: {title, text}}}; it never reaches a model.
+     */
     public record AddClauseRequest(String clauseRef, String tncRecordKey, String customTitle, String customText,
-                                   Integer position) {
+                                   Integer position, Map<String, Object> customTexts) {
     }
 
-    public record EditClauseRequest(String text) {
+    /**
+     * Edit a clause's text. Theme O: {@code language} absent edits the English text (and marks a bilingual document's
+     * counterpart stale); a second language the document carries edits that column ({@code title} optional, required
+     * when the clause has no counterpart yet).
+     */
+    public record EditClauseRequest(String text, String language, String title) {
     }
 
     public record ConfirmRequest(String comment) {

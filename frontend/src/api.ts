@@ -2369,6 +2369,17 @@ export const preferences = {
   setLanguage: (language: string, actor: string) => call<any>("/config/api/preferences/me", "PUT", { language }, actor),
 };
 
+// ---- Theme O week 4: the default-language switch (config-service /api/languages/default-switch; maker ≠ checker) ----
+export const languageDefault = {
+  list: () => call<any>("/config/api/languages/default-switch", "GET"),
+  request: (to: string, reason: string, actor: string) =>
+    call<any>("/config/api/languages/default-switch", "POST", { to, reason }, actor),
+  approve: (id: number, actor: string, comment?: string) =>
+    call<any>(`/config/api/languages/default-switch/${id}/approve`, "POST", comment ? { comment } : {}, actor),
+  reject: (id: number, comment: string, actor: string) =>
+    call<any>(`/config/api/languages/default-switch/${id}/reject`, "POST", { comment }, actor),
+};
+
 // ---- copilot ----
 export const copilot = {
   ask: (body: any, actor: string) => call<any>("/copilot/api/copilot/ask", "POST", body, actor),

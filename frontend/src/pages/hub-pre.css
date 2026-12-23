@@ -21,7 +21,7 @@
 .hub-ns { font-weight: 600; color: var(--muted); }
 
 /* Verbatim lists (deviations, conditions, risks, preconditions). */
-.hub-quote-list { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
+.hub-quote-list { margin: 0; padding-inline-start: 18px; display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
 .hub-quote-list > li { overflow-wrap: anywhere; min-width: 0; }
 .hub-check { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; }
 .hub-links { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }

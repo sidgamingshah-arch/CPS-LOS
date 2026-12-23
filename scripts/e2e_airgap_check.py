@@ -11,12 +11,14 @@ G2 — the on-prem / air-gapped kit, STACK-FREE (no service is started, nothing 
   3. the AI-BOM lists every capability (E3's doc-translation / document-qa included) with its human gate, models by
      LABEL only — no cassette header's model identifier appears anywhere in it — every prompt site with a hash, the
      prompt-normaliser version the code declares, each cassette's provenance;
-  4. the frontend SBOM is CycloneDX 1.5 built from package-lock.json (every versioned package, a purl each);
+  4. the frontend SBOM is CycloneDX 1.5 built from package-lock.json (every versioned package, a purl each) plus
+     one file component per bundled font (fonts-manifest.json: sha256, licence, a version only where stated);
   5. the Maven reactor manages the CycloneDX plugin and never binds it to a phase (an offline build does not need it);
      the committed sbom/ files parse;
   6. docs/DEPLOYMENT-AIR-GAPPED.md states the posture table, the local model behind the boundary, GPU sizing with its
      assumptions, the offline build, the SBOM / AI-BOM and the self-check.
 """
+import hashlib
 import json
 import os
 import re
@@ -208,11 +210,31 @@ def main():
     fe = build_sbom.frontend_bom()
     lock = json.load(open(os.path.join(ROOT, "frontend", "package-lock.json")))
     versioned = [p for k, p in (lock.get("packages") or {}).items() if k and p.get("version")]
-    check("CycloneDX 1.5 from package-lock.json: one component per versioned package, each with a purl",
-          fe["bomFormat"] == "CycloneDX" and fe["specVersion"] == "1.5" and len(fe["components"]) == len(versioned)
-          and all(c["purl"].startswith("pkg:npm/") for c in fe["components"]), f"{len(fe['components'])} vs {len(versioned)}")
+    libs = [c for c in fe["components"] if c["type"] == "library"]
+    check("CycloneDX 1.5 from package-lock.json: one library component per versioned package, each with a purl",
+          fe["bomFormat"] == "CycloneDX" and fe["specVersion"] == "1.5" and len(libs) == len(versioned)
+          and all(c["purl"].startswith("pkg:npm/") for c in libs), f"{len(libs)} vs {len(versioned)}")
     check("...react is in it as a required (runtime) dependency", any(c["name"] == "react" and c["scope"] == "required"
-          for c in fe["components"]), "")
+          for c in libs), "")
+    # Theme O week 4: every bundled font is a `file` component carrying the manifest's sha256 and licence.
+    fman = json.load(open(build_sbom.FONTS_MANIFEST, encoding="utf-8"))
+    ffiles = {f["file"]: f for f in fman.get("files") or []}
+    fcomps = {c["name"]: c for c in fe["components"] if c["type"] == "file"}
+    check("...every bundled font (fonts-manifest.json) is a file component, and nothing else is",
+          set(fcomps) == set(ffiles) and len(fcomps) > 0
+          and len(fe["components"]) == len(libs) + len(fcomps), f"{sorted(set(ffiles) ^ set(fcomps))}")
+    on_disk = {}
+    for n in ffiles:
+        fp = os.path.join(os.path.dirname(build_sbom.FONTS_MANIFEST), n)
+        on_disk[n] = hashlib.sha256(open(fp, "rb").read()).hexdigest() if os.path.exists(fp) else None
+    check("...each with the file's own sha256 (recomputed from the bytes) and its licence by name, and no purl",
+          all(c.get("hashes") == [{"alg": "SHA-256", "content": on_disk[n]}]
+              and c.get("licenses") == [{"license": {"name": ffiles[n]["licence"]}}] and "purl" not in c
+              for n, c in fcomps.items()), "")
+    check("...a version only where the manifest states one (NOT STATED is left out, never guessed)",
+          all(("version" in c) == (ffiles[n].get("version") not in (None, "NOT STATED")) for n, c in fcomps.items()), "")
+    planted = build_sbom.font_components(os.path.join(ROOT, "no-such-manifest.json"))
+    check("...a missing manifest yields no font components (never an invented one)", planted == [], str(planted))
 
     print("\n-- 5. the Maven SBOM plugin and the committed BOMs --")
     pom = open(os.path.join(ROOT, "pom.xml")).read()

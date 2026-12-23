@@ -14,8 +14,8 @@
 .s2d-head, .s2d-chips { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 6px; min-width: 0; }
 .s2d-text { color: var(--body); min-width: 0; overflow-wrap: anywhere; }
 .s2d-src { min-width: 0; overflow-wrap: anywhere; }
-.s2d-gates { padding-left: 16px; }
-.s2d .badge.status-chip { white-space: normal; overflow-wrap: anywhere; text-align: left; }
+.s2d-gates { padding-inline-start: 16px; }
+.s2d .badge.status-chip { white-space: normal; overflow-wrap: anywhere; text-align: start; }
 
 /* ---- Obligations: what the sanction left to monitor ---- */
 .obl { display: flex; flex-direction: column; gap: 10px; min-width: 0; }

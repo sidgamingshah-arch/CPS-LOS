@@ -1,6 +1,7 @@
 package com.helix.decision.service;
 
 import com.helix.common.audit.AuditService;
+import com.helix.common.lang.ShippedLanguage;
 import com.helix.common.llm.LlmClient;
 import com.helix.common.llm.LlmRequest;
 import com.helix.common.llm.LlmResult;
@@ -157,6 +158,10 @@ public class DocGenService {
         try { rs = upstream.riskSummary(reference); } catch (Exception e) { rs = null; }
         MasterRecordDto template = findTemplate(templateKey);
         if (template == null) throw ApiException.notFound("No DOC_TEMPLATE_MASTER: " + templateKey);
+        // Theme O (week 4): the document's second language, if any (null = English only, the shipped state: nothing
+        // else is read), and the governed clause text, both strict — an outage is a 502 and nothing is saved.
+        DocLanguage docLang = documentLanguage(reference, template.recordKey());
+        ClauseTexts texts = ClauseTexts.of(upstream.mastersStrict(ClauseTexts.MASTER));
 
         Map<String, Object> vars = new LinkedHashMap<>();
         if (variables != null) vars.putAll(variables);
@@ -197,10 +202,47 @@ public class DocGenService {
         List<String> order = new ArrayList<>();
         Map<String, Object> clauses = new LinkedHashMap<>();
         for (String key : clauseKeys) {
-            String body = renderTemplateClause(key, vars);
+            String body = renderTemplateClause(texts, key, vars);
             order.add(key);
             // Template clauses are system-authored trusted HTML (see renderTemplateClause).
-            clauses.put(key, clauseRow(humanise(key), body, sourceLabel, true));
+            String enTitle = texts.title(ShippedLanguage.CODE, key);
+            clauses.put(key, clauseRow(enTitle != null ? enTitle : humanise(key), body, sourceLabel, true));
+        }
+        // Theme O: the second language's text for every template clause, or — when any clause lacks ACTIVE text in it —
+        // an English-only document that says so. A column never mixes languages.
+        List<String> languages = null;
+        String languageNote = null;
+        List<String> missingClauses = new ArrayList<>();
+        if (docLang != null) {
+            Map<String, Map<String, Object>> second = new LinkedHashMap<>();
+            for (String key : clauseKeys) {
+                String arBody = texts.render(docLang.code(), key, vars, values);
+                String arTitle = texts.title(docLang.code(), key);
+                if (arBody == null || arTitle == null) { missingClauses.add(key); continue; }
+                Map<String, Object> t = new LinkedHashMap<>();
+                t.put("title", arTitle);
+                t.put("body", arBody);
+                t.put("source", sourceLabel);
+                t.put("trustedHtml", true);
+                t.put("stale", false);
+                second.put(key, t);
+            }
+            if (missingClauses.isEmpty()) {
+                languages = List.of(ShippedLanguage.CODE, docLang.code());
+                for (Map.Entry<String, Map<String, Object>> e : second.entrySet()) {
+                    @SuppressWarnings("unchecked")
+                    Map<String, Object> row = (Map<String, Object>) clauses.get(e.getKey());
+                    Map<String, Object> byLang = new LinkedHashMap<>();
+                    byLang.put(docLang.code(), e.getValue());
+                    row.put("texts", byLang);
+                }
+                Map<String, Object> docTexts = new LinkedHashMap<>(docLang.labels());
+                docTexts.put("title", docLang.title());
+                vars.put(DOCUMENT_TEXTS, new LinkedHashMap<>(Map.of(docLang.code(), docTexts)));
+            } else {
+                languageNote = ("Not bilingual: no active %s text for %s — the document is in English only")
+                        .formatted(docLang.code(), com.helix.common.web.HumanText.list(missingClauses));
+            }
         }
         // Pre-populated schedules append AFTER the template clauses; a clauseRef the template
         // already defines is left alone (the template wins on its own ground).
@@ -226,14 +268,26 @@ public class DocGenService {
         d.setStatus("DRAFT");
         d.setAdvisory(true);
         d.setGeneratedBy(actor);
+        if (languages != null) d.setLanguages(languages);
+        if (languageNote != null) d.setLanguageNote(languageNote);
         d.setHtml(renderHtml(d));
         GeneratedDocument saved = docs.save(d);
+        if (languageNote != null) {
+            Map<String, Object> fb = new LinkedHashMap<>();
+            fb.put("templateKey", templateKey);
+            fb.put("language", docLang.code());
+            fb.put("missingClauses", missingClauses);
+            fb.put("documentId", saved.getId());
+            audit.engine("DOCUMENT_LANGUAGE_FALLBACK", "Application", reference,
+                    "%s generated in English only: %s".formatted(d.getTitle(), languageNote), fb);
+        }
 
         Map<String, Object> detail = new LinkedHashMap<>();
         detail.put("templateKey", templateKey);
         detail.put("clauses", order.size());
         detail.put("advisory", true);
         if (variant != null) detail.put("variant", String.valueOf(variant.get("id")));
+        if (languages != null) detail.put("languages", languages);
         // ATTRIBUTION: generation calls NO model, ever. Every clause body comes from
         // renderTemplateClause over the DOC_TEMPLATE_MASTER payload with deterministic variable
         // substitution, and the pre-populated schedules carry the DataPack's own figures; there is
@@ -332,6 +386,9 @@ public class DocGenService {
         if (d.getClauses().containsKey(clauseRef)) {
             throw ApiException.conflict("Clause '" + clauseRef + "' already present");
         }
+        // Theme O: a custom clause's second-language counterpart, checked before any model call.
+        boolean fromTnc = req.tncRecordKey() != null && !req.tncRecordKey().isBlank();
+        Map<String, Object> customSecond = customSecondText(d, req, fromTnc);
         String title;
         String text;
         String source;
@@ -366,6 +423,26 @@ public class DocGenService {
         }
         Map<String, Object> row = clauseRow(title, text, source);
         row.put("addedBy", actor);
+        if (bilingual(d)) {
+            String lang = secondLanguage(d);
+            Map<String, Object> second = null;
+            if (fromTnc) {
+                Map<String, Object> tnc = findTnc(req.tncRecordKey()).payload();
+                if (tnc.get("texts") instanceof Map<?, ?> tt && tt.get(lang) instanceof Map<?, ?> tl) {
+                    second = secondText(String.valueOf(tl.get("title")), String.valueOf(tl.get("body")), source);
+                }
+            } else if (customSecond != null) {
+                second = secondText(String.valueOf(customSecond.get("title")), String.valueOf(customSecond.get("text")),
+                        "custom:" + actor);
+                // A model polished the English: the counterpart no longer says what the English says.
+                if (llmDrafted) second.put("stale", true);
+            }
+            if (second != null) {
+                Map<String, Object> byLang = new LinkedHashMap<>();
+                byLang.put(lang, second);
+                row.put("texts", byLang);
+            }
+        }
         // The run's own observation, persisted on the row so the RENDERED body and the print/PDF
         // chip can follow it instead of asserting AI unconditionally. Only set when a model really
         // answered on THIS run; absent otherwise, so an un-polished clause reads as what it is.
@@ -446,10 +523,58 @@ public class DocGenService {
     @Transactional
     @SuppressWarnings("unchecked")
     public GeneratedDocument editClause(Long docId, String clauseRef, String text, String actor) {
+        return editClause(docId, clauseRef, text, null, null, actor);
+    }
+
+    /**
+     * Theme O: {@code language} null edits the English text (today's path) and marks a bilingual document's counterpart
+     * stale; a second language the document carries edits that column (free text, escaped at render) and clears its
+     * stale flag. A language on an English-only document, or one it does not carry, is 400.
+     */
+    @Transactional
+    @SuppressWarnings("unchecked")
+    public GeneratedDocument editClause(Long docId, String clauseRef, String text, String language, String title,
+                                        String actor) {
         keyedLock.lock("generated-document", docId);   // G1: a clause edit never lands on a document confirmed meanwhile
         GeneratedDocument d = mutable(docId);
         Map<String, Object> row = (Map<String, Object>) d.getClauses().get(clauseRef);
         if (row == null) throw ApiException.notFound("No clause '" + clauseRef + "' on document");
+        if (language != null) {
+            String lang = language.strip().toLowerCase(java.util.Locale.ROOT);
+            if (!bilingual(d)) {
+                throw ApiException.badRequest("Document " + docId + " is in English only: omit language to edit its text");
+            }
+            if (!d.getLanguages().contains(lang) || ShippedLanguage.is(lang)) {
+                throw ApiException.badRequest("Document " + docId + " carries no '" + language + "' text to edit (its"
+                        + " second language is " + secondLanguage(d) + "; omit language to edit the English)");
+            }
+            if (isSchedule(row)) {
+                throw ApiException.badRequest("Clause '" + clauseRef + "' is a pre-populated schedule: it is English only");
+            }
+            if (text == null || text.isBlank()) throw ApiException.badRequest("text is required");
+            Map<String, Object> cur = textIn(row, lang);
+            String newTitle = title != null && !title.isBlank() ? title.strip()
+                    : cur == null ? null : String.valueOf(cur.get("title"));
+            if (newTitle == null) {
+                throw ApiException.badRequest("Clause '" + clauseRef + "' has no " + lang + " text yet: give its title too");
+            }
+            Map<String, Object> next = secondText(newTitle, text,
+                    String.valueOf(cur == null ? row.getOrDefault("source", "template") : cur.get("source")) + " · edited");
+            next.put("editedBy", actor);
+            Map<String, Object> byLang = row.get("texts") instanceof Map<?, ?> m
+                    ? new LinkedHashMap<>((Map<String, Object>) m) : new LinkedHashMap<>();
+            byLang.put(lang, next);
+            row.put("texts", byLang);
+            d.setHtml(renderHtml(d));
+            GeneratedDocument saved = docs.save(d);
+            audit.human(actor, "DOCUMENT_CLAUSE_EDITED", "GeneratedDocument", String.valueOf(docId),
+                    "Edited clause '" + clauseRef + "' (" + lang + ")", Map.of("clauseRef", clauseRef, "language", lang));
+            return saved;
+        }
+        if (bilingual(d)) {
+            Map<String, Object> cur = textIn(row, secondLanguage(d));
+            if (cur != null) cur.put("stale", true);
+        }
         row.put("text", text);
         row.put("editedBy", actor);
         // Edited text is human free text — never trust it as raw HTML (escape at render).
@@ -485,6 +610,12 @@ public class DocGenService {
         if (actor.equalsIgnoreCase(d.getGeneratedBy())) {
             throw ApiException.forbiddenAutonomy(
                     "Confirmer '" + actor + "' cannot confirm a document they generated — maker must differ from checker");
+        }
+        List<String> incomplete = incompleteClauses(d);
+        if (!incomplete.isEmpty()) {
+            throw ApiException.conflict("BILINGUAL_TEXT_INCOMPLETE: the " + secondLanguage(d) + " text of "
+                    + com.helix.common.web.HumanText.list(incomplete) + " is missing or no longer matches the English"
+                    + " (marked to review) — edit it in that language, then confirm");
         }
         d.setStatus("CONFIRMED");
         d.setConfirmedBy(actor);
@@ -613,6 +744,46 @@ public class DocGenService {
 
     // --------------------------------------------------- helpers
 
+    /**
+     * Theme O: the second-language counterpart a custom clause request carries ({@code customTexts.<lang>: {title,
+     * text}}), validated: only on a bilingual document, only for a custom clause, only its second language.
+     */
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> customSecondText(GeneratedDocument d, AddClauseRequest req, boolean fromTnc) {
+        Map<String, Object> ct = req.customTexts();
+        if (ct == null || ct.isEmpty()) return null;
+        if (!bilingual(d)) {
+            throw ApiException.badRequest("customTexts is only for a bilingual document; document " + d.getId()
+                    + " is in English only");
+        }
+        if (fromTnc) {
+            throw ApiException.badRequest("customTexts is for a custom clause: a TNC_MASTER clause takes its texts from"
+                    + " the record");
+        }
+        String lang = secondLanguage(d);
+        for (String k : ct.keySet()) {
+            if (!k.equalsIgnoreCase(lang)) {
+                throw ApiException.badRequest("customTexts names '" + k + "'; this document's second language is " + lang);
+            }
+        }
+        Object v = ct.get(lang) != null ? ct.get(lang) : ct.values().iterator().next();
+        if (!(v instanceof Map<?, ?> m) || !(m.get("title") instanceof String t) || t.isBlank()
+                || !(m.get("text") instanceof String x) || x.isBlank()) {
+            throw ApiException.badRequest("customTexts." + lang + " must be {title, text}");
+        }
+        return (Map<String, Object>) m;
+    }
+
+    private static Map<String, Object> secondText(String title, String body, String source) {
+        Map<String, Object> t = new LinkedHashMap<>();
+        t.put("title", title);
+        t.put("body", body);
+        t.put("source", source);
+        t.put("trustedHtml", false);
+        t.put("stale", false);
+        return t;
+    }
+
     private GeneratedDocument mutable(Long id) {
         GeneratedDocument d = get(id);
         if (!"DRAFT".equals(d.getStatus())) {
@@ -716,217 +887,78 @@ public class DocGenService {
         return row;
     }
 
-    /** Clause boilerplate, grounded with vars — placeholder for an LLM template engine. */
-    @SuppressWarnings("unchecked")
-    private String renderTemplateClause(String key, Map<String, Object> vars) {
-        // These clauses are TRUSTED HTML (system-authored markup), so every value woven into them is
-        // HTML-escaped here: the borrower is the counterparty's legal name (typed at onboarding, or prefilled
-        // from the borrower's own KYC document), and a caller may supply any variable in the generate request.
-        // Unescaped, a name such as "Acme <img src=x onerror=...>" ran as script in the print / PDF window,
-        // which is a blob page in the app's own origin and could read the signed-in user's token.
-        Object amount = vars.getOrDefault("amount", 0);
-        Object ccyRaw = vars.getOrDefault("currency", "INR");
-        Object tenorRaw = vars.getOrDefault("tenorMonths", 0);
-        String ccy = h(ccyRaw);
-        String tenor = h(tenorRaw);
-        String borrower = h(vars.getOrDefault("borrower", "the Borrower"));
-        String grade = h(vars.getOrDefault("grade", "—"));
-        Object rate = vars.getOrDefault("rate", null);
-        Object raroc = vars.getOrDefault("raroc", null);
-        String jur = h(vars.getOrDefault("jurisdiction", "India"));
-        return switch (key.toLowerCase()) {
-            case "sanction_summary" -> "Helix Bank is pleased to advise the sanction of credit facilities to " +
-                    "<b>" + borrower + "</b> aggregating " + ccy + " " + fmt(amount) + ", on the terms set out below " +
-                    "and subject to the conditions of sanction. Rating assigned: <b>" + grade + "</b>. " +
-                    "This letter, once accepted, together with the executed facility documentation, constitutes the " +
-                    "agreement between the Borrower and the Lender in respect of the facilities and supersedes all " +
-                    "prior term sheets and indicative offers.";
-            case "approved_facilities" -> renderFacilitiesTable(vars, ccyRaw, amount, tenorRaw);
-            case "pricing_terms" -> (rate == null
-                    ? "Pricing shall be as advised by the Lender in accordance with its schedule of charges."
-                    : "Indicative all-in rate: <b>" + percent(rate) + " per annum</b>" +
-                    (raroc == null ? "" : " (risk-adjusted return " + percent(raroc) + ")") +
-                    ", reset in line with the applicable benchmark.") +
-                    " Interest is computed on the daily outstanding on an actual/365 basis and is payable monthly in " +
-                    "arrears. Rate resets take effect on each benchmark reset date; the Lender's schedule of charges " +
-                    "governs processing, commitment, documentation and other fees.";
-            case "conditions_precedent" -> renderConditions(vars);
-            case "conditions_general" -> "The Borrower shall comply with the Lender's general covenants and " +
-                    "reporting obligations, maintain the agreed security, and furnish periodic financials and " +
-                    "compliance certificates throughout the currency of the facilities. The Borrower shall utilise " +
-                    "the facilities solely for the sanctioned purpose, permit inspection of the charged assets and " +
-                    "books of account, and promptly notify the Lender of any event that could constitute an event of " +
-                    "default or a material adverse change.";
-            case "validity" -> "This sanction is valid for 90 days from the date of this letter, within which the " +
-                    "facility documentation must be executed and the conditions precedent satisfied, failing which " +
-                    "the sanction shall lapse unless extended in writing by the Lender. The Lender reserves the right " +
-                    "to review, modify or withdraw the sanction on the occurrence of any material adverse change in " +
-                    "the Borrower's financial position or the security prior to first drawdown.";
-            case "acceptance" -> "Kindly signify acceptance of this sanction by returning a countersigned copy of " +
-                    "this letter together with the board resolution authorising acceptance of the facilities. " +
-                    "Acceptance shall be unconditional; any qualification or counter-proposal shall be treated as a " +
-                    "fresh request and shall not bind the Lender until re-sanctioned.";
-            case "security_summary" -> "The facilities shall be secured by the security described in the facility " +
-                    "documentation, including the charge(s) over the assets offered as collateral, duly registered " +
-                    "with the applicable registries (ROC / CERSAI, or the relevant registry in " + jur + "), together " +
-                    "with the guarantee(s), if any, of the named guarantors. All security shall rank in favour of the " +
-                    "Lender and shall be perfected prior to first drawdown.";
-            case "covenants_summary" -> "The facilities are subject to the affirmative, negative, information and " +
-                    "financial covenants set out in the credit decision of even date, including the financial " +
-                    "covenants tested at the agreed frequency. Breach of a covenant, uncured within the applicable " +
-                    "cure period, entitles the Lender to exercise its rights under the events-of-default provisions.";
-            case "insurance_summary" -> "The Borrower shall keep the charged assets comprehensively insured for their " +
-                    "full reinstatement value against all usual risks, with the Lender named as loss payee / mortgagee, " +
-                    "and shall assign the policies to the Lender and produce evidence of renewal on each due date.";
-            case "fees_summary" -> "Processing, commitment, documentation and other fees are payable per the Lender's " +
-                    "schedule of charges as intimated separately, together with all applicable stamp duty, " +
-                    "registration charges and taxes, which shall be borne by the Borrower.";
-            case "definitions" -> "In this Agreement, '<b>" + borrower + "</b>' means the Borrower, " +
-                    "'<b>Facility</b>' means the credit facility of " + ccy + " " + fmt(amount) +
-                    " described herein, and '<b>Lender</b>' means Helix Bank. '<b>Business Day</b>' means a day on " +
-                    "which banks are open for general business in the jurisdiction of the Lender's head office; " +
-                    "'<b>Security</b>' means the security created or to be created under the Security Documents; and " +
-                    "'<b>Event of Default</b>' has the meaning given in the events-of-default clause. References to a " +
-                    "party include its permitted successors and assigns.";
-            case "facility" -> "The Lender hereby agrees to make available to the Borrower a credit facility " +
-                    "in the amount of " + ccy + " " + fmt(amount) + " for a tenor of " + tenor + " months, " +
-                    "on the terms and subject to the conditions of this Agreement. The Facility shall be availed in " +
-                    "one or more drawdowns during the availability period and shall be repaid in accordance with the " +
-                    "agreed repayment schedule; amounts repaid on a term facility may not be redrawn unless expressly " +
-                    "agreed in writing.";
-            case "drawdown" -> "Each drawdown shall be made by an irrevocable drawdown request delivered to the Lender " +
-                    "not less than two Business Days before the proposed drawdown date, specifying the amount and the " +
-                    "value date. A drawdown is subject to the satisfaction (or waiver in writing) of all conditions " +
-                    "precedent, the accuracy of the representations and warranties on the drawdown date, and no Event " +
-                    "of Default having occurred and being continuing. The proceeds shall be applied solely towards the " +
-                    "sanctioned purpose.";
-            case "interest" -> (rate == null
-                    ? "Interest shall accrue at the rate determined by the Lender from time to time and shall be payable monthly in arrears."
-                    : "Interest shall accrue at " + percent(rate) + " per annum and shall be payable monthly in arrears.") +
-                    " Interest is calculated on the daily outstanding balance on an actual/365-day basis. Where the " +
-                    "rate is linked to a benchmark, it shall be reset on each reset date by reference to the then-" +
-                    "prevailing benchmark plus the agreed spread.";
-            case "default_interest" -> "Without prejudice to the Lender's other rights, default interest at 2.00% per " +
-                    "annum above the applicable rate shall accrue on any amount not paid when due, from the due date " +
-                    "until actual payment, and shall be compounded at monthly rests. The levy of default interest " +
-                    "shall not be construed as a waiver of any Event of Default arising from the non-payment.";
-            case "security_and_perfection" -> "As continuing security for the facilities the Borrower shall create and " +
-                    "perfect, prior to first drawdown, a first-ranking charge over the assets described in the Security " +
-                    "Documents, duly registered with the Registrar of Companies (Form CHG-1) and CERSAI where " +
-                    "applicable, or with the relevant registry in " + jur + ". The Borrower shall not create or permit " +
-                    "any further charge, lien or encumbrance over the secured assets without the Lender's prior " +
-                    "written consent.";
-            case "financial_covenants" -> "The Borrower shall maintain, and test at the agreed frequency, the financial " +
-                    "covenants specified in the credit decision of even date (including, without limitation, the debt-" +
-                    "service coverage, leverage and current-ratio covenants). Compliance shall be certified in each " +
-                    "compliance certificate; the Lender may recompute any covenant from the Borrower's audited or " +
-                    "management financials, and its computation shall prevail in the event of a discrepancy.";
-            case "information_covenants" -> "The Borrower shall furnish to the Lender: audited financial statements " +
-                    "within 180 days of each financial year-end; management accounts and a covenant compliance " +
-                    "certificate at the agreed frequency; the annual business plan; and such other information as the " +
-                    "Lender may reasonably require. The Borrower shall promptly notify the Lender of any litigation, " +
-                    "regulatory action or event that is or may become material to its ability to perform its " +
-                    "obligations.";
-            case "covenants" -> "The Borrower shall observe and perform the affirmative, negative and financial " +
-                    "covenants set out in the credit decision dated of even date, including (without limitation) " +
-                    "maintaining the financial covenants tested at quarterly frequency. The Borrower shall preserve " +
-                    "its corporate existence and material authorisations, comply with all applicable laws, and refrain " +
-                    "from any change of control, merger, material disposal or dividend that breaches the negative " +
-                    "covenants without the Lender's prior written consent.";
-            case "prepayment" -> "The Borrower may prepay the Facility in whole or in part on giving not less than " +
-                    "seven Business Days' prior written notice, together with accrued interest and any applicable " +
-                    "prepayment premium and break costs. Amounts prepaid on a term facility may not be redrawn. The " +
-                    "Lender may require mandatory prepayment on the occurrence of specified events, including a change " +
-                    "of control or a material asset disposal.";
-            case "fees_and_charges" -> "The Borrower shall pay the processing, commitment, documentation, agency and " +
-                    "other fees set out in the Lender's schedule of charges, together with all stamp duty, " +
-                    "registration and other charges and all applicable taxes. All payments shall be made free and " +
-                    "clear of, and without deduction for, any taxes save as required by law, in which case the " +
-                    "Borrower shall gross up the payment.";
-            case "events_of_default" -> "An Event of Default shall occur upon non-payment of any amount when due, " +
-                    "breach of any covenant uncured beyond the cure period, insolvency, cross-default, or material " +
-                    "adverse change. On an Event of Default the Lender may declare the Facility immediately due and payable. " +
-                    "Further Events of Default include a misrepresentation, the invalidity or unenforceability of any " +
-                    "Security Document, the levy of distress or attachment on the secured assets, and the cessation or " +
-                    "material change of the Borrower's business.";
-            case "cross_default" -> "An Event of Default shall be deemed to occur if any financial indebtedness of the " +
-                    "Borrower or any guarantor is not paid when due (after any applicable grace period) or becomes, or " +
-                    "becomes capable of being declared, due and payable prior to its stated maturity by reason of an " +
-                    "event of default (howsoever described), or any commitment for such indebtedness is cancelled or " +
-                    "suspended by a creditor by reason of a default.";
-            case "representations" -> "The Borrower represents and warrants that it is duly incorporated, has full " +
-                    "power to enter into this Agreement, that the obligations herein are legal, valid, binding and " +
-                    "enforceable, and that the rating assigned to it is '<b>" + grade + "</b>' on the Lender's scale. " +
-                    "The Borrower further represents that its most recent financial statements fairly present its " +
-                    "financial position, that no Event of Default is continuing, and that no litigation is pending or " +
-                    "threatened that could have a material adverse effect.";
-            case "indemnity" -> "The Borrower shall indemnify the Lender on demand against any loss, cost, claim, " +
-                    "liability or expense (including legal fees) incurred by the Lender as a consequence of the " +
-                    "occurrence of any Event of Default, any drawdown not made by reason of the Borrower's default, " +
-                    "any funding break cost, or the enforcement or preservation of the Lender's rights under the " +
-                    "facility documentation.";
-            case "force_majeure" -> "Neither party shall be liable for any failure or delay in performing its " +
-                    "obligations (other than a payment obligation) to the extent caused by an event beyond its " +
-                    "reasonable control, provided that it notifies the other party and uses reasonable endeavours to " +
-                    "mitigate the effect. A payment obligation is never excused by force majeure.";
-            case "confidentiality" -> "Each party shall keep confidential all non-public information received from the " +
-                    "other in connection with the facilities and shall not disclose it save to its officers, advisers, " +
-                    "regulators and permitted assignees on a need-to-know basis, or as required by law or by a court " +
-                    "or regulator of competent jurisdiction.";
-            case "set_off" -> "The Lender may, without prior notice, combine or consolidate all or any of the " +
-                    "Borrower's accounts and set off any matured obligation owed by the Borrower against any obligation " +
-                    "of the Lender to the Borrower, applying for that purpose any applicable rate of exchange. The " +
-                    "Lender shall notify the Borrower promptly after any exercise of this right.";
-            case "assignment" -> "The Borrower shall not assign or transfer any of its rights or obligations under the " +
-                    "facility documentation without the Lender's prior written consent. The Lender may assign, transfer " +
-                    "or novate any of its rights and obligations, or grant a participation, to any bank, financial " +
-                    "institution or other person, and may disclose to a prospective assignee such information as is " +
-                    "reasonably required.";
-            case "governing_law_jurisdiction" -> "This Agreement and any non-contractual obligations arising out of or " +
-                    "in connection with it are governed by the laws of " + jur + ". The parties submit to the exclusive " +
-                    "jurisdiction of the courts at the Lender's head office, save that the Lender may bring proceedings " +
-                    "in any other court of competent jurisdiction to enforce its security.";
-            case "governing_law" -> "This Agreement shall be governed by and construed in accordance with the laws of " +
-                    jur + ", and the parties submit to the exclusive " +
-                    "jurisdiction of the courts at the Lender's head office.";
-            default -> "[Clause '" + h(key) + "' — populate from template].";
-        };
+    /**
+     * The English body of a template clause: the ACTIVE {@code en:<key>} {@code DOC_CLAUSE_TEXT} record rendered with the
+     * deal's values (Theme O, week 4 — the text moved out of this class into the master, byte-identical), or, when the
+     * master holds no ACTIVE English text for the key, the shipped "populate from template" text, exactly as an unknown
+     * key rendered before. The clause key is matched in lower case and quoted as given.
+     *
+     * <p>These clauses are TRUSTED HTML (system-authored markup), so every value woven into them is HTML-escaped by the
+     * placeholder's helper: the borrower is the counterparty's legal name (typed at onboarding, or prefilled from the
+     * borrower's own KYC document), and a caller may supply any variable in the generate request. Unescaped, a name such
+     * as "Acme &lt;img src=x onerror=...&gt;" ran as script in the print / PDF window, which is a blob page in the app's
+     * own origin and could read the signed-in user's token.</p>
+     */
+    private String renderTemplateClause(ClauseTexts texts, String key, Map<String, Object> vars) {
+        String body = texts.render(ShippedLanguage.CODE, key, vars, values);
+        return body != null ? body : "[Clause '" + h(key) + "' — populate from template].";
     }
 
-    /** Deterministic per-facility sanction table from the woven {@code facilities} var. */
-    @SuppressWarnings("unchecked")
-    private String renderFacilitiesTable(Map<String, Object> vars, Object ccy, Object amount, Object tenor) {
-        Object raw = vars.get("facilities");
-        if (!(raw instanceof List<?> list) || list.isEmpty()) {
-            return "Facility: " + h(ccy) + " " + fmt(amount) + " for a tenor of " + h(tenor) + " months.";
+    /** The placeholder helpers ClauseTexts renders with: this class's own fmt / percent / h and tables. */
+    private final ClauseTexts.Values values = new ClauseTexts.Values() {
+        @Override public String h(Object v) { return DocGenService.this.h(v); }
+        @Override public String fmt(Object amount) { return DocGenService.this.fmt(amount); }
+        @Override public String percent(Object rate) { return DocGenService.this.percent(rate); }
+        @Override public String facilitiesTable(Map<String, Object> vars, Map<String, String> labels, boolean rtl) {
+            return renderFacilitiesTable(vars, labels, rtl);
         }
+        @Override public String conditionsList(Map<String, Object> vars, boolean rtl) {
+            return renderConditionsList(vars, rtl);
+        }
+    };
+
+    /**
+     * Deterministic per-facility sanction table from the woven {@code facilities} var, headed by the clause record's
+     * labels. Empty when there are no facilities (the record's variant without {@code facilities} renders instead). In a
+     * right-to-left column every figure sits in {@code <bdi dir="ltr">} and every data value in {@code <bdi>}.
+     */
+    @SuppressWarnings("unchecked")
+    private String renderFacilitiesTable(Map<String, Object> vars, Map<String, String> labels, boolean rtl) {
+        Object raw = vars.get("facilities");
+        if (!(raw instanceof List<?> list) || list.isEmpty()) return "";
+        Object ccy = vars.getOrDefault("currency", "INR");
+        Object tenor = vars.getOrDefault("tenorMonths", 0);
+        String d0 = rtl ? "<bdi>" : "", d1 = rtl ? "</bdi>" : "";
+        String f0 = rtl ? "<bdi dir=\"ltr\">" : "", f1 = d1;
         StringBuilder sb = new StringBuilder("<table class=\"facilities\"><thead><tr>")
-                .append("<th>Facility</th><th>Type</th><th>Amount</th><th>Tenor (months)</th><th>Indicative rate</th>")
+                .append("<th>").append(h(labels.get("facility"))).append("</th><th>").append(h(labels.get("type")))
+                .append("</th><th>").append(h(labels.get("amount"))).append("</th><th>").append(h(labels.get("tenor")))
+                .append("</th><th>").append(h(labels.get("rate"))).append("</th>")
                 .append("</tr></thead><tbody>");
         for (Object o : list) {
             if (!(o instanceof Map<?, ?> raw2)) continue;
             Map<String, Object> f = (Map<String, Object>) raw2;
             Object rate = f.get("indicativeRate");
-            sb.append("<tr><td>").append(escape(String.valueOf(f.get("reference"))))
-                    .append("</td><td>").append(escape(String.valueOf(f.get("facilityType"))))
-                    .append("</td><td>").append(h(f.getOrDefault("currency", ccy))).append(" ").append(fmt(f.get("amount")))
-                    .append("</td><td>").append(h(f.getOrDefault("tenorMonths", tenor)))
-                    .append("</td><td>").append(rate == null ? "—" : percent(rate))
+            sb.append("<tr><td>").append(d0).append(escape(String.valueOf(f.get("reference")))).append(d1)
+                    .append("</td><td>").append(d0).append(escape(String.valueOf(f.get("facilityType")))).append(d1)
+                    .append("</td><td>").append(d0).append(h(f.getOrDefault("currency", ccy))).append(d1).append(" ")
+                    .append(f0).append(fmt(f.get("amount"))).append(f1)
+                    .append("</td><td>").append(f0).append(h(f.getOrDefault("tenorMonths", tenor))).append(f1)
+                    .append("</td><td>").append(rate == null ? "—" : f0 + percent(rate) + f1)
                     .append("</td></tr>");
         }
         sb.append("</tbody></table>");
         return sb.toString();
     }
 
-    /** The conditions-of-sanction list from the woven {@code conditions} var. */
-    private String renderConditions(Map<String, Object> vars) {
+    /** The conditions-of-sanction list from the woven {@code conditions} var (empty when there are none). */
+    private String renderConditionsList(Map<String, Object> vars, boolean rtl) {
         Object raw = vars.get("conditions");
-        if (!(raw instanceof List<?> list) || list.isEmpty()) {
-            return "The facilities are sanctioned subject to the Lender's standard conditions precedent to drawdown.";
-        }
-        StringBuilder sb = new StringBuilder("The following conditions must be satisfied prior to drawdown:<ol>");
+        if (!(raw instanceof List<?> list) || list.isEmpty()) return "";
+        StringBuilder sb = new StringBuilder("<ol>");
         for (Object c : list) {
-            sb.append("<li>").append(escape(String.valueOf(c))).append("</li>");
+            sb.append("<li>").append(rtl ? "<bdi>" : "").append(escape(String.valueOf(c))).append(rtl ? "</bdi>" : "")
+                    .append("</li>");
         }
         sb.append("</ol>");
         return sb.toString();
@@ -935,6 +967,7 @@ public class DocGenService {
     /** Assemble the HTML view of the document from its clauses + order. */
     @SuppressWarnings("unchecked")
     private String renderHtml(GeneratedDocument d) {
+        if (bilingual(d)) return renderBilingual(d);
         StringBuilder sb = new StringBuilder("<article class=\"helix-doc\">")
                 .append("<h1>").append(escape(d.getTitle())).append("</h1>")
                 .append("<p class=\"meta\"><b>Borrower:</b> ").append(escape(String.valueOf(d.getVariables().get("borrower"))))
@@ -970,6 +1003,226 @@ public class DocGenService {
                         : "Assembled from the approved template — no model was called — "
                           + "non-binding until human-confirmed.")
                 .append("</small></footer>");
+        sb.append("</article>");
+        return sb.toString();
+    }
+
+    // --------------------------------------------------- Theme O: the bilingual document (week 4)
+
+    /** The variables key holding a bilingual document's own texts in its second language (title, labels, footers). */
+    static final String DOCUMENT_TEXTS = "documentTexts";
+    static final String DOCUMENT_LANGUAGE = "DOCUMENT_LANGUAGE";
+    private static final String BILINGUAL_GRID = "display:grid;grid-template-columns:1fr 1fr;gap:24px";
+
+    /** A document's second language: its code, the template's title in it and the document labels. */
+    record DocLanguage(String code, String title, Map<String, Object> labels) {
+    }
+
+    /**
+     * The second language of a document of {@code templateKey}, or null for English only. Read STRICTLY:
+     * <ol>
+     *   <li>{@code DOCUMENT_LANGUAGE}: no ACTIVE record with {@code active: true} lists the template (the shipped state) =
+     *       English only, and nothing else is read;</li>
+     *   <li>otherwise the counterparty's {@code APPLICANT_CHANNEL_PREFERENCE.language}; ABSENT, inactive or naming no
+     *       language = the governed default language ({@code LANGUAGE.payload.default});</li>
+     *   <li>the shipped language, a language not ACTIVE, or one whose record does not list the template = English
+     *       only.</li>
+     * </ol>
+     * An unreadable master, or an application whose counterparty cannot be read, is 502
+     * {@code DOCUMENT_LANGUAGE_UNREADABLE} and nothing is saved. The masters are read through the strict upstream read
+     * (inside the caller's transaction; {@code NoticeMasterReader} makes no HTTP call while a transaction is open).
+     */
+    @SuppressWarnings("unchecked")
+    private DocLanguage documentLanguage(String reference, String templateKey) {
+        List<MasterRecordDto> opted = new ArrayList<>();
+        for (MasterRecordDto r : strictLanguageRead(DOCUMENT_LANGUAGE)) {
+            Map<String, Object> p = r.payload();
+            if (p == null || !Boolean.TRUE.equals(p.get("active"))) continue;
+            if (r.jurisdiction() != null && !r.jurisdiction().isBlank()) continue; // global only (decision 8)
+            if (p.get("templates") instanceof Map<?, ?> t && templateEntry((Map<String, Object>) t, templateKey) != null) {
+                opted.add(r);
+            }
+        }
+        if (opted.isEmpty()) return null;
+        String cpRef = upstream.counterpartyRefForApplication(reference);
+        if (cpRef == null || cpRef.isBlank()) {
+            throw unreadable("origination could not name the counterparty of " + reference);
+        }
+        String lang = null;
+        for (MasterRecordDto r : strictLanguageRead("APPLICANT_CHANNEL_PREFERENCE")) {
+            if (!cpRef.equalsIgnoreCase(r.recordKey()) || r.payload() == null) continue;
+            if (Boolean.FALSE.equals(r.payload().get("active"))) break;
+            Object l = r.payload().get("language");
+            if (l != null && !String.valueOf(l).isBlank()) lang = String.valueOf(l).strip().toLowerCase(java.util.Locale.ROOT);
+            break;
+        }
+        List<MasterRecordDto> languages = strictLanguageRead("LANGUAGE");
+        if (lang == null) {
+            for (MasterRecordDto r : languages) {
+                Map<String, Object> p = r.payload();
+                if (p != null && Boolean.TRUE.equals(p.get("default")) && !Boolean.FALSE.equals(p.get("active"))) {
+                    lang = r.recordKey().toLowerCase(java.util.Locale.ROOT);
+                }
+            }
+        }
+        if (lang == null || ShippedLanguage.is(lang)) return null;
+        final String code = lang;
+        boolean active = languages.stream().anyMatch(r -> code.equalsIgnoreCase(r.recordKey()) && r.payload() != null
+                && !Boolean.FALSE.equals(r.payload().get("active")));
+        if (!active) return null;
+        // The bilingual layout is right to left (its second column, figure isolation and print face): a language the
+        // LANGUAGE master says is written left to right gets the English-only document (the validator refuses to
+        // opt one in; this covers a direction edited afterwards).
+        boolean rtl = languages.stream().anyMatch(r -> code.equalsIgnoreCase(r.recordKey()) && r.payload() != null
+                && "rtl".equalsIgnoreCase(String.valueOf(r.payload().get("direction"))));
+        if (!rtl) return null;
+        for (MasterRecordDto r : opted) {
+            if (!code.equalsIgnoreCase(r.recordKey())) continue;
+            Map<String, Object> entry = templateEntry((Map<String, Object>) r.payload().get("templates"), templateKey);
+            Map<String, Object> labels = r.payload().get("labels") instanceof Map<?, ?> m
+                    ? new LinkedHashMap<>((Map<String, Object>) m) : new LinkedHashMap<>();
+            return new DocLanguage(code, String.valueOf(entry.get("title")), labels);
+        }
+        return null;
+    }
+
+    private List<MasterRecordDto> strictLanguageRead(String type) {
+        try {
+            return upstream.mastersStrict(type);
+        } catch (ApiException e) {
+            throw unreadable(e.getMessage());
+        }
+    }
+
+    private static ApiException unreadable(String why) {
+        return new ApiException(org.springframework.http.HttpStatus.BAD_GATEWAY,
+                "DOCUMENT_LANGUAGE_UNREADABLE: the document's language could not be decided (" + why
+                        + "), so nothing was generated — try again once the service is reachable");
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> templateEntry(Map<String, Object> templates, String templateKey) {
+        if (templates == null) return null;
+        for (Map.Entry<String, Object> e : templates.entrySet()) {
+            if (e.getKey().equalsIgnoreCase(templateKey) && e.getValue() instanceof Map<?, ?> m) {
+                return (Map<String, Object>) m;
+            }
+        }
+        return null;
+    }
+
+    /** Whether the document is bilingual (it carries a second language). */
+    static boolean bilingual(GeneratedDocument d) {
+        return d.getLanguages() != null && d.getLanguages().size() > 1;
+    }
+
+    /** A bilingual document's second language. */
+    private static String secondLanguage(GeneratedDocument d) {
+        return d.getLanguages().get(1);
+    }
+
+    /** A clause row's text in {@code lang} ({@code texts.<lang>}), or null when it has none. */
+    @SuppressWarnings("unchecked")
+    static Map<String, Object> textIn(Map<String, Object> row, String lang) {
+        if (row != null && row.get("texts") instanceof Map<?, ?> t && t.get(lang) instanceof Map<?, ?> m) {
+            return (Map<String, Object>) m;
+        }
+        return null;
+    }
+
+    /** The clauses of a bilingual document whose second-language text is missing or stale, in order. */
+    @SuppressWarnings("unchecked")
+    static List<String> incompleteClauses(GeneratedDocument d) {
+        List<String> out = new ArrayList<>();
+        if (!bilingual(d)) return out;
+        String lang = d.getLanguages().get(1);
+        for (String key : d.getClauseOrder()) {
+            Map<String, Object> row = (Map<String, Object>) d.getClauses().get(key);
+            if (row == null || isSchedule(row)) continue;
+            Map<String, Object> t = textIn(row, lang);
+            if (t == null || Boolean.TRUE.equals(t.get("stale"))) out.add(key);
+        }
+        return out;
+    }
+
+    /** A pre-populated schedule renders once, full width, in English. */
+    private static boolean isSchedule(Map<String, Object> row) {
+        return String.valueOf(row.get("source")).startsWith("prepopulated:");
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> documentTexts(GeneratedDocument d, String lang) {
+        Object all = d.getVariables() == null ? null : d.getVariables().get(DOCUMENT_TEXTS);
+        if (all instanceof Map<?, ?> m && m.get(lang) instanceof Map<?, ?> t) return (Map<String, Object>) t;
+        return Map.of();
+    }
+
+    private static String pair(String en, String lang, String other) {
+        return "<div class=\"bi\" style=\"" + BILINGUAL_GRID + "\"><div lang=\"en\" dir=\"ltr\">" + en
+                + "</div><div lang=\"" + lang + "\" dir=\"rtl\">" + other + "</div></div>";
+    }
+
+    /**
+     * The bilingual HTML: every block (the title, the meta line, each section, the footer) is a two-column grid, the
+     * shipped language beside the second language, with the same section numbering. Every value is escaped by the same
+     * {@code h()} in both columns; in the second column figures sit in {@code <bdi dir="ltr">} and data values in
+     * {@code <bdi>}, quoted verbatim. Pre-populated schedules render once, full width, in English. The English column
+     * is the text of record; the second column's footer says so ({@code governingNote}).
+     */
+    @SuppressWarnings("unchecked")
+    private String renderBilingual(GeneratedDocument d) {
+        String lang = secondLanguage(d);
+        Map<String, Object> dt = documentTexts(d, lang);
+        Map<String, Object> v = d.getVariables();
+        StringBuilder sb = new StringBuilder("<article class=\"helix-doc\" data-languages=\"")
+                .append(h(String.join(" ", d.getLanguages()))).append("\">");
+        sb.append(pair("<h1>" + escape(d.getTitle()) + "</h1>", lang,
+                "<h1>" + h(dt.get("title")) + " — <bdi>" + escape(String.valueOf(v.get("borrower"))) + "</bdi></h1>"));
+        String enMeta = "<p class=\"meta\"><b>Borrower:</b> " + escape(String.valueOf(v.get("borrower")))
+                + " &middot; <b>Amount:</b> " + h(v.get("currency")) + " " + fmt(v.get("amount"))
+                + " &middot; <b>Tenor:</b> " + h(v.get("tenorMonths")) + " months</p>";
+        String arMeta = "<p class=\"meta\"><b>" + h(dt.get("borrower")) + ":</b> <bdi>"
+                + escape(String.valueOf(v.get("borrower"))) + "</bdi> &middot; <b>" + h(dt.get("amount")) + ":</b> <bdi>"
+                + h(v.get("currency")) + "</bdi> <bdi dir=\"ltr\">" + fmt(v.get("amount")) + "</bdi> &middot; <b>"
+                + h(dt.get("tenor")) + ":</b> <bdi dir=\"ltr\">" + h(v.get("tenorMonths")) + "</bdi> "
+                + h(dt.get("months")) + "</p>";
+        sb.append(pair(enMeta, lang, arMeta));
+        int i = 1;
+        for (String key : d.getClauseOrder()) {
+            Map<String, Object> row = (Map<String, Object>) d.getClauses().get(key);
+            if (row == null) continue;
+            int n = i++;
+            String text = String.valueOf(row.getOrDefault("text", ""));
+            String body = Boolean.TRUE.equals(row.get("trustedHtml")) ? text : mdToHtml(text);
+            String en = "<section><h2>" + n + ". " + escape(String.valueOf(row.getOrDefault("title", key))) + "</h2>"
+                    + "<p>" + body + "</p><p class=\"prov\"><small>source: "
+                    + escape(String.valueOf(row.getOrDefault("source", "template"))) + "</small></p></section>";
+            if (isSchedule(row)) {
+                sb.append(en);
+                continue;
+            }
+            Map<String, Object> t = textIn(row, lang);
+            String other;
+            if (t == null) {
+                other = "<section data-text=\"missing\"><h2><bdi dir=\"ltr\">" + n + ".</bdi></h2></section>";
+            } else {
+                String tb = String.valueOf(t.getOrDefault("body", ""));
+                String tbody = Boolean.TRUE.equals(t.get("trustedHtml")) ? tb : mdToHtml(tb);
+                other = "<section" + (Boolean.TRUE.equals(t.get("stale")) ? " data-text=\"stale\"" : "") + "><h2>"
+                        + "<bdi dir=\"ltr\">" + n + ".</bdi> " + escape(String.valueOf(t.getOrDefault("title", ""))) + "</h2>"
+                        + "<p>" + tbody + "</p><p class=\"prov\"><small><bdi>"
+                        + escape(String.valueOf(t.getOrDefault("source", row.getOrDefault("source", "template"))))
+                        + "</bdi></small></p></section>";
+            }
+            sb.append(pair(en, lang, other));
+        }
+        String enFoot = "<small>" + (d.isModelAuthored()
+                ? "Contains AI-polished clause text (advisory) — non-binding until human-confirmed."
+                : "Assembled from the approved template — no model was called — non-binding until human-confirmed.")
+                + "</small>";
+        String arFoot = "<small>" + h(d.isModelAuthored() ? dt.get("footerModel") : dt.get("footerTemplate"))
+                + "<br/>" + h(dt.get("governingNote")) + "</small>";
+        sb.append("<footer>").append(pair(enFoot, lang, arFoot)).append("</footer>");
         sb.append("</article>");
         return sb.toString();
     }

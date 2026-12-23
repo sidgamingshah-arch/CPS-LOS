@@ -378,6 +378,28 @@ the shown language is a non-default one, and the bidi rules only when it is righ
 - 10A.7 **The choice.** The account menu lists the active languages by `nativeLabel` (`aria-pressed`, through
   `useAction`) and says "Illustrative translation" while the catalogue is illustrative. The choice is the person's own
   preference (`/config/api/preferences/me`), read at sign-in; no screen is added for it.
+- 10A.8 **Every sheet is strict (week 4).** `scripts/rtl-css-check.mjs` reads every `*.css` under `src` by walking the
+  folder, so a new sheet is strict the day it lands, and `rtl-css-baseline.json` is empty. A deliberate physical side
+  (an edge fade, a scroll shadow) carries `/* rtl-ok: <why> */` and sits beside its `[dir="rtl"]` mirror, also marked.
+  `e2e/rtl_ltr_parity.mjs` shows left to right byte-identical to the cut and right to left the mirror.
+- 10A.9 **The default language is governed (week 4).** The shipped language is `en`, the code's own text
+  (`SHIPPED_LANGUAGE`, `isShipped()` in `i18n-rules.ts`): never translated and never looked up. The DEFAULT is the
+  `LANGUAGE` record marked default, and it moves only through the default-language switch on Master Data › LANGUAGE
+  (`pages/language-default-switch.tsx`). The panel shows the current default and each language's coverage; the request
+  form needs a reason; the pending switch has approve / reject `GateButton`s that show the segregation-of-duties reason
+  before the click; the history is a `DataTable`. After an approval the panel reloads the catalogue
+  (`loadI18n(true)`).
+- 10A.10 **Bilingual documents (week 4).** `pages/DocGen.tsx` shows a bilingual document's languages (the LANGUAGE
+  `label`s) and its `languageNote` as a Notice. Each clause's second-language title and text sit in `lang dir`
+  elements. Under English, an editor for the second language (`lang="ar" dir="rtl"`, its own `Field`s) and a
+  `StatusChip` "<Language> text to review" mark a stale or missing counterpart. Word / Excel are disabled `GateButton`s
+  with the reason "Bilingual documents print to PDF only". The confirm `GateButton` names the incomplete clauses before
+  the click, from the document's own `texts`. `GovFlow lane="det"` is unchanged: the second language is template text,
+  never AI. An English-only document renders as before.
+- 10A.11 **Catalogue namespaces (week 4).** A screen's texts reach Arabic only through a NEW `UI_TRANSLATION`
+  namespace (week 4: `ar:workspace`, `ar:case`, `ar:docgen`). It holds only texts that reach a `term()` label point
+  and no text another namespace holds. Each namespace is a pinned group in `scripts/i18n-pinned-labels.json`
+  (`npm run i18n:selftest` reads the groups from the file's keys). Badges and status chips stay English.
 
 ---
 

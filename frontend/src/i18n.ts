@@ -15,10 +15,10 @@ import { masters, preferences } from "./api";
 import { setTranslator } from "./nomenclature";
 import { queryClient } from "./query";
 import {
-  compileCatalogue, htmlAttributes, languagesFrom, pickLanguage, translate, type Catalogue, type Language,
+  compileCatalogue, htmlAttributes, isShipped, languagesFrom, pickLanguage, translate, type Catalogue, type Language,
 } from "./i18n-rules";
 
-export { controlDir } from "./i18n-rules";
+export { controlDir, isShipped, SHIPPED_LANGUAGE } from "./i18n-rules";
 export type { Language } from "./i18n-rules";
 
 const STORE_KEY = "helix.i18n.catalogue";
@@ -74,7 +74,7 @@ let wanted: string | null = null;
 function show(code: string | null) {
   if (code) wanted = code;
   const next = pickLanguage(languages, [wanted]);
-  const nextCat = next && !next.isDefault ? compileCatalogue(translationRecords, next.code) : null;
+  const nextCat = next && !isShipped(next) ? compileCatalogue(translationRecords, next.code) : null;
   // ui-contract-allow no-raw-json: a change signature compared in memory, never a read view
   const sig = `${next?.code ?? ""}|${next?.direction ?? ""}|${nextCat ? JSON.stringify([...nextCat.entries]) : ""}`;
   active = next;
@@ -95,7 +95,7 @@ function show(code: string | null) {
 
 /** True while the active language is right to left (the bidi wrappers render only then). */
 export function isRtl(): boolean {
-  return active?.direction === "rtl" && !active.isDefault;
+  return active?.direction === "rtl" && !isShipped(active);
 }
 
 /** The language shown (null = the default / shipped one). */

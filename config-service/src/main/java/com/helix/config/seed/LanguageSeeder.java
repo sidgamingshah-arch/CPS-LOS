@@ -25,9 +25,11 @@ import java.util.Map;
  *   <li>{@code UI_TRANSLATION}: {@code ar:shell}, {@code ar:common}, {@code ar:onboarding}, {@code ar:pipeline}, read
  *       from the ONE resource {@code i18n/ui-translation-ar.json}. Every record is {@code illustrative: true} until
  *       the bank's translator replaces it under maker-checker. No model wrote or suggested any of it.</li>
- *   <li>{@code EMAIL_TEMPLATE}: {@code LIFECYCLE_APPROVED_APPLICANT_AR}, {@code LIFECYCLE_CONDITIONALLY_APPROVED_APPLICANT_AR}
- *       and {@code LIFECYCLE_DECLINED_APPLICANT_AR}, illustrative. Every other event falls back to the default
- *       language, stated on the notice.</li>
+ *   <li>{@code EMAIL_TEMPLATE}: {@code LIFECYCLE_APPROVED_APPLICANT_AR}, {@code LIFECYCLE_CONDITIONALLY_APPROVED_APPLICANT_AR},
+ *       {@code LIFECYCLE_DECLINED_APPLICANT_AR} and (week 4) {@code LIFECYCLE_WITHDRAWN_APPLICANT_AR},
+ *       {@code LIFECYCLE_DISBURSED_APPLICANT_AR}, {@code LIFECYCLE_CLOSED_APPLICANT_AR} and
+ *       {@code LIFECYCLE_SETTLED_APPLICANT_AR}, illustrative. Every other event falls back to the default language,
+ *       stated on the notice.</li>
  * </ul>
  *
  * Every seed is run through {@link LanguageMasterValidator} first: a shipped record the gate would refuse is logged
@@ -72,6 +74,16 @@ public class LanguageSeeder implements CommandLineRunner {
         template("LIFECYCLE_DECLINED_APPLICANT_AR", "طلب الائتمان {{reference}}",
                 "نأسف لإبلاغكم بأننا غير قادرين على الموافقة على طلب الائتمان رقم {{reference}}. السبب:"
                         + " {{customerReasonText}}. يمكنكم التواصل مع مدير العلاقة لمناقشة ذلك.");
+        // Theme O week 4: the servicing events' applicant wording, each naming exactly its English counterpart's
+        // placeholders (LifecycleNotificationSeeder), field by field. Illustrative until the bank's translator reviews it.
+        template("LIFECYCLE_WITHDRAWN_APPLICANT_AR", "تم سحب طلب الائتمان {{reference}}",
+                "تم سحب طلب الائتمان رقم {{reference}}.");
+        template("LIFECYCLE_DISBURSED_APPLICANT_AR", "صرف على {{reference}}",
+                "تم صرف مبلغ {{amount}} {{currency}} على تسهيلكم {{facilityRef}}.");
+        template("LIFECYCLE_CLOSED_APPLICANT_AR", "تم إغلاق علاقتكم معنا",
+                "تم إغلاق علاقتكم {{counterpartyRef}} مع البنك.");
+        template("LIFECYCLE_SETTLED_APPLICANT_AR", "تمت تسوية حسابكم {{reference}}",
+                "تمت تسوية حسابكم رقم {{reference}}.");
     }
 
     /** The shipped Arabic UI catalogue: namespace → (shipped English text → Arabic). */

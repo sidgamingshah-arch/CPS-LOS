@@ -171,7 +171,8 @@ def internal(rows):
 
 
 def arabic(text):
-    letters = [c for c in str(text or "") if c.isalpha()]
+    # A {{placeholder}} name is not wording (week 4: the servicing templates carry several), so it is not counted.
+    letters = [c for c in re.sub(r"\{\{[^}]*\}\}", "", str(text or "")) if c.isalpha()]
     return bool(letters) and sum(1 for c in letters if "\u0600" <= c <= "\u06ff") * 2 > len(letters)
 
 
@@ -226,14 +227,24 @@ def languages_section():
     self_approval_refused("LANGUAGE", PROBE_LANG, dict(base, label="Probe", nativeLabel="Probe", active=False))
 
 
+# The seeded sets are read from the seed sources themselves (week 4), so a namespace or an _AR template a later
+# week seeds is asserted without editing this suite: the namespaces from config-service's ui-translation-ar.json,
+# the templates from LanguageSeeder's template("..._AR", ...) calls.
+SEED_AR_NAMESPACES = sorted("ar:" + n for n in json.load(open(os.path.join(
+    ROOT, "config-service/src/main/resources/i18n/ui-translation-ar.json"), encoding="utf-8"))["namespaces"])
+SEED_AR_TEMPLATES = sorted(set(re.findall(r'template\("([A-Z_]+_APPLICANT_AR)"', open(os.path.join(
+    ROOT, "config-service/src/main/java/com/helix/config/seed/LanguageSeeder.java"), encoding="utf-8").read())))
+
+
 # ---------------------------------------------------------------- 2. UI_TRANSLATION
 def translations_section():
     print("\n== 2. UI_TRANSLATION master ==")
     recs = {r["recordKey"]: r["payload"] for r in active("UI_TRANSLATION")}
-    check("the four seeded Arabic namespaces are present and illustrative",
-          {"ar:shell", "ar:common", "ar:onboarding", "ar:pipeline"} <= set(recs)
-          and all(recs[k].get("illustrative") is True for k in ("ar:shell", "ar:common", "ar:onboarding", "ar:pipeline")),
-          sorted(recs))
+    check(f"the {len(SEED_AR_NAMESPACES)} seeded Arabic namespaces (read from the seed file) are present and illustrative",
+          {"ar:shell", "ar:common", "ar:onboarding", "ar:pipeline"} <= set(SEED_AR_NAMESPACES)
+          and set(SEED_AR_NAMESPACES) <= set(recs)
+          and all(recs[k].get("illustrative") is True for k in SEED_AR_NAMESPACES),
+          f"seed {SEED_AR_NAMESPACES} / active {sorted(recs)}")
     shell = (recs.get("ar:shell") or {}).get("entries") or {}
     check("the shell namespace translates the navigation and the shell strings",
           shell.get("Logout") == "تسجيل الخروج" and shell.get("Deal Pipeline") and shell.get("Quick access")
@@ -320,10 +331,12 @@ def translations_section():
 def wording_section():
     print("\n== 3. applicant templates, reason texts, channel preference ==")
     tpl = {t["recordKey"]: t["payload"] for t in active("EMAIL_TEMPLATE")}
-    check("the three seeded _AR applicant templates are in Arabic and illustrative",
-          all(k in tpl and arabic(tpl[k].get("body")) and tpl[k].get("illustrative") is True
-              for k in ("LIFECYCLE_APPROVED_APPLICANT_AR", "LIFECYCLE_CONDITIONALLY_APPROVED_APPLICANT_AR",
-                        "LIFECYCLE_DECLINED_APPLICANT_AR")), sorted(k for k in tpl if k.endswith("_AR")))
+    check(f"the {len(SEED_AR_TEMPLATES)} seeded _AR applicant templates (read from LanguageSeeder) are in Arabic and"
+          " illustrative",
+          {"LIFECYCLE_APPROVED_APPLICANT_AR", "LIFECYCLE_CONDITIONALLY_APPROVED_APPLICANT_AR",
+           "LIFECYCLE_DECLINED_APPLICANT_AR"} <= set(SEED_AR_TEMPLATES)
+          and all(k in tpl and arabic(tpl[k].get("body")) and tpl[k].get("illustrative") is True
+                  for k in SEED_AR_TEMPLATES), f"seed {SEED_AR_TEMPLATES} / active {sorted(k for k in tpl if k.endswith('_AR'))}")
     good = dict(tpl.get("LIFECYCLE_APPROVED_APPLICANT_AR") or {})
     refused("an _AR template in Latin script", "EMAIL_TEMPLATE", "LIFECYCLE_RETURNED_APPLICANT_AR",
             dict(good, body="Your application {{reference}} was returned."), needle="script")
@@ -337,7 +350,9 @@ def wording_section():
     g = reasons.get("DR_GRADE_BELOW_APPETITE") or {}
     check("the seeded decline reasons carry customerTexts.ar in Arabic",
           (g.get("customerTexts") or {}).get("ar") == ARABIC_GRADE_TEXT
-          and all(arabic((p.get("customerTexts") or {}).get("ar")) for p in reasons.values() if p.get("customerTexts")),
+          # active codes only: section 3b's probe codes (customerTexts in its probe language) are retired, not deleted
+          and all(arabic((p.get("customerTexts") or {}).get("ar")) for p in reasons.values()
+                  if p.get("customerTexts") and p.get("active") is not False),
           g)
     base = {"label": f"Probe {SUF}", "customerText": "A probe reason.", "active": True}
     refused("customerTexts in a language that is not active", "DECLINE_REASON", f"DR_PROBE_{SUF}",
