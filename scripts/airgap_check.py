@@ -286,21 +286,26 @@ def check_dms_credentials(env, internal, rep):
 
 # AI CAM's settings-API egress list (U1 lane d): cps-run.sh passes CAM_LLM_EGRESS_ALLOWED_HOSTS with this default.
 CAM_RUN_SH = os.path.join(ROOT, "modules", "ai-cam", "cps-run.sh")
-CAM_EGRESS_DEFAULT = re.compile(r'CAM_LLM_EGRESS_ALLOWED_HOSTS="\$\{CAM_LLM_EGRESS_ALLOWED_HOSTS:-([^}"]*)\}"')
+CAM_EGRESS_DEFAULT = re.compile(r'^[ \t]*export[ \t]+CAM_LLM_EGRESS_ALLOWED_HOSTS="\$\{CAM_LLM_EGRESS_ALLOWED_HOSTS:-([^}"]*)\}"', re.M)
 
 
 def cam_egress_problems(env, internal):
     """The module's model-host list: the default cps-run.sh passes is loopback only, and a list set in the
     deployment names only loopback or a declared internal host."""
     out = []
+    # A tree without the module's launcher (a deployment copy, a container that starts the module itself) leaves the
+    # variable unset, and the module reads unset as loopback only; a launcher that IS there must pass that default.
     try:
         with open(CAM_RUN_SH, encoding="utf-8") as f:
             m = CAM_EGRESS_DEFAULT.search(f.read())
+        present = True
+    except FileNotFoundError:
+        m, present = None, False
     except OSError:
-        m = None
-    if not m:
+        m, present = None, True
+    if present and not m:
         out.append("cps-run.sh does not pass CAM_LLM_EGRESS_ALLOWED_HOSTS with a default")
-    else:
+    elif m:
         hosts = [h.strip() for h in m.group(1).split(",") if h.strip()]
         bad = [h for h in hosts if not is_loopback(h.strip("[]").lower())]
         if not hosts or bad:

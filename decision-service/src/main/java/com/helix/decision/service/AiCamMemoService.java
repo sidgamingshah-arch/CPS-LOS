@@ -1074,7 +1074,17 @@ public class AiCamMemoService {
                 .filter(r -> com.helix.common.llm.NarrativeMetricTerms.RECORD_KEY.equals(r.recordKey())
                         && r.jurisdiction() == null)
                 .findFirst().orElse(null);
-        if (rec == null) return null;  // no term list in force: attribution has nothing to judge
+        if (rec == null) {
+            // A term list that exists only for a jurisdiction is not the one global record the check reads: say so
+            // (a hold) rather than skip the check without a word. No record at all means no term list in force.
+            List<String> scoped = recs.stream().filter(r -> r.jurisdiction() != null)
+                    .map(r -> r.recordKey() + " (" + r.jurisdiction() + ")").sorted().toList();
+            if (!scoped.isEmpty()) {
+                error[0] = "the " + com.helix.common.llm.NarrativeMetricTerms.TYPE + " record is held for a jurisdiction only ("
+                        + HumanText.list(scoped) + "); the check reads one global DEFAULT record";
+            }
+            return null;
+        }
         com.helix.common.llm.NarrativeMetricTerms.Terms t = com.helix.common.llm.NarrativeMetricTerms.parse(rec.recordKey(),
                 rec.payload());
         if (t == null) {
@@ -1171,7 +1181,7 @@ public class AiCamMemoService {
             if (HELD.equals(c.getStatus())) {
                 // a rewrite: the module's verdicts were about the model's text; CPS's own checks judge the person's
                 stillFailing = new ArrayList<>(NarrativeHolds.textHolds(fc, narrative));
-                stillFailing.addAll(NarrativeGuardrails.holds(safety, untrusted, attr, termsError[0]));
+                stillFailing.addAll(NarrativeGuardrails.holds(safety, untrusted, attr, termsError[0], true));
                 if (stillFailing.isEmpty()) {
                     c.setStatus("DRAFT");
                 } else {

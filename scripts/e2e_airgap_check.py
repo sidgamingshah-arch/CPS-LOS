@@ -136,7 +136,8 @@ def main():
         _text = _f.read()
     for _label, _planted in (("a vendor host in the default", _text.replace(
             'CAM_LLM_EGRESS_ALLOWED_HOSTS:-localhost,127.0.0.1,::1', 'CAM_LLM_EGRESS_ALLOWED_HOSTS:-localhost,api.vendor.example')),
-            ("no default passed at all", _text.replace('export CAM_LLM_EGRESS_ALLOWED_HOSTS=', 'export CAM_LLM_EGRESS_NOT_THE_LIST='))):
+            ("no default passed at all", _text.replace('export CAM_LLM_EGRESS_ALLOWED_HOSTS=', 'export CAM_LLM_EGRESS_NOT_THE_LIST=')),
+            ("the export commented out", _text.replace('export CAM_LLM_EGRESS_ALLOWED_HOSTS=', '# export CAM_LLM_EGRESS_ALLOWED_HOSTS='))):
         with _tf.NamedTemporaryFile("w", suffix=".sh", delete=False) as _t:
             _t.write(_planted)
         AC.CAM_RUN_SH = _t.name

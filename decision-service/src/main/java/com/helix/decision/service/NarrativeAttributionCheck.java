@@ -21,8 +21,10 @@ import java.util.regex.Pattern;
  * <p>For each figure printed in a sentence, the NEAREST term of the governed {@code NARRATIVE_METRIC_TERMS} record
  * (within {@code window} characters, same sentence) names a package metric. The figure must equal that metric's
  * package value, or a covenant threshold the package states for the same metric, at the metric's rounding (half-up to
- * the fewer of the printed places and the record's rounding; a {@code %} figure reads a FRACTION metric times 100, and a
- * {@code bn / mn / crore / lakh / k} figure scales by its multiplier). Otherwise it is MISATTRIBUTED and the section is
+ * the fewer of the printed places and the record's rounding, or exactly as printed when it gives more places; a
+ * {@code %} figure reads a FRACTION metric times 100, and a {@code bn / mn / crore / lakh / k} figure scales by its
+ * multiplier). When the nearest term on the other side of the figure names a different metric, the figure may be the
+ * value of either ("interest coverage stood at 3.10x, DSCR at 1.25x"). Otherwise it is MISATTRIBUTED and the section is
  * held ({@code FIGURE_MISATTRIBUTED}). A metric the package does not state cannot be confirmed, so a figure beside its
  * term is misattributed too. A figure with no term nearby gets no verdict; dates, list markers and year-like numbers are
  * not figures here, exactly as in the figure check. Nothing is rewritten and no figure of record is read for anything
@@ -124,7 +126,10 @@ public final class NarrativeAttributionCheck {
                 if (metric.isBlank() || thr == null || !thr.isNumber()) continue;
                 for (String key : values.keySet()) {
                     String code = key.substring(key.indexOf('.') + 1);
-                    if (code.equalsIgnoreCase(metric.strip())) values.get(key).add(new Value(new BigDecimal(thr.asText()), "COVENANT"));
+                    if (!code.equalsIgnoreCase(metric.strip())) continue;
+                    // a threshold is stated in its metric's unit (a FRACTION metric's threshold reads as a percentage too)
+                    String unit = values.get(key).isEmpty() ? "COVENANT" : values.get(key).get(0).unit();
+                    values.get(key).add(new Value(new BigDecimal(thr.asText()), unit));
                 }
             }
         }
@@ -159,21 +164,29 @@ public final class NarrativeAttributionCheck {
             boolean yearLike = !pct && mult == null && !t.raw.contains(",") && !t.raw.contains(".")
                     && numText.length() == 4 && val.intValue() >= 1900 && val.intValue() <= 2100;
             if (yearLike) continue;
-            Hit near = nearest(hits, sentences, t, terms.window());
-            if (near == null) continue;  // no governed term beside it: no verdict
+            List<Hit> nearby = nearest(hits, sentences, t, terms.window());
+            if (nearby.isEmpty()) continue;  // no governed term beside it: no verdict
+            Hit near = nearby.get(0);
             checked++;
-            int q = Math.min(places, rounding.get(near.metric()));
+            // The nearest term before the figure and the nearest after it may name two metrics ("interest coverage
+            // stood at 3.10x, DSCR at 1.25x"): the figure is misattributed only when it is the value of neither.
             boolean ok = false;
             List<String> stated = new ArrayList<>();
-            for (Value v : values.get(near.metric())) {
-                stated.add(v.value().toPlainString());
-                BigDecimal expected = v.value();
-                if (pct && "FRACTION".equals(v.unit())) expected = expected.movePointRight(2);
-                else if (mult != null) expected = expected.divide(mult);
-                if (expected.setScale(q, RoundingMode.HALF_UP).compareTo(val.setScale(q, RoundingMode.HALF_UP)) == 0) {
-                    ok = true;
-                    break;
+            for (Hit h : nearby) {
+                int q = Math.min(places, rounding.get(h.metric()));
+                for (Value v : values.get(h.metric())) {
+                    if (h == near) stated.add(v.value().toPlainString());
+                    BigDecimal expected = v.value();
+                    if (pct && "FRACTION".equals(v.unit())) expected = expected.movePointRight(2);
+                    else if (mult != null) expected = expected.divide(mult);
+                    // at the package's rounding, or exactly as printed when the narrative gives more places
+                    if (expected.setScale(q, RoundingMode.HALF_UP).compareTo(val.setScale(q, RoundingMode.HALF_UP)) == 0
+                            || (places > q && expected.setScale(places, RoundingMode.HALF_UP).compareTo(val) == 0)) {
+                        ok = true;
+                        break;
+                    }
                 }
+                if (ok) break;
             }
             int cs = Math.max(0, t.start - 40);
             int ce = Math.min(text.length(), t.end + 40);
@@ -261,20 +274,30 @@ public final class NarrativeAttributionCheck {
         return sentences.size() - 1;
     }
 
-    /** The nearest term in the figure's sentence within {@code window} characters; the earlier one wins a tie. */
-    private static Hit nearest(List<Hit> hits, List<int[]> sentences, Tok t, int window) {
+    /**
+     * The terms beside a figure in its sentence within {@code window} characters: the nearest one first (the earlier
+     * wins a tie), then the nearest on the OTHER side when it names a different metric. Empty when none.
+     */
+    private static List<Hit> nearest(List<Hit> hits, List<int[]> sentences, Tok t, int window) {
         int sentence = sentenceOf(sentences, t.start);
-        Hit best = null;
-        int bestDist = Integer.MAX_VALUE;
+        Hit before = null, after = null;
+        int dBefore = Integer.MAX_VALUE, dAfter = Integer.MAX_VALUE;
         for (Hit h : hits) {
             if (sentenceOf(sentences, h.start()) != sentence) continue;
-            int d = h.end() <= t.start ? t.start - h.end() : h.start() >= t.end ? h.start() - t.end : 0;
-            if (d > window) continue;
-            if (d < bestDist) {
-                best = h;
-                bestDist = d;
+            if (h.end() <= t.start || (h.start() < t.end && h.end() > t.start)) {
+                int d = h.end() <= t.start ? t.start - h.end() : 0;
+                if (d <= window && d < dBefore) { before = h; dBefore = d; }
+            } else {
+                int d = h.start() - t.end;
+                if (d <= window && d < dAfter) { after = h; dAfter = d; }
             }
         }
-        return best;
+        List<Hit> out = new ArrayList<>();
+        Hit first = before == null ? after : after == null ? before : dBefore <= dAfter ? before : after;
+        if (first == null) return out;
+        out.add(first);
+        Hit other = first == before ? after : before;
+        if (other != null && !other.metric().equals(first.metric())) out.add(other);
+        return out;
     }
 }

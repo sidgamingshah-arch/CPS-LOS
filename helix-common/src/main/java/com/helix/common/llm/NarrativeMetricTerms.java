@@ -127,7 +127,9 @@ public final class NarrativeMetricTerms {
                 }
                 String norm = norm(s);
                 String prior = termOwner.putIfAbsent(norm, key);
-                if (prior != null) {
+                if (prior != null && prior.equals(key)) {
+                    out.add(key + ": the term '" + s.strip() + "' is listed twice");
+                } else if (prior != null) {
                     out.add("the term '" + s.strip() + "' is listed for both " + prior + " and " + key
                             + "; a term names one metric");
                 }

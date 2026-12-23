@@ -540,7 +540,8 @@ class LlmConfigPatch(BaseModel):
 
 # The hosts a model or embedding endpoint saved here may name (CPS U1, lane d): exact hosts, comma-separated,
 # loopback only when the variable is unset. A host not on it is refused where it is written, beside the scheme
-# checks, so the settings API can never point the module's model calls at a host the operator did not list.
+# checks, and so is an update that would leave the module calling one (a host stored before this rule), so the
+# settings API can never point the module's model calls at a host the operator did not list.
 LLM_EGRESS_HOSTS_ENV = "CAM_LLM_EGRESS_ALLOWED_HOSTS"
 LLM_EGRESS_DEFAULT_HOSTS = "localhost,127.0.0.1,::1"
 
@@ -621,6 +622,14 @@ def put_llm_config(body: LlmConfigPatch,
             raise ApiError.validation("genai_model (chat deployment name) is required for azure chat")
         if merged.get("genai_embed_provider") == "azure" and not str(merged.get("genai_embed_model") or "").strip():
             raise ApiError.validation("genai_embed_model (embedding deployment name) is required for azure embeddings")
+        # The hosts the saved configuration will CALL, whichever request stored them: a host saved before the
+        # egress list existed cannot be switched on by a later update that names only the provider.
+        if merged.get("llm_provider") == "openai":
+            _refuse_unlisted_llm_host("genai_base_url", base_url)
+        if merged.get("genai_embed_provider") == "openai":
+            _refuse_unlisted_llm_host("genai_embed_base_url", embed_base)
+        if uses_azure:
+            _refuse_unlisted_llm_host("azure_openai_endpoint", azure_endpoint)
         before = {k: stored.get(k) for k in updates}
         for key, value in updates.items():
             row = db.get(Setting, key)

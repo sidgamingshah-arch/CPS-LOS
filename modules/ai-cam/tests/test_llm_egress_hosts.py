@@ -9,6 +9,7 @@ nothing is stored."""
 from __future__ import annotations
 
 import pathlib
+import re
 
 import pytest
 from fastapi.testclient import TestClient
@@ -34,11 +35,30 @@ def test_unset_means_loopback_only(monkeypatch):
 ])
 def test_an_unlisted_host_is_refused_and_not_stored(admin_headers, monkeypatch, field, url, extra):
     monkeypatch.delenv("CAM_LLM_EGRESS_ALLOWED_HOSTS", raising=False)
-    before = mc.get(ROUTE, headers=admin_headers).json().get(field)
+    prior = mc.get(ROUTE, headers=admin_headers).json()
+    before = prior.get(field)
     r = mc.put(ROUTE, headers=admin_headers, json={field: url, **extra})
     assert r.status_code == 422, r.text
     assert "CAM_LLM_EGRESS_ALLOWED_HOSTS" in r.text and "outside.example" in r.text
-    assert mc.get(ROUTE, headers=admin_headers).json().get(field) == before
+    after = mc.get(ROUTE, headers=admin_headers).json()
+    assert after.get(field) == before
+    # nothing of the refused update is stored, the provider included
+    assert after.get("llm_provider") == prior.get("llm_provider")
+
+
+def test_a_stored_unlisted_host_cannot_be_switched_on(admin_headers, monkeypatch):
+    # A host saved while it was listed (or before the rule), then de-listed: an update naming only the provider would
+    # make the module call it, so it is refused and the provider stays as it was.
+    monkeypatch.setenv("CAM_LLM_EGRESS_ALLOWED_HOSTS", "127.0.0.1,old.outside.example")
+    assert mc.put(ROUTE, headers=admin_headers, json={
+        "llm_provider": "mock", "genai_base_url": "https://old.outside.example/v1"}).status_code == 200
+    monkeypatch.delenv("CAM_LLM_EGRESS_ALLOWED_HOSTS", raising=False)
+    r = mc.put(ROUTE, headers=admin_headers, json={"llm_provider": "openai"})
+    assert r.status_code == 422, r.text
+    assert "old.outside.example" in r.text
+    assert mc.get(ROUTE, headers=admin_headers).json().get("llm_provider") == "mock"
+    monkeypatch.setenv("CAM_LLM_EGRESS_ALLOWED_HOSTS", "127.0.0.1")
+    mc.put(ROUTE, headers=admin_headers, json={"llm_provider": "mock", "genai_base_url": "http://127.0.0.1:9/v1"})
 
 
 def test_a_loopback_host_is_accepted_by_default(admin_headers, monkeypatch):
@@ -63,4 +83,6 @@ def test_a_listed_host_is_accepted_exactly(admin_headers, monkeypatch):
 
 def test_cps_run_passes_the_variable_with_a_loopback_default():
     text = (pathlib.Path(__file__).resolve().parents[1] / "cps-run.sh").read_text()
-    assert 'export CAM_LLM_EGRESS_ALLOWED_HOSTS="${CAM_LLM_EGRESS_ALLOWED_HOSTS:-localhost,127.0.0.1,::1}"' in text
+    live = [ln for ln in text.splitlines() if not ln.lstrip().startswith("#")]
+    assert any(re.fullmatch(r'\s*export CAM_LLM_EGRESS_ALLOWED_HOSTS="\$\{CAM_LLM_EGRESS_ALLOWED_HOSTS:-localhost,127\.0\.0\.1,::1\}"\s*', ln)
+               for ln in live), "cps-run.sh must export the variable on a live (uncommented) line"

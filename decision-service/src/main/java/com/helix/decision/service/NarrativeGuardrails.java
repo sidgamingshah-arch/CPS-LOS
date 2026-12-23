@@ -100,8 +100,20 @@ public final class NarrativeGuardrails {
     /** The holds the two guardrails put on one text (empty when it passes both). */
     public static List<Map<String, Object>> holds(LlmSafety s, Untrusted in, NarrativeAttributionCheck.Result attr,
                                                   String attributionUnchecked) {
+        return holds(s, in, attr, attributionUnchecked, false);
+    }
+
+    /**
+     * As {@link #holds(LlmSafety, Untrusted, NarrativeAttributionCheck.Result, String)}; for a person's rewrite
+     * ({@code personsText}) the text itself is judged: a directive or quarantine in what the person wrote holds it, while
+     * instruction-like text in the INPUT alone does not (it was the model that read it), so a clean rewrite clears.
+     */
+    public static List<Map<String, Object>> holds(LlmSafety s, Untrusted in, NarrativeAttributionCheck.Result attr,
+                                                  String attributionUnchecked, boolean personsText) {
         List<Map<String, Object>> out = new ArrayList<>();
-        if (flagged(s)) {
+        boolean textFlagged = s != null && (s.quarantined()
+                || s.outputSignals().stream().anyMatch(PromptSafety.DIRECTIVES::contains));
+        if (personsText ? textFlagged : flagged(s)) {
             boolean draftDirective = s.outputSignals().stream().anyMatch(PromptSafety.DIRECTIVES::contains);
             String what = s.quarantined() ? s.quarantineReason()
                     : !draftDirective
