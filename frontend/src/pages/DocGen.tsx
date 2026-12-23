@@ -38,7 +38,7 @@ type GeneratedDocument = {
   clauses: Record<string, {
     title: string; text: string; source: string; addedBy?: string; editedBy?: string;
     /** A bilingual document only: the clause in each second language (template text, never a model's). */
-    texts?: Record<string, { title?: string; body?: string; source?: string; stale?: boolean; editedBy?: string }>;
+    texts?: Record<string, { title?: string; body?: string; source?: string; stale?: boolean; editedBy?: string; trustedHtml?: boolean }>;
   }>;
   /** Theme O: the document's languages, English first — present only on a bilingual document. */
   languages?: string[];
@@ -86,12 +86,18 @@ function languageLabel(code: string): string {
   return availableLanguages().find((l) => l.code === code)?.label ?? code;
 }
 
-/** The plain text of a stored clause body (the template's own markup is never edited as HTML). */
-function plainBody(body?: string): string {
+/**
+ * The plain text of a stored clause text for the editor. A person's own text (`trustedHtml` false) is returned exactly
+ * as stored — it is never parsed, so markup-like text ("margin < 2%") survives and nothing in it can run. Only the
+ * template's own rendered HTML (`trustedHtml` true, system-authored, values escaped server-side) is reduced to its text,
+ * and that parse happens in an INERT document (DOMParser): no image loads and no handler runs.
+ */
+function plainBody(t?: { body?: string; trustedHtml?: boolean }): string {
+  const body = t?.body;
   if (!body) return "";
-  const el = document.createElement("div");
-  el.innerHTML = body.replace(/<br\s*\/?>/gi, "\n");
-  return (el.textContent ?? "").trim();
+  if (t?.trustedHtml !== true) return body;
+  const doc = new DOMParser().parseFromString(body.replace(/<br\s*\/?>/gi, "\n"), "text/html");
+  return (doc.body.textContent ?? "").trim();
 }
 
 /** The lane of one clause, read from its own `source` (contract §3.2: AI only when llm-polished). */
@@ -357,7 +363,7 @@ function DocumentWorkspace({ doc, reload, onWithdrawn }: { doc: GeneratedDocumen
                         <Button kind="subtle" size="sm" onClick={() => {
                           const t = doc.clauses[r].texts?.[second];
                           setEditing(null);
-                          setEditingSecond({ ref: r, title: t?.title ?? "", text: plainBody(t?.body) });
+                          setEditingSecond({ ref: r, title: t?.title ?? "", text: plainBody(t) });
                         }}>Edit {languageLabel(second)}</Button>
                       )}
                       <Button kind="danger" size="sm" busy={busy} onClick={() => removeClause(r, doc.clauses[r].title)}>Remove…</Button>

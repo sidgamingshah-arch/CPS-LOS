@@ -77,21 +77,21 @@ const MEASURE_SRC = `
       const base = m ? m[1] : sel, pseudo = m ? \`::\${m[3]}\` : null;
       let els = [];
       try { els = [...document.querySelectorAll(base)]; } catch { continue; }
-      const set = new Set();
+      const set = asList ? [] : new Set();
       for (const el of els) {
         const cs = getComputedStyle(el, pseudo);
         const t = {};
         for (const p of PROPS) t[p] = p === "text-align" || p === "float" ? side(cs.getPropertyValue(p)) : cs.getPropertyValue(p);
         // ui-contract-allow no-raw-json: a comparison key held in memory
-        set.add(JSON.stringify(t));
+        if (asList) set.push(JSON.stringify(t)); else set.add(JSON.stringify(t));
       }
-      if (set.size) out[sel] = [...set].sort();
+      if (asList ? set.length : set.size) out[sel] = asList ? set : [...set].sort();
     }
     return out;
 `;
 
 async function measure(page, selectors) {
-  return page.evaluate(({ selectors, PROPS, src }) => new Function("selectors", "PROPS", src)(selectors, PROPS),
+  return page.evaluate(({ selectors, PROPS, src }) => new Function("selectors", "PROPS", "asList", src)(selectors, PROPS, false),
     { selectors, PROPS, src: MEASURE_SRC });
 }
 
@@ -136,10 +136,11 @@ async function sweepPairs(page, selectors, ref) {
     // Both directions inside ONE synchronous evaluate: getComputedStyle forces style and layout at once, so no data
     // can render between the two readings (a list still loading would otherwise differ, not the CSS).
     const { rtl, ltr } = await page.evaluate(({ selectors, PROPS, src }) => {
-      const measureIn = new Function("selectors", "PROPS", src);
-      const r = measureIn(selectors, PROPS);
+      // asList: one entry per element in document order, so element i under rtl is paired with element i under ltr.
+      const measureIn = new Function("selectors", "PROPS", "asList", src);
+      const r = measureIn(selectors, PROPS, true);
       document.documentElement.setAttribute("dir", "ltr");
-      const l = measureIn(selectors, PROPS);
+      const l = measureIn(selectors, PROPS, true);
       document.documentElement.setAttribute("dir", "rtl");
       return { rtl: r, ltr: l };
     }, { selectors, PROPS, src: MEASURE_SRC });
@@ -167,6 +168,21 @@ try {
     process.exit(0);
   }
   const fx = JSON.parse(fs.readFileSync(FIXTURE, "utf8"));
+  // The fixture was captured on the cut's database: its deal screens read THAT deal. On a stack that does not hold it
+  // the comparison would fail for the data, not the CSS, so the suite says it did not run (exit 2) instead.
+  let dealHeld = false;
+  try { dealHeld = !!(await gw("GET", `/origination/api/applications/${fx.deal}`, undefined, ACTOR))?.reference; } catch { dealHeld = false; }
+  if (!dealHeld) {
+    console.log(`NOT RUN: the fixture's deal ${fx.deal} is not on this stack; rtl_ltr_parity is a proof against the`
+      + " database it was captured on (re-capture with --capture at a cut to use another).");
+    await browser.close();
+    process.exit(2);
+  }
+  // The mirror check must be able to fail: an asymmetric reading from the fixture is not its own mirror.
+  const asym = Object.values(fx.ltr).flat().find((t) => { const o = JSON.parse(t); return o["margin-left"] !== o["margin-right"]
+    || o["border-left-width"] !== o["border-right-width"] || o["padding-left"] !== o["padding-right"]; });
+  R.check("the mirror check can fail: an asymmetric left-to-right reading is not its own mirror",
+    !!asym && mirrored(asym) !== mirrored(mirrored(asym)), asym ? "" : "no asymmetric reading in the fixture");
   R.section("A. left to right: every converted selector computes as at the cut");
   const ltr = await sweep(page, fx.selectors, fx.deal);
   const unmatched = fx.selectors.filter((s) => !fx.ltr[s]);
@@ -196,13 +212,15 @@ try {
       if (!l[s] || !rtl[s]) continue;
       seen.add(s);
       // Layout rounds to 1/64 px and the rounding follows the inline direction (an auto margin of 11.7812px under ltr
-      // is 11.7656px under rtl), so a length matches within half a pixel; every other value must be equal.
+      // is 11.7656px under rtl), so a length matches within half a pixel; every other value must be equal. The pairing
+      // is ONE-TO-ONE: element i's ltr reading, mirrored, against the same element's rtl reading.
       const near = (w, g) => PROPS.every((p) => w[p] === g[p] || (/^-?[0-9.]+px$/.test(w[p] ?? "")
         && /^-?[0-9.]+px$/.test(g[p] ?? "") && Math.abs(parseFloat(w[p]) - parseFloat(g[p])) < 0.5));
-      const gotT = rtl[s].map((j) => JSON.parse(j));
-      const missing = l[s].map(mirrored).filter((w) => !gotT.some((g) => near(JSON.parse(w), g)));
+      if (l[s].length !== rtl[s].length) { if (!bad.has(s)) bad.set(s, `${key}: ${l[s].length} element(s) under ltr, ${rtl[s].length} under rtl`); continue; }
+      const missing = [];
+      l[s].forEach((lt, i) => { if (!near(JSON.parse(mirrored(lt)), JSON.parse(rtl[s][i]))) missing.push([mirrored(lt), rtl[s][i]]); });
       if (missing.length && !bad.has(s)) {
-        const w = JSON.parse(missing[0]), g = JSON.parse(rtl[s][0]);
+        const w = JSON.parse(missing[0][0]), g = JSON.parse(missing[0][1]);
         bad.set(s, `${key}: ${PROPS.filter((p) => w[p] !== g[p]).map((p) => `${p} want ${w[p]} got ${g[p]}`).join("; ")}`);
       }
     }

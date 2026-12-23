@@ -14,7 +14,8 @@ timestamp normalised).
 The suite:
   1. English unchanged: every golden document's html / clauses / clauseOrder / title byte-identical, no languages /
      languageNote key; the English print page equal to the cut's, with no font-src and no @font-face.
-  2. Masters: the seeds (32 en:, 11 ar:, DOCUMENT_LANGUAGE/ar inactive); every DOC_CLAUSE_TEXT / DOCUMENT_LANGUAGE /
+  2. Masters: the seeds (32 en:, 11 ar:, DOCUMENT_LANGUAGE/ar inactive); a left-to-right document language refused;
+     every DOC_CLAUSE_TEXT / DOCUMENT_LANGUAGE /
      TNC_MASTER texts refusal is 400 naming the record; a self-approval is 403.
   3. Opt-in OFF: an Arabic-preferring counterparty's sanction letter is English only, byte-identical.
   4. Opt-in ON (authored, then restored): two columns per block; the Arabic is the ar: record rendered with the deal's
@@ -332,6 +333,20 @@ def section_masters():
     dlp = dict(dl["payload"]) if dl else {}
     refused("the shipped language", d, "en", dict(dlp, language="en"), "shipped")
     refused("a language that is not ACTIVE", d, "qx", dict(dlp, language="qx"), "not an active")
+    # Review fix (week 4): the bilingual layout is right to left only. A probe ACTIVE left-to-right language is
+    # refused as a document language; the probe is retired in a strict finally.
+    author("LANGUAGE", "zx", {"label": "Probe X", "nativeLabel": "Probe X", "direction": "ltr", "script": "LATIN",
+                              "default": False, "active": True})
+    try:
+        refused("an ACTIVE language written left to right", d, "zx",
+                dict(dlp, language="zx", labels={k: "Probe" for k in (dlp.get("labels") or {})},
+                     templates={"SANCTION_LETTER": {"title": "Probe letter"}}), "left to right")
+    finally:
+        z = record("LANGUAGE", "zx")
+        if z and z["payload"].get("active") is not False:
+            author("LANGUAGE", "zx", dict(z["payload"], active=False))
+        z = record("LANGUAGE", "zx")
+        check("restore: the probe language zx is retired", not z or z["payload"].get("active") is False, z)
     refused("a template that is not an ACTIVE DOC_TEMPLATE_MASTER", d, "ar",
             dict(dlp, templates={f"ZZ_NO_SUCH_{SUF}": {"title": "قالب"}}), "not an active DOC_TEMPLATE_MASTER")
     refused("a label not in the Arabic script", d, "ar", dict(dlp, labels=dict(dlp.get("labels", {}), months="months")),

@@ -1038,6 +1038,7 @@ public class DocGenService {
         for (MasterRecordDto r : strictLanguageRead(DOCUMENT_LANGUAGE)) {
             Map<String, Object> p = r.payload();
             if (p == null || !Boolean.TRUE.equals(p.get("active"))) continue;
+            if (r.jurisdiction() != null && !r.jurisdiction().isBlank()) continue; // global only (decision 8)
             if (p.get("templates") instanceof Map<?, ?> t && templateEntry((Map<String, Object>) t, templateKey) != null) {
                 opted.add(r);
             }
@@ -1069,6 +1070,12 @@ public class DocGenService {
         boolean active = languages.stream().anyMatch(r -> code.equalsIgnoreCase(r.recordKey()) && r.payload() != null
                 && !Boolean.FALSE.equals(r.payload().get("active")));
         if (!active) return null;
+        // The bilingual layout is right to left (its second column, figure isolation and print face): a language the
+        // LANGUAGE master says is written left to right gets the English-only document (the validator refuses to
+        // opt one in; this covers a direction edited afterwards).
+        boolean rtl = languages.stream().anyMatch(r -> code.equalsIgnoreCase(r.recordKey()) && r.payload() != null
+                && "rtl".equalsIgnoreCase(String.valueOf(r.payload().get("direction"))));
+        if (!rtl) return null;
         for (MasterRecordDto r : opted) {
             if (!code.equalsIgnoreCase(r.recordKey())) continue;
             Map<String, Object> entry = templateEntry((Map<String, Object>) r.payload().get("templates"), templateKey);

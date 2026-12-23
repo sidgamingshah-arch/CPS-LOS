@@ -457,6 +457,10 @@ public class LanguageMasterValidator {
         boolean activating = Boolean.TRUE.equals(p.get("active"));
         Map<String, Object> langRec = requireGoverned(t, key, "language", lang, !activating);
         String script = String.valueOf(langRec.get("script"));
+        if (!"rtl".equalsIgnoreCase(String.valueOf(langRec.get("direction")))) {
+            throw bad(t, key, "'" + lang + "' is written left to right: the bilingual layout (English beside a second"
+                    + " column, figures isolated left to right) is built for a right-to-left language only");
+        }
         if (!(p.get("templates") instanceof Map<?, ?> templates) || templates.isEmpty()) {
             throw bad(t, key, "templates is required: {<TEMPLATE_KEY>: {title}}");
         }

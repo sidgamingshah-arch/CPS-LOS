@@ -109,6 +109,29 @@ async function docsHalf() {
     R.check("the server holds the Arabic edit, not stale, edited by the viewer", t && t.stale === false && t.editedBy === VIEWER,
       JSON.stringify(t));
 
+    // Review fix (week 4): a person's own text is shown in the editor exactly as stored and never parsed as HTML in
+    // the app's origin, so markup-like text survives and an event handler in it never runs.
+    const planted = "نص الصلاحية <img src=x onerror=\"window.__xss=1\"> هامش < 2% فقط";
+    const pe = await fetch(`${GW}/decision/api/docs/${fx.docId}/clauses/validity/edit`, { method: "POST",
+      headers: { "Content-Type": "application/json", "X-Actor": VIEWER }, body: JSON.stringify({ text: planted, language: "ar" }) });
+    if (pe.status === 200) {
+      await page.reload({ waitUntil: "domcontentloaded" });
+      const row2 = page.locator('tr', { has: page.locator('button:has-text("Edit Arabic")') }).filter({ hasText: "Validity" });
+      await row2.first().locator('button:has-text("Edit Arabic")').click();
+      await ta.waitFor({ timeout: 10000 });
+      await page.waitForTimeout(800);
+      const shown = await ta.inputValue();
+      const ran = await page.evaluate(() => (window).__xss === 1);
+      R.check("a stored text holding markup-like text is shown in the editor exactly as stored", shown === planted, shown);
+      R.check("...and nothing in it ran in the app (no handler executed)", !ran);
+      await ta.fill("هذه الموافقة سارية لمدة 45 يوماً من تاريخ هذا الخطاب.");
+      await page.locator('button:has-text("Save Arabic text")').click();
+      await page.waitForTimeout(1500);
+    } else {
+      R.check("a markup-like Arabic text is refused by the server (so the editor never receives it)", pe.status === 400,
+        `status ${pe.status}`);
+    }
+
     R.section("C. The print popup");
     const appOrigin = new URL(BASE).origin;
     context.on("request", (r) => {

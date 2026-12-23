@@ -66,6 +66,9 @@ final class ClauseTexts {
         for (MasterRecordDto r : recs == null ? List.<MasterRecordDto>of() : recs) {
             if (r == null || r.recordKey() == null || r.payload() == null) continue;
             if (Boolean.FALSE.equals(r.payload().get("active"))) continue;
+            // Clause text is global (week-4 decision 8): a jurisdiction-scoped row is ignored, never let to replace
+            // the global text for every deal (the list holds every jurisdiction's rows, ordered by key only).
+            if (r.jurisdiction() != null && !r.jurisdiction().isBlank()) continue;
             out.put(r.recordKey().strip().toLowerCase(Locale.ROOT), r.payload());
         }
         return new ClauseTexts(out);
