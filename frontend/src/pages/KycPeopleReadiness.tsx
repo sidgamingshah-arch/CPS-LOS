@@ -80,7 +80,9 @@ export default function KycPeopleReadinessCard({ readiness }: { readiness: KycPe
     { key: "individualRef", header: "Person", render: (p) => <span className="ref">{p.individualRef}</span> },
     { key: "roles", header: "Gated roles", render: (p) => (p.roles ?? []).map((x: string) => x.replace(/_/g, " ")).join(", ") },
     { key: "idv", header: "ID&V", render: (p) => <StatusChip status={p.idv} label={String(p.idv ?? "NONE").replace(/_/g, " ")}
-      tone={p.passes ? "ok" : "warn"} /> },
+      tone={p.idv === "VERIFIED" ? "ok" : "warn"} /> },
+    ...(d.entry?.requireScreening ? [{ key: "screening", header: "Screening", render: (p: any) => <StatusChip status={p.screening}
+      label={String(p.screening ?? "NONE").replace(/_/g, " ")} tone={p.screening === "CLEAR" || p.screening === "DISPOSED" ? "ok" : "warn"} /> } as Col<any>] : []),
     { key: "reason", header: "Holds the sign-off back", render: (p) => p.passes ? <span className="muted">—</span> : p.reason },
   ];
   const ncols: Col<any>[] = [
@@ -98,7 +100,8 @@ export default function KycPeopleReadinessCard({ readiness }: { readiness: KycPe
           ["Basis", BASIS_WORDS[d.basis] ?? d.basis],
           ["Policy version", d.policyVersion != null ? `v${d.policyVersion}` : "Not stated"],
           ...(d.entry ? [["Applies to", `${String(d.entry.appliesTo).replace(/_/g, " ").toLowerCase()} from ${d.entry.effectiveFrom}`] as [string, string],
-            ["Gated roles", (d.entry.roles ?? []).join(", ")] as [string, string]] : []),
+            ["Gated roles", (d.entry.roles ?? []).join(", ")] as [string, string],
+            ["Screening required", d.entry.requireScreening ? "Yes: each gated person screened CLEAR or disposed on this counterparty" : "No"] as [string, string]] : []),
         ]} />
         {d.blocked && <Notice kind="warn" title="The KYC sign-off is held back by its people">
           {(d.reasons ?? []).join("; ")}</Notice>}

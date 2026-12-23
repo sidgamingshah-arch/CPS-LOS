@@ -26,15 +26,17 @@ public class IndividualController {
 
     private final IndividualKycGate kycGate;
     private final IndividualAbsorptionService absorption;
+    private final IndividualScreeningService screening;
     private final org.springframework.beans.factory.ObjectProvider<com.helix.common.fieldpolicy.FieldPolicyService> fieldPolicy;
 
     public IndividualController(IndividualService register, IndividualIdvService idv, IndividualKycGate kycGate,
-                                IndividualAbsorptionService absorption,
+                                IndividualAbsorptionService absorption, IndividualScreeningService screening,
                                 org.springframework.beans.factory.ObjectProvider<com.helix.common.fieldpolicy.FieldPolicyService> fieldPolicy) {
         this.register = register;
         this.idv = idv;
         this.kycGate = kycGate;
         this.absorption = absorption;
+        this.screening = screening;
         this.fieldPolicy = fieldPolicy;
     }
 
@@ -119,6 +121,22 @@ public class IndividualController {
                                       @RequestBody(required = false) IndividualIdvService.OnlineRequest req,
                                       @RequestHeader(value = "X-Actor", required = false) String actor) {
         return idv.online(ref, req, actor);
+    }
+
+    // ---- Theme P week 4 (P2a): per-person screening through the policy's governed SCREENING domain
+
+    @PostMapping("/api/individuals/{ref}/screening")
+    public Map<String, Object> screen(@PathVariable String ref,
+                                      @RequestBody(required = false) IndividualScreeningService.ScreenRequest req,
+                                      @RequestHeader(value = "X-Actor", required = false) String actor) {
+        return screening.screen(ref, req, actor);
+    }
+
+    @GetMapping("/api/individuals/{ref}/screening")
+    public Map<String, Object> screeningOf(@PathVariable String ref,
+                                           @RequestParam(required = false) Long counterpartyId,
+                                           @RequestHeader(value = "X-Actor", required = false) String actor) {
+        return screening.read(ref, counterpartyId, actor);
     }
 
     @PostMapping("/api/individuals/{ref}/idv/{checkId}/verify")

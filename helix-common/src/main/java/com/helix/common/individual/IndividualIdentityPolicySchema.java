@@ -90,13 +90,22 @@ public final class IndividualIdentityPolicySchema {
      * every counterparty from that date. A jurisdiction is named by one entry only.
      */
     public record GateEntry(List<String> jurisdictions, String appliesTo, java.time.LocalDate effectiveFrom,
-                            List<String> roles, boolean requireUboCoverage) {
+                            List<String> roles, boolean requireUboCoverage, boolean requireScreening) {
+    }
+
+    /**
+     * The optional {@code screening} block (Theme P week 4): which governed SCREENING domain a person is screened
+     * through, the identifier keys the person's name (and optionally nationality) are sent as, and how long a screening
+     * counts. Absent = per-person screening is not configured (409). The date of birth is never sent: the hub keeps a
+     * masked value's last three characters on its call log, which would hold the day of birth.
+     */
+    public record Screening(String domain, String nameKey, String nationalityKey, int validForDays) {
     }
 
     /** A parsed, valid policy. {@code kycSignOffGate} is empty when the record carries none (the gate is OFF). */
     public record Policy(Integer version, Map<String, IdType> idTypes, Map<String, DocumentKind> documentKinds,
                          int validForDays, Map<String, OnlineCheck> onlineChecks, boolean onlineMatchNeedsReview,
-                         List<GateEntry> kycSignOffGate) {
+                         List<GateEntry> kycSignOffGate, Screening screening, Integer idExpiryDaysBefore) {
 
         public OnlineCheck onlineCheckFor(String idType) {
             return idType == null ? null : onlineChecks.get(idType.toUpperCase(Locale.ROOT));
@@ -118,7 +127,13 @@ public final class IndividualIdentityPolicySchema {
 
     /** The keys a gate entry may carry (closed: a key nothing enforces is refused, never silently accepted). */
     static final Set<String> GATE_KEYS = Set.of("jurisdictions", "appliesTo", "effectiveFrom", "roles",
-            "requireUboCoverage");
+            "requireUboCoverage", "requireScreening");
+
+    /** The keys of the {@code screening} block (closed). */
+    static final Set<String> SCREENING_KEYS = Set.of("domain", "nameKey", "nationalityKey", "validForDays");
+
+    /** The keys of the {@code idExpiryReminders} block (closed). */
+    static final Set<String> REMINDER_KEYS = Set.of("daysBefore");
 
     private static final Pattern JURISDICTION = Pattern.compile("[A-Z0-9][A-Z0-9_-]{1,30}");
 
@@ -216,6 +231,16 @@ public final class IndividualIdentityPolicySchema {
             }
         }
         gateProblems(payload.get("kycSignOffGate"), out);
+        screeningProblems(payload.get("screening"), out);
+        reminderProblems(payload.get("idExpiryReminders"), out);
+        if (payload.get("kycSignOffGate") instanceof List<?> gl && payload.get("screening") == null) {
+            for (int i = 0; i < gl.size(); i++) {
+                if (gl.get(i) instanceof Map<?, ?> g && Boolean.TRUE.equals(g.get("requireScreening"))) {
+                    out.add("kycSignOffGate[" + i + "].requireScreening needs the policy's screening block (which domain a "
+                            + "person is screened through)");
+                }
+            }
+        }
         if (!Boolean.TRUE.equals(payload.get("onlineMatchNeedsReview"))) {
             out.add("onlineMatchNeedsReview must be true: a registry match is recorded for a second person's review "
                     + "(a match verifying on its own is an owner decision not taken in this release)");
@@ -276,7 +301,60 @@ public final class IndividualIdentityPolicySchema {
             if (!(g.get("requireUboCoverage") instanceof Boolean)) {
                 out.add(path + ".requireUboCoverage is required (true or false)");
             }
+            if (g.containsKey("requireScreening") && !(g.get("requireScreening") instanceof Boolean)) {
+                out.add(path + ".requireScreening must be true or false (absent = false)");
+            }
         }
+    }
+
+    /** The {@code screening} block's problems (absent = not configured, valid). */
+    private static void screeningProblems(Object raw, List<String> out) {
+        if (raw == null) return;
+        if (!(raw instanceof Map<?, ?> m)) {
+            out.add("screening must be an object {domain, nameKey, nationalityKey?, validForDays}");
+            return;
+        }
+        for (Object k : m.keySet()) {
+            if (!SCREENING_KEYS.contains(String.valueOf(k))) {
+                out.add("screening." + k + " is not a key of the screening block (" + String.join(", ", new java.util.TreeSet<>(SCREENING_KEYS)) + ")");
+            }
+        }
+        if (!CODE.matcher(str(m.get("domain"))).matches()) out.add("screening.domain is required: an EXTERNAL_DATA_DOMAIN code");
+        if (!KEY.matcher(str(m.get("nameKey"))).matches()) out.add("screening.nameKey is required: the identifier key the name is sent as");
+        if (m.get("nationalityKey") != null && !KEY.matcher(str(m.get("nationalityKey"))).matches()) {
+            out.add("screening.nationalityKey must be an identifier key");
+        }
+        if (m.get("nationalityKey") != null && str(m.get("nationalityKey")).equals(str(m.get("nameKey")))) {
+            out.add("screening.nationalityKey must differ from screening.nameKey");
+        }
+        if (!(m.get("validForDays") instanceof Number n) || n.doubleValue() != Math.floor(n.doubleValue())
+                || n.intValue() < 1 || n.intValue() > 3650) {
+            out.add("screening.validForDays is required: a whole number of days from 1 to 3650");
+        }
+    }
+
+    /** The {@code idExpiryReminders} block's problems (absent = no reminders, valid). */
+    private static void reminderProblems(Object raw, List<String> out) {
+        if (raw == null) return;
+        if (!(raw instanceof Map<?, ?> m)) {
+            out.add("idExpiryReminders must be an object {daysBefore}");
+            return;
+        }
+        for (Object k : m.keySet()) {
+            if (!REMINDER_KEYS.contains(String.valueOf(k))) out.add("idExpiryReminders." + k + " is not a key (daysBefore)");
+        }
+        if (!(m.get("daysBefore") instanceof Number n) || n.doubleValue() != Math.floor(n.doubleValue())
+                || n.intValue() < 1 || n.intValue() > 365) {
+            out.add("idExpiryReminders.daysBefore is required: a whole number of days from 1 to 365");
+        }
+    }
+
+    /** The screening block of a payload {@link #problems} found valid, or null. */
+    static Screening screening(Object raw) {
+        if (!(raw instanceof Map<?, ?> m)) return null;
+        String nat = str(m.get("nationalityKey"));
+        return new Screening(str(m.get("domain")), str(m.get("nameKey")), nat.isEmpty() ? null : nat,
+                ((Number) m.get("validForDays")).intValue());
     }
 
     /** The gate entries of a payload {@link #problems} found valid (empty when absent). */
@@ -290,7 +368,8 @@ public final class IndividualIdentityPolicySchema {
             List<String> rs = new ArrayList<>();
             for (Object r : (List<?>) g.get("roles")) rs.add(str(r));
             out.add(new GateEntry(List.copyOf(js), str(g.get("appliesTo")), java.time.LocalDate.parse(str(g.get("effectiveFrom"))),
-                    List.copyOf(rs), Boolean.TRUE.equals(g.get("requireUboCoverage"))));
+                    List.copyOf(rs), Boolean.TRUE.equals(g.get("requireUboCoverage")),
+                    Boolean.TRUE.equals(g.get("requireScreening"))));
         }
         return List.copyOf(out);
     }
@@ -327,7 +406,10 @@ public final class IndividualIdentityPolicySchema {
         Map<String, OnlineCheck> checks = new LinkedHashMap<>();
         for (OnlineCheck c : onlineChecks(payload)) checks.put(c.idType(), c);
         return new Policy(version, ids, kinds, ((Number) payload.get("validForDays")).intValue(), checks,
-                Boolean.TRUE.equals(payload.get("onlineMatchNeedsReview")), gateEntries(payload.get("kycSignOffGate")));
+                Boolean.TRUE.equals(payload.get("onlineMatchNeedsReview")), gateEntries(payload.get("kycSignOffGate")),
+                screening(payload.get("screening")),
+                payload.get("idExpiryReminders") instanceof Map<?, ?> rm && rm.get("daysBefore") instanceof Number d
+                        ? d.intValue() : null);
     }
 
     /** The shipped ILLUSTRATIVE policy (config-service's IndividualsSeeder). */

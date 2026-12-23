@@ -284,11 +284,15 @@ second person approve.
    - `{kind: NATIONALITY, label: "Nationality", fields: [nationality], pattern: "^[A-Z]{2}$", keepLast: 0}`.
 3. **`PROCESSING_PURPOSE / KYC_AML` and `PROCESSING_PURPOSE / CREDIT_APPRAISAL`** (two versions). Append to
    `dataCategories`, in this order and skipping any already present: `INDIVIDUALS`, `INDIVIDUAL_IDV_CHECKS`,
-   `INDIVIDUAL_ROLES`, `INDIVIDUAL_ABSORPTIONS`.
+   `INDIVIDUAL_ROLES`, `INDIVIDUAL_ABSORPTIONS`, `INDIVIDUAL_SCREENINGS`.
 4. **Check the new-key records arrived on restart** (they are new keys, so the absent-only seed delivers them):
-   - `RETENTION_RULE / INDIVIDUALS`, `/INDIVIDUAL_IDV_CHECKS`, `/INDIVIDUAL_ROLES` and `/INDIVIDUAL_ABSORPTIONS`;
+   - `RETENTION_RULE / INDIVIDUALS`, `/INDIVIDUAL_IDV_CHECKS`, `/INDIVIDUAL_ROLES`, `/INDIVIDUAL_ABSORPTIONS` and
+     `/INDIVIDUAL_SCREENINGS`;
    - `FIELD_POLICY / INDIVIDUAL`;
-   - `INDIVIDUAL_IDENTITY_POLICY / DEFAULT`.
+   - `INDIVIDUAL_IDENTITY_POLICY / DEFAULT`;
+   - `EXTERNAL_DATA_DOMAIN / SCREENING_RT_PERSON`, `EXTERNAL_DATA_PROVIDER / STUB_SCREENING_RT_PERSON` (unapproved) and
+     `EXTERNAL_DATA_ROUTING / SCREENING_RT_PERSON`;
+   - `EMAIL_TEMPLATE` and `NOTIFICATION_ROUTE` for `INDIVIDUAL_ID_EXPIRING` and `INDIVIDUAL_ID_EXPIRED`.
 
    A missing one means the restart has not run this release's config-service.
 

@@ -870,6 +870,11 @@ export const individuals = {
     call<any>("/counterparty/api/individuals/candidates/dismiss", "POST", body, actor),
   reopenCandidate: (body: { counterpartyId: number; sourceKind: string; sourceKey: string; reason: string }, actor: string) =>
     call<any>("/counterparty/api/individuals/candidates/reopen", "POST", body, actor),
+  // Theme P week 4 (P2a): per-person screening through the policy's governed SCREENING domain (one counterparty each)
+  screening: (ref: string, cpId: number, actor: string) =>
+    call<any>(`/counterparty/api/individuals/${encodeURIComponent(ref)}/screening?counterpartyId=${cpId}`, "GET", undefined, actor),
+  screen: (ref: string, cpId: number, actor: string) =>
+    call<any>(`/counterparty/api/individuals/${encodeURIComponent(ref)}/screening`, "POST", { counterpartyId: cpId }, actor),
 };
 
 // ---- E2: third-party report intelligence (origination-service) ----

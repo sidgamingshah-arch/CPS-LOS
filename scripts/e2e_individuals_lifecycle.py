@@ -671,10 +671,16 @@ def private(state, base):
 PROCEDURE_PII = [("CPR", "Bahrain CPR (personal number)", ["cpr", "cprNumber"], "^[0-9]{9}$", 3),
                  ("DATE_OF_BIRTH", "Date of birth", ["dateOfBirth"], None, 0),
                  ("NATIONALITY", "Nationality", ["nationality"], "^[A-Z]{2}$", 0)]
-PROCEDURE_CATEGORIES = ["INDIVIDUALS", "INDIVIDUAL_IDV_CHECKS", "INDIVIDUAL_ROLES", "INDIVIDUAL_ABSORPTIONS"]
+PROCEDURE_CATEGORIES = ["INDIVIDUALS", "INDIVIDUAL_IDV_CHECKS", "INDIVIDUAL_ROLES", "INDIVIDUAL_ABSORPTIONS",
+                        "INDIVIDUAL_SCREENINGS"]
 PROCEDURE_NEW_KEYS = [("FIELD_POLICY", "INDIVIDUAL"), (POLICY, "DEFAULT"), ("RETENTION_RULE", "INDIVIDUALS"),
                       ("RETENTION_RULE", "INDIVIDUAL_IDV_CHECKS"), ("RETENTION_RULE", "INDIVIDUAL_ROLES"),
-                      ("RETENTION_RULE", "INDIVIDUAL_ABSORPTIONS")]
+                      ("RETENTION_RULE", "INDIVIDUAL_ABSORPTIONS"), ("RETENTION_RULE", "INDIVIDUAL_SCREENINGS"),
+                      ("EXTERNAL_DATA_DOMAIN", "SCREENING_RT_PERSON"),
+                      ("EXTERNAL_DATA_PROVIDER", "STUB_SCREENING_RT_PERSON"),
+                      ("EXTERNAL_DATA_ROUTING", "SCREENING_RT_PERSON"),
+                      ("EMAIL_TEMPLATE", "INDIVIDUAL_ID_EXPIRING"), ("EMAIL_TEMPLATE", "INDIVIDUAL_ID_EXPIRED"),
+                      ("NOTIFICATION_ROUTE", "INDIVIDUAL_ID_EXPIRING"), ("NOTIFICATION_ROUTE", "INDIVIDUAL_ID_EXPIRED")]
 
 
 def country_add(cur, fresh):
@@ -746,10 +752,13 @@ def integrator(state):
         cur = copy.deepcopy(master_get(mtype, key)["payload"])
         st, b = approve(mtype, key, add(cur, fresh[(mtype, key)]))
         now = (master_get(mtype, key) or {}).get("payload")
-        same = canon(now) == canon(fresh[(mtype, key)])
+        # the found payload plus the step's items: on a fresh install the step adds nothing to it (the two are equal);
+        # on a data dir seeded by an earlier release it is exactly what a running bank lands on
+        expected = add(copy.deepcopy(fresh[(mtype, key)]), fresh[(mtype, key)])
+        same = canon(now) == canon(expected)
         check(f"procedure step {mtype}/{key}: maker != checker, landing exactly on the fresh-install payload",
               st == 200 and same, f"{st} {msg(b)[:200]}")
-        if same:
+        if same and canon(expected) == canon(fresh[(mtype, key)]):
             state["procedure_changed"].discard((mtype, key))
     for mtype, key in PROCEDURE_NEW_KEYS:
         check(f"step 4: the new-key record {mtype}/{key} is held (seeded absent-only on restart)",

@@ -78,6 +78,15 @@ public class ScreeningHit {
     @Column(nullable = false, length = 30)
     private String disposition;        // Enums.ScreeningDisposition name
 
+    /**
+     * Theme P week 4 (V109.301): the external data hub record a hit landed from (a real-time screening answer). NULL on
+     * every hit the vendor feed lands and on every hit stored before, and then left out of the JSON, so their
+     * serialised form is byte-identical.
+     */
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    @Column(name = "external_record_id")
+    private Long externalRecordId;
+
     private String dispositionedBy;
     private Instant dispositionedAt;
     // KYC/disposition remark free text; never queried — encrypted at rest.

@@ -13,6 +13,9 @@ import org.springframework.stereotype.Component;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import com.helix.counterparty.repo.ScreeningHitRepository;
+
+import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
@@ -55,11 +58,15 @@ public class IndividualKycGate {
     private final ConfigMasterClient config;
     private final DocumentStoreService dms;
     private final IndividualService register;
+    private final IndividualScreeningRepository screenings;
+    private final ScreeningHitRepository hits;
     private final TransactionTemplate tx;
 
     public IndividualKycGate(IndividualRepository people, IndividualRoleRepository roles,
                              IndividualIdvCheckRepository checks, UboNodeRepository uboNodes, ConfigMasterClient config,
-                             DocumentStoreService dms, IndividualService register, PlatformTransactionManager txm) {
+                             DocumentStoreService dms, IndividualService register,
+                             IndividualScreeningRepository screenings, ScreeningHitRepository hits,
+                             PlatformTransactionManager txm) {
         this.people = people;
         this.roles = roles;
         this.checks = checks;
@@ -67,11 +74,14 @@ public class IndividualKycGate {
         this.config = config;
         this.dms = dms;
         this.register = register;
+        this.screenings = screenings;
+        this.hits = hits;
         this.tx = new TransactionTemplate(txm);
     }
 
     /** One person the gate counts: the roles in scope, the derived ID&amp;V state, whether it passes and why not. */
-    public record PersonVerdict(String individualRef, List<String> roles, String idv, boolean passes, String reason) {
+    public record PersonVerdict(String individualRef, List<String> roles, String idv, String screening, boolean passes,
+                                String reason) {
     }
 
     /** One PERSON UBO node: linked when an active UBO role names it. */
@@ -156,10 +166,24 @@ public class IndividualKycGate {
             Map<String, Object> idv = IndividualService.idvState(p, checks.findByIndividualIdOrderByIdDesc(p.getId()),
                     dms::notServedBecause);
             String state = String.valueOf(idv.get("state"));
-            boolean passes = "VERIFIED".equals(state);
-            String reason = passes ? null : p.getReference() + " (" + String.join(", ", e.getValue()) + ") " + stateWords(state);
+            List<String> why = new ArrayList<>();
+            if (!"VERIFIED".equals(state)) why.add(stateWords(state));
+            String screening = null;
+            if (entry.requireScreening()) {
+                // the schema refuses requireScreening without a screening block, so policy.screening() is set here
+                List<IndividualScreening> rows = screenings.findByIndividualIdAndCounterpartyIdOrderByIdDesc(p.getId(), cp.getId());
+                IndividualScreening latest = rows.isEmpty() ? null : rows.get(0);
+                Map<String, Object> st = IndividualScreeningService.state(p, latest,
+                        latest == null ? List.of() : hits.findByExternalRecordIdOrderByIdAsc(latest.getHubRecordId()),
+                        policy.screening().validForDays(), Instant.now());
+                screening = String.valueOf(st.get("state"));
+                if (!Boolean.TRUE.equals(st.get("passes"))) why.add(screeningWords(screening));
+            }
+            boolean passes = why.isEmpty();
+            String reason = passes ? null : p.getReference() + " (" + String.join(", ", e.getValue()) + ") "
+                    + String.join(" and ", why);
             if (reason != null) reasons.add(reason);
-            persons.add(new PersonVerdict(p.getReference(), List.copyOf(e.getValue()), state, passes, reason));
+            persons.add(new PersonVerdict(p.getReference(), List.copyOf(e.getValue()), state, screening, passes, reason));
         }
         List<NodeVerdict> nodes = new ArrayList<>();
         if (entry.requireUboCoverage()) {
@@ -190,6 +214,17 @@ public class IndividualKycGate {
             case "EXPIRED" -> "has an EXPIRED verification";
             case "STALE" -> "has a STALE check (the identity or its document moved)";
             default -> "is " + state;
+        };
+    }
+
+    private static String screeningWords(String state) {
+        return switch (state) {
+            case "NONE" -> "has not been screened on this counterparty";
+            case "MATCH_OPEN" -> "has an OPEN screening match";
+            case "MATCH_EXIT" -> "has a screening match disposed EXIT";
+            case "STALE" -> "has a STALE screening (the identity moved since)";
+            case "EXPIRED" -> "has an EXPIRED screening";
+            default -> "has screening state " + state;
         };
     }
 
@@ -234,6 +269,7 @@ public class IndividualKycGate {
                 e.put("effectiveFrom", v.entry().effectiveFrom().toString());
                 e.put("roles", v.entry().roles());
                 e.put("requireUboCoverage", v.entry().requireUboCoverage());
+                e.put("requireScreening", v.entry().requireScreening());
                 out.put("entry", e);
             }
             List<Map<String, Object>> ps = new ArrayList<>();
@@ -242,6 +278,7 @@ public class IndividualKycGate {
                 m.put("individualRef", p.individualRef());
                 m.put("roles", p.roles());
                 m.put("idv", p.idv());
+                if (p.screening() != null) m.put("screening", p.screening());
                 m.put("passes", p.passes());
                 m.put("reason", p.reason());
                 ps.add(m);

@@ -158,6 +158,26 @@ public class CounterpartyPersonalData implements PersonalDataCatalog {
                         + " JOIN counterparties c ON c.id = a.counterparty_id"
                         + " UNION ALL SELECT a.id AS dp_id, r.counterparty_ref AS dp_ref FROM individual_absorptions a"
                         + " JOIN individual_roles r ON r.individual_id = a.individual_id");
-        return List.of(ids, ubo, individuals, idv, roles, absorptions);
+        // Theme P (week 4, P2a): per-person screenings. The masked subject is the only personal content (the last three
+        // characters of the name the hub's call log holds); the result, counts, record pins and dates stay. The hits
+        // themselves are the counterparty's screening hits (outside this catalog, as before).
+        Map<String, String> scrAnon = new LinkedHashMap<>();
+        scrAnon.put("subject_masked", "[ANONYMISED]");
+        scrAnon.put("identity_fingerprint", null);
+        Map<String, String> scrMatch = new LinkedHashMap<>();
+        scrMatch.put("INDIVIDUAL_REF", "individual_ref = ?");
+        Category screenings = new Category(DataProtectionSeeds.INDIVIDUAL_SCREENINGS,
+                "Screenings of individuals", "individual_screenings", "id", null,
+                List.of("individual_ref", "counterparty_ref", "domain", "subject_masked", "result", "match_count",
+                        "outcome", "recorded_at"),
+                scrAnon, lastRelationship.formatted("s2.recorded_at",
+                        "individual_screenings s2 WHERE s2.id = individual_screenings.id", "individual_screenings.individual_id",
+                        "individual_screenings.individual_id"), noLiveLink.formatted("individual_screenings.individual_id"),
+                "individual_ref", scrMatch, false,
+                "Each person's sanctions / PEP screenings on a counterparty (the masked subject the call log holds); the "
+                        + "result, hit count, record pins and dates stay",
+                "SELECT s.id AS dp_id, r.counterparty_ref AS dp_ref FROM individual_screenings s"
+                        + " JOIN individual_roles r ON r.individual_id = s.individual_id");
+        return List.of(ids, ubo, individuals, idv, roles, absorptions, screenings);
     }
 }

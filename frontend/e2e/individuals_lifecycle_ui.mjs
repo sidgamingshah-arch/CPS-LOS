@@ -123,6 +123,13 @@ try {
   await people.first().waitFor({ timeout: 15000 }).catch(() => null);
   check("...and the People table shows the person's key-person role", (await people.count()) > 0
     && /KEY PERSON/.test(await people.first().innerText()), "");
+  // P2a: the person's card offers screening only when the individuals policy names a screening domain (not as shipped)
+  await people.first().locator('button:has-text("ID&V")').click();
+  await page.waitForSelector(`h3:text-is("ID&V · ${kp.reference}")`, { timeout: 15000 }).catch(() => null);
+  const notCfg = page.locator('text=Per-person screening is not configured');
+  await notCfg.first().waitFor({ timeout: 15000 }).catch(() => null);
+  check("the person's card says per-person screening is not configured (shipped), with no 'Screen person' button",
+    (await notCfg.count()) > 0 && (await page.locator('button:has-text("Screen person")').count()) === 0, "");
 
   console.log("== 4. dismissing a candidate ==");
   const row2 = cc.locator(`tr:has-text("Huda Isa ${SUF}")`);
