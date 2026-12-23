@@ -577,7 +577,9 @@ under `lateAnswers` (`decisive` for ACKED, PARTIAL, DISCREPANT, NACKED, AWAITING
 audited `CBS_DELIVERY_LATE_ANSWER` (SYSTEM, `statusUnchanged: true`). It is surfaced, never applied: a delivery FAILED
 meanwhile stays FAILED (a FAILED reason written after it names the late answer) and is recovered by a person's requeue.
 If the mark itself fails after the answer was stored, the attempt row is linked to the stored answer (evidence id,
-sha256, HTTP status) before the error is reported, so the `OUTCOME_UNKNOWN` the next claim records names that document.
+sha256, HTTP status) before the error is reported, so the `OUTCOME_UNKNOWN` the next claim records names that document
+(only while the row is still `IN_FLIGHT`: a row another instance recorded meanwhile gains a note naming the document,
+never applied).
 A post still `IN_FLIGHT` on a delivery an acknowledgement decided meanwhile (no claim reads that row again) is recorded
 `OUTCOME_UNKNOWN` by a pass once the longest possible lease (the 30 s timeout ceiling + 60 s) has passed since its
 claim; the delivery is not touched. The post:

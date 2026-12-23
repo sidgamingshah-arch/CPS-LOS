@@ -106,10 +106,13 @@ public class CbsDeliveryService {
     /** Late answers in which the CBS stated what it did with the batch: surfaced as {@code CBS_DELIVERY_LATE_ANSWER}. */
     public static final Set<String> DECISIVE_ANSWERS = Set.of(ACKED, PARTIAL, DISCREPANT, NACKED, AWAITING_ACK, REFUSED);
     /**
-     * The longest a post's lease can last: {@code CbsEndpointPolicy}'s timeoutMs ceiling (30000) + the lease's 60 s.
+     * The longest a post's lease can last: {@code CbsEndpointPolicy}'s timeoutMs ceiling
+     * ({@link com.helix.common.export.CbsEndpointPolicy#MAX_TIMEOUT_MS}) + the lease's 60 s.
      * An IN_FLIGHT row of a delivery already decided (no lease of its own any more) is closed only after this.
      */
-    static final long LONGEST_LEASE_MS = 30_000L + 60_000L;
+    static final long LONGEST_LEASE_MS = com.helix.common.export.CbsEndpointPolicy.MAX_TIMEOUT_MS + 60_000L;
+    /** The phrase the closer's OUTCOME_UNKNOWN reason carries, so a late answer on that row names the right cause. */
+    static final String CLOSER_MARK = "delivery was decided meanwhile";
 
     /** The states a person may requeue from (and an AWAITING_ACK delivery past its acknowledgement deadline). */
     public static final Set<String> REQUEUEABLE = Set.of(REFUSED, FAILED, ANSWER_QUARANTINED);
@@ -264,7 +267,7 @@ public class CbsDeliveryService {
         a.setFinishedAt(now);
         a.setOutcome(OUTCOME_UNKNOWN);
         a.setReason(cut("OUTCOME_UNKNOWN: attempt " + a.getAttemptNo() + " was posted but its answer was never "
-                + "recorded (the instance stopped, or its mark failed), and the delivery was decided meanwhile ("
+                + "recorded (the instance stopped, or its mark failed), and the " + CLOSER_MARK + " ("
                 + d.getStatus() + "); recorded once the longest possible lease had passed. The delivery's status "
                 + "stands; the CBS may have received this post" + storedAnswerNote(a), 2000));
         attempts.save(a);
@@ -420,17 +423,25 @@ public class CbsDeliveryService {
      */
     private void linkStoredAnswer(Claim c, int httpStatus, Long evidenceId, String responseSha) {
         try {
-            tx.executeWithoutResult(st -> {
+            String done = tx.execute(st -> {
                 keyedLock.lock(LOCK, deliveries.lockKeyOf(c.deliveryId()).orElseThrow());
                 CbsDeliveryAttempt a = attempts.findById(c.attemptId()).orElseThrow();
-                if (a.getEvidenceDocId() != null) return;
+                if (a.getEvidenceDocId() != null) return "already linked";
+                if (!IN_FLIGHT.equals(a.getOutcome())) {
+                    // recorded meanwhile (another instance's claim, or the closer): say so on the row, nothing else
+                    a.setReason(cut(a.getReason() + "; stored answer (document " + evidenceId + "), never applied",
+                            2000));
+                    attempts.save(a);
+                    return "noted on the row (already " + a.getOutcome() + ")";
+                }
                 a.setEvidenceDocId(evidenceId);
                 a.setResponseSha256(responseSha);
                 a.setHttpStatus(httpStatus < 0 ? null : httpStatus);
                 attempts.save(a);
+                return "linked to the attempt row";
             });
-            log.warn("CBS delivery {} attempt {}: the mark failed; the stored answer (document {}) is linked to the "
-                    + "attempt row, not applied", c.deliveryId(), c.attemptNo(), evidenceId);
+            log.warn("CBS delivery {} attempt {}: the mark failed; the stored answer (document {}) is {}, not applied",
+                    c.deliveryId(), c.attemptNo(), evidenceId, done);
         } catch (RuntimeException e) {
             log.warn("CBS delivery {} attempt {}: the mark failed and the stored answer (document {}) could not be "
                     + "linked to the attempt row ({})", c.deliveryId(), c.attemptNo(), evidenceId, e.toString());
@@ -634,10 +645,16 @@ public class CbsDeliveryService {
             // so a post is never made beyond maxAttempts. The answer is kept on the row (its verdict here, its HTTP
             // status, sha256 and evidence below) and surfaced; it changes no status.
             rowOutcome = a.getOutcome();
-            rowReason = LATE_ANSWER + " " + v.outcome() + ": attempt " + c.attemptNo() + "'s post returned after its "
-                    + "lease expired, when a later claim had already recorded it " + a.getOutcome() + "; that outcome "
-                    + "stands and the delivery (" + d.getStatus() + ") was not changed: " + lateRemedy(d)
-                    + ". What came back: " + v.reason();
+            // who recorded the OUTCOME_UNKNOWN: a later claim (the delivery's lease expired), or the closer of an
+            // IN_FLIGHT row of a delivery an acknowledgement had decided (no claim and no delivery lease involved)
+            boolean byCloser = a.getReason() != null && a.getReason().contains(CLOSER_MARK);
+            rowReason = LATE_ANSWER + " " + v.outcome() + ": attempt " + c.attemptNo() + "'s post returned "
+                    + (byCloser
+                        ? "after the longest possible lease, when it had already been recorded " + a.getOutcome()
+                            + ", the delivery having been decided by an acknowledgement"
+                        : "after its lease expired, when a later claim had already recorded it " + a.getOutcome())
+                    + "; that outcome stands and the delivery (" + d.getStatus() + ") was not changed: "
+                    + lateRemedy(d) + ". What came back: " + v.reason();
         } else if (decided) {
             rowReason = "the CBS's acknowledgement had already decided the delivery (" + d.getStatus()
                     + "); this answer did not change it: " + v.reason();

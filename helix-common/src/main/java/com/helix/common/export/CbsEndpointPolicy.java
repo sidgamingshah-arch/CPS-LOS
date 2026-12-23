@@ -40,6 +40,9 @@ public record CbsEndpointPolicy(String code, String endpoint, String host, List<
 
     public static final String TYPE = "CBS_ENDPOINT";
 
+    /** The ceiling of a record's {@code timeoutMs}: the longest a single post may wait for the CBS's answer. */
+    public static final int MAX_TIMEOUT_MS = 30000;
+
     /** The feeds a CBS may subscribe to: {@code <destination>:<feedType>} of an existing export batch. */
     public static final List<String> FEEDS = List.of("CORE_BANKING:LIMIT_SANCTION", "CORE_BANKING:COLLATERAL_REGISTER",
             "FINANCE_GL:PROVISION_ENTRY");
@@ -189,7 +192,7 @@ public record CbsEndpointPolicy(String code, String endpoint, String host, List<
             if (principal != null) out.add("ackPrincipal is only for ASYNC; a SYNC endpoint answers on the post");
             if (timeoutHours != null) out.add("ackTimeoutHours is only for ASYNC; a SYNC endpoint answers on the post");
         }
-        range(out, p, "timeoutMs", 500, 30000);
+        range(out, p, "timeoutMs", 500, MAX_TIMEOUT_MS);
         range(out, p, "maxAttempts", 1, 50);
         range(out, p, "backoffBaseSeconds", 5, 3600);
         if (text(p.get("purpose")) == null) out.add("purpose is required: why Helix sends batches to this endpoint");
