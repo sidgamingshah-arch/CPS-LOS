@@ -1,6 +1,7 @@
 package com.helix.config.service;
 
 import com.helix.common.lang.LanguageDetector;
+import com.helix.common.lang.ShippedLanguage;
 import com.helix.common.notify.LifecycleNoticeService;
 import com.helix.common.web.ApiException;
 import com.helix.config.entity.MasterRecord;
@@ -176,6 +177,10 @@ public class LanguageMasterValidator {
         if (mineDefault && !mineActive) {
             throw bad(LANGUAGE, key, "the default language cannot be retired (active: false)");
         }
+        if (ShippedLanguage.is(k) && !mineActive) {
+            throw bad(LANGUAGE, key, "'" + k + "' is the shipped language — the code's own text — and can never be"
+                    + " retired (active: false)");
+        }
         List<String> defaults = new ArrayList<>();
         if (mineDefault) defaults.add(k);
         for (MasterRecord r : masters.listActive(LANGUAGE)) {
@@ -186,10 +191,12 @@ public class LanguageMasterValidator {
             }
         }
         if (defaults.size() != 1) {
-            throw bad(LANGUAGE, key, defaults.isEmpty()
+            throw bad(LANGUAGE, key, (defaults.isEmpty()
                     ? "exactly one active default language must remain; this change would leave none"
                     : "exactly one active default language must remain; this change would make "
-                    + String.join(" and ", defaults) + " both the default");
+                    + String.join(" and ", defaults) + " both the default")
+                    + " — change the default through the default-language switch"
+                    + " (POST /config/api/languages/default-switch), which moves both records in one approved act");
         }
     }
 
@@ -215,8 +222,8 @@ public class LanguageMasterValidator {
         // otherwise be retired without leaving its translations ACTIVE and unremovable. Its text keeps its script check.
         boolean retiring = Boolean.FALSE.equals(p.get("active"));
         Map<String, Object> langRec = requireGoverned(UI_TRANSLATION, key, "language", lang, retiring);
-        if (Boolean.TRUE.equals(langRec.get("default"))) {
-            throw bad(UI_TRANSLATION, key, "'" + lang + "' is the default language: its text is the shipped text, so"
+        if (ShippedLanguage.is(lang)) {
+            throw bad(UI_TRANSLATION, key, "'" + lang + "' is the shipped language: its text is the shipped text, so"
                     + " it takes no translation (rename a term through NOMENCLATURE instead)");
         }
         String script = String.valueOf(langRec.get("script"));
@@ -270,8 +277,8 @@ public class LanguageMasterValidator {
         // Active or retired: an EMAIL_TEMPLATE has no retirement of its own and is used only while its language is
         // active (LifecycleNoticeService reads the ACTIVE language first), so a retired language's wording stays editable.
         Map<String, Object> langRec = requireGoverned(EMAIL_TEMPLATE, key, "the template's language", lang, true);
-        if (Boolean.TRUE.equals(langRec.get("default"))) {
-            throw bad(EMAIL_TEMPLATE, key, "'" + lang + "' is the default language: its customer template is the"
+        if (ShippedLanguage.is(lang)) {
+            throw bad(EMAIL_TEMPLATE, key, "'" + lang + "' is the shipped language: its customer template is the"
                     + " one keyed without a language suffix");
         }
         String script = String.valueOf(langRec.get("script"));

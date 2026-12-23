@@ -16,11 +16,16 @@
  *   - the Arabic editor is lang=ar dir=rtl; saving it clears the chip and opens the confirm gate;
  *   - the print popup: the CSP is the first <head> child, the bundled Arabic face is loaded
  *     (document.fonts.check), and no request leaves the app's origin.
+ *
+ * Switch half (Masters › LANGUAGE): A (config.admin) requests making Arabic the default on screen; A's approve gate
+ * is disabled with the SoD reason; B (compliance.officer, who holds the action but has no Master Data screen) rejects
+ * it and requests it instead; A approves B's request on screen; a person with no preference of their own then signs in to <html lang="ar" dir="rtl">; the finally
+ * switches back to English through the act.
  */
 import { execFileSync } from "child_process";
 import path from "path";
 import { fileURLToPath } from "url";
-import { BASE, GW, launch, login } from "./e2e_common.mjs";
+import { BASE, GW, gw, launch, login } from "./e2e_common.mjs";
 import { reporter } from "./stackfree_common.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -141,5 +146,93 @@ async function docsHalf() {
   }
 }
 
+const SW = "/config/api/languages/default-switch";
+const A = "config.admin", B = "compliance.officer";
+const defaultNow = async () => {
+  const l = await gw("GET", SW, undefined, A);
+  return l.data?.current?.language ?? null;
+};
+/** Back to en as the default THROUGH THE ACT (pending switches rejected first). */
+async function restoreEn() {
+  const l = await gw("GET", SW, undefined, A);
+  for (const s of l.data?.switches ?? []) {
+    if (s.status === "PENDING") await gw("POST", `${SW}/${s.id}/reject`, { comment: "Cleared by arabic_docs_ui." }, s.requestedBy === B ? A : B);
+  }
+  if ((await defaultNow()) === "en") return true;
+  const r = await gw("POST", SW, { to: "en", reason: "Restore the shipped default after arabic_docs_ui." }, A);
+  if (r.status !== 200) return false;
+  const ok = await gw("POST", `${SW}/${r.data.id}/approve`, {}, B);
+  return ok.status === 200 && (await defaultNow()) === "en";
+}
+
+/** Master Data on the LANGUAGE type (the focus is consumed once, so each visit goes through a fresh load). */
+async function openLanguage(page) {
+  await page.goto(`${BASE}/#/home`, { waitUntil: "domcontentloaded" });
+  await page.goto(`${BASE}/#/masters?focus=type:LANGUAGE`, { waitUntil: "domcontentloaded" });
+  await page.reload({ waitUntil: "domcontentloaded" });
+}
+
+async function switchHalf() {
+  R.section("D. The default-language switch (Masters › LANGUAGE)");
+  R.check("before: en is the default", (await defaultNow()) === "en");
+  const a = await launch();
+  let c = null;
+  try {
+    await login(a.page, A);
+    await openLanguage(a.page);
+    await a.page.waitForSelector('[data-language-default="en"]', { timeout: 25000 });
+    const panel = a.page.locator('[data-language-default]');
+    await panel.locator("select").first().selectOption("ar");
+    await panel.locator('textarea[aria-label="Reason for the switch"]').fill("Arabic is the working language of the region.");
+    await panel.locator('button:has-text("Request the switch")').click();
+    await a.page.waitForSelector("[data-switch-pending]", { timeout: 15000 });
+    const appr = a.page.locator('[data-switch-pending] button:has-text("Approve…")');
+    R.check("A requested the switch; A's own approve gate is disabled", await appr.isDisabled());
+    const why = await a.page.locator('[data-switch-pending] .gate-reason').first().innerText().catch(() => "");
+    R.check("...with the SoD reason shown before the click", /requester.*different person.*SoD/i.test(why), why);
+
+    const names = await a.page.evaluate(() => [...document.querySelectorAll("select option")].map((o) => o.value));
+    // config.admin is the only sign-in persona holding ACCESS_ADMIN with Master Data on screen; COMPLIANCE holds the
+    // action but cannot open the screen. So A's request is rejected by B (API), B requests (API) and A approves on screen.
+    const mine = (await gw("GET", SW, undefined, A)).data?.switches?.find((x) => x.status === "PENDING");
+    const rj = await gw("POST", `${SW}/${mine?.id}/reject`, { comment: "Rejected to let the other person request it." }, B);
+    R.check("B rejects A's request (a different person)", rj.status === 200 && rj.data?.status === "REJECTED", JSON.stringify(rj.data));
+    const rq = await gw("POST", SW, { to: "ar", reason: "Arabic is the working language of the region." }, B);
+    R.check("B requests the switch", rq.status === 200 && rq.data?.status === "PENDING", JSON.stringify(rq.data));
+    await openLanguage(a.page);
+    await a.page.waitForSelector("[data-switch-pending]", { timeout: 25000 });
+    const appr2 = a.page.locator('[data-switch-pending] button:has-text("Approve…")');
+    R.check("...and A's approve gate on B's request is open", !(await appr2.isDisabled()));
+    await appr2.click();
+    await a.page.locator('[role="dialog"] button:has-text("Approve and switch")').click();
+    const applied = await a.page.waitForSelector('[data-language-default="ar"]', { timeout: 20000 }).then(() => true, () => false);
+    R.check("A, a different person holding the action, approves on screen: Arabic is the default", applied && (await defaultNow()) === "ar");
+
+    c = await launch();
+    await c.page.goto(`${BASE}/`, { waitUntil: "domcontentloaded" });
+    await c.page.waitForSelector('button:has-text("Sign in")', { timeout: 20000 });
+    const personas = await c.page.evaluate(() => [...document.querySelectorAll("select option")].map((o) => o.value).filter(Boolean));
+    let nobody = null;
+    for (const p of personas.concat(names)) {
+      if ([A, B].includes(p)) continue;
+      const me = await gw("GET", "/config/api/preferences/me", undefined, p);
+      if (me.status === 200 && me.data?.source === "DEFAULT") { nobody = p; break; }
+    }
+    R.check("a persona with no language preference of their own exists", !!nobody, personas.join(","));
+    if (nobody) {
+      await login(c.page, nobody);
+      const rtl = await c.page.waitForFunction(() => document.documentElement.getAttribute("dir") === "rtl"
+        && document.documentElement.lang === "ar", null, { timeout: 20000 }).then(() => true, () => false);
+      R.check(`a person with no preference (${nobody}) gets <html lang="ar" dir="rtl">`, rtl);
+    }
+  } catch (e) {
+    R.check("the switch half ran to the end", false, String(e?.message ?? e).slice(0, 300));
+  } finally {
+    for (const x of [a, c]) if (x) await x.browser.close().catch(() => {});
+    R.check("the switch back through the act: en is the default again", await restoreEn());
+  }
+}
+
 await docsHalf();
-process.exit(R.done(21) ? 0 : 1);
+await switchHalf();
+process.exit(R.done(31) ? 0 : 1);

@@ -14,6 +14,7 @@ import {
   BulkUpload, JsonDiff, masterDecision, PayloadEditor, PayloadView, RationaleBox, schemaFor, shapeOf,
 } from "../config-forms";
 import { CP_MASTER, CpMasterEditor, CpPendingQueue, CpScreensPreview } from "./CpMasterEditor";
+import LanguageDefaultSwitchPanel from "./language-default-switch";
 
 /**
  * Generic master-data admin (PRD Master-Data engine + maker-checker SoD).
@@ -291,6 +292,7 @@ export default function Masters() {
         </>} />
 
       {focusNote && <Notice kind="warn">{focusNote}</Notice>}
+      {type === "LANGUAGE" && <LanguageDefaultSwitchPanel />}
 
       <Tabs active={tab} onChange={(k) => setTab(k as "records" | "pending")}
         tabs={[

@@ -414,8 +414,8 @@ public class LifecycleNoticeService {
             }
         }
         // Theme O: the legs' language, decided here (masters are HTTP reads) and only when a leg names another one.
-        LegLanguage legLanguage = legs.isEmpty() || preferredLanguage == null ? LegLanguage.DEFAULT
-                : legLanguage(m, n, preferredLanguage, codes);
+        LegLanguage legLanguage = legs.isEmpty() ? LegLanguage.DEFAULT
+                : legLanguage(m, n, preferredLanguage != null ? preferredLanguage : m.defaultLanguageCode(), codes);
         return new Plan(vars, List.copyOf(roles), List.copyOf(recipients), cpRef, legs, applicantOutcome, held,
                 legLanguage);
     }
@@ -431,7 +431,7 @@ public class LifecycleNoticeService {
         if (read == null) throw new IllegalStateException("config-service LANGUAGE could not be read");
         if (read.isEmpty()) return LegLanguage.fallback("'" + code + "' is not an active Language");
         NoticeMasterReader.Language lang = read.get();
-        if (lang.isDefault()) return LegLanguage.DEFAULT;
+        if (com.helix.common.lang.ShippedLanguage.is(lang.code())) return LegLanguage.DEFAULT;
         List<String> missing = new ArrayList<>();
         String templateKey = n.getEventType() + "_APPLICANT_" + lang.code().toUpperCase(java.util.Locale.ROOT);
         NotificationTemplateResolver t = resolver.getIfAvailable();

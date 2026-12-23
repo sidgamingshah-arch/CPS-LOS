@@ -131,8 +131,8 @@ public class DecisioningMasterValidator {
             if (rec.isEmpty()) {
                 out.add("customerTexts." + lang + ": '" + lang + "' is not an active Language (active: "
                         + String.join(", ", languages.activeCodes()) + ")");
-            } else if (Boolean.TRUE.equals(rec.get().get("default"))) {
-                out.add("customerTexts." + lang + ": '" + lang + "' is the default language; its text is customerText");
+            } else if (com.helix.common.lang.ShippedLanguage.is(lang)) {
+                out.add("customerTexts." + lang + ": '" + lang + "' is the shipped language; its text is customerText");
             } else if (!String.valueOf(rec.get().get("script")).equals(
                     com.helix.common.lang.LanguageDetector.dominantScript(String.valueOf(texts.get(k))))) {
                 out.add("customerTexts." + lang + " is not written in the " + rec.get().get("script") + " script");

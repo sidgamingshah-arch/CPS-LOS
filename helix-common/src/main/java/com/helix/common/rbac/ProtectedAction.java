@@ -317,6 +317,14 @@ public enum ProtectedAction {
             Set.of("RM", "RM_HEAD", "ANALYST", "CREDIT_OPS", "CREDIT_OFFICER", "CREDIT_HEAD", "CAD_OPS", "CAD_HEAD",
                    "CREDIT_ADMIN", "COMPLIANCE", "LEGAL")),
     /**
+     * Change the platform's DEFAULT language (Theme O week 4, config-service {@code /api/languages/default-switch}):
+     * the language a person with no preference sees and a counterparty whose preference names no language is written
+     * to. One person requests (with a reason), a DIFFERENT person approves or rejects; the approval moves both LANGUAGE
+     * records in one act. Person-only, held by access administration and compliance. It never changes the shipped
+     * language (the code's own text) and moves no figure or status.
+     */
+    LANGUAGE_DEFAULT_SWITCH("language-default-switch", Set.of("ACCESS_ADMIN", "COMPLIANCE")),
+    /**
      * Ask a question across one deal's documents (E3, decision-service {@code /api/deal-documents/{ref}/ask}): cited
      * answers from the deal's own pages and tables, or an abstention. Every credit role; a SOFT gate keeps an identity
      * recognised only outside credit out. Asking moves no figure or status.

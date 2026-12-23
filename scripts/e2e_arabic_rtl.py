@@ -337,7 +337,9 @@ def wording_section():
     g = reasons.get("DR_GRADE_BELOW_APPETITE") or {}
     check("the seeded decline reasons carry customerTexts.ar in Arabic",
           (g.get("customerTexts") or {}).get("ar") == ARABIC_GRADE_TEXT
-          and all(arabic((p.get("customerTexts") or {}).get("ar")) for p in reasons.values() if p.get("customerTexts")),
+          # active codes only: section 3b's probe codes (customerTexts in its probe language) are retired, not deleted
+          and all(arabic((p.get("customerTexts") or {}).get("ar")) for p in reasons.values()
+                  if p.get("customerTexts") and p.get("active") is not False),
           g)
     base = {"label": f"Probe {SUF}", "customerText": "A probe reason.", "active": True}
     refused("customerTexts in a language that is not active", "DECLINE_REASON", f"DR_PROBE_{SUF}",

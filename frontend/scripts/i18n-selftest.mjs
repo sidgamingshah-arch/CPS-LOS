@@ -11,7 +11,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
-  compileCatalogue, controlDir, defaultCode, htmlAttributes, languagesFrom, pickLanguage, translate,
+  compileCatalogue, controlDir, defaultCode, htmlAttributes, isShipped, languagesFrom, pickLanguage, SHIPPED_LANGUAGE, translate,
 } from "../src/i18n-rules.ts";
 import { printHtml, printHtmlSections } from "../src/table-export.ts";
 
@@ -42,6 +42,18 @@ eq("pickLanguage: no languages → null", pickLanguage([], ["ar"]), null);
 eq("htmlAttributes: rtl", htmlAttributes(langs[1], "en"), { lang: "ar", dir: "rtl" });
 eq("htmlAttributes: default keeps the page's lang and no dir", htmlAttributes(langs[0], "en"), { lang: "en", dir: null });
 eq("htmlAttributes: none", htmlAttributes(null, "en"), { lang: "en", dir: null });
+// Theme O week 4: shipped and default are two things. Under a switched default (ar), a person with no preference gets
+// Arabic right to left, and English — no longer the default — is still the shipped text: no lookup, no dir.
+const SWITCHED = languagesFrom(LANGS.map((r) => (r.recordKey === "ar" ? { ...r, payload: { ...r.payload, default: true } }
+  : r.recordKey === "en" ? { ...r, payload: { ...r.payload, default: false } } : r)));
+eq("shipped: the code's own language", SHIPPED_LANGUAGE, "en");
+eq("switched default: ar is the default", defaultCode(SWITCHED), "ar");
+eq("switched default: no preference picks ar", pickLanguage(SWITCHED, [null])?.code, "ar");
+eq("switched default: ar is rtl", htmlAttributes(pickLanguage(SWITCHED, [null]), "en"), { lang: "ar", dir: "rtl" });
+eq("switched default: en (shipped, not default) keeps the page's lang and no dir",
+  htmlAttributes(pickLanguage(SWITCHED, ["en"]), "en"), { lang: "en", dir: null });
+eq("isShipped: en", isShipped(SWITCHED.find((l) => l.code === "en")), true);
+eq("isShipped: ar, even as the default", isShipped(SWITCHED.find((l) => l.code === "ar")), false);
 
 const CAT = [
   { payload: { language: "ar", namespace: "shell", entries: { "Logout": "تسجيل الخروج", "Customer": "العميل" }, illustrative: true } },

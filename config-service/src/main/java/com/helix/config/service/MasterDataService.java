@@ -196,6 +196,60 @@ public class MasterDataService {
         return repo.save(m);
     }
 
+    /**
+     * Theme O week 4: applies an APPROVED default-language switch — the ONLY path that moves LANGUAGE's {@code default}
+     * flag (a single-record flip is refused by {@link LanguageMasterValidator}). Called by
+     * {@link LanguageDefaultSwitchService#approve} inside its transaction, after it took the {@code master-records} lock
+     * and re-checked the pins. Each record's next version is its prior payload verbatim with {@code default} flipped
+     * (maker = the requester, checker = the approver); the prior versions go INACTIVE; each gets a
+     * {@code MASTER_APPROVED} naming {@code switchId}; then the pair's end state is validated (exactly one active
+     * default, the target). Returns {from, to} as now ACTIVE.
+     */
+    List<MasterRecord> applyLanguageDefaultSwitch(MasterRecord from, MasterRecord to, String requester, String approver,
+                                                  long switchId, String comment) {
+        List<MasterRecord> out = new java.util.ArrayList<>();
+        for (MasterRecord prior : List.of(from, to)) {
+            boolean becomesDefault = prior == to;
+            Map<String, Object> payload = new java.util.LinkedHashMap<>(prior.getPayload() == null ? Map.of() : prior.getPayload());
+            payload.put("default", becomesDefault);
+            int version = versionsFor(prior.getMasterType(), prior.getRecordKey(), prior.getJurisdiction())
+                    .stream().mapToInt(MasterRecord::getVersion).max().orElse(0) + 1;
+            prior.setStatus(INACTIVE);
+            repo.save(prior);
+            MasterRecord m = new MasterRecord();
+            m.setMasterType(prior.getMasterType());
+            m.setRecordKey(prior.getRecordKey());
+            m.setJurisdiction(prior.getJurisdiction());
+            m.setPayload(payload);
+            m.setStatus(ACTIVE);
+            m.setVersion(version);
+            m.setMaker(requester);
+            m.setMakerAt(Instant.now());
+            m.setChecker(approver);
+            m.setCheckerAt(Instant.now());
+            m.setComment("default-language switch " + switchId + (comment == null || comment.isBlank() ? "" : " — " + comment.strip()));
+            MasterRecord saved = repo.save(m);
+            audit.human(approver, "MASTER_APPROVED", "Master:" + m.getMasterType(), m.getRecordKey(),
+                    "Approved %s/%s v%d (default-language switch %d)".formatted(m.getMasterType(), m.getRecordKey(),
+                            m.getVersion(), switchId),
+                    Map.of("masterType", m.getMasterType(), "recordKey", m.getRecordKey(), "switchId", switchId,
+                            "default", becomesDefault));
+            out.add(saved);
+        }
+        List<String> defaults = new java.util.ArrayList<>();
+        for (MasterRecord r : listActive(LanguageMasterValidator.LANGUAGE)) {
+            Map<String, Object> p = r.getPayload() == null ? Map.of() : r.getPayload();
+            if (Boolean.TRUE.equals(p.get("default")) && !Boolean.FALSE.equals(p.get("active"))) defaults.add(r.getRecordKey());
+        }
+        if (!defaults.equals(List.of(to.getRecordKey()))) {
+            throw new IllegalStateException("default-language switch " + switchId + " would leave the active defaults "
+                    + defaults + ", not exactly [" + to.getRecordKey() + "]");
+        }
+        LanguageMasterValidator v = new LanguageMasterValidator(this);
+        for (MasterRecord r : out) v.validate(r.getMasterType(), r.getRecordKey(), r.getPayload());
+        return out;
+    }
+
     /** Seeds an already-approved record (used by the platform seeder). */
     @Transactional
     public MasterRecord seedActive(String masterType, String recordKey, String jurisdiction, Map<String, Object> payload) {
