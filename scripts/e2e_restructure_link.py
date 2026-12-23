@@ -12,8 +12,8 @@ repaid by an ordinary repayment (nothing is transferred).
      403; an unknown facility on either side 404; RESTRUCTURE_SELF, RESTRUCTURE_COUNTERPARTY_MISMATCH,
      RESTRUCTURE_SOURCE_NOT_SANCTIONED; a restructuring deal past PRICING 409 STRUCTURE_LOCKED; nothing written by any.
   2. The link: ACTIVE, listed on both deals, read by the closing lookup (404 where none); a second link of the same
-     facility 409 RESTRUCTURE_ALREADY_LINKED; withdraw (reason 400, then WITHDRAWN, again 409); two concurrent links
-     give exactly one.
+     facility 409 RESTRUCTURE_ALREADY_LINKED; withdraw (reason 400, then WITHDRAWN, again 409); a path padded with
+     spaces stores the records' own references; two concurrent links give exactly one.
   3. Closure: REPAID is 409 RESTRUCTURE_LINKED (drawn, then repaid in full); RESTRUCTURED is 409
      RESTRUCTURE_NOT_DECIDED while the new deal is undecided, readiness saying it closes as RESTRUCTURED; once the new
      deal is decided the link cannot be withdrawn (STRUCTURE_LOCKED), and the RESTRUCTURED closure is requested,
@@ -161,6 +161,18 @@ S.check("WITHDRAWN, by whom and why", w["status"] == "WITHDRAWN" and w["withdraw
         and w["withdrawReason"] == "re-link", w)
 st, b = call("POST", f"{OR}/restructure-links/{lk['id']}/withdraw", {"reason": "again"}, actor="rm.user")
 S.check("withdrawing it again -> 409", st == 409, (st, b))
+# Integration review a-r2-5: the take-out side's path spelling (padded with spaces) is never stored; the link carries the
+# deal's and the facility's own references, so the take-out deal lists it and a facility removal keys the same lock.
+st, pl = call("POST", f"{OR}/applications/%20{NEW['ref']}%20/facilities/%20{NEW['fref']}%20/restructure-links",
+              {"closesApplicationReference": OLD["ref"], "closesFacilityRef": OLD["fref"], "reason": "padded path"},
+              actor="rm.user")
+S.check("a padded path stores the deal's and the facility's own references", st == 200
+        and pl.get("applicationReference") == NEW["ref"] and pl.get("facilityRef") == NEW["fref"], (st, pl))
+S.check("... and the take-out deal lists it", st == 200 and pl.get("id") in [x["id"] for x in links_of(NEW)],
+        links_of(NEW))
+if st == 200:
+    S.must(*call("POST", f"{OR}/restructure-links/{pl['id']}/withdraw", {"reason": "padded path case"},
+                 actor="rm.user"), "withdraw the padded-path link")
 results = []
 barrier = threading.Barrier(2)
 
