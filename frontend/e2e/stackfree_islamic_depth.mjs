@@ -132,6 +132,11 @@ try {
       /Frozen — a confirmation differed/.test(frozen) && /Confirmation differs/.test(frozen) && /price 2000001\.000 differs/.test(frozen)
       && /the trade is frozen and cannot be sold/.test(frozen), frozen);
 
+    const frozenOwned = show(viewOf(fac([trade("FROZEN", [...ownedSteps, step(5, "CONFIRMATION_DIFFERS", { detail: "a later re-delivery differs" })])],
+      { step: "FROZEN", reason: "MURABAHA_CONFIRMATION_DIFFERS: a confirmation differed." })), "treasury.ops", ["TREASURY_OPS"]);
+    R.check("frozen after ownership passed: Cancel is not offered (server: MURABAHA_CANCEL_AFTER_OWNERSHIP)",
+      /Frozen — a confirmation differed/.test(frozenOwned) && !/Cancel the trade…/.test(frozenOwned), frozenOwned);
+
     const sold = show(viewOf(fac([trade("SOLD", [...ownedSteps, step(5, "SOLD_TO_CUSTOMER", { actor: "credit.ops", price: "2120000.000", currency: "BHD", evidenceDocumentId: 93 })])],
       { step: "DONE", reason: "Sold; the money gates allow the facility's release." })), "credit.ops", ["CREDIT_OPS"]);
     R.check("sold: the chip reads Sold to the customer, the sale step at the deferred sale price, no action is offered",
@@ -235,6 +240,31 @@ try {
     const b2 = bv({ ...st, reviewPolicy: { rereviewScholarsMustDiffer: true, basis: "SHARIA_REVIEW_POLICY" } }, "credit.ops", ["CREDIT_OPS"]);
     R.check("...a governed policy saying scholars must differ is stated", /Scholars of the standing round must differ/.test(b2)
       && !/built-in default/.test(b2), b2);
+
+    // Review fixes: the gates the server applies are shown before the click.
+    const preDecision = { ...base, status: "STALE", refusal: "SHARIA_REVIEW_STALE", reason: "The accepted price of record moved from #41 to #52." };
+    R.check("before the credit decision a STALE review offers no re-review, naming the send-back (server: SHARIA_REREVIEW_BEFORE_DECISION)",
+      /credit decision is not taken yet/.test(card.rereviewBlock(preDecision, "credit.ops", ["CREDIT_OPS"], false) ?? "")
+      && /send-back/.test(card.rereviewBlock(preDecision, "credit.ops", ["CREDIT_OPS"], false) ?? ""));
+    R.check("...a decision that could not be read blocks the re-review (fail closed), a DECIDED one allows it",
+      /could not be read/.test(card.rereviewBlock(preDecision, "credit.ops", ["CREDIT_OPS"], null) ?? "")
+      && card.rereviewBlock(preDecision, "credit.ops", ["CREDIT_OPS"], true) === null);
+    R.check("after the decision, with no local round yet, convene names the re-review rather than the send-back",
+      /through the re-review or an amendment's review/.test(card.conveneBlock(preDecision, "credit.ops", true) ?? "")
+      && /send-back/.test(card.conveneBlock(preDecision, "credit.ops", false) ?? ""));
+    const rr = { ...round, kind: "REREVIEW", amendmentId: null, amendmentProposedBy: null, standingRoundBefore: 1,
+      standingRoundScholars: ["sharia.amina", "sharia.bilal"], opinions: [] };
+    R.check("a scholar of the standing round is blocked when the policy says scholars must differ (and when it is not stated)",
+      /standing round/.test(lr.localVoteBlock(rr, "sharia.bilal", ["SHARIA_BOARD"], "rm.user", true) ?? "")
+      && /SHARIA_REVIEW_POLICY/.test(lr.localVoteBlock(rr, "sharia.bilal", ["SHARIA_BOARD"], "rm.user", null) ?? ""));
+    R.check("...but not when the policy allows it, and another scholar is never blocked by it",
+      lr.localVoteBlock(rr, "sharia.bilal", ["SHARIA_BOARD"], "rm.user", false) === null
+      && lr.localVoteBlock(rr, "sharia.chaudhry", ["SHARIA_BOARD"], "rm.user", true) === null);
+    const a6 = amv({ ...need, dealStatus: "STALE", dealReason: "The accepted price of record moved." }, "credit.ops", ["CREDIT_OPS"]);
+    R.check("an amendment's convene is blocked before the click on a deal review that is not APPROVED",
+      /only on an approved deal/.test(a6) && /reads STALE/.test(a6), a6);
+    const a7 = amv({ ...need, dealStatus: "APPROVED", liveMurabahaTrade: "commodity trade #11 (SOLD)" }, "credit.ops", ["CREDIT_OPS"]);
+    R.check("...and on a Murabaha holding a live commodity trade", /commodity trade #11 \(SOLD\)/.test(a7), a7);
   }
 
   /* ================================================================== K. CodeSelect by jurisdiction */
@@ -301,4 +331,4 @@ try {
 } finally {
   await vite.close();
 }
-process.exit(R.done(45) ? 0 : 1);
+process.exit(R.done(56) ? 0 : 1);

@@ -1270,8 +1270,33 @@ public class ShariaReviewService {
     }
 
     /** One decision-local round as the verdict states it: its pins, its local opinions, its status and why. */
+    /** The round standing when {@code round} was convened: the latest earlier lifecycle / re-review / applied amendment round. */
+    private ShariaReview standingBefore(ShariaReview round) {
+        ShariaReview standing = null;
+        for (ShariaReview r : reviews.findByApplicationReferenceOrderByRoundNoAsc(round.getApplicationReference())) {
+            if (r.getRoundNo() >= round.getRoundNo()) break;
+            if (!isLocal(r) || KIND_REREVIEW.equals(r.getKind())) {
+                standing = r;
+            } else if (KIND_AMENDMENT.equals(r.getKind()) && r.getAmendmentId() != null
+                    && amendments.findById(r.getAmendmentId()).map(x -> "APPROVED".equals(x.getStatus())).orElse(false)) {
+                standing = r;
+            }
+        }
+        return standing;
+    }
+
     private Map<String, Object> localView(ShariaReview r, DealEnvelopeDto env, PricingDto pricing, Pins live) {
         Map<String, Object> m = new LinkedHashMap<>();
+        // The scholars of the round standing before this one: under rereviewScholarsMustDiffer they give no opinion here.
+        ShariaReview before = standingBefore(r);
+        if (before != null) {
+            List<String> scholars = new ArrayList<>();
+            for (ShariaOpinion p : opinions.findByReviewIdOrderByIdAsc(before.getId())) {
+                if (p.getVoter() != null && !scholars.contains(p.getVoter())) scholars.add(p.getVoter());
+            }
+            m.put("standingRoundBefore", before.getRoundNo());
+            m.put("standingRoundScholars", scholars);
+        }
         m.put("roundNo", r.getRoundNo());
         m.put("kind", r.getKind());
         com.helix.decision.entity.FacilityAmendment a = null;
@@ -1565,6 +1590,15 @@ public class ShariaReviewService {
         if (contract == IslamicContract.MURABAHA) {
             requireNoLiveMurabahaTrade(reference, f.reference(), "a Sharia review of amendment #" + a.getId());
         }
+        for (ShariaReview r : reviews.findByAmendmentIdOrderByRoundNoDesc(a.getId())) {
+            if (!Objects.equals(reference, r.getApplicationReference())) continue;
+            Map<String, Object> lv = localView(r, env, pricingOrNull(reference), new Pins(reference));
+            if (REJECTED.equals(lv.get("status"))) {
+                throw ApiException.conflict("SHARIA_REJECTED: round " + lv.get("roundNo") + " of the Sharia board "
+                        + "rejected amendment #" + a.getId() + " of " + reference + "; a dissent stands and the amendment "
+                        + "is not convened again. Withdraw it and propose another. Nothing was convened");
+            }
+        }
         PricingDto pricing = requireAcceptedIslamicPricing(reference, env);
         reviewPolicy(jurisdictionOf(reference, env));
         String fp = liveFingerprint(env, a.getFacilityRef(),
@@ -1726,16 +1760,7 @@ public class ShariaReviewService {
         DealEnvelopeDto env = upstream.envelope(reference);
         Map<String, Object> policy = reviewPolicy(jurisdictionOf(reference, env));
         if (Boolean.TRUE.equals(policy.get("rereviewScholarsMustDiffer"))) {
-            ShariaReview standing = null;
-            for (ShariaReview r : reviews.findByApplicationReferenceOrderByRoundNoAsc(reference)) {
-                if (r.getRoundNo() >= round.getRoundNo()) break;
-                if (!isLocal(r) || KIND_REREVIEW.equals(r.getKind())) {
-                    standing = r;
-                } else if (KIND_AMENDMENT.equals(r.getKind()) && r.getAmendmentId() != null
-                        && amendments.findById(r.getAmendmentId()).map(x -> "APPROVED".equals(x.getStatus())).orElse(false)) {
-                    standing = r;
-                }
-            }
+            ShariaReview standing = standingBefore(round);
             if (standing != null) {
                 for (ShariaOpinion p : opinions.findByReviewIdOrderByIdAsc(standing.getId())) {
                     if (p.getVoter() != null && p.getVoter().equalsIgnoreCase(who)) {
@@ -1847,6 +1872,28 @@ public class ShariaReviewService {
         List<Map<String, Object>> views = new ArrayList<>();
         for (int i = rs.size() - 1; i >= 0; i--) views.add(localView(rs.get(i), env, pricing, live));
         out.put("rounds", views);
+        out.put("reviewPolicy", reviewPolicySoft(reference, env));
+        if ("PROPOSED".equals(a.getStatus())) {
+            // What a convene re-checks, stated so a screen shows it before the click (the convene re-reads both).
+            try {
+                Map<String, Object> deal = verdict(reference);
+                out.put("dealStatus", deal.get("status"));
+                out.put("dealRefusal", deal.get("refusal"));
+                out.put("dealReason", deal.get("reason"));
+            } catch (RuntimeException e) {
+                out.put("dealStatus", "NOT_STATED");
+                out.put("dealReason", "The deal's Sharia review could not be read: " + e.getMessage());
+            }
+            if (contract == IslamicContract.MURABAHA) {
+                for (com.helix.decision.entity.CommodityTrade t
+                        : commodityTrades.findByApplicationReferenceAndFacilityRefOrderByTradeNoAsc(reference, f.reference())) {
+                    if (!com.helix.decision.commodity.CommodityMurabahaService.CLOSED.contains(t.getStatus())) {
+                        out.put("liveMurabahaTrade", "commodity trade #" + t.getId() + " (" + t.getStatus() + ")");
+                        break;
+                    }
+                }
+            }
+        }
         try {
             String cpRef = upstream.creditInputs(reference).counterpartyRef();
             out.put("rmOfRecord", cpRef == null ? null : upstream.counterpartyByReference(cpRef).rmId());
@@ -1865,7 +1912,23 @@ public class ShariaReviewService {
         for (String k : List.of("roundNo", "quorum", "convenedBy", "status", "refusal", "reason", "approvals", "dissents")) {
             if (latest.get(k) != null) out.put(k, latest.get(k));
         }
+        // A dissent stands: a REJECTED round of this amendment is the amendment's verdict whatever a later round says.
+        Map<String, Object> rejected = rejectedRound(views);
+        if (rejected != null && rejected != latest) {
+            out.put("status", REJECTED);
+            out.put("refusal", "SHARIA_REJECTED");
+            out.put("rejectedRoundNo", rejected.get("roundNo"));
+            out.put("reason", "Round " + rejected.get("roundNo") + " of the Sharia board rejected amendment #" + a.getId()
+                    + "; a dissent stands, and a later round cannot override it.");
+        }
         return out;
+    }
+
+    private static Map<String, Object> rejectedRound(List<Map<String, Object>> views) {
+        for (Map<String, Object> lv : views) {
+            if (REJECTED.equals(lv.get("status"))) return lv;
+        }
+        return null;
     }
 
     /**
@@ -1877,7 +1940,15 @@ public class ShariaReviewService {
     public void requireAmendmentApproved(com.helix.decision.entity.FacilityAmendment a) {
         Map<String, Object> v = amendmentVerdict(a.getApplicationReference(), a.getId());
         String status = String.valueOf(v.get("status"));
-        if (NOT_APPLICABLE.equals(status) || APPROVED.equals(status)) return;
+        if (NOT_APPLICABLE.equals(status)) return;
+        if (APPROVED.equals(status)) {
+            // A commodity purchase made after the round convened still freezes a Murabaha's amount of record.
+            if ("MURABAHA".equals(v.get("contract"))) {
+                requireNoLiveMurabahaTrade(a.getApplicationReference(), a.getFacilityRef(),
+                        "approving amendment #" + a.getId());
+            }
+            return;
+        }
         String code = REJECTED.equals(status) ? "SHARIA_REJECTED"
                 : STALE.equals(status) ? "SHARIA_REVIEW_STALE" : "SHARIA_AMENDMENT_REVIEW_REQUIRED";
         throw ApiException.conflict(code + ": amendment #" + a.getId() + " of " + a.getApplicationReference()

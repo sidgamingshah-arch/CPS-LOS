@@ -6,7 +6,9 @@ import com.helix.decision.entity.CommodityTradeStep;
 import org.springframework.stereotype.Component;
 
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -29,18 +31,32 @@ public class CommodityConfirmationConnector implements Ingestion.Connector<Map<S
 
         /** A fingerprint of the stated content: an identical re-delivery is a replay, a different one differs. */
         public String fingerprint() {
-            return CommodityMurabahaService.sha256(String.join("|", type, String.valueOf(at), commodity,
-                    CommodityMurabahaService.plain(quantity), unit, CommodityMurabahaService.plain(price), currency,
+            return CommodityMurabahaService.sha256(String.join("|", type, String.valueOf(stored(at)), commodity,
+                    CommodityMurabahaService.plain(stored(quantity)), unit, CommodityMurabahaService.plain(stored(price)),
+                    currency,
                     String.valueOf(certificateRef), String.valueOf(owner)));
         }
     }
 
     /** The same fingerprint over a landed step. */
     static String fingerprintOf(CommodityTradeStep s) {
-        return CommodityMurabahaService.sha256(String.join("|", s.getStep(), String.valueOf(s.getBrokerStatedAt()),
-                s.getCommodity(), CommodityMurabahaService.plain(s.getQuantity()), s.getUnit(),
-                CommodityMurabahaService.plain(s.getPrice()), s.getCurrency(), String.valueOf(s.getCertificateRef()),
+        return CommodityMurabahaService.sha256(String.join("|", s.getStep(), String.valueOf(stored(s.getBrokerStatedAt())),
+                s.getCommodity(), CommodityMurabahaService.plain(stored(s.getQuantity())), s.getUnit(),
+                CommodityMurabahaService.plain(stored(s.getPrice())), s.getCurrency(), String.valueOf(s.getCertificateRef()),
                 String.valueOf(s.getOwner())));
+    }
+
+    /**
+     * The precision a landed step keeps (time to the millisecond, quantity and price to six decimals — the step's
+     * columns on both migration lines). The mapping and both fingerprints use it, so an identical re-delivery of a
+     * finer-grained confirmation is a replay, never a difference made by storage.
+     */
+    static Instant stored(Instant at) {
+        return at == null ? null : at.truncatedTo(ChronoUnit.MILLIS);
+    }
+
+    static BigDecimal stored(BigDecimal v) {
+        return v == null || v.scale() <= 6 ? v : v.setScale(6, RoundingMode.HALF_UP);
     }
 
     @Override
@@ -68,11 +84,11 @@ public class CommodityConfirmationConnector implements Ingestion.Connector<Map<S
     @Override
     public Confirmation map(Map<String, Object> raw, Ingestion.Provenance provenance) {
         return new Confirmation(CommodityMurabahaService.str(raw.get("type")),
-                CommodityMurabahaService.instant(raw.get("at")),
+                stored(CommodityMurabahaService.instant(raw.get("at"))),
                 CommodityMurabahaService.str(raw.get("commodity")).toUpperCase(Locale.ROOT),
-                CommodityMurabahaService.number(raw.get("quantity")),
+                stored(CommodityMurabahaService.number(raw.get("quantity"))),
                 CommodityMurabahaService.str(raw.get("unit")),
-                CommodityMurabahaService.number(raw.get("price")),
+                stored(CommodityMurabahaService.number(raw.get("price"))),
                 CommodityMurabahaService.str(raw.get("currency")).toUpperCase(Locale.ROOT),
                 blank(raw.get("certificateRef")) ? null : cut(CommodityMurabahaService.str(raw.get("certificateRef")), 120),
                 blank(raw.get("owner")) ? null : cut(CommodityMurabahaService.str(raw.get("owner")), 200),

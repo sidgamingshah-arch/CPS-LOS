@@ -9,7 +9,7 @@
  * approval given on other pins takes no round on the pins as they stand); the server re-checks every rule.
  */
 import { useState } from "react";
-import { sharia, type ShariaOpinion, type ShariaVerdict } from "../api";
+import { decision, sharia, type ShariaOpinion, type ShariaVerdict } from "../api";
 import { LocalRoundView, localOpinionConfirm } from "./ShariaLocalRounds";
 import { WORKFLOW_ADVANCE_ROLES } from "./ShariaAmendmentStatus";
 import { useApp } from "../app-context";
@@ -34,13 +34,14 @@ const STATUS_TONE: Record<string, Tone> = {
 const minRationale = (v: unknown) => (String(v ?? "").trim().length < 10 ? "Give the reasoning (at least 10 characters)" : null);
 
 /** Why the signed-in person may not convene the board now, or null. */
-export function conveneBlock(v: ShariaVerdict | null | undefined, actor: string): string | null {
+export function conveneBlock(v: ShariaVerdict | null | undefined, actor: string, decided?: boolean | null): string | null {
   if (!actor) return "Sign in as a named person first";
   if (!v) return "Reading the review…";
   if (v.refusal === "ISLAMIC_DEAL_MIXED") return v.reason || "The deal mixes Islamic and conventional facilities";
   if (v.status === "REJECTED") {
     return "The board rejected the structure — a dissent stands, so the board is not convened again; the RM may withdraw the deal";
   }
+  if (decided === true) return "After the credit decision the board is convened through the re-review or an amendment's review";
   if (v.status === "STALE") {
     return "The review no longer covers the deal — a send-back of the workflow to or before the SHARIA_REVIEW stage voids this round, and the board is then convened again on the deal as it stands";
   }
@@ -115,13 +116,18 @@ export function recordedNoteOf(result: unknown): string | null {
  * T3: why the signed-in person may not convene a re-review now, or null. A re-review is for a STALE review after the
  * credit decision (the server refuses it before a DECIDED decision, naming the send-back), never over a dissent.
  */
-export function rereviewBlock(v: ShariaVerdict | null | undefined, actor: string, roles: string[]): string | null {
+export function rereviewBlock(v: ShariaVerdict | null | undefined, actor: string, roles: string[],
+  decided?: boolean | null): string | null {
   if (!actor) return "Sign in as a named person first";
   if (!v) return "Reading the review…";
   const open = (v.localRounds ?? []).find((r) => r.open);
   if (open) return `Round ${open.roundNo} is open — one round is open per deal at a time`;
   if (v.status === "REJECTED") return "The board rejected the deal — a dissent stands, so it is not re-reviewed";
   if (v.status !== "STALE") return "A re-review is for a STALE review after the credit decision";
+  if (decided === false) {
+    return "The credit decision is not taken yet — before it, a STALE review is re-reviewed through a send-back of the workflow to or before the SHARIA_REVIEW stage and the board's convene there";
+  }
+  if (decided === null && !v.standingRound) return "Whether the credit decision is taken could not be read — a re-review follows the decision";
   if (roles.length > 0 && !roles.some((r) => WORKFLOW_ADVANCE_ROLES.includes(r))) {
     return `You (${actor}) do not hold a role with WORKFLOW_ADVANCE — convening the board is that action`;
   }
@@ -131,8 +137,10 @@ export function rereviewBlock(v: ShariaVerdict | null | undefined, actor: string
 type StandingDissent = NonNullable<ShariaVerdict["standingDissents"]>[number];
 
 export function ShariaBoardView({ verdict, actor, roles, busy, onConvene, onOpinion, recordedNote, onRereview,
-  onLocalOpinion }: {
+  onLocalOpinion, decided }: {
   verdict: ShariaVerdict; actor: string; roles: string[]; busy?: boolean;
+  /** Whether the deal's latest credit decision is DECIDED (null: it could not be read; absent: not asked). */
+  decided?: boolean | null;
   onConvene: () => void; onOpinion: (outcome: "APPROVE" | "REJECT") => void;
   /** T3: convene a re-review of a STALE review after the credit decision. */
   onRereview?: () => void;
@@ -161,7 +169,7 @@ export function ShariaBoardView({ verdict, actor, roles, busy, onConvene, onOpin
       : <span className="muted">None</span>) },
     { key: "castAt", header: "Given", render: (r) => r.castAt || <span className="muted">Not stated</span> },
   ];
-  const cb = conveneBlock(v, actor);
+  const cb = conveneBlock(v, actor, decided);
   const vb = voteBlock(v, actor, roles);
   return (
     <div data-sharia-card={v.status}>
@@ -216,7 +224,7 @@ export function ShariaBoardView({ verdict, actor, roles, busy, onConvene, onOpin
         rowKey={(r) => `${r.voter}-${r.castAt ?? ""}`} />}
       {onRereview && (v.status === "STALE" || v.standingRound) && (
         <div className="row">
-          <GateButton allowed={!rereviewBlock(v, actor, roles)} reason={rereviewBlock(v, actor, roles)} busy={busy}
+          <GateButton allowed={!rereviewBlock(v, actor, roles, decided)} reason={rereviewBlock(v, actor, roles, decided)} busy={busy}
             consequence="after the credit decision a decision-local round opens on the deal as it stands, pinned afresh; before it the server refuses and names the send-back"
             onClick={onRereview}>Convene a re-review…</GateButton>
         </div>
@@ -230,6 +238,7 @@ export function ShariaBoardView({ verdict, actor, roles, busy, onConvene, onOpin
       )}
       {(v.localRounds ?? []).map((r) => (
         <LocalRoundView key={r.roundNo} round={r} actor={actor} roles={roles} rmOfRecord={v.rmOfRecord} busy={busy}
+          mustDiffer={v.reviewPolicy ? (v.reviewPolicy.rereviewScholarsMustDiffer ?? null) : null}
           onOpinion={(round, outcome) => onLocalOpinion?.(round, outcome)} />
       ))}
     </div>
@@ -244,15 +253,21 @@ export function ShariaBoardCard({ reference, refreshKey, onChange }: {
   reference: string; refreshKey?: string; onChange?: () => void;
 }) {
   const q = useAsync<ShariaVerdict>(() => sharia.verdict(reference), [reference, refreshKey]);
+  // The credit decision decides which door re-convenes the board (a send-back before it, the re-review after it).
+  const d = useAsync<boolean | null>(() => decision.latest(reference).then(
+    (x: { status?: string } | null) => x?.status === "DECIDED",
+    (e: { status?: number }) => (e?.status === 404 ? false : null)), [reference, refreshKey]);
   if (q.loading && !q.data) return <LoadingState label="Reading the Sharia review" />;
   if (q.error) return <ErrorState what="the Sharia review" error={q.error} onRetry={q.reload} />;
   if (!q.data) return null;
-  return <ShariaBoardCardBody reference={reference} verdict={q.data} onChanged={() => { q.reload(); onChange?.(); }} />;
+  const decided = d.loading && d.data === undefined ? null : (d.data ?? null);
+  return <ShariaBoardCardBody reference={reference} verdict={q.data} decided={decided}
+    onChanged={() => { q.reload(); d.reload(); onChange?.(); }} />;
 }
 
 /** The card for a verdict already read: nothing for a conventional deal (NOT_APPLICABLE), else the human gate. */
-export function ShariaBoardCardBody({ reference, verdict, onChanged }: {
-  reference: string; verdict: ShariaVerdict; onChanged: () => void;
+export function ShariaBoardCardBody({ reference, verdict, onChanged, decided }: {
+  reference: string; verdict: ShariaVerdict; onChanged: () => void; decided?: boolean | null;
 }) {
   const { actor, roles } = useApp();
   const act = useAction();
@@ -266,7 +281,7 @@ export function ShariaBoardCardBody({ reference, verdict, onChanged }: {
       right={<HumanBadge label="HUMAN GATE" />}>
       {act.refusal && <RefusalNotice message={act.refusal} kind={act.refusalKind ?? undefined}
         rule="SHARIA_BOARD · NOT THE CONVENER · NOT THE RM OF RECORD" />}
-      <ShariaBoardView verdict={v} actor={actor} roles={roles} busy={act.busy} recordedNote={recordedNote}
+      <ShariaBoardView verdict={v} actor={actor} roles={roles} busy={act.busy} recordedNote={recordedNote} decided={decided}
         onConvene={() => act.run((i) => sharia.convene(reference, String(i?.note ?? "").trim(), actor), {
           confirm: {
             title: "Convene the Sharia board", confirmLabel: "Convene",

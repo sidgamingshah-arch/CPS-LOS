@@ -498,9 +498,11 @@ public class CommodityMurabahaService {
         String once = t.getId() + ":" + CONFIRMATION_DIFFERS + ":" + fp.substring(0, 16);
         if (steps.existsByOnceKey(once)) {
             r.put("outcome", "DIFFERS");
-            r.put("reason", "Already recorded: " + why + ". The trade stays frozen.");
+            r.put("reason", "Already recorded: " + why + ". The trade stays " + t.getStatus() + ".");
             return;
         }
+        // A trade already SOLD (or closed) keeps its status: the difference is recorded beside it, never a relabel.
+        boolean terminal = SOLD.equals(t.getStatus()) || CLOSED.contains(t.getStatus());
         CommodityTradeStep st = step(t, CONFIRMATION_DIFFERS, brokerActor, "EXTERNAL", false);
         st.setOnceKey(once);
         st.setBrokerStatedAt(c.at());
@@ -514,11 +516,15 @@ public class CommodityMurabahaService {
         st.setEvidenceDocumentId(ev.getId());
         st.setEvidenceSha256(ev.getSha256());
         st.setNote("fetched by " + who);
-        st.setDetail(cut("Recorded, not applied: " + why + ". The trade is frozen; nothing further is applied to it "
-                + "and it cannot be sold.", 4000));
+        st.setDetail(cut("Recorded, not applied: " + why + (terminal
+                ? ". The trade is " + t.getStatus() + " and stays so; the difference is for treasury and the Sharia "
+                        + "board to review."
+                : ". The trade is frozen; nothing further is applied to it and it cannot be sold."), 4000));
         steps.save(st);
-        t.setStatus(FROZEN);
-        trades.save(t);
+        if (!terminal) {
+            t.setStatus(FROZEN);
+            trades.save(t);
+        }
         audit.external(brokerActor, "COMMODITY_CONFIRMATION_DIFFERS", SUBJECT, String.valueOf(t.getId()), st.getDetail(),
                 detail(t, "type", type, "evidenceDocumentId", ev.getId()));
         r.put("outcome", "DIFFERS");

@@ -300,7 +300,15 @@ function NewDealModal({ cps, cpLoading, initialCp, onClose, onCreated }: {
       ) : (<>
         <div className="form-grid">
           <Field label="Counterparty" required error={errs.cp ?? null}>
-            <Select value={effectiveCp} onChange={setCpId} placeholder="Select a counterparty" autoSingle={false}
+            <Select value={effectiveCp} placeholder="Select a counterparty" autoSingle={false}
+              onChange={(id) => {
+                // The facility types on offer are the counterparty's jurisdiction's: a type chosen under another one
+                // may not be offered any more, so it is cleared rather than submitted unseen.
+                const was = cps.find((c) => String(c.id) === effectiveCp)?.jurisdiction;
+                const now = cps.find((c) => String(c.id) === id)?.jurisdiction;
+                if (was !== now) set({ facilityType: "" });
+                setCpId(id);
+              }}
               options={cps.map((c) => ({ code: String(c.id), label: cpLabel(c) }))} />
           </Field>
           <PolicyField policy={policy} name="facilityType" label="Facility type" required error={errs.facilityType ?? null}>

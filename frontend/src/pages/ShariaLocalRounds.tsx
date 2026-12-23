@@ -27,7 +27,8 @@ export const LOCAL_STATUS_TONE: Record<string, Tone> = {
 };
 
 /** Why the signed-in person may not give an opinion on this local round, or null. */
-export function localVoteBlock(r: ShariaLocalRound, actor: string, roles: string[], rmOfRecord?: string | null): string | null {
+export function localVoteBlock(r: ShariaLocalRound, actor: string, roles: string[], rmOfRecord?: string | null,
+  mustDiffer?: boolean | null): string | null {
   if (!actor) return "Sign in as a named person first";
   if (r.closedByVotes) return "The round is closed";
   if (r.status === "CLOSED") return r.reason || "The amendment is no longer proposed";
@@ -40,17 +41,24 @@ export function localVoteBlock(r: ShariaLocalRound, actor: string, roles: string
   if (rmOfRecord && sameActor(actor, rmOfRecord)) return `You (${actor}) are the RM of record (SoD · RM ≠ SHARIA VOTER)`;
   if (sameActor(actor, r.amendmentProposedBy)) return `You (${actor}) proposed the amendment (SoD · PROPOSER ≠ SHARIA VOTER)`;
   if ((r.opinions ?? []).some((o) => sameActor(o.voter, actor))) return `You (${actor}) already gave an opinion in this round`;
+  // Absent (undefined) = the caller holds no policy fact; null = the policy could not be read, so it is not assumed off.
+  if (mustDiffer !== undefined && mustDiffer !== false
+    && (r.standingRoundScholars ?? []).some((s) => sameActor(s, actor))) {
+    return `You (${actor}) gave an opinion in round ${r.standingRoundBefore ?? ""}, the standing round — the jurisdiction's SHARIA_REVIEW_POLICY requires other scholars`;
+  }
   return null;
 }
 
 type Op = NonNullable<ShariaLocalRound["opinions"]>[number];
 
-export function LocalRoundView({ round, actor, roles, rmOfRecord, busy, onOpinion }: {
+export function LocalRoundView({ round, actor, roles, rmOfRecord, busy, onOpinion, mustDiffer }: {
   round: ShariaLocalRound; actor: string; roles: string[]; rmOfRecord?: string | null; busy?: boolean;
+  /** SHARIA_REVIEW_POLICY.rereviewScholarsMustDiffer (null: not stated, treated as on). */
+  mustDiffer?: boolean | null;
   onOpinion: (round: ShariaLocalRound, outcome: "APPROVE" | "REJECT") => void;
 }) {
   const r = round;
-  const vb = localVoteBlock(r, actor, roles, rmOfRecord);
+  const vb = localVoteBlock(r, actor, roles, rmOfRecord, mustDiffer);
   const cols: Col<Op>[] = [
     { key: "voter", header: "Scholar", render: (o) => <span className="ref">{o.voter}</span> },
     { key: "outcome", header: "Opinion", render: (o) => <StatusChip status={o.outcome === "APPROVE" ? "APPROVED" : "REJECTED"}

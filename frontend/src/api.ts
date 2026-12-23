@@ -1265,6 +1265,8 @@ export type ShariaLocalRound = {
     rationale?: string | null; conditions?: string[]; castAt?: string | null }>;
   approvals?: number; dissents?: number; status: string; refusal?: string | null; reason?: string | null;
   moved?: string[]; open?: boolean; closedByVotes?: boolean;
+  /** The round standing before this one and its scholars (rereviewScholarsMustDiffer keeps them out of this round). */
+  standingRoundBefore?: number | null; standingRoundScholars?: string[];
 };
 /** T3: an amendment's own Sharia verdict (its latest round). */
 export type ShariaAmendmentVerdict = {
@@ -1273,6 +1275,8 @@ export type ShariaAmendmentVerdict = {
   refusal?: string | null; reason?: string | null; roundNo?: number | null; quorum?: number | null;
   convenedBy?: string | null; approvals?: number; dissents?: number; rounds?: ShariaLocalRound[];
   rmOfRecord?: string | null; rmOfRecordReason?: string | null;
+  reviewPolicy?: ShariaVerdict["reviewPolicy"]; dealStatus?: string | null; dealRefusal?: string | null;
+  dealReason?: string | null; liveMurabahaTrade?: string | null;
 };
 export const sharia = {
   verdict: (ref: string) => call<ShariaVerdict>(`/decision/api/sharia/${encodeURIComponent(ref)}`, "GET"),

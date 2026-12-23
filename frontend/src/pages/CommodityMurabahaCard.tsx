@@ -146,7 +146,10 @@ export function CommodityMurabahaPanel({ view, actor, roles, busy, onPurchase, o
         const open = latest && OPEN.has(latest.status) ? latest : null;
         const pb = purchaseBlock(view, f, actor, roles);
         const sb = open ? saleBlock(view, open, actor, roles) : "No open trade";
-        const ownedOrSold = open && (open.status === "OWNED" || open.status === "SOLD");
+        // Ownership passed once an OWNERSHIP_TRANSFERRED step landed, whatever the status (a later differing
+        // confirmation can freeze an owned trade); the server refuses a cancel then.
+        const ownedOrSold = open && (open.status === "OWNED" || open.status === "SOLD"
+          || (open.steps ?? []).some((s) => s.step === "OWNERSHIP_TRANSFERRED"));
         return (
           <div key={f.facilityRef} data-commodity-facility={f.facilityRef} data-next-step={f.nextStep.step}>
             <div className="row">

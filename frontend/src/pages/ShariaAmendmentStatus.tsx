@@ -22,6 +22,12 @@ export function amendmentConveneBlock(v: ShariaAmendmentVerdict, actor: string, 
   if (v.status === "IN_REVIEW") return "The board's round on this amendment is open";
   if (v.status === "APPROVED") return "The board approved this amendment";
   if (v.status === "REJECTED") return "The board rejected this amendment — a dissent stands";
+  if (v.dealStatus && v.dealStatus !== "APPROVED") {
+    return `The board reviews an amendment only on an approved deal, and the deal's review reads ${v.dealStatus}${v.dealReason ? ` — ${v.dealReason}` : ""}`;
+  }
+  if (v.liveMurabahaTrade) {
+    return `The Murabaha holds ${v.liveMurabahaTrade}: the bank ordered, owns or sold the commodity at the amount of record, so the amendment is not reviewed`;
+  }
   if (roles.length > 0 && !roles.some((r) => WORKFLOW_ADVANCE_ROLES.includes(r))) {
     return `You (${actor}) do not hold a role with WORKFLOW_ADVANCE — convening the board is that action`;
   }
@@ -54,6 +60,7 @@ export function ShariaAmendmentStatusView({ verdict, actor, roles, busy, refusal
       )}
       {latest && latest.status === "IN_REVIEW" && (
         <LocalRoundView round={latest} actor={actor} roles={roles} rmOfRecord={v.rmOfRecord} busy={busy}
+          mustDiffer={v.reviewPolicy ? (v.reviewPolicy.rereviewScholarsMustDiffer ?? null) : undefined}
           onOpinion={onOpinion} />
       )}
     </div>
