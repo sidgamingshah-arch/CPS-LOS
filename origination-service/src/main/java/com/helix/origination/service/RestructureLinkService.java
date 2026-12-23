@@ -92,9 +92,13 @@ public class RestructureLinkService {
         String closesFac = req.closesFacilityRef().strip();
         String reason = req.reason().strip();
         LoanApplication app = application(ref);
-        requireFacility(app, facilityRef);
+        // Integration review a-r2-5: every stored value and lock key is the resolved record's own reference, never the
+        // path's spelling of it (a facility removal keys the take-out lock on the facility's own reference).
+        String appRef = app.getReference();
+        String takeOutFac = requireFacility(app, facilityRef).getReference();
         LoanApplication src = application(closesRef);
-        requireFacility(src, closesFac);
+        String srcRef = src.getReference();
+        String srcFac = requireFacility(src, closesFac).getReference();
         if (app.getReference().equals(src.getReference())) {
             throw ApiException.conflict("RESTRUCTURE_SELF: facility " + closesFac + " is on " + ref + " itself; a"
                     + " restructure takes out a facility of another, sanctioned deal");
@@ -108,21 +112,21 @@ public class RestructureLinkService {
             throw ApiException.conflict("RESTRUCTURE_SOURCE_NOT_SANCTIONED: " + closesRef + " is " + src.getStatus()
                     + "; only a facility of an APPROVED, CONDITIONALLY_APPROVED or DISBURSED deal can be taken out");
         }
-        origination.assertStructureLockOpen(ref);
+        origination.assertStructureLockOpen(appRef);
         Map<String, Object> out;
         try {
             out = tx.execute(st -> {
                 // The taken-out facility's key, and the take-out facility's (a facility removal takes it too), in one call.
-                keyedLock.lockAll(LOCK, List.of(closesRef + "/" + closesFac, takeOutKey(ref, facilityRef)));
+                keyedLock.lockAll(LOCK, List.of(srcRef + "/" + srcFac, takeOutKey(appRef, takeOutFac)));
                 FacilityRestructureLink held = links.findFirstByClosesApplicationReferenceAndClosesFacilityRefAndStatus(
-                        closesRef, closesFac, ACTIVE).orElse(null);
-                if (held != null) throw alreadyLinked(closesRef, closesFac, held);
-                requireFacility(app, facilityRef);
+                        srcRef, srcFac, ACTIVE).orElse(null);
+                if (held != null) throw alreadyLinked(srcRef, srcFac, held);
+                requireFacility(app, takeOutFac);
                 FacilityRestructureLink l = new FacilityRestructureLink();
-                l.setApplicationReference(ref);
-                l.setFacilityRef(facilityRef);
-                l.setClosesApplicationReference(closesRef);
-                l.setClosesFacilityRef(closesFac);
+                l.setApplicationReference(appRef);
+                l.setFacilityRef(takeOutFac);
+                l.setClosesApplicationReference(srcRef);
+                l.setClosesFacilityRef(srcFac);
                 l.setCounterpartyRef(app.getCounterpartyRef());
                 l.setStatus(ACTIVE);
                 l.setReason(reason);
@@ -130,14 +134,14 @@ public class RestructureLinkService {
                 l.setCreatedAt(Instant.now());
                 FacilityRestructureLink saved = links.saveAndFlush(l);
                 audit.human(actor, "RESTRUCTURE_LINKED", "FacilityRestructureLink", String.valueOf(saved.getId()),
-                        "Facility %s on %s takes out facility %s on %s — %s".formatted(facilityRef, ref, closesFac,
-                                closesRef, reason),
-                        Map.of("applicationReference", ref, "facilityRef", facilityRef,
-                                "closesApplicationReference", closesRef, "closesFacilityRef", closesFac));
+                        "Facility %s on %s takes out facility %s on %s — %s".formatted(takeOutFac, appRef, srcFac,
+                                srcRef, reason),
+                        Map.of("applicationReference", appRef, "facilityRef", takeOutFac,
+                                "closesApplicationReference", srcRef, "closesFacilityRef", srcFac));
                 return view(saved);
             });
         } catch (DataIntegrityViolationException e) {
-            throw ApiException.conflict("RESTRUCTURE_ALREADY_LINKED: facility " + closesFac + " on " + closesRef
+            throw ApiException.conflict("RESTRUCTURE_ALREADY_LINKED: facility " + srcFac + " on " + srcRef
                     + " is already taken out by another ACTIVE restructure link");
         }
         return out;
@@ -220,11 +224,11 @@ public class RestructureLinkService {
         return "takeout/" + applicationReference + "/" + (facilityRef == null ? null : facilityRef.strip());
     }
 
-    private void requireFacility(LoanApplication app, String facilityRef) {
+    private ProposedFacility requireFacility(LoanApplication app, String facilityRef) {
         List<ProposedFacility> fs = facilities.findByApplicationIdOrderByOrdinalAsc(app.getId());
-        if (fs.stream().noneMatch(f -> Objects.equals(f.getReference(), facilityRef == null ? null : facilityRef.strip()))) {
-            throw ApiException.notFound("No facility " + facilityRef + " on " + app.getReference());
-        }
+        return fs.stream().filter(f -> Objects.equals(f.getReference(), facilityRef == null ? null : facilityRef.strip()))
+                .findFirst().orElseThrow(() -> ApiException.notFound("No facility " + facilityRef + " on "
+                        + app.getReference()));
     }
 
     private static ApiException alreadyLinked(String closesRef, String closesFac, FacilityRestructureLink held) {

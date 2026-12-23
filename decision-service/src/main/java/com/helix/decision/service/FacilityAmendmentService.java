@@ -334,7 +334,7 @@ public class FacilityAmendmentService {
         if (!"PROPOSED".equals(a.getStatus())) {
             throw ApiException.conflict("Amendment is " + a.getStatus());
         }
-        if (actor == null || actor.isBlank() || actor.equals(a.getProposedBy())) {
+        if (actor == null || actor.isBlank() || com.helix.common.actor.ActorIdentity.same(actor, a.getProposedBy())) {
             throw ApiException.forbiddenAutonomy(
                     "Amendment approver must be a named human different from the proposer ("
                     + a.getProposedBy() + ")");
@@ -393,7 +393,7 @@ public class FacilityAmendmentService {
         if (!"PROPOSED".equals(a.getStatus())) {
             throw ApiException.conflict("Amendment is " + a.getStatus());
         }
-        if (actor == null || actor.isBlank() || actor.equals(a.getProposedBy())) {
+        if (actor == null || actor.isBlank() || com.helix.common.actor.ActorIdentity.same(actor, a.getProposedBy())) {
             throw ApiException.forbiddenAutonomy(
                     "Amendment rejecter must be a named human different from the proposer");
         }

@@ -33,6 +33,12 @@ public class ServicingClient {
 
     private final RestClient config;
     private final RestClient limits;
+    /**
+     * The facility-closure door only: limit-service may hold the request up to its KeyedLock wait
+     * ({@code helix.db.keyed-lock-timeout-ms}, 30 s) for the ledger partition, so the default 30 s read would give up
+     * while it may still cancel (integration review a-r2-3).
+     */
+    private final RestClient limitDoor;
     private final RestClient origination;
 
     public ServicingClient(@Value("${helix.config-service.base-url}") String configUrl,
@@ -40,6 +46,11 @@ public class ServicingClient {
                            @Value("${helix.origination-service.base-url}") String originationUrl) {
         this.config = HelixRestClients.build("decision.servicing-config", configUrl);
         this.limits = HelixRestClients.build("decision.servicing-limit", limitUrl);
+        this.limitDoor = HelixRestClients.named("decision.servicing-limit-door")
+                .readDefault(java.time.Duration.ofSeconds(45))
+                .why("limit-service's facility-closure door may wait up to its KeyedLock timeout (30 s) for the ledger"
+                        + " partition before it cancels; a shorter read would leave a cancellation in flight unseen")
+                .build(limitUrl);
         this.origination = HelixRestClients.build("decision.servicing-origination", originationUrl);
     }
 
@@ -166,7 +177,8 @@ public class ServicingClient {
     /**
      * The SERVICE-only facility-closure door ({@code POST /api/limits/cancellations/facility-closure}) as
      * {@link #SERVICE_PRINCIPAL}, naming both persons. Idempotent on {@code closureRef}. A refusal keeps
-     * limit-service's own words (409 / 403 as answered); an outage is 502.
+     * limit-service's own words (409 / 403 as answered); an outage is 502 — and a 502 is IN DOUBT: limit-service may
+     * have cancelled, or may still cancel, the limit (the caller marks the closure so).
      */
     public CancellationDto closeFacilityLimit(String applicationRef, String facilityRef, String closureRef,
                                               String requestedBy, String approvedBy, String reason) {
@@ -178,7 +190,7 @@ public class ServicingClient {
         body.put("approvedBy", approvedBy);
         body.put("reason", reason);
         try {
-            return limits.post().uri("/api/limits/cancellations/facility-closure")
+            return limitDoor.post().uri("/api/limits/cancellations/facility-closure")
                     .header("X-Actor", SERVICE_PRINCIPAL).body(body).retrieve().body(CancellationDto.class);
         } catch (RestClientResponseException e) {
             int s = e.getStatusCode().value();

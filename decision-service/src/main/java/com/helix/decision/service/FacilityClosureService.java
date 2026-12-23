@@ -24,7 +24,10 @@ import com.helix.decision.repo.DeviationRepository;
 import com.helix.decision.repo.FacilityAmendmentRepository;
 import com.helix.decision.repo.FacilityClosureRepository;
 import com.helix.decision.repo.MerItemRepository;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -52,9 +55,16 @@ import java.util.Set;
  * ({@link FacilityServicingState#requireOpen}). Origination's facility amount is untouched.
  *
  * <p>Helix holds no interest receivable, so a closure states {@code interestReceivable: NOT_STATED}, never 0.
+ *
+ * <p>An approval whose door call fails without an answer (502: an outage, a timeout, a 5xx) marks the closure
+ * {@code limitInDoubtAt}: limit-service may still cancel the limit under it. A reject is refused (409
+ * CLOSURE_LIMIT_IN_DOUBT) until {@code helix.servicing.closure.limit-in-doubt-seconds} have passed, and then only if
+ * limit-service's cancellations, read strictly, hold none under the closure; a completed approval clears the mark.
  */
 @Service
 public class FacilityClosureService {
+
+    private static final Logger log = LoggerFactory.getLogger(FacilityClosureService.class);
 
     public static final String REQUESTED = "REQUESTED";
     public static final String APPROVED = "APPROVED";
@@ -91,6 +101,12 @@ public class FacilityClosureService {
     /** Theme Q A5: the restructuring deal's status, read strictly (an outage is 502). */
     @org.springframework.beans.factory.annotation.Autowired
     private com.helix.decision.client.UpstreamClient upstream;
+    /**
+     * Integration review a-r2-3: how long after an approval's door call failed without an answer a reject waits before
+     * it reads limit-service's outcome (well past the door's 45 s read and limit-service's 30 s KeyedLock wait).
+     */
+    @org.springframework.beans.factory.annotation.Value("${helix.servicing.closure.limit-in-doubt-seconds:120}")
+    private long limitInDoubtSeconds = 120;
 
     public FacilityClosureService(FacilityClosureRepository closures, ServicingInputs inputs, ServicingLedger ledger,
                                   ServicingClient client, CadCaseRepository cadCases, ChecklistItemRepository checklist,
@@ -279,9 +295,12 @@ public class FacilityClosureService {
     private static void refuseBlockers(List<Check> checks, String fac, String act) {
         List<Check> b = checks.stream().filter(Check::blocking).toList();
         if (b.isEmpty()) return;
-        throw ApiException.conflict(b.get(0).code() + ": facility " + fac + " cannot be " + act + " — "
-                + HumanText.list(b.stream().map(c -> c.code() + " (" + c.label().toLowerCase(Locale.ROOT) + ": "
-                + c.value() + ")").toList()));
+        throw ApiException.conflict(b.get(0).code() + ": facility " + fac + " cannot be " + act + " — " + describe(b));
+    }
+
+    private static String describe(List<Check> blocking) {
+        return HumanText.list(blocking.stream().map(c -> c.code() + " (" + c.label().toLowerCase(Locale.ROOT) + ": "
+                + c.value() + ")").toList());
     }
 
     // ============================================================ request
@@ -394,11 +413,22 @@ public class FacilityClosureService {
         ServicingClient.RestructureLinkDto link = client.restructureLinkClosing(ref, fac);
         if ("RESTRUCTURED".equals(c.getReason())) requireLink(link, ref, fac, c.getRestructureLinkId());
         List<Check> checks = checks(ref, fac, f, c.getReason(), link);
-        refuseBlockers(checks, fac, "closed");
+        try {
+            refuseBlockers(checks, fac, "closed");
+        } catch (ApiException blocked) {
+            throw withCancelledNote(c, blocked);
+        }
         if ("SETTLED".equals(c.getReason())) requireSettlementApproved(ref, fac, c.getSettlementAmendmentId());
         // 2. The limit, through limit-service's SERVICE-only door, naming both persons (idempotent on the closure ref).
-        ServicingClient.CancellationDto lcn = client.closeFacilityLimit(ref, fac, c.getClosureRef(), c.getRequestedBy(),
-                actor, c.getReason() + (c.getNote() == null ? "" : ": " + c.getNote()));
+        // A 502 is in doubt (limit-service may still cancel), so the closure is marked before the failure is answered.
+        ServicingClient.CancellationDto lcn;
+        try {
+            lcn = client.closeFacilityLimit(ref, fac, c.getClosureRef(), c.getRequestedBy(),
+                    actor, c.getReason() + (c.getNote() == null ? "" : ": " + c.getNote()));
+        } catch (ApiException failed) {
+            if (failed.getStatus() != HttpStatus.BAD_GATEWAY) throw failed;
+            throw markInDoubt(id, actor, ref, fac, failed);
+        }
         String note = req == null || req.reason() == null || req.reason().isBlank() ? null : req.reason().strip();
         // 3. Under the lock, re-check REQUESTED, then store APPROVED with the cancellation and the checks.
         return tx.execute(st -> {
@@ -410,6 +440,7 @@ public class FacilityClosureService {
             x.setDecidedAt(Instant.now());
             x.setDecisionNote(note);
             x.setLimitCancellationRef(lcn == null ? null : lcn.ref());
+            if (x.getLimitInDoubtAt() != null) x.setLimitInDoubtAt(null);
             Map<String, Object> ch = new LinkedHashMap<>(x.getChecks() == null ? Map.of() : x.getChecks());
             ch.put("atApproval", checks.stream().map(Check::view).toList());
             x.setChecks(ch);
@@ -440,26 +471,118 @@ public class FacilityClosureService {
         String ref = c0.getApplicationReference();
         String fac = c0.getFacilityRef();
         return underDecideLock(ref, fac, () -> {
-            requireRequested(closures.findById(id).orElseThrow(() -> notFound(id)));
+            FacilityClosure current = closures.findById(id).orElseThrow(() -> notFound(id));
+            requireRequested(current);
             requireOther(c0, actor, "reject");
+            refuseInDoubt(current);
             refuseLimitCancelled(c0);
             return tx.execute(st -> rejectLocked(id, req, actor, ref, fac));
         });
     }
 
     /**
+     * Integration review a-r2-3: an approval's door call that failed without an answer leaves the cancellation in
+     * doubt — limit-service may still be waiting for its ledger lock, or a 5xx may have come from a hop that delivers
+     * the request later. Marked in its own transaction (a failure to mark is logged; the 502 is answered either way).
+     */
+    private ApiException markInDoubt(Long id, String actor, String ref, String fac, ApiException failed) {
+        Instant at = Instant.now();
+        String closureRef;
+        try {
+            closureRef = tx.execute(st -> {
+                state.lock(ref, fac);
+                FacilityClosure x = closures.findById(id).orElseThrow(() -> notFound(id));
+                if (!REQUESTED.equals(x.getStatus())) return null;
+                x.setLimitInDoubtAt(at);
+                closures.save(x);
+                audit.engine("FACILITY_CLOSURE_LIMIT_IN_DOUBT", "Facility", ref + "/" + fac,
+                        "limit-service did not answer the cancellation of facility " + fac + "'s limit under "
+                                + x.getClosureRef() + " approved by " + actor + "; a reject waits until "
+                                + at.plusSeconds(limitInDoubtSeconds),
+                        Map.of("closureRef", x.getClosureRef(), "approvedBy", actor, "inDoubtAt", at.toString()));
+                return x.getClosureRef();
+            });
+        } catch (RuntimeException e) {
+            log.warn("Facility closure {} could not be marked in doubt after the limit door failed ({})", id,
+                    e.getMessage());
+            return failed;
+        }
+        if (closureRef == null) return failed;
+        return new ApiException(HttpStatus.BAD_GATEWAY, failed.getMessage() + "; limit-service may still cancel the"
+                + " limit under " + closureRef + ", so the closure is marked in doubt — approve it again (the"
+                + " cancellation is idempotent on the closure), or reject it no earlier than "
+                + at.plusSeconds(limitInDoubtSeconds) + ", once limit-service's outcome can be read");
+    }
+
+    /** A reject inside the in-doubt window is refused (409 CLOSURE_LIMIT_IN_DOUBT); after it, the strict read decides. */
+    private void refuseInDoubt(FacilityClosure c) {
+        Instant at = c.getLimitInDoubtAt();
+        if (at == null) return;
+        Instant until = at.plusSeconds(limitInDoubtSeconds);
+        if (Instant.now().isBefore(until)) {
+            throw ApiException.conflict("CLOSURE_LIMIT_IN_DOUBT: limit-service did not answer the cancellation of"
+                    + " facility " + c.getFacilityRef() + "'s limit under " + c.getClosureRef() + " at " + at
+                    + " and may still cancel it, so the closure cannot be rejected before " + until + " — approve it"
+                    + " again to complete it, or reject it then, once limit-service's outcome can be read");
+        }
+    }
+
+    /** The CANCELLED cancellation limit-service holds under this closure, read STRICTLY (an outage is 502); else null. */
+    private ServicingClient.CancellationDto cancelledUnder(FacilityClosure c) {
+        for (ServicingClient.CancellationDto x : client.cancellations(c.getApplicationReference())) {
+            if (c.getClosureRef().equals(x.sourceRef()) && "CANCELLED".equals(x.status())) return x;
+        }
+        return null;
+    }
+
+    /**
+     * Integration review a-r2-4: an approval refused on a blocker after the door already cancelled the limit says so —
+     * the closure can no longer be rejected, so clearing the blockers and approving again is the way out. Read
+     * fail-soft: an unreadable cancellation list leaves the blocker refusal as it was.
+     */
+    private ApiException withCancelledNote(FacilityClosure c, ApiException blocked) {
+        ServicingClient.CancellationDto x;
+        try {
+            x = cancelledUnder(c);
+        } catch (RuntimeException e) {
+            return blocked;
+        }
+        if (x == null) return blocked;
+        return ApiException.conflict(blocked.getMessage() + "; limit-service has already cancelled the limit under "
+                + c.getClosureRef() + " (" + x.ref() + "), so the closure can no longer be rejected — approve it again"
+                + " once these clear");
+    }
+
+    /**
+     * Integration review a-r2-4: the blockers an approval would meet now, named for the reject's refusal ("" when there
+     * are none, or they cannot be read now — the approval itself then says why).
+     */
+    private String blockersNote(FacilityClosure c) {
+        String ref = c.getApplicationReference();
+        String fac = c.getFacilityRef();
+        List<Check> b;
+        try {
+            ServicingClient.RestructureLinkDto link = client.restructureLinkClosing(ref, fac);
+            b = checks(ref, fac, inputs.facility(ref, fac), c.getReason(), link).stream().filter(Check::blocking).toList();
+        } catch (RuntimeException e) {
+            return "";
+        }
+        return b.isEmpty() ? "" : "; it is approved once its blockers clear: " + describe(b);
+    }
+
+    /**
      * An approval whose limit cancellation committed in limit-service but whose APPROVED never did (a lost answer, a
      * failed commit) leaves the line CLOSED under this closure's ref for good. Rejecting the closure then would show the
      * facility OPEN over a cancelled limit, so the reject is refused and the approval is re-run (the door is
-     * idempotent on the closure ref). Read STRICTLY, outside the transaction: an outage is 502.
+     * idempotent on the closure ref). Read STRICTLY, outside the transaction: an outage is 502. The refusal names the
+     * blockers an approval would meet now, since only an approval completes the closure (a-r2-4).
      */
     private void refuseLimitCancelled(FacilityClosure c) {
-        for (ServicingClient.CancellationDto x : client.cancellations(c.getApplicationReference())) {
-            if (c.getClosureRef().equals(x.sourceRef()) && "CANCELLED".equals(x.status())) {
-                throw ApiException.conflict("CLOSURE_LIMIT_ALREADY_CANCELLED: limit-service cancelled facility "
-                        + c.getFacilityRef() + "'s limit under " + c.getClosureRef() + " (" + x.ref() + "), so the"
-                        + " closure cannot be rejected — approve it again to complete it");
-            }
+        ServicingClient.CancellationDto x = cancelledUnder(c);
+        if (x != null) {
+            throw ApiException.conflict("CLOSURE_LIMIT_ALREADY_CANCELLED: limit-service cancelled facility "
+                    + c.getFacilityRef() + "'s limit under " + c.getClosureRef() + " (" + x.ref() + "), so the"
+                    + " closure cannot be rejected — approve it again to complete it" + blockersNote(c));
         }
     }
 
@@ -472,6 +595,7 @@ public class FacilityClosureService {
         c.setDecidedBy(actor);
         c.setDecidedAt(Instant.now());
         c.setDecisionNote(req.reason().strip());
+        if (c.getLimitInDoubtAt() != null) c.setLimitInDoubtAt(null);
         c = closures.save(c);
         audit.human(actor, "FACILITY_CLOSURE_REJECTED", "Facility", ref + "/" + fac,
                 "Closure " + c.getClosureRef() + " rejected: " + c.getDecisionNote(),
@@ -568,6 +692,7 @@ public class FacilityClosureService {
         v.put("decidedAt", c.getDecidedAt() == null ? null : c.getDecidedAt().toString());
         v.put("decisionNote", c.getDecisionNote());
         v.put("limitCancellationRef", c.getLimitCancellationRef());
+        if (c.getLimitInDoubtAt() != null) v.put("limitInDoubtAt", c.getLimitInDoubtAt().toString());
         v.put("interestReceivable", "NOT_STATED");
         v.put("checks", c.getChecks());
         return v;

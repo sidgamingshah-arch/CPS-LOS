@@ -76,6 +76,13 @@ public class FacilityClosure {
     @Column(length = 40)
     private String limitCancellationRef;
 
+    /**
+     * When the approval's call to limit-service's closure door failed without an answer (an outage, a timeout, a 5xx):
+     * limit-service may still have cancelled, or may yet cancel, the limit under this closure. A reject waits out the
+     * in-doubt window and then settles it from limit-service's cancellations; a completed approval clears it (V99.8.330).
+     */
+    private Instant limitInDoubtAt;
+
     @jakarta.persistence.Lob
     @Convert(converter = JsonAttributeConverters.MapConverter.class)
     @Column(length = 20000)

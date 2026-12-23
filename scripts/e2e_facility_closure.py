@@ -24,19 +24,36 @@ Theme Q A2 (BDB week 4, lane a): facility closure for reason REPAID — e2e thro
      racing reject on ONE closure, over several fresh deals, released together at a barrier: one decides, the other is
      409, and the state agrees (APPROVED <=> the line CLOSED under a FACILITY_CLOSURE cancellation keyed by the
      closure; REJECTED <=> the line open and no such cancellation). An approval whose limit cancellation committed but
-     whose APPROVED did not (the door called directly) cannot be rejected (409 CLOSURE_LIMIT_ALREADY_CANCELLED); the
-     approval re-run completes it on the same cancellation.
+     whose APPROVED did not (the door called directly) cannot be rejected (409 CLOSURE_LIMIT_ALREADY_CANCELLED); with a
+     blocker raised since, the reject names it and the approval's blocker refusal names the cancellation; once it is
+     cleared the approval re-run completes it on the same cancellation.
+  6d. A private decision-service reaches limit-service through a proxy that answers the closure door 503: the approval
+     is 502 and marks the closure in doubt; a reject inside the window is 409 CLOSURE_LIMIT_IN_DOUBT. When the request
+     reaches limit-service later, the reject after the window is 409 CLOSURE_LIMIT_ALREADY_CANCELLED and the approval
+     re-run completes on that cancellation; when it never does, the reject after the window commits and the line stays
+     open (integration review a-r2-3).
   Throughout: the figures of record outside the closed limit line are byte-identical (the deal's exposure is booked
   and its ECL computed, so both are read and compared), origination's facility amount untouched; on the limit tree
   the approval moves exactly the closed line (CLOSED) and its ancestors (less the line's sanctioned / base amount).
 """
+import json
+import os
+import shutil
+import signal
+import random
+import socket
+import sqlite3
+import subprocess
+import tempfile
 import threading
 import time
+import urllib.error
+import urllib.request
 import uuid
-from datetime import date
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from _servicing_fixture import (Suite, add_months, build_deal, call, cancel_deltas, drawdown, limit_nodes, msg, repay,
-                                snapshot)
+                                snapshot, utc_today)
 
 S = Suite("e2e_facility_closure")
 SV = "/decision/api/servicing"
@@ -182,7 +199,7 @@ S.check("a drawdown request -> 409 FACILITY_CLOSURE_PENDING", st == 409 and "FAC
 st, b = call("POST", f"/decision/api/amendments/{ref}/propose", {"facilityRef": fref, "newTenorMonths": 72,
              "reason": "x"}, actor="rm.user")
 S.check("an amendment propose -> 409 FACILITY_CLOSURE_PENDING", st == 409 and "FACILITY_CLOSURE_PENDING" in msg(b), (st, b))
-first_due = add_months(date.today(), 1).isoformat()
+first_due = add_months(utc_today(), 1).isoformat()     # the server's (UTC) day
 schedules_before = call("GET", f"{SV}/{ref}/facilities/{fref}/schedules")[1]
 st, b = call("POST", f"{SV}/{ref}/facilities/{fref}/schedules", {"method": "EMI", "frequency": "MONTHLY",
              "firstDueDate": first_due}, actor="loan.ops")
@@ -398,11 +415,234 @@ st, b = call("POST", f"{SV}/closures/{ck['id']}/reject", {"reason": "changed our
 S.check("reject -> 409 CLOSURE_LIMIT_ALREADY_CANCELLED naming the cancellation", st == 409
         and "CLOSURE_LIMIT_ALREADY_CANCELLED" in msg(b) and door["ref"] in msg(b), (st, b))
 S.check("... and the closure is still REQUESTED", call("GET", f"{SV}/closures/{ck['id']}")[1]["status"] == "REQUESTED")
+# Integration review a-r2-4: with the limit cancelled, a blocker raised afterwards leaves only one way out — clear it and
+# approve. Each refusal says so: the reject names the blocker, the approval names the cancellation.
+st, mk = call("POST", "/decision/api/mer/raise", {"applicationRef": K["ref"], "counterpartyName": "Servicing FCK",
+              "itemType": "DEFERRED_DOCUMENT", "category": "DOCUMENT", "description": "Undertaking pending",
+              "criticality": "HIGH", "dueDate": "2031-01-01", "recurring": False, "owner": "rm.alpha"},
+              actor="cad.officer")
+mk = S.must(st, mk, "K: an open MER document after the cancellation")
+st, b = call("POST", f"{SV}/closures/{ck['id']}/reject", {"reason": "changed our mind"}, actor="credit.head")
+S.check("reject -> 409 CLOSURE_LIMIT_ALREADY_CANCELLED naming the blocker an approval meets now", st == 409
+        and "CLOSURE_LIMIT_ALREADY_CANCELLED" in msg(b) and "approved once its blockers clear" in msg(b)
+        and "MER_ITEMS_OPEN" in msg(b) and f"#{mk['id']}" in msg(b), (st, b))
+st, b = call("POST", f"{SV}/closures/{ck['id']}/approve", {}, actor="credit.head")
+S.check("approve -> 409 MER_ITEMS_OPEN saying the limit is already cancelled under the closure", st == 409
+        and msg(b).startswith("MER_ITEMS_OPEN") and "already cancelled the limit under " + ck["closureRef"] in msg(b)
+        and door["ref"] in msg(b) and "can no longer be rejected" in msg(b), (st, b))
+S.check("... and the closure is still REQUESTED", call("GET", f"{SV}/closures/{ck['id']}")[1]["status"] == "REQUESTED")
+S.must(*call("POST", f"/decision/api/mer/{mk['id']}/waive", {"reason": "undertaking sighted"}, actor="credit.ops"),
+       "K: waive the MER document")
 st, ok = call("POST", f"{SV}/closures/{ck['id']}/approve", {}, actor="credit.head")
 S.check("the approval re-run completes it on the same cancellation", st == 200 and ok["status"] == "APPROVED"
         and ok["limitCancellationRef"] == door["ref"], (st, ok))
 S.check("... and limit-service holds exactly that one FACILITY_CLOSURE cancellation", [
     x["ref"] for x in line_state(K)[1] if x.get("source") == "FACILITY_CLOSURE"] == [door["ref"]], line_state(K)[1])
+
+print("\n== 6d. A door call that fails without an answer: the closure is in doubt until limit-service can be read")
+# A private decision-service (free port, empty data dir, every service URL the stack's) reaches limit-service through a
+# forwarding proxy that, on cue, answers the facility-closure door 503 at once and either forwards the request later
+# ("late": limit-service cancels after the approval failed) or never ("drop"). Integration review a-r2-3.
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+LIMIT_URL = os.environ.get("LIMIT_SERVICE_URL", "http://localhost:8088")
+IN_DOUBT_S, LATE_S = 8, 3
+PROXY = {"mode": "pass", "held": 0, "late": []}
+_DIRECT = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+def _free_port():
+    with socket.socket() as so:
+        so.bind(("127.0.0.1", 0))
+        return so.getsockname()[1]
+
+
+def _forward(method, path, body, hdrs):
+    req = urllib.request.Request(LIMIT_URL + path, data=body, method=method, headers=hdrs)
+    try:
+        with _DIRECT.open(req, timeout=60) as r:
+            return r.status, r.read(), r.headers.get("Content-Type") or "application/json"
+    except urllib.error.HTTPError as e:
+        return e.code, e.read(), e.headers.get("Content-Type") or "application/json"
+
+
+def _forward_late(method, path, body, hdrs):
+    time.sleep(LATE_S)
+    PROXY["late"].append(_forward(method, path, body, hdrs)[0])
+
+
+class _LimitProxy(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def _reply(self, status, data, ctype="application/json"):
+        self.send_response(status)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _body(self):
+        if "chunked" in (self.headers.get("Transfer-Encoding") or "").lower():    # the JDK client streams its JSON
+            out = b""
+            while True:
+                size = int(self.rfile.readline().strip().split(b";")[0] or b"0", 16)
+                if size == 0:
+                    while self.rfile.readline() not in (b"\r\n", b"\n", b""):
+                        pass
+                    return out
+                out += self.rfile.read(size)
+                self.rfile.readline()
+        n = int(self.headers.get("Content-Length") or 0)
+        return self.rfile.read(n) if n else None
+
+    def _handle(self):
+        body = self._body()
+        hdrs = {k: v for k, v in self.headers.items() if k.lower() in ("x-actor", "content-type", "accept")}
+        door = self.command == "POST" and self.path.startswith("/api/limits/cancellations/facility-closure")
+        if door and PROXY["mode"] in ("late", "drop"):
+            PROXY["held"] += 1
+            if PROXY["mode"] == "late":
+                threading.Thread(target=_forward_late, args=(self.command, self.path, body, hdrs), daemon=True).start()
+            self._reply(503, json.dumps({"message": "proxy: limit-service gave no answer"}).encode())
+            return
+        self._reply(*_forward(self.command, self.path, body, hdrs))
+
+    do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = _handle
+
+
+def pcall(method, path, body=None, actor="credit.head"):
+    req = urllib.request.Request(PBASE + path, data=json.dumps(body).encode() if body is not None else None,
+                                 method=method, headers={"Content-Type": "application/json", **(
+                                     {"X-Actor": actor} if actor else {})})
+    try:
+        with _DIRECT.open(req, timeout=120) as r:
+            txt = r.read().decode()
+            return r.status, (json.loads(txt) if txt else None)
+    except urllib.error.HTTPError as e:
+        txt = e.read().decode()
+        try:
+            return e.code, (json.loads(txt) if txt else None)
+        except ValueError:
+            return e.code, txt
+    except Exception as e:
+        return 0, str(e)
+
+
+jar = os.path.join(ROOT, "decision-service", "target", "decision-service.jar")
+S.check(f"6d: the decision-service jar is built ({jar})", os.path.exists(jar))
+proxy = ThreadingHTTPServer(("127.0.0.1", _free_port()), _LimitProxy)
+threading.Thread(target=proxy.serve_forever, daemon=True).start()
+pport, dead = _free_port(), _free_port()
+PBASE = f"http://127.0.0.1:{pport}"
+pdata = tempfile.mkdtemp(prefix="closure-in-doubt-")
+penv = dict(os.environ, SERVER_PORT=str(pport), HELIX_DATA_DIR=pdata,
+            CONFIG_SERVICE_URL=os.environ.get("CONFIG_SERVICE_URL", "http://localhost:8081"),
+            COUNTERPARTY_SERVICE_URL=os.environ.get("COUNTERPARTY_SERVICE_URL", "http://localhost:8082"),
+            ORIGINATION_SERVICE_URL=os.environ.get("ORIGINATION_SERVICE_URL", "http://localhost:8083"),
+            RISK_SERVICE_URL=os.environ.get("RISK_SERVICE_URL", "http://localhost:8084"),
+            PORTFOLIO_SERVICE_URL=os.environ.get("PORTFOLIO_SERVICE_URL", "http://localhost:8086"),
+            COPILOT_SERVICE_URL=os.environ.get("COPILOT_SERVICE_URL", "http://localhost:8087"),
+            WORKFLOW_SERVICE_URL=os.environ.get("WORKFLOW_SERVICE_URL", "http://localhost:8089"),
+            LIMIT_SERVICE_URL=f"http://127.0.0.1:{proxy.server_address[1]}",
+            AICAM_SERVICE_URL=f"http://127.0.0.1:{dead}")
+plog = open(os.path.join(pdata, "decision.log"), "w")
+pproc = subprocess.Popen(["java", "-Xmx384m", "-jar", jar,
+                          f"--helix.servicing.closure.limit-in-doubt-seconds={IN_DOUBT_S}"],
+                         env=penv, stdout=plog, stderr=subprocess.STDOUT, cwd=ROOT) if os.path.exists(jar) else None
+try:
+    up = False
+    for _ in range(180):
+        if pproc is None or pproc.poll() is not None:
+            break
+        if pcall("GET", "/actuator/health", actor=None)[0] == 200:
+            up = True
+            break
+        time.sleep(1)
+    S.check("6d: a private decision-service came up (limit-service behind the proxy)", up)
+    if up:
+        # The private database numbers its closures from 1, and the shared limit-service has already cancelled lines
+        # under the shared stack's FCL-1, FCL-2, ... (the door is idempotent on the closure reference). One REJECTED
+        # row far above both numberings moves the private closures' references clear of every reference the shared
+        # stack can have issued; REJECTED keeps it out of the open-closure index, and no read here touches it.
+        floor = 900_000_000 + random.randrange(90_000_000)
+        try:
+            with sqlite3.connect(os.path.join(pdata, "decision.db"), timeout=30) as db:
+                db.execute("INSERT INTO facility_closures (id, closure_ref, application_reference, facility_ref,"
+                           " reason, status, requested_by, requested_at) VALUES (?, ?, 'E2E-FLOOR', 'E2E-FLOOR',"
+                           " 'REPAID', 'REJECTED', 'e2e', ?)", (floor, f"FCL-{floor}", int(time.time() * 1000)))
+            floored = True
+        except Exception as e:
+            floored = False
+            print("   floor row:", e)
+        S.check("6d: the private closures are numbered above the shared stack's (floor row written)", floored)
+    if up and floored:
+        # ---- late: limit-service cancels after the approval was answered 502
+        L = build_deal(S, "FCL", draw=None)
+        cl = S.must(*pcall("POST", f"/api/servicing/{L['ref']}/facilities/{L['fref']}/closure", {"reason": "REPAID"},
+                           actor="loan.ops"), "L: request on the private decision-service")
+        PROXY["mode"] = "late"
+        st, b = pcall("POST", f"/api/servicing/closures/{cl['id']}/approve", {})
+        S.check("L: the approval is 502 and says the closure is marked in doubt", st == 502
+                and "marked in doubt" in msg(b) and "reject it no earlier than" in msg(b), (st, b))
+        PROXY["mode"] = "pass"
+        got = pcall("GET", f"/api/servicing/closures/{cl['id']}")[1]
+        S.check("L: ... the closure is REQUESTED with limitInDoubtAt", got.get("status") == "REQUESTED"
+                and got.get("limitInDoubtAt"), got)
+        st, b = pcall("POST", f"/api/servicing/closures/{cl['id']}/reject", {"reason": "changed our mind"})
+        S.check("L: a reject inside the window -> 409 CLOSURE_LIMIT_IN_DOUBT (limit-service had not cancelled yet)",
+                st == 409 and "CLOSURE_LIMIT_IN_DOUBT" in msg(b) and not PROXY["late"], (st, b, PROXY["late"]))
+        S.check("L: ... and the closure is still REQUESTED",
+                pcall("GET", f"/api/servicing/closures/{cl['id']}")[1].get("status") == "REQUESTED")
+        for _ in range(30):
+            if PROXY["late"]:
+                break
+            time.sleep(1)
+        node, lcns = line_state(L)
+        mine = [x for x in lcns if x.get("source") == "FACILITY_CLOSURE" and x.get("sourceRef") == cl["closureRef"]]
+        S.check("L: precondition: the request held back reached limit-service, which cancelled the line under the"
+                " closure", PROXY["late"] == [200] and node.get("status") == "CLOSED" and len(mine) == 1
+                and cl["id"] > floor, (PROXY["late"], node.get("status"), mine, cl["id"]))
+        time.sleep(max(0, IN_DOUBT_S + 1 - LATE_S))
+        st, b = pcall("POST", f"/api/servicing/closures/{cl['id']}/reject", {"reason": "changed our mind"})
+        S.check("L: after the window the reject reads limit-service: 409 CLOSURE_LIMIT_ALREADY_CANCELLED", st == 409
+                and "CLOSURE_LIMIT_ALREADY_CANCELLED" in msg(b) and mine and mine[0]["ref"] in msg(b), (st, b))
+        st, ok = pcall("POST", f"/api/servicing/closures/{cl['id']}/approve", {})
+        S.check("L: the approval re-run completes it on the same cancellation and clears the mark", st == 200
+                and ok.get("status") == "APPROVED" and mine and ok.get("limitCancellationRef") == mine[0]["ref"]
+                and "limitInDoubtAt" not in ok, (st, ok))
+        ev = [e for e in (pcall("GET", f"/api/audit?subjectType=Facility&subjectId={L['ref']}/{L['fref']}",
+                                actor=None)[1] or []) if e.get("eventType") == "FACILITY_CLOSURE_LIMIT_IN_DOUBT"]
+        S.check("L: FACILITY_CLOSURE_LIMIT_IN_DOUBT is on the trail, naming the approver", len(ev) == 1
+                and ev[0].get("detail", {}).get("approvedBy") == "credit.head", ev)
+        # ---- drop: the request never reaches limit-service
+        M = build_deal(S, "FCM", draw=None)
+        cm = S.must(*pcall("POST", f"/api/servicing/{M['ref']}/facilities/{M['fref']}/closure", {"reason": "REPAID"},
+                           actor="loan.ops"), "M: request on the private decision-service")
+        PROXY["mode"] = "drop"
+        st, b = pcall("POST", f"/api/servicing/closures/{cm['id']}/approve", {})
+        PROXY["mode"] = "pass"
+        S.check("M: the approval is 502, marked in doubt", st == 502 and "marked in doubt" in msg(b), (st, b))
+        st, b = pcall("POST", f"/api/servicing/closures/{cm['id']}/reject", {"reason": "the client keeps the line"})
+        S.check("M: a reject inside the window -> 409 CLOSURE_LIMIT_IN_DOUBT", st == 409
+                and "CLOSURE_LIMIT_IN_DOUBT" in msg(b), (st, b))
+        time.sleep(IN_DOUBT_S + 1)
+        st, rj = pcall("POST", f"/api/servicing/closures/{cm['id']}/reject", {"reason": "the client keeps the line"})
+        S.check("M: after the window, with no cancellation held, the reject commits and clears the mark", st == 200
+                and rj.get("status") == "REJECTED" and "limitInDoubtAt" not in rj, (st, rj))
+        node, lcns = line_state(M)
+        S.check("M: ... the line open and no FACILITY_CLOSURE cancellation for it", node.get("status") != "CLOSED"
+                and not [x for x in lcns if x.get("sourceRef") == cm["closureRef"]], (node.get("status"), lcns))
+        S.check("6d: the proxy held back exactly the two door calls", PROXY["held"] == 2, PROXY["held"])
+finally:
+    if pproc is not None:
+        pproc.send_signal(signal.SIGTERM)
+        try:
+            pproc.wait(timeout=30)
+        except Exception:
+            pproc.kill()
+    proxy.shutdown()
+    plog.close()
+    shutil.rmtree(pdata, ignore_errors=True)
 
 print("\n== 7. The figures of record outside the closed limit line")
 S.check(f"{ref}: rating / capital / pricing / facilities / exposure / ECL byte-identical",
