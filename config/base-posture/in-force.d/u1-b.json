@@ -1,0 +1,13 @@
+{
+  "lane": "u1-b",
+  "inForce": [
+    {
+      "kind": "MASTER",
+      "masterType": "PROPOSAL_FORMAT",
+      "recordKey": "RENEWAL_CAM",
+      "jurisdiction": null,
+      "seeder": "config-service RenewalPackSeeder (@Order 33)",
+      "reason": "An ACTIVE, explicit-pick credit-proposal layout (segment \"\"): it is in force only when a person generates a proposal with format=RENEWAL_CAM, so no segment's default layout moves. Every section renders a read; none produces or moves a figure. Seeded illustrative."
+    }
+  ]
+}
