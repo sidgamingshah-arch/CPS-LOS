@@ -3,6 +3,7 @@ package com.helix.config.service;
 import com.helix.common.lang.LanguageDetector;
 import com.helix.common.lang.ShippedLanguage;
 import com.helix.common.notify.LifecycleNoticeService;
+import com.helix.common.policy.DocTemplateClauses;
 import com.helix.common.web.ApiException;
 import com.helix.config.entity.MasterRecord;
 import org.springframework.stereotype.Component;
@@ -99,6 +100,19 @@ public class LanguageMasterValidator {
         else if (DOC_CLAUSE_TEXT.equalsIgnoreCase(masterType)) docClauseText(recordKey, p);
         else if (DOCUMENT_LANGUAGE.equalsIgnoreCase(masterType)) documentLanguage(recordKey, p);
         else if (TNC_MASTER.equalsIgnoreCase(masterType) && p.containsKey("texts")) tncTexts(recordKey, p);
+    }
+
+    /**
+     * Week-4 decision 8: {@code DOC_CLAUSE_TEXT} and {@code DOCUMENT_LANGUAGE} are global. Document generation reads
+     * only their jurisdiction-free rows, so a scoped record would be approved, counted as coverage and never rendered.
+     * 400 for a non-blank jurisdiction on either type, at submit and again at approval; a no-op for every other type.
+     */
+    public static void requireGlobal(String masterType, String recordKey, String jurisdiction) {
+        if (masterType == null || jurisdiction == null || jurisdiction.isBlank()) return;
+        if (!DOC_CLAUSE_TEXT.equalsIgnoreCase(masterType) && !DOCUMENT_LANGUAGE.equalsIgnoreCase(masterType)) return;
+        throw bad(masterType.toUpperCase(Locale.ROOT), recordKey, "a document's clause text and its second language are"
+                + " the same in every jurisdiction, so a record for jurisdiction '" + jurisdiction.strip() + "' would"
+                + " never be used — submit it with no jurisdiction");
     }
 
     // ------------------------------------------------------------------ the in-process reads other validators share
@@ -357,6 +371,14 @@ public class LanguageMasterValidator {
             }
             clauseText(t, key, where + " body", v.get("body"), shipped, script, true);
         }
+        // The facilities table's headers sit in the clause's own column: in a language other than the shipped one they
+        // must be stated, or the renderer would put the English headers in that column (a column never mixes languages).
+        boolean needsLabels = !shipped && !retiring && clause.equals("approved_facilities");
+        if (needsLabels && !p.containsKey("labels")) {
+            throw bad(t, key, "labels is required: the facilities table's headers in '" + lang + "' ("
+                    + String.join(", ", new java.util.TreeSet<>(TABLE_LABELS)) + ") — without them the table would carry"
+                    + " the English headers in the " + lang + " column");
+        }
         if (p.containsKey("labels")) {
             if (!clause.equals("approved_facilities")) {
                 throw bad(t, key, "labels are the facilities table headers: only approved_facilities takes them");
@@ -421,12 +443,15 @@ public class LanguageMasterValidator {
         return List.copyOf(out);
     }
 
-    /** Every clause key a template payload names (its own list and each variant's), lower-cased, in order. */
+    /**
+     * Every clause key a template payload renders, lower-cased, in order: its own list — or, when it names none,
+     * {@link DocTemplateClauses#DEFAULT}, the list document generation renders then — and each variant's.
+     */
     public static List<String> templateClauses(Map<String, Object> payload) {
         Set<String> out = new LinkedHashSet<>();
-        if (payload == null) return List.of();
-        addClauses(out, payload.get("clauses"));
-        if (payload.get("variants") instanceof List<?> vs) {
+        Map<String, Object> pl = payload == null ? Map.of() : payload;
+        addClauses(out, pl.containsKey("clauses") ? pl.get("clauses") : DocTemplateClauses.DEFAULT);
+        if (pl.get("variants") instanceof List<?> vs) {
             for (Object v : vs) if (v instanceof Map<?, ?> vm) addClauses(out, vm.get("clauses"));
         }
         return List.copyOf(out);
@@ -485,6 +510,8 @@ public class LanguageMasterValidator {
         Set<String> have = new java.util.HashSet<>();
         for (MasterRecord r : masters.listActive(DOC_CLAUSE_TEXT)) {
             Map<String, Object> rp = r.getPayload() == null ? Map.of() : r.getPayload();
+            // Global rows only, as decision-service's ClauseTexts reads them (a scoped row is never rendered).
+            if (r.getJurisdiction() != null && !r.getJurisdiction().isBlank()) continue;
             if (r.getRecordKey() != null && !Boolean.FALSE.equals(rp.get("active"))) {
                 have.add(r.getRecordKey().toLowerCase(Locale.ROOT));
             }

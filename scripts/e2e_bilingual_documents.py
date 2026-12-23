@@ -43,6 +43,10 @@ from _knowledge_harness import call, check, must, SUF  # noqa: E402
 
 GOLDEN = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "docgen_golden_en.json")
 PROBE_TEMPLATE = "ZZ_GOLDEN_ALL_CLAUSES"
+# A probe template naming NO clauses: document generation renders helix-common DocTemplateClauses.DEFAULT for it, and
+# the clause-text validator must count those clauses as named (review fix, week 4). Left ACTIVE, as Decision 18.
+NO_CLAUSES_TEMPLATE = "ZZ_NO_CLAUSES"
+DEFAULT_CLAUSES = ["definitions", "facility", "interest", "covenants", "events_of_default"]
 
 # The 32 clause keys DocGenService.renderTemplateClause rendered in Java at the week-4 cut, in its switch order.
 CLAUSE_KEYS = [
@@ -103,16 +107,20 @@ def doc_shape(d):
             "title": d.get("title")}
 
 
-def ensure_probe_template():
-    """The probe template, submitted only when the active one differs (re-runs add no version)."""
-    payload = {"format": "DOCX", "clauses": PROBE_CLAUSES, "illustrative": True}
-    st, cur = call("GET", f"/config/api/masters/DOC_TEMPLATE_MASTER/{PROBE_TEMPLATE}", actor="rm.user")
+def ensure_template(key, payload):
+    """A probe template, submitted only when the active one differs (re-runs add no version)."""
+    st, cur = call("GET", f"/config/api/masters/DOC_TEMPLATE_MASTER/{key}", actor="rm.user")
     if st == 200 and isinstance(cur, dict) and cur.get("payload") == payload:
         return
     rec = must(*call("POST", "/config/api/masters/DOC_TEMPLATE_MASTER",
-                     {"recordKey": PROBE_TEMPLATE, "jurisdiction": None, "payload": payload}, actor="config.admin"),
-               "submit probe template")
-    must(*call("POST", f"/config/api/masters/records/{rec['id']}/approve", actor="config.checker"), "approve probe template")
+                     {"recordKey": key, "jurisdiction": None, "payload": payload}, actor="config.admin"),
+               f"submit probe template {key}")
+    must(*call("POST", f"/config/api/masters/records/{rec['id']}/approve", actor="config.checker"),
+         f"approve probe template {key}")
+
+
+def ensure_probe_template():
+    ensure_template(PROBE_TEMPLATE, {"format": "DOCX", "clauses": PROBE_CLAUSES, "illustrative": True})
 
 
 def print_text(path, actor="cad.officer"):
@@ -192,9 +200,9 @@ AR_COL = re.compile(r'<div lang="ar" dir="rtl">(.*?)</div></div>', re.S)
 EN_COL = re.compile(r'<div lang="en" dir="ltr">(.*?)</div><div lang="ar"', re.S)
 
 
-def submit(type_, key, payload, actor=MAKER):
-    return call("POST", f"/config/api/masters/{type_}", {"recordKey": key, "jurisdiction": None, "payload": payload},
-                actor=actor)
+def submit(type_, key, payload, actor=MAKER, jurisdiction=None):
+    return call("POST", f"/config/api/masters/{type_}",
+                {"recordKey": key, "jurisdiction": jurisdiction, "payload": payload}, actor=actor)
 
 
 def author(type_, key, payload):
@@ -202,8 +210,8 @@ def author(type_, key, payload):
     return must(*call("POST", f"/config/api/masters/records/{rec['id']}/approve", actor=CHECKER), f"approve {type_}/{key}")
 
 
-def refused(label, type_, key, payload, needle=None):
-    st, b = submit(type_, key, payload)
+def refused(label, type_, key, payload, needle=None, jurisdiction=None):
+    st, b = submit(type_, key, payload, jurisdiction=jurisdiction)
     named = f"{type_} '{key}'" in msg(b)
     ok = st == 400 and named and (needle is None or needle.lower() in msg(b).lower())
     check(f"{type_}: {label} is 400, naming the record" + (f" ({needle})" if needle else ""), ok, (st, msg(b)[:300]))
@@ -285,7 +293,7 @@ def _diff(a, b):
     return f"lengths {len(a)} vs {len(b)}"
 
 
-def section_masters():
+def section_masters(ref_probe):
     print("== 2. DOC_CLAUSE_TEXT / DOCUMENT_LANGUAGE: seeds, refusals, maker-checker ==")
     en, ar = resource("doc-clause-text-en.json"), resource("doc-clause-text-ar.json")
     recs = active("DOC_CLAUSE_TEXT")
@@ -324,6 +332,19 @@ def section_masters():
     refused("an unknown payload key", t, k, dict(probe, extra=True), "unknown key")
     refused("retiring the shipped text of a clause an ACTIVE template names", t, "en:sanction_summary",
             dict(en["sanction_summary"], active=False), "SANCTION_LETTER")
+    # Review fixes (week 4). Clause text is global — document generation reads only jurisdiction-free rows — so a
+    # record for one jurisdiction is refused rather than approved, counted as coverage and never rendered.
+    refused("a record for one jurisdiction", t, k, probe, "no jurisdiction", jurisdiction="IN-RBI")
+    # An Arabic approved_facilities states its table headers (else the English ones would sit in the Arabic column).
+    refused("an Arabic approved_facilities with no labels", t, "ar:approved_facilities",
+            {x: y for x, y in ar["approved_facilities"].items() if x != "labels"}, "labels is required")
+    # A template naming no clauses renders the default list, and the validator counts those clauses as named.
+    ensure_template(NO_CLAUSES_TEMPLATE, {"format": "PDF", "illustrative": True})
+    g = must(*generate(ref_probe, NO_CLAUSES_TEMPLATE), "generate the clause-less template")
+    check("a template naming no clauses renders the default clause list", g.get("clauseOrder") == DEFAULT_CLAUSES,
+          g.get("clauseOrder"))
+    refused("retiring the shipped text of a default clause while a clause-less template is ACTIVE", t, "en:facility",
+            dict(en["facility"], active=False), NO_CLAUSES_TEMPLATE)
     st, rec = submit(t, k, probe)
     if check("a well-formed Arabic clause text is accepted for approval", st == 200 and isinstance(rec, dict), (st, msg(rec))):
         st2, b = call("POST", f"/config/api/masters/records/{rec['id']}/approve", actor=MAKER)
@@ -351,6 +372,8 @@ def section_masters():
             dict(dlp, templates={f"ZZ_NO_SUCH_{SUF}": {"title": "قالب"}}), "not an active DOC_TEMPLATE_MASTER")
     refused("a label not in the Arabic script", d, "ar", dict(dlp, labels=dict(dlp.get("labels", {}), months="months")),
             "script")
+    refused("a record for one jurisdiction", d, "ar", dict(dlp, illustrative=True), "no jurisdiction",
+            jurisdiction="IN-RBI")
     refused("active while a listed template's clauses lack ar: text", d, "ar",
             dict(dlp, templates={"FACILITY_AGREEMENT": {"title": "اتفاقية التسهيل"}}, active=True), "FACILITY_AGREEMENT/definitions")
     st, rec = submit(d, "ar", dict(dlp, illustrative=True))
@@ -552,7 +575,7 @@ def run(_provider):
     ref_probe = H.make_deal(cp_probe, rated=False)
     before = H.figures_of_record(ref_dec)
     english_letter = section_english(cp_dec, ref_dec, cp_probe, ref_probe)
-    dlp, base_ar = section_masters()
+    dlp, base_ar = section_masters(ref_probe)
     try:
         section_opt_in(cp_dec, ref_dec, english_letter, dlp, base_ar)
         confirmed = section_surgery(ref_dec, english_letter)
