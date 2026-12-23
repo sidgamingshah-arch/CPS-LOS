@@ -552,7 +552,10 @@ capped at 6 h; `purpose`, `owner`) AND its exact host on the **CBS egress channe
 loopback by default, or an ACTIVE `LLM_EGRESS_ALLOWLIST` record naming `CBS`). The CBS channel is not DATA: an approval
 for one never opens the other. A CBS endpoint is ONE global record: a `CBS_ENDPOINT` naming a jurisdiction is 400 at
 submit, in bulk and at approval, and should two ACTIVE rows of one code exist anyway (or one on a jurisdiction), the
-read is `RECORD_AMBIGUOUS` naming the lines, none of them is used and every delivery of the code is held. No record ships, so delivery is OFF. No credential, signature or key is held by Helix:
+read is `RECORD_AMBIGUOUS` naming the lines, none of them is used and every delivery of the code is held. The master
+engine has no retire act, so the extra line goes by a database change under the bank's change control (a DBA sets it
+INACTIVE; the held rows then resume by themselves), or the endpoint moves to a new code (its batches are enqueued afresh
+under that code from its own `deliverFromAsOf`, with the same keys; the old code's rows stay HELD and visible). No record ships, so delivery is OFF. No credential, signature or key is held by Helix:
 the CBS authenticates Helix at the network layer (mTLS at an internal relay, or a network secret on the host).
 
 **The delivery outbox** (portfolio `com.helix.portfolio.cbs`, tables `cbs_deliveries` / `cbs_delivery_attempts`).
@@ -564,10 +567,20 @@ Each post is three steps: a short transaction that locks the row (`KeyedLock cbs
 record (an earlier batch than a `deliverFromAsOf` moved later is HELD `BEFORE_DELIVER_FROM`, never sent), leases it
 (timeout + 60 s) and writes the attempt row `IN_FLIGHT`; the post with no transaction open; then a second short
 transaction that writes the attempt's outcome. A post whose answer was never recorded (the instance stopped inside the
-lease) is recorded `OUTCOME_UNKNOWN` by the next claim after the lease, which then posts again with the same key and
-bytes (the CBS de-duplicates on `Idempotency-Key`); at `maxAttempts` with the last one unknown the row is `FAILED`.
-An answer recorded after its lease ran out, or after an acknowledgement decided the row, only completes its own attempt
-row (`LATE` / "already decided", audited `statusUnchanged: true`): it never overwrites the status. The post:
+lease, or its mark failed) is recorded `OUTCOME_UNKNOWN` by the next claim after the lease, which then posts again with
+the same key and bytes (the CBS de-duplicates on `Idempotency-Key`); at `maxAttempts` with the last one unknown the row
+is `FAILED`, never posted again. An answer that arrives after an acknowledgement decided the row only completes its own
+attempt row ("already decided", audited `statusUnchanged: true`). An answer that arrives after its lease ran out
+overwrites nothing: the row stays `OUTCOME_UNKNOWN` (so the `maxAttempts` guard still holds), the answer is kept on it
+(reason `LATE_ANSWER <verdict>: …`, its HTTP status, sha256 and evidence document), `GET /deliveries/{id}` names it
+under `lateAnswers` (`decisive` for ACKED, PARTIAL, DISCREPANT, NACKED, AWAITING_ACK and REFUSED), and a decisive one is
+audited `CBS_DELIVERY_LATE_ANSWER` (SYSTEM, `statusUnchanged: true`). It is surfaced, never applied: a delivery FAILED
+meanwhile stays FAILED (a FAILED reason written after it names the late answer) and is recovered by a person's requeue.
+If the mark itself fails after the answer was stored, the attempt row is linked to the stored answer (evidence id,
+sha256, HTTP status) before the error is reported, so the `OUTCOME_UNKNOWN` the next claim records names that document.
+A post still `IN_FLIGHT` on a delivery an acknowledgement decided meanwhile (no claim reads that row again) is recorded
+`OUTCOME_UNKNOWN` by a pass once the longest possible lease (the 30 s timeout ceiling + 60 s) has passed since its
+claim; the delivery is not touched. The post:
 
 ```
 POST <endpoint>
@@ -627,11 +640,17 @@ as outcome, the sha256 of the bytes and the evidence document id, so `GET /deliv
 decided it while the bytes stay under `CbsAcknowledgement/<client>`), and stamps `CBS_ACK_INGESTED` (SYSTEM, subject
 `CbsDelivery/<id>`, with the prior status and the attempt number). Lock order: `ingest` (the guard) then `cbs-delivery`.
 
+**A batch the CBS took after Helix gave up on it.** When the last allowed attempt times out (`FAILED`) or is recorded
+`OUTCOME_UNKNOWN` at `maxAttempts`, an acknowledgement that follows is refused 409 `CBS_ACK_ALREADY_TERMINAL` (kept as
+evidence under `CbsAcknowledgement/<client>`), and a late answer on the post itself is kept but not applied, though
+the CBS may have processed the batch. The remedy is a person's requeue (below): the same key and bytes are posted again,
+and the CBS, de-duplicating on `Idempotency-Key`, answers for the batch it already holds.
+
 Reads (`cbs-delivery-operate`: LOAN_OPS, CREDIT_ADMIN): `GET /portfolio/api/cbs/coverage?asOf=` (every endpoint ×
 subscribed feed: NOT_CONFIGURED, ENDPOINT_INVALID, ENDPOINT_DISABLED, BEFORE_DELIVER_FROM, NOT_GENERATED,
 NOT_YET_ENQUEUED, or the row's status — never a silent drop), `GET /portfolio/api/cbs/deliveries[?status=&endpoint=]`
 and `/{id}` (attempt history — `IN_FLIGHT`, each answer's outcome, `OUTCOME_UNKNOWN`, the acknowledgement rows — and
-evidence document ids). `POST /portfolio/api/cbs/deliveries/{id}/requeue {reason}`: a named person holding
+evidence document ids, plus `lateAnswers` when an answer came after its attempt was recorded `OUTCOME_UNKNOWN`). `POST /portfolio/api/cbs/deliveries/{id}/requeue {reason}`: a named person holding
 `cbs-delivery-operate` (X-Actor 400, a SERVICE / AI principal 403), from REFUSED / FAILED / ANSWER_QUARANTINED, or an
 `AWAITING_ACK` row past its acknowledgement deadline (else 409 `CBS_DELIVERY_NOT_REQUEUEABLE`); the attempt count and
 the deadline reset, every earlier attempt is kept, the act is audited HUMAN with the status (and missed deadline) it came

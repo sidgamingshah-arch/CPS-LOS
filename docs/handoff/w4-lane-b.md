@@ -126,7 +126,25 @@ a config outage fail-soft and labelled*; MIS, the collections cut and the GL acc
     before anything of them is read, so before the delivery they name is known. The delivery's own read reaches them
     through the acknowledgement's attempt row (evidence id, sha256) and `CBS_ACK_INGESTED` on `CbsDelivery/<id>`.
 22. (Integration fix.) A `CBS_ENDPOINT` names no jurisdiction; a second line of one code is never resolved by picking
-    one, it holds the code (`RECORD_AMBIGUOUS`) until people remove the extra line.
+    one, it holds the code (`RECORD_AMBIGUOUS`) until the extra line is gone. The master engine has no retire act (an
+    approval supersedes only the prior ACTIVE row of its own scope, and a jurisdiction line can no longer be submitted
+    or approved), so the remedy is a database change under the bank's change control (a DBA sets the extra row
+    INACTIVE; the held rows resume by themselves) or a new code (its batches enqueue afresh from its own
+    `deliverFromAsOf` with the same keys; the old code's rows stay HELD and visible).
+23. (Integration fix, round 2.) An answer that comes after its attempt was recorded `OUTCOME_UNKNOWN` is surfaced, never
+    applied: the row keeps `OUTCOME_UNKNOWN` (the `maxAttempts` guard reads it), the answer goes on the row
+    (`LATE_ANSWER <verdict>` reason, HTTP status, sha256, evidence), the delivery view lists it under `lateAnswers` and a
+    decisive one (ACKED / PARTIAL / DISCREPANT / NACKED / AWAITING_ACK / REFUSED) is audited `CBS_DELIVERY_LATE_ANSWER`.
+    A delivery FAILED by its last attempt — timed out, or unknown — is recovered by a person's requeue (the same key and
+    bytes; the CBS de-duplicates), also when the CBS acknowledges it afterwards (409 `CBS_ACK_ALREADY_TERMINAL`, the
+    acknowledgement kept as evidence). Applying a late ACK by itself would change a status nobody re-evidenced.
+24. (Integration fix, round 2.) An `IN_FLIGHT` row of a delivery an acknowledgement decided meanwhile is closed
+    `OUTCOME_UNKNOWN` by a pass once the LONGEST possible lease (the schema's 30 s timeout ceiling + 60 s) has passed
+    since its claim — the delivery's own lease was cleared when it was decided, and the ceiling is safe whatever the
+    record says now. The delivery is not touched.
+25. (Integration fix, round 2.) A mark that fails after the answer was stored links the stored answer (evidence id,
+    sha256, HTTP status) to the still-IN_FLIGHT row in a second short transaction before the error is reported, so the
+    `OUTCOME_UNKNOWN` the next claim records names that document; best effort (a failure is logged).
 
 ## 7. What was cut, and what must follow (Q7, follow-ups only; nothing stubbed)
 1. **CBS delivery panel (UI).** Scope: a Loan Ops screen over `/portfolio/api/cbs/coverage`, `/deliveries`, `/{id}` and
@@ -173,7 +191,7 @@ a config outage fail-soft and labelled*; MIS, the collections cut and the GL acc
     kept as evidence even when refused?
 
 ## 9. Proposed CLAUDE.md text
-Exact text, complete as of the integration review fixes. Add to "Conventions and footguns", after the account-conduct
+Exact text, complete as of the round-2 integration review fixes. Add to "Conventions and footguns", after the account-conduct
 (D2) entry:
 
 - **The core banking system is written to only through the CBS outbox, only for an approved endpoint, and only on the
@@ -190,13 +208,18 @@ Exact text, complete as of the integration review fixes. Add to "Conventions and
     nothing sent, no row changed), enqueues one `cbs_deliveries` row per (endpoint, batch key) under
     `KeyedLock("cbs-delivery", …)`, pins the sha256 of the stored `export_batches.envelope` text verbatim and posts
     those bytes with no transaction open, redirects never followed. The claim writes the attempt row `IN_FLIGHT` and
-    leases the row; the mark re-reads it and never overwrites a status set meanwhile (`LATE` / already decided,
-    `statusUnchanged`); a post whose answer was never recorded is `OUTCOME_UNKNOWN` at the first claim after the lease,
-    then posted again with the same `Idempotency-Key`. Every answer is DMS evidence checked for quarantine before it is
-    parsed.
+    leases the row; a post whose answer was never recorded is `OUTCOME_UNKNOWN` at the first claim after the lease,
+    then posted again with the same `Idempotency-Key` (`FAILED` at `maxAttempts`, never posted beyond it). The mark
+    re-reads the row and never overwrites a status set meanwhile ("already decided", `statusUnchanged`) nor an
+    `OUTCOME_UNKNOWN` outcome: a late answer is kept on the row (`LATE_ANSWER <verdict>`), listed under `lateAnswers`
+    and, when decisive, audited `CBS_DELIVERY_LATE_ANSWER` — surfaced, never applied. An `IN_FLIGHT` row of a delivery
+    an acknowledgement decided is closed `OUTCOME_UNKNOWN` by a pass after the longest lease, the delivery untouched.
+    Every answer is DMS evidence checked for quarantine before it is parsed.
   - **Never a silent drop.** `GET /portfolio/api/cbs/coverage` states every endpoint × feed. REFUSED (3xx / 4xx),
     FAILED, ANSWER_QUARANTINED and an AWAITING_ACK past its deadline (`ackOverdue`) are requeued only by a named person
-    holding `cbs-delivery-operate`, with a reason; NACKED is terminal. There is no close act.
+    holding `cbs-delivery-operate`, with a reason; NACKED is terminal. There is no close act. A delivery FAILED by its
+    last attempt that the CBS did take (a late answer, or an acknowledgement refused 409 `CBS_ACK_ALREADY_TERMINAL`)
+    is recovered by that requeue: the same key and bytes, de-duplicated by the CBS.
   - **The acknowledgement.** An ASYNC acknowledgement arrives only through
     `POST /portfolio/api/cbs/acknowledgements/ingest/core-banking`, from the named endpoint's own `ackPrincipal`,
     authorised and size-capped before any byte is kept. It applies to an AWAITING_ACK row or to a PENDING / HELD row
@@ -286,3 +309,47 @@ LATE are new values in it). Commits: `d01fc39a` (backend), `7f8c673a` (the CBS s
   exposure's v1 byte-identity, "under v1 the restructured exposure is still floored", and the classificationFloor,
   holdMonths and daysPerMonth probes.
 - Restored afterwards: `git status` showed only the three doc files, then the clean build and the final runs above.
+
+### Round 2
+Four findings from the round-2 integration review of lane b (`fix-args-b2`, all CONFIRMED), fixed on `w4fx-b2`. No
+migration was needed (`LATE_ANSWER` is a reason prefix and the closer writes the existing outcome column). Commits:
+`a350c592` (backend), `97bb6336` (the CBS suite and its `run_regression` description), and the docs commit that
+carries this section. Decisions 22 (remedy stated), 23, 24 and 25 and the §9 proposed text are updated to match.
+
+| Finding | Fix | Proved by |
+|---|---|---|
+| b-r2-1 (medium): the LATE branch of `mark()` overwrote the `OUTCOME_UNKNOWN` a later claim had recorded, so at `maxAttempts` a HELD row was posted once beyond it on resume, and a FAILED row's history read the CBS's ACK while the delivery stayed FAILED | the late branch keeps the row's outcome (`OUTCOME_UNKNOWN`, which `lastOutcomeUnknown()` and the `maxAttempts` guard read) and puts the answer on the row: reason `LATE_ANSWER <verdict>: …` (naming the status left unchanged and the remedy), HTTP status, sha256, evidence; `CBS_DELIVERY_ATTEMPTED` carries `lateAnswer`; the delivery view lists it under `lateAnswers` (`decisive` for ACKED / PARTIAL / DISCREPANT / NACKED / AWAITING_ACK / REFUSED); a decisive one is audited `CBS_DELIVERY_LATE_ANSWER` (SYSTEM, `statusUnchanged`). Conservative default (decision 23): surfaced, never applied; a FAILED delivery the CBS did take is recovered by a person's requeue (same key and bytes); a HELD one at its last attempt is FAILED on resume, its reason naming the late answer | `e2e_cbs_writeback` §16 boots a SECOND portfolio JVM on the same SQLite file (one JVM serialises its passes under the sweep lock, so only a second instance can claim while a post waits). 16a: `maxAttempts` 1, stub `SLOW:12000`; instance 1 posts, the lease is planted expired, instance 2's claim records attempt 1 `OUTCOME_UNKNOWN` and FAILS the row with 1 post; the late ACK leaves outcome `OUTCOME_UNKNOWN`, reason `LATE_ANSWER ACKED:`, HTTP 200, its sha256 and evidence on the row (the document's sha and name checked), the delivery FAILED with the reason it had; `lateAnswers` names it; one `CBS_DELIVERY_LATE_ANSWER`; a person's requeue posts the same key and bytes, ACKED. 16b: the record disabled before instance 2's claim, so the row is HELD at its last attempt; the late ACK is kept, the row still HELD; re-enabled, the next pass FAILS it naming the late answer, one post in all |
+| b-r2-2 (low): an ASYNC ack can decide a delivery while its post is IN_FLIGHT; if the mark never came, the row stayed IN_FLIGHT for good (claims read only PENDING / HELD rows) | each pass (after a successful registry read) closes an IN_FLIGHT row of a delivery that is no longer PENDING / HELD, under the delivery's `cbs-delivery` lock, once the LONGEST possible lease (the schema's 30 s timeout ceiling + 60 s, decision 24) has passed since its claim: `OUTCOME_UNKNOWN`, the reason naming the status it left, audited `CBS_DELIVERY_ATTEMPTED` (SYSTEM, `statusUnchanged`); the delivery is not touched; the pass result lists `inFlightClosed`; `hasWork()` also counts an IN_FLIGHT row | 16c: an ASYNC endpoint, stub `SLOWRECV:15000`; instance 2 posts, the ACK (through instance 1) decides ACKED, instance 2 is killed: ACKED, attempt 1 IN_FLIGHT, the ACK attempt 2; a pass inside the longest lease leaves it (no `inFlightClosed`); the claim time planted a day back, a pass records it `OUTCOME_UNKNOWN` naming "decided meanwhile (ACKED)", `inFlightClosed` = [the delivery], every other delivery field equal; one audit event (SYSTEM, status ACKED, `statusUnchanged`); a further pass changes nothing |
+| b-r2-3 (nit): 12q's "nothing is posted again" ran inside the 5 s backoff, so it could not fail | the row is planted due (`next_attempt_at = created_at`, as 15a does) before the pass that follows the ACK; the check now reads "…(one post), though the row is due" | 12q (mutant M4 below) |
+| b-r2-4 (low): (1) a FAILED / OUTCOME_UNKNOWN-at-`maxAttempts` delivery the CBS did process has its ACK refused `CBS_ACK_ALREADY_TERMINAL`, remedy undocumented; (2) decision 22's "until people remove the extra line" needs database surgery; (3) a mark that throws after the answer was stored left the stored answer unlinked from its row | (1) `INTEGRATIONS.md` §2f "A batch the CBS took after Helix gave up on it": the 409, the evidence kept, the late answer kept but not applied, the remedy a person's requeue (same key and bytes, de-duplicated by the CBS); the same in §9's "Never a silent drop". (2) §2f and decision 22: the master engine has no retire act, so a DBA sets the extra row INACTIVE under change control (the held rows resume by themselves) or the endpoint moves to a new code (enqueued afresh from its own `deliverFromAsOf`, same keys; the old code's rows stay HELD and visible). (3) linked in code (decision 25): when the mark's transaction throws after the answer was stored, a second short transaction writes the evidence id, sha256 and HTTP status on the still-IN_FLIGHT row (best effort, logged) before the error is reported; the `OUTCOME_UNKNOWN` the next claim records names the document in its reason and audit detail (`evidenceDocumentId`) | (1) (2) docs; (3) 16d: a SQLite trigger planted in portfolio's database aborts the mark's update for one endpoint; the row stays PENDING with attempt 1 IN_FLIGHT naming the stored answer (evidence id, HTTP 200, the document's sha256 and name), 1 post; trigger dropped, lease planted expired: attempt 1 `OUTCOME_UNKNOWN` naming "stored as evidence (document n)" (row and audit), then attempt 2 ACKED with the same key, 2 posts |
+
+`docs/DEPLOYMENT-HA-DR.md` §4 (the CBS row: the closer, "nor an `OUTCOME_UNKNOWN` outcome", the §16 proof) and §7 (the
+sweep also runs while an IN_FLIGHT post exists) are updated. The outbox's two-instance proof on PostgreSQL stays
+follow-up 5 (§16 runs two JVMs on one SQLite file, where `KeyedLock` is a no-op and the single writer serialises the
+transactions; it proves the outcome logic across instances, not PostgreSQL's locks).
+
+**Verification on the final build** (`clean package`, JDK 21 on the command line only):
+- `mvn -DskipTests clean package`: exit 0 (12 jars); the deployed portfolio class carries the closer, the stored-answer
+  link and `lateAnswerOf` (checked with `javap`).
+- `e2e_cbs_writeback` on its private stack (SQLite): **173 passed, 0 failed** (159 before this round + 14: §16's 14
+  checks; 12q's third check renamed, not added) — twice: before the mutant builds (169 s) and after the final clean
+  build (151 s). The suite's private stack and the second portfolio instance stop with it.
+- `check_migration_parity.py` OK (no migration added); `check_http_client_timeouts.py` OK; `py_compile` of
+  `e2e_cbs_writeback.py`, `cbs_stub.py` and `run_regression.py` OK. `gen_http_client_inventory.py --check` still
+  reports out of date (b-conformance-1, left to the integrator; no HTTP client was added here).
+
+**Mutation proofs** (each guarded line reverted on a portfolio build, the suite run on a private stack, the source
+restored before the run and the clean build redone afterwards):
+- **Build A** — M1 alone (b-r2-1, the medium finding): `rowOutcome = a.getOutcome();` deleted from the late branch of
+  `mark()`, so the late answer's verdict overwrites the row's `OUTCOME_UNKNOWN` again. `e2e_cbs_writeback`
+  **168 passed, 5 failed**: 16a ×3 (the row read `ACKED`; no `lateAnswers`; after the requeue attempt 1 still read
+  `ACKED`) and 16b ×2 (the row read `ACKED`, and released, the delivery was **posted a second time beyond
+  `maxAttempts` 1** and read ACKED: posts 2, attempts [ACKED, ACKED] — the defect as reported).
+- **Build B** — three mutants with disjoint checks: M2 (b-r2-2) the closer's call replaced by an empty list; M3
+  (b-r2-4 (3)) the `linkStoredAnswer` call removed; M4 (b-r2-3) `ingestAck` accepting a PENDING row only while it has an
+  IN_FLIGHT post (so the ACK after a timed-out post is refused). `e2e_cbs_writeback` **167 passed, 6 failed**: 12q ×2
+  (M4: 409 `CBS_ACK_NOT_AWAITING`, and with the row planted due it was **posted again** — 2 posts, the check that could
+  not fail before), 16c ×2 (M2: attempt 1 still IN_FLIGHT after the longest lease, no audit), 16d ×2 (M3: the IN_FLIGHT
+  row and then its `OUTCOME_UNKNOWN` named no evidence document).
+- The sources were restored right after each mutant build (`git status` clean for `portfolio-service`), then the clean
+  build and the final run above.
