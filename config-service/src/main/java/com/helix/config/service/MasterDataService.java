@@ -253,6 +253,17 @@ public class MasterDataService {
         return out;
     }
 
+    /**
+     * Theme O week 4: whether {@link #seedIfAbsent} would leave (type, key, jurisdiction) alone — a version of it
+     * reached ACTIVE at some point (ACTIVE now, or INACTIVE), the same presence rule. A seeder asks this first and
+     * validates only what it is about to insert: a delivered record is governed now, and its shipped payload need not
+     * pass the gate any more (LANGUAGE/en {@code default: true} once a default-language switch moved the default).
+     */
+    public boolean delivered(String masterType, String recordKey, String jurisdiction) {
+        return versionsFor(masterType.toUpperCase(), recordKey, normaliseJurisdiction(jurisdiction)).stream()
+                .anyMatch(m -> ACTIVE.equals(m.getStatus()) || INACTIVE.equals(m.getStatus()));
+    }
+
     /** Seeds an already-approved record (used by the platform seeder). */
     @Transactional
     public MasterRecord seedActive(String masterType, String recordKey, String jurisdiction, Map<String, Object> payload) {
