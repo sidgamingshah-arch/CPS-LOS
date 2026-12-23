@@ -326,8 +326,17 @@ integrating session at the end of the week after a full regression.
 | 2 | c | Theme M reporting and exports, H.8 `AUTO_DECISIONS` dataset (the report builder's datasets stay in one lane) | `claude/bdb-w2-c-reporting` |
 | 2 | d | Theme U data sources as configuration, BUREAU source kind, real-time screening request, CBB / Bahrain pack | `claude/bdb-w2-d-data-sources` |
 | 2 | e | Theme R security hardening, client-credentials for third-party API clients (moved from Theme L) | `claude/bdb-w2-e-security` |
-| 3 | — | I channels + H.7, H.3 APPROVE_AND_DECLINE switched on, thin slices of O Arabic / RTL, T Islamic finance, P individuals, S AWS | — |
-| 4 | — | Q servicing + core-banking write-back (not in week 3), and the full depth of O, P, S (AWS reference + load suite) and T | — |
+| 3 | a | Theme I channels and intake, H.7 channel instant decisions | `claude/bdb-w3-a-channel-intake` (restarted as `claude/bdb-w3-a2-channel-intake`) |
+| 3 | b | H.3 APPROVE_AND_DECLINE switched on, H.7 indicative quote | `claude/bdb-w3-b-auto-approve` |
+| 3 | c | Theme O thin slice: Arabic and right-to-left | `claude/bdb-w3-c-arabic-rtl` |
+| 3 | d | Theme P thin slice: individuals | `claude/bdb-w3-d-individuals` |
+| 3 | e | Theme T thin slice (the Sharia gate, profit-rate pricing) and Theme S (HA notes, load suite) | `claude/bdb-w3-e-islamic-aws` |
+| 4 | a | Theme Q servicing: deferral, postponement, settlement, closure, limit cancel, restructure linkage, repayment simulator | `claude/bdb-w4-a-servicing` |
+| 4 | b | Theme Q core-banking write-back (export delivery to the CBS) and the NPA staging pack | `claude/bdb-w4-b-cbs-writeback` |
+| 4 | c | Theme O full depth: customer-facing documents in Arabic, the default-language switch, the rest of the screens and styles | `claude/bdb-w4-c-arabic-docs` |
+| 4 | d | Theme P full depth: people across the lifecycle | `claude/bdb-w4-d-individuals` |
+| 4 | e | Theme T full depth: the commodity-broker adapter, Islamic types and aliases, re-review on amendment, Islamic capital | `claude/bdb-w4-e-islamic` |
+| 4 | f | Theme S full depth: the AWS Terraform reference and its lint, HA of the modules and caches, the load suite's gates | `claude/bdb-w4-f-aws-perf` |
 
 **Migration blocks per lane** (CLAUDE.md numbering rule, applied to both the SQLite line and its PostgreSQL twin):
 take the service's current highest version and replace its LAST component with the lane's block — lane a
@@ -338,3 +347,11 @@ lane a `V99.8.110`; config-service `V2.101` → lane b `V2.120`). Never below th
 c `170`–`179`, d `180`–`189`, e `190`–`199` (every service's highest is at most `…140` after week 1). APPROVE_AND_DECLINE
 stays refused through week 2: it is switched on at the start of week 3, after H.4–H.6 are integrated and verified
 together, with H.7.
+
+**Week 3** (started 2026-12-22 from the week-2 integration head, PR #51): five lanes, blocks a `210`–`219` (its review
+fix rounds `260`–`269`), b `220`–`229`, c `230`–`239`, d `240`–`249`, e `250`–`259`. Merged as PR #52.
+
+**Week 4** (started 2026-12-23 from the week-3 integration head, PR #52): six lanes, because week 3's lane e had to cut
+the AWS reference to fit Theme T. Blocks a `270`–`279`, b `280`–`289`, c `290`–`299`, d `300`–`309`, e `310`–`319`,
+f `320`–`329` (every service's highest is at most `…260` after week 3). The rules for every lane are in
+`docs/handoff/w4-brief-common.md`, and each lane's brief is `docs/handoff/w4-brief-<x>.md`.
