@@ -3,7 +3,7 @@
   "jurisdiction": "BH-CBB",
   "illustrative": true,
   "loaded": false,
-  "note": "Theme T. ILLUSTRATIVE Islamic-finance content for a bank in Bahrain: a Sharia-board stage for the BH-CBB WORKFLOW_DEFINITION and a profit-rate block for the BH-CBB PRICING pack. NOT loaded by any seeder and NOT active: a bank's Sharia supervisory board and credit-policy function review it, then submit each change as a NEW pack draft (POST /config/api/rulepacks) built on the pack in force; a policy signer and a DIFFERENT model-risk signer sign it. The board members themselves are named people the bank adds through ACTOR_ROLE maker-checker with the SHARIA_BOARD role (the shipped seed gives no one that role). The minimum quorum, the payment and rental frequencies and the residual value share below are illustrative, not a reading of any CBB or AAOIFI requirement.",
+  "note": "Theme T. ILLUSTRATIVE Islamic-finance content for a bank in Bahrain: a Sharia-board stage for the BH-CBB WORKFLOW_DEFINITION a profit-rate block for the BH-CBB PRICING pack and a capital-treatment block for the BH-CBB CAPITAL_SA pack. NOT loaded by any seeder and NOT active: a bank's Sharia supervisory board and credit-policy function review it, then submit each change as a NEW pack draft (POST /config/api/rulepacks) built on the pack in force; a policy signer and a DIFFERENT model-risk signer sign it. The board members themselves are named people the bank adds through ACTOR_ROLE maker-checker with the SHARIA_BOARD role (the shipped seed gives no one that role). The minimum quorum, the payment and rental frequencies and the residual value share below are illustrative, not a reading of any CBB or AAOIFI requirement.",
   "packs": [
     {
       "type": "WORKFLOW_DEFINITION",
@@ -39,6 +39,20 @@
         "note": "The profit rate is the pack's recommended rate of record; these methods only work the schedule figures from it. A Musharaka's profit-sharing ratio is a contract term no governed record holds, so it reads Not stated."
       },
       "rationale": "Theme T2: deterministic profit-rate workings per Islamic contract, shown beside the unchanged price of record."
+    },
+    {
+      "type": "CAPITAL_SA",
+      "tier": "T5",
+      "change": "ADD_BLOCK",
+      "key": "islamic",
+      "value": {
+        "MURABAHA": {"treatment": "COUNTERPARTY"},
+        "IJARA": {"treatment": "COUNTERPARTY_WITH_RESIDUAL", "residualValueShare": 0.10, "residualValueRiskWeight": 1.0},
+        "MUSHARAKA": {"treatment": "EQUITY", "riskWeight": 4.0},
+        "illustrative": true,
+        "basis": "ILLUSTRATIVE, unsigned. A Murabaha receivable carries the counterparty's weight; an Ijara's residual value share (the same 0.10 as the PRICING block) carries 100% with no collateral on it; a Musharaka share is weighted as equity at 400% with no collateral mitigation. The CBB / IFSB values are the bank's to set."
+      },
+      "rationale": "Theme T5: the Islamic capital treatment per contract, applied by the capital engine before the result is saved. A conventional deal's capital is unchanged, and so is a Murabaha's."
     }
   ],
   "recommendations": [
