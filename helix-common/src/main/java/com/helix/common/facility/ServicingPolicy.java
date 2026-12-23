@@ -39,7 +39,7 @@ public final class ServicingPolicy {
     public static final String RECORD_KEY = "DEFAULT";
 
     /** The amendment types whose implementation (guards, routing, schedule / quote handling) has landed. */
-    public static final Set<String> BUILT_TYPES = Set.of();
+    public static final Set<String> BUILT_TYPES = Set.of("SETTLEMENT");
 
     public static final Set<String> METHODS = Set.of("EMI", "EQUAL_PRINCIPAL", "BULLET");
     public static final Set<String> FREQUENCIES = Set.of("MONTHLY", "QUARTERLY");

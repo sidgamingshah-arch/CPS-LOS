@@ -2354,6 +2354,16 @@ export const servicing = {
     call<any>(`/limits/api/limits/cancellations/${id}/approve`, "POST", { reason }, actor),
   rejectLimitCancel: (id: number, reason: string, actor: string) =>
     call<any>(`/limits/api/limits/cancellations/${id}/reject`, "POST", { reason }, actor),
+  settlementQuotes: (ref: string, fac: string) => call<any[]>(`${svc(ref, fac)}/settlement-quotes`, "GET"),
+  quoteSettlement: (ref: string, fac: string, settlementDate: string | undefined, actor: string) =>
+    call<any>(`${svc(ref, fac)}/settlement-quotes`, "POST", { settlementDate: settlementDate || undefined }, actor),
+  replayQuote: (id: number) => call<any>(`/decision/api/servicing/settlement-quotes/${id}/replay`, "GET"),
+  quotePrintHtml: (id: number, actor: string) =>
+    fetchText(`/decision/api/servicing/settlement-quotes/${id}/print`, actor),
+  servicingAmendments: (ref: string, fac: string) => call<any[]>(`${svc(ref, fac)}/amendments`, "GET"),
+  proposeServicingAmendment: (ref: string, fac: string,
+                              body: { type: string; reasonCode: string; reason?: string; terms: any }, actor: string) =>
+    call<any>(`${svc(ref, fac)}/amendments`, "POST", body, actor),
 };
 
 // ---- client planning template (CPT) ----

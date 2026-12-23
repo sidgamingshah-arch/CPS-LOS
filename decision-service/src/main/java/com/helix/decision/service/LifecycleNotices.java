@@ -116,6 +116,26 @@ public class LifecycleNotices {
                 "system.decision-service"));
     }
 
+    /**
+     * Theme Q A3: an approved REPAID or SETTLED facility closure (dedupe {@code closure:<id>}). The vars carry no amount,
+     * currency or concession figure, so the applicant leg states nothing internal: {@code settlementText} is the
+     * customer-safe sentence.
+     */
+    public void settled(com.helix.decision.entity.FacilityClosure c) {
+        if (c == null || c.getId() == null || c.getApplicationReference() == null) return;
+        String on = c.getDecidedAt() == null ? "today"
+                : c.getDecidedAt().atZone(java.time.ZoneOffset.UTC).toLocalDate().toString();
+        Map<String, Object> v = new LinkedHashMap<>();
+        v.put("reference", c.getApplicationReference());
+        v.put("facilityRef", text(c.getFacilityRef()));
+        v.put("closureRef", text(c.getClosureRef()));
+        v.put("reason", text(c.getReason()));
+        v.put("settlementText", "SETTLED".equals(c.getReason()) ? "settled and closed on " + on
+                : "repaid in full and closed on " + on);
+        record(new Notice("LIFECYCLE_SETTLED", "Application", c.getApplicationReference(), "closure:" + c.getId(),
+                null, null, people(c.getRequestedBy(), c.getDecidedBy()), v, "system.decision-service"));
+    }
+
     private void record(Notice n) {
         LifecycleNoticeService s = notices.getIfAvailable();
         if (s == null) return;

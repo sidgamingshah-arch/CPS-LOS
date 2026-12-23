@@ -447,6 +447,11 @@ public class ServicingScheduleService {
         }
     }
 
+    /** {@link #requireActor} for the controller (400 before anything is read). */
+    public static void requireActorPublic(String actor, String act) {
+        requireActor(actor, act);
+    }
+
     static String upper(String s) {
         return s == null || s.isBlank() ? null : s.strip().toUpperCase(Locale.ROOT);
     }

@@ -58,8 +58,8 @@ public class FacilityClosureService {
     public static final String REQUESTED = "REQUESTED";
     public static final String APPROVED = "APPROVED";
     public static final String REJECTED = "REJECTED";
-    /** The reasons built: REPAID (A2). SETTLED and RESTRUCTURED join as their tiers land. */
-    public static final Set<String> REASONS_BUILT = Set.of("REPAID");
+    /** The reasons built: REPAID (A2) and SETTLED (A3). RESTRUCTURED joins as its tier lands. */
+    public static final Set<String> REASONS_BUILT = Set.of("REPAID", "SETTLED");
 
     private static final Set<String> CAD_OPEN = Set.of("PENDING", "SUBMITTED", "NON_COMPLIED");
     private static final Set<String> MER_OPEN = Set.of("OPEN", "SUBMITTED", "OVERDUE", "ESCALATED");
@@ -82,6 +82,9 @@ public class FacilityClosureService {
     private final ActorDirectory roles;
     private final AuditService audit;
     private final TransactionTemplate tx;
+    /** Theme Q A3: the LIFECYCLE_SETTLED notice of an approved REPAID / SETTLED closure (recorded in the act). */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private LifecycleNotices notices;
 
     public FacilityClosureService(FacilityClosureRepository closures, ServicingInputs inputs, ServicingLedger ledger,
                                   ServicingClient client, CadCaseRepository cadCases, ChecklistItemRepository checklist,
@@ -245,9 +248,10 @@ public class FacilityClosureService {
             throw ApiException.badRequest("CLOSURE_REASON_NOT_BUILT: a closure for reason '" + reason + "' is not built;"
                     + " the reasons built are " + HumanText.sorted(REASONS_BUILT));
         }
-        if (req.settlementAmendmentId() != null) {
+        if (!"SETTLED".equals(reason) && req.settlementAmendmentId() != null) {
             throw ApiException.badRequest("settlementAmendmentId applies to a SETTLED closure only");
         }
+        if ("SETTLED".equals(reason)) requireSettlementApproved(ref, fac, req.settlementAmendmentId());
         ServicingInputs.FacilityOfRecord f = inputs.facility(ref, fac);
         List<Check> checks = checks(ref, fac, f);
         refuseBlockers(checks, fac, "closed");
@@ -266,6 +270,10 @@ public class FacilityClosureService {
             c.setApplicationReference(ref);
             c.setFacilityRef(fac);
             c.setReason(reason);
+            if ("SETTLED".equals(reason)) {
+                requireSettlementApproved(ref, fac, req.settlementAmendmentId());
+                c.setSettlementAmendmentId(req.settlementAmendmentId());
+            }
             c.setStatus(REQUESTED);
             c.setNote(note);
             c.setCurrency(f.currency());
@@ -329,6 +337,7 @@ public class FacilityClosureService {
         ServicingInputs.FacilityOfRecord f = inputs.facility(ref, fac);
         List<Check> checks = checks(ref, fac, f);
         refuseBlockers(checks, fac, "closed");
+        if ("SETTLED".equals(c.getReason())) requireSettlementApproved(ref, fac, c.getSettlementAmendmentId());
         // 2. The limit, through limit-service's SERVICE-only door, naming both persons (idempotent on the closure ref).
         ServicingClient.CancellationDto lcn = client.closeFacilityLimit(ref, fac, c.getClosureRef(), c.getRequestedBy(),
                 actor, c.getReason() + (c.getNote() == null ? "" : ": " + c.getNote()));
@@ -347,6 +356,11 @@ public class FacilityClosureService {
             ch.put("atApproval", checks.stream().map(Check::view).toList());
             x.setChecks(ch);
             x = closures.save(x);
+            // Theme Q A3: the LIFECYCLE_SETTLED notice of a REPAID / SETTLED closure, in the act's transaction (dedupe
+            // closure:<id>); a RESTRUCTURED closure sends none.
+            if (notices != null && ("REPAID".equals(x.getReason()) || "SETTLED".equals(x.getReason()))) {
+                notices.settled(x);
+            }
             audit.human(actor, "FACILITY_CLOSED", "Facility", ref + "/" + fac,
                     "Facility " + fac + " closed (" + x.getReason() + ") under " + x.getClosureRef() + ", requested by "
                             + x.getRequestedBy() + "; limit cancellation " + x.getLimitCancellationRef(),
@@ -395,6 +409,27 @@ public class FacilityClosureService {
     }
 
     // ============================================================ helpers
+
+    /**
+     * Theme Q A3: a SETTLED closure cites the APPROVED SETTLEMENT amendment of this facility (409
+     * {@code SETTLEMENT_NOT_APPROVED} otherwise). Local read.
+     */
+    private void requireSettlementApproved(String ref, String fac, Long amendmentId) {
+        if (amendmentId == null) {
+            throw ApiException.conflict("SETTLEMENT_NOT_APPROVED: a SETTLED closure names its approved SETTLEMENT"
+                    + " amendment (settlementAmendmentId); none was named");
+        }
+        FacilityAmendment a = amendments.findById(amendmentId).orElse(null);
+        if (a == null || !"SETTLEMENT".equals(a.getAmendmentType()) || !ref.equals(a.getApplicationReference())
+                || !fac.equals(a.getFacilityRef())) {
+            throw ApiException.conflict("SETTLEMENT_NOT_APPROVED: amendment #" + amendmentId + " is not a SETTLEMENT"
+                    + " amendment of facility " + fac + " on " + ref);
+        }
+        if (!"APPROVED".equals(a.getStatus())) {
+            throw ApiException.conflict("SETTLEMENT_NOT_APPROVED: settlement amendment #" + amendmentId + " is "
+                    + a.getStatus() + "; a SETTLED closure needs it APPROVED");
+        }
+    }
 
     private <T> T underDecideLock(String ref, String fac, java.util.function.Supplier<T> body) {
         String name = "decision.facility-closure-decide/" + ref + "/" + fac;

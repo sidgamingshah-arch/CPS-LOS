@@ -46,7 +46,7 @@ public class FacilityAmendment {
     @Column(nullable = false, length = 60)
     private String facilityRef;
 
-    /** INCREASE · DECREASE · TENOR_EXTENSION · MIXED */
+    /** INCREASE · DECREASE · TENOR_EXTENSION · MIXED · (Theme Q) DEFERRAL · POSTPONEMENT · SETTLEMENT */
     @Column(nullable = false, length = 20)
     private String amendmentType;
 
@@ -115,6 +115,26 @@ public class FacilityAmendment {
     @Column(length = 80) private String decidedBy;
     private Instant decidedAt;
     @Column(length = 400) private String decisionComment;
+
+    /**
+     * Theme Q (decision V99.8.273): a servicing amendment's terms (DEFERRAL / POSTPONEMENT / SETTLEMENT) as proposed;
+     * NULL on every other amendment, and absent from its JSON, so their output is unchanged.
+     */
+    @Lob
+    @Convert(converter = CreditDecision.NullableJsonMapConverter.class)
+    @Column(name = "servicing_terms", length = 8000)
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    private Map<String, Object> servicingTerms;
+
+    /** Theme Q: the settlement quote a SETTLEMENT amendment concedes on (NULL otherwise). */
+    @Column(name = "settlement_quote_id")
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    private Long settlementQuoteId;
+
+    /** Theme Q: the DRAFT schedule version a DEFERRAL / POSTPONEMENT amendment would activate (NULL otherwise). */
+    @Column(name = "schedule_version_id")
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    private Long scheduleVersionId;
 
     /** Stamped once origination + limit-service have both applied the change. */
     private Instant appliedAt;

@@ -17,6 +17,9 @@ Theme Q A2 (BDB week 4, lane a): facility closure for reason REPAID — e2e thro
      FACILITY_CLOSURE), the checks kept.
   5. After APPROVED: amend / draw / repay / schedule proposal / core-banking ingest are 409 FACILITY_CLOSED (the ingest writes no row
      and no guard record), a second closure 409; reject needs a reason and a different person.
+  A3: SETTLED needs an approved settlement amendment (409 SETTLEMENT_NOT_APPROVED; the full SETTLED path is in
+     e2e_servicing_amendments); an approved REPAID closure records exactly one LIFECYCLE_SETTLED notice (dedupe
+     closure:<id>, no amount in its vars); a rejected one records none.
   6. Concurrency: a closure request racing an amendment propose (and a repayment record): exactly one wins.
   Throughout: the figures of record outside the closed limit line are byte-identical, origination's facility amount
   untouched.
@@ -63,9 +66,12 @@ st, b = close(ref, fref, actor=None)
 S.check("no X-Actor -> 400", st == 400, (st, b))
 st, b = call("POST", f"{SV}/{ref}/facilities/{fref}/closure", {}, actor="loan.ops")
 S.check("no reason -> 400", st == 400, (st, b))
+st, b = close(ref, fref, reason="RESTRUCTURED")
+S.check("a reason not built (RESTRUCTURED) -> 400 CLOSURE_REASON_NOT_BUILT",
+        st == 400 and "CLOSURE_REASON_NOT_BUILT" in msg(b), (st, b))
 st, b = close(ref, fref, reason="SETTLED")
-S.check("a reason not built (SETTLED) -> 400 CLOSURE_REASON_NOT_BUILT", st == 400 and "CLOSURE_REASON_NOT_BUILT" in msg(b),
-        (st, b))
+S.check("SETTLED without an approved settlement amendment -> 409 SETTLEMENT_NOT_APPROVED",
+        st == 409 and "SETTLEMENT_NOT_APPROVED" in msg(b), (st, b))
 st, b = close(ref, fref, actor="rm.user")
 S.check("an RM (no facility-closure-request role) -> 403", st == 403, (st, b))
 st, b = close(ref, fref, actor="system.engine")
@@ -216,6 +222,15 @@ S.check("FACILITY_CLOSURE_REQUESTED and FACILITY_CLOSED on the facility's trail,
         {"FACILITY_CLOSURE_REQUESTED", "FACILITY_CLOSED"} <= {e["eventType"] for e in ev or []}
         and all(e["actorType"] == "HUMAN" for e in ev or []), [(e["eventType"], e["actorType"]) for e in ev or []])
 
+notes = call("GET", f"/decision/api/notifications/lifecycle-notices?subjectRef={ref}")[1] or []
+settled = [n for n in notes if n.get("eventType") == "LIFECYCLE_SETTLED"]
+S.check("A3: the REPAID closure records exactly one LIFECYCLE_SETTLED notice, keyed by the closure",
+        len(settled) == 1 and settled[0]["dedupeKey"] == f"closure:{c['id']}", settled)
+nv = settled[0]["vars"] if settled else {}
+S.check("... 'repaid in full and closed on <date>', with no amount or currency in its vars",
+        str(nv.get("settlementText", "")).startswith("repaid in full and closed on")
+        and not ({"amount", "currency"} & set(nv)) and nv.get("closureRef") == c["closureRef"], nv)
+
 print("\n== 5. After APPROVED: FACILITY_CLOSED")
 st, b = call("POST", f"/decision/api/amendments/{ref}/propose", {"facilityRef": fref, "newTenorMonths": 72,
              "reason": "x"}, actor="rm.user")
@@ -282,6 +297,10 @@ if st == 200:
     S.must(*call("POST", f"{SV}/closures/{cd['id']}/approve", {}, actor="credit.head"), "approve Y")
     S.check("Y closes on a different person's approval (an undrawn facility is REPAID: nothing owed)",
             call("GET", f"{SV}/closures/{cd['id']}")[1]["status"] == "APPROVED")
+    ny = [n for n in call("GET", f"/decision/api/notifications/lifecycle-notices?subjectRef={Y['ref']}")[1] or []
+          if n.get("eventType") == "LIFECYCLE_SETTLED"]
+    S.check("A3: the rejected closure sent no notice; the approved one exactly one",
+            len(ny) == 1 and ny[0]["dedupeKey"] == f"closure:{cd['id']}", ny)
 
 
 def race(a, b):

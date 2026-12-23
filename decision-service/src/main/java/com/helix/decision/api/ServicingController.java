@@ -34,9 +34,18 @@ public class ServicingController {
     private final ServicingStatusService status;
     private final PrintService print;
     private final FacilityClosureService closures;
+    private final com.helix.decision.service.SettlementQuoteService quotes;
+    private final com.helix.decision.service.ServicingAmendmentService amendments;
+    private final com.helix.decision.service.ReasonCodeGuard reasonCodes;
 
     public ServicingController(ServicingScheduleService schedules, RepaymentSimulatorService simulator,
-                               ServicingStatusService status, PrintService print, FacilityClosureService closures) {
+                               ServicingStatusService status, PrintService print, FacilityClosureService closures,
+                               com.helix.decision.service.SettlementQuoteService quotes,
+                               com.helix.decision.service.ServicingAmendmentService amendments,
+                               com.helix.decision.service.ReasonCodeGuard reasonCodes) {
+        this.quotes = quotes;
+        this.amendments = amendments;
+        this.reasonCodes = reasonCodes;
         this.closures = closures;
         this.schedules = schedules;
         this.simulator = simulator;
@@ -144,6 +153,65 @@ public class ServicingController {
                                              @RequestBody(required = false) FacilityClosureService.DecideRequest req,
                                              @RequestHeader(value = "X-Actor", required = false) String actor) {
         return closures.reject(id, req, actor);
+    }
+
+    // ------------------------------------------------------------------ settlement quote (A3)
+
+    @PostMapping("/{reference}/facilities/{facilityRef}/settlement-quotes")
+    public Map<String, Object> quote(@PathVariable String reference, @PathVariable String facilityRef,
+                                     @RequestBody(required = false)
+                                     com.helix.decision.service.SettlementQuoteService.QuoteRequest req,
+                                     @RequestHeader(value = "X-Actor", required = false) String actor) {
+        return quotes.quote(reference, facilityRef, req, actor);
+    }
+
+    @GetMapping("/{reference}/facilities/{facilityRef}/settlement-quotes")
+    public List<Map<String, Object>> quotesOf(@PathVariable String reference, @PathVariable String facilityRef) {
+        return quotes.list(reference, facilityRef);
+    }
+
+    @GetMapping("/settlement-quotes/{id}")
+    public Map<String, Object> quoteById(@PathVariable Long id) {
+        return quotes.read(id);
+    }
+
+    @GetMapping("/settlement-quotes/{id}/replay")
+    public Map<String, Object> replayQuote(@PathVariable Long id) {
+        return quotes.replay(id);
+    }
+
+    @GetMapping("/settlement-quotes/{id}/print")
+    public ResponseEntity<String> printQuote(@PathVariable Long id,
+                                             @RequestHeader(value = "X-Actor", required = false) String actor) {
+        return quotes.printPage(id, actor);
+    }
+
+    // ------------------------------------------------------------------ servicing amendments (A3 / A4)
+
+    /**
+     * A servicing amendment (DEFERRAL / POSTPONEMENT / SETTLEMENT) with a governed AMENDMENT_REASON code — required
+     * (400 REASON_CODE_REQUIRED) and validated before anything is written, outside the proposal's transaction.
+     * Decided through the existing {@code POST /api/amendments/{id}/approve | reject}.
+     */
+    @PostMapping("/{reference}/facilities/{facilityRef}/amendments")
+    public com.helix.decision.entity.FacilityAmendment proposeAmendment(
+            @PathVariable String reference, @PathVariable String facilityRef,
+            @RequestBody(required = false) com.helix.decision.service.ServicingAmendmentService.ProposeRequest req,
+            @RequestHeader(value = "X-Actor", required = false) String actor) {
+        ServicingScheduleService.requireActorPublic(actor, "proposing a servicing amendment");
+        if (req == null || req.reasonCode() == null || req.reasonCode().isBlank()) {
+            throw com.helix.common.web.ApiException.badRequest("REASON_CODE_REQUIRED: a servicing amendment names a"
+                    + " governed AMENDMENT_REASON code (reasonCode)");
+        }
+        List<String> code = reasonCodes.require(com.helix.common.policy.ReasonCodes.AMENDMENT,
+                List.of(req.reasonCode().strip()), "the servicing amendment");
+        return amendments.propose(reference, facilityRef, req, code.get(0), actor);
+    }
+
+    @GetMapping("/{reference}/facilities/{facilityRef}/amendments")
+    public List<com.helix.decision.entity.FacilityAmendment> servicingAmendments(@PathVariable String reference,
+                                                                                @PathVariable String facilityRef) {
+        return amendments.servicingOf(reference, facilityRef);
     }
 
     // ------------------------------------------------------------------ status

@@ -269,6 +269,35 @@ public class PrintService {
         body.append("</tbody></table>");
     }
 
+    /**
+     * Theme Q A3: the print page of a SETTLEMENT QUOTE, headed "SETTLEMENT QUOTE — FOR &lt;date&gt;, NOT A CLOSURE",
+     * with its figures and pins. Every value is escaped; the nonce CSP stays the first element of the head
+     * ({@link #standalone}). Audited {@code SETTLEMENT_QUOTE_RENDERED}, as the indicative quote's print is.
+     */
+    public ResponseEntity<String> settlementQuote(String quoteRef, String settlementDate, Map<String, String> figures,
+                                                  Map<String, String> pins, String quotedBy, String quotedAt,
+                                                  String actor) {
+        String gov = chip("det", "DETERMINISTIC &middot; SETTLEMENT QUOTE &middot; NO MODEL CALL")
+                + chip("det", "NOT A CLOSURE");
+        StringBuilder meta = new StringBuilder();
+        metaRow(meta, "Quote", quoteRef);
+        metaRow(meta, "Quoted by", quotedBy);
+        metaRow(meta, "Quoted at", quotedAt);
+        meta.append("<div class=\"note\">This quote states what settles the facility on the date shown, on the schedule"
+                + " of record and the ledger as they stood when it was given. It is not a closure: the payment is"
+                + " recorded as a repayment, and the facility closes only when two people approve its closure.</div>");
+        StringBuilder body = new StringBuilder();
+        body.append("<h2>SETTLEMENT QUOTE — FOR ").append(attr(settlementDate)).append(", NOT A CLOSURE</h2>");
+        kvTable(body, "Figures", figures);
+        kvTable(body, "Pinned to", pins);
+        audit.human(actor, "SETTLEMENT_QUOTE_RENDERED", "SettlementQuote", quoteRef,
+                "Rendered settlement quote %s to print/PDF view".formatted(quoteRef),
+                Map.of("rendering", true, "notAClosure", true));
+        return htmlResponse(standalone("Settlement quote " + quoteRef, gov, meta.toString(),
+                "SCHEDULE OF RECORD + LEDGER &rarr; ONE DETERMINISTIC QUOTE &rarr; A REPAYMENT, THEN A CLOSURE",
+                body.toString()));
+    }
+
     /** Escapes a value for text or an attribute (quotes too). */
     private String attr(String s) {
         return escape(s).replace("\"", "&quot;").replace("'", "&#39;");

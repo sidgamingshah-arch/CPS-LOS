@@ -8,7 +8,7 @@
  * computes a figure.
  */
 import { useState } from "react";
-import { servicing } from "../api";
+import { amendments, printing, servicing } from "../api";
 import { useApp } from "../app-context";
 import { sameActor } from "../authz";
 import {
@@ -51,6 +51,7 @@ export function ServicingCard({ reference, facilities }: { reference: string; fa
           ] as Col<any>[]} />
       )}
       {fac && <FacilitySchedules key={fac.facilityRef} reference={reference} fac={fac} reload={q.reload} />}
+      {fac && <SettlementPanel key={`s-${fac.facilityRef}`} reference={reference} fac={fac} reload={q.reload} />}
       {fac && <FacilityClosurePanel key={`c-${fac.facilityRef}`} reference={reference} fac={fac} reload={q.reload} />}
       {fac && <LimitCancelPanel key={`l-${fac.facilityRef}`} reference={reference} fac={fac} reload={q.reload} />}
       <Fold label="Repayment simulator" id="servicing-simulator">
@@ -189,12 +190,16 @@ function FacilityClosurePanel({ reference, fac, reload }: { reference: string; f
   const reloadAll = () => { rq.reload(); cq.reload(); reload(); };
   const ready = !!rq.data?.ready;
   const ownRequest = !!open && sameActor(open.requestedBy, actor);
+  const aq = useAsync<any[]>(() => servicing.servicingAmendments(reference, fref), [reference, fref]);
+  const settlement = (aq.data ?? []).find((a) => a.amendmentType === "SETTLEMENT" && a.status === "APPROVED");
 
-  const request = () => act.run((v) => servicing.requestClosure(reference, fref, {
-    reason: "REPAID", note: String(v?.note ?? "").trim() || undefined,
-  }, actor), {
+  const request = (reason: "REPAID" | "SETTLED") => act.run((v) => servicing.requestClosure(reference, fref, {
+    reason, note: String(v?.note ?? "").trim() || undefined,
+    ...(reason === "SETTLED" ? { settlementAmendmentId: settlement?.id } : {}),
+  } as any, actor), {
     confirm: {
-      title: `Request the closure of ${fref} (repaid)`,
+      title: reason === "SETTLED" ? `Request the closure of ${fref} (settled under amendment #${settlement?.id})`
+        : `Request the closure of ${fref} (repaid)`,
       body: "Every readiness check is read again by the server. Another person approves; the approval cancels the facility's limit.",
       confirmLabel: "Request closure",
       fields: [{ name: "note", label: "Note", kind: "textarea" }],
@@ -238,9 +243,15 @@ function FacilityClosurePanel({ reference, fac, reload }: { reference: string; f
         {rq.data && <p className="muted">Interest receivable: Not stated — Helix holds no interest receivable; the core-banking system states it.</p>}
         <div className="row">
           {!closed && !open && (
-            <GateButton allowed={ready} busy={act.busy} onClick={request}
+            <GateButton allowed={ready} busy={act.busy} onClick={() => request("REPAID")}
               reason={ready ? null : `Blocked: ${(rq.data?.blockers ?? []).join(", ") || "readiness not read"}`}>
               Request closure (repaid)
+            </GateButton>
+          )}
+          {!closed && !open && settlement && (
+            <GateButton allowed={ready} busy={act.busy} onClick={() => request("SETTLED")}
+              reason={ready ? null : `Blocked: ${(rq.data?.blockers ?? []).join(", ") || "readiness not read"}`}>
+              Request closure (settled)
             </GateButton>
           )}
           {open && (
@@ -253,6 +264,127 @@ function FacilityClosurePanel({ reference, fac, reload }: { reference: string; f
                 reason={ownRequest ? "You requested this closure — another person decides it" : null}>
                 Reject {open.closureRef}
               </GateButton>
+            </>
+          )}
+        </div>
+      </div>
+    </Fold>
+  );
+}
+
+/**
+ * Settlement (A3): the settlement quotes and their print, and the SETTLEMENT concession — proposed with a governed
+ * reason code, decided through the amendment approve / reject (the proposer never decides). Figures are the server's.
+ */
+function SettlementPanel({ reference, fac, reload }: { reference: string; fac: any; reload: () => void }) {
+  const { actor, notify } = useApp();
+  const act = useAction();
+  const fref = String(fac.facilityRef);
+  const ccy = String(fac.currency ?? "");
+  const qq = useAsync<any[]>(() => servicing.settlementQuotes(reference, fref), [reference, fref]);
+  const aq = useAsync<any[]>(() => servicing.servicingAmendments(reference, fref), [reference, fref]);
+  const quotesList = qq.data ?? [];
+  const settlements = (aq.data ?? []).filter((a) => a.amendmentType === "SETTLEMENT");
+  const pending = settlements.find((a) => a.status === "PROPOSED");
+  const latest = quotesList.find((x) => !x.expired);
+  const closing = fac.servicingStatus === "CLOSED" || fac.servicingStatus === "CLOSURE_REQUESTED";
+  const reloadAll = () => { qq.reload(); aq.reload(); reload(); };
+  const ownPending = !!pending && sameActor(pending.proposedBy, actor);
+
+  const quote = () => act.run((v) => servicing.quoteSettlement(reference, fref, String(v?.settlementDate ?? "").trim(), actor), {
+    confirm: {
+      title: `Quote a settlement of ${fref}`,
+      body: "The server states the outstanding principal, the interest accrued since the last due date and the prepayment fee, on the schedule of record. A quote is not a closure.",
+      confirmLabel: "Quote",
+      fields: [{ name: "settlementDate", label: "Settlement date (yyyy-mm-dd, blank = today)", kind: "text" }],
+    },
+    success: "Settlement quoted", reload: reloadAll,
+  });
+  const print = async (x: any) => {
+    try {
+      printing.openHtmlWindow(await servicing.quotePrintHtml(x.id, actor), notify);
+    } catch (e: any) {
+      notify(e?.message ?? String(e), true);
+    }
+  };
+  const propose = (x: any) => act.run((v) => servicing.proposeServicingAmendment(reference, fref, {
+    type: "SETTLEMENT", reasonCode: String(v?.reasonCode ?? "").trim(), reason: String(v?.reason ?? "").trim() || undefined,
+    terms: { quoteId: x.id, waive: {
+      ...(String(v?.accrued ?? "").trim() !== "" ? { ACCRUED_INTEREST: Number(v?.accrued) } : {}),
+      ...(String(v?.fee ?? "").trim() !== "" ? { PREPAYMENT_FEE: Number(v?.fee) } : {}),
+    } },
+  }, actor), {
+    confirm: {
+      title: `Propose a settlement concession on ${x.quoteRef}`,
+      body: `Only accrued interest (up to ${amt(x.accruedInterest, ccy)}) and the prepayment fee (up to ${amt(x.prepaymentFee, ccy)}) may be waived; principal never. The concession is routed through the DoA matrix and decided by another person. Approving it moves no figure.`,
+      confirmLabel: "Propose settlement",
+      fields: [
+        { name: "accrued", label: "Accrued interest waived", kind: "number", min: 0 },
+        { name: "fee", label: "Prepayment fee waived", kind: "number", min: 0 },
+        { name: "reasonCode", label: "Reason code (AMENDMENT_REASON)", kind: "text", required: true, placeholder: "AR_SETTLEMENT" },
+        { name: "reason", label: "Reason", kind: "textarea" },
+      ],
+    },
+    success: "Settlement proposed", reload: reloadAll,
+  });
+  const decide = (approve: boolean) => act.run((v) => (approve
+    ? amendments.approve(pending.id, { comment: String(v?.reason ?? "").trim() || undefined }, actor)
+    : amendments.reject(pending.id, { reason: String(v?.reason ?? "").trim() }, actor)), {
+    confirm: {
+      title: approve ? `Approve settlement #${pending?.id}` : `Reject settlement #${pending?.id}`,
+      tone: approve ? "default" : "danger", confirmLabel: approve ? "Approve" : "Reject",
+      body: approve ? "The quote is verified again; nothing on the facility, the limit or the schedule moves." : undefined,
+      fields: [{ name: "reason", label: approve ? "Comment" : "Reason", kind: "textarea", required: !approve }],
+    },
+    success: approve ? "Settlement approved" : "Settlement rejected", reload: reloadAll,
+  });
+
+  return (
+    <Fold label={`Settlement · ${fref}`} id={`servicing-settlement-${fref}`} defaultOpen={!!pending}>
+      <div className="stack" data-servicing-settlement={fref}>
+        {act.refusal && <RefusalNotice message={act.refusal} kind={act.refusalKind ?? undefined} rule="MAKER ≠ CHECKER" />}
+        {qq.error && <Notice kind="err">Settlement quotes cannot be read — {qq.error}</Notice>}
+        {aq.error && <Notice kind="err">Servicing amendments cannot be read — {aq.error}</Notice>}
+        {quotesList.length > 0 && (
+          <DataTable id={`servicing-quotes-${fref}`} minimal rows={quotesList} rowKey={(x) => String(x.id)}
+            columns={[
+              { key: "quoteRef", header: "Quote" },
+              { key: "settlementDate", header: "Settlement date" },
+              { key: "principal", header: "Principal", render: (x) => amt(x.principal, x.currency) },
+              { key: "accruedInterest", header: "Accrued interest", render: (x) => amt(x.accruedInterest, x.currency) },
+              { key: "prepaymentFee", header: "Prepayment fee", render: (x) => amt(x.prepaymentFee, x.currency) },
+              { key: "total", header: "Total", render: (x) => amt(x.total, x.currency) },
+              { key: "expired", header: "Valid", render: (x) => <StatusChip status={x.expired ? "EXPIRED" : "VALID"} /> },
+              { key: "print", header: "Print", exportable: false,
+                render: (x) => <Button kind="ghost" size="sm" onClick={() => print(x)}>Print / PDF</Button> },
+            ] as Col<any>[]} />
+        )}
+        {settlements.length > 0 && (
+          <DataTable id={`servicing-settlements-${fref}`} minimal rows={settlements} rowKey={(a) => String(a.id)}
+            columns={[
+              { key: "id", header: "Amendment", render: (a) => `#${a.id}` },
+              { key: "status", header: "Status", render: (a) => <StatusChip status={a.status} /> },
+              { key: "requiredAuthority", header: "Authority" },
+              { key: "reasonCode", header: "Reason code" },
+              { key: "concession", header: "Concession", render: (a) => amt(a.servicingTerms?.concession, ccy) },
+              { key: "amountToSettle", header: "Amount to settle", render: (a) => amt(a.servicingTerms?.amountToSettle, ccy) },
+              { key: "proposedBy", header: "Proposed by" },
+              { key: "decidedBy", header: "Decided by", render: (a) => a.decidedBy ?? <span className="muted">—</span> },
+            ] as Col<any>[]} />
+        )}
+        <div className="row">
+          <GateButton allowed={!closing} busy={act.busy} onClick={quote}
+            reason={closing ? "The facility is closed or closing" : null}>Quote a settlement</GateButton>
+          {latest && !pending && (
+            <GateButton allowed={!closing} busy={act.busy} onClick={() => propose(latest)}
+              reason={closing ? "The facility is closed or closing" : null}>Propose concession on {latest.quoteRef}</GateButton>
+          )}
+          {pending && (
+            <>
+              <GateButton allowed={!ownPending} busy={act.busy} onClick={() => decide(true)}
+                reason={ownPending ? "You proposed this settlement — another person decides it" : null}>Approve #{pending.id}</GateButton>
+              <GateButton allowed={!ownPending} busy={act.busy} onClick={() => decide(false)}
+                reason={ownPending ? "You proposed this settlement — another person decides it" : null}>Reject #{pending.id}</GateButton>
             </>
           )}
         </div>
