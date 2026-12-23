@@ -67,6 +67,56 @@ public class DocGenService {
         this.keyedLock = keyedLock;
     }
 
+    /** U2 lane e: the deal's charges schedule, woven only into a template naming {@code charges_schedule}. */
+    private com.helix.decision.charges.ChargesService charges;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setCharges(com.helix.decision.charges.ChargesService charges) {
+        this.charges = charges;
+    }
+
+    static final String CHARGES_CLAUSE = "charges_schedule";
+
+    static boolean namesChargesClause(List<String> clauseKeys) {
+        if (clauseKeys == null) return false;
+        for (Object k : clauseKeys) {
+            if (k != null && CHARGES_CLAUSE.equals(String.valueOf(k).strip().toLowerCase(java.util.Locale.ROOT))) return true;
+        }
+        return false;
+    }
+
+    /**
+     * Weaves the charges read's lines ({@code charges}) and per-currency totals ({@code chargesTotals}), or refuses
+     * before anything is saved: 409 {@code CHARGES_NOT_STATED} (no line, or a NOT_STATED line, named) and 409
+     * {@code CHARGE_WAIVER_PENDING}; an outage is the read's own 502. The letter never prints "no charges".
+     */
+    @SuppressWarnings("unchecked")
+    private void weaveCharges(String reference, Map<String, Object> vars) {
+        Map<String, Object> read = charges.read(reference);
+        List<Map<String, Object>> lines = (List<Map<String, Object>>) read.getOrDefault("lines", List.of());
+        if (lines.isEmpty()) {
+            throw ApiException.conflict("CHARGES_NOT_STATED: the template names the charges_schedule clause, and no"
+                    + " charge schedule in force applies to " + reference + "; nothing was generated");
+        }
+        List<String> notStated = new ArrayList<>();
+        List<String> pending = new ArrayList<>();
+        for (Map<String, Object> l : lines) {
+            String name = l.get("chargeCode") + " on " + l.get("facilityRef");
+            if (!"STATED".equals(l.get("status"))) notStated.add(name);
+            if (l.get("pendingWaiverId") != null) pending.add(name + " (waiver " + l.get("pendingWaiverId") + ")");
+        }
+        if (!notStated.isEmpty()) {
+            throw ApiException.conflict("CHARGES_NOT_STATED: the charges " + com.helix.common.web.HumanText.list(notStated)
+                    + " are not stated, so the charges_schedule clause cannot be printed; nothing was generated");
+        }
+        if (!pending.isEmpty()) {
+            throw ApiException.conflict("CHARGE_WAIVER_PENDING: a waiver awaits a decision on "
+                    + com.helix.common.web.HumanText.list(pending) + "; nothing was generated");
+        }
+        vars.put("charges", lines);
+        vars.put("chargesTotals", read.getOrDefault("totals", List.of()));
+    }
+
     private final GeneratedDocumentRepository docs;
     private final UpstreamClient upstream;
     private final AuditService audit;
@@ -196,6 +246,9 @@ public class DocGenService {
         Map<String, Object> clauseSource = variant != null ? variant : template.payload();
         List<String> clauseKeys = (List<String>) clauseSource.getOrDefault("clauses",
                 template.payload().getOrDefault("clauses", com.helix.common.policy.DocTemplateClauses.DEFAULT));
+        // U2 lane e: only a template whose clauses name charges_schedule weaves the charges (every other document's
+        // clauses, html and stored variables are unchanged); a caller's `charges` is overwritten, never kept.
+        if (namesChargesClause(clauseKeys)) weaveCharges(reference, vars);
         String sourceLabel = variant != null
                 ? "template:" + templateKey + "#" + variant.get("id") : "template:" + templateKey;
         List<String> order = new ArrayList<>();
