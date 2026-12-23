@@ -103,6 +103,9 @@ public class AiCamMemoService {
     private com.helix.decision.client.UpstreamClient upstream;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.helix.decision.repo.CreditDecisionRepository decisions;
+    /** U1 lane d: origination's document corpus, the text the import screen reads beside the package. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.helix.decision.client.IntelReadClient intelReads;
 
     /** The governed memo policy master (Theme A4): {@code AICAM_MEMO_POLICY} record {@code default}. */
     public static final String POLICY_MASTER = "AICAM_MEMO_POLICY";
@@ -845,6 +848,12 @@ public class AiCamMemoService {
         List<Map<String, Object>> missingFacts = new ArrayList<>();
         int rendered = 0;
         int notImported = 0;
+        // U1 lane d: what the module drafted from (the package text and the documents sent), and the governed terms
+        // the attribution check reads; both read once, outside any transaction.
+        NarrativeGuardrails.Untrusted untrusted = untrustedInput(memo);
+        String[] termsError = {null};
+        com.helix.common.llm.NarrativeMetricTerms.Terms terms = metricTerms(termsError);
+        List<Map<String, Object>> safetyFlags = new ArrayList<>();
         for (PlanRow p : plan) {
             Map<String, Object> rs = runSecs.getOrDefault(p.code(), Map.of());
             String mStatus = String.valueOf(rs.getOrDefault("status", "absent"));
@@ -906,6 +915,19 @@ public class AiCamMemoService {
             // presented as drafted text, until a named person releases or rewrites it.
             List<Map<String, Object>> holds = new ArrayList<>(NarrativeHolds.moduleHolds(rs));
             holds.addAll(NarrativeHolds.textHolds(fc, narrative));
+            // U1 lane d: the platform's PromptSafety screen and the figure-attribution check, each a hold for a person.
+            com.helix.common.llm.LlmSafety safety = NarrativeGuardrails.screen(untrusted, narrative);
+            NarrativeAttributionCheck.Result attr = terms == null ? null
+                    : NarrativeAttributionCheck.check(narrative, pkgNode, terms);
+            holds.addAll(NarrativeGuardrails.holds(safety, untrusted, attr, termsError[0]));
+            c.setPromptSafety(com.helix.common.llm.LlmSafety.block(safety, null));
+            if (attr != null && attr.checked() > 0) src.put("figureAttribution", attr.asMap());
+            if (NarrativeGuardrails.flagged(safety)) {
+                Map<String, Object> sf = new LinkedHashMap<>();
+                sf.put("section", p.code());
+                sf.put("safety", safety.toMap());
+                safetyFlags.add(sf);
+            }
             c.setStatus(holds.isEmpty() ? "DRAFT" : HELD);
             c.setHoldReasons(holds.isEmpty() ? null : writeJson(holds));
             List<String> np = NarrativeHolds.notProvided(narrative);
@@ -946,6 +968,17 @@ public class AiCamMemoService {
                 if (versions != null) versions.save(aiDraftVersion(saved, modelIdentityAuthor()));
             }
             long held = rows.stream().filter(r -> HELD.equals(r.getStatus())).count();
+            for (Map<String, Object> sf : safetyFlags) {
+                Map<String, Object> d = new LinkedHashMap<>();
+                d.put("capability", "aicam-import");
+                d.put("subjectRef", m.getApplicationReference());
+                d.put("memoId", m.getId());
+                d.put("section", sf.get("section"));
+                d.put("modelCall", false);
+                d.put("safety", sf.get("safety"));
+                audit.engine(NarrativeGuardrails.AI_SAFETY_FLAGGED, "AiSafety", m.getApplicationReference(),
+                        "AI CAM narrative " + sf.get("section") + " flagged on import and HELD for a named person", d);
+            }
             Map<String, Object> info = new LinkedHashMap<>();
             info.put("documents", List.of());
             info.put("facts", missingFacts);
@@ -998,6 +1031,57 @@ public class AiCamMemoService {
                     d);
             return s;
         });
+    }
+
+    /**
+     * U1 lane d: the untrusted input one memo's narrative was drafted from — the figures package text and the text of
+     * every document CPS sent to the module case (origination's corpus read; unreadable = the screen is incomplete).
+     */
+    NarrativeGuardrails.Untrusted untrustedInput(AiCamMemo memo) {
+        List<Map<String, Object>> docs = memo.getDocumentsJson() == null ? List.of()
+                : readJson(memo.getDocumentsJson(), new TypeReference<List<Map<String, Object>>>() { });
+        boolean anySent = docs.stream().anyMatch(d -> d.get("moduleDocumentId") != null);
+        JsonNode corpus = null;
+        String error = null;
+        if (anySent) {
+            if (intelReads == null) {
+                error = "the document corpus reader is not available";
+            } else {
+                com.helix.decision.client.IntelReadClient.Read r = intelReads.get(
+                        com.helix.decision.client.IntelReadClient.Upstream.ORIGINATION,
+                        "/api/applications/{ref}/documents/corpus", memo.getApplicationReference());
+                if (r.ok()) corpus = r.body();
+                else error = r.reason() == null ? "origination's document corpus could not be read" : r.reason();
+            }
+        }
+        return NarrativeGuardrails.untrusted(memo.getPackageText(), docs, corpus, error);
+    }
+
+    /** U1 lane d: the governed attribution terms; null with the reason in {@code error[0]} when none can be used. */
+    com.helix.common.llm.NarrativeMetricTerms.Terms metricTerms(String[] error) {
+        List<UpstreamClient.MasterRecordDto> recs;
+        try {
+            recs = upstream == null ? null : upstream.mastersStrict(com.helix.common.llm.NarrativeMetricTerms.TYPE);
+        } catch (RuntimeException e) {
+            error[0] = UpstreamErrors.reason(e);
+            return null;
+        }
+        if (recs == null) {
+            error[0] = "config-service is not wired here";
+            return null;
+        }
+        UpstreamClient.MasterRecordDto rec = recs.stream()
+                .filter(r -> com.helix.common.llm.NarrativeMetricTerms.RECORD_KEY.equals(r.recordKey())
+                        && r.jurisdiction() == null)
+                .findFirst().orElse(null);
+        if (rec == null) return null;  // no term list in force: attribution has nothing to judge
+        com.helix.common.llm.NarrativeMetricTerms.Terms t = com.helix.common.llm.NarrativeMetricTerms.parse(rec.recordKey(),
+                rec.payload());
+        if (t == null) {
+            error[0] = "the " + com.helix.common.llm.NarrativeMetricTerms.TYPE + " record in force fails its own rules: "
+                    + HumanText.list(com.helix.common.llm.NarrativeMetricTerms.problems(rec.recordKey(), rec.payload()));
+        }
+        return t;
     }
 
     static String withholdTables(String content, int[] count) {
@@ -1056,6 +1140,10 @@ public class AiCamMemoService {
             return c;
         });
         AiCamMemo memo0 = tx.execute(st -> memos.findById(pre.getMemoId()).orElseThrow(() -> ApiException.notFound("memo")));
+        // U1 lane d: the rewrite is screened against the same input, read outside any transaction
+        NarrativeGuardrails.Untrusted untrusted = untrustedInput(memo0);
+        String[] termsError = {null};
+        com.helix.common.llm.NarrativeMetricTerms.Terms terms = metricTerms(termsError);
         // 1. the module first, outside any transaction: the person's text becomes a MANUAL version there
         Integer moduleVersion = pushToModule(memo0, pre, narrative, whyF, actor);
         // 2. then CPS's record, in one short write
@@ -1076,9 +1164,14 @@ public class AiCamMemoService {
             c.setEditedAt(Instant.now());
             c.setEditReason(whyF);
             List<Map<String, Object>> stillFailing = List.of();
+            com.helix.common.llm.LlmSafety safety = NarrativeGuardrails.screen(untrusted, narrative);
+            NarrativeAttributionCheck.Result attr = terms == null ? null
+                    : NarrativeAttributionCheck.check(narrative, readTree(memo.getPackageJson()), terms);
+            c.setPromptSafety(com.helix.common.llm.LlmSafety.block(safety, null));
             if (HELD.equals(c.getStatus())) {
                 // a rewrite: the module's verdicts were about the model's text; CPS's own checks judge the person's
-                stillFailing = NarrativeHolds.textHolds(fc, narrative);
+                stillFailing = new ArrayList<>(NarrativeHolds.textHolds(fc, narrative));
+                stillFailing.addAll(NarrativeGuardrails.holds(safety, untrusted, attr, termsError[0]));
                 if (stillFailing.isEmpty()) {
                     c.setStatus("DRAFT");
                 } else {

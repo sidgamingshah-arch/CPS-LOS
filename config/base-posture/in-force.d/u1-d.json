@@ -1,0 +1,12 @@
+{
+  "lane": "d",
+  "items": [
+    {
+      "kind": "MASTER",
+      "type": "NARRATIVE_METRIC_TERMS",
+      "key": "DEFAULT",
+      "seeder": "NarrativeChecksSeeder",
+      "reason": "Read by decision-service on every AI CAM narrative import and held-section rewrite (cps-figure-attribution/1). Illustrative terms for five multiple-style ratios; it only HOLDS an AI-drafted section for a person (release with a reason, or rewrite) and never moves a figure, a status or a decision. A bank replaces the terms by a maker-checker edit."
+    }
+  ]
+}
