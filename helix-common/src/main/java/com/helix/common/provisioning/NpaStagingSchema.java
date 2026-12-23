@@ -248,6 +248,28 @@ public final class NpaStagingSchema {
         return m;
     }
 
+    /**
+     * Q5 overlap guard: the flat PROVISIONING keys an NPA_STAGING pack supersedes. While one is in force for the
+     * jurisdiction, a PROVISIONING version may not change any of them from the active PROVISIONING value.
+     */
+    public static final List<String> FLAT_PROVISIONING_KEYS = List.of("sicr_dpd_stage2", "sicr_dpd_stage3",
+            "sicr_notch_downgrade_stage2", "irac_dpd_substandard", "irac_dpd_doubtful", "irac_doubtful_d1_max_dpd",
+            "irac_doubtful_d2_max_dpd", "sma_enabled", "sma_0_max_dpd", "sma_1_max_dpd", "sma_2_max_dpd",
+            "restructure_npa_hold_months", "restructure_classification_floor");
+
+    /** The flat staging keys whose value differs between {@code candidate} and {@code active} (absent counts). */
+    public static List<String> changedStagingKeys(Map<String, Object> candidate, Map<String, Object> active) {
+        List<String> out = new ArrayList<>();
+        for (String k : FLAT_PROVISIONING_KEYS) {
+            Object a = candidate == null ? null : candidate.get(k);
+            Object b = active == null ? null : active.get(k);
+            boolean same = (a instanceof Number x && b instanceof Number y)
+                    ? Double.compare(x.doubleValue(), y.doubleValue()) == 0 : java.util.Objects.equals(a, b);
+            if (!same) out.add(k);
+        }
+        return out;
+    }
+
     /** Upper-cases a grade for comparison; null stays empty. */
     public static String gradeKey(String grade) {
         return grade == null ? "" : grade.toUpperCase(Locale.ROOT);

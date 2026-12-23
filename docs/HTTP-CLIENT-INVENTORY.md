@@ -57,6 +57,7 @@ A name shared by several classes (e.g. `risk.config`) is one override key for al
 |---|---|---|
 | `config.decision-preview` | 100 s — client default [code] | the automated-decision impact preview re-evaluates up to 500 past decisions in a 45 s time budget plus one case's bounded reads |
 | `config.risk-preview` | 20 s — client default [code] | the calibration impact preview re-rates the jurisdiction's book |
+| `config.staging-preview` | 60 s — client default [code] | the staging impact preview computes up to 500 booked exposures twice, each with one bounded restructure read |
 | `counterparty.privacy-peer` | 60 s — client default [code] | a retention sweep / erasure executes on every row of the peer service, each re-checked |
 | `decision.aicam` | 60 s — `helix.aicam.read-timeout-seconds` (default) [seconds] | AI CAM drafts / exports the memo narrative with model calls; a run can take a minute |
 | `common.graph-co-edit` | 60 s — client default [code] | uploads / downloads a whole document to and from the Graph drive |
@@ -69,7 +70,7 @@ A name shared by several classes (e.g. `risk.config`) is one override key for al
 | `origination.ocr-http` | 120 s — client default [code] | an OCR service reads every page of a scanned document before it answers |
 | `risk.autoscoring` | 180 s — `helix.autoscoring.read-timeout-seconds` (default) [seconds] | with a live model the Auto-scoring module makes one model call per qualitative question |
 
-## Clients (179 construction sites, 153 names)
+## Clients (180 construction sites, 154 names)
 
 Values are those applied when nothing overrides them (levels 2-5 above).
 
@@ -80,6 +81,7 @@ Values are those applied when nothing overrides them (levels 2-5 above).
 | `config.decision-preview` | config-service | `com/helix/config/client/DecisionPreviewClient.java` | JDK | 3 s — client default [code] | 100 s — client default [code] |
 | `config.limit-fx` | config-service | `com/helix/config/client/LimitFxClient.java` | JDK | 3 s — client default [code] | 10 s — client default [code] |
 | `config.risk-preview` | config-service | `com/helix/config/client/RiskPreviewClient.java` | JDK | 3 s — client default [code] | 20 s — client default [code] |
+| `config.staging-preview` | config-service | `com/helix/config/client/StagingPreviewClient.java` | JDK | 3 s — client default [code] | 60 s — client default [code] |
 | `copilot.config` | copilot-service | `com/helix/copilot/client/CopilotUpstreamClient.java` | JDK | 5 s — service default [`helix.http.*`: Duration, bare number = ms] | 30 s — service default [`helix.http.*`: Duration, bare number = ms] |
 | `copilot.counterparty` | copilot-service | `com/helix/copilot/client/CopilotUpstreamClient.java` | JDK | 5 s — service default [`helix.http.*`: Duration, bare number = ms] | 30 s — service default [`helix.http.*`: Duration, bare number = ms] |
 | `copilot.decision` | copilot-service | `com/helix/copilot/client/CopilotUpstreamClient.java` | JDK | 5 s — service default [`helix.http.*`: Duration, bare number = ms] | 30 s — service default [`helix.http.*`: Duration, bare number = ms] |

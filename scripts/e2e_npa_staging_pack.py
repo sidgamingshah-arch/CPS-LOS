@@ -27,6 +27,9 @@ Sections:
      v1 pins (history read); the authoritative booking, rating and limits are unchanged
   5b. an NPA_STAGING in force that fails the schema (planted in config's database): a saved run 409
      NPA_STAGING_INVALID with nothing saved; a transient read stages on the keys
+  Q5: the model-risk sign-off 409 until the signer recorded the Staging Impact Preview (only the prospective
+     signer may); the preview's figures recomputed from the saved runs; a truncated preview (the cap set to the book)
+     is 409 PREVIEW_TRUNCATED; the PROVISIONING overlap guard 400 at draft and 409 at sign-off
   6. a config outage: NPA_STAGING_UNREADABLE (labelled, the run saved), never refused
 
 Every abort is a FAIL. Never a vacuous pass: at least one moved exposure is asserted.
@@ -111,6 +114,17 @@ def run(stack):
 
     def sign(pid, control, actor):
         return c("POST", f"/api/rulepacks/{pid}/signoff?control={control}", actor=actor)
+
+    def preview(code, version, actor=MRM):
+        return p("GET", f"/api/provisioning/staging/preview?packCode={H.q(code)}&version={version}", actor=actor)
+
+    def ack(pid, actor=MRM):
+        return c("POST", f"/api/rulepacks/{pid}/preview-ack", actor=actor)
+
+    def prov_draft(jur, payload, code):
+        return c("POST", "/api/rulepacks", {"jurisdiction": jur, "type": "PROVISIONING", "code": code,
+                                            "payload": payload, "effectiveFrom": "2026-01-01",
+                                            "rationale": "e2e overlap guard"}, actor=AUTHOR)
 
     def active(jur):
         return c("GET", f"/api/rulepacks?jurisdiction={H.q(jur)}&type=NPA_STAGING")
@@ -235,12 +249,39 @@ def run(stack):
     check("non-vacuity: CCC at 0 DPD is STAGE_2 by grade, D at 400 DPD is LOSS",
           l_in[0]["stage"] == "STAGE_2" and l_in[400]["iracClass"] == "LOSS", f"{l_in[0]['stage']} {l_in[400]['iracClass']}")
     views0 = book_views()
+    # a PROVISIONING draft moving a staging cut, written while no NPA_STAGING is in force (signed later: 409)
+    st, prov_in = c("GET", "/api/rulepacks?jurisdiction=IN-RBI&type=PROVISIONING")
+    must(st, prov_in, "active IN-RBI PROVISIONING")
+    early = must(*prov_draft("IN-RBI", {**prov_in["payload"], "sicr_dpd_stage2": 25}, "e2e_prov_overlap_early"),
+                 "PROVISIONING draft before NPA_STAGING is in force")
 
     print("== 4. v1 signed by two persons: byte-identical, pinned ==")
     signed = {}
     for jur in ("IN-RBI", "AE-CBUAE"):
         pid = seeded[jur]["id"]
         must(*sign(pid, "policy", POLICY), f"{jur} v1 policy")
+        st, b = sign(pid, "model-risk", MRM)
+        check(f"{jur}: the model-risk sign-off of v1 is 409 until the signer recorded the Staging Impact Preview",
+              st == 409 and "Staging Impact Preview" in str(b), f"{st} {str(b)[:300]}")
+        st, b = ack(pid, actor=POLICY)
+        check(f"{jur}: the policy signer may not record the preview (only the prospective model-risk signer)",
+              st in (403, 409), f"{st} {str(b)[:200]}")
+        st, pv = preview(seeded[jur]["code"], 1)
+        check(f"{jur}: the v1 preview moves nothing (the seed equals the keys in force), deltas 0 per currency",
+              st == 200 and pv.get("movedCount") == 0 and pv.get("truncated") is False
+              and pv.get("inForce", {}).get("basis") == "PROVISIONING_KEYS"
+              and pv.get("exposuresEvaluated") == (len(IN_DPD) if jur == "IN-RBI" else len(AE_DPD))
+              and all(v[f]["delta"] == 0 for v in pv.get("deltasByCurrency", {}).values()
+                      for f in ("ecl", "iracProvision", "reportedProvision"))
+              and pv.get("modelCall") is False, f"{st} {str(pv)[:400]}")
+        acked = must(*ack(pid), f"{jur} v1 preview-ack")
+        import hashlib
+        _, raw_pv = H.call(por, "GET", f"/api/provisioning/staging/preview?packCode={H.q(seeded[jur]['code'])}"
+                           f"&version=1", actor=MRM, raw=True)
+        check(f"{jur}: the acknowledgement stores the sha256 of the preview body (the suite's own read hashes the same)",
+              acked.get("previewAckBy") == MRM
+              and hashlib.sha256(raw_pv.encode()).hexdigest() == acked.get("previewSha256"),
+              f"{acked.get('previewAckBy')} {acked.get('previewSha256')}")
         st, a = active(jur)
         check(f"{jur}: after the policy signature alone v1 is not in force", st == 404, f"{st}")
         signed[jur] = must(*sign(pid, "model-risk", MRM), f"{jur} v1 model-risk")
@@ -269,6 +310,23 @@ def run(stack):
           and ecl_ev[0].get("description", ecl_ev[0].get("summary")) == ecl_ev[1].get("description", ecl_ev[1].get("summary")),
           str(ecl_ev[:2])[:600])
 
+    print("== 4b. the PROVISIONING overlap guard while NPA_STAGING is in force ==")
+    st, b = prov_draft("IN-RBI", {**prov_in["payload"], "irac_dpd_substandard": 60}, "e2e_prov_overlap")
+    check("a PROVISIONING draft moving a staging cut is 400 STAGING_OVERLAP naming NPA_STAGING",
+          st == 400 and "STAGING_OVERLAP" in str(b) and "NPA_STAGING" in str(b) and "irac_dpd_substandard" in str(b),
+          f"{st} {str(b)[:300]}")
+    st, b = prov_draft("IN-RBI", {k: v for k, v in prov_in["payload"].items() if k != "sma_enabled"}, "e2e_prov_overlap")
+    check("...and so is one that drops a staging key (absent counts as a change)", st == 400 and "sma_enabled" in str(b),
+          f"{st} {str(b)[:300]}")
+    st, b = prov_draft("IN-RBI", {**prov_in["payload"], "ecl_macro_overlay": 1.11}, "e2e_prov_overlay_only")
+    check("a PROVISIONING draft changing only a key NPA_STAGING does not hold is accepted", st == 200, f"{st} {str(b)[:200]}")
+    st, b = sign(early["id"], "policy", POLICY)
+    check("signing the PROVISIONING draft written before (it moves sicr_dpd_stage2) is 409 STAGING_OVERLAP",
+          st == 409 and "STAGING_OVERLAP" in str(b) and "sicr_dpd_stage2" in str(b), f"{st} {str(b)[:300]}")
+    st, prov_now = c("GET", "/api/rulepacks?jurisdiction=IN-RBI&type=PROVISIONING")
+    check("the active PROVISIONING pack is unchanged", st == 200 and prov_now.get("version") == prov_in.get("version"),
+          f"{prov_now.get('version')} vs {prov_in.get('version')}")
+
     print("== 5. v2: four cuts move, two signatures, exactly the expected exposures ==")
     v2pl = mutate(mutate(mutate(mutate(base, "eclStaging.stage2Dpd", 15), "irac.substandardDpd", 60),
                          "sma.sma1MaxDpd", 50), "sma.sma2MaxDpd", 60)
@@ -283,6 +341,9 @@ def run(stack):
         check(f"{ref}: after the v2 policy signature alone nothing moved (still v1)",
               legacy_view(half[ref]) == legacy_view(v1[ref]) and half[ref].get("stagingPackVersion") == 1,
               f"{half[ref].get('stagingPackVersion')}")
+    st, pv2 = preview("rbi_npa_staging_v2", 2)
+    must(st, pv2, "v2 preview")
+    must(*ack(v2["id"]), "v2 preview-ack")
     must(*sign(v2["id"], "model-risk", MRM), "v2 model-risk")
     after = snapshot()
     # moved = a figure or a classification changed (the trace's cut values change for every IN-RBI row, by design)
@@ -311,6 +372,30 @@ def run(stack):
           all(after[in_ref[d]].get("stagingPackVersion") == 2 for d in IN_DPD)
           and all(after[ae_ref[d]].get("stagingPackVersion") == 1 for d in AE_DPD),
           str({DPD[r]: after[r].get("stagingPackVersion") for r in REFS}))
+    # Q5: the preview read under v1 recomputed independently from the saved runs before / after v2
+    pm = {m["applicationReference"]: m for m in pv2.get("moved") or []}
+    check("the v2 preview listed exactly the exposures that then moved, with their class changes",
+          sorted(pm) == moved and pm.get(in_ref[20], {}).get("changes", {}).get("stage")
+          == {"inForce": "STAGE_1", "candidate": "STAGE_2"}
+          and pm.get(in_ref[75], {}).get("changes", {}).get("iracClass") == {"inForce": "STANDARD",
+                                                                            "candidate": "SUB_STANDARD"}
+          and pm.get(in_ref[75], {}).get("changes", {}).get("smaClass") == {"inForce": "SMA_2", "candidate": "NONE"},
+          H.canon(pv2.get("moved"))[:600])
+    bad = []
+    tot = {"ecl": 0.0, "iracProvision": 0.0, "reportedProvision": 0.0}
+    for ref in moved:
+        for f in tot:
+            d = round(after[ref][f] - v1[ref][f], 2)
+            tot[f] += after[ref][f] - v1[ref][f]
+            if abs(pm.get(ref, {}).get(f, {}).get("delta", 1e18) - d) > 0.011 \
+                    or pm[ref][f]["inForce"] != v1[ref][f] or pm[ref][f]["candidate"] != after[ref][f]:
+                bad.append(f"{ref} {f} preview {pm.get(ref, {}).get(f)} vs runs {v1[ref][f]} -> {after[ref][f]}")
+    inr = (pv2.get("deltasByCurrency") or {}).get("INR") or {}
+    for f in tot:
+        if abs((inr.get(f) or {}).get("delta", 1e18) - round(tot[f], 2)) > 0.02:
+            bad.append(f"INR {f} preview {inr.get(f)} vs runs {round(tot[f], 2)}")
+    check("every preview figure equals the saved runs (per exposure and the INR totals); only INR is stated",
+          not bad and list((pv2.get("deltasByCurrency") or {}).keys()) == ["INR"], "; ".join(bad))
     st, hist = p("GET", f"/api/portfolio/exposures/{in_ref[20]}/ecl/history")
     pins = [(h.get("stagingBasis"), h.get("stagingPackVersion")) for h in (hist or [])]
     check("history: newest first, every earlier row keeps its own pin (v2, v1, v1, PROVISIONING_KEYS)",
@@ -357,6 +442,26 @@ def run(stack):
     st, r = p("POST", f"/api/portfolio/exposures/{ae}/ecl")
     check("restored: the run saves again on NPA_STAGING v1", st == 200 and r.get("stagingBasis") == "NPA_STAGING",
           f"{st} {r.get('stagingBasis')}")
+
+    print("== 5c. a truncated preview cannot be acknowledged ==")
+    REFS_EXTRA = book("IN-RBI", "NPA IN extra", 40, 10, None)
+    v3 = must(*draft("IN-RBI", mutate(v2pl, "eclStaging.stage2Dpd", 20), "rbi_npa_staging_v3"), "v3 draft")
+    must(*sign(v3["id"], "policy", POLICY), "v3 policy")
+    st, pv3 = preview("rbi_npa_staging_v3", 3)
+    check("with more booked exposures than the cap the preview says truncated, with in-scope and evaluated counts",
+          st == 200 and pv3.get("truncated") is True and pv3.get("exposuresInScope") == len(IN_DPD) + 1
+          and pv3.get("exposuresEvaluated") == len(IN_DPD), f"{st} {str(pv3)[:300]}")
+    st, b = ack(v3["id"])
+    check("its acknowledgement is 409 PREVIEW_TRUNCATED, nothing recorded", st == 409 and "PREVIEW_TRUNCATED" in str(b),
+          f"{st} {str(b)[:300]}")
+    st, b = sign(v3["id"], "model-risk", MRM)
+    st2, a3 = active("IN-RBI")
+    check("...so v3's model-risk sign-off stays 409 and v2 stays in force", st == 409 and a3.get("version") == 2,
+          f"{st} {a3.get('version')}")
+    st, b = preview("no_such_pack", 1)
+    check("a preview of an unknown pack is 404", st == 404, f"{st}")
+    st, b = preview("rbi_npa_staging_v2", 2, actor=None)
+    check("a preview without X-Actor is 400", st == 400, f"{st}")
 
     print("== 6. a config outage: NPA_STAGING_UNREADABLE, labelled, never refused ==")
     cfg_proc = next(pp for s, pp in stack.procs if s == "config")
@@ -425,7 +530,8 @@ STACK = None
 def main():
     global STACK
     print(f"== {NAME}: private stack ==")
-    stack = H.Stack(["counterparty", "origination", "risk", "decision", "portfolio", "limit"], {}, "npa-staging")
+    stack = H.Stack(["counterparty", "origination", "risk", "decision", "portfolio", "limit"], {}, "npa-staging",
+                    per_service_env={"portfolio": {"HELIX_PORTFOLIO_STAGING_PREVIEW_MAX_EXPOSURES": str(len(IN_DPD))}})
     STACK = stack
     try:
         stack.start()

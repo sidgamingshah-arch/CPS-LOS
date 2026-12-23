@@ -229,6 +229,29 @@ public class PortfolioUpstreamClient {
         }
     }
 
+    /** Theme Q (Q5): a pack version by code + version, active or not (config's lookup), read STRICTLY. */
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record PackVersionDto(Long id, String code, String type, String jurisdiction, int version, boolean active,
+                                 Map<String, Object> payload) {
+    }
+
+    public PackVersionDto lookupPackStrict(String code, int version) {
+        try {
+            PackVersionDto p = config.get().uri(uri -> uri.path("/api/rulepacks/lookup")
+                            .queryParam("code", code).queryParam("version", version).build())
+                    .retrieve().body(PackVersionDto.class);
+            if (p == null) throw new ApiException(HttpStatus.BAD_GATEWAY, "config-service answered no pack");
+            return p;
+        } catch (org.springframework.web.client.HttpClientErrorException.NotFound nf) {
+            throw ApiException.notFound("config-service holds no pack " + code + " v" + version);
+        } catch (ApiException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new ApiException(HttpStatus.BAD_GATEWAY, "config-service unavailable for pack " + code + " v"
+                    + version + ": " + UpstreamErrors.reason(e));
+        }
+    }
+
     public CreditInputsDto creditInputs(String reference) {
         try {
             return origination.get().uri("/api/applications/{ref}/credit-inputs", reference)
