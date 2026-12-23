@@ -316,7 +316,9 @@ public class ServicingScheduleService {
      *   <li>{@code SCHEDULE_RECUT_DEFERS}, over the ACTIVE version {@code active}: a longer period; a first instalment
      *       after the record's next instalment due on or after today; or, on today or any due date of either schedule
      *       from today, a scheduled principal balance above the record's (the record's balance plus the principal
-     *       released since it was computed).</li>
+     *       released since it was computed) by more than the engine's {@link #roundingAllowance}. When the rate of
+     *       record has moved since the record (the re-cut's rate, always the server's, differs from the record's), the
+     *       re-cut's terms are tested at the record's rate.</li>
      * </ol>
      * Reads only; call inside the act's transaction, under the facility lock.
      */
@@ -367,24 +369,65 @@ public class ServicingScheduleService {
             break;
         }
         BigDecimal releasedSince = l.released().subtract(releasedBy(l, origin(active).getProposedAt()));
+        // The rate of record moves on its own (a floating facility's benchmark, a newly accepted price of record), and
+        // a level payment at a higher rate repays principal more slowly on the same dates. Only when the re-cut's rate
+        // IS the rate of record as the server derives it now (no request carries a rate) and differs from the record's
+        // own rate are the re-cut's TERMS tested at the record's rate: the rate move is not a deferral, a later
+        // principal plan still is.
+        BigDecimal recordRate = new BigDecimal(active.getAnnualRate());
+        boolean rateMoved = s.annualRate().compareTo(remote.rate().annualRate()) == 0
+                && s.annualRate().compareTo(recordRate) != 0;
+        RepaymentScheduleEngine.Schedule terms = !rateMoved ? s : RepaymentScheduleEngine.compute(
+                new RepaymentScheduleEngine.Inputs(s.principal(), s.currency(), recordRate, s.method(), s.frequency(),
+                        s.tenorMonths(), s.moratoriumMonths(), s.firstDueDate()));
+        BigDecimal allowance = roundingAllowance(recordRate, rec.size(),
+                RepaymentScheduleEngine.periodMonths(active.getFrequency()), terms.rows().size(), terms.periodMonths(),
+                terms.minorUnits());
         java.util.TreeSet<LocalDate> dates = new java.util.TreeSet<>();
         dates.add(today);
         for (RepaymentScheduleRow r : rec) if (!r.getDueDate().isBefore(today)) dates.add(r.getDueDate());
-        for (RepaymentScheduleEngine.Row r : s.rows()) if (!r.dueDate().isBefore(today)) dates.add(r.dueDate());
+        for (RepaymentScheduleEngine.Row r : terms.rows()) if (!r.dueDate().isBefore(today)) dates.add(r.dueDate());
         for (LocalDate t : dates) {
-            BigDecimal proposed = s.principal();
-            for (RepaymentScheduleEngine.Row r : s.rows()) if (!r.dueDate().isAfter(t)) proposed = r.closing();
+            BigDecimal proposed = terms.principal();
+            for (RepaymentScheduleEngine.Row r : terms.rows()) if (!r.dueDate().isAfter(t)) proposed = r.closing();
             BigDecimal record = active.getPrincipal();
             for (RepaymentScheduleRow r : rec) if (!r.getDueDate().isAfter(t)) record = r.getClosing();
             BigDecimal allowed = record.add(releasedSince);
-            if (proposed.compareTo(allowed) > 0) {
+            if (proposed.compareTo(allowed.add(allowance)) > 0) {
                 throw ApiException.conflict("SCHEDULE_RECUT_DEFERS: on " + t + " the proposed schedule leaves "
                         + proposed.toPlainString() + " " + s.currency() + " of principal scheduled, above the "
                         + allowed.toPlainString() + " the record leaves (" + record.toPlainString()
                         + (releasedSince.signum() == 0 ? "" : " plus " + releasedSince.toPlainString() + " released since")
-                        + ") " + recut);
+                        + ") by more than the engine's rounding allowance of " + allowance.toPlainString()
+                        + (!rateMoved ? "" : "; the proposed terms are tested at the record's rate of "
+                        + recordRate.toPlainString() + ", the rate of record having moved to "
+                        + s.annualRate().stripTrailingZeros().toPlainString())
+                        + ", " + recut);
             }
         }
+    }
+
+    /**
+     * What the engine's rounding alone can move between two level-payment schedules of one balance at one rate: one
+     * minor unit per row of each, carried at the periodic rate (a rounded level payment's half unit, and each row's
+     * rounded interest, compound until the last row absorbs them). A same-terms re-level of a record paid on schedule
+     * stays within about half of it; a plan that leaves more principal than that is a deferral.
+     */
+    static BigDecimal roundingAllowance(BigDecimal annualRate, int recordRows, int recordPeriod, int proposedRows,
+                                        int proposedPeriod, int minor) {
+        BigDecimal unit = BigDecimal.ONE.movePointLeft(minor);
+        BigDecimal carried = accumulation(annualRate, recordPeriod, recordRows)
+                .add(accumulation(annualRate, proposedPeriod, proposedRows));
+        return unit.multiply(carried, RepaymentScheduleEngine.MC).setScale(minor, java.math.RoundingMode.CEILING);
+    }
+
+    /** {@code Σ (1 + r)^i, i = 0 .. n−1} at the periodic rate r ({@code n} at a zero rate). */
+    private static BigDecimal accumulation(BigDecimal annualRate, int periodMonths, int n) {
+        BigDecimal r = annualRate.multiply(BigDecimal.valueOf(periodMonths), RepaymentScheduleEngine.MC)
+                .divide(BigDecimal.valueOf(12), RepaymentScheduleEngine.MC);
+        if (r.signum() == 0) return BigDecimal.valueOf(n);
+        return BigDecimal.ONE.add(r).pow(n, RepaymentScheduleEngine.MC).subtract(BigDecimal.ONE)
+                .divide(r, RepaymentScheduleEngine.MC);
     }
 
     /** The ORIGINAL version a derived (DEFERRAL / POSTPONEMENT) line descends from: its principal's basis. */
