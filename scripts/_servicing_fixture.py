@@ -4,7 +4,8 @@ Theme Q servicing (BDB week 4, lane a): the shared fixture of the servicing suit
 
 Builds its OWN released, drawn deal through the gateway (as e2e_postdisbursement.py §0 does: counterparty ->
 application -> confirmed spread -> rating / capital / pricing -> limit tree -> CPs cleared -> one drawdown released),
-with the price of record ACCEPTED (POST /risk/api/risk/{ref}/pricing/accept). It imports no other suite.
+with the price of record ACCEPTED (POST /risk/api/risk/{ref}/pricing/accept) and its portfolio exposure BOOKED with an
+ECL computed (so the snapshot's exposure / ECL comparison has figures to compare). It imports no other suite.
 
 Also: the call / check helpers every servicing suite uses, the Python Decimal recompute of the schedule engine
 (servicing-schedule/1), the figures-of-record snapshot each suite compares before and after, and the maker-checker
@@ -124,6 +125,10 @@ def build_deal(suite, tag, amount=600_000_000, draw=300_000_000, tenor=60, accep
                          actor="rm.user"), f"{tag}: accept pricing")
     st, tree = call("POST", f"/limits/api/limits/build/{ref}", actor="credit.ops")
     cif = suite.must(st, tree, f"{tag}: limit tree")["cif"]
+    # The booked exposure and its ECL: figures of record every servicing act must leave byte-identical.
+    suite.must(*call("POST", f"/portfolio/api/portfolio/exposures/{ref}/register", {"daysPastDue": 0},
+                     actor="credit.ops"), f"{tag}: book the portfolio exposure")
+    suite.must(*call("POST", f"/portfolio/api/portfolio/exposures/{ref}/ecl", actor="credit.ops"), f"{tag}: ECL")
     out = {"ref": ref, "fref": fref, "cif": cif, "drawdownId": None, "pricingId": pr.get("id")}
     if not release:
         return out
@@ -148,12 +153,15 @@ def drawdown(suite, ref, fref, amount, label):
     return d["id"]
 
 
-def repay(suite, ref, fref, principal, interest=0, label="repayment"):
-    """Record (loan.ops) and confirm (loan.checker) a manual repayment; returns its id."""
+def repay(suite, ref, fref, principal, interest=0, label="repayment", value_date=None):
+    """Record (loan.ops) and confirm (loan.checker) a manual repayment; returns its id. `value_date` (yyyy-mm-dd) is
+    the repayment's value date (the server's today when absent)."""
     amount = principal + interest
-    st, r = call("POST", f"/decision/api/repayments/{ref}/record", {
-        "facilityRef": fref, "amount": amount, "principalComponent": principal, "interestComponent": interest,
-        "narrative": label}, actor="loan.ops")
+    body = {"facilityRef": fref, "amount": amount, "principalComponent": principal, "interestComponent": interest,
+            "narrative": label}
+    if value_date:
+        body["valueDate"] = value_date
+    st, r = call("POST", f"/decision/api/repayments/{ref}/record", body, actor="loan.ops")
     r = suite.must(st, r, label + " record")
     suite.must(*call("POST", f"/decision/api/repayments/{r['id']}/confirm", actor="loan.checker"),
                label + " confirm")
@@ -162,16 +170,23 @@ def repay(suite, ref, fref, principal, interest=0, label="repayment"):
 
 # ------------------------------------------------------------------ figures of record
 
-def snapshot(ref, cif, keep_nodes=None):
+def snapshot(ref, cif, keep_nodes=None, booked=True):
     """The figures of record a servicing act must leave byte-identical: rating / capital / pricing (risk summary),
-    the origination facilities, the portfolio exposure + ECL, and the limit nodes (all, or those in keep_nodes)."""
+    the origination facilities, the portfolio exposure + ECL, and the limit nodes (all, or those in keep_nodes).
+
+    `booked` (the default; every build_deal deal is booked): the exposure and the ECL must READ (200 with a body). An
+    unreadable one is recorded as a value no other snapshot can equal, so a 404 before and after never passes as
+    "byte-identical". `booked=False` only for a deal that has no booked exposure by design (an unrated application)."""
     out = {}
     for k, p in [("risk", f"/risk/api/risk/{ref}"),
                  ("facilities", f"/origination/api/applications/{ref}/facilities"),
                  ("exposure", f"/portfolio/api/portfolio/exposures/{ref}"),
                  ("ecl", f"/portfolio/api/portfolio/exposures/{ref}/ecl/latest")]:
         st, b = call("GET", p)
-        if isinstance(b, dict) and st >= 400:
+        if booked and k in ("exposure", "ecl") and not (st == 200 and isinstance(b, dict) and b):
+            print(f"  NOTE  snapshot of {ref}: the {k} read is {st}, not a booked figure; the comparison cannot hold")
+            b = {"notReadable": st, "nonce": time.time_ns()}
+        elif isinstance(b, dict) and st >= 400:
             b = {x: b.get(x) for x in ("status", "message")}     # an error body's timestamp is not a figure
         out[k] = (st, b)
     st, nodes = call("GET", f"/limits/api/limits/by-application?applicationRef={ref}")
@@ -181,6 +196,72 @@ def snapshot(ref, cif, keep_nodes=None):
                  for n in nodes if keep_nodes is None or n.get("reference") in keep_nodes]
     out["limits"] = (st, nodes)
     return json.dumps(out, sort_keys=True, default=str)
+
+
+def limit_nodes(ref):
+    """Every limit node of the deal, as limit-service answers them (parentId included)."""
+    st, nodes = call("GET", f"/limits/api/limits/by-application?applicationRef={ref}")
+    return nodes if st == 200 and isinstance(nodes, list) else []
+
+
+LINE_FIELDS = ("reference", "parentId", "status", "sanctionedAmount", "baseAmount", "outstanding", "cumulativeDrawn",
+               "reserved", "tenorMonths", "currency", "closureRef")
+
+
+def cancel_deltas(before, after, line_ref):
+    """The problems (an empty list when none) with `after` as the exact result of cancelling line `line_ref` from
+    `before`: the line and its subtree CLOSED with every figure unchanged; each ancestor's sanctionedAmount less the
+    line's own (in the same currency, else its base amount), its baseAmount less the line's, its reservation less the
+    line's, every other field and its status unchanged; every other node identical."""
+    from decimal import Decimal as D
+    b = {n["reference"]: n for n in before}
+    a = {n["reference"]: n for n in after}
+    if set(a) != set(b):
+        return [f"node set moved: {sorted(set(a) ^ set(b))}"]
+    if line_ref not in b:
+        return [f"no line {line_ref}"]
+    by_id = {n.get("id"): n for n in before}
+    line = b[line_ref]
+    sub, frontier = {line_ref}, [line.get("id")]
+    while frontier:
+        kids = [n for n in before if n.get("parentId") in frontier]
+        sub |= {n["reference"] for n in kids}
+        frontier = [n.get("id") for n in kids]
+    anc, p = [], by_id.get(line.get("parentId"))
+    while p is not None:
+        anc.append(p["reference"])
+        p = by_id.get(p.get("parentId"))
+
+    def num(x):
+        return D(str(x if x is not None else 0))
+
+    problems = []
+    for r, nb in b.items():
+        na = a[r]
+        if r in sub:
+            if na.get("status") != "CLOSED":
+                problems.append(f"{r}: status {na.get('status')}, expected CLOSED")
+            for f in LINE_FIELDS:
+                if f not in ("status", "closureRef", "reserved") and na.get(f) != nb.get(f):
+                    problems.append(f"{r}.{f}: {nb.get(f)} -> {na.get(f)}")
+            continue
+        expect = dict(nb)
+        if r in anc:
+            same_ccy = nb.get("currency") == line.get("currency")
+            cut = num(line.get("sanctionedAmount")) if same_ccy else num(line.get("baseAmount"))
+            expect["sanctionedAmount"] = max(num(nb.get("sanctionedAmount")) - cut, D(0))
+            expect["baseAmount"] = max(num(nb.get("baseAmount")) - num(line.get("baseAmount")), D(0))
+            expect["reserved"] = max(num(nb.get("reserved")) - num(line.get("reserved")), D(0))
+        for f in LINE_FIELDS:
+            want, got = expect.get(f), na.get(f)
+            if f in ("sanctionedAmount", "baseAmount", "reserved", "outstanding", "cumulativeDrawn"):
+                if num(want) != num(got):
+                    problems.append(f"{r}.{f}: expected {want}, got {got}")
+            elif want != got:
+                problems.append(f"{r}.{f}: expected {want}, got {got}")
+    if not anc:
+        problems.append(f"{line_ref} has no ancestor in the snapshot: nothing proves the roll-up reduction")
+    return problems
 
 
 # ------------------------------------------------------------------ the engine, recomputed

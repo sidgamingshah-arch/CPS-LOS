@@ -20,15 +20,23 @@ Theme Q A2 (BDB week 4, lane a): facility closure for reason REPAID — e2e thro
   A3: SETTLED needs an approved settlement amendment (409 SETTLEMENT_NOT_APPROVED; the full SETTLED path is in
      e2e_servicing_amendments); an approved REPAID closure records exactly one LIFECYCLE_SETTLED notice (dedupe
      closure:<id>, no amount in its vars); a rejected one records none.
-  6. Concurrency: a closure request racing an amendment propose (and a repayment record): exactly one wins.
-  Throughout: the figures of record outside the closed limit line are byte-identical, origination's facility amount
-  untouched.
+  6. Concurrency: a closure request racing an amendment propose (and a repayment record): exactly one wins. Approve
+     racing reject on ONE closure, over several fresh deals, released together at a barrier: one decides, the other is
+     409, and the state agrees (APPROVED <=> the line CLOSED under a FACILITY_CLOSURE cancellation keyed by the
+     closure; REJECTED <=> the line open and no such cancellation). An approval whose limit cancellation committed but
+     whose APPROVED did not (the door called directly) cannot be rejected (409 CLOSURE_LIMIT_ALREADY_CANCELLED); the
+     approval re-run completes it on the same cancellation.
+  Throughout: the figures of record outside the closed limit line are byte-identical (the deal's exposure is booked
+  and its ECL computed, so both are read and compared), origination's facility amount untouched; on the limit tree
+  the approval moves exactly the closed line (CLOSED) and its ancestors (less the line's sanctioned / base amount).
 """
 import threading
 import time
 import uuid
+from datetime import date
 
-from _servicing_fixture import Suite, build_deal, call, drawdown, msg, repay, snapshot
+from _servicing_fixture import (Suite, add_months, build_deal, call, cancel_deltas, drawdown, limit_nodes, msg, repay,
+                                snapshot)
 
 S = Suite("e2e_facility_closure")
 SV = "/decision/api/servicing"
@@ -174,7 +182,7 @@ S.check("a drawdown request -> 409 FACILITY_CLOSURE_PENDING", st == 409 and "FAC
 st, b = call("POST", f"/decision/api/amendments/{ref}/propose", {"facilityRef": fref, "newTenorMonths": 72,
              "reason": "x"}, actor="rm.user")
 S.check("an amendment propose -> 409 FACILITY_CLOSURE_PENDING", st == 409 and "FACILITY_CLOSURE_PENDING" in msg(b), (st, b))
-first_due = time.strftime("%Y-%m-%d", time.gmtime(time.time() + 31 * 86400))
+first_due = add_months(date.today(), 1).isoformat()
 schedules_before = call("GET", f"{SV}/{ref}/facilities/{fref}/schedules")[1]
 st, b = call("POST", f"{SV}/{ref}/facilities/{fref}/schedules", {"method": "EMI", "frequency": "MONTHLY",
              "firstDueDate": first_due}, actor="loan.ops")
@@ -206,8 +214,13 @@ for key, payload, kind in (
     S.check(f"... and its reject -> 403 naming its kind", st == 403 and kind in msg(b), (st, b))
 S.check("the closure is still REQUESTED after every refusal",
         call("GET", f"{SV}/closures/{c['id']}")[1]["status"] == "REQUESTED")
+tree_before = limit_nodes(ref)
 st, ok = call("POST", f"{SV}/closures/{c['id']}/approve", {"reason": "verified with the LMS"}, actor="credit.head")
 ok = S.must(st, ok, "approve closure")
+problems = cancel_deltas(tree_before, limit_nodes(ref), next(
+    (n["reference"] for n in tree_before if n.get("facilityRef") == fref), None))
+S.check("on the limit tree exactly the closed line (CLOSED) and its ancestors (less its sanctioned / base amount) moved",
+        problems == [], problems)
 S.check("APPROVED by the approver with its limit cancellation", ok["status"] == "APPROVED"
         and ok["decidedBy"] == "credit.head" and (ok["limitCancellationRef"] or "").startswith("LCN-"), ok)
 S.check("the checks at approval are kept", bool((ok.get("checks") or {}).get("atApproval")), ok.get("checks"))
@@ -338,6 +351,58 @@ S.check("a closure request racing a repayment record: exactly one wins", sorted(
 loser = r1 if r1[0] == 409 else r2
 S.check("... the loser names the winner (REPAYMENT_PENDING or FACILITY_CLOSURE_PENDING)",
         "REPAYMENT_PENDING" in msg(loser[1]) or "FACILITY_CLOSURE_PENDING" in msg(loser[1]), loser)
+
+print("\n== 6b. Approve racing reject on one closure (released together at a barrier)")
+
+
+def line_state(deal):
+    node = call("GET", f"/limits/api/limits/by-facility?applicationRef={deal['ref']}&facilityRef={deal['fref']}")[1]
+    lcns = call("GET", f"/limits/api/limits/cancellations?applicationRef={deal['ref']}")[1] or []
+    return node, lcns
+
+
+for rnd in range(4):
+    R = build_deal(S, f"FCR{rnd}", draw=None)
+    cr = S.must(*close(R["ref"], R["fref"], actor="loan.ops"), f"round {rnd}: request")
+    gate = threading.Barrier(2)
+
+    def fire(path, body):
+        gate.wait()
+        return call("POST", f"{SV}/closures/{cr['id']}/{path}", body, actor="credit.head")
+    ra, rr = race(lambda: fire("approve", {"reason": "race"}), lambda: fire("reject", {"reason": "race"}))
+    S.check(f"round {rnd}: approve vs reject -> exactly one decides, the other is 409",
+            sorted([ra[0], rr[0]]) == [200, 409], (ra[0], rr[0], msg(ra[1])[:160], msg(rr[1])[:160]))
+    final = call("GET", f"{SV}/closures/{cr['id']}")[1]["status"]
+    node, lcns = line_state(R)
+    mine = [x for x in lcns if x.get("source") == "FACILITY_CLOSURE" and x.get("sourceRef") == cr["closureRef"]]
+    if final == "APPROVED":
+        S.check(f"round {rnd}: APPROVED <=> the line CLOSED under its FACILITY_CLOSURE cancellation",
+                ra[0] == 200 and node.get("status") == "CLOSED" and len(mine) == 1
+                and node.get("closureRef") == mine[0]["ref"], (final, node.get("status"), mine))
+    else:
+        S.check(f"round {rnd}: REJECTED <=> the line open and no FACILITY_CLOSURE cancellation for it",
+                final == "REJECTED" and rr[0] == 200 and node.get("status") != "CLOSED" and mine == [],
+                (final, node.get("status"), mine))
+
+print("\n== 6c. The limit cancelled but APPROVED never stored: no reject, the approval completes")
+K = build_deal(S, "FCK", draw=None)
+ck = S.must(*close(K["ref"], K["fref"], actor="loan.ops"), "K: request")
+# Step 2 of an approval, alone: limit-service's door called with the closure's ref, as decision-service calls it.
+door = S.must(*call("POST", "/limits/api/limits/cancellations/facility-closure", {
+    "applicationRef": K["ref"], "facilityRef": K["fref"], "closureRef": ck["closureRef"], "requestedBy": "loan.ops",
+    "approvedBy": "credit.head", "reason": "REPAID"}, actor="system.decision-service"), "K: the door, alone")
+S.check("precondition: the line is CLOSED under the closure's ref while the closure is still REQUESTED",
+        line_state(K)[0].get("status") == "CLOSED" and door.get("sourceRef") == ck["closureRef"]
+        and call("GET", f"{SV}/closures/{ck['id']}")[1]["status"] == "REQUESTED", (door, ck))
+st, b = call("POST", f"{SV}/closures/{ck['id']}/reject", {"reason": "changed our mind"}, actor="credit.head")
+S.check("reject -> 409 CLOSURE_LIMIT_ALREADY_CANCELLED naming the cancellation", st == 409
+        and "CLOSURE_LIMIT_ALREADY_CANCELLED" in msg(b) and door["ref"] in msg(b), (st, b))
+S.check("... and the closure is still REQUESTED", call("GET", f"{SV}/closures/{ck['id']}")[1]["status"] == "REQUESTED")
+st, ok = call("POST", f"{SV}/closures/{ck['id']}/approve", {}, actor="credit.head")
+S.check("the approval re-run completes it on the same cancellation", st == 200 and ok["status"] == "APPROVED"
+        and ok["limitCancellationRef"] == door["ref"], (st, ok))
+S.check("... and limit-service holds exactly that one FACILITY_CLOSURE cancellation", [
+    x["ref"] for x in line_state(K)[1] if x.get("source") == "FACILITY_CLOSURE"] == [door["ref"]], line_state(K)[1])
 
 print("\n== 7. The figures of record outside the closed limit line")
 S.check(f"{ref}: rating / capital / pricing / facilities / exposure / ECL byte-identical",
