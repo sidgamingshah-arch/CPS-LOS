@@ -130,6 +130,15 @@ try {
   await notCfg.first().waitFor({ timeout: 15000 }).catch(() => null);
   check("the person's card says per-person screening is not configured (shipped), with no 'Screen person' button",
     (await notCfg.count()) > 0 && (await page.locator('button:has-text("Screen person")').count()) === 0, "");
+  // P2c: the connected-exposure card quotes counterparty-service's groups and each group's basis verbatim
+  const srvExp = await gw("GET", `/counterparty/api/individuals/${encodeURIComponent(kp.reference)}/exposure`, undefined, "compliance.officer");
+  const expCard = page.locator(".card", { has: page.locator(`h3:text-is("Connected exposure · ${kp.reference}")`) }).first();
+  await expCard.waitFor({ timeout: 15000 }).catch(() => null);
+  const expText = await expCard.innerText().catch(() => "");
+  const conn = (srvExp.data?.groups ?? []).find((g) => g.key === "CONNECTED");
+  check("the exposure card shows the key person's CONNECTED group with the server's basis",
+    srvExp.status === 200 && !!conn && /As owner or key person/.test(expText)
+    && expText.includes(String(conn.basis ?? "").replace(/_/g, " ").toLowerCase()), `${srvExp.status} ${JSON.stringify(conn)} | ${expText.slice(0, 300)}`);
 
   console.log("== 4. dismissing a candidate ==");
   const row2 = cc.locator(`tr:has-text("Huda Isa ${SUF}")`);
