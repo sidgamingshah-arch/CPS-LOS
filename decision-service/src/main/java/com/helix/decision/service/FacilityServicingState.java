@@ -33,6 +33,11 @@ public class FacilityServicingState {
      */
     public void requireOpen(String applicationReference, String facilityRef, String act) {
         if (closures == null || applicationReference == null || facilityRef == null) return;
+        // Inside the act's transaction, the facility's servicing lock first: a closure request and this act serialise
+        // on PostgreSQL as they do on SQLite's single writer (exactly one of them sees the other).
+        if (org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive()) {
+            lock(applicationReference, facilityRef);
+        }
         FacilityClosure c = closures.openOf(applicationReference, facilityRef).orElse(null);
         if (c == null) return;
         if ("APPROVED".equals(c.getStatus())) {

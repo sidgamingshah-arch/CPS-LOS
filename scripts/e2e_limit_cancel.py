@@ -14,6 +14,7 @@ Theme Q A2 (BDB week 4, lane a): limit cancellation — e2e through the gateway.
      closure reference; a line already closed by a person answers that row alreadyClosed.
   7. The figures of record outside the limit tree are byte-identical.
 """
+import threading
 import time
 
 from _servicing_fixture import Suite, build_deal, call, msg, snapshot
@@ -73,6 +74,11 @@ S.check("a reservation on A's line", st == 200 and r.get("success"), (st, r))
 reserved_before = float(node(A["ref"], A["fref"])["reserved"] or 0)
 S.check("the line holds the reservation", reserved_before >= 1_000_000, reserved_before)
 root_before, _ = root_of(A["ref"])
+probe = {"applicationRef": f"LCN-PROBE-{int(time.time())}", "counterpartyRef": A["cif"], "jurisdiction": "IN-RBI",
+         "facilities": [{"reference": "F1", "facilityType": "TERM_LOAN", "amount": 1_000_000, "currency": "INR"}],
+         "collaterals": [], "pipeline": []}
+st, ev_before = call("POST", "/limits/api/limits/norms/evaluate", probe, actor=None)
+ev_before = S.must(st, ev_before, "norms evaluate before")
 
 st, req = call("POST", C, body, actor="credit.ops")
 req = S.must(st, req, "request A")
@@ -110,6 +116,12 @@ st, ev = call("GET", f"/limits/api/audit?subjectType=Limit&subjectId={line}")
 evs = [e.get("eventType") for e in (ev or [])] if isinstance(ev, list) else []
 S.check("LIMIT_CANCELLED on the line's trail, by a person", "LIMIT_CANCELLED" in evs and any(
     e.get("eventType") == "LIMIT_CANCELLED" and e.get("actorType") == "HUMAN" for e in ev), evs)
+st, ev_after = call("POST", "/limits/api/limits/norms/evaluate", probe, actor=None)
+ev_after = S.must(st, ev_after, "norms evaluate after")
+S.check("the exposure-norm book (evaluated as another application) counted the facility before and not after",
+        round(ev_before["book"]["exposure"] - ev_after["book"]["exposure"], 2)
+        == round(float(A["node"]["baseAmount"]), 2) and ev_after["book"]["ownTreeExcluded"] is False,
+        (ev_before["book"], ev_after["book"]))
 st, b = call("POST", f"{C}/{req['id']}/approve", {}, actor="credit.head")
 S.check("a decided cancellation cannot be approved again -> 409", st == 409 and "LIMIT_CANCEL_DECIDED" in msg(b), (st, b))
 
@@ -135,12 +147,28 @@ st, b = call("POST", "/limits/api/limits/resync-facility", {"applicationRef": A[
 S.check("resync a CLOSED facility -> 409 LIMIT_CLOSED", st == 409 and "LIMIT_CLOSED" in msg(b), (st, b))
 st, b = call("POST", C, body, actor="credit.ops")
 S.check("a cancellation of a CLOSED line -> 409 LIMIT_CLOSED", st == 409 and "LIMIT_CLOSED" in msg(b), (st, b))
+st, fz = call("POST", f"/limits/api/limits/by-application/{A['ref']}/freeze", {"reason": "suite"}, actor="credit.ops")
+S.check("the application-level freeze answers", st == 200, (st, fz))
+S.check("the application-level freeze skips the CLOSED line", node(A["ref"], A["fref"])["status"] == "CLOSED")
+call("POST", f"/limits/api/limits/by-application/{A['ref']}/unfreeze", {"reason": "suite"}, actor="credit.ops")
 S.check("the CLOSED line is unchanged by the refusals", node(A["ref"], A["fref"])["status"] == "CLOSED")
 
 print("\n== 5. Reject")
 cbody = {"applicationRef": Cd["ref"], "facilityRef": Cd["fref"], "reason": "client asked"}
-st, rq = call("POST", C, cbody, actor="cad.maker")
-rq = S.must(st, rq, "request C")
+results = []
+def _req(actor):
+    results.append(call("POST", C, cbody, actor=actor))
+ts = [threading.Thread(target=_req, args=(a,)) for a in ("cad.maker", "credit.ops")]
+for t in ts:
+    t.start()
+for t in ts:
+    t.join()
+oks = [b for st, b in results if st == 200]
+S.check("two concurrent requests on one line: exactly one REQUESTED, the other 409",
+        len(oks) == 1 and sorted(st for st, _ in results) == [200, 409], [st for st, _ in results])
+rq = oks[0] if oks else S.must(*results[0], "request C")
+st, lst = call("GET", f"{C}?applicationRef={Cd['ref']}")
+S.check("one REQUESTED row on C", [x["status"] for x in lst or []] == ["REQUESTED"], lst)
 st, b = call("POST", f"{C}/{rq['id']}/reject", {"reason": " "}, actor="credit.head")
 S.check("reject without a reason -> 400", st == 400, (st, b))
 st, rj = call("POST", f"{C}/{rq['id']}/reject", {"reason": "the client withdrew the request"}, actor="credit.head")
