@@ -286,8 +286,10 @@ public final class HelixRestClients {
         }
 
         /**
-         * URL_CONNECTION only: connect directly, ignoring the JVM's proxy properties — what a client moved here from
-         * the JDK transport (which uses no proxy unless given a selector) must keep.
+         * URL_CONNECTION only: connect directly, ignoring the JVM's proxy properties. It does nothing on the JDK
+         * transport, whose HttpClient uses the JVM's default ProxySelector (so a JVM-wide {@code http.proxyHost} sends
+         * every host outside {@code http.nonProxyHosts} to that proxy): a hop that must never meet a proxy (link-local,
+         * loopback, a credential endpoint) takes {@code urlConnection().noProxy()}.
          */
         public Spec noProxy() {
             this.noProxy = true;
