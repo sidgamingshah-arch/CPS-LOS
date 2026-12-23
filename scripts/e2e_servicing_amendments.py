@@ -13,18 +13,32 @@ amendments — e2e through the gateway.
   3. The quote for a settlement 5 days ahead equals the Python Decimal recompute (principal, accrued interest at
      actual/365 from the schedule's start, the prepayment fee, the total), with every pin; replay states inputsMoved
      false and writes nothing; the print page's first head element is the nonce CSP, it is headed SETTLEMENT QUOTE —
-     FOR <date>, NOT A CLOSURE, and it is audited.
+     FOR <date>, NOT A CLOSURE, and it is audited; a SERVICE principal rendering it is 403 (the print stamps a HUMAN
+     audit), and nothing is audited for it.
   4. The SETTLEMENT's refusals: a principal waiver 409 SETTLEMENT_PRINCIPAL_CONCESSION, a nil concession 400
      SETTLEMENT_NO_CONCESSION, a waiver above the quote 400, an unknown term 400, another facility's quote 400, a quote
      whose ledger moved 409 SETTLEMENT_QUOTE_MOVED; nothing is written by any of them.
   5. Routing: the SETTLEMENT's routed exposure, DoA pack version, matrix currency and FX snapshot equal those of a
      TENOR_EXTENSION proposed (then rejected) on the same facility a moment before, its FACILITY_AMENDMENT_PROPOSED
      event carries the same detail keys, and its authority is never below the tenor extension's or the concession's own.
+     On this single-currency deal both pin NO FX snapshot (stated, not compared as equal).
+  5b. A multi-currency deal (an INR term loan and a USD facility, on the INR DOA matrix): a TENOR_EXTENSION probe pins
+     limit-service's FX snapshot with both legs at the governed rates and routes on the converted deal total; a
+     DEFERRAL on the INR facility pins the SAME snapshot and routes identically; a SETTLEMENT on the USD facility (a USD
+     quote) pins it too, routes on the same total, and routes its USD concession in the matrix currency (concession x
+     the governed USD/INR rate).
   6. Approval: the proposer cannot (403); a person with the authority approves and NOTHING moves — the facility, the
      limit line, the schedule of record, rating / capital / pricing / exposure / ECL byte-identical.
   7. The borrower pays the quote less the concession as an ordinary repayment; a SETTLED closure without the amendment,
      or naming another, is 409 SETTLEMENT_NOT_APPROVED; with it the facility closes SETTLED, and exactly one
      LIFECYCLE_SETTLED notice is recorded, with no amount in its vars.
+  7b/7c. A concession outranking the deal's tier lifts the route; the quote is re-checked at approval; the waivable
+     list; a BULLET re-cut over an EMI schedule of record is 409 SCHEDULE_RECUT_DEFERS (a deferral is an amendment).
+  7d. Interest confirmed BEFORE a schedule of record never masks its unpaid instalment: 500,000 of interest value-dated
+     two months ago, then a BULLET schedule whose first instalment is 10 days overdue — the quote is 409
+     SETTLEMENT_ARREARS_NOT_STATED naming 0.00 confirmed since the schedule's interestFrom against the Python-recomputed
+     interest due; a DEFERRAL of the BULLET's principal-free instalments is 400 DEFERRAL_NOTHING_DEFERRED; once the
+     instalment's interest is paid the quote is stated.
   8. DEFERRAL: refusals (no schedule of record 409 SCHEDULE_OF_RECORD_REQUIRED, an instalment already due 409
      SERVICING_ROW_PAST, a block reaching the last row 409 DEFERRAL_NO_RECOVERY_ROWS, count above maxInstalments,
      unknown recovery / term, an instalment beyond the schedule: 400); routing equal to a TENOR_EXTENSION's
@@ -55,9 +69,9 @@ TODAY = date.today()
 RANK = {"RM_HEAD": 1, "CREDIT_OFFICER": 2, "CREDIT_COMMITTEE": 3, "CRO": 3, "BOARD_COMMITTEE": 4}
 
 
-def schedule(deal, first_due, label):
+def schedule(deal, first_due, label, tenor=24, method="EMI"):
     st, v = call("POST", f"{SV}/{deal['ref']}/facilities/{deal['fref']}/schedules",
-                 {"method": "EMI", "frequency": "MONTHLY", "firstDueDate": first_due.isoformat(), "tenorMonths": 24},
+                 {"method": method, "frequency": "MONTHLY", "firstDueDate": first_due.isoformat(), "tenorMonths": tenor},
                  actor="loan.ops")
     v = S.must(st, v, label + " propose")
     st, v = call("POST", f"{SV}/schedules/{v['id']}/confirm", actor="loan.checker")
@@ -142,6 +156,26 @@ try:
     X = build_deal(S, "SAX", amount=50_000_000, draw=30_000_000)
     Y = build_deal(S, "SAY", amount=50_000_000, draw=20_000_000)
     Z = build_deal(S, "SAZ", amount=50_000_000, draw=20_000_000)
+    W = build_deal(S, "SAW", amount=20_000_000, draw=10_000_000)
+
+    def add_usd(r):
+        S.must(*call("POST", f"/origination/api/applications/{r}/facilities",
+                     {"facilityType": "WORKING_CAPITAL", "amount": 2_000_000, "currency": "USD", "tenorMonths": 12,
+                      "purpose": "USD working capital"}, actor="rm.user"), "M: add the USD facility")
+
+    M = build_deal(S, "SAM", amount=30_000_000, draw=20_000_000, structure=add_usd)
+    M_USD = dict(M, fref=next(f["reference"] for f in call("GET", f"/origination/api/applications/{M['ref']}/facilities")[1]
+                              if f.get("currency") == "USD"))
+    st, dm_usd = call("POST", f"/decision/api/disbursement/{M['ref']}/request",
+                      {"facilityRef": M_USD["fref"], "amount": 1_000_000, "currency": "USD", "purpose": "USD tranche"},
+                      actor="credit.ops")
+    dm_usd = S.must(st, dm_usd, "M: USD drawdown request")
+    S.must(*call("POST", f"/decision/api/disbursement/{dm_usd['id']}/authorize", {}, actor="credit.officer"),
+           "M: USD drawdown authorize")
+    S.must(*call("POST", f"/decision/api/disbursement/{dm_usd['id']}/release", actor="treasury.ops"),
+           "M: USD drawdown release")
+    schedule(M, add_months(TODAY, 1), "M INR schedule")
+    schedule(M_USD, add_months(TODAY, 1), "M USD schedule", tenor=12)
     sx = schedule(X, add_months(TODAY, 1), "X schedule")
     S.check("X's schedule of record is ACTIVE from today", sx["status"] == "ACTIVE"
             and sx["interestFrom"] == TODAY.isoformat(), (sx["status"], sx["interestFrom"]))
@@ -234,6 +268,9 @@ try:
             == n_quotes and len(events("SettlementQuote", str(qx["id"]))) == n_audit)
     st, b = call("GET", f"{SV}/settlement-quotes/{qx['id']}/print", actor=None, raw=True)
     S.check("print without X-Actor -> 400", st == 400, st)
+    st, b = call("GET", f"{SV}/settlement-quotes/{qx['id']}/print", actor="system.decision-service", raw=True)
+    S.check("print as a SERVICE principal -> 403 naming its kind (the print stamps a HUMAN audit)", st == 403
+            and "SERVICE" in str(b), (st, str(b)[:300]))
     st, html = call("GET", f"{SV}/settlement-quotes/{qx['id']}/print", actor="loan.ops", raw=True)
     head = html.split("<head>", 1)[1].lstrip() if "<head>" in html else ""
     S.check("the print's first head element is the nonce CSP", st == 200 and head.startswith(
@@ -242,8 +279,11 @@ try:
             f"SETTLEMENT QUOTE — FOR {when.isoformat()}, NOT A CLOSURE" in html, html[:400])
     S.check("the print states the total and the fingerprint", str(qx["total"]).rstrip("0").rstrip(".") in html
             and qx["fingerprint"] in html)
-    S.check("the print is audited SETTLEMENT_QUOTE_RENDERED", any(e["eventType"] == "SETTLEMENT_QUOTE_RENDERED"
-            for e in events("SettlementQuote", qx["quoteRef"])))
+    rendered = [e for e in events("SettlementQuote", qx["quoteRef"]) if e["eventType"] == "SETTLEMENT_QUOTE_RENDERED"]
+    S.check("the print is audited SETTLEMENT_QUOTE_RENDERED, by the person, HUMAN", any(
+        e.get("actor") == "loan.ops" and e.get("actorType") == "HUMAN" for e in rendered), rendered)
+    S.check("... and the refused SERVICE principal's render was not audited",
+            not any(e.get("actor") == "system.decision-service" for e in rendered), rendered)
 
     print("\n== 3b. After a paid instalment, interest accrues from its due date")
     sz = call("GET", f"{SV}/{Z['ref']}/facilities/{Z['fref']}/schedule-of-record")[1]
@@ -307,7 +347,9 @@ try:
             and Decimal(str(sa["servicingTerms"]["amountToSettle"])) == P, sa["servicingTerms"])
     S.check("routed exposure equals the tenor extension's (the deal total, unchanged)",
             sa["routedExposure"] == te["routedExposure"], (sa["routedExposure"], te["routedExposure"]))
-    S.check("the FX snapshot equals the tenor extension's", sa.get("fxSnapshot") == te.get("fxSnapshot"))
+    S.check("a single-currency deal: neither the SETTLEMENT nor the tenor extension pins an FX snapshot (the"
+            " multi-currency pin is §5b)", sa.get("fxSnapshot") is None and te.get("fxSnapshot") is None,
+            (sa.get("fxSnapshot"), te.get("fxSnapshot")))
     ev_te = next(e for e in events("FacilityAmendment", str(te["id"])) if e["eventType"] == "FACILITY_AMENDMENT_PROPOSED")
     ev_sa = next(e for e in events("FacilityAmendment", str(sa["id"])) if e["eventType"] == "FACILITY_AMENDMENT_PROPOSED")
     dt, ds = ev_te["detail"], ev_sa["detail"]
@@ -343,6 +385,53 @@ try:
             "/schedule-of-record")[1].get("id") == sx["id"])
     S.must(*call("POST", f"{SV}/schedules/{xd['id']}/reject", {"reason": "probe"}, actor="loan.checker"),
            "reject the probe draft")
+
+    print("\n== 5b. A multi-currency deal: the servicing routes pin the FX snapshot and convert the concession")
+    st, fxv = call("GET", "/limits/api/limits/eod/fx")
+    fxv = S.must(st, fxv, "limit-service FX view")
+    rates = {str(k).upper(): float(v) for k, v in (fxv.get("rates") or {}).items()}
+    usd_inr = rates.get("USD", 0.0) / (rates.get("INR") or 1.0)
+    want_m = 30_000_000 + round(2_000_000 * usd_inr, 2)
+    S.check("non-vacuity: USD trades away from INR in the governed FX table", usd_inr > 1, rates)
+    st, tm = call("POST", f"/decision/api/amendments/{M['ref']}/propose",
+                  {"facilityRef": M["fref"], "newTenorMonths": 72, "reason": "routing probe"}, actor="rm.user")
+    tm = S.must(st, tm, "probe TENOR_EXTENSION on M")
+    S.must(*call("POST", f"/decision/api/amendments/{tm['id']}/reject", {"reason": "probe"}, actor="credit.officer"),
+           "reject the M probe")
+    pin = tm.get("fxSnapshot") or {}
+    legs = pin.get("legs") or {}
+    S.check("the tenor extension pins limit-service's FX snapshot: its version, both legs at the governed rates",
+            pin.get("snapshotVersion") == fxv.get("snapshotVersion") and set(legs) == {"USD", "INR"}
+            and all(legs[c].get("rate") == float(fxv["rates"][c]) for c in ("USD", "INR")), pin)
+    S.check("... and routes on the FX-converted deal total (30M + 2M USD at the governed rate), not 32M",
+            abs(tm["routedExposure"] - want_m) < 0.01, (tm["routedExposure"], want_m))
+    st, dm = propose(M, {"fromInstalment": 3, "count": 1, "recovery": "SPREAD"}, type_="DEFERRAL",
+                     reason_code="AR_DEFERRAL")
+    dm = S.must(st, dm, "propose DEFERRAL on M's INR facility")
+    S.check("the DEFERRAL pins the SAME, non-null FX snapshot", bool(pin) and dm.get("fxSnapshot") == pin,
+            dm.get("fxSnapshot"))
+    S.check("... and routes exactly like the tenor extension (authority, rule, converted routed exposure)",
+            all(dm.get(x) == tm.get(x) for x in ("requiredAuthority", "ruleApplied", "routedExposure")),
+            {x: (dm.get(x), tm.get(x)) for x in ("requiredAuthority", "ruleApplied", "routedExposure")})
+    S.must(*call("POST", f"/decision/api/amendments/{dm['id']}/reject", {"reason": "routing probe"},
+                 actor="credit.officer"), "reject the M deferral")
+    st, qm = quote(M_USD, TODAY + timedelta(days=5))
+    qm = S.must(st, qm, "quote M's USD facility")
+    S.check("the quote is in the facility's own currency (USD)", qm.get("currency") == "USD", qm.get("currency"))
+    st, sm = propose(M_USD, {"quoteId": qm["id"], "waive": {"PREPAYMENT_FEE": float(qm["prepaymentFee"])}})
+    sm = S.must(st, sm, "propose SETTLEMENT on M's USD facility")
+    tsm = sm["servicingTerms"]
+    S.check("the SETTLEMENT pins the same FX snapshot and routes on the same converted deal total",
+            sm.get("fxSnapshot") == pin and abs(sm["routedExposure"] - want_m) < 0.01,
+            (sm.get("fxSnapshot"), sm.get("routedExposure"), want_m))
+    conv = round(float(tsm["concession"]) * usd_inr, 2)
+    S.check("the USD concession is routed in the matrix currency: concession x the governed USD/INR rate",
+            tsm.get("concessionCurrency") == "USD" and abs(float(tsm["concessionInMatrixCurrency"]) - conv) < 0.011
+            and float(tsm["concessionInMatrixCurrency"]) > float(tsm["concession"]), (tsm, conv))
+    S.check("... at the tier of the converted figure with a deviation (CREDIT_OFFICER)",
+            tsm.get("concessionAuthority") == "CREDIT_OFFICER", tsm.get("concessionAuthority"))
+    S.must(*call("POST", f"/decision/api/amendments/{sm['id']}/reject", {"reason": "routing probe"},
+                 actor="credit.officer"), "reject the M settlement")
 
     print("\n== 6. Approval moves nothing")
     figures_before = snapshot(X["ref"], X["cif"])
@@ -448,15 +537,41 @@ try:
         S.check("... and nothing was proposed", not any(a["status"] == "PROPOSED" for a in amendments_of(L)))
     finally:
         set_policy(S, on, "restore the enabled policy")
-    st, bl = call("POST", f"{SV}/{L['ref']}/facilities/{L['fref']}/schedules",
-                  {"method": "BULLET", "frequency": "MONTHLY", "firstDueDate": add_months(TODAY, 1).isoformat(),
-                   "tenorMonths": 24}, actor="loan.ops")
-    bl = S.must(st, bl, "a BULLET schedule on L")
-    S.must(*call("POST", f"{SV}/schedules/{bl['id']}/confirm", actor="loan.checker"), "confirm L's BULLET schedule")
-    st, b = propose(L, {"fromInstalment": 2, "count": 3, "recovery": "SPREAD"}, type_="DEFERRAL", reason_code="AR_DEFERRAL")
+    n_l = len(versions(L))
+    st, b = call("POST", f"{SV}/{L['ref']}/facilities/{L['fref']}/schedules",
+                 {"method": "BULLET", "frequency": "MONTHLY", "firstDueDate": add_months(TODAY, 1).isoformat(),
+                  "tenorMonths": 24}, actor="loan.ops")
+    S.check("a BULLET re-cut over L's EMI schedule of record -> 409 SCHEDULE_RECUT_DEFERS (a deferral is an amendment)",
+            st == 409 and "SCHEDULE_RECUT_DEFERS" in msg(b) and "DEFERRAL" in msg(b), (st, b))
+    S.check("... and no version was written", len(versions(L)) == n_l, (n_l, len(versions(L))))
+
+    print("\n== 7d. Interest paid before the schedule of record never masks its unpaid instalment; nothing to defer")
+    early = add_months(TODAY, -2)
+    repay(S, W["ref"], W["fref"], 0, interest=500_000, label="W interest value-dated two months ago",
+          value_date=early.isoformat())
+    sw = schedule(W, TODAY - timedelta(days=10), "W BULLET schedule (first instalment 10 days overdue)", method="BULLET")
+    due_i = q(Decimal(10_000_000) * Decimal(str(sw["annualRate"])) / 12, 2)
+    S.check("precondition: W's first instalment is past and interest only, its interest the Python recompute, the"
+            " early payment value-dated before the schedule's interestFrom and larger than the interest due",
+            date.fromisoformat(sw["rows"][0]["dueDate"]) < TODAY and Decimal(str(sw["rows"][0]["principal"])) == 0
+            and Decimal(str(sw["rows"][0]["interest"])) == due_i and early < date.fromisoformat(sw["interestFrom"])
+            and Decimal(500_000) > due_i, (sw["rows"][0], sw["interestFrom"], due_i))
+    st, b = quote(W, TODAY + timedelta(days=1))
+    S.check("the quote is 409 SETTLEMENT_ARREARS_NOT_STATED: 0.00 confirmed since interestFrom against the interest due",
+            st == 409 and "SETTLEMENT_ARREARS_NOT_STATED" in msg(b)
+            and f"since {sw['interestFrom']} (0.00)" in msg(b) and f"interest due {due_i}" in msg(b), (st, b))
+    S.check("... and no quote was written", call("GET", f"{SV}/{W['ref']}/facilities/{W['fref']}/settlement-quotes")[1]
+            == [])
+    st, b = propose(W, {"fromInstalment": 2, "count": 3, "recovery": "SPREAD"}, type_="DEFERRAL", reason_code="AR_DEFERRAL")
     S.check("deferring instalments that carry no principal (a BULLET's) -> 400 DEFERRAL_NOTHING_DEFERRED", st == 400
             and "DEFERRAL_NOTHING_DEFERRED" in msg(b), (st, b))
-    S.check("... and no version was written", [v["id"] for v in versions(L) if v["status"] == "DRAFT"] == [])
+    S.check("... and no version was written", [v["id"] for v in versions(W) if v["status"] == "DRAFT"] == [])
+    repay(S, W["ref"], W["fref"], 0, interest=float(due_i), label="W pays its first instalment's interest")
+    st, qw = quote(W, TODAY + timedelta(days=1))
+    qw = S.must(st, qw, "quote W once its first instalment's interest is paid")
+    S.check("... then the quote is stated, accruing from that instalment's due date on the 10M outstanding",
+            qw["accrualFrom"] == sw["rows"][0]["dueDate"] and Decimal(str(qw["principal"])) == Decimal(10_000_000),
+            (qw["accrualFrom"], qw["principal"]))
 
     print("\n== 8. DEFERRAL")
     DF = build_deal(S, "SAD", amount=50_000_000, draw=24_000_000)
@@ -494,9 +609,11 @@ try:
     S.check("PROPOSED DEFERRAL with its reason code, terms and draft version", da["status"] == "PROPOSED"
             and da["amendmentType"] == "DEFERRAL" and da["reasonCode"] == "AR_DEFERRAL"
             and da["scheduleVersionId"] and da["servicingTerms"]["fromInstalment"] == 3, da)
-    S.check("routing equals the tenor extension's: authority, rule, routed exposure, FX snapshot",
-            all(da.get(x) == te.get(x) for x in ("requiredAuthority", "ruleApplied", "routedExposure", "fxSnapshot")),
+    S.check("routing equals the tenor extension's: authority, rule, routed exposure",
+            all(da.get(x) == te.get(x) for x in ("requiredAuthority", "ruleApplied", "routedExposure")),
             {x: (da.get(x), te.get(x)) for x in ("requiredAuthority", "ruleApplied", "routedExposure")})
+    S.check("... a single-currency deal: neither pins an FX snapshot (the multi-currency pin is §5b)",
+            da.get("fxSnapshot") is None and te.get("fxSnapshot") is None, (da.get("fxSnapshot"), te.get("fxSnapshot")))
     ev_te = next(e for e in events("FacilityAmendment", str(te["id"])) if e["eventType"] == "FACILITY_AMENDMENT_PROPOSED")
     ev_da = next(e for e in events("FacilityAmendment", str(da["id"])) if e["eventType"] == "FACILITY_AMENDMENT_PROPOSED")
     dt, dd = ev_te["detail"], ev_da["detail"]
