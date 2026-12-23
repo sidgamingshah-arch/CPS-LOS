@@ -99,6 +99,13 @@ def canon(o):
     return json.dumps(o, sort_keys=True, default=str)
 
 
+def hint(a, b):
+    """Where two canonical texts first differ (for a failure's detail line)."""
+    a, b = str(a), str(b)
+    i = next((k for k in range(min(len(a), len(b))) if a[k] != b[k]), min(len(a), len(b)))
+    return f"@{i}: ...{a[max(0, i - 120):i + 120]}... | ...{b[max(0, i - 120):i + 120]}..."
+
+
 # ------------------------------------------------------------------ masters
 
 def submit(mtype, key, payload, actor=MAKER):
@@ -215,9 +222,10 @@ def scrub(o, subs):
     """Canonical JSON with each deal-specific spelling replaced by a placeholder, and ids / instants blanked."""
     t = canon(o)
     for a, b in subs:
-        t = t.replace(a, b)
-    t = re.sub(r'"(id|decisionId|createdAt|updatedAt|decidedAt|routedAt|occurredAt|at|dueAt|slaDueAt|startedAt|'
+        t = re.sub(r"(?<![A-Za-z0-9])" + re.escape(a) + r"(?![A-Za-z0-9])", b, t)
+    t = re.sub(r'"(id|decisionId|counterpartyId|applicationId|ratingId|pricingId|createdAt|updatedAt|decidedAt|routedAt|occurredAt|at|dueAt|slaDueAt|startedAt|'
                r'completedAt|assignedAt|enteredAt|version)": ("[^"]*"|-?[0-9.]+|null)', r'"\1": "_"', t)
+    t = re.sub(r"\b(FAC|COLLATERAL|SUB|LIM|TSK)-[A-Z0-9]+\b", r"\1-_", t)   # child references minted per deal
     t = re.sub(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z?", "_T_", t)
     return t
 
@@ -303,6 +311,15 @@ def flyway_ok(db, version):
         con.close()
 
 
+def flyway_head(db):
+    con = sqlite3.connect(db)
+    try:
+        vs = [r[0] for r in con.execute("SELECT version FROM flyway_schema_history WHERE success = 1") if r[0]]
+        return max(vs, key=lambda v: tuple(int(x) for x in v.split("."))) if vs else None
+    finally:
+        con.close()
+
+
 def rows(db, table, cols):
     con = sqlite3.connect(db)
     try:
@@ -327,10 +344,12 @@ def migration_proof(svc, dbname, table, column, floor, version, live_dir, get_pa
     db = os.path.join(datadir, dbname)
     priv = Private(svc, datadir, scratch)
     try:
-        up = priv.boot("floor", target=floor)
-        priv.stop()
-        check(f"{svc}: a private store boots with its schema held at V{floor}", up, f"see {priv.log}")
-        if not up:
+        priv.boot("floor", target=floor)   # this jar's entities name the new column, so a startup read may exit:
+        priv.stop()                          # the store's Flyway history is what decides the floor was built
+        built = os.path.exists(db) and flyway_head(db) == floor
+        check(f"{svc}: a private store is built with its schema held at V{floor}", built,
+              f"head {flyway_head(db) if os.path.exists(db) else None}; see {priv.log}")
+        if not built:
             return
         floor_cols = columns(db, table)
         check(f"{svc}: at V{floor} {table} has no {column} column", column not in floor_cols, str(floor_cols))
@@ -671,24 +690,31 @@ def main():
     st, ladder_after = call("GET", "/decision/api/decisions/doa/ladder?jurisdiction=IN-RBI", actor=None)
     check("the DoA ladder is byte-identical", canon(ladder_before) == canon(ladder_after))
     st, apps_list_after = call("GET", "/origination/api/applications", actor=None)
-    strip_b = lambda rows_, key: [{k: v for k, v in r.items() if not (r.get("reference") == ref_b and k == key)}
-                                  for r in rows_ or []]
-    check("the deal list is byte-identical apart from the reassigned deal's own branchCode (same rows, same order)",
-          canon(apps_list_before) == canon(strip_b(apps_list_after, "branchCode")),
-          f"{len(apps_list_before or [])} / {len(apps_list_after or [])}")
+    # The reassigned row itself differs only by its new branch and the write's own updatedAt stamp.
+    strip_b = lambda rows_, key: [{k: v for k, v in r.items()
+                                   if not (r.get("reference") == ref_b and k in (key, "updatedAt"))} for r in rows_ or []]
+    pre_b = lambda rows_: [{k: v for k, v in r.items() if not (r.get("reference") == ref_b and k == "updatedAt")}
+                           for r in rows_ or []]
+    check("the deal list is byte-identical apart from the reassigned deal's own branchCode and updatedAt "
+          "(same rows, same order, every other deal untouched)",
+          canon(pre_b(apps_list_before)) == canon(strip_b(apps_list_after, "branchCode")),
+          hint(canon(pre_b(apps_list_before)), canon(strip_b(apps_list_after, "branchCode"))))
     st, cps_list_after = call("GET", "/counterparty/api/counterparties", actor=None)
-    strip_c = [{k: v for k, v in r.items() if not (r.get("id") == cp_b["id"] and k == "homeBranchCode")}
+    strip_c = [{k: v for k, v in r.items() if not (r.get("id") == cp_b["id"] and k in ("homeBranchCode", "updatedAt"))}
                for r in cps_list_after or []]
-    check("the counterparty list is byte-identical apart from the reassigned counterparty's own homeBranchCode",
-          canon(cps_list_before) == canon(strip_c))
+    pre_c = [{k: v for k, v in r.items() if not (r.get("id") == cp_b["id"] and k == "updatedAt")}
+             for r in cps_list_before or []]
+    check("the counterparty list is byte-identical apart from the reassigned counterparty's own homeBranchCode and "
+          "updatedAt", canon(pre_c) == canon(strip_c), hint(canon(pre_c), canon(strip_c)))
     # Two deals that differ only in their branch route identically.
     rate(ref_a)
     rate(ref_b)
     fig_a, fig_b = figures_of_record(ref_a), figures_of_record(ref_b)
-    sa = [(ref_a, "REF"), (cp_a["reference"], "CP"), (cp_a["legalName"], "NAME"), (str(cp_a["id"]), "CPID")]
-    sb = [(ref_b, "REF"), (cp_b["reference"], "CP"), (cp_b["legalName"], "NAME"), (str(cp_b["id"]), "CPID")]
+    sa = [(ref_a, "REF"), (cp_a["reference"], "CP"), (cp_a["legalName"], "NAME")]
+    sb = [(ref_b, "REF"), (cp_b["reference"], "CP"), (cp_b["legalName"], "NAME")]
     check("the figures of record (rating, pricing, capital) of the two deals are identical",
-          scrub(json.loads(fig_a), sa) == scrub(json.loads(fig_b), sb))
+          scrub(json.loads(fig_a), sa) == scrub(json.loads(fig_b), sb),
+          hint(scrub(json.loads(fig_a), sa), scrub(json.loads(fig_b), sb)))
     st_a, da = call("POST", f"/decision/api/decisions/{ref_a}/route", actor="credit.ops")
     st_b, db_ = call("POST", f"/decision/api/decisions/{ref_b}/route", actor="credit.ops")
     check("both deals route (one with a branch on deal and counterparty, one without until section 4)",
@@ -702,15 +728,16 @@ def main():
               canon(pick(da)) == canon(pick(db_)), f"{pick(da)} / {pick(db_)}")
         check("routingBasis is identical (deal-specific references aside)",
               scrub(da.get("routingBasis"), sa) == scrub(db_.get("routingBasis"), sb),
-              f"{scrub(da.get('routingBasis'), sa)[:300]} / {scrub(db_.get('routingBasis'), sb)[:300]}")
+              hint(scrub(da.get("routingBasis"), sa), scrub(db_.get("routingBasis"), sb)))
         check("neither decision nor its routingBasis names a branch",
               B not in canon(da) and B not in canon(db_) and "branch" not in canon(db_.get("routingBasis")).lower())
         time.sleep(2)
         st, ta = call("GET", f"/workflow/api/tasks/subject?ref={ref_a}", actor=None)
         st, tb = call("GET", f"/workflow/api/tasks/subject?ref={ref_b}", actor=None)
-        pools = lambda ts: sorted((t.get("taskType"), t.get("queueKey"), t.get("assignee"), t.get("status"),
-                                   t.get("slaHours")) for t in ts or [])
-        check("the two deals' work items sit in the same pools (task type, queue, assignee, status, SLA)",
+        # The assignee is the pool's own allocation (least-loaded member), which follows the queue's load, not the deal.
+        pools = lambda ts: sorted((t.get("taskType"), t.get("queueKey"), t.get("status"), t.get("slaHours"))
+                                  for t in ts or [])
+        check("the two deals' work items sit in the same pools (task type, queue, status, SLA)",
               pools(ta) == pools(tb), f"{pools(ta)} / {pools(tb)}")
 
     # ---------------------------------------------------------------- 6
