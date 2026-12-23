@@ -17,7 +17,7 @@ import java.util.Locale;
 import java.util.Map;
 
 /**
- * Theme O (BDB week 3, lane c): a person's own UI language. No path names another actor: {@code /me} reads and writes
+ * Theme O (week 3, lane c): a person's own UI language. No path names another actor: {@code /me} reads and writes
  * the caller's own row (the X-Actor the gateway validated in a secure mode). Writing is a named person's act
  * ({@link AccessAdminAuthority#requirePerson}), the language must be an ACTIVE {@code LANGUAGE}, and the upsert is
  * serialised per actor ({@link #LOCK} first in the transaction, plus {@code uq_user_preferences_actor} on both

@@ -190,7 +190,7 @@ public enum ProtectedAction {
      */
     PRICING_ACCEPT("pricing-accept", Set.of("RM", "CREDIT_OFFICER")),
     /**
-     * Override the SOFT exceptions of an eligibility assessment (BDB H.1, origination-service
+     * Override the SOFT exceptions of an eligibility assessment (H.1, origination-service
      * {@code POST /api/applications/{ref}/eligibility/{id}/override}). HARD gate behind a person-only check;
      * the overrider is never the deal's RM of record, and a reason is required. A HARD failure is never
      * overridable. The override moves no figure: it records that a named person accepted the exceptions.
@@ -385,25 +385,25 @@ public enum ProtectedAction {
      */
     DATA_PROTECTION_APPROVE("data-protection-approve", Set.of("DATA_PROTECTION_OFFICER", "COMPLIANCE", "CRO")),
     /**
-     * Pull the automated-decision kill switch (BDB H.5, decision-service {@code POST /api/auto-decision/control/suspend}):
+     * Pull the automated-decision kill switch (H.5, decision-service {@code POST /api/auto-decision/control/suspend}):
      * suspend every automated decision, one AUTO_DECISION_POLICY pack or one scheme, at once and alone (owner decision 5:
      * one person, the CRO or the Head of Credit). HARD gate, a HUMAN principal only. Suspending decides nothing: every
      * deal REFERs to the people the DoA matrix names.
      */
     AUTO_DECISION_SUSPEND("auto-decision-suspend", Set.of("CRO", "CREDIT_HEAD")),
     /**
-     * Request or approve the RESUMPTION of a suspended automated lane (BDB H.5): maker-checker, the requester never the
+     * Request or approve the RESUMPTION of a suspended automated lane (H.5): maker-checker, the requester never the
      * approver, both persons. HARD gate, a HUMAN principal only.
      */
     AUTO_DECISION_RESUME("auto-decision-resume", Set.of("CRO", "CREDIT_HEAD")),
     /**
-     * Review a QA sample of an automated decision (BDB H.5, decision-service {@code /api/auto-decision/qa/{id}/confirm |
+     * Review a QA sample of an automated decision (H.5, decision-service {@code /api/auto-decision/qa/{id}/confirm |
      * flag}): a credit officer confirms the policy's outcome or flags it with a reason. HARD gate, a HUMAN principal
      * only, never a signer of the pack that decided. A review moves no decision and no figure.
      */
     AUTO_DECISION_QA_REVIEW("auto-decision-qa-review", Set.of("CREDIT_OFFICER", "CREDIT_HEAD")),
     /**
-     * Ask the automated decision lane for an INDICATIVE quote on entered figures (BDB week 3 H.7, decision-service
+     * Ask the automated decision lane for an INDICATIVE quote on entered figures (week 3 H.7, decision-service
      * {@code POST /api/auto-decision/quote}): a HUMAN principal only. A quote is recorded and never a decision.
      */
     AUTO_DECISION_QUOTE("auto-decision-quote", Set.of("RM", "RM_HEAD", "CREDIT_OFFICER", "CREDIT_HEAD")),

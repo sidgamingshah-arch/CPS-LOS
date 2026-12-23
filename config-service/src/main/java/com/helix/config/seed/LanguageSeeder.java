@@ -16,7 +16,7 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
- * Theme O (BDB week 3, lane c): the languages the UI and customer notices are offered in, the illustrative Arabic UI
+ * Theme O (week 3, lane c): the languages the UI and customer notices are offered in, the illustrative Arabic UI
  * catalogue and the illustrative Arabic customer templates of a person's decision. Absent-only, like
  * {@link MasterSeeder}; runs after {@link DecisioningSeeder} and {@link ReportingSeeder}.
  *

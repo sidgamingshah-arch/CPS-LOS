@@ -16,7 +16,7 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
- * Theme Q (BDB week 4, lane a): the ILLUSTRATIVE {@code SERVICING_POLICY/DEFAULT} — every servicing amendment type
+ * Theme Q (week 4, lane a): the ILLUSTRATIVE {@code SERVICING_POLICY/DEFAULT} — every servicing amendment type
  * DISABLED — and the three servicing {@code AMENDMENT_REASON} codes ({@code AR_DEFERRAL}, {@code AR_POSTPONEMENT},
  * {@code AR_SETTLEMENT}), seeded as {@link DecisioningSeeder} seeds its reason lists. Absent-only on type + key; a
  * delivery into a store that held master records before this boot (a release roll-out) is audited, a first install is

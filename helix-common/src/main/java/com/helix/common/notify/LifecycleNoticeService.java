@@ -78,7 +78,7 @@ public class LifecycleNoticeService {
     private final ObjectProvider<NoticeMasterReader> masters;
     private final ObjectProvider<LifecycleNoticeEnricher> enrichers;
     private final ObjectProvider<NotificationTemplateResolver> resolver;
-    /** BDB H.4: the optional applicant-leg holds (none declared = nothing is ever held, byte-identical). */
+    /** H.4: the optional applicant-leg holds (none declared = nothing is ever held, byte-identical). */
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private java.util.List<ApplicantNoticeGate> applicantGates = List.of();
     /** The applicant outcome prefix of a notice whose applicant legs are held for a person's release. */
@@ -401,7 +401,7 @@ public class LifecycleNoticeService {
         if (vars.get("addressedRoles") instanceof List<?> extra) {
             for (Object o : extra) if (o != null && !String.valueOf(o).isBlank()) roles.add(String.valueOf(o).strip());
         }
-        // BDB H.4: a declared gate may HOLD the applicant legs (never the internal notice) until a person releases
+        // H.4: a declared gate may HOLD the applicant legs (never the internal notice) until a person releases
         // them. Consulted only when there is a leg to send; a gate that cannot decide throws (retried, never sent).
         boolean held = false;
         if (!releasing && !legs.isEmpty() && applicantGates != null) {
@@ -556,7 +556,7 @@ public class LifecycleNoticeService {
     }
 
     /**
-     * BDB H.4: sends the HELD applicant legs of one ENQUEUED notice, once a named person released them (the owning
+     * H.4: sends the HELD applicant legs of one ENQUEUED notice, once a named person released them (the owning
      * service checks who may and records the release BEFORE calling this). Never inside a transaction: the facts are
      * re-resolved (the gate is not consulted), then one short transaction re-checks the row is still HELD, enqueues the
      * legs (idempotent per channel) and states {@code RELEASED by <who>: <channels>}. A notice not yet delivered is left

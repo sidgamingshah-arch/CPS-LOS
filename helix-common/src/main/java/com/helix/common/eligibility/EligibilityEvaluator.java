@@ -16,7 +16,7 @@ import java.util.TreeMap;
 
 /**
  * Pure, deterministic evaluation of an application's facts against the ELIGIBILITY_POLICY records
- * (BDB H.1). No I/O, no clock, no model: the same records and facts give the same assessment.
+ * (H.1). No I/O, no clock, no model: the same records and facts give the same assessment.
  *
  * <p>Policy selection: the records are tried by {@code priority} (absent = 1000) then record key;
  * the FIRST whose {@code scope} matches the deal is the one evaluated. None matching is

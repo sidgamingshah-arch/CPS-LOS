@@ -12,7 +12,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * BDB week 2, lane C (Theme M): the two read-only reporting principals, and the wording and route of a scheduled
+ * Week 2, lane C (Theme M): the two read-only reporting principals, and the wording and route of a scheduled
  * report send. Absent-only, like {@link MasterSeeder}. NO {@code REPORT_SCHEDULE} is seeded: nothing is sent until
  * the bank configures a schedule through maker-checker.
  *

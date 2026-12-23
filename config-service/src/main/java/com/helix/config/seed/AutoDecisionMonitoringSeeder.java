@@ -12,7 +12,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * BDB H.5 — what the automated-decision monitoring, QA sampling and kill switch need, seeded ABSENT-ONLY (a bank's
+ * H.5 — what the automated-decision monitoring, QA sampling and kill switch need, seeded ABSENT-ONLY (a bank's
  * approved edit is never clobbered; a running deployment receives a missing record on its next restart):
  * <ul>
  *   <li>the Head of Credit persona {@code credit.head} (CREDIT_HEAD), who with the CRO may pull the kill switch;</li>
@@ -40,7 +40,7 @@ public class AutoDecisionMonitoringSeeder implements CommandLineRunner {
         seed(rollout, "ASSIGNMENT_POOL", "auto-decision-qa.queue",
                 map("members", List.of("credit.officer"), "supervisors", List.of("credit.head"),
                         "strategy", "ROUND_ROBIN", "slaHours", 72,
-                        "description", "QA review of sampled automated credit decisions (BDB H.5)"));
+                        "description", "QA review of sampled automated credit decisions (H.5)"));
 
         template(rollout, "AUTO_DECISION_DRIFT", "Automated decisions drifting — {{packCode}} {{schemeCode}}",
                 "The automated decision lane {{packCode}} scheme {{schemeCode}} is outside its drift threshold:"

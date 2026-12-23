@@ -13,7 +13,7 @@ import java.util.TreeMap;
 
 /**
  * Pure, deterministic evaluation of one AUTO_DECISION_POLICY pack over a deal's facts of record
- * (BDB H.3). No I/O, no clock, no model: the same pack payload, facts and evidence give the same result
+ * (H.3). No I/O, no clock, no model: the same pack payload, facts and evidence give the same result
  * and fingerprint, which is what {@code /replay} relies on.
  *
  * <p>Order: the pack must validate; the deal must carry a scheme tag equal to a scheme's {@code code}
@@ -39,11 +39,11 @@ public final class AutoDecisionEvaluator {
                          Map<String, Object> inputs, String fingerprint) {
     }
 
-    /** Refer-reason prefix of an approval cap that does not hold (BDB week 3). */
+    /** Refer-reason prefix of an approval cap that does not hold (week 3). */
     public static final String APPROVAL_CAP = "APPROVAL_CAP:";
 
     /**
-     * BDB H.7: an INDICATIVE evaluation over entered facts — the same scope, cap, decline, approve and approval-cap rules
+     * H.7: an INDICATIVE evaluation over entered facts — the same scope, cap, decline, approve and approval-cap rules
      * as {@link #evaluate}, but the scheme's required evidence is not evaluated: every item is reported
      * {@code TO_BE_EVIDENCED} (never true), because nothing of record was read.
      */
@@ -59,7 +59,7 @@ public final class AutoDecisionEvaluator {
         return core(packCode, packVersion, payload, deal, evidence, facts, null);
     }
 
-    /** BDB H.7: see {@link QuoteResult}. The facts are the entered ones; no evidence flag is taken. */
+    /** H.7: see {@link QuoteResult}. The facts are the entered ones; no evidence flag is taken. */
     public static QuoteResult quote(String packCode, int packVersion, Map<String, Object> payload,
                                     DealSelector.Facts deal, Map<String, Object> facts) {
         List<Map<String, Object>> ev = new ArrayList<>();
@@ -166,7 +166,7 @@ public final class AutoDecisionEvaluator {
             refer.add("NO_DECLINE_RULE_HELD: no decline rule held and the scheme states no approval conditions");
         }
         if (approve && scheme.get("approveCaps") instanceof Map<?, ?> caps) {
-            // BDB week 3: after approveWhen passes, the approval caps. Over a cap is APPROVAL_CAP, an unstated fact
+            // Week 3: after approveWhen passes, the approval caps. Over a cap is APPROVAL_CAP, an unstated fact
             // NOT_EVALUATED — both REFER. maxAuthority is the caller's check (the DoA tier, run dry). The caps add rule
             // rows only; the fingerprint is over the inputs, so a pack without caps keeps every fingerprint.
             approve = capHolds(results, refer, "maxAmount", "deal.amount",

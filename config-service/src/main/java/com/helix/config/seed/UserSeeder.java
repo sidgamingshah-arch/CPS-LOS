@@ -61,7 +61,7 @@ public class UserSeeder implements CommandLineRunner {
                 new Seed("config.admin", "Configuration Admin"),
                 new Seed("config.checker", "Configuration Checker"),
                 new Seed("demo.user", "Demo Super User"),
-                // BDB H.5: the Head of Credit — with the CRO, one of the two roles that pull the automated-decision kill switch.
+                // H.5: the Head of Credit — with the CRO, one of the two roles that pull the automated-decision kill switch.
                 new Seed("credit.head", "Head of Credit"),
                 // Theme R: the sign-in probe e2e_login_hardening locks and unlocks (never a persona another suite uses).
                 new Seed("security.probe", "Sign-in probe (regression)"));

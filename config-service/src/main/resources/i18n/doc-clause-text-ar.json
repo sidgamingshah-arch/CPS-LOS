@@ -1,5 +1,5 @@
 {
- "_about": "Theme O (BDB week 4, lane c): ILLUSTRATIVE Arabic clause text for the eleven SANCTION_LETTER clauses, seeded once by DocumentLanguageSeeder as DOC_CLAUSE_TEXT records ar:<clauseKey>, every one illustrative:true until the bank's legal translators replace it under maker-checker. No model wrote or suggested any of it. Used only when DOCUMENT_LANGUAGE/ar is active (it ships inactive).",
+ "_about": "Theme O (week 4, lane c): ILLUSTRATIVE Arabic clause text for the eleven SANCTION_LETTER clauses, seeded once by DocumentLanguageSeeder as DOC_CLAUSE_TEXT records ar:<clauseKey>, every one illustrative:true until the bank's legal translators replace it under maker-checker. No model wrote or suggested any of it. Used only when DOCUMENT_LANGUAGE/ar is active (it ships inactive).",
  "records": {
   "sanction_summary": {
    "language": "ar",

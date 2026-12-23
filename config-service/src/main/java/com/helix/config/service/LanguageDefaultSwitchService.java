@@ -24,7 +24,7 @@ import java.util.Map;
 import java.util.TreeSet;
 
 /**
- * Theme O week 4 (BDB w4 lane c): the default-language switch — the ONE act that changes which governed language is
+ * Theme O week 4 (w4 lane c): the default-language switch — the ONE act that changes which governed language is
  * the platform's DEFAULT (what a person with no preference sees and what a counterparty whose preference names no
  * language is written to). The shipped language (the code's own text, {@link ShippedLanguage}) never changes.
  *

@@ -48,7 +48,7 @@ public class ConfigService {
     private final IngestionGuard ingestionGuard;
     private final DoaMatrixValidator doaValidator;
 
-    /** BDB H.2: the DECLINE_REASON codes an AUTO_DECISION_POLICY may name (absent in a slice test: not checked). */
+    /** H.2: the DECLINE_REASON codes an AUTO_DECISION_POLICY may name (absent in a slice test: not checked). */
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private DecisioningMasterValidator decisioning;
 
@@ -236,7 +236,7 @@ public class ConfigService {
             extra.put("illustrative", Boolean.TRUE.equals(ill));
         }
         if (com.helix.common.autodecision.AutoDecisionPolicyValidator.isAutoDecisionPolicy(type)) {
-            // BDB H.2: an automated-decision pack names only figures of record and governed decline
+            // H.2: an automated-decision pack names only figures of record and governed decline
             // reasons; APPROVE_AND_DECLINE and advisory inputs are refused before anything is written.
             List<String> problems = com.helix.common.autodecision.AutoDecisionPolicyValidator.problems(payload,
                     decisioning == null ? null : decisioning.declineCodes());
@@ -746,7 +746,7 @@ public class ConfigService {
                     + "&version=" + pack.getVersion() + ", then POST /config/api/rulepacks/" + pack.getId()
                     + "/preview-ack). The preview is read-only."));
         }
-        // BDB week 3, lane b: the activating sign-off of an APPROVE_AND_DECLINE version — the activation fence (until
+        // Week 3, lane b: the activating sign-off of an APPROVE_AND_DECLINE version — the activation fence (until
         // automated approvals are enabled end to end) and the rollout order (owner decision 1).
         if (activating && autoApproveMode(pack)) {
             if (!AUTO_APPROVAL_ENABLED) {
@@ -777,7 +777,7 @@ public class ConfigService {
     }
 
     /**
-     * BDB week 3, lane b: the activation fence (LIFTED: the override of an automated approval and its notice hold are built and green). While false, the activating sign-off of an APPROVE_AND_DECLINE version
+     * Week 3, lane b: the activation fence (LIFTED: the override of an automated approval and its notice hold are built and green). While false, the activating sign-off of an APPROVE_AND_DECLINE version
      * is 409 AUTO_APPROVAL_NOT_ENABLED (decision-service answers MODE_NOT_ENABLED for the mode as well). Lifted in ONE
      * commit, together with decision-service's {@code AutoDecisionService.AUTO_APPROVAL_ENABLED}.
      */
@@ -805,7 +805,7 @@ public class ConfigService {
     }
 
     /**
-     * BDB week 3, owner decision 1 (SHADOW → DECLINE_ONLY → APPROVE_AND_DECLINE), read conservatively and enforced only
+     * Week 3, owner decision 1 (SHADOW → DECLINE_ONLY → APPROVE_AND_DECLINE), read conservatively and enforced only
      * for the step that starts approving: every approving scheme code must have run in an EARLIER, dual-signed
      * DECLINE_ONLY version of the same pack (same jurisdiction and code, a lower version, both signatures recorded).
      * Null when it did; else the refusal text.

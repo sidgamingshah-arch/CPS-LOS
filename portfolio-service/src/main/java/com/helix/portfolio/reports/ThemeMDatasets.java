@@ -29,7 +29,7 @@ final class ThemeMDatasets {
      * exposure-norm escalation, a CAD deviation, an eligibility override, a screening disposition, a quota override,
      * a fail-closed RBAC refusal, a withheld model answer, a refused egress; and the automated decision lane's controls
      * — an override or appeal of an automated decline and its routing, the release of a held applicant notice, the kill
-     * switch pulled / resumed, a QA flag and a drift alert, BDB H.4 / H.5). Declared here as the dataset's definition,
+     * switch pulled / resumed, a QA flag and a drift alert, H.4 / H.5). Declared here as the dataset's definition,
      * read through each owner's {@code GET /api/audit/by-type?eventType=} (that type's own events and their total).
      */
     static final Map<String, List<String>> COMPLIANCE_EVENTS = complianceEvents();
@@ -41,11 +41,11 @@ final class ThemeMDatasets {
         Map<String, List<String>> m = new LinkedHashMap<>();
         m.put("decision", List.of("EXPOSURE_NORM_ESCALATED", "CAD_DEVIATION_RAISED", "CAD_DEVIATION_APPROVED",
                 "CAD_DEVIATION_REJECTED", "RBAC_POSTURE_DENY", "AI_SAFETY_FLAGGED", "LLM_EGRESS_REFUSED",
-                // BDB H.4: a person's reversal of an automated decline, and the held applicant notice
+                // H.4: a person's reversal of an automated decline, and the held applicant notice
                 "AUTO_DECISION_OVERRIDE_REQUESTED", "AUTO_DECISION_OVERRIDE_ROUTED", "AUTO_DECISION_OVERRIDDEN",
                 "AUTO_DECISION_APPEALED", "REFERRED_ON_APPEAL", "AUTO_DECISION_REVERSAL_ROUTE_FAILED",
                 "APPLICANT_NOTICE_RELEASED",
-                // BDB H.5: the kill switch, the QA flag and the drift alert
+                // H.5: the kill switch, the QA flag and the drift alert
                 "AUTO_DECISION_KILL_SWITCH_PULLED", "AUTO_DECISION_RESUME_REQUESTED", "AUTO_DECISION_RESUMED",
                 "AUTO_DECISION_RESUME_REJECTED", "AUTO_DECISION_QA_FLAGGED", "AUTO_DECISION_DRIFT_ALERT"));
         m.put("origination", List.of("ELIGIBILITY_OVERRIDDEN", "RBAC_POSTURE_DENY", "AI_SAFETY_FLAGGED",
@@ -281,7 +281,7 @@ final class ThemeMDatasets {
                         FieldSpec.dim("decidedMonth", FieldSpec.Type.STRING),
                         FieldSpec.dim("currency", FieldSpec.Type.STRING),
                         FieldSpec.money("amount", "currency"),
-                        // BDB H.4: an override / appeal is a NEW row naming the automated decline it supersedes; the
+                        // H.4: an override / appeal is a NEW row naming the automated decline it supersedes; the
                         // superseded decline is flagged (no longer binding), so a count can leave it out.
                         FieldSpec.dim("decisionId", FieldSpec.Type.STRING),
                         FieldSpec.dim("supersedesDecisionId", FieldSpec.Type.STRING),
@@ -394,7 +394,7 @@ final class ThemeMDatasets {
                         FieldSpec.dim("pinsNotStated", FieldSpec.Type.STRING),
                         FieldSpec.dim("decisionRecorded", FieldSpec.Type.STRING),
                         FieldSpec.dim("decisionId", FieldSpec.Type.STRING),
-                        // BDB H.4, per row by its automated decision: NOT_APPLICABLE when the row recorded none (a
+                        // H.4, per row by its automated decision: NOT_APPLICABLE when the row recorded none (a
                         // REFER, a SHADOW), "none", or the statuses of the reversals recorded, oldest first.
                         FieldSpec.dim("overrides", FieldSpec.Type.STRING),
                         FieldSpec.dim("appeals", FieldSpec.Type.STRING),
@@ -471,7 +471,7 @@ final class ThemeMDatasets {
     }
 
     /**
-     * BDB H.4: one kind of reversal of the row's automated decision, quoted from the owner's rows. {@code <kind>s} is
+     * H.4: one kind of reversal of the row's automated decision, quoted from the owner's rows. {@code <kind>s} is
      * NOT_APPLICABLE (the row recorded no automated decision), "none", or the statuses oldest first; the count is every
      * reversal recorded except ROUTE_FAILED (its route was refused, so the decline stands), null when not applicable;
      * the routed decision and request day are the latest counted reversal's.

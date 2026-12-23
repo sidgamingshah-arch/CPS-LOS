@@ -5,7 +5,7 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 
 /**
- * BDB H.5 — which automated decisions are sampled for QA. Deterministic and reproducible: never a random draw at
+ * H.5 — which automated decisions are sampled for QA. Deterministic and reproducible: never a random draw at
  * runtime. The decision's id is hashed ({@code SHA-256("helix.auto-decision.qa|" + id)}); its first 52 bits, read as
  * a fraction of 2^52, give a score in [0, 1) that is the same on every instance and every re-run. A decision is
  * sampled when its score is BELOW the pack's {@code qaSampleRate}: rate 0 samples nothing, rate 1 samples everything,

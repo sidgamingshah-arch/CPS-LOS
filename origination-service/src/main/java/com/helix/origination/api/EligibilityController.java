@@ -13,7 +13,7 @@ import org.springframework.web.bind.annotation.RestController;
 import java.util.Map;
 
 /**
- * BDB H.1 — the eligibility rule engine. Evaluate (append-only, deterministic), read (history + the
+ * H.1 — the eligibility rule engine. Evaluate (append-only, deterministic), read (history + the
  * current verdict), the routing verdict (read-only, nothing written) and a person's override of SOFT
  * exceptions. No X-Actor default: a missing actor is 400.
  */

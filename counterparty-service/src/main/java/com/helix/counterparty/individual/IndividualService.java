@@ -256,7 +256,7 @@ public class IndividualService {
         String country = r.issuingCountry() != null ? r.issuingCountry().strip().toUpperCase(Locale.ROOT)
                 : base == null ? null : base.getIssuingCountry();
         if (country == null || !COUNTRY.matcher(country).matches()) {
-            throw ApiException.badRequest("issuingCountry is an ISO 3166 alpha-2 code (two letters, e.g. BH)");
+            throw ApiException.badRequest("issuingCountry is an ISO 3166 alpha-2 code (two letters)");
         }
         if (type.issuingCountry() != null && !type.issuingCountry().equals(country)) {
             throw ApiException.badRequest("a " + type.label() + " is issued by " + type.issuingCountry() + ", not " + country);
@@ -281,7 +281,7 @@ public class IndividualService {
                 : base == null ? null : base.getNationality();
         if (nat != null && nat.isEmpty()) nat = null;
         if (nat != null && !COUNTRY.matcher(nat).matches()) {
-            throw ApiException.badRequest("nationality is an ISO 3166 alpha-2 code (two letters, e.g. BH)");
+            throw ApiException.badRequest("nationality is an ISO 3166 alpha-2 code (two letters)");
         }
         LocalDate dob = r.dateOfBirth() != null ? date(r.dateOfBirth(), "dateOfBirth")
                 : base == null ? null : parseStored(base.getDateOfBirth());

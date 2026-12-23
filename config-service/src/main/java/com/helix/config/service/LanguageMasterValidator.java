@@ -20,7 +20,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Theme O (BDB week 3, lane c): the payload gate for the languages the UI and customer notices are offered in. Refused
+ * Theme O (week 3, lane c): the payload gate for the languages the UI and customer notices are offered in. Refused
  * 400, naming the record, at maker submit and again at approval; a no-op for every other master type.
  *
  * <ul>

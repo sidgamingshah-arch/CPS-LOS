@@ -17,7 +17,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Theme O (BDB week 4, lane c): the governed clause text of customer-facing documents and the document-language opt-in.
+ * Theme O (week 4, lane c): the governed clause text of customer-facing documents and the document-language opt-in.
  * Absent-only, like {@link MasterSeeder}; runs after {@link LanguageSeeder} (the LANGUAGE records it validates against).
  *
  * <ul>
