@@ -42,7 +42,9 @@ a term.
 | `5ae635b` | npm script for the stack-free suite; AI-BOM regenerated |
 | `e930653` | Review fixes, source (section 5) |
 | `298e576`, `75feea4` | Review fixes, tests (section 5) |
-| (this file's commit) | This hand-off |
+| `744c2c5` | This hand-off (first version) |
+| `5c19707` | The two regression reports cited in section 4 (`20261223T073419`, committed with `75feea4`, and `20261223T085154`) |
+| (this file's last commit) | This hand-off, final |
 
 ## 3. Migrations (both lines)
 
