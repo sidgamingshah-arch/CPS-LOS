@@ -221,6 +221,14 @@ public record CbsEndpointPolicy(String code, String endpoint, String host, List<
     }
 
     private static boolean isLoopback(String host) {
-        return host.equals("localhost") || host.equals("::1") || host.startsWith("127.");
+        if (host.equals("localhost") || host.equals("::1") || host.equals("[::1]")) return true;
+        // an IPv4 literal in 127.0.0.0/8 only: four decimal octets, each 0-255 (a name such as 127.x.example is not)
+        String[] o = host.split("\\.", -1);
+        if (o.length != 4 || !o[0].equals("127")) return false;
+        for (String part : o) {
+            if (part.isEmpty() || part.length() > 3 || !part.chars().allMatch(Character::isDigit)
+                    || Integer.parseInt(part) > 255) return false;
+        }
+        return true;
     }
 }

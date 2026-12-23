@@ -112,6 +112,7 @@ public class CbsDeliveryService {
     private final TransactionTemplate tx;
     private final int maxPerPass;
     private final int maxAnswerBytes;
+    private final int maxAckBytes;
     private final com.helix.common.ingest.IngestionGuard guard;
     private final CbsAckConnector ackConnector;
 
@@ -122,6 +123,7 @@ public class CbsDeliveryService {
                               ObjectProvider<LifecycleNoticeService> notices, PlatformTransactionManager txm,
                               @Value("${helix.portfolio.cbs-delivery.max-per-pass:20}") int maxPerPass,
                               @Value("${helix.portfolio.cbs-delivery.max-answer-bytes:262144}") int maxAnswerBytes,
+                              @Value("${helix.portfolio.cbs-delivery.max-ack-bytes:262144}") int maxAckBytes,
                               com.helix.common.ingest.IngestionGuard guard, CbsAckConnector ackConnector) {
         this.deliveries = deliveries;
         this.attempts = attempts;
@@ -138,6 +140,7 @@ public class CbsDeliveryService {
         this.tx = new TransactionTemplate(txm);
         this.maxPerPass = Math.max(1, maxPerPass);
         this.maxAnswerBytes = Math.max(1024, maxAnswerBytes);
+        this.maxAckBytes = Math.max(1024, maxAckBytes);
         this.guard = guard;
         this.ackConnector = ackConnector;
     }
@@ -600,6 +603,25 @@ public class CbsDeliveryService {
                     + "system's API client; '" + who + "' is not an API client");
         }
         if (rawBody == null || rawBody.length == 0) throw ApiException.badRequest("an acknowledgement envelope is required");
+        if (rawBody.length > maxAckBytes) {
+            throw new ApiException(org.springframework.http.HttpStatus.PAYLOAD_TOO_LARGE, "PAYLOAD_TOO_LARGE: a CBS "
+                    + "acknowledgement is at most " + maxAckBytes + " bytes; nothing of this one was kept or applied");
+        }
+        // the caller must be the acknowledging client of SOME ASYNC endpoint before anything is kept (the record it
+        // names is checked again once the envelope is read); an outage keeps and applies nothing
+        Map<String, CbsEndpointRegistry.Entry> reg;
+        try {
+            reg = registry.readStrict();
+        } catch (RuntimeException e) {
+            throw new ApiException(org.springframework.http.HttpStatus.BAD_GATEWAY, "The CBS_ENDPOINT records could "
+                    + "not be read, so the acknowledgement was not applied: " + UpstreamErrors.reason(e));
+        }
+        boolean acker = reg.values().stream().anyMatch(en -> en.policy() != null && en.policy().async()
+                && who.equals(en.policy().ackPrincipal()));
+        if (!acker) {
+            throw ApiException.forbiddenAutonomy("'" + who + "' is not the acknowledging client of any ASYNC CBS "
+                    + "endpoint; nothing of the acknowledgement was kept or applied");
+        }
         // evidence first: the bytes as sent, before anything of them is read; nothing of a quarantined one is applied
         StoredDocument ev = dms.storeAsService("CbsAcknowledgement", who,
                 "cbs-ack-" + sha256(rawBody).substring(0, 16) + ".json", "application/json", rawBody, PRINCIPAL);
@@ -645,14 +667,7 @@ public class CbsDeliveryService {
             throw ApiException.badRequest("the acknowledgement key CBS_ACK/<endpointCode>/<idempotencyKey> is "
                     + guardKey.length() + " characters; at most 200 are accepted");
         }
-        // the caller: the endpoint's own acknowledging client, and nobody else
-        Map<String, CbsEndpointRegistry.Entry> reg;
-        try {
-            reg = registry.readStrict();
-        } catch (RuntimeException e) {
-            throw new ApiException(org.springframework.http.HttpStatus.BAD_GATEWAY, "The CBS_ENDPOINT records could "
-                    + "not be read, so the acknowledgement was not applied: " + UpstreamErrors.reason(e));
-        }
+        // the caller: the named endpoint's own acknowledging client, and nobody else (the records read above)
         CbsEndpointRegistry.Entry entry = reg.get(ack.endpointCode());
         CbsEndpointPolicy policy = entry == null ? null : entry.policy();
         if (policy == null || !policy.async() || !who.equals(policy.ackPrincipal())) {

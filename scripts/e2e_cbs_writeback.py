@@ -304,6 +304,8 @@ def run(stack, stub, outside):
         ("bad-key", good, "record key"),
         ("BAD_SCHEME", payload("ftp://127.0.0.1/x", "127.0.0.1"), "https"),
         ("BAD_HTTP", payload("http://cbs.bank.example/x", "cbs.bank.example"), "https"),
+        ("BAD_HTTP127", payload("http://127.evil.example/x", "127.evil.example"), "https"),
+        ("BAD_HTTP127B", payload("http://127.0.0.1.evil.example/x", "127.0.0.1.evil.example"), "https"),
         ("BAD_USERINFO", payload("https://u:p@cbs.bank.example/x", "cbs.bank.example"), "user name"),
         ("BAD_QUERY", payload("https://cbs.bank.example/x?a=1", "cbs.bank.example"), "query"),
         ("BAD_FRAGMENT", payload("https://cbs.bank.example/x#f", "cbs.bank.example"), "fragment"),
@@ -338,7 +340,7 @@ def run(stack, stub, outside):
     check(f"3a every rule is refused 400 at submit, naming the problem ({len(bad_cases)} cases)", not fails,
           "; ".join(fails[:6]))
     st, r = H.call(cfg, "POST", "/api/masters/CBS_ENDPOINT/bulk",
-                   [{"recordKey": "BULK_OK", "payload": good}, {"recordKey": "BULK_BAD", "payload": bad_cases[6][1]}],
+                   [{"recordKey": "BULK_OK", "payload": good}, {"recordKey": "BULK_BAD", "payload": bad_cases[8][1]}],
                    actor=MAKER)
     check("3b a bulk upsert with one bad row is refused 400 as a whole", st == 400, f"{st} {r}")
     rec = must(*submit("SELF_APPROVED", good), "submit SELF_APPROVED")
@@ -615,6 +617,20 @@ def run(stack, stub, outside):
     for who in ("loan.ops", "system.cbs-acker", "apiclient.someone-else"):
         st, r = ack(ack_env("ACK-L1", lim_row), actor=who)
         check(f"12c an acknowledgement from {who} (not the endpoint's ackPrincipal) is 403", st == 403, f"{st} {r}")
+        st_l, kept = H.call(por, "GET", f"/api/documents?subjectType=CbsAcknowledgement&subjectRef={who}", actor=OPS)
+        check(f"12c ...and nothing of {who}'s acknowledgement was kept in the DMS", st_l == 200 and kept == [],
+              f"{st_l} {str(kept)[:200]}")
+    st_b, before_docs = H.call(por, "GET", f"/api/documents?subjectType=CbsAcknowledgement&subjectRef={ACKER}",
+                               actor=OPS)
+    big = ack_env("ACK-BIG", lim_row)
+    big["vendor"] = "x" * 300000
+    st, r = ack(big)
+    st_a, after_docs = H.call(por, "GET", f"/api/documents?subjectType=CbsAcknowledgement&subjectRef={ACKER}",
+                              actor=OPS)
+    check("12c an acknowledgement over the size bound is 413 PAYLOAD_TOO_LARGE and nothing of it is kept",
+          st == 413 and "PAYLOAD_TOO_LARGE" in str(r) and st_b == 200 and st_a == 200
+          and len(after_docs) == len(before_docs), f"{st} {str(r)[:200]} docs {len(before_docs or [])}"
+          f"->{len(after_docs or [])}")
     for label, body in (("an unknown payload key", ack_env("ACK-L1", lim_row, extra=1)),
                         ("a status other than ACK / NACK", ack_env("ACK-L1", lim_row, status="RECEIVED")),
                         ("no deliveryId", ack_env("ACK-L1", lim_row, deliveryId=_DROP)),
