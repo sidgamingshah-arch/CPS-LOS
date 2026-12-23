@@ -66,9 +66,12 @@ st, b = close(ref, fref, actor=None)
 S.check("no X-Actor -> 400", st == 400, (st, b))
 st, b = call("POST", f"{SV}/{ref}/facilities/{fref}/closure", {}, actor="loan.ops")
 S.check("no reason -> 400", st == 400, (st, b))
-st, b = close(ref, fref, reason="RESTRUCTURED")
-S.check("a reason not built (RESTRUCTURED) -> 400 CLOSURE_REASON_NOT_BUILT",
+st, b = close(ref, fref, reason="MERGED")
+S.check("an unknown reason (MERGED) -> 400 CLOSURE_REASON_NOT_BUILT",
         st == 400 and "CLOSURE_REASON_NOT_BUILT" in msg(b), (st, b))
+st, b = close(ref, fref, reason="RESTRUCTURED")
+S.check("RESTRUCTURED with no restructure link -> 409 RESTRUCTURE_LINK_REQUIRED",
+        st == 409 and "RESTRUCTURE_LINK_REQUIRED" in msg(b), (st, b))
 st, b = close(ref, fref, reason="SETTLED")
 S.check("SETTLED without an approved settlement amendment -> 409 SETTLEMENT_NOT_APPROVED",
         st == 409 and "SETTLEMENT_NOT_APPROVED" in msg(b), (st, b))

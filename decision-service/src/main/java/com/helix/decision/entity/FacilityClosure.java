@@ -47,6 +47,12 @@ public class FacilityClosure {
 
     private Long settlementAmendmentId;
 
+    /** Theme Q A5 (decision V99.8.274): the restructure link a RESTRUCTURED closure cites, and its restructuring deal. */
+    private Long restructureLinkId;
+
+    @Column(length = 60)
+    private String restructuringApplicationReference;
+
     @Column(length = 400)
     private String note;
 

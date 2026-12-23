@@ -69,7 +69,7 @@ A name shared by several classes (e.g. `risk.config`) is one override key for al
 | `origination.ocr-http` | 120 s — client default [code] | an OCR service reads every page of a scanned document before it answers |
 | `risk.autoscoring` | 180 s — `helix.autoscoring.read-timeout-seconds` (default) [seconds] | with a live model the Auto-scoring module makes one model call per qualitative question |
 
-## Clients (179 construction sites, 153 names)
+## Clients (180 construction sites, 154 names)
 
 Values are those applied when nothing overrides them (levels 2-5 above).
 
@@ -150,6 +150,7 @@ Values are those applied when nothing overrides them (levels 2-5 above).
 | `decision.risk` | decision-service | `com/helix/decision/client/UpstreamClient.java` | JDK | 5 s — service default [`helix.http.*`: Duration, bare number = ms] | 30 s — service default [`helix.http.*`: Duration, bare number = ms] |
 | `decision.servicing-config` | decision-service | `com/helix/decision/client/ServicingClient.java` | JDK | 5 s — service default [`helix.http.*`: Duration, bare number = ms] | 30 s — service default [`helix.http.*`: Duration, bare number = ms] |
 | `decision.servicing-limit` | decision-service | `com/helix/decision/client/ServicingClient.java` | JDK | 5 s — service default [`helix.http.*`: Duration, bare number = ms] | 30 s — service default [`helix.http.*`: Duration, bare number = ms] |
+| `decision.servicing-origination` | decision-service | `com/helix/decision/client/ServicingClient.java` | JDK | 5 s — service default [`helix.http.*`: Duration, bare number = ms] | 30 s — service default [`helix.http.*`: Duration, bare number = ms] |
 | `decision.workflow` | decision-service | `com/helix/decision/client/ApprovalGateClient.java` | JDK | 5 s — service default [`helix.http.*`: Duration, bare number = ms] | 30 s — service default [`helix.http.*`: Duration, bare number = ms] |
 | `common.actor-directory` | helix-common | `com/helix/common/rbac/ActorDirectory.java` | URL_CONNECTION | 2 s — `helix.rbac.connect-timeout-ms` (default) [milliseconds] | 3 s — `helix.rbac.read-timeout-ms` (default) [milliseconds] |
 | `common.ai-governance-client` | helix-common | `com/helix/common/governance/AiGovernanceClient.java` | JDK | 5 s — service default [`helix.http.*`: Duration, bare number = ms] | 30 s — service default [`helix.http.*`: Duration, bare number = ms] |

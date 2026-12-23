@@ -58,8 +58,10 @@ public class FacilityClosureService {
     public static final String REQUESTED = "REQUESTED";
     public static final String APPROVED = "APPROVED";
     public static final String REJECTED = "REJECTED";
-    /** The reasons built: REPAID (A2) and SETTLED (A3). RESTRUCTURED joins as its tier lands. */
-    public static final Set<String> REASONS_BUILT = Set.of("REPAID", "SETTLED");
+    /** The reasons built: REPAID (A2), SETTLED (A3) and RESTRUCTURED (A5). */
+    public static final Set<String> REASONS_BUILT = Set.of("REPAID", "SETTLED", "RESTRUCTURED");
+    /** The statuses of a decided restructuring deal (its facility of record exists). */
+    public static final Set<String> RESTRUCTURE_DECIDED = Set.of("APPROVED", "CONDITIONALLY_APPROVED", "DISBURSED");
 
     private static final Set<String> CAD_OPEN = Set.of("PENDING", "SUBMITTED", "NON_COMPLIED");
     private static final Set<String> MER_OPEN = Set.of("OPEN", "SUBMITTED", "OVERDUE", "ESCALATED");
@@ -85,6 +87,9 @@ public class FacilityClosureService {
     /** Theme Q A3: the LIFECYCLE_SETTLED notice of an approved REPAID / SETTLED closure (recorded in the act). */
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private LifecycleNotices notices;
+    /** Theme Q A5: the restructuring deal's status, read strictly (an outage is 502). */
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.helix.decision.client.UpstreamClient upstream;
 
     public FacilityClosureService(FacilityClosureRepository closures, ServicingInputs inputs, ServicingLedger ledger,
                                   ServicingClient client, CadCaseRepository cadCases, ChecklistItemRepository checklist,
@@ -133,7 +138,9 @@ public class FacilityClosureService {
 
     public Map<String, Object> readiness(String ref, String facilityRef) {
         ServicingInputs.FacilityOfRecord f = inputs.facility(ref, facilityRef);
-        List<Check> checks = checks(ref, facilityRef, f);
+        ServicingClient.RestructureLinkDto link = client.restructureLinkClosing(ref, facilityRef);
+        // A facility a restructure takes out is ready when it can close as RESTRUCTURED; any other as REPAID.
+        List<Check> checks = checks(ref, facilityRef, f, link == null ? null : "RESTRUCTURED", link);
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("applicationReference", ref);
         out.put("facilityRef", facilityRef);
@@ -141,6 +148,9 @@ public class FacilityClosureService {
         out.put("ready", checks.stream().noneMatch(Check::blocking));
         out.put("blockers", checks.stream().filter(Check::blocking).map(Check::code).toList());
         out.put("checks", checks.stream().map(Check::view).toList());
+        out.put("closesAs", link == null ? "REPAID" : "RESTRUCTURED");
+        out.put("restructureLink", link == null ? null : Map.of("id", link.id(), "applicationReference",
+                link.applicationReference(), "facilityRef", link.facilityRef()));
         out.put("interestReceivable", "NOT_STATED");
         out.put("interestReceivableNote", "Helix holds no interest receivable; the core-banking system states it");
         FacilityClosure open = closures.openOf(ref, facilityRef).orElse(null);
@@ -148,8 +158,12 @@ public class FacilityClosureService {
         return out;
     }
 
-    /** Every check, read now. The limit node is read STRICTLY (404 → 409 LIMIT_NODE_NOT_FOUND, outage 502). */
-    private List<Check> checks(String ref, String fac, ServicingInputs.FacilityOfRecord f) {
+    /**
+     * Every check, read now. The limit node is read STRICTLY (404 → 409 LIMIT_NODE_NOT_FOUND, outage 502), and so are the
+     * restructure link and the restructuring deal's status (A5). {@code reason} is the closure asked for (null: none).
+     */
+    private List<Check> checks(String ref, String fac, ServicingInputs.FacilityOfRecord f, String reason,
+                               ServicingClient.RestructureLinkDto link) {
         List<Check> out = new ArrayList<>();
         ServicingLedger.State l = ledger.read(ref, fac);
         String ccy = f.currency();
@@ -223,7 +237,33 @@ public class FacilityClosureService {
         out.add(new Check("COLLECTIONS_OPEN", "Collections case open", cc != null,
                 cc == null ? "none" : "case #" + cc.getId() + " (" + cc.getStatus() + ")",
                 "decision-service collections"));
+
+        // Theme Q A5: a facility a restructure takes out closes only as RESTRUCTURED, once that deal is decided.
+        String linkSource = "origination-service GET /api/restructure-links/closing";
+        if (link == null) {
+            out.add(new Check("RESTRUCTURE_LINKED", "Taken out by a restructure", false, "none", linkSource));
+        } else {
+            out.add(new Check("RESTRUCTURE_LINKED", "Taken out by a restructure", !"RESTRUCTURED".equals(reason),
+                    "taken out by facility " + link.facilityRef() + " on " + link.applicationReference() + " (link #"
+                            + link.id() + "); it closes only as RESTRUCTURED", linkSource));
+            String status = upstream.applicationStrict(link.applicationReference()).status();
+            out.add(new Check("RESTRUCTURE_NOT_DECIDED", "Restructuring deal decided",
+                    !RESTRUCTURE_DECIDED.contains(status), link.applicationReference() + " is " + status,
+                    "origination-service GET /api/applications/" + link.applicationReference()));
+        }
         return out;
+    }
+
+    /** A RESTRUCTURED closure needs an ACTIVE link taking the facility out (409 RESTRUCTURE_LINK_REQUIRED). */
+    private static void requireLink(ServicingClient.RestructureLinkDto link, String ref, String fac, Long cited) {
+        if (link == null) {
+            throw ApiException.conflict("RESTRUCTURE_LINK_REQUIRED: no ACTIVE restructure link takes out facility " + fac
+                    + " on " + ref + "; a RESTRUCTURED closure cites the restructuring facility's link");
+        }
+        if (cited != null && !cited.equals(link.id())) {
+            throw ApiException.conflict("RESTRUCTURE_LINK_REQUIRED: the closure cited restructure link #" + cited
+                    + ", but the ACTIVE link taking out " + fac + " is #" + link.id() + "; reject it and request again");
+        }
     }
 
     private static void refuseBlockers(List<Check> checks, String fac, String act) {
@@ -252,8 +292,10 @@ public class FacilityClosureService {
             throw ApiException.badRequest("settlementAmendmentId applies to a SETTLED closure only");
         }
         if ("SETTLED".equals(reason)) requireSettlementApproved(ref, fac, req.settlementAmendmentId());
+        ServicingClient.RestructureLinkDto link = client.restructureLinkClosing(ref, fac);
+        if ("RESTRUCTURED".equals(reason)) requireLink(link, ref, fac, null);
         ServicingInputs.FacilityOfRecord f = inputs.facility(ref, fac);
-        List<Check> checks = checks(ref, fac, f);
+        List<Check> checks = checks(ref, fac, f, reason, link);
         refuseBlockers(checks, fac, "closed");
         String note = req.note() == null || req.note().isBlank() ? null : req.note().strip();
         return tx.execute(st -> {
@@ -273,6 +315,10 @@ public class FacilityClosureService {
             if ("SETTLED".equals(reason)) {
                 requireSettlementApproved(ref, fac, req.settlementAmendmentId());
                 c.setSettlementAmendmentId(req.settlementAmendmentId());
+            }
+            if ("RESTRUCTURED".equals(reason)) {
+                c.setRestructureLinkId(link.id());
+                c.setRestructuringApplicationReference(link.applicationReference());
             }
             c.setStatus(REQUESTED);
             c.setNote(note);
@@ -335,7 +381,9 @@ public class FacilityClosureService {
         // 1. Every check fresh, outside the transaction. A retry after a cancelled limit reads the line CLOSED with
         // nothing outstanding, which passes; the door below then answers the same cancellation.
         ServicingInputs.FacilityOfRecord f = inputs.facility(ref, fac);
-        List<Check> checks = checks(ref, fac, f);
+        ServicingClient.RestructureLinkDto link = client.restructureLinkClosing(ref, fac);
+        if ("RESTRUCTURED".equals(c.getReason())) requireLink(link, ref, fac, c.getRestructureLinkId());
+        List<Check> checks = checks(ref, fac, f, c.getReason(), link);
         refuseBlockers(checks, fac, "closed");
         if ("SETTLED".equals(c.getReason())) requireSettlementApproved(ref, fac, c.getSettlementAmendmentId());
         // 2. The limit, through limit-service's SERVICE-only door, naming both persons (idempotent on the closure ref).
@@ -477,6 +525,8 @@ public class FacilityClosureService {
         v.put("reason", c.getReason());
         v.put("status", c.getStatus());
         v.put("settlementAmendmentId", c.getSettlementAmendmentId());
+        v.put("restructureLinkId", c.getRestructureLinkId());
+        v.put("restructuringApplicationReference", c.getRestructuringApplicationReference());
         v.put("note", c.getNote());
         v.put("currency", c.getCurrency());
         v.put("requestedBy", c.getRequestedBy());

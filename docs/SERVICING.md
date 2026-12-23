@@ -8,8 +8,8 @@ rating, capital, pricing and exposure / ECL are untouched, and origination's fac
 POSTPONEMENT's approved tenor.
 
 Built this week: tiers **A1** (engine, policy, schedule of record, simulator), **A2** (limit cancel, facility closure
-REPAID), **A3** (settlement quote, SETTLEMENT amendment, closure SETTLED) and **A4** (DEFERRAL, POSTPONEMENT). Not
-built: A5 restructure linkage (see *Gaps*).
+REPAID), **A3** (settlement quote, SETTLEMENT amendment, closure SETTLED), **A4** (DEFERRAL, POSTPONEMENT) and **A5**
+(restructure linkage, closure RESTRUCTURED; its UI is the closure fold only — see *Gaps*).
 
 ## The policy — `SERVICING_POLICY/DEFAULT`
 
@@ -138,7 +138,8 @@ built: A5 restructure linkage (see *Gaps*).
   - `{reason: SETTLED, settlementAmendmentId}` needs an APPROVED SETTLEMENT amendment of this facility (409
     `SETTLEMENT_NOT_APPROVED`, checked at request, inside the transaction and again at approval);
     `settlementAmendmentId` on any other reason is 400;
-  - RESTRUCTURED is 400 `CLOSURE_REASON_NOT_BUILT`.
+  - `RESTRUCTURED` needs an ACTIVE restructure link taking the facility out (409 `RESTRUCTURE_LINK_REQUIRED`); any
+    other reason is 400 `CLOSURE_REASON_NOT_BUILT`.
 - **Approve** `POST /decision/api/servicing/closures/{id}/approve` (`facility-closure-approve`: CAD_HEAD /
   CREDIT_ADMIN / CREDIT_HEAD, not the requester). Approve and reject of one facility's closure run under a
   `ClusterLock` (`decision.facility-closure-decide/<ref>/<fac>`), because the limit cancellation is irreversible and
@@ -225,11 +226,41 @@ a person); `GET` the same path lists them. Approve / reject are the existing `/d
   - an ORIGINAL draft proposed before a version became the schedule of record can no longer be confirmed (409
     `SCHEDULE_MOVED`), so a re-cut is never silently undone.
 
+## Restructure linkage (origination V106.270, decision V99.8.274)
+
+A restructure is a take-out by a new, separately decided deal. Nothing is transferred: the old facility's balance is
+repaid by an ordinary repayment, and the old facility closes only on the new deal's decision.
+
+- **Link** `POST /origination/api/applications/{ref}/facilities/{fac}/restructure-links {closesApplicationReference,
+  closesFacilityRef, reason}` (`restructure-link`: RM, CREDIT_OPS; a person; X-Actor and reason 400). An unknown facility
+  on either side is 404. 409 refusals: `RESTRUCTURE_SELF` (a facility of the deal itself),
+  `RESTRUCTURE_COUNTERPARTY_MISMATCH`, `RESTRUCTURE_SOURCE_NOT_SANCTIONED` (the facility taken out is not on an
+  APPROVED / CONDITIONALLY_APPROVED / DISBURSED deal), `STRUCTURE_LOCKED` (the restructuring deal is past PRICING, by
+  origination's own structure lock) and `RESTRUCTURE_ALREADY_LINKED`. `KeyedLock("restructure-link",
+  "<closesRef>/<closesFacility>")` first; `ux_restructure_link_active` on both lines.
+- **Withdraw** `POST /origination/api/restructure-links/{id}/withdraw {reason}`: the restructuring deal's structure must
+  be open; only an ACTIVE link.
+- **Reads** `GET /origination/api/applications/{ref}/restructure-links` (links on either side) and
+  `GET /origination/api/restructure-links/closing?applicationReference=&facilityRef=` (the ACTIVE link, or 404).
+- **Closure.** decision-service reads the link strictly (404 = none; an outage 502). A facility with an ACTIVE link:
+  - closes only as RESTRUCTURED (REPAID / SETTLED: the readiness check `RESTRUCTURE_LINKED` blocks);
+  - only once the restructuring deal is APPROVED / CONDITIONALLY_APPROVED / DISBURSED (`RESTRUCTURE_NOT_DECIDED`
+    naming its status, read strictly through `applicationStrict`);
+  - and with every other check passing, outstanding 0 included.
+  The closure stores `restructureLinkId` and `restructuringApplicationReference`; approval re-reads the link and refuses
+  a different or withdrawn one (409 `RESTRUCTURE_LINK_REQUIRED`). Readiness states `closesAs` (REPAID / RESTRUCTURED)
+  and the link. A RESTRUCTURED closure records no `LIFECYCLE_SETTLED` notice.
+
 ## Gaps (cut this week, written follow-ups)
 
 - **Quote expiry** is asserted only by its rule (valid to the end of its settlement date); no suite drives the clock.
 - **Capitalised interest and floating rates.** A DEFERRAL keeps the original principal plan (it does not re-level an
   EMI) and never capitalises interest; a floating schedule is not re-cut on a rate reset.
-- **A5.** Restructure linkage (origination V106.270, closure RESTRUCTURED).
+- **A5's link UI.** Creating and withdrawing a link has no screen yet (API only); the Servicing card shows the link and
+  offers *Request closure (restructured)*. Follow-up: a *Restructure* fold on the new deal's facility (pick the
+  counterparty's sanctioned facility; `POST …/restructure-links`; withdraw), with `servicing_ui` assertions.
+- **A declined restructure.** Its link cannot be withdrawn (the declined deal's structure is locked), so the facility it
+  named cannot close as REPAID either. Open question: should a link to a DECLINED / WITHDRAWN deal lapse, or be
+  withdrawable by a person?
 - **Interchangeable lines.** A line in an interchangeable group cannot be cancelled (`LIMIT_CANCEL_INTERCHANGEABLE`).
 - **Pre-existing, reported only.** `resyncFacility` rolls a native-currency delta into the parent's `sanctionedAmount`.

@@ -33,11 +33,39 @@ public class ServicingClient {
 
     private final RestClient config;
     private final RestClient limits;
+    private final RestClient origination;
 
     public ServicingClient(@Value("${helix.config-service.base-url}") String configUrl,
-                           @Value("${helix.limit-service.base-url}") String limitUrl) {
+                           @Value("${helix.limit-service.base-url}") String limitUrl,
+                           @Value("${helix.origination-service.base-url}") String originationUrl) {
         this.config = HelixRestClients.build("decision.servicing-config", configUrl);
         this.limits = HelixRestClients.build("decision.servicing-limit", limitUrl);
+        this.origination = HelixRestClients.build("decision.servicing-origination", originationUrl);
+    }
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record RestructureLinkDto(Long id, String applicationReference, String facilityRef,
+                                     String closesApplicationReference, String closesFacilityRef, String status) {
+    }
+
+    /**
+     * Theme Q A5: the ACTIVE restructure link taking out (applicationRef, facilityRef), read STRICTLY from origination:
+     * none (404) is {@code null}; an outage or any other refusal is 502, never "no link".
+     */
+    public RestructureLinkDto restructureLinkClosing(String applicationRef, String facilityRef) {
+        try {
+            return origination.get().uri(u -> u.path("/api/restructure-links/closing")
+                            .queryParam("applicationReference", applicationRef)
+                            .queryParam("facilityRef", facilityRef).build())
+                    .retrieve().body(RestructureLinkDto.class);
+        } catch (RestClientResponseException e) {
+            if (e.getStatusCode().value() == 404) return null;
+            throw new ApiException(HttpStatus.BAD_GATEWAY, "origination-service could not answer the restructure link"
+                    + " of " + facilityRef + ": " + UpstreamErrors.reason("origination-service", e));
+        } catch (Exception e) {
+            throw new ApiException(HttpStatus.BAD_GATEWAY, "origination-service unavailable for the restructure link of "
+                    + facilityRef + ": " + UpstreamErrors.reason("origination-service", e));
+        }
     }
 
     @JsonIgnoreProperties(ignoreUnknown = true)

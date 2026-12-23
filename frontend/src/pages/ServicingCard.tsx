@@ -197,12 +197,15 @@ function FacilityClosurePanel({ reference, fac, reload }: { reference: string; f
   const aq = useAsync<any[]>(() => servicing.servicingAmendments(reference, fref), [reference, fref]);
   const settlement = (aq.data ?? []).find((a) => a.amendmentType === "SETTLEMENT" && a.status === "APPROVED");
 
-  const request = (reason: "REPAID" | "SETTLED") => act.run((v) => servicing.requestClosure(reference, fref, {
+  const restructured = rq.data?.closesAs === "RESTRUCTURED";
+  const link = rq.data?.restructureLink;
+  const request = (reason: "REPAID" | "SETTLED" | "RESTRUCTURED") => act.run((v) => servicing.requestClosure(reference, fref, {
     reason, note: String(v?.note ?? "").trim() || undefined,
     ...(reason === "SETTLED" ? { settlementAmendmentId: settlement?.id } : {}),
   } as any, actor), {
     confirm: {
       title: reason === "SETTLED" ? `Request the closure of ${fref} (settled under amendment #${settlement?.id})`
+        : reason === "RESTRUCTURED" ? `Request the closure of ${fref} (restructured by ${link?.facilityRef} on ${link?.applicationReference})`
         : `Request the closure of ${fref} (repaid)`,
       body: "Every readiness check is read again by the server. Another person approves; the approval cancels the facility's limit.",
       confirmLabel: "Request closure",
@@ -244,15 +247,22 @@ function FacilityClosurePanel({ reference, fac, reload }: { reference: string; f
               { key: "source", header: "Source" },
             ] as Col<any>[]} />
         )}
+        {link && <Notice kind="info">Taken out by facility {link.facilityRef} on {link.applicationReference} (restructure link #{link.id}): it closes only as restructured, once that deal is decided and this facility is repaid.</Notice>}
         {rq.data && <p className="muted">Interest receivable: Not stated — Helix holds no interest receivable; the core-banking system states it.</p>}
         <div className="row">
-          {!closed && !open && (
+          {!closed && !open && restructured && (
+            <GateButton allowed={ready} busy={act.busy} onClick={() => request("RESTRUCTURED")}
+              reason={ready ? null : `Blocked: ${(rq.data?.blockers ?? []).join(", ") || "readiness not read"}`}>
+              Request closure (restructured)
+            </GateButton>
+          )}
+          {!closed && !open && !restructured && (
             <GateButton allowed={ready} busy={act.busy} onClick={() => request("REPAID")}
               reason={ready ? null : `Blocked: ${(rq.data?.blockers ?? []).join(", ") || "readiness not read"}`}>
               Request closure (repaid)
             </GateButton>
           )}
-          {!closed && !open && settlement && (
+          {!closed && !open && settlement && !restructured && (
             <GateButton allowed={ready} busy={act.busy} onClick={() => request("SETTLED")}
               reason={ready ? null : `Blocked: ${(rq.data?.blockers ?? []).join(", ") || "readiness not read"}`}>
               Request closure (settled)
