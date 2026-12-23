@@ -241,8 +241,34 @@ S8_VIA_SERVICE_VALUE = r'"[a-z0-9-]+\.\$\{var\.region\}\.amazonaws\.com"'
 
 # ============================================================ the HCL reader
 
+# Go's unicode.IsSpace set (what HCL's bytes.TrimSpace strips from a heredoc's closing-marker line).
+GO_SPACE = "\t\n\v\f\r \x85\xa0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a" \
+           "\u2028\u2029\u202f\u205f\u3000"
+# L1: the characters on which HCL and a line-oriented reader can split a file differently. HCL ends a line (and a `#`
+# comment) only at LF or CRLF, so a lone CR hides the rest of its "line" from Terraform; VT / FF / a non-ASCII space
+# after a heredoc marker end the heredoc for HCL. A .tf file holds TAB, LF and CRLF only, and no other control
+# character (C0, DEL, C1) or non-ASCII whitespace anywhere, comments and strings included.
+REFUSED_CHARS = re.compile(r"\r(?!\n)|[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]|[^\S\t\n\r ]")
+
+
 class HclError(Exception):
     pass
+
+
+def refused_chars(raw):
+    """Every refused character of a .tf file read with newline='' (as Terraform reads it), [(index, char)]."""
+    return [(m.start(), m.group(0)) for m in REFUSED_CHARS.finditer(raw)]
+
+
+def tf_source(raw):
+    """The text the reader parses: CRLF is one newline, as it is for HCL (a lone CR stays a CR: inside a `#` comment
+    it does not end the comment, for HCL or for this reader)."""
+    return raw.replace("\r\n", "\n")
+
+
+def read_tf(path):
+    with open(path, encoding="utf-8", newline="") as fh:
+        return fh.read()
 
 
 class Attr:
@@ -319,14 +345,21 @@ class Scanner:
         self.err("unterminated string")
 
     def heredoc(self):
-        m = re.compile(r"<<-?([A-Za-z_][A-Za-z0-9_]*)[ \t]*\n").match(self.t, self.i)
+        """A heredoc from `<<`: it ends, as HCL ends it, on the first line that is the marker once the Go whitespace set
+        is trimmed from both ends (so `EOT<VT>` ends it too; L1 refuses the VT itself)."""
+        m = re.compile(r"<<-?([A-Za-z_][A-Za-z0-9_-]*)[ \t]*\n").match(self.t, self.i)
         if not m:
             self.err("malformed heredoc")
-        marker = m.group(1)
-        end = re.compile(r"^[ \t]*" + re.escape(marker) + r"[ \t]*$", re.M).search(self.t, m.end())
-        if not end:
-            self.err(f"unterminated heredoc {marker}")
-        self.i = end.end()
+        marker, j = m.group(1), m.end()
+        while True:
+            k = self.t.find("\n", j)
+            line = self.t[j:] if k < 0 else self.t[j:k]
+            if line.strip(GO_SPACE) == marker:
+                self.i = j + len(line)
+                return
+            if k < 0:
+                self.err(f"unterminated heredoc {marker}")
+            j = k + 1
 
     def expr_until(self, closer):
         """Consume an expression up to `closer` at depth 0 (not consumed). closer '\n' ends at a newline."""
@@ -659,6 +692,7 @@ class Tree:
         self.findings = []
         self.cat = None
         self.tf = {}          # file -> Block
+        self.text = {}        # file -> the text parsed (read with newline='', CRLF as one newline)
         self.res = {}         # type -> [(name, Block)]
         self.data = {}
         self.vars = {}
@@ -701,10 +735,26 @@ class Tree:
                                    "blocks this lint checks would not be the ones applied)")
             elif name.endswith(".tf") and os.path.isfile(p):
                 try:
-                    top = parse_hcl(open(p, encoding="utf-8").read(), self.rel(p))
+                    raw = read_tf(p)
+                except UnicodeDecodeError as e:
+                    self.f("L1", p, 1, f"{name}: not UTF-8 ({e.reason} at byte {e.start}): unreadable")
+                    continue
+                bad = refused_chars(raw)
+                if bad:
+                    i, c = bad[0]
+                    kinds = sorted({"lone CR" if ch == "\r" else f"U+{ord(ch):04X}" for _, ch in bad})
+                    self.f("L1", p, raw.count("\n", 0, i) + 1,
+                           f"{name}: {len(bad)} refused character(s) ({', '.join(kinds)}; the first at this line): a .tf "
+                           "file holds TAB, LF and CRLF only, no other control character and no non-ASCII whitespace "
+                           "(HCL ends a line, and a # comment, only at LF or CRLF, and trims VT / FF / Unicode spaces "
+                           "from a heredoc's closing line, so this reader and Terraform could read different blocks)")
+                text = tf_source(raw)
+                try:
+                    top = parse_hcl(text, self.rel(p))
                 except HclError as e:
                     self.f("L1", p, 1, str(e))
                     continue
+                self.text[name] = text
                 self.tf[name] = top
                 for b in top.blocks:
                     key = (b.type, tuple(b.labels)) if b.type in ("resource", "data", "variable", "output",
@@ -774,10 +824,8 @@ class Tree:
 
 
 def all_text(tree):
-    out = {}
-    for name in tree.tf:
-        out[name] = open(os.path.join(tree.deploy, name), encoding="utf-8").read()
-    return out
+    """Each parsed .tf file's text, exactly as the reader parsed it (newline='', CRLF one newline)."""
+    return {name: tree.text[name] for name in tree.tf}
 
 
 # ============================================================ catalogue checks
@@ -1900,6 +1948,13 @@ def check_template(t, compose, start_period):
             t.f("R1", f"deploy/aws/{name}", line_of(text, m.start()), f"{m.group(1)}: no cross-region copy")
 
     # ---------------- L1
+    # No `count`: the template uses none, and `count = 0` keeps a checked block in the text while Terraform creates no
+    # instance of it (a for_each is pinned per block above, under its criterion).
+    for b in t.top:
+        if b.type in ("resource", "data") and "count" in b.attrs:
+            a = b.attrs["count"]
+            t.f("L1", a.file, a.line, f"{b.type} {'.'.join(b.labels)}: no count (the template uses none; count = 0 "
+                                      "would keep this checked block in the text while Terraform creates nothing)")
     for rt, lst in t.res.items():
         if rt not in KNOWN_RESOURCES | R1_TYPES | N2_TYPES | REFUSED_TYPES:
             for n, b in lst:
@@ -1930,10 +1985,10 @@ def lint(root):
 def _sub(path, old, new, count=1):
     def f(root):
         p = os.path.join(root, path)
-        s = open(p, encoding="utf-8").read()
+        s = open(p, encoding="utf-8", newline="").read()
         if old not in s:
             raise AssertionError(f"selftest plant: {old!r} not in {path}")
-        open(p, "w", encoding="utf-8").write(s.replace(old, new, count))
+        open(p, "w", encoding="utf-8", newline="").write(s.replace(old, new, count))
     return f
 
 
@@ -1942,13 +1997,13 @@ def _cat(mut):
         p = os.path.join(root, "deploy", "aws", "services.json")
         d = json.load(open(p, encoding="utf-8"))
         mut(d["services"])
-        json.dump(d, open(p, "w", encoding="utf-8"), indent=2)
+        json.dump(d, open(p, "w", encoding="utf-8", newline=""), indent=2)
     return f
 
 
 def _add(path, text):
     def f(root):
-        with open(os.path.join(root, path), "a", encoding="utf-8") as fh:
+        with open(os.path.join(root, path), "a", encoding="utf-8", newline="") as fh:
             fh.write(text)
     return f
 
@@ -1958,7 +2013,7 @@ def _write(*files):
     def f(root):
         for path, text in files:
             os.makedirs(os.path.dirname(os.path.join(root, path)), exist_ok=True)
-            with open(os.path.join(root, path), "w", encoding="utf-8") as fh:
+            with open(os.path.join(root, path), "w", encoding="utf-8", newline="") as fh:
                 fh.write(text)
     return f
 
@@ -1966,11 +2021,11 @@ def _write(*files):
 def _resub(path, pattern, repl):
     def f(root):
         p = os.path.join(root, path)
-        s = open(p, encoding="utf-8").read()
+        s = open(p, encoding="utf-8", newline="").read()
         s2, n = re.subn(pattern, repl, s, count=1, flags=re.S)
         if n != 1:
             raise AssertionError(f"selftest plant: {pattern!r} not in {path}")
-        open(p, "w", encoding="utf-8").write(s2)
+        open(p, "w", encoding="utf-8", newline="").write(s2)
     return f
 
 
@@ -1986,13 +2041,34 @@ def _move(src, pattern, dst):
     """Cut the block `pattern` matches out of src and write it, alone, to dst (both under deploy/aws)."""
     def f(root):
         p = os.path.join(root, "deploy", "aws", src)
-        s = open(p, encoding="utf-8").read()
+        s = open(p, encoding="utf-8", newline="").read()
         m = re.search(pattern, s, re.S)
         if not m:
             raise AssertionError(f"selftest plant: {pattern!r} not in {src}")
-        open(p, "w", encoding="utf-8").write(s[:m.start()] + s[m.end():])
-        with open(os.path.join(root, "deploy", "aws", dst), "w", encoding="utf-8") as fh:
+        open(p, "w", encoding="utf-8", newline="").write(s[:m.start()] + s[m.end():])
+        with open(os.path.join(root, "deploy", "aws", dst), "w", encoding="utf-8", newline="") as fh:
             fh.write(m.group(0))
+    return f
+
+
+def _cr_hide(path, head):
+    """Write the top-level block starting `head` on CR-separated lines behind a `#` comment: HCL ends the comment only
+    at LF or CRLF, so Terraform reads the whole block as that one comment."""
+    def f(root):
+        p = os.path.join(root, path)
+        s = open(p, encoding="utf-8", newline="").read()
+        i = s.index(head)
+        j = s.index("\n}\n", i) + 2
+        open(p, "w", encoding="utf-8", newline="").write(s[:i] + "# (the block below)\r" + s[i:j].replace("\n", "\r")
+                                                         + s[j:])
+    return f
+
+
+def _crlf(path):
+    def f(root):
+        p = os.path.join(root, path)
+        s = open(p, encoding="utf-8", newline="").read()
+        open(p, "w", encoding="utf-8", newline="").write(s.replace("\n", "\r\n"))
     return f
 
 
@@ -2301,6 +2377,25 @@ EXTRA_PLANTS = [
     ("L1", "a checked block moved to a dot-prefixed file Terraform ignores",
      _move("efs.tf", r'# Only that module.s task role may mount.*?\n  \}\)\n\}\n', ".efs-policy.tf")),
     ("L1", "an editor backup Terraform ignores", _write(("deploy/aws/s3.tf~", "# an editor's backup\n"))),
+    # Round 3 of the integration review (w4fx-f-3): every shape below gave 0 findings under the lint as it stood before
+    # the round (155adbff) and gives exactly its id now.
+    ("L1", "a checked block on CR-separated lines behind a comment (Terraform reads one comment)",
+     _cr_hide("deploy/aws/security.tf", 'resource "aws_vpc_security_group_ingress_rule" "rds" {')),
+    ("L1", "a vertical tab after a heredoc's closing marker (Terraform ends the heredoc there)",
+     _sub("deploy/aws/kms.tf", '  description             = "Helix data key (RDS, S3 document store, EFS, ECR, CloudWatch Logs)"\n',
+          "  description             = trimspace(<<M\nHelix data key\nM\v\n  )\n  tags = { note = <<N\nM\n  )\n"
+          "  tags = { note = <<N\nN\n  }\n")),
+    ("L1", "a form feed in a comment", _sub("deploy/aws/s3.tf", "# D4: the document store.", "# D4:\f the document store.")),
+    ("L1", "a no-break space in a comment", _sub("deploy/aws/s3.tf", "# D4: the document store.", "# D4:\u00a0the document store.")),
+    ("L1", "an escape character in a comment", _sub("deploy/aws/s3.tf", "# D4: the document store.", "# D4:\x1b the document store.")),
+    ("L1", "count = 0 on the bucket's public access block",
+     _sub("deploy/aws/s3.tf", 'resource "aws_s3_bucket_public_access_block" "dms" {\n',
+          'resource "aws_s3_bucket_public_access_block" "dms" {\n  count = 0\n\n')),
+    ("L1", "count = 0 on the bucket policy",
+     _sub("deploy/aws/s3.tf", 'resource "aws_s3_bucket_policy" "dms" {\n', 'resource "aws_s3_bucket_policy" "dms" {\n  count = 0\n\n')),
+    ("L1", "count = 0 on the WAF association",
+     _sub("deploy/aws/waf.tf", 'resource "aws_wafv2_web_acl_association" "alb" {\n',
+          'resource "aws_wafv2_web_acl_association" "alb" {\n  count        = 0\n')),
 ]
 
 # Shapes the lint must ACCEPT (zero findings): the bank's backend.tf and `terraform init`'s working files.
@@ -2311,6 +2406,7 @@ ACCEPTED_PLANTS = [
             ("deploy/aws/.terraform/providers/registry.terraform.io/hashicorp/aws/main.tf",
              'resource "aws_internet_gateway" "x" {}\n'),
             ("deploy/aws/.terraform.lock.hcl", '# This file is maintained automatically by "terraform init".\n'))),
+    ("CRLF line ends throughout a .tf file", _crlf("deploy/aws/ecs.tf")),
 ]
 
 
