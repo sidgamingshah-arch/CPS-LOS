@@ -211,10 +211,20 @@ public class SettlementQuoteService {
             arrears.add("the outstanding principal " + RepaymentScheduleEngine.round(l.outstanding(), minor).toPlainString()
                     + " is above the scheduled balance " + RepaymentScheduleEngine.round(balanceAfter, minor).toPlainString());
         }
-        if (l.confirmedInterest().compareTo(dueI) < 0) {
-            arrears.add("the confirmed interest " + RepaymentScheduleEngine.round(l.confirmedInterest(), minor)
-                    .toPlainString() + " is below the scheduled interest due " + RepaymentScheduleEngine.round(dueI, minor)
-                    .toPlainString());
+        // Like with like: the interest due is this schedule's, from its interestFrom, so only interest CONFIRMED on a
+        // repayment value-dated after interestFrom counts against it. Interest paid before the schedule of record, or
+        // under a superseded version, never masks an unpaid instalment.
+        BigDecimal paidI = BigDecimal.ZERO;
+        for (com.helix.decision.entity.Repayment r : l.repayments()) {
+            if ("CONFIRMED".equals(r.getStatus()) && r.getValueDate() != null
+                    && r.getValueDate().isAfter(s.getInterestFrom())) {
+                paidI = paidI.add(r.getInterestComponent() == null ? BigDecimal.ZERO : r.getInterestComponent());
+            }
+        }
+        if (paidI.compareTo(dueI) < 0) {
+            arrears.add("the interest confirmed since " + s.getInterestFrom() + " ("
+                    + RepaymentScheduleEngine.round(paidI, minor).toPlainString() + ") is below the scheduled interest due "
+                    + RepaymentScheduleEngine.round(dueI, minor).toPlainString());
         }
         if (!arrears.isEmpty()) {
             throw ApiException.conflict("SETTLEMENT_ARREARS_NOT_STATED: facility " + fac + " is behind schedule v"
@@ -304,6 +314,8 @@ public class SettlementQuoteService {
 
     public ResponseEntity<String> printPage(Long id, String actor) {
         ServicingScheduleService.requireActor(actor, "rendering a settlement quote");
+        // The print stamps audit.human, so only a person renders it (a SERVICE / AI principal is 403).
+        persons.requirePerson(actor, "rendering a settlement quote");
         SettlementQuote q = get(id);
         int minor = RepaymentScheduleEngine.minorUnits(q.getCurrency());
         Map<String, String> figures = new LinkedHashMap<>();
