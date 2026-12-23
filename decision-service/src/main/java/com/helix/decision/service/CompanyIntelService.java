@@ -374,12 +374,15 @@ public class CompanyIntelService {
             lit.put("statedInProfile", pending);
             lit.put("profileSource", prof.source());
             lit.put("newsSignals", litNews);
-            if (NOT_STATED.equals(registry.get("status"))) {
-                // as before: the section reads what the profile and the news feed state; the registry says why not
+            if (!READ.equals(registry.get("status"))) {
+                // The section reads what the profile and the news feed state whenever the registry holds no current
+                // record of its own (NOT_STATED, NO_RECORD or STALE): a registry answer never hides a profile-stated
+                // suit. The registry's own status stays on `registry`, its reason on `registryReason`.
                 lit.put("status", READ);
                 lit.put("source", prof.source());
-                lit.put("reason", "what the borrower profile and news feed state; the court registry is not stated: "
-                        + registry.get("reason"));
+                lit.put("reason", "what the borrower profile and news feed state; the court registry "
+                        + (NOT_STATED.equals(registry.get("status")) ? "is not stated" : "reads " + registry.get("status"))
+                        + ": " + registry.get("reason"));
             }
         }
         out.put("litigation", lit);

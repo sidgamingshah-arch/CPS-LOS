@@ -19,14 +19,28 @@ What is asserted:
   4. The seeded payload, re-submitted through the API (maker-checker), is accepted; maker = checker is refused.
   5. Enabled (maker-checker, restored in `finally`): C gains EXACTLY one RATIO_DATA_GAP signal (MEDIUM, INTERNAL) naming
      NET_LEVERAGE, every other signal unchanged; A is byte-identical (no gap signal).
-  6. Safety contract: rating, pricing, capital, decisions, limits, status and the booked exposure of both deals are
+  6. An ABSENT ratio and NO ratios at all, which the shared stack never produces (StandardRatios publishes every key over
+     every confirmed spread): a private portfolio-service (OS-assigned port, own data dir) reads origination through a
+     proxy that drops A's NET_LEVERAGE / DSCR keys and C's ratios and financial periods. Both deals booked there: A's
+     two checks are NOT_EVALUATED with observed null and the reason naming the absence, and raise no LEVERAGE_SPIKE /
+     DSCR_PRESSURE; C's say no ratios are stated. (Restoring `getOrDefault("DSCR", 99.0)` fails this case.)
+  7. Safety contract: rating, pricing, capital, decisions, limits, status and the booked exposure of both deals are
      byte-identical across every scan.
 
 Run:  python3 scripts/e2e_ews_data_gap.py
 """
+import json
 import os
 import re
+import shutil
+import signal
+import subprocess
 import sys
+import tempfile
+import threading
+import urllib.error
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _knowledge_harness as K  # noqa: E402
@@ -36,6 +50,9 @@ SUF = K.SUF
 PF = "/portfolio/api/portfolio"
 GAP = "RATIO_DATA_GAP"
 MAKER, CHECKER = "ews.gap.maker", "ews.gap.checker"
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ABSENT = "it is not in the deal's latest credit inputs"
+NO_RATIOS = "the deal's latest credit inputs state no ratios"
 ORIGINAL = {}
 
 
@@ -238,10 +255,126 @@ def body(_provider):
     rc2 = run(ref_c)
     check("restored to disabled, the gap signal is gone again", all(s["signalType"] != GAP for s in rc2["signals"]), "")
 
+    print("\n-- 6b. an ABSENT ratio, and no ratios at all (a private portfolio-service, credit inputs proxied) --")
+    absent_case(ref_a, ref_c)
+
     print("\n-- 7. nothing of record moved --")
     for ref in (ref_a, ref_c):
         check(f"{ref}: rating, pricing, capital, decisions, limits, status and the booked exposure are byte-identical",
               state(ref) == before[ref], "")
+
+
+def inputs_proxy(upstream, drop_keys_for, no_ratios_for):
+    """Forwards every request to origination-service. The credit-inputs answer of `drop_keys_for` loses its
+    NET_LEVERAGE and DSCR keys; that of `no_ratios_for` loses its ratios and financial periods altogether — the two
+    shapes the shared stack never produces (StandardRatios publishes every key over every confirmed spread)."""
+    class P(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def _do(self):
+            n = int(self.headers.get("Content-Length") or 0)
+            data = self.rfile.read(n) if n else None
+            req = urllib.request.Request(upstream + self.path, data=data, method=self.command)
+            for k, v in self.headers.items():
+                if k.lower() not in ("host", "content-length", "connection", "accept-encoding"):
+                    req.add_header(k, v)
+            try:
+                with urllib.request.urlopen(req, timeout=60) as r:
+                    st, out, ct = r.status, r.read(), r.headers.get("Content-Type", "application/json")
+            except urllib.error.HTTPError as e:
+                st, out, ct = e.code, e.read(), e.headers.get("Content-Type", "application/json")
+            path = self.path.split("?")[0]
+            if st == 200 and path.endswith("/credit-inputs"):
+                body = json.loads(out)
+                if path == f"/api/applications/{drop_keys_for}/credit-inputs":
+                    body["ratios"] = {k: v for k, v in (body.get("ratios") or {}).items() if k not in ("NET_LEVERAGE", "DSCR")}
+                elif path == f"/api/applications/{no_ratios_for}/credit-inputs":
+                    body["ratios"] = None
+                    body["latestFinancials"] = None
+                out = json.dumps(body).encode()
+            self.send_response(st)
+            self.send_header("Content-Type", ct)
+            self.send_header("Content-Length", str(len(out)))
+            self.end_headers()
+            self.wfile.write(out)
+
+        do_GET = do_POST = do_PUT = do_DELETE = _do
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), P)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv
+
+
+def private_call(port, method, path, body=None, actor="portfolio.manager"):
+    req = urllib.request.Request(f"http://127.0.0.1:{port}{path}", method=method,
+                                 data=None if body is None else json.dumps(body).encode())
+    req.add_header("X-Actor", actor)
+    req.add_header("Content-Type", "application/json")
+    try:
+        with urllib.request.urlopen(req, timeout=180) as r:
+            return r.status, json.loads(r.read() or b"null")
+    except urllib.error.HTTPError as e:
+        return e.code, {"raw": e.read().decode()[:300]}
+
+
+def absent_case(ref_a, ref_c):
+    """An ABSENT ratio and NO ratios at all, through a private portfolio-service whose origination is the proxy."""
+    jar = os.path.join(ROOT, "portfolio-service", "target", "portfolio-service.jar")
+    if K.GW != "http://localhost:8080" or not os.path.exists(jar):
+        print("  NOTE  the absent-ratio case boots a private portfolio-service beside the shared stack; skipped here")
+        return
+    import _ai_safety_harness as H
+    proxy = inputs_proxy("http://127.0.0.1:8083", ref_a, ref_c)
+    port, dead = H.free_port(), H.free_port()
+    shared = {"config": 8081, "counterparty": 8082, "origination": None, "risk": 8084, "decision": 8085,
+              "portfolio": None, "copilot": 8087, "limit": 8088, "workflow": 8089}
+    env = {k: v for k, v in os.environ.items() if not k.endswith("_SERVICE_URL") and k not in ("SERVER_PORT", "HELIX_DATA_DIR")}
+    for name, var in H.URL_ENV.items():
+        if name == "origination":
+            env[var] = f"http://127.0.0.1:{proxy.server_address[1]}"
+        elif name == "portfolio":
+            env[var] = f"http://127.0.0.1:{port}"
+        elif shared.get(name):
+            env[var] = f"http://127.0.0.1:{shared[name]}"
+        else:
+            env[var] = f"http://127.0.0.1:{dead}"   # the built-in modules: a released port, never a shared one
+    data_dir = tempfile.mkdtemp(prefix="ews-gap-absent-")
+    env.update(SERVER_PORT=str(port), HELIX_DATA_DIR=data_dir, HELIX_LLM_CONFIG=os.path.join(ROOT, "config", "llm.yml"))
+    proc = subprocess.Popen(["java", "-jar", jar, "--helix.notify.sweep-enabled=false"], env=env,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        up = H.wait_health(port, 180)
+        check("a private portfolio-service came up (its origination is the credit-inputs proxy)", up)
+        if not up:
+            return
+        for ref in (ref_a, ref_c):
+            st, b = private_call(port, "POST", f"/api/portfolio/exposures/{ref}/register", {"daysPastDue": 0}, actor="credit.ops")
+            check(f"{ref} is booked on the private portfolio-service", st == 200, f"{st} {b}")
+        st, ra = private_call(port, "POST", f"/api/portfolio/exposures/{ref_a}/ews/run")
+        st2, rc = private_call(port, "POST", f"/api/portfolio/exposures/{ref_c}/ews/run")
+        check("both runs answer 200", st == 200 and st2 == 200, f"{st} {ra} / {st2} {rc}")
+        if st != 200 or st2 != 200:
+            return
+        ca, cc = checks_by_ratio(ra), checks_by_ratio(rc)
+        check("A without NET_LEVERAGE / DSCR keys: both NOT_EVALUATED, observed null, the reason names the absence",
+              all(ca.get(k, {}).get("state") == "NOT_EVALUATED" and ca.get(k, {}).get("observed") is None
+                  and ca.get(k, {}).get("reason") == ABSENT for k in ("NET_LEVERAGE", "DSCR")), canon(ca))
+        check("...an absent ratio raises no LEVERAGE_SPIKE / DSCR_PRESSURE (it is never read as a value)",
+              not ({"LEVERAGE_SPIKE", "DSCR_PRESSURE"} & set(ratio_types(ra["signals"]))), canon(ra["signals"])[:300])
+        check("C with no ratios and no financial period: both NOT_EVALUATED, the reason says no ratios are stated",
+              all(cc.get(k, {}).get("state") == "NOT_EVALUATED" and cc.get(k, {}).get("reason") == NO_RATIOS
+                  for k in ("NET_LEVERAGE", "DSCR")), canon(cc))
+        check(f"...and no {GAP} signal while the trigger is disabled",
+              all(s["signalType"] != GAP for s in ra["signals"] + rc["signals"]), "")
+    finally:
+        proc.send_signal(signal.SIGTERM)
+        try:
+            proc.wait(timeout=30)
+        except Exception:  # noqa: BLE001
+            proc.kill()
+        proxy.shutdown()
+        shutil.rmtree(data_dir, ignore_errors=True)
 
 
 def restore():

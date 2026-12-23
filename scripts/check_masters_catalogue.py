@@ -301,7 +301,8 @@ def catalogue_keys(root):
     if start < 0:
         raise ValueError("Masters.tsx has no `const TYPES` catalogue")
     end = src.find("\n];", start)
-    body = src[start:end if end > 0 else len(src)]
+    # A commented-out entry is not on the screen: strip // and /* */ comments (string literals kept) before reading keys.
+    body = strip_comments(src[start:end if end > 0 else len(src)])
     keys = set(re.findall(r'\{\s*key:\s*"([A-Z0-9_]+)"', body))
     for ident in re.findall(r"\{\s*key:\s*([A-Z_][A-Z0-9_]*)\s*,", body):
         val = None
@@ -421,7 +422,7 @@ def _write(root, rel, text):
         f.write(text)
 
 
-def _fixture(keys, extra_seeder=""):
+def _fixture(keys, extra_seeder="", tsx_extra=""):
     root = tempfile.mkdtemp(prefix="masters-catalogue-selftest-")
     j = "config-service/src/main/java/x/"
     _write(root, j + "FixSeeder.java", FIX_SEEDER.replace("    void run() {", "    void run() {\n" + extra_seeder))
@@ -433,7 +434,7 @@ def _fixture(keys, extra_seeder=""):
     entries = "\n".join(f'  {{ key: "{k}", label: "x", family: "f" }},' for k in keys)
     _write(root, "frontend/src/pages/Masters.tsx",
            'import { CONST_KEY } from "./Editor";\nconst TYPES: MasterType[] = [\n'
-           + entries + '\n  { key: CONST_KEY, label: "c", family: "f" },\n];\n')
+           + entries + '\n  { key: CONST_KEY, label: "c", family: "f" },\n' + tsx_extra + '];\n')
     return root
 
 
@@ -444,8 +445,8 @@ def selftest():
     EXCLUDED = {"EXCLUDED_ONE": "fixture"}
     results = []
 
-    def run(name, keys, want_code, want_text=None, extra=""):
-        root = _fixture(keys, extra)
+    def run(name, keys, want_code, want_text=None, extra="", tsx_extra=""):
+        root = _fixture(keys, extra, tsx_extra)
         lines = []
         try:
             code = check(root, out=lines.append)
@@ -479,6 +480,9 @@ def selftest():
             [k for k in full if k != "KEYED_HELPER_TYPE"], 1, ["MISSING   KEYED_HELPER_TYPE"])
         run("an authored-only type missing from the catalogue fails", ALL_FIXTURE, 1, ["MISSING   AUTHORED_TYPE"])
         run("a commented-out seed call is not a seed", full, 0)
+        run("a commented-out catalogue entry is not in the catalogue", [k for k in full if k != "LITERAL_TYPE"], 1,
+            ["MISSING   LITERAL_TYPE"], tsx_extra='  // { key: "LITERAL_TYPE", label: "x", family: "f" },\n'
+                                                  '  /* { key: "LITERAL_TYPE", label: "y", family: "f" }, */\n')
         run("an excluded type listed in the catalogue fails", full + ["EXCLUDED_ONE"], 1, ["EXCLUDED  EXCLUDED_ONE"])
         run("an unresolvable first argument fails, naming the file and line", full, 1,
             ["UNRESOLVED seed call config-service/src/main/java/x/FixSeeder.java"],

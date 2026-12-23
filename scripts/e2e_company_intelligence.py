@@ -302,13 +302,33 @@ def hub_cases(cp, today):
         stale_day = (today + dt.timedelta(days=45)).isoformat()
         st, ps = call("GET", f"{CI}/{cp['reference']}?asOf={stale_day}", actor="credit.officer", timeout=300)
         must(st, ps, "company profile as of a later day")
-        check("as of a day past the 30-day refresh policy, filings / charges / litigation are STALE with a reason",
-              all(ps[s]["status"] == "STALE" and "refresh" in (ps[s].get("reason") or "") for s in ("filings", "charges", "litigation")),
-              K.canon({s: (ps[s]["status"], ps[s].get("reason")) for s in ("filings", "charges", "litigation")})[:400])
+        check("as of a day past the 30-day refresh policy, filings / charges and the court registry are STALE with a reason",
+              all(ps[s]["status"] == "STALE" and "refresh" in (ps[s].get("reason") or "") for s in ("filings", "charges"))
+              and ps["litigation"].get("registry") == "STALE" and "refresh" in (ps["litigation"].get("registryReason") or ""),
+              K.canon({s: (ps[s]["status"], ps[s].get("reason"), ps[s].get("registry")) for s in ("filings", "charges", "litigation")})[:400])
+        check("...a stale registry never hides the profile-stated suit: litigation READ from the profile",
+              ps["litigation"]["status"] == "READ" and ps["litigation"].get("statedInProfile") == SUIT
+              and "STALE" in (ps["litigation"].get("reason") or ""), K.canon(ps["litigation"])[:300])
         check("...the stale record is still quoted (never dropped)", ps["filings"].get("company") == f.get("company"), "")
         check("...the rest of the profile is unchanged by the day", K.canon(ps["company"]) == K.canon(p["company"]), "")
         st, b = call("GET", f"{CI}/{cp['reference']}?asOf=not-a-day", actor="credit.officer")
         check("an asOf that is not an ISO date is 400", st == 400, f"{st} {b}")
+
+        # The court registry then answers NO_RECORD: the profile-stated suit still makes the section READ (from the
+        # profile), the registry's own answer kept beside it, and the narrative keeps the profile's fact.
+        stub.set(provs["LITIGATION"][1], mode="no_record", version=2)   # a new record, not a replay of v1
+        must(*call("POST", f"{HUB_PATH}/{cp['id']}/LITIGATION/fetch", {"providerCode": lit, "force": True},
+                   actor="analyst.user"), "fetch litigation no_record (forced: the first record is within its refresh policy)")
+        st, pn = call("GET", f"{CI}/{cp['reference']}", actor="credit.officer", timeout=300)
+        must(st, pn, "company profile after a NO_RECORD registry answer")
+        ln = pn["litigation"]
+        check("a registry NO_RECORD never hides a profile-stated suit: litigation READ from the profile, registry NO_RECORD",
+              ln["status"] == "READ" and ln.get("registry") == "NO_RECORD" and ln.get("statedInProfile") == SUIT
+              and ln.get("source", "").startswith("/counterparty/api/counterparties/") and "NO_RECORD" in (ln.get("reason") or ""),
+              K.canon({k: v for k, v in ln.items() if k not in ("cases", "newsSignals")})[:600])
+        st, n2 = call("POST", f"{CI}/{cp['reference']}/narrative?includeIndustry=false", actor="credit.officer", timeout=300)
+        check("...and the narrative still carries the profile's litigation fact",
+              any(SUIT in x.get("quote", "") for x in (n2 or {}).get("facts") or []), K.canon((n2 or {}).get("facts"))[:300])
 
         cp2 = K.make_cp("IntelNoRec", "rm.user", sector=SECTOR)
         stub.set(provs["MCA"][1], mode="no_record")
