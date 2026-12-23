@@ -5,20 +5,30 @@ docs/INTEGRATIONS.md §2d-P).
 
 Through the gateway on the shared stack, against the contract stub (scripts/external_data_stub.py, OS-assigned port):
 
-  1. the act's gates: X-Actor 400, a SERVICE principal 403, no screening block in the policy 409
-     INDIVIDUAL_SCREENING_NOT_CONFIGURED; the validator refuses a malformed block (a FACTS domain, an undeclared key, a
-     bad validForDays, requireScreening with no block) at submit (400);
+  1. the act's gates: X-Actor 400, a SERVICE principal 403, and an AI agent / a declared-SERVICE identity that HOLDS
+     individual-maintain 403 naming its kind (the person rule, never a missing role); no screening block in the policy
+     409 INDIVIDUAL_SCREENING_NOT_CONFIGURED; the validator refuses a malformed block (a FACTS domain, an undeclared key,
+     a bad validForDays, requireScreening with no block, a SCREENING domain not marked personScreening) at submit (400);
   2. configured, but the shipped provider unapproved: the hub's own 409 passes through and the stub is never called;
-     a person with no role on the counterparty is 409 INDIVIDUAL_SCREENING_NO_ROLE;
+     a person with no role on the counterparty is 409 INDIVIDUAL_SCREENING_NO_ROLE; the hub's generic counterparty
+     doors (fetch, real-time screening) refuse the person domain 409 EXTERNAL_DATA_PERSON_SCREENING_DOOR naming the
+     individuals door, nothing sent or logged, and the counterparty's panel does not offer it; the domain re-authored
+     without personScreening makes the person door refuse it (409), nothing sent;
   3. approved: a clean answer LANDS and reads CLEAR; the stub received the name and nationality and NO date of birth;
-     the same answer again is REPEATED_CURRENT (no new hit); the screening counts only on the counterparty it was asked on;
+     the same answer again is REPEATED_CURRENT (no new hit), its row pinning ITS OWN call (not the landing call); the
+     screening counts only on the counterparty it was asked on;
   4. an adverse answer reads MATCH_OPEN, its hits OPEN on the counterparty and tagged with the hub record; the KYC
      sign-off is 409; the person screened first still reads CLEAR (their own pinned record); with the people gate's
      requireScreening the readiness names the screening state; disposed, the state is DISPOSED and the gate passes;
   5. two people with names of the same length and the same last three letters, same nationality, under ONE fixed
      provider reference and a fixed answer: the second is 409 UNATTRIBUTABLE (the stub answered both, the hub said
      DUPLICATE), nothing recorded for them;
-  6. the provider down: 502, no row; a name correction makes the screening STALE (and the gate blocks);
+  5b. a screening refused STALE (the date of birth corrected while the call was in flight) leaves its landed record
+     CURRENT and unpinned; screening the person again is ADOPTED_CURRENT on that record (the stub answered, the hub said
+     DUPLICATE), the row pinning the new call, and a further repeat is REPEATED_CURRENT;
+  6. the provider down: 502, no row; with the people gate's requireScreening in force, a name correction makes the
+     screening STALE and the gate blocks (readiness and a 409 sign-off); screened again, the gate passes; the read is a
+     person's (X-Actor 400, a SERVICE principal and an AI agent holding the role 403, a credit officer 403);
   7. no clear national ID, date of birth or ID expiry in any new response, refusal or audit trail the suite read;
      nothing wrote the person row, the counterparty master's identity or a KYC status (outside the sign-off itself).
 On exit the suite restores the identity policy and the stub provider record exactly as it found them.
@@ -29,9 +39,12 @@ import json
 import os
 import random
 import sys
+import threading
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _knowledge_harness as K  # noqa: E402
+import _individuals_harness as IH  # noqa: E402
 import external_data_stub as XS  # noqa: E402
 from _knowledge_harness import check, must, msg, canon, SUF  # noqa: E402
 
@@ -48,6 +61,8 @@ NEW = []
 CLEAR = []
 # letters only: the domain's personName pattern refuses digits
 TAG = "".join("abcdefghij"[int(c)] for c in SUF)
+AI_AGENT = f"ai.screening.{SUF}"         # an AI agent holding RM (individual-maintain)
+DECLARED = f"screening.batch.{SUF}"     # an ordinary dotted name DECLARED SERVICE, holding RM and COMPLIANCE
 FIXED = {"name": None}   # when set, the stub answers every person with this screened name (a canned vendor answer)
 
 
@@ -204,6 +219,8 @@ def events(ref, kind):
 # ---------------------------------------------------------------- the suite
 
 def run(stub, state):
+    IH.seed_principal(AI_AGENT, "Screening agent (regression)", ["AI_AGENT", "RM"])
+    IH.seed_principal(DECLARED, "Screening batch identity (regression)", ["RM", "COMPLIANCE"], kind="SERVICE")
     pol = master_get(POLICY, "DEFAULT")
     base = copy.deepcopy((pol or {}).get("payload") or {})
     state["policy"] = copy.deepcopy(base)
@@ -223,6 +240,11 @@ def run(stub, state):
     check("no X-Actor -> 400", st == 400, f"{st} {msg(b)[:200]}")
     st, b = screen(p1, cp_a, actor="system.suite")
     check("a SERVICE principal -> 403", st == 403, f"{st} {msg(b)[:200]}")
+    # review d-testhonesty-1: a principal holding the door's role, so only the person rule can refuse it
+    for who, kind in ((AI_AGENT, "AI_AGENT"), (DECLARED, "SERVICE")):
+        st, b = screen(p1, cp_a, actor=who)
+        check(f"a {kind} principal HOLDING individual-maintain -> 403 naming its kind (the person rule, not a role)",
+              st == 403 and f"resolves as a {kind} principal" in msg(b), f"{st} {msg(b)[:200]}")
     st, b = screen(p1, cp_a)
     check("no screening block in the policy -> 409 INDIVIDUAL_SCREENING_NOT_CONFIGURED",
           st == 409 and "INDIVIDUAL_SCREENING_NOT_CONFIGURED" in msg(b), f"{st} {msg(b)[:200]}")
@@ -237,10 +259,14 @@ def run(stub, state):
     nogate["kycSignOffGate"] = [{"jurisdictions": [BH], "appliesTo": "ALL", "effectiveFrom": TODAY.isoformat(),
                                  "roles": ["KEY_PERSON"], "requireUboCoverage": False, "requireScreening": True}]
     bad.append(("requireScreening with no screening block", nogate))
+    # review d-privacy-2: the Theme U real-time domain lands through SCREENING too, but the generic doors can ask it
+    bad.append(("a SCREENING domain not marked personScreening", screening_payload(base, domain="SCREENING_RT",
+                                                                                  nameKey="name")))
     for why, p in bad:
         st, b = call("POST", f"/config/api/masters/{POLICY}", {"recordKey": "DEFAULT", "payload": p},
                      actor="config.admin", new=False)
-        check(f"a policy with {why} -> 400 at submit", st == 400, f"{st} {msg(b)[:200]}")
+        check(f"a policy with {why} -> 400 at submit", st == 400
+              and ("personScreening" in msg(b) if "personScreening" in why else True), f"{st} {msg(b)[:200]}")
 
     st, _ = approve(POLICY, "DEFAULT", screening_payload(base))
     check("the screening block ON (SCREENING_RT_PERSON, name + nationality, 365 days) by maker-checker", st == 200, str(st))
@@ -271,6 +297,47 @@ def run(stub, state):
     check("the stub provider approved on the loopback stub by maker-checker", st == 200, str(st))
     state["provider_changed"] = True
 
+    print("\n-- 2b. the person domain is not a counterparty door (review d-privacy-2) --")
+    n_req = len(stub.hits(PREFIX))
+    calls_before = last_call(cp_a)
+    typed = {"personName": f"Layla Haddad{TAG}", "nationality": "BH"}
+    st, b = call("POST", f"{XD}/counterparties/{cp_a['id']}/{DOMAIN}/fetch", {"identifiers": typed}, actor="analyst.user")
+    check("the hub's generic fetch door -> 409 EXTERNAL_DATA_PERSON_SCREENING_DOOR naming the individuals door",
+          st == 409 and "EXTERNAL_DATA_PERSON_SCREENING_DOOR" in msg(b) and "/api/individuals/{ref}/screening" in msg(b),
+          f"{st} {msg(b)[:300]}")
+    st, b = call("POST", f"{XD}/counterparties/{cp_a['id']}/screening/realtime", {"domain": DOMAIN, "identifiers": typed},
+                 actor="analyst.user")
+    check("the hub's generic real-time screening door -> 409 EXTERNAL_DATA_PERSON_SCREENING_DOOR naming the individuals"
+          " door", st == 409 and "EXTERNAL_DATA_PERSON_SCREENING_DOOR" in msg(b)
+          and "/api/individuals/{ref}/screening" in msg(b), f"{st} {msg(b)[:300]}")
+    check("...the stub was asked by neither", len(stub.hits(PREFIX)) == n_req, str(len(stub.hits(PREFIX)) - n_req))
+    check("...and the call log holds no call of either", last_call(cp_a) == calls_before, json.dumps(last_call(cp_a))[:200])
+    st, doms = call("GET", f"{XD}/domains", actor="compliance.officer")
+    pd = next((d for d in doms or [] if isinstance(d, dict) and d.get("domain") == DOMAIN), None) if st == 200 else None
+    check("the governed domain says personScreening: true", pd is not None and pd.get("personScreening") is True,
+          json.dumps(pd)[:300])
+    st, panel = call("GET", f"{XD}/counterparties/{cp_a['id']}", actor="compliance.officer")
+    shown = [d.get("domain") for d in (panel or {}).get("domains") or []] if st == 200 else None
+    check("the counterparty's external-data panel does not offer the person domain (other domains still listed)",
+          shown is not None and DOMAIN not in shown and len(shown) > 0, str(shown))
+    dom = master_get("EXTERNAL_DATA_DOMAIN", DOMAIN)
+    state["domain"] = copy.deepcopy((dom or {}).get("payload"))
+    unflagged = {k: v for k, v in (state["domain"] or {}).items() if k != "personScreening"}
+    st, _ = approve("EXTERNAL_DATA_DOMAIN", DOMAIN, unflagged)
+    check("the domain re-authored WITHOUT personScreening (maker-checker; the domain master does not know the policy)",
+          st == 200, str(st))
+    state["domain_changed"] = st == 200
+    n_req = len(stub.hits(PREFIX))
+    st, b = screen(p1, cp_a)
+    check("...the person door refuses an unflagged domain: 409 INDIVIDUAL_SCREENING_NOT_CONFIGURED naming personScreening",
+          st == 409 and "INDIVIDUAL_SCREENING_NOT_CONFIGURED" in msg(b) and "personScreening" in msg(b),
+          f"{st} {msg(b)[:300]}")
+    check("...nothing sent, nothing recorded", len(stub.hits(PREFIX)) == n_req and rows_of(p1, cp_a) == [], "")
+    st, _ = approve("EXTERNAL_DATA_DOMAIN", DOMAIN, state["domain"])
+    check("the domain restored as found (personScreening: true)", st == 200
+          and (master_get("EXTERNAL_DATA_DOMAIN", DOMAIN) or {}).get("payload", {}).get("personScreening") is True, str(st))
+    state["domain_changed"] = st != 200
+
     print("\n-- 3. a clean answer; a repeat; one counterparty only --")
     row_before = person_row(p1)
     st, b = screen(p1, cp_a)
@@ -291,10 +358,16 @@ def run(stub, state):
     check("the read agrees (CLEAR, one row)", st == 200 and r["screening"]["state"] == "CLEAR"
           and len(r["screenings"]) == 1, json.dumps(r)[:300])
     n_hits = len(hits_of(cp_a))
+    call1 = (b or {}).get("callUid")
     st, b = screen(p1, cp_a)
     check("the same answer again is REPEATED_CURRENT on the same record, still CLEAR",
           st == 200 and b.get("outcome") == "REPEATED_CURRENT" and b.get("hubRecordId") == rec1
           and b["screening"]["state"] == "CLEAR", f"{st} {json.dumps(b)[:300]}")
+    lc = last_call(cp_a)
+    # review d-correctness-1: the repeat's row pins the call it made (the DUPLICATE one), never the landing call
+    check("...its row pins ITS OWN call and evidence: the latest (DUPLICATE) call, not the landing call",
+          b.get("callUid") == lc.get("callUid") and lc.get("duplicate") is True and b.get("callUid") != call1
+          and b.get("evidenceSha256") == lc.get("responseSha256"), f"{b.get('callUid')} {json.dumps(lc)[:300]}")
     check("...no new hit", len(hits_of(cp_a)) == n_hits, "")
     link(cp_b, p1)
     check("the screening counts only on the counterparty it was asked on (NONE on another)",
@@ -381,6 +454,52 @@ def run(stub, state):
     FIXED["name"] = None
     stub.set(PREFIX, reference="")
 
+    print("\n-- 5b. a refused STALE screening's landed record is adopted by the next one (review d-correctness-3) --")
+    cp_d = bh_party("ScrD")
+    p6 = register(person("Rania", f"Darwish{TAG}"))
+    link(cp_d, p6)
+    stub.set(PREFIX, delay=3)
+    held = {}
+
+    def in_flight():
+        held["r"] = screen(p6, cp_d)
+    th = threading.Thread(target=in_flight)
+    th.start()
+    time.sleep(1.2)
+    new_dob = f"19{random.randint(50, 79)}-{random.randint(1, 12):02d}-{random.randint(10, 28)}"
+    CLEAR.append(new_dob)
+    st_c, b_c = call("PUT", f"{IND}/{p6}", {"dateOfBirth": new_dob, "reason": "Date of birth mis-keyed at registration"},
+                     new=False)
+    th.join(30)
+    stub.set(PREFIX, delay=0)
+    check("a date-of-birth correction while the screening call is in flight (200)", st_c == 200, f"{st_c} {msg(b_c)[:200]}")
+    st, b = held.get("r", (0, None))
+    check("...the screening -> 409 INDIVIDUAL_SCREENING_STALE telling the person to screen again",
+          st == 409 and "INDIVIDUAL_SCREENING_STALE" in msg(b) and "screen the person again" in msg(b), f"{st} {msg(b)[:300]}")
+    landed = last_call(cp_d)
+    orphan = landed.get("recordId")
+    check("...the hub LANDED a record for that call, which nothing pins", landed.get("outcome") == "OK"
+          and landed.get("duplicate") is False and orphan
+          and rows_of(p6, cp_d) == [] and state_of(p6, cp_d) == "NONE", json.dumps(landed)[:300])
+    n_req = len(stub.hits(PREFIX))
+    st, b = screen(p6, cp_d)
+    again = last_call(cp_d)
+    check("screened again: ADOPTED_CURRENT on the landed record, CLEAR (before the fix: 409 UNATTRIBUTABLE for good)",
+          st == 200 and (b or {}).get("outcome") == "ADOPTED_CURRENT" and b.get("hubRecordId") == orphan
+          and (b.get("screening") or {}).get("state") == "CLEAR", f"{st} {json.dumps(b)[:400]}")
+    check("...the stub answered and the hub said DUPLICATE", len(stub.hits(PREFIX)) == n_req + 1
+          and again.get("duplicate") is True and again.get("recordId") == orphan, json.dumps(again)[:300])
+    check("...the row pins the new call and its evidence, not the refused screening's call",
+          (b or {}).get("callUid") == again.get("callUid") and b.get("callUid") != landed.get("callUid")
+          and b.get("evidenceSha256") == again.get("responseSha256"), f"{(b or {}).get('callUid')} {landed.get('callUid')}")
+    ev = [e for e in events(p6, "INDIVIDUAL_SCREENED")]
+    check("...audited INDIVIDUAL_SCREENED with outcome ADOPTED_CURRENT",
+          any((e.get("detail") or {}).get("outcome") == "ADOPTED_CURRENT" for e in ev), json.dumps(ev)[:300])
+    st, b = screen(p6, cp_d)
+    check("a further repeat is REPEATED_CURRENT (the record is now this person's own)",
+          st == 200 and (b or {}).get("outcome") == "REPEATED_CURRENT" and b.get("hubRecordId") == orphan,
+          f"{st} {json.dumps(b)[:300]}")
+
     print("\n-- 6. the provider down; a name correction --")
     stub.set(PREFIX, mode="down")
     before = rows_of(p4, cp_c)
@@ -389,15 +508,52 @@ def run(stub, state):
           st == 502 and "NOT_PERFORMED" in msg(b), f"{st} {msg(b)[:200]}")
     check("...no row written", rows_of(p4, cp_c) == before, "")
     stub.set(PREFIX, mode="ok")
+    # review d-testhonesty-3: the gate's requireScreening in force through the correction, on a fresh counterparty
+    # whose one key person is p1 (verified, screened CLEAR)
+    cp_e = bh_party("ScrE")
+    link(cp_e, p1)
+    st, _ = approve(POLICY, "DEFAULT", gated)
+    check("the people gate ON again with requireScreening", st == 200, str(st))
+    st, b = screen(p1, cp_e)
+    check("p1 screened on that counterparty: CLEAR", st == 200 and b["screening"]["state"] == "CLEAR",
+          f"{st} {json.dumps(b)[:300]}")
+    st, r = readiness_of(cp_e)
+    check("...and the gate passes before the correction", st == 200 and r.get("blocked") is False, json.dumps(r)[:300])
     st, b = call("PUT", f"{IND}/{p1}", {"fullName": f"Laila Haddad{TAG}", "reason": "Name mis-keyed at registration"},
                  new=False)
     check("a name correction (200)", st == 200, f"{st} {msg(b)[:200]}")
     check("...makes the screening STALE", state_of(p1, cp_a) == "STALE", state_of(p1, cp_a))
     st, r = read(p1, cp_a)
     check("...its row says the identity moved", st == 200 and r["screenings"][0]["identityUnchanged"] is False, "")
+    # the correction made p1's ID&V check STALE too: verify the corrected identity, so only the screening can block
+    verify_person(p1)
+    st, r = readiness_of(cp_e)
+    by = {p["individualRef"]: p for p in r.get("persons") or []}
+    check("...readiness: ID&V VERIFIED, the screening STALE and not passing, the counterparty blocked naming it",
+          st == 200 and r.get("blocked") is True and by.get(p1, {}).get("idv") == "VERIFIED"
+          and by.get(p1, {}).get("screening") == "STALE" and by.get(p1, {}).get("passes") is False
+          and "STALE screening" in (by.get(p1, {}).get("reason") or ""), json.dumps(r)[:400])
+    st, b = call("POST", f"{CP}/{cp_e['id']}/kyc/verify", actor="compliance.officer")
+    check("...and its KYC sign-off -> 409 KYC_PEOPLE_NOT_VERIFIED naming the STALE screening",
+          st == 409 and "KYC_PEOPLE_NOT_VERIFIED" in msg(b) and "STALE screening" in msg(b), f"{st} {msg(b)[:300]}")
     st, b = screen(p1, cp_a)
     check("screened again on the corrected name: CLEAR", st == 200 and b["screening"]["state"] == "CLEAR",
           f"{st} {json.dumps(b)[:300]}")
+    st, b = screen(p1, cp_e)
+    check("re-screened on the gated counterparty: CLEAR", st == 200 and b["screening"]["state"] == "CLEAR",
+          f"{st} {json.dumps(b)[:300]}")
+    st, r = readiness_of(cp_e)
+    check("...and the gate passes again", st == 200 and r.get("blocked") is False, json.dumps(r)[:300])
+    st, _ = approve(POLICY, "DEFAULT", screening_payload(base))
+    check("the people gate OFF again (screening block kept)", st == 200, str(st))
+    st, b = call("GET", f"{IND}/{p1}/screening?counterpartyId={cp_a['id']}", actor=None)
+    check("the read: no X-Actor -> 400", st == 400, f"{st} {msg(b)[:200]}")
+    st, b = read(p1, cp_a, actor="system.suite")
+    check("the read: a SERVICE principal -> 403 naming its kind", st == 403 and "resolves as a SERVICE principal" in msg(b),
+          f"{st} {msg(b)[:200]}")
+    st, b = read(p1, cp_a, actor=AI_AGENT)
+    check("the read: an AI agent holding RM -> 403 naming its kind", st == 403
+          and "resolves as a AI_AGENT principal" in msg(b), f"{st} {msg(b)[:200]}")
     st, b = read(p1, cp_a, actor="credit.officer")
     check("the read is a person's who maintains or verifies people (credit officer 403)", st == 403, f"{st} {msg(b)[:200]}")
 
@@ -414,6 +570,9 @@ def run(stub, state):
 
 def cleanup(state):
     FIXED["name"] = None
+    if state.get("domain_changed") and state.get("domain") is not None:
+        st = approve("EXTERNAL_DATA_DOMAIN", DOMAIN, state["domain"])[0]
+        check("cleanup: the person-screening domain restored as found", st == 200, str(st))
     if state.get("policy_changed"):
         st = approve(POLICY, "DEFAULT", state["policy"])[0]
         check("cleanup: the individuals policy restored as found", st == 200, str(st))
