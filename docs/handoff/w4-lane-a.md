@@ -1,170 +1,242 @@
 # BDB fast build, week 4, lane a: handoff — Theme Q servicing
 
-**Last tier reached: A2 (both "must" tiers), built and verified.** A3 (settlement), A4 (DEFERRAL / POSTPONEMENT) and
-A5 (restructure link) were cut, following the brief's rule to finish and verify the earlier tiers rather than half-build
-the later ones. Every amendment type in `SERVICING_POLICY` ships disabled, and the validator refuses to enable any of
-them (`SERVICING_TYPE_NOT_BUILT`), so no switch is ON ahead of its safety net. Branch `claude/bdb-w4-a-servicing`, cut
-`f1cd787bbb1109c941c5e1ac3e03d839a5098de4`. `docs/SERVICING.md` is the functional description.
+**Last tier reached: A5. All five tiers are built and verified.**
+- **What A5 does not have:** a screen to create or withdraw a restructure link. That is API only today; the Servicing
+  card shows the link and offers *Request closure (restructured)*. This is the one written cut (§7).
+- **Policy switches:** SETTLEMENT, DEFERRAL and POSTPONEMENT are in `ServicingPolicy.BUILT_TYPES`, each with its suite.
+  All three ship `enabled: false`; turning one on is a maker-checker edit of `SERVICING_POLICY/DEFAULT`. No switch is
+  ON.
+- **Where it lives:** branch `claude/bdb-w4-a-servicing`, cut `f1cd787bbb1109c941c5e1ac3e03d839a5098de4`.
+  `docs/SERVICING.md` is the functional description.
 
 ## 1. What was built
 
-| Item | Where | Summary |
-|---|---|---|
-| Servicing policy | helix-common `facility/ServicingPolicy`; config `MasterController.gate()`, `ServicingSeeder` (`@Order(30)`) | `SERVICING_POLICY/DEFAULT` (illustrative, jurisdiction null). Holds the methods, frequencies, the tenor / moratorium caps and the amendment types. One validator runs at submit, at approval and on every read. `enabled: true` is 400 `SERVICING_TYPE_NOT_BUILT` for every type, because `BUILT_TYPES` is empty. Seeds `AR_DEFERRAL`, `AR_POSTPONEMENT` and `AR_SETTLEMENT` absent-only. |
-| Schedule engine | decision `RepaymentScheduleEngine` | Deterministic `servicing-schedule/1`. Methods EMI / EQUAL_PRINCIPAL / BULLET; frequencies MONTHLY / QUARTERLY. Interest is periodic (rate × period / 12) and the moratorium is interest-only. Rounding is HALF_UP to the currency's minor units, with the residue on the last row, so the closing balance is exactly 0. No model call. |
-| Schedule of record | decision `ServicingScheduleService`, `RepaymentSchedule(Row)`, V99.8.270 | Maker-checker: proposer ≠ confirmer, both persons. Each change is a new version; one ACTIVE version per facility (unique index). The rate is only the accepted price of record or benchmark + spread, never indicative. Refused for an Islamic facility (`SERVICING_ISLAMIC_NOT_SUPPORTED`) and for a closed or closing facility. |
-| Simulator + print | decision `RepaymentSimulatorService`, `PrintService.repaymentSimulation` | `GET /decision/api/servicing/simulate` writes nothing. Each input states its source (ENTERED / FACILITY_OF_RECORD / POLICY_DEFAULT). The print page is escaped, its first head element is the nonce CSP, and it is headed NOT A SCHEDULE OF RECORD. |
-| Servicing status | decision `ServicingStatusService`, `ServicingController` | Per facility: OPEN / CLOSURE_REQUESTED / CLOSED, the schedule of record, the ledger. |
-| Limit cancellation | limit `LimitCancellationService`, `LimitCancellationController`, `LimitCancellation`, V2.270 | Maker (CREDIT_OPS / CAD_OPS) ≠ checker (CAD_HEAD / CREDIT_ADMIN / CREDIT_HEAD). Refused on an outstanding balance, an interchangeable line or a CLOSED node. On approval: reserved amounts are released (`RELEASE_RESERVE` ledger rows), the subtree is CLOSED and the ancestors are reduced by the line's sanctioned amount (one currency, else 409 `LIMIT_CANCEL_CURRENCY`). One `LimitLedgerLocks.lockAll` is the first statement of the transaction. One open request per node (unique index). |
-| CLOSED guards | limit `LimitService.setStatus / extend / resyncFacility`, `UtilisationService.applyOne` | 409 `LIMIT_CLOSED` on utilise / reserve / status / extend / resync of a CLOSED node. Idempotent replays still answer. The EOD batch already skips non-ACTIVE nodes. |
-| SERVICE closure door | `POST /limits/api/limits/cancellations/facility-closure` (`helix.limit.closure.writers`, default `system.decision-service`; on `ApiClientScopes.INTERNAL_ONLY`) | Idempotent on the closure ref. A node a person already cancelled answers `alreadyClosed`. |
-| Facility closure REPAID | decision `FacilityClosureService`, `FacilityClosure`, V99.8.271 | Readiness reads eight blocking checks and states each one's source: outstanding, pending repayments, open drawdowns, open amendments, open collections case, open CAD items, open DOCUMENT / CONDITION MER items, and the schedule's status. Recurring MER renewals are listed as non-blocking; interest receivable is NOT_STATED. Request (LOAN_OPS / CREDIT_OPS / CAD_OPS) names every blocker in one sentence. Approval (CAD_HEAD / CREDIT_ADMIN / CREDIT_HEAD, ≠ requester, persons) re-checks, then closes the limit through the SERVICE door. Reasons other than REPAID are 400 `CLOSURE_REASON_NOT_BUILT`. One open closure per facility (unique index). |
-| FACILITY_CLOSED guards | `FacilityServicingState.requireOpen`; hunks in `FacilityAmendmentService`, `RepaymentService` (record + ingest), `DisbursementService.request`, `ServicingScheduleService.propose` | Each takes `KeyedLock("facility-servicing", "<ref>/<fac>")` inside the act's transaction, then refuses 409 `FACILITY_CLOSED` / `FACILITY_CLOSURE_PENDING`. This covers every amendment type and the core-banking repayment ingest (decision 13). |
-| Servicing amendment hook | decision `ServicingAmendmentService` | The propose guard. `approveServicing` is 409 `SERVICING_TYPE_NOT_BUILT`, unreachable while every type is disabled. No dependency on `FacilityAmendmentService`. |
-| UI | `ServicingCard.tsx` (Deal Workspace `ws-servicing`), `RepaymentSimulator.tsx` (Pricing Lab fold), Masters row, `api.ts` `servicing` | Schedule propose / confirm / reject, the closure readiness and request / approve / reject panel, and the limit-cancellation panel. Human gates are `GateButton`s that show the SoD reason. The simulator and its print. |
-| Docs | `docs/SERVICING.md`; `docs/DEPLOYMENT-HA-DR.md` §4 rows; `docs/HTTP-CLIENT-INVENTORY.md` regenerated (new `ServicingClient`) | |
+| Tier | Item | Where | Summary |
+|---|---|---|---|
+| A1 | Servicing policy | helix-common `facility/ServicingPolicy`; config `MasterController.gate()`, `ServicingSeeder` | `SERVICING_POLICY/DEFAULT`: one validator at submit, approval and every read. A type can be enabled only when it is in `BUILT_TYPES` (400 `SERVICING_TYPE_NOT_BUILT` otherwise). Seeds `AR_DEFERRAL`, `AR_POSTPONEMENT` and `AR_SETTLEMENT`. |
+| A1 | Schedule engine | decision `RepaymentScheduleEngine` | Deterministic `servicing-schedule/1`: EMI / EQUAL_PRINCIPAL / BULLET, MONTHLY / QUARTERLY. Rounds HALF_UP to minor units; the last row absorbs the residue. Tenor ceiling 480. No model. |
+| A1 | Schedule of record | decision `ServicingScheduleService`, V99.8.270 | Maker ≠ confirmer, both persons. Each change is a new version, with one ACTIVE version per facility. The rate is the accepted price of record or benchmark + spread. Refused for an Islamic facility and for a closed or closing one. |
+| A1 | Simulator + print | `RepaymentSimulatorService`, `PrintService.repaymentSimulation` | Writes nothing. Each input states its source. The print has the nonce CSP first and is headed NOT A SCHEDULE OF RECORD. |
+| A2 | Limit cancellation | limit `LimitCancellationService`, V2.270 | Maker ≠ checker. Releases each node's own reservation, closes the subtree, reduces the ancestors (one currency). One `LimitLedgerLocks.lockAll`. CLOSED guards on utilise / reserve / status / extend / resync. A SERVICE closure door is idempotent on the closure ref. |
+| A2 | Facility closure REPAID | decision `FacilityClosureService`, V99.8.271 | Readiness states eight blocking checks, each with its source. Requester ≠ approver, both persons. Approval closes the limit through the SERVICE door under a `ClusterLock`. `FacilityServicingState.requireOpen` guards every servicing write. |
+| A3 | Settlement quote | decision `SettlementQuoteService`, `SettlementQuote`, V99.8.272; `PrintService.settlementQuote` | Append-only `SQ-<id>`: outstanding principal + interest accrued from the last due date (or the schedule's start) + the prepayment fee, on the schedule of record. Stated only on a current ledger: arrears are 409 `SETTLEMENT_ARREARS_NOT_STATED`. A date on or after the next due date is 409. A fingerprint covers schedule, policy, pricing, ledger and figures. The print has the nonce CSP first and is headed NOT A CLOSURE. |
+| A3 | SETTLEMENT amendment | `ServicingAmendmentService`, V99.8.273 | Waives only accrued interest and / or the fee (a principal waiver is 409; the collections write-off is its path). Routing is the TENOR_EXTENSION shape, lifted to the concession's own tier (a fresh exposure with a deviation). The quote is re-checked at proposal and approval. Approval moves nothing. |
+| A3 | Closure SETTLED + notice | `FacilityClosureService`, `LifecycleNotices.settled` | SETTLED needs an APPROVED settlement amendment on the facility, checked at request, in the transaction and at approval. REPAID and SETTLED approvals record exactly one `LIFECYCLE_SETTLED` (dedupe `closure:<id>`); the applicant vars carry no amount. |
+| A4 | DEFERRAL / POSTPONEMENT | `ServicingAmendmentService` (`cut`, `proposeRecut`), V99.8.273 | Re-cuts the ACTIVE schedule into a DRAFT version stored at proposal, so the approver decides the exact rows. That version is decided only through its amendment. DEFERRAL: rows k..k+n−1 interest only, recovered SPREAD or END. POSTPONEMENT: interest-only gap rows, then the remaining rows shifted; the facility of record and limit node tenor grow by m (absolute targets, idempotent on the amendment ref). |
+| A5 | Restructure link | origination `RestructureLinkService`, `RestructureLinkController`, V106.270 | A person with `RESTRUCTURE_LINK`. Same counterparty; the source sanctioned; the new deal's structure open. `KeyedLock("restructure-link")` first, plus a partial unique index on (closes app, closes facility) WHERE ACTIVE. Withdraw needs a reason and an open structure. |
+| A5 | Closure RESTRUCTURED | `FacilityClosureService`, `ServicingClient.restructureLinkClosing`, V99.8.274 | A linked facility closes only as RESTRUCTURED (REPAID / SETTLED: 409 `RESTRUCTURE_LINKED`), and only once the new deal is APPROVED / CONDITIONALLY_APPROVED / DISBURSED. The closure stores the link id and the restructuring deal; approval re-reads the link. No notice and no balance transfer. |
+| A3–A5 | UI | `ServicingCard.tsx` | **A3 — Settlement fold:** quote, list with VALID chip, print, propose concession, approve / reject. **A4 — Deferral / postponement fold:** propose either, approve / reject, the re-cut draft shown. **A5 — Closure fold:** offers *Request closure (restructured)* when linked. One revision re-reads every fold after any act. Proposals are disabled, naming why, when the policy does not enable the type or any amendment on the facility is PROPOSED. |
+| — | Docs | `SERVICING.md`; `DEPLOYMENT-HA-DR.md` §4 rows; `HTTP-CLIENT-INVENTORY.md` regenerated (A5 adds the `decision.servicing-origination` client) | |
 
 ## 2. Commits
 
 ```
-5225dabe Theme Q A2: e2e_limit_cancel reads closedNodes as the list it is
-1e751e29 Theme Q A1/A2: review fixes — own-share reservation release, closure decide lock, engine tenor ceiling, UI gates, stronger suites
-8e61c93e Theme Q A1/A2: servicing browser suite, simulator reads the flat answer, SERVICING.md, HA-DR rows, inventory
-5f3b9c34 Theme Q A2: facility closure and limit cancellation in the Servicing card
-23b16384 Theme Q A2: e2e_facility_closure, closure guards take the facility-servicing lock, both suites registered
-71837574 Theme Q A2: e2e_limit_cancel
-ab23badb Theme Q A2: limit cancellation (limit V2.270) …; facility closure REPAID (decision V99.8.271) …
-33dd2d04 Theme Q A1: Servicing card, repayment simulator, Pricing Lab mount, SERVICING_POLICY in Masters
-99f7f21a Theme Q A1: e2e_repayment_simulator and e2e_servicing_schedule, the shared servicing fixture
-324e36df Theme Q A1: servicing policy, schedule engine, schedule of record and simulator (backend)
+d1acd2d Theme Q A3-A5: review fixes — reject under the servicing lock, retry-safe postponement, policy re-read at approval, card-wide refresh and policy gates, stronger suites
+c797b77 Theme Q A5: restructure linkage (origination V106.270) and closure RESTRUCTURED (decision V99.8.274)
+ac8415f Theme Q A4: DEFERRAL and POSTPONEMENT through the servicing amendment path
+7a94f84 Theme Q A3: servicing_ui covers the settlement fold and the quote's print
+c16b412 Theme Q A3: settlement quote, SETTLEMENT amendment, closure SETTLED
+b326c0a Theme Q lane a: week-4 handoff (A1 + A2 built and verified; A3-A5 cut as follow-ups)
+5225dab … 324e36d  A1 / A2 (ten commits, including their review fixes 1e751e2)
 (then this handoff)
 ```
 
 ## 3. Migrations
 
-| Service | SQLite | PostgreSQL twin | Shape |
-|---|---|---|---|
-| decision-service | `V99.8.270__q_repayment_schedules.sql` | same version + description | new `repayment_schedules`, `repayment_schedule_rows`; unique ACTIVE per facility |
-| decision-service | `V99.8.271__q_facility_closures.sql` | same | new `facility_closures`; `ux_facility_closure_open` (`status IN ('REQUESTED','APPROVED')`) |
-| limit-service | `V2.270__q_limit_cancellations.sql` | same | `limit_nodes` + nullable `closed_at`, `closed_by`, `closure_ref`; new `limit_cancellations`; `ux_limit_cancel_open`, `ux_limit_cancel_source`, `idx_limit_cancel_application` |
+Each SQLite migration has a PostgreSQL twin with the same version and description.
 
-V99.8.272 and V99.8.273 (A3) and origination V106.270 (A5) are not used. They stay free, and are the only
-servicing versions above the floor that the follow-up may take.
+| Service | Migration | Shape |
+|---|---|---|
+| decision | `V99.8.270__q_repayment_schedules` | new `repayment_schedules`, `repayment_schedule_rows`; unique ACTIVE per facility |
+| decision | `V99.8.271__q_facility_closures` | new `facility_closures`; `ux_facility_closure_open` |
+| decision | `V99.8.272__q_settlement_quotes` | new `settlement_quotes` (append-only) |
+| decision | `V99.8.273__q_servicing_amendment_terms` | `facility_amendments` + nullable `servicing_terms`, `settlement_quote_id`, `schedule_version_id` (the schedule's `base_version_id` / `amendment_id` and the closure's `settlement_amendment_id` were already in V99.8.270 / .271) |
+| decision | `V99.8.274__q_closure_restructure_link` | `facility_closures` + nullable `restructure_link_id`, `restructuring_application_reference` (V99.8.271 lacked them) |
+| limit | `V2.270__q_limit_cancellations` | `limit_nodes` + nullable `closed_at`, `closed_by`, `closure_ref`; new `limit_cancellations` |
+| origination | `V106.270__q_restructure_links` | new `facility_restructure_links`; partial unique `ux_restructure_link_active` WHERE status = 'ACTIVE' |
 
 ## 4. Verification
 
 | Check | Result |
 |---|---|
-| `mvn -DskipTests -Dmaven.compiler.release=21 clean package` | BUILD SUCCESS, both before and after the review fixes |
-| Full `run_regression.py`, fresh `HELIX_DATA_DIR`, `run-all.sh` | **218 suites, 16,949 passed, 0 failed** (Overall PASS, 52 min). The week-3 head ran 214 suites and 16,714 assertions; the four new suites are included. This run used the jars built at `8e61c93e`, before the review fixes. |
-| After the review fixes: clean package, a second fresh `HELIX_DATA_DIR`, `run-all.sh`, then the four servicing suites | `e2e_repayment_simulator` 73/0 · `e2e_servicing_schedule` 53/0 · `e2e_limit_cancel` 77/0 · `e2e_facility_closure` 69/0 |
-| Frontend: `npm ci`, `tsc --noEmit`, `vite build`, `ui-contract-lint --strict` (170 files) | OK, OK, OK, 0 violations |
-| Every `npm run *:selftest` (case, work, nomenclature, workbench, lint, screens, session, export, i18n, rtl) | all exit 0 |
-| `frontend/e2e/servicing_ui.mjs` (fixed build) | 28 passed, 0 failed |
-| `frontend/e2e/browser_smoke.mjs` (fixed build) | 46 passed, 0 failed, 0 non-benign console errors |
-| `frontend/e2e/ui_contract_sweep.mjs` (fixed build, after `contract_fixtures.mjs`) | 89 routes × 2 widths, 2,914 assertions, 0 failed |
-| `check_migration_parity` · `check_http_client_timeouts` · `check_pinned_supply_chain` · `airgap_check` · `gen_http_client_inventory --check` | OK · OK · OK · 19 checks, 0 failed · up to date |
-| `e2e_flyway_migration.py --service limit-service --version 2.270 --base <populated dir>` | **34 passed, 0 failed.** The base is a data dir built by the cut's own jar (worktree at `f1cd787`, limit at V2.120) and populated through its API (3 trees, 9 nodes). Every pre-existing column of every row is byte-identical; the three new columns are NULL on legacy rows; the full jar boots over it (schema self-check 24/24). |
+| `mvn -DskipTests -Dmaven.compiler.release=21 clean package` | BUILD SUCCESS at c797b77 and again with the review fixes |
+| Full `run_regression.py`, fresh `HELIX_DATA_DIR`, `run-all.sh` (jars at c797b77) | **Overall PASS: 220 suites, 17,148 passed, 0 failed (58.6 min).** The week-3 head ran 214 suites / 16,714; this lane's A1/A2 run had 218 / 16,949. `e2e_lifecycle_rekyc` ran last. |
+| After the review fixes: clean package, a second fresh `HELIX_DATA_DIR`, then every suite the fixes touch | `e2e_servicing_amendments` 137/0 · `e2e_restructure_link` 54/0 · `e2e_facility_closure` 74/0 · `e2e_servicing_schedule` 54/0 · `e2e_amendment` 36/0 · `e2e_repayment_simulator` 73/0 · `e2e_limit_cancel` 77/0 · `e2e_collections` 26/0 |
+| `frontend/e2e/servicing_ui.mjs` (fixed build) | 41 passed, 0 failed; the policy is restored to all-disabled afterwards |
+| `frontend/e2e/browser_smoke.mjs` (fixed build) | 85 checks passed, 0 failed; 0 uncaught page errors; 0 non-benign console errors |
+| `frontend/e2e/ui_contract_sweep.mjs` after `contract_fixtures.mjs` (fixed build) | 89 routes × 2 widths, 2,914 assertions, 0 failed |
+| Frontend: `tsc --noEmit`, `vite build`, `ui-contract-lint --strict` (170 files) | OK, OK, 0 violations |
+| `npm run *:selftest`: case, nomenclature, workbench, lint, screens, session, export, i18n, rtl, work | all exit 0 |
+| Static guards: `check_migration_parity` · `check_http_client_timeouts` · `check_pinned_supply_chain` · `airgap_check` · `gen_http_client_inventory --check` | OK · OK · OK · 19 checks, 0 failed · up to date |
+| `e2e_flyway_migration.py`, decision V99.8.273, base populated with live rows | **28 passed, 0 failed.** The base is a live decision.db rolled back one version: columns dropped, the history row deleted, and the lane's SETTLEMENT / DEFERRAL / POSTPONEMENT rows deleted. Every pre-existing column of every row is byte-identical; the new columns are NULL on legacy rows; the jar boots over it. |
+| `e2e_flyway_migration.py`, decision V99.8.274, the same method | **26 passed, 0 failed** |
+| `e2e_flyway_migration.py`, limit V2.270 (A2; base built by the cut's own jar) | 34 passed, 0 failed |
 
 Not run, and why:
-- The decision-service harness run for V99.8.271 was not done. The migration creates one new table and touches no existing one, and the brief's decision run targets V99.8.273, which is A3 and was not built.
-- The full regression was not repeated on the fixed jars. The fixes touch only lane a's own services (`LimitCancellationService`, `FacilityClosureService`, `RepaymentScheduleEngine`), two screens and lane a's suites. No helix-common change. The affected suites were re-run, as the brief asks.
-- No PostgreSQL run (see §7).
-- `build_sbom.py` was not re-run: no prompt, prompt-site file or dependency changed.
-- No failure needed proving pre-existing against the cut.
+- **The full regression was not repeated on the review-fix jars.** The fixes touch only:
+  - lane a's own decision-service classes;
+  - the amendment reject path (two lines: the servicing lock, for servicing types only);
+  - one screen and lane a's suites.
 
-## 5. Independent review
+  Every affected suite was re-run on the fixed build, together with `e2e_amendment`, which owns the shared reject path.
+- **No PostgreSQL run.** Lane a does not own `e2e_postgres_profile.py` (§7). The regression's `e2e_postgres_profile` passed on the c797b77 jars, which include every migration twin.
+- **No Flyway harness for V99.8.270 / .271 / .272 or V106.270.** Each creates new tables only. V106.270's index is partial on a new table.
+- **`build_sbom.py` was not re-run.** No prompt, prompt-site file or dependency changed.
+- **No failure needed proving pre-existing against the cut.**
 
-A Workflow ran three reviewer lenses that did not write the code: backend, frontend and test honesty. Each was
-followed by an adversarial verifier that tried to refute every finding. All 15 findings were confirmed real, and all
-15 are fixed. The affected suites were re-run on the fixed build (§4).
+## 5. Independent review (A3–A5)
 
-| # | Lens | Severity | Finding | Fix |
-|---|---|---|---|---|
-| B1 | backend | important | A cancellation released every subtree node's whole `reserved`. A reservation rolls up the parent chain, so a sublimit's reservation came off the root twice: the root's reservations were understated (a sibling's earmark lost) and `releasedReserved` was overstated. | `LimitCancellationService.execute` releases each node's OWN share (its reserved less its direct children's, taken before any release). `e2e_limit_cancel` §8 puts 1,000,000 on a sublimit and 2,000,000 on a sibling, then asserts one release of 1,000,000, the root left at 2,000,000 and the sibling line byte-identical. |
-| B2 | backend | important | Closure approval cancelled the limit (irreversible, a remote call) before re-checking REQUESTED under a lock. A concurrent reject could commit, leaving the facility OPEN with its limit CLOSED. | Approve and reject of one facility's closure run under a `ClusterLock` (`decision.facility-closure-decide/<ref>/<fac>`), the pattern CLAUDE.md names for a critical section that calls another service. Approval re-reads the closure as REQUESTED under it before calling limit-service. |
-| B3 | backend | important | The simulator never applied the policy caps, so `tenorMonths=2000000000` made the engine build an unbounded row list (a denial of service on decision-service). | `RepaymentScheduleEngine.MAX_TENOR_MONTHS = 480` (the validator's own ceiling), checked first in `compute`, so every caller is covered. `e2e_repayment_simulator` asserts 400 at once on the JSON and print paths. |
-| U1 | frontend | minor | The draft's Reject was a plain button, so the proposer was not told beforehand that they cannot reject. | `GateButton` with the SoD reason; `servicing_ui` asserts it is disabled with the reason. |
-| U2 | frontend | minor | Propose schedule was offered on a closed or closing facility. | Gated on `servicingStatus` with the reason. |
-| U3 | frontend | minor | The Pricing Lab simulator had no facility to fill blank inputs from. | `RepaymentSimulatorFold` reads the deal's facilities itself, so the Pricing Lab mount line is unchanged. `servicing_ui` asserts the Facility field is there. |
-| U4 | frontend | minor | Print / PDF used the form as edited after Simulate, not the simulation on screen. | It prints the parameters that produced the shown simulation. `servicing_ui` edits the tenor after Simulate and asserts the print still has 12 rows. |
-| U5 | frontend | minor | On a deal with no limit tree, the closure panel showed an error. | A `LIMIT_NODE_NOT_FOUND` refusal reads as an info notice. |
-| T1 | tests | important | Limit-cancel SoD was never exercised: the 403 came from the role gate. | §8: a person holding both roles requests, and their approve and reject are each 403 "Segregation of duties". |
-| T2 | tests | important | No sibling line was compared (single-facility trees, `keep_nodes=set()`). | §8: a sibling line compared byte for byte. |
-| T3 | tests | minor | The "writes nothing" checks could pass on failed calls. | Each prefilled call must answer 200 with rows first. |
-| T4 | tests | minor | CAD_ITEMS_OPEN was never shown to block. | §2 opens a CAD case: eight blockers named, the item's code in the refusal, cleared by complying. |
-| T5 | tests | minor | A schedule proposal on a closing or closed facility was untested. | §3 asserts 409 PENDING and §5 asserts 409 CLOSED, with no version written. |
-| T6 | tests | minor | LIMIT_UTILISED at approval was untested. | §8: utilised after the request, refused at approval, still REQUESTED; then released and approved. `LIMIT_CANCEL_CURRENCY` is still not driven: a facility in a currency that is neither its parent's nor the base cannot be built through origination today. |
-| T7 | tests | minor | No declared SERVICE or AI principal was tried, and the checks matched any 403. | Declared SERVICE and AI_AGENT identities holding the approve roles are refused 403 naming their kind on limit-cancel request / approve / reject and closure approve / reject. The by-name SERVICE check now asserts the kind. |
+**How it ran.** A Workflow ran three reviewer lenses over `b326c0a..HEAD`: backend, frontend and test honesty. Each
+was followed by an adversarial verifier.
+- 19 findings came back and 18 were confirmed. All 18 are fixed (d1acd2d).
+- The one refuted finding (B4) was fixed anyway, as the more conservative behaviour (decision 30).
+- The A1/A2 review (15 findings, all fixed in 1e751e2) is recorded in that commit and in the earlier handoff version.
+
+| # | Lens | Finding | Fix |
+|---|---|---|---|
+| B1 | backend | **Failure:** a POSTPONEMENT approval could fail after origination committed the new tenor (a limit-service outage, or a local failure). It could then never be retried: every retry was 409 SCHEDULE_MOVED, leaving the facility of record moved while the limit and the schedule were not. | The approval accepts a facility tenor equal to either the proposal's base or the target. Both writes are absolute and idempotent on the amendment ref, so a retry completes. |
+| B2 | backend | **Race (PostgreSQL, pool 10):** a reject running alongside an approval could overwrite APPROVED with REJECTED. The reject read the status without the lock, and `onRejected` returned silently on an ACTIVE version. | `FacilityAmendmentService.reject` calls `ServicingAmendmentService.lockForReject` first for a servicing type: it takes the facility lock and re-reads the status as stored (409 if it moved). |
+| B3 | backend | **Garbled audit text:** the `SETTLEMENT_QUOTED` detail was unformatted, because `.formatted` bound only to the last literal. The quote ref sat in the fee's place and no figure was in the trail. | The format string is parenthesised whole. |
+| B4 | backend (refuted, fixed) | **Stale policy at approval:** approval did not re-read SERVICING_POLICY. The verifier judged this by design; fixed as the conservative choice. | A type switched off since the proposal is 409 `SERVICING_TYPE_NOT_ENABLED`. Terms outside the current caps (count, months, recovery, facility tenor) are 409 `SERVICING_POLICY_MOVED`. Asserted in `e2e_servicing_amendments` §9. |
+| U1 | frontend | **Stale closure fold:** approving a settlement did not refresh the closure fold. *Request closure (settled)* never appeared and readiness kept a stale blocker until reload. | One card-wide revision: any act in any fold re-reads every fold. |
+| U2 | frontend | **Stale schedule list:** a re-cut proposal or approval did not refresh the schedule list. The draft the approver decides was not shown, and the schedule of record contradicted the facility table. | The same revision. |
+| U3 | frontend | **Gate too narrow:** the concession gate saw only a pending settlement. Any PROPOSED amendment refuses it server-side, an ordinary tenor change included. | `gateFor` reads the deal's amendments (`/api/amendments/{ref}`) and disables every proposal while one on the facility is PROPOSED, naming it. |
+| U4 / T6 | frontend / tests | **Cannot fail:** the quote row's VALID / currency check matched the column header and other folds' INR. | It is scoped to the quote's own row: the exact `CUR total` text and the `status-chip[data-status=VALID]`. |
+| T1 | tests | **Guard never reached:** "not re-confirmed while a SETTLEMENT is PROPOSED" confirmed an ACTIVE version, so the DRAFT-status check refused it first. | A fresh ORIGINAL draft is confirmed while the settlement is PROPOSED: 409 `AMENDMENT_PENDING`; sx stays of record. |
+| T2 | tests | **Wrong refusal:** "SETTLED is refused too" was refused for the missing amendment, not for the link. | A drawn linked deal (OLDS) with a settlement APPROVED: SETTLED is 409 `RESTRUCTURE_LINKED` and no closure is written. |
+| T3 | tests | **Lift never exercised:** the concession lift was never driven, and its expected values came from the same response. | §7b, a 20M deal: the probe routes RM_HEAD, the concession routes CREDIT_OFFICER, `liftedByConcession` is true, the rule text names it, and an RM_HEAD approval is 403. Fails rather than skips. |
+| T4 | tests | **Incomplete comparison:** POSTPONEMENT "moves only the tenor" compared only a few fields, and the tenor cap was untested. | Every facility field (only `tenorMonths` + `updatedAt` move), every limit line (only the facility line's tenor), the base SUPERSEDED, the tenor cap 400. |
+| T5 | tests | **No snapshot:** no figures-of-record snapshot around the link or the RESTRUCTURED closure. | Both deals are compared byte for byte around link / withdraw / concurrent re-link. NEW is byte-identical around the closure. On OLD only the closed line and its ancestors' sanctioned amounts move. |
+| T7 | tests | **Live-looking buttons:** on the shipped policy the proposals looked live and every click was 409. | The proposals are gated on the policy with the reason. `servicing_ui` asserts disabled on the shipped policy, then enables it, asserts the buttons are offered, and restores the policy in `finally`. |
+| T8 | tests | **Uncovered refusals:** SETTLEMENT_WAIVER_NOT_ALLOWED, the quote re-check at approval, accrual from a paid instalment and DEFERRAL_NOTHING_DEFERRED were not driven. Y was missing from the "nothing written" check. | §7c drives the waiver refusal, `SETTLEMENT_QUOTE_MOVED` at approval (status still PROPOSED) and `DEFERRAL_NOTHING_DEFERRED` on a BULLET schedule. §3b pays Z's first instalment and recomputes the accrual from its due date. Y is in the check. |
+
+Not driven by a suite: B1 needs a failure injected between two remote writes, and B2 needs two writers on PostgreSQL.
+Both fixes are re-read-under-lock patterns already used elsewhere in the service.
 
 ## 6. Decisions taken
 
-The brief's thirteen stand as written. Where a decision covers a cut tier, it is the follow-up's rule.
-1. Every servicing amendment type ships disabled, and the validator refuses enabling an unbuilt one. **Built; today that is every type.**
-2. The schedule's rate is the accepted price of record or benchmark + spread, and interest is periodic. **Built.**
-3. The schedule of record is maker-checker, and every change is a new version. **Built.**
-4. A settlement concession may waive only accrued interest and the prepayment fee. *A3, cut.*
-5. A quote is stated only on a current ledger. *A3, cut.*
-6. Closure blockers are deal-level CAD and DOCUMENT / CONDITION MER items. Renewals are listed, and no interest receivable is stated. **Built.**
-7. A closed facility still counts in the deal total, and origination's facility amount is untouched. **Built (nothing changed there).**
-8. The facility closure and the limit cancel are operational maker-checker acts, not DoA-routed decisions. **Built.**
-9. Servicing on an Islamic facility is refused, but a REPAID closure is allowed. **Built for the schedule.** The quote and amendments are cut.
-10. A restructure is a take-out by a new deal. *A5, cut.*
-11. `LIFECYCLE_SETTLED` goes out on REPAID and SETTLED closures. *The brief places the notice in A3, so it was cut with A3: an approved REPAID closure records NO notice today.*
-12. There is one `SERVICING_POLICY/DEFAULT`. **Built.**
-13. A core-banking repayment on a closed or closing facility is 409 with nothing written. **Built and asserted.**
+The brief's thirteen decisions stand as built:
+1. Types ship disabled.
+2. Rate of record.
+3. Maker-checker schedule.
+4. Concession waives interest and fee only.
+5. A quote is stated only on a current ledger.
+6. Deal-level CAD / MER closure blockers.
+7. A closed facility stays in the deal total.
+8. Closure and cancel are operational maker-checker acts.
+9. Islamic facilities: servicing refused, REPAID allowed.
+10. A restructure is a take-out by a new deal.
+11. `LIFECYCLE_SETTLED` on REPAID and SETTLED.
+12. One policy.
+13. Core-banking events on a closed facility are 409.
 
-Taken by this lane:
-14. **Stop after A2.** A3–A5 are written follow-ups (§7), not partial code.
-15. **A limit cancellation needs a zero outstanding balance on the whole subtree.** A reserved amount is released, not refused. An interchangeable line is refused (409); its group's shared headroom has no single owner to reduce.
-16. **The ancestors are reduced by the cancelled line's sanctioned amount, in its own currency.** A currency mismatch on the path is 409 `LIMIT_CANCEL_CURRENCY`, with nothing converted and nothing written.
-17. **The closure's limit step is the SERVICE door, called after the closure's checks and before the APPROVED write.** A refusal there leaves the closure REQUESTED (502 / 409 quoted). A retry is idempotent on the closure ref, and a line a person cancelled first is accepted as `alreadyClosed`.
-18. **The PostgreSQL twin of V2.270 uses plain `numeric`** for the money columns, as the existing limit twins do.
-19. **`PREFIXES` gains `FCL`, `LCN` and `SQ`, as the brief lists them.** `SQ` has no generator until A3. It is harmless: it only normalises `SQ-<n>` text in a prompt.
+Taken by this lane, each conservative (decisions 14–19 are A1/A2's, unchanged: limit cancel needs a zero subtree
+balance; ancestors reduced in one currency; the closure's limit step is the SERVICE door; plain `numeric` twins; PREFIXES
+`FCL` / `LCN` / `SQ`):
+
+**A3, settlement**
+
+20. "Current ledger" is outstanding ≤ the scheduled balance at the settlement date AND confirmed interest ≥ scheduled
+    interest due. Otherwise 409 (no arrears allocation, no penal interest).
+21. A quote is valid to the end of its settlement date (UTC). It is re-verified by fingerprint at proposal and at
+    approval; at approval an expired quote is refused.
+22. A waiver of a component the policy does not list is 409 `SETTLEMENT_WAIVER_NOT_ALLOWED` (a policy refusal), not 400.
+23. SETTLED is re-checked at request, inside the transaction and at approval.
+24. The REPAID notice ships with A3 (decision 11), so the open question 7 of the earlier handoff is answered.
+
+**A4, deferral and postponement**
+
+25. A DEFERRAL block may not reach the last row, for END recovery too. A block with no principal is 400.
+26. Row k must fall due after today at proposal and again at approval.
+27. A POSTPONEMENT approval refuses a facility tenor that moved since the proposal, but accepts the target itself
+    (retry). Facility tenor + m is capped by `schedule.maxTenorMonths`.
+28. Confirming an ORIGINAL draft cut before a newer version became of record is 409 `SCHEDULE_MOVED`.
+29. A DEFERRAL keeps the original principal plan (no EMI re-level). No arrears check on a re-cut.
+
+**A3 / A4, approval**
+
+30. Approval re-reads SERVICING_POLICY (review B4): a disabled type or a lowered cap refuses a PROPOSED amendment.
+31. The reject of a servicing amendment takes the facility lock and re-reads its status (review B2).
+
+**A5, restructure**
+
+32. V99.8.274 adds the closure's link columns, because V99.8.271 lacks them. The version is the next free one above the
+    lane's floor.
+33. `RESTRUCTURE_SELF` means the same application, not only the same facility.
+34. Readiness evaluates a linked facility as RESTRUCTURED (`closesAs`).
+35. A link to a DECLINED deal cannot be withdrawn, because the declined deal's structure is locked. The facility it
+    names therefore stays closable only as RESTRUCTURED, which can never be decided. This is the conservative reading;
+    see open question 10.
 
 ## 7. What was cut, and what must follow
 
-The cut tiers, in follow-up order. The anchors are the brief's, and each was verified at the cut.
-- **A3 settlement**
-  - **Build:**
-    - `SettlementQuoteService`: append-only `settlement_quotes` (`SQ-<id>`, decision V99.8.272), with the quote's print page at the `PrintService` anchor;
-    - the SETTLEMENT amendment (V99.8.273): add `SETTLEMENT` to `ServicingPolicy.BUILT_TYPES` and implement `ServicingAmendmentService.approveServicing` for it;
-    - `FacilityClosureService.REASONS_BUILT` += `SETTLED`, which needs the approved settlement amendment;
-    - `LifecycleNotices.settled(FacilityClosure c)`, recorded in the approve transaction with dedupe `closure:<id>` on REPAID **and** SETTLED (decision 11), placed directly after `writtenOff(...)`.
-  - **Assert** (`e2e_servicing_amendments` settlement half, `e2e_facility_closure` §7):
-    - exactly one `LIFECYCLE_SETTLED` row, with no `amount` in the applicant vars;
-    - the quote refuses a stale ledger;
-    - the concession waives only interest and fee;
-    - nothing moves a figure.
-  - **Add a REPAID notice assertion to the existing §3–§4.**
-- **A4 DEFERRAL / POSTPONEMENT**
-  - **Build:** the amendment re-cuts the schedule of record as a new version, through the same confirm gate. Add the types to `BUILT_TYPES` only with their suite.
-  - **Assert** (`e2e_servicing_amendments`): no edit of a confirmed version, and the totals reconcile.
-- **A5 restructure link**
-  - **Build:** origination V106.270 and closure RESTRUCTURED, with no notice and no automatic balance transfer.
-  - **Assert:** suite `e2e_restructure_link`.
+- **A5's link UI.**
+  - **The gap:** creating and withdrawing a link is API only.
+  - **To build:** a *Restructure* fold on the new deal's facility in `ServicingCard` (or the deal workspace). It picks
+    one of the counterparty's sanctioned facilities through `POST /origination/api/applications/{ref}/facilities/{fac}/restructure-links`,
+    lists the links (`GET …/restructure-links`), and withdraws with a reason. A `GateButton` names the
+    `RESTRUCTURE_LINK` role and the structure lock.
+  - **To assert:** `servicing_ui` creates, lists and withdraws, and shows the refusal on a locked deal.
+- **PostgreSQL concurrency of the new invariants.** These are:
+  - the ACTIVE schedule;
+  - the open closure;
+  - the open cancellation;
+  - the ACTIVE restructure link;
+  - the reject / approve lock (B2).
 
-Not done inside the built tiers, and to be done:
-- The PostgreSQL concurrency of the three new unique invariants was not exercised on a private PostgreSQL cluster. They are KeyedLock-first plus a unique index on both lines, and `check_migration_parity` passes. `e2e_postgres_profile.py` is lane e's file.
-- A CAD open-item blocker is read and reported by readiness, but the suite does not drive a deal with an open CAD item into a closure refusal. The other seven blockers are driven end to end.
-- Pre-existing, not changed: `LimitService.resyncFacility` applies a facility amount delta in the node's own currency without conversion. It now refuses a CLOSED node first.
+  Each is KeyedLock-first plus, where it is a uniqueness, a unique index on both migration lines. `e2e_restructure_link`
+  races two links on SQLite. A two-writer drill belongs in `e2e_postgres_profile.py` (lane e's file).
+- **Quote expiry is not clock-driven** in any suite (no clock control). The rule is asserted by reading it; at approval
+  an expired quote is refused.
+- **Capitalised interest, EMI re-levelling and floating-rate re-cuts** are not built (open question 3).
+- **Interchangeable lines** cannot be cancelled (409).
+- **Pre-existing, not changed:** `LimitService.resyncFacility` applies a facility amount delta in the node's own
+  currency without conversion. It refuses a CLOSED node first.
 
 ## 8. Open questions for the owner
 
-The brief's six, restated:
-1. Should a closed facility leave the routing deal total and origination's view? Today it is counted (decision 7).
-2. Are arrears allocation and penal interest in a settlement quote needed? Should accrued interest use a day count in the schedule itself?
-3. Should DEFERRAL also allow capitalised interest, and should a floating schedule re-cut on a rate reset?
+**The brief's six**
+
+1. Should a closed facility leave the routing deal total and origination's view? Today it is counted.
+2. Are arrears allocation and penal interest needed in a settlement quote, so a quote can be stated on a ledger in
+   arrears (today 409)? Should accrued interest use the schedule's own day count?
+3. Should DEFERRAL allow capitalised interest or re-level an EMI? Should a floating schedule re-cut on a rate reset?
 4. Should the CAD / MER closure blockers be per facility rather than per deal?
 5. Should the policy be per jurisdiction, and should a reason code map to one servicing type?
-6. Should a core-banking event on a closed facility be accepted (for example a late interest credit) rather than refused (decision 13)?
+6. Should a late core-banking credit on a closed facility be accepted rather than refused?
 
-This lane's:
+**From the A1/A2 work**
 
-7. Should a REPAID closure notify the applicant before the settlement tier lands? It does not today (decision 11 was cut with A3). Without that, the borrower learns of the closure only from the bank's own channels.
-8. Should a limit with a reserved amount be cancellable by releasing the reservation (today), or should cancellation be refused until the product processor releases it?
-9. Should cancelling a line inside an interchangeable group be possible (today 409), and if so, which line of the group gives up headroom?
+7. Should a reserved limit be cancellable by releasing the reservation (today), or should cancellation be refused until
+   the product processor releases it?
+8. Should a line inside an interchangeable group be cancellable, and which line gives up headroom?
+
+**This lane's A3–A5**
+
+9. Should a settlement quote's validity be a policy value (days after quoting) rather than the end of its settlement
+   date (decision 21)?
+10. Should a restructure link to a DECLINED or WITHDRAWN deal lapse on its own, or be withdrawable by a person despite
+    the structure lock (decision 35)? Today the facility it names cannot close at all until the link is resolved.
+11. Should approval re-apply the policy in force (decision 30, today) or decide the terms under the policy of the
+    proposal?
+12. Should a POSTPONEMENT also move the facility's maturity date where origination states one, or only its tenor (today)?
 
 ## 9. Proposed CLAUDE.md text
 
-> - **Servicing is governed, deterministic and closes in two acts** (Theme Q, decision `Servicing*` / `FacilityClosureService`, limit `LimitCancellationService`, decision V99.8.270–271, limit V2.270). `SERVICING_POLICY/DEFAULT` (helix-common `ServicingPolicy`, one validator at submit, approval and read) holds the schedule vocabulary and the amendment types; a type is enabled only when its implementation is in `ServicingPolicy.BUILT_TYPES` (else 400 `SERVICING_TYPE_NOT_BUILT`) — never turn one on ahead of its suite. The schedule of record is `RepaymentScheduleEngine` (`servicing-schedule/1`, HALF_UP to minor units, no model), maker ≠ confirmer, every change a new version, rate only the accepted price of record or benchmark + spread; the simulator writes nothing and says so. A facility closes only through `FacilityClosureService` (REPAID today): readiness names every blocker with its source, requester ≠ approver (both persons), and the limit leaves the book only through limit-service's SERVICE door `POST /api/limits/cancellations/facility-closure` (idempotent on the closure ref). Every servicing write on a facility — amendment propose, repayment record and core-banking ingest, drawdown request, schedule propose — calls `FacilityServicingState.requireOpen` first (`KeyedLock("facility-servicing", "<ref>/<fac>")`, 409 `FACILITY_CLOSED` / `FACILITY_CLOSURE_PENDING`); a NEW servicing write does the same. A CLOSED limit node refuses utilise / reserve / status / extend / resync (409 `LIMIT_CLOSED`); a cancellation takes `LimitLedgerLocks` for the tree, obligor, its own refs and every subtree line in ONE `lockAll`, releases reservations, closes the subtree and reduces the ancestors in one currency. `e2e_repayment_simulator`, `e2e_servicing_schedule`, `e2e_limit_cancel`, `e2e_facility_closure`, `frontend/e2e/servicing_ui.mjs`.
+> - **Servicing is governed, deterministic and closes in two acts** (Theme Q, decision `Servicing*` / `SettlementQuoteService` / `FacilityClosureService`, limit `LimitCancellationService`, origination `RestructureLinkService`; decision V99.8.270–274, limit V2.270, origination V106.270).
+>   - **Policy.** `SERVICING_POLICY/DEFAULT` (helix-common `ServicingPolicy`, one validator at submit, approval and read) holds the schedule vocabulary and the amendment types.
+>     - A type is enabled only when it is in `ServicingPolicy.BUILT_TYPES` (SETTLEMENT, DEFERRAL, POSTPONEMENT; else 400 `SERVICING_TYPE_NOT_BUILT`). All ship disabled; never add a type ahead of its suite.
+>     - Approval re-reads the policy (409 `SERVICING_TYPE_NOT_ENABLED` / `SERVICING_POLICY_MOVED`).
+>   - **Schedule of record.** `RepaymentScheduleEngine` (`servicing-schedule/1`, HALF_UP to minor units, no model). Maker ≠ confirmer, and every change is a new version.
+>     - A DEFERRAL / POSTPONEMENT re-cut is a DRAFT version stored at proposal and decided only through its amendment (409 `SCHEDULE_DECIDED_BY_AMENDMENT`).
+>     - A POSTPONEMENT also moves the facility and limit tenor by absolute, retry-safe targets.
+>   - **Settlement.** A settlement quote (`SQ-<id>`) is stated only on a current ledger and re-verified by fingerprint at proposal and approval. A SETTLEMENT waives only accrued interest / the fee, is lifted to the concession's own tier, and moves nothing.
+>   - **Closure.**
+>     - A facility closes only through `FacilityClosureService` (REPAID; SETTLED on an APPROVED settlement; RESTRUCTURED when an ACTIVE origination restructure link names it and the new deal is sanctioned — a linked facility closes no other way).
+>     - Readiness names every blocker with its source; requester ≠ approver.
+>     - The limit leaves the book only through limit-service's SERVICE door.
+>     - REPAID / SETTLED record one `LIFECYCLE_SETTLED`.
+>   - **Guards.**
+>     - Every servicing write calls `FacilityServicingState.requireOpen` first (`KeyedLock("facility-servicing", "<ref>/<fac>")`). So do the approve AND reject of a servicing amendment; a new servicing write does the same.
+>     - A CLOSED limit node refuses utilise / reserve / status / extend / resync (409 `LIMIT_CLOSED`).
+>   - **Suites:** `e2e_repayment_simulator`, `e2e_servicing_schedule`, `e2e_limit_cancel`, `e2e_facility_closure`, `e2e_servicing_amendments`, `e2e_restructure_link`, `frontend/e2e/servicing_ui.mjs`.
