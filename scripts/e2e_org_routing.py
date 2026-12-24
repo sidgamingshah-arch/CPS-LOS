@@ -15,7 +15,8 @@ Sections:
   0. preflight: no rule pack or master on the stack carries an org spelling; the suite's org tree, built through
      maker-checker under the shipped HO / ZONE / REGION / BRANCH structure
   1. control: under the shipped pack, deals at a zone branch, at the other zone and with no branch preview with no
-     orgPlacement key
+     orgPlacement key; fresh deals at a CREDIT_COMMITTEE-tier amount ROUTE with no orgPlacement / scopedDoaLevel, the
+     with-branch and no-branch bases equal (deal references aside)
   2. authoring (a private jurisdiction): an unknown unit, a retired unit, orgLevels alone, orgLevels naming the wrong
      level, a malformed code, a scoped level below the ladder are refused by the dry run and the draft (400, nothing
      drafted); a unit retired between draft and sign-off refuses the sign-off (409)
@@ -23,13 +24,22 @@ Sections:
      naming orgUnits are 400, nothing written; the existing unknown-key and scheme-in-variant messages are unchanged
   4. routing under a transient IN-RBI pack with one org-scoped committee level for the suite's zone: the zone deal,
      the other zone's, the no-branch deal (whose counterparty's home branch is under the zone), a retired branch; the
-     exposure-norm preview agrees; an amount-increasing amendment on a zone deal records the level and the placement
+     exposure-norm preview agrees; an amount-increasing amendment on a zone deal records the level and the placement.
+     Committee terms come only from a level that applies to the deal: CREDIT_COMMITTEE-tier deals outside the zone
+     (other zone, no branch) keep the ladder's quorum, label and composition (round 2, a-routing-1); under a second
+     pack (a small zone committee, the ladder's committee at quorum 4) a zone deal above the zone level's band takes
+     the ladder's terms with no scopedDoaLevel (a-routing-2) and an other-zone deal keeps quorum 4; a planted
+     pre-check pack whose zone committee is smaller than the ladder's at the same authority routes at the ladder's
+     quorum (a-routing-4). The suite's deals carry a below-hurdle deviation, so the CREDIT_COMMITTEE tier is reached
+     by escalation from the ladder's CREDIT_OFFICER tier (1.5e8 INR)
   5. outage: a private decision-service whose org read is dead: the zone route and preview are 502
      ORG_PLACEMENT_UNAVAILABLE, nothing stored, the shared deal's status unchanged
   6. restore: the original pack re-authored and compared canonically; the previews byte-identical to the control; the
-     post-restore preview on the outage boot is 200 with no orgPlacement (no read); figures of record unchanged
+     post-restore preview on the outage boot is 200 with no orgPlacement (no read); a fresh zone deal routes with the
+     pre-pack control's basis; figures of record unchanged, a booked probe deal's exposure and ECL included
 """
 import copy
+import re
 import datetime
 import json
 import os
@@ -40,6 +50,7 @@ import shutil
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import e2e_org_hierarchy as H  # noqa: E402  (fixtures only: its counters are not used)
+import _servicing_fixture as SF  # noqa: E402  (the booked-deal fixture and its snapshot)
 from doa_governed import governed  # noqa: E402
 
 ROOT = H.ROOT
@@ -109,6 +120,57 @@ def preview(ref, base=None):
     return call("GET", path, actor=None, base=base)
 
 
+CC_AMT = 1.5e8      # the ladder's CREDIT_OFFICER tier, escalated by the deviation to CREDIT_COMMITTEE
+ROUTE_KEYS = ("requiredAuthority", "quorumRequired", "committeeMode", "committeeLabel", "committeeComposition",
+              "ruleApplied")
+
+
+class _Suite:
+    """The servicing fixture's `suite` argument: its must()."""
+    @staticmethod
+    def must(st, b, label, status=200):
+        return must(st, b, label, status)
+
+
+def route(ref, label):
+    return must(*call("POST", f"/decision/api/decisions/{ref}/route", actor="credit.ops"), label)
+
+
+def pick(d):
+    return {k: (d or {}).get(k) for k in ROUTE_KEYS}
+
+
+def basis_scrub(d, cp, ref):
+    t = H.scrub((d or {}).get("routingBasis"), [(ref, "REF"), (cp["reference"], "CP"), (cp["legalName"], "NAME")])
+    return re.sub(r'"doaPackVersion": [0-9]+', '"doaPackVersion": "_"', t)
+
+
+def ccy_src(t):
+    """The restore re-authors the shipped pack in the validator's form, which states the jurisdiction's currency
+    (doa_governed): the routed figure is the same, only matrixCurrencySource reads PACK for JURISDICTION_DEFAULT."""
+    return t.replace('"matrixCurrencySource": "JURISDICTION_DEFAULT"', '"matrixCurrencySource": "PACK"')
+
+
+def plant_active(pack_code, mutate):
+    """Rewrite the ACTIVE IN-RBI DOA_MATRIX row in place: a pack as it could have been activated before a check."""
+    con = sqlite3.connect(f"file:{os.path.join(LIVE[0], 'config.db')}?mode=rw", uri=True, timeout=30)
+    try:
+        row = con.execute("SELECT id, payload FROM rule_packs WHERE active = 1 AND type = 'DOA_MATRIX' AND "
+                          "jurisdiction = 'IN-RBI' AND code = ?", (pack_code,)).fetchone()
+        if row is None:
+            return False
+        p = json.loads(row[1])
+        mutate(p)
+        n = con.execute("UPDATE rule_packs SET payload = ? WHERE id = ?", (json.dumps(p), row[0])).rowcount
+        con.commit()
+        return n == 1
+    finally:
+        con.close()
+
+
+LIVE = [None]
+
+
 def strip(p, *keys):
     return {k: v for k, v in (p or {}).items() if k not in keys}
 
@@ -130,6 +192,7 @@ def problems_of(b):
 def main():
     scratch = tempfile.mkdtemp(prefix="e2e_org_routing_")
     live_dir = os.environ.get("HELIX_DATA_DIR") or os.path.join(ROOT, "data")
+    LIVE[0] = live_dir
     st, cur = call("GET", "/config/api/rulepacks?jurisdiction=IN-RBI&type=DOA_MATRIX", actor=None)
     cur = must(st, cur, "current IN-RBI DOA_MATRIX")
     original = copy.deepcopy(cur["payload"])
@@ -210,13 +273,27 @@ def run(scratch, live_dir, original, pack_code, authored, _):
     st, gn = call("GET", f"/origination/api/applications/{nb}", actor=None)
     check("the no-branch deal states no branch while its counterparty's home branch is under the zone",
           "branchCode" not in (gn or {}) and cp_n.get("homeBranchCode") == BA1, f"{gn.get('branchCode')} {cp_n}")
-    figures_before = {ref: H.figures_of_record(ref) for ref in (z, o, nb)}
+    # Round 2: CREDIT_COMMITTEE-tier deals. CZ / CO / CN are routed in the control (section 1); O2 / N2 under the org
+    # pack, Z4 / O3 under the second pack, Z5 under the planted pack (section 4).
+    cp_cz, cz = deal("CZ", branch=BA1, amount=CC_AMT)
+    cp_co, co = deal("CO", branch=BB1, amount=CC_AMT)
+    cp_cn, cn = deal("CN", home=BA1, amount=CC_AMT)
+    _, o2 = deal("O2", branch=BB1, amount=CC_AMT)
+    _, n2 = deal("N2", home=BA1, amount=CC_AMT)
+    _, z4 = deal("Z4", branch=BA1, amount=CC_AMT)
+    _, o3 = deal("O3", branch=BB1, amount=CC_AMT)
+    _, z5 = deal("Z5", branch=BA1, amount=5.0e8)
+    # A probe deal with a booked exposure and an ECL run (the servicing suites' fixture), never routed.
+    probe = SF.build_deal(_Suite, f"ORP{SUF}", amount=1.0e8, draw=0, release=False)
+    probe_before = (SF.snapshot(probe["ref"], probe["cif"]), app_status(probe["ref"]))
+    figures_before = {ref: H.figures_of_record(ref) for ref in (z, o, nb, cz, co, cn, o2, n2, z4, o3, z5)}
     status_before = {ref: app_status(ref) for ref in (z, o, nb, r, z3)}
 
     # ---------------------------------------------------------------- 1
     print("\n== 1. Control: the shipped pack reads no placement ==")
     control = {}
-    for name, ref in (("zone", z), ("other zone", o), ("no branch", nb), ("retired-later", r), ("outage", z3)):
+    for name, ref in (("zone", z), ("other zone", o), ("no branch", nb), ("retired-later", r), ("outage", z3),
+                      ("CC-tier other zone", o2), ("CC-tier no branch", n2)):
         st, p = preview(ref)
         control[ref] = must(st, p, f"control preview {name}")
         check(f"control: the {name} deal's preview carries no orgPlacement and no scopedDoaLevel",
@@ -225,6 +302,29 @@ def run(scratch, live_dir, original, pack_code, authored, _):
           control[z].get("requiredAuthority") == control[o].get("requiredAuthority")
           and control[z].get("ruleApplied") == control[o].get("ruleApplied"),
           f"{control[z].get('requiredAuthority')} / {control[o].get('requiredAuthority')}")
+    ctl = {"zone": (cp_cz, cz, route(cz, "control route CZ")), "other zone": (cp_co, co, route(co, "control route CO")),
+           "no branch": (cp_cn, cn, route(cn, "control route CN"))}
+    for name, (_, _, d) in ctl.items():
+        rb0 = d.get("routingBasis") or {}
+        check(f"control route: the CC-tier {name} deal's routingBasis has no orgPlacement and no scopedDoaLevel",
+              "orgPlacement" not in rb0 and "scopedDoaLevel" not in rb0, sorted(rb0))
+    ctl_route = ctl["zone"][2]
+    check("control route: the CC-tier deals route to CREDIT_COMMITTEE (escalated from the ladder's CREDIT_OFFICER)",
+          all(d.get("requiredAuthority") == "CREDIT_COMMITTEE" for _, _, d in ctl.values()),
+          [d.get("requiredAuthority") for _, _, d in ctl.values()])
+    check("control route: the three CC-tier routes have the same authority, quorum, committee, label, composition, rule",
+          pick(ctl["zone"][2]) == pick(ctl["other zone"][2]) == pick(ctl["no branch"][2]),
+          [pick(d) for _, _, d in ctl.values()])
+    for name in ("other zone", "no branch"):
+        cpx, refx, dx = ctl[name]
+        check(f"control route: the zone deal's and the {name} deal's routingBasis are equal (deal references aside)",
+              basis_scrub(ctl_route, cp_cz, cz) == basis_scrub(dx, cpx, refx),
+              H.hint(basis_scrub(ctl_route, cp_cz, cz), basis_scrub(dx, cpx, refx)))
+    ladder_cc = [lv for lv in governed(original)["levels"] if lv.get("authority") == "CREDIT_COMMITTEE"
+                 and not any(k in lv for k in ("orgUnits", "orgLevels"))][0]
+    check("control route: the CC terms are the ladder's committee level (label, composition)",
+          ctl_route.get("committeeLabel") == ladder_cc.get("committee_label")
+          and ctl_route.get("committeeComposition") == ladder_cc.get("composition"), pick(ctl_route))
 
     # ---------------------------------------------------------------- 2
     print("\n== 2. Authoring: refused by the dry run and the draft; a unit retired before sign-off refuses it ==")
@@ -265,6 +365,26 @@ def run(scratch, live_dir, original, pack_code, authored, _):
         st, b = call("POST", "/config/api/rulepacks", {"jurisdiction": kjur, "type": "DOA_MATRIX", "code": kcode,
                                                        "payload": payload}, actor="pack.author.alice")
         refused(f"the draft is 400 for {label}", st, b, 400, needle)
+    # Round 2 (a-routing-4): at the SAME committee-class authority a scoped committee may not be smaller than the
+    # ladder's. The ladder's CREDIT_COMMITTEE at quorum 3, the zone's (in band where the ladder is CREDIT_COMMITTEE) at 2.
+    small = copy.deepcopy(base)
+    for lv in small["levels"]:
+        if lv.get("authority") == "CREDIT_COMMITTEE":
+            lv["quorum"] = 3
+    small["levels"] = [org_level([ZA], quorum=2)] + small["levels"]
+    st, b = call("POST", "/config/api/rulepacks/doa-matrix/validate", small, actor=MAKER)
+    check("dry run refuses a scoped committee smaller than the ladder's at the same authority",
+          st == 200 and any("is below the unscoped ladder's 3 for the same authority" in str(p) for p in problems_of(b)),
+          (st, problems_of(b)))
+    st, b = call("POST", "/config/api/rulepacks", {"jurisdiction": kjur, "type": "DOA_MATRIX", "code": kcode,
+                                                   "payload": small}, actor="pack.author.alice")
+    refused("the draft is 400 for a scoped committee smaller than the ladder's", st, b, 400,
+            "is below the unscoped ladder's 3 for the same authority")
+    same = copy.deepcopy(small)
+    same["levels"][0]["quorum"] = 3
+    st, b = call("POST", "/config/api/rulepacks/doa-matrix/validate", same, actor=MAKER)
+    check("... at the ladder's quorum it adds no problem", st == 200 and not [
+        p for p in problems_of(b) if p not in baseline and "for the same authority" in str(p)], (st, problems_of(b)))
     st, drafts = call("GET", f"/config/api/rulepacks/history?jurisdiction={kjur}&type=DOA_MATRIX", actor=None)
     check("nothing was drafted on the private line", st in (200, 404) and not (drafts if isinstance(drafts, list) else []),
           (st, drafts))
@@ -448,6 +568,56 @@ def run(scratch, live_dir, original, pack_code, authored, _):
               str(det)[:500])
         call("POST", f"/decision/api/amendments/{am['id']}/reject", {"reason": "probe only"}, actor="credit.officer")
 
+    # Round 2 (a-routing-1, a-routing-3): CREDIT_COMMITTEE-tier deals outside the zone keep the ladder's committee.
+    for name, ref in (("other-zone", o2), ("no-branch", n2)):
+        st, p = preview(ref)
+        p = must(st, p, f"preview CC-tier {name}")
+        check(f"CC tier: the {name} deal's preview equals its control apart from orgPlacement and the pack version",
+              canon(strip(p, "orgPlacement", "doaPackVersion")) == canon(strip(control[ref], "doaPackVersion")),
+              H.hint(canon(strip(p, "orgPlacement", "doaPackVersion")), canon(strip(control[ref], "doaPackVersion"))))
+        d = route(ref, f"route CC-tier {name}")
+        check(f"CC tier: the {name} deal routes with the control route's authority, quorum, committee, label, "
+              "composition and rule (never the zone committee's)", pick(d) == pick(ctl_route), (pick(d), pick(ctl_route)))
+        check(f"... and records no scopedDoaLevel", "scopedDoaLevel" not in (d.get("routingBasis") or {}),
+              (d.get("routingBasis") or {}).get("scopedDoaLevel"))
+
+    # Round 2 (a-routing-2, a-routing-1): a small zone committee (quorum 2, up to 5e7 at BBB) and the ladder's committee
+    # at quorum 4. A zone deal above the zone band takes the ladder's terms; an other-zone deal keeps quorum 4.
+    second = copy.deepcopy(base)
+    for lv in second["levels"]:
+        if lv.get("authority") == "CREDIT_COMMITTEE":
+            lv["quorum"] = 4
+    second["levels"] = [org_level([ZA], quorum=2, max_amount=5.0e7, min_grade="BBB")] + second["levels"]
+    must(*author(second, pack_code), "author and sign the second org pack")
+    d = route(z4, "route Z4 under the second pack")
+    check("second pack: a zone deal above the zone level's band routes CREDIT_COMMITTEE with the ladder's label and "
+          "composition and quorum 4, and no scopedDoaLevel",
+          d.get("requiredAuthority") == "CREDIT_COMMITTEE" and d.get("quorumRequired") == 4
+          and d.get("committeeLabel") == ctl_route.get("committeeLabel")
+          and d.get("committeeComposition") == ctl_route.get("committeeComposition")
+          and "scopedDoaLevel" not in (d.get("routingBasis") or {})
+          and ((d.get("routingBasis") or {}).get("orgPlacement") or {}).get("status") == "PLACED", pick(d))
+    d = route(o3, "route O3 under the second pack")
+    check("second pack: an other-zone deal routes at the ladder committee's quorum 4, not the zone's 2",
+          d.get("requiredAuthority") == "CREDIT_COMMITTEE" and d.get("quorumRequired") == 4
+          and d.get("committeeLabel") == ctl_route.get("committeeLabel"), pick(d))
+
+    # Round 2 (a-routing-4): a pack activated before the same-authority check (planted on the active row): no deviation
+    # escalation, the zone committee at quorum 2 up to 6e8, the ladder's committee at quorum 4.
+    def smaller_zone(p):
+        p["deviation_escalates_one_level"] = False
+        p["levels"][0].update({"quorum": 2, "max_amount": 6.0e8, "min_grade": "B"})
+    if check("a pre-check pack (zone committee smaller than the ladder's at the same authority) is planted on the "
+             "active row", plant_active(pack_code, smaller_zone)):
+        d = route(z5, "route Z5 under the planted pack")
+        sc = (d.get("routingBasis") or {}).get("scopedDoaLevel") or {}
+        check("planted pack: the zone deal routes on the zone level at the LADDER's quorum 4, never the zone's 2",
+              d.get("requiredAuthority") == "CREDIT_COMMITTEE" and d.get("quorumRequired") == 4
+              and d.get("committeeLabel") == f"Zone {ZA} credit committee", pick(d))
+        check("... the basis records the raise (quorumRaisedFrom 2, quorumRaisedTo 4), not lifted",
+              sc.get("quorumRaisedFrom") == 2 and sc.get("quorumRaisedTo") == 4 and sc.get("lifted") is False, sc)
+        check("... and the rule text says so", "raised to 4" in str(d.get("ruleApplied")), d.get("ruleApplied"))
+
     # ---------------------------------------------------------------- 5
     print("\n== 5. Outage: a private decision-service whose org read is dead ==")
     priv = H.Private("decision-service", os.path.join(scratch, "dec"), scratch)
@@ -502,9 +672,20 @@ def run(scratch, live_dir, original, pack_code, authored, _):
         check(f"the {name} deal's preview is byte-identical to the control's again (pack version aside)",
               st == 200 and canon(strip(p, "doaPackVersion")) == canon(strip(control[ref], "doaPackVersion")),
               H.hint(canon(strip(p, "doaPackVersion")), canon(strip(control[ref], "doaPackVersion"))))
-    for ref in (z, o, nb):
+    cp_zr, zr = deal("ZR", branch=BA1, amount=CC_AMT)
+    d = route(zr, "route a fresh zone deal after the restore")
+    check("after the restore, a fresh zone deal routes with no orgPlacement and the pre-pack control route's basis "
+          "(deal references and the pack version aside)",
+          "orgPlacement" not in (d.get("routingBasis") or {})
+          and ccy_src(basis_scrub(d, cp_zr, zr)) == ccy_src(basis_scrub(ctl_route, cp_cz, cz))
+          and pick(d) == pick(ctl_route),
+          H.hint(ccy_src(basis_scrub(d, cp_zr, zr)), ccy_src(basis_scrub(ctl_route, cp_cz, cz))))
+    for ref in figures_before:
         check(f"figures of record of {ref} (rating, pricing, capital) are byte-identical before and after",
               H.figures_of_record(ref) == figures_before[ref])
+    check("the booked probe deal's rating, pricing, capital, facilities, exposure, ECL, limits and status are "
+          "byte-identical before and after",
+          (SF.snapshot(probe["ref"], probe["cif"]), app_status(probe["ref"])) == probe_before)
     check("the status of the outage deal and the retired-branch deal is unchanged",
           app_status(z3) == status_before[z3] and app_status(r) == status_before[r])
 

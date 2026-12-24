@@ -26,6 +26,7 @@ Sections:
 import datetime
 import hashlib
 import json
+from collections import Counter
 import os
 import shutil
 import sys
@@ -45,7 +46,7 @@ msg = H.msg
 ORG_FIELDS = ["branchCode", "orgPlacement", "orgPath"] + [f"orgUnitAtLevel{i}" for i in range(1, 10)]
 NEW = ["PIPELINE_BY_ORG", "DECISIONS_BY_ORG", "TASKS_BY_ORG"]
 BASE_OF = {"PIPELINE_BY_ORG": ("PIPELINE", "applicationReference"),
-           "DECISIONS_BY_ORG": ("DECISIONS", "applicationReference"),
+           "DECISIONS_BY_ORG": ("DECISIONS", "decisionId"),   # a deal can hold several decision rows
            "TASKS_BY_ORG": ("TASKS_SLA", "taskRef")}
 # The twelve datasets of the cut, in their order, and the sha256 of their listing entries (canonical JSON of key,
 # label, fields, scoped, aggregations, stringOps, numberOps, sources) read from portfolio-service built at the cut.
@@ -121,10 +122,14 @@ def by(lst, field):
     return {r.get(field): r for r in (lst or []) if isinstance(r, dict)}
 
 
-def run_report(dataset, dims, filters, actor="cro"):
+def run_report(dataset, dims, filters, actor="cro", measure="requestedAmount"):
     return call("POST", "/portfolio/api/reports/run", {
         "title": f"org rollup {SUF}", "dataset": dataset, "dimensions": dims,
-        "measures": [{"field": "requestedAmount", "agg": "SUM", "as": "total"}], "filters": filters}, actor=actor)
+        "measures": [{"field": measure, "agg": "SUM", "as": "total"}], "filters": filters}, actor=actor)
+
+
+def strip_org(r):
+    return {f: v for f, v in r.items() if f not in ORG_FIELDS}
 
 
 def cleanup():
@@ -170,8 +175,8 @@ def run(scratch):
     H.rate(a1)
     H.rate(a2)
     before = {r: H.figures_of_record(r) for r in (a1, a2)}
-    must(*call("POST", f"/decision/api/decisions/{a1}/route", actor="credit.ops"), f"route {a1}")
-    must(*call("POST", f"/decision/api/decisions/{a2}/route", actor="credit.ops"), f"route {a2}")
+    d1 = str(must(*call("POST", f"/decision/api/decisions/{a1}/route", actor="credit.ops"), f"route {a1}").get("id"))
+    d2 = str(must(*call("POST", f"/decision/api/decisions/{a2}/route", actor="credit.ops"), f"route {a2}").get("id"))
     t_app = must(*call("POST", "/workflow/api/tasks", {
         "subjectType": "Application", "subjectRef": a1, "taskType": f"ORG_ROLLUP_{SUF}", "queueKey": "CREDIT_OPS",
         "assignee": "rm.user", "priority": 2, "slaHours": 48, "dedupeKey": f"orr-a-{SUF}"}, actor="credit.ops"),
@@ -214,15 +219,22 @@ def run(scratch):
 
     # ---------------------------------------------------------------- 2
     print("\n== 2. Rows ==")
-    data = {}
+    data, raw = {}, {}
     for k in NEW:
         base, idf = BASE_OF[k]
         for key in (k, base):
             st, b = rows(key)
-            data[key] = by(must(st, b, f"rows {key}").get("rows"), idf)
+            raw[key] = must(st, b, f"rows {key}").get("rows") or []
+            data[key] = by(raw[key], idf)
+    for k in NEW:
+        base, _ = BASE_OF[k]
+        check(f"{k}: as many rows as {base} (each base row exactly once)", len(raw[k]) == len(raw[base]),
+              (len(raw[k]), len(raw[base])))
+        check(f"... and, as a multiset, its rows less the org dimensions are {base}'s rows",
+              Counter(canon(strip_org(r)) for r in raw[k]) == Counter(canon(r) for r in raw[base]))
     for k in NEW:
         base, idf = BASE_OF[k]
-        mine = [a1, a2] if k == "DECISIONS_BY_ORG" else ([tref_app, tref_other, tref_rm2] if k == "TASKS_BY_ORG"
+        mine = [d1, d2] if k == "DECISIONS_BY_ORG" else ([tref_app, tref_other, tref_rm2] if k == "TASKS_BY_ORG"
                                                           else refs)
         diffs = []
         for r in mine:
@@ -250,10 +262,10 @@ def run(scratch):
     check("the deal with no branch is NOT_STATED:NO_BRANCH throughout (its counterparty's home branch is never used)",
           org(nb) == {"branchCode": "NOT_STATED", "orgPlacement": "NOT_STATED:NO_BRANCH", "orgPath": "NOT_STATED",
                       **ns}, org(nb))
-    check("the deal at a retired branch is NOT_STATED:BRANCH_NOT_ACTIVE, its branchCode the code it states",
-          org(rx) == {"branchCode": BX, "orgPlacement": "NOT_STATED:BRANCH_NOT_ACTIVE", "orgPath": "NOT_STATED",
+    check("the deal at a retired branch is NOT_STATED:BRANCH_NOT_ACTIVE throughout, its branchCode included",
+          org(rx) == {"branchCode": "NOT_STATED", "orgPlacement": "NOT_STATED:BRANCH_NOT_ACTIVE", "orgPath": "NOT_STATED",
                       **ns}, org(rx))
-    d = data["DECISIONS_BY_ORG"].get(a1, {})
+    d = data["DECISIONS_BY_ORG"].get(d1, {})
     check("DECISIONS_BY_ORG places the routed decision by its application's branch",
           d.get("orgPlacement") == "PLACED" and d.get("orgUnitAtLevel1") == ZA and d.get("branchCode") == BA1, d)
     t = data["TASKS_BY_ORG"]
@@ -284,6 +296,17 @@ def run(scratch):
     check("with currency as a dimension each zone cell states its own currency's total (PER_ROW)",
           st == 200 and cells == {(ZA, "INR"): 1.0e8, (ZA, "AED"): 5.0e6} and "PER_ROW" in str(r.get("currencies")),
           (st, cells, (r or {}).get("currencies")))
+    st, r = run_report("PIPELINE_BY_ORG", ["branchCode"],
+                       [{"field": "applicationReference", "op": "IN", "value": [rx, nb]}])
+    cells = {row[0]: row[-1] for row in (r or {}).get("rows") or []} if st == 200 else {}
+    check("grouped by branchCode, the retired-branch and no-branch deals are ONE NOT_STATED cell",
+          st == 200 and cells == {"NOT_STATED": 3.0e7}, (st, cells, msg(r)[:300]))
+    st, r = run_report("DECISIONS_BY_ORG", ["orgUnitAtLevel1"],
+                       [{"field": "applicationReference", "op": "IN", "value": [a1, a2]}], measure="amount")
+    cells = {row[0]: row[-1] for row in (r or {}).get("rows") or []} if st == 200 else {}
+    check("DECISIONS_BY_ORG SUM(amount) by orgUnitAtLevel1: zone A is the two routed decisions, 4e7 + 6e7, in INR",
+          st == 200 and cells == {ZA: 1.0e8} and r.get("currencies") == {"total": "INR"},
+          (st, cells, (r or {}).get("currencies"), msg(r)[:300]))
 
     # ---------------------------------------------------------------- 4
     print("\n== 4. Scope ==")
@@ -293,8 +316,8 @@ def run(scratch):
         st_b, own_b = rows(base, actor=rm2)
         got = {x.get(idf) for x in (own or {}).get("rows") or []} if st == 200 else None
         got_b = {x.get(idf) for x in (own_b or {}).get("rows") or []} if st_b == 200 else None
-        theirs = {"PIPELINE_BY_ORG": a2, "DECISIONS_BY_ORG": a2, "TASKS_BY_ORG": tref_rm2}[k]
-        others = {"PIPELINE_BY_ORG": a1, "DECISIONS_BY_ORG": a1, "TASKS_BY_ORG": tref_app}[k]
+        theirs = {"PIPELINE_BY_ORG": a2, "DECISIONS_BY_ORG": d2, "TASKS_BY_ORG": tref_rm2}[k]
+        others = {"PIPELINE_BY_ORG": a1, "DECISIONS_BY_ORG": d1, "TASKS_BY_ORG": tref_app}[k]
         check(f"an RM reads {k} OWN_BOOK: the same references as {base} gives them, their own row in, another RM's out",
               st == 200 and own.get("scope") == "OWN_BOOK" and got == got_b and theirs in got and others not in got,
               (st, (own or {}).get("scope"), theirs in (got or set()), others in (got or set())))

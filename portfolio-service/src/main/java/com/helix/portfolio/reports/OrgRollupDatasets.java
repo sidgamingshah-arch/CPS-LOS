@@ -18,15 +18,15 @@ import java.util.Map;
  *
  * <h2>The org dimensions</h2>
  * <ul>
- *   <li>{@code branchCode}: the application's branch as origination states it ({@value ThemeMDatasets#NOT_STATED} when
- *       it states none);</li>
+ *   <li>{@code branchCode}: the application's branch, for a PLACED deal ({@value ThemeMDatasets#NOT_STATED} when the
+ *       deal is not placed: no branch, or a code that names no ACTIVE branch reachable from the root);</li>
  *   <li>{@code orgPlacement}: {@code PLACED}, or {@code NOT_STATED:<reason>} (helix-common {@link OrgPlacement});</li>
  *   <li>{@code orgPath}: the chain's codes from the root down, joined with {@code " / "};</li>
  *   <li>{@code orgUnitAtLevel1} … {@code orgUnitAtLevel9}: the unit of the chain at {@code ORG_STRUCTURE} level i (level 0
  *       is always the root); a level the chain does not reach reads {@value ThemeMDatasets#NOT_APPLICABLE}.</li>
  * </ul>
- * Every org dimension of an unplaced deal reads {@value ThemeMDatasets#NOT_STATED} (its {@code branchCode} still the code
- * the application states). A task whose {@code subjectRef} names no application of record reads
+ * Every org dimension of an unplaced deal reads {@value ThemeMDatasets#NOT_STATED}, its {@code branchCode} included (the
+ * reason is in {@code orgPlacement}). A task whose {@code subjectRef} names no application of record reads
  * {@value ThemeMDatasets#NOT_APPLICABLE} throughout. The org masters and the application list are read strictly: either
  * unreadable is a 502 naming the read, never zero rows. Money stays {@link FieldSpec#money}, so a total over two
  * currencies is null (MIXED) as in the base dataset.
@@ -146,8 +146,7 @@ final class OrgRollupDatasets {
     static void putOrg(Map<String, Object> r, String branchCode, OrgUnits.Snapshot org) {
         OrgPlacement p = OrgPlacement.placementOf(branchCode, org);
         if (!p.placed()) {
-            notStated(r, p.reason());
-            if (p.branchCode() != null) r.put("branchCode", p.branchCode());
+            notStated(r, p.reason());   // every org dimension, branchCode included (a-rollup-1)
             return;
         }
         r.put("branchCode", p.branchCode());

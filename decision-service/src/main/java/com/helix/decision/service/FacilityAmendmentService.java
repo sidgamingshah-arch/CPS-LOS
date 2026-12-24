@@ -256,7 +256,7 @@ public class FacilityAmendmentService {
             Map<String, Object> section = normEscalation.evaluate(what, applicationReference, counterpartyRef,
                     env.jurisdiction(), postAmendment.facilities(), env, List.of(), mc.currency());
             normEscalation.requireSameFx(what, fxSnapshot, section);
-            ExposureNormEscalation.Outcome norms = normEscalation.apply(base, section, doaPack, amendFacts);
+            ExposureNormEscalation.Outcome norms = normEscalation.apply(base, section, doaPack, amendFacts, grade);
             base = norms.routing();
             normsRecord = norms.section();
             normsBreached = norms.breached();

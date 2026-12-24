@@ -255,7 +255,7 @@ public class DoaMatrixValidator {
 
         boolean escalates = Boolean.TRUE.equals(p.get("deviation_escalates_one_level"))
                 || "true".equalsIgnoreCase(String.valueOf(p.get("deviation_escalates_one_level")));
-        out.addAll(scopedBelowLadderProblems(levels, escalates, declaredCurrency(p)));
+        out.addAll(scopedBelowLadderProblems(levels, escalates, declaredCurrency(p), intOrNull(p.get("committee_default_quorum"))));
         if (escalates) {
             for (String a : declaredAuthorities) {
                 int at = ESCALATION_LADDER.indexOf(a);
@@ -367,7 +367,8 @@ public class DoaMatrixValidator {
      * a level this check passes is never lifted there. Same rank: a committee-class authority outranks an individual
      * one (CRO and CREDIT_COMMITTEE share a rank). The router's lift also holds for a pack activated before this check.
      */
-    private static List<String> scopedBelowLadderProblems(List<?> levels, boolean escalates, String matrixCurrency) {
+    private static List<String> scopedBelowLadderProblems(List<?> levels, boolean escalates, String matrixCurrency,
+                                                          Integer defaultQuorum) {
         List<String> out = new ArrayList<>();
         List<Map<?, ?>> ladder = new ArrayList<>();
         for (Object o : levels) {
@@ -401,9 +402,37 @@ public class DoaMatrixValidator {
                         + " but the unscoped ladder's tier for " + where + " at grade " + grade
                         + " to " + escalate(ladderAuthority) + " — a scoped level may only raise the authority"
                         + " (routing would lift it), so declare an authority that escalates at least as high");
+            } else if (authority.equals(ladderAuthority) && COMMITTEE_CLASS.contains(authority)) {
+                // U2a (a-routing-4): at the SAME committee-class authority a scoped committee may not be smaller than
+                // the ladder's (decision-service DoaRouter.resolve raises it at routing for an older active pack).
+                Map<?, ?> ladderTerms = firstNaming(ladder, authority);
+                int ladderQuorum = effectiveQuorum(ladderTerms, defaultQuorum);
+                int scopedQuorum = effectiveQuorum(level, defaultQuorum);
+                if (scopedQuorum < ladderQuorum) {
+                    out.add(label + ": its committee quorum " + scopedQuorum + " is below the unscoped ladder's "
+                            + ladderQuorum + " for the same authority " + authority + " at " + where + " at grade "
+                            + grade + " — a scoped level may only raise the authority, so its committee may not be"
+                            + " smaller (routing would raise the quorum to " + ladderQuorum + "); declare a quorum of at"
+                            + " least " + ladderQuorum);
+                }
             }
         }
         return out;
+    }
+
+    /** The first unscoped level naming {@code authority} (the level decision-service takes its committee terms from). */
+    private static Map<?, ?> firstNaming(List<Map<?, ?>> ladder, String authority) {
+        for (Map<?, ?> l : ladder) {
+            if (authority.equals(upper(l.get("authority")))) return l;
+        }
+        return null;
+    }
+
+    /** decision-service {@code DoaRouter.committeeQuorum}: max(2, the level's declared quorum, the pack default). */
+    private static int effectiveQuorum(Map<?, ?> level, Integer defaultQuorum) {
+        Integer declared = level == null ? null : intOrNull(level.get("quorum"));
+        int dflt = defaultQuorum == null ? MIN_COMMITTEE_QUORUM : defaultQuorum;
+        return Math.max(MIN_COMMITTEE_QUORUM, Math.max(declared == null ? 0 : declared, dflt));
     }
 
     /**

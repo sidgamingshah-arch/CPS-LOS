@@ -559,7 +559,7 @@ public class DecisionService {
             exposure.basis().put("scopedDoaLevel", resolution.scopedLevel());
         }
         // A breached norm lifts the authority to the one the norm names (no breach: `routed` itself, unchanged).
-        ExposureNormEscalation.Outcome norms = normEscalation.apply(routed, normsSection, doaPack, dealFacts);
+        ExposureNormEscalation.Outcome norms = normEscalation.apply(routed, normsSection, doaPack, dealFacts, risk.rating().finalGrade());
         exposure.basis().put("exposureNorms", norms.section());
         // Roadmap D1: routed on the bank system's grade of record. Recorded only in the EXTERNAL lane, so a route in
         // INTERNAL_OF_RECORD keeps exactly the basis it always had.
@@ -824,7 +824,7 @@ public class DecisionService {
                 !deviationsOf(risk).isEmpty(), doaPack, previewFacts);
         DoaRouter.Routing routed = resolution.routing();
         if (resolution.scopedLevel() != null) out.put("scopedDoaLevel", resolution.scopedLevel());
-        ExposureNormEscalation.Outcome norms = normEscalation.apply(routed, section, doaPack, previewFacts);
+        ExposureNormEscalation.Outcome norms = normEscalation.apply(routed, section, doaPack, previewFacts, risk.rating().finalGrade());
         DoaRouter.Routing routing = router.enforceCommitteeClass(norms.routing(), doaPack.payload());
         out.put("exposureNorms", norms.section());
         out.put("routedOnGrade", risk.rating().finalGrade());
