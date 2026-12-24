@@ -166,7 +166,7 @@ public class EsignService {
         EsignRegistry.Provider provider = callableProvider(body.providerCode().strip(), null, who);
         String method = body.method().strip();
         if (!policy.list("methods").contains(method) || !provider.list("methods").contains(method)) {
-            throw refused(null, "ESIGN_METHOD_NOT_ALLOWED", "method '" + method + "' is not allowed by both the "
+            throw refused(null, "ESIGN_METHOD_NOT_ALLOWED", "ESIGN_METHOD_NOT_ALLOWED: method '" + method + "' is not allowed by both the "
                     + "e-sign policy (" + policy.list("methods") + ") and provider " + provider.code() + " ("
                     + provider.list("methods") + "); nothing was sent", who, provider.code(), HttpStatus.CONFLICT);
         }
@@ -193,7 +193,7 @@ public class EsignService {
                     throw ApiException.conflict("ESIGN_SOURCE_NOT_CONFIRMED: generated document " + genId + " is "
                             + d.getStatus() + "; only a CONFIRMED or ISSUED document is sent for e-sign");
                 }
-                if (!templates.contains(d.getTemplateKey())) {
+                if (!in(templates, d.getTemplateKey())) {
                     throw ApiException.conflict("ESIGN_TEMPLATE_NOT_ELIGIBLE: template " + d.getTemplateKey()
                             + " is not listed by the e-sign policy; nothing was sent");
                 }
@@ -216,7 +216,7 @@ public class EsignService {
                                 + sg.getId() + " holds a run of 12 or more digits, which is never sent to a provider; "
                                 + "correct the signatory and try again");
                     }
-                    if (!EsignContract.SIDES.contains(sg.getSide())) {
+                    if (!in(EsignContract.SIDES, sg.getSide())) {
                         throw ApiException.conflict("ESIGN_SIGNATORY_SIDE_UNKNOWN: signatory " + sg.getId()
                                 + " has no INTERNAL / CUSTOMER side");
                     }
@@ -302,7 +302,7 @@ public class EsignService {
                 throw ApiException.conflict("ESIGN_METHOD_NOT_ALLOWED: method " + r.getMethod() + " is no longer "
                         + "allowed by both the policy and the provider");
             }
-            if (!policy.list("templates").contains(r.getTemplateCode())) {
+            if (!in(policy.list("templates"), r.getTemplateCode())) {
                 throw ApiException.conflict("ESIGN_TEMPLATE_NOT_ELIGIBLE: template " + r.getTemplateCode()
                         + " is no longer listed by the e-sign policy");
             }
@@ -395,7 +395,7 @@ public class EsignService {
             String failure = ex.failure();
             JsonNode a = ex.answer();
             if (ex.status() != null && ex.status() >= 400 && ex.status() < 500
-                    && !Set.of("ANSWER_REFUSED", "ANSWER_QUARANTINED", "ANSWER_OVER_CAP").contains(ex.outcome())) {
+                    && !in(Set.of("ANSWER_REFUSED", "ANSWER_QUARANTINED", "ANSWER_OVER_CAP"), ex.outcome())) {
                 terminal(live, REJECTED, "ESIGN_REJECTED: the provider refused the request (HTTP " + ex.status() + ")",
                         "SEND", PRINCIPAL);
                 lastStep(live, ex);
@@ -698,7 +698,7 @@ public class EsignService {
         if (!r.getRequestRef().equals(text(a.get("requestRef")))) return "ESIGN_ANSWER_INVALID: the answer names another request";
         if (!Objects.equals(r.getEnvelopeRef(), text(a.get("envelopeRef")))) return "ESIGN_ANSWER_INVALID: the answer names another envelope";
         String st = text(a.get("status"));
-        if (!EsignContract.STATUS_VALUES.contains(st)) return "ESIGN_ANSWER_INVALID: status is not one of " + EsignContract.STATUS_VALUES;
+        if (!in(EsignContract.STATUS_VALUES, st)) return "ESIGN_ANSWER_INVALID: status is not one of " + EsignContract.STATUS_VALUES;
         if (EsignContract.digest(text(a.get("documentSha256"))) == null) return "ESIGN_ANSWER_INVALID: documentSha256 is not a base64 sha256";
         if (a.has("artefactSha256") && EsignContract.digest(text(a.get("artefactSha256"))) == null) {
             return "ESIGN_ANSWER_INVALID: artefactSha256 is not a base64 sha256";
@@ -835,7 +835,7 @@ public class EsignService {
             out.put("legalReviewRequired", true);
             out.put("legalReview", "Enabling e-sign waits for the bank's legal review.");
         }
-        if (policy.refusal() == null && !policy.list("templates").contains(d.getTemplateKey())) {
+        if (policy.refusal() == null && !in(policy.list("templates"), d.getTemplateKey())) {
             blockers.add(blocker("TEMPLATE_NOT_ELIGIBLE", "template " + d.getTemplateKey() + " is not listed by the "
                     + "e-sign policy", "config ESIGN_POLICY/DEFAULT templates"));
         }
@@ -1188,6 +1188,11 @@ public class EsignService {
             return live.getStatusReason();
         }
         return null;
+    }
+
+    /** Membership that answers false for a null value (an immutable collection's contains(null) throws). */
+    private static boolean in(java.util.Collection<?> c, Object v) {
+        return v != null && c != null && c.contains(v);
     }
 
     private void terminal(EsignRequest live, String status, String reason, String kind, String actor) {
