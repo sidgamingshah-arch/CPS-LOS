@@ -326,6 +326,21 @@ domain STATED / NOT_STATED, both services), `/counterparties/{id}/history`; orig
 `/origination/api/external-data/counterparties/{ref}`, `/freshness`, `/records/{id}`. Screens: **Data connectors**
 (Administration) and the counterparty's **External data** tab.
 
+**Consumers of landed records (U3 lane c).** Three readers quote what the hub landed and never call a provider
+themselves. (1) The EWS scan reads `GET /counterparty/api/external-data/facts?counterpartyRef=&domain=` for every
+ENABLED `EWS_TRIGGER` that names an `externalDomain` (NEWS: adverse items, optionally within `lookbackDays`;
+LITIGATION: pending cases, or pending as respondent) against string bands `amber` / `red` (`>=1`): red raises HIGH,
+amber MEDIUM, source `EXTERNAL_DATA`, the rationale naming the record, provider and freshness and no provider text. A
+domain with nothing landed, a subject that is not the counterparty, a stale record breaching nothing or the hub
+unreachable is NOT_EVALUATED with its reason under `externalDataChecks`, never a pass; NO_RECORD counts 0. The two
+seeded triggers ship `enabled: false`. (2) GSTN records may carry `counterparties` (trading parties: a check-digited
+GSTIN, legal name, CUSTOMER / SUPPLIER, taxable value, currency, period), validated on landing (one invalid party makes
+the answer unusable). F4 reads them as value-chain lead candidates only when `OPPORTUNITY_SCORING.valueChainLeads.sources`
+lists `GSTN` (the shipped policy states no sources), from a FRESH record whose GSTIN is the counterparty's own, at or
+above `gstnMinSharePct` of the relation's listed value in its currency; no party GSTIN leaves the read. (3) The
+industry view quotes the bank's maker-checker `INDUSTRY_OUTLOOK` notes (none ships) — not a hub record, but listed here
+because it is the third external-intelligence read.
+
 #### 2d-U. Domains as configuration (Theme U)
 
 The hub's domain list is the maker-checker `EXTERNAL_DATA_DOMAIN` master (config-service; record key = the domain
