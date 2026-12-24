@@ -1,0 +1,529 @@
+#!/usr/bin/env python3
+"""
+The health-gated module front (week U5 lane a, docs/MODULE-HA.md).
+
+A built-in module run active / passive (two copies of one image on ONE store, the second in the single-writer
+guard's standby mode) is reached by its callers through this front, at the address they already use
+(http://autoscoring:8093, http://finextract:8091, http://aicam:8092):
+
+  python module_front.py --listen 0.0.0.0:8093 --module autoscoring \\
+      --backend http://autoscoring-a:8093 --backend http://autoscoring-b:8093 \\
+      --health-path /api/health --health-host autoscoring --health-json status=ok --status-file /tmp/front.status
+
+The rules:
+  * Every request goes to the ONE selected backend, and only while it is healthy (rise / fall hysteresis on a probe
+    every --interval seconds). The selection is sticky; when the selected backend turns unhealthy the first healthy
+    backend in list order is selected. Never round-robin, never a retry (not even of a GET).
+  * Fail closed on two: when two backends both answered their LATEST probe (judged on the latest probe, never on the
+    hysteresis, so a legitimate handover is not mistaken for it), nothing is forwarded (503
+    MODULE_TWO_INSTANCES_SERVING). With the guard a standby never listens, so two answering means the copies do not
+    share one store under one lock.
+  * Refusals are one JSON sentence: 503 MODULE_UNAVAILABLE (with Retry-After), 503 MODULE_TWO_INSTANCES_SERVING,
+    503 MODULE_FRONT_BUSY, 502 MODULE_CONNECTION_LOST, 504 MODULE_TIMEOUT, 501 MODULE_FRONT_UPGRADE_NOT_SUPPORTED.
+  * Headers are relayed verbatim (Host, X-Actor, X-CPS-Roles, Authorization included) except the hop-by-hop set; the
+    forwarding headers (Forwarded, X-Forwarded-*, X-Real-IP) are stripped and none is added, because a module may
+    decide trust by the peer address. Bodies stream both ways; a 3xx is relayed, never followed.
+  * The front answers no path of its own and logs no request (an X-Actor value is a person's identifier). Its state
+    goes to --status-file (helix.module-front-status/1) and one stderr line per state change; `--probe-status <file>`
+    exits 0 only while the state is SERVING.
+  * It connects only to its configured backends: an internal relay on the module's own network, not an egress path.
+
+Connect timeout 2 s, read timeout 300 s (the longest caller's: the gateway's module routes), so the front never cuts a
+call its caller still waits for. Standard library only.
+"""
+import argparse
+import http.client
+import http.server
+import json
+import os
+import socket
+import socketserver
+import sys
+import threading
+import time
+from datetime import datetime, timezone
+from urllib.parse import urlsplit
+
+EX_CONFIG = 78
+STATUS_CONTRACT = "helix.module-front-status/1"
+HOP_BY_HOP = {"connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "trailer", "trailers",
+              "transfer-encoding", "upgrade", "expect"}
+FORWARDING = {"forwarded", "x-real-ip"}
+CHUNK = 64 * 1024
+
+
+class ClientGone(Exception):
+    """The caller closed its connection while its request body was being read."""
+
+
+def now_iso():
+    return datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def config_invalid(why):
+    print(f"MODULE_FRONT_CONFIG_INVALID: {why}; the front was not started", file=sys.stderr, flush=True)
+    return EX_CONFIG
+
+
+class Backend:
+    def __init__(self, url, host, port):
+        self.url, self.host, self.port = url, host, port
+        self.healthy = False
+        self.latest = False
+        self.consecutive = 0          # >0 passes in a row, <0 failures in a row
+        self.last_change = None
+
+
+class Front:
+    def __init__(self, a, backends):
+        self.a = a
+        self.module = a.module
+        self.backends = backends
+        self.selected = None
+        self.state = "NONE"
+        self.since = now_iso()
+        self.lock = threading.Lock()
+        self.active = 0
+        self.health_json = a.health_json
+
+    # ------------------------------------------------------------------ health
+    def probe_one(self, b):
+        conn = http.client.HTTPConnection(b.host, b.port, timeout=self.a.connect_timeout)
+        try:
+            conn.putrequest("GET", self.a.health_path, skip_host=True, skip_accept_encoding=True)
+            conn.putheader("Host", self.a.health_host)
+            conn.putheader("Connection", "close")
+            conn.endheaders()
+            r = conn.getresponse()
+            body = r.read(1024 * 1024)
+            if not 200 <= r.status < 300:
+                return False
+            if not self.health_json:
+                return True
+            doc = json.loads(body.decode("utf-8"))
+            return isinstance(doc, dict) and all(k in doc and str(doc[k]) == v for k, v in self.health_json)
+        except (OSError, http.client.HTTPException, ValueError, UnicodeDecodeError):
+            return False
+        finally:
+            conn.close()
+
+    def round(self):
+        results = {}
+        threads = [threading.Thread(target=lambda b=b: results.__setitem__(b.url, self.probe_one(b)), daemon=True)
+                   for b in self.backends]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        with self.lock:
+            for b in self.backends:
+                ok = results.get(b.url, False)
+                b.latest = ok
+                b.consecutive = (max(0, b.consecutive) + 1) if ok else (min(0, b.consecutive) - 1)
+                if not b.healthy and ok and b.consecutive >= self.a.rise:
+                    b.healthy, b.last_change = True, now_iso()
+                elif b.healthy and not ok and -b.consecutive >= self.a.fall:
+                    b.healthy, b.last_change = False, now_iso()
+            serving = [b for b in self.backends if b.latest]
+            if len(serving) >= 2:
+                new_state, new_sel = "TWO_SERVING", None
+            else:
+                cur = self.selected
+                if cur is not None and cur.healthy:
+                    new_sel = cur
+                else:
+                    new_sel = next((b for b in self.backends if b.healthy), None)
+                new_state = "SERVING" if new_sel is not None else "NONE"
+            changed = new_state != self.state or new_sel is not self.selected
+            self.state, self.selected = new_state, new_sel
+            if changed:
+                self.since = now_iso()
+            snapshot = self.status_doc()
+        if changed:
+            if new_state == "SERVING":
+                line = f"MODULE_FRONT_SELECTED {new_sel.url}"
+            elif new_state == "TWO_SERVING":
+                line = (f"MODULE_FRONT_TWO_SERVING {', '.join(b.url for b in serving)}: two instances of "
+                        f"{self.module} answer at once; nothing is forwarded")
+            else:
+                line = f"MODULE_FRONT_NONE: no instance of {self.module} is healthy"
+            print(line, file=sys.stderr, flush=True)
+        self.write_status(snapshot)
+
+    def status_doc(self):
+        return {"contract": STATUS_CONTRACT, "module": self.module, "state": self.state, "since": self.since,
+                "selected": self.selected.url if self.selected else None, "updatedAt": now_iso(),
+                "updatedAtEpoch": time.time(), "interval": self.a.interval,
+                "backends": [{"url": b.url, "healthy": b.healthy, "latestProbePassed": b.latest,
+                              "consecutive": b.consecutive, "lastChange": b.last_change} for b in self.backends]}
+
+    def write_status(self, doc):
+        path = self.a.status_file
+        if not path:
+            return
+        tmp = f"{path}.{os.getpid()}.tmp"
+        try:
+            with open(tmp, "w", encoding="utf-8") as fh:
+                json.dump(doc, fh, indent=1)
+            os.replace(tmp, path)
+        except OSError as e:
+            print(f"module_front: cannot write {path}: {e}", file=sys.stderr, flush=True)
+
+    def health_loop(self):
+        while True:
+            t0 = time.monotonic()
+            try:
+                self.round()
+            except Exception as e:  # noqa: BLE001 - the loop must never die
+                print(f"module_front: health round failed: {e}", file=sys.stderr, flush=True)
+            time.sleep(max(0.05, self.a.interval - (time.monotonic() - t0)))
+
+    def target(self):
+        """(backend, None) or (None, (status, code, message, extra headers))."""
+        with self.lock:
+            if self.state == "TWO_SERVING":
+                return None, (503, "MODULE_TWO_INSTANCES_SERVING",
+                              f"Two instances of {self.module} answer at once, so they are not sharing one store "
+                              "under one lock; nothing is forwarded until one of them stops.", {})
+            b = self.selected
+            if b is None or not b.healthy:
+                return None, (503, "MODULE_UNAVAILABLE",
+                              f"No instance of {self.module} is serving its store right now; retry shortly.",
+                              {"Retry-After": "5"})
+            return b, None
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    server_version = "module-front"
+    front = None  # set at start
+
+    def log_message(self, *args):   # no request is ever logged
+        pass
+
+    def log_error(self, *args):
+        pass
+
+    # ------------------------------------------------------------------ helpers
+    def refuse(self, status, code, message, extra=None):
+        body = json.dumps({"code": code, "message": message}).encode("utf-8")
+        self.close_connection = True
+        try:
+            self.send_response_only(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            for k, v in (extra or {}).items():
+                self.send_header(k, v)
+            self.send_header("Connection", "close")
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(body)
+            self.wfile.flush()
+        except OSError:
+            pass
+
+    def body_reader(self):
+        """A generator over the request body as it arrives, or None when there is none."""
+        te = ",".join(self.headers.get_all("Transfer-Encoding") or []).lower()
+        if "chunked" in te:
+            def chunks():
+                while True:
+                    line = self.rfile.readline(65537)
+                    if not line:
+                        raise ClientGone()
+                    size = int(line.split(b";", 1)[0].strip() or b"0", 16)
+                    if size == 0:
+                        while True:     # trailers, then the blank line
+                            t = self.rfile.readline(65537)
+                            if t in (b"\r\n", b"\n", b""):
+                                return
+                    left = size
+                    while left:
+                        part = self.rfile.read(min(CHUNK, left))
+                        if not part:
+                            raise ClientGone()
+                        left -= len(part)
+                        yield part
+                    self.rfile.readline(3)
+            return "chunked", chunks()
+        cl = self.headers.get("Content-Length")
+        if cl is not None:
+            n = int(cl)
+
+            def fixed():
+                left = n
+                while left:
+                    part = self.rfile.read(min(CHUNK, left))
+                    if not part:
+                        raise ClientGone()
+                    left -= len(part)
+                    yield part
+            return n, fixed()
+        return None, None
+
+    def drain(self):
+        try:
+            _, it = self.body_reader()
+            if it is not None:
+                for _ in it:
+                    pass
+        except (OSError, ValueError, ClientGone):
+            pass
+
+    def _relay(self):
+        f = Handler.front
+        with f.lock:
+            f.active += 1
+            over = f.active > f.a.max_connections
+        try:
+            return self._relay_counted(f, over)
+        finally:
+            with f.lock:
+                f.active -= 1
+
+    def _relay_counted(self, f, over):
+        if over:
+            self.drain()
+            return self.refuse(503, "MODULE_FRONT_BUSY",
+                               f"The front of {f.module} is at its connection limit; retry shortly.",
+                               {"Retry-After": "1"})
+        if self.headers.get("Upgrade") is not None:
+            self.drain()
+            return self.refuse(501, "MODULE_FRONT_UPGRADE_NOT_SUPPORTED",
+                               f"The front of {f.module} relays plain HTTP requests only; a protocol upgrade is not "
+                               "supported.")
+        b, refusal = f.target()
+        if b is None:
+            self.drain()
+            return self.refuse(refusal[0], refusal[1], refusal[2], refusal[3])
+        conn_tokens = set()
+        for v in self.headers.get_all("Connection") or []:
+            conn_tokens.update(t.strip().lower() for t in v.split(",") if t.strip())
+        try:
+            framing, body = self.body_reader()
+        except ValueError:
+            return self.refuse(400, "MODULE_FRONT_BAD_REQUEST",
+                               f"The request to {f.module} has a malformed body framing; it was not forwarded.")
+        up = http.client.HTTPConnection(b.host, b.port, timeout=f.a.connect_timeout)
+        try:
+            try:
+                up.connect()
+            except socket.timeout:
+                self.drain()
+                return self.refuse(504, "MODULE_TIMEOUT",
+                                   f"The instance of {f.module} did not accept the connection in time; nothing was "
+                                   "sent to it.")
+            except OSError:
+                self.drain()
+                return self.refuse(502, "MODULE_CONNECTION_LOST",
+                                   f"The instance of {f.module} refused the connection; the request was not sent and "
+                                   "is not retried.")
+            up.sock.settimeout(f.a.read_timeout)
+            try:
+                up.putrequest(self.command, self.path, skip_host=True, skip_accept_encoding=True)
+                for k, v in self.headers.items():
+                    lk = k.lower()
+                    if lk in HOP_BY_HOP or lk in conn_tokens or lk in FORWARDING or lk.startswith("x-forwarded-"):
+                        continue
+                    if framing == "chunked" and lk == "content-length":
+                        continue
+                    up.putheader(k, v)
+                if framing == "chunked":
+                    up.putheader("Transfer-Encoding", "chunked")
+                up.endheaders()
+                if body is not None:
+                    for part in body:
+                        if framing == "chunked":
+                            up.send(b"%x\r\n" % len(part) + part + b"\r\n")
+                        else:
+                            up.send(part)
+                    if framing == "chunked":
+                        up.send(b"0\r\n\r\n")
+                resp = up.getresponse()
+            except ClientGone:
+                self.close_connection = True
+                return
+            except ValueError:
+                return self.refuse(400, "MODULE_FRONT_BAD_REQUEST",
+                                   f"The request to {f.module} has a malformed body framing; it was not forwarded.")
+            except ConnectionError:
+                return self.refuse(502, "MODULE_CONNECTION_LOST",
+                                   f"The instance of {f.module} closed the connection before it answered; the request "
+                                   "is not retried and may or may not have been applied.")
+            except socket.timeout:
+                return self.refuse(504, "MODULE_TIMEOUT",
+                                   f"The instance of {f.module} sent no answer within {f.a.read_timeout:g} s; the "
+                                   "request is not retried and may or may not have been applied.")
+            except (OSError, http.client.HTTPException):
+                return self.refuse(502, "MODULE_CONNECTION_LOST",
+                                   f"The instance of {f.module} closed the connection before it answered; the request "
+                                   "is not retried and may or may not have been applied.")
+            self._send_response(resp)
+        finally:
+            up.close()
+
+    def _send_response(self, resp):
+        resp_tokens = set()
+        for v in resp.headers.get_all("Connection") or []:
+            resp_tokens.update(t.strip().lower() for t in v.split(",") if t.strip())
+        no_body = self.command == "HEAD" or resp.status in (204, 304) or 100 <= resp.status < 200
+        length = resp.headers.get("Content-Length")
+        chunked = not no_body and length is None and resp.chunked
+        close_delimited = not no_body and length is None and not resp.chunked
+        try:
+            self.send_response_only(resp.status, resp.reason)
+            for k, v in resp.headers.items():
+                lk = k.lower()
+                if lk in HOP_BY_HOP or lk in resp_tokens:
+                    continue
+                self.send_header(k, v)
+            if chunked:
+                self.send_header("Transfer-Encoding", "chunked")
+            if close_delimited or resp.will_close and not chunked and length is None:
+                self.close_connection = True
+            if close_delimited:
+                self.send_header("Connection", "close")
+            self.end_headers()
+            if no_body:
+                self.wfile.flush()
+                return
+            while True:
+                part = resp.read1(CHUNK) if hasattr(resp, "read1") else resp.read(CHUNK)
+                if not part:
+                    break
+                if chunked:
+                    self.wfile.write(b"%x\r\n" % len(part) + part + b"\r\n")
+                else:
+                    self.wfile.write(part)
+            if chunked:
+                self.wfile.write(b"0\r\n\r\n")
+            self.wfile.flush()
+        except (OSError, http.client.HTTPException):
+            # The headers are out; the status cannot change. Close the client's connection so it sees a broken body.
+            self.close_connection = True
+
+    do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = do_HEAD = do_OPTIONS = _relay
+
+
+class Server(socketserver.ThreadingMixIn, http.server.HTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+    request_queue_size = 128
+
+
+def parse_backend(url):
+    try:
+        u = urlsplit(url)
+        port = u.port
+    except ValueError:
+        return None, f"--backend {url!r} is not a URL"
+    if u.scheme != "http":
+        return None, f"--backend {url!r} must be http://host:port"
+    if not u.hostname:
+        return None, f"--backend {url!r} names no host"
+    if u.username is not None or u.password is not None or "@" in u.netloc:
+        return None, f"--backend {url!r} must carry no user information"
+    if u.path not in ("", "/") or u.query or u.fragment:
+        return None, f"--backend {url!r} must carry no path, query or fragment"
+    if port is None:
+        return None, f"--backend {url!r} must name its port"
+    return Backend(f"http://{u.netloc}", u.hostname, port), None
+
+
+def probe_status(path):
+    try:
+        with open(path, encoding="utf-8") as fh:
+            doc = json.load(fh)
+    except (OSError, ValueError) as e:
+        print(f"module_front --probe-status: {path} is not readable: {e}", file=sys.stderr)
+        return 1
+    if not isinstance(doc, dict) or doc.get("contract") != STATUS_CONTRACT:
+        print(f"module_front --probe-status: {path} is not a {STATUS_CONTRACT} document", file=sys.stderr)
+        return 1
+    try:
+        age = time.time() - float(doc.get("updatedAtEpoch"))
+        stale = age > max(10.0, 5 * float(doc.get("interval") or 2))
+    except (TypeError, ValueError):
+        stale = True
+    if stale:
+        print(f"module_front --probe-status: {path} was not updated recently; the front is not running",
+              file=sys.stderr)
+        return 1
+    if doc.get("state") != "SERVING":
+        print(f"module_front --probe-status: state {doc.get('state')}", file=sys.stderr)
+        return 1
+    return 0
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description="Relay a module's callers to its one healthy instance.")
+    ap.add_argument("--probe-status", metavar="FILE", help="exit 0 only while the front's state is SERVING")
+    ap.add_argument("--listen", help="host:port the callers use")
+    ap.add_argument("--module", help="the module's name (used in messages only)")
+    ap.add_argument("--backend", action="append", default=[], help="http://host:port of one copy (two or more)")
+    ap.add_argument("--health-path", help="the module's health path")
+    ap.add_argument("--health-host", default="localhost", help="the Host header the probe sends")
+    ap.add_argument("--health-json", action="append", default=[], metavar="KEY=VALUE",
+                    help="a top-level key the health answer must carry with this value")
+    ap.add_argument("--interval", type=float, default=2.0)
+    ap.add_argument("--rise", type=int, default=2)
+    ap.add_argument("--fall", type=int, default=2)
+    ap.add_argument("--connect-timeout", type=float, default=2.0)
+    ap.add_argument("--read-timeout", type=float, default=300.0)
+    ap.add_argument("--max-connections", type=int, default=64)
+    ap.add_argument("--status-file")
+    a = ap.parse_args(argv)
+    if a.probe_status:
+        return probe_status(a.probe_status)
+    if not a.listen or not a.module or not a.health_path:
+        return config_invalid("--listen, --module and --health-path are required")
+    host, sep, port = a.listen.rpartition(":")
+    if not sep or not host or not port.isdigit() or not 0 < int(port) < 65536:
+        return config_invalid(f"--listen {a.listen!r} must be host:port")
+    if not a.health_path.startswith("/"):
+        return config_invalid(f"--health-path {a.health_path!r} must start with /")
+    if not a.health_host or any(c in a.health_host for c in "\r\n /"):
+        return config_invalid(f"--health-host {a.health_host!r} must be a host name")
+    if len(a.backend) < 2:
+        return config_invalid("at least two --backend copies are needed (a front of one copy is not a pair)")
+    backends = []
+    for url in a.backend:
+        b, why = parse_backend(url)
+        if b is None:
+            return config_invalid(why)
+        if any(x.url == b.url for x in backends):
+            return config_invalid(f"--backend {url!r} is named twice")
+        backends.append(b)
+    pairs = []
+    for kv in a.health_json:
+        k, sep, v = kv.partition("=")
+        if not sep or not k:
+            return config_invalid(f"--health-json {kv!r} must be key=value")
+        pairs.append((k, v))
+    a.health_json = pairs
+    for name in ("interval", "connect_timeout", "read_timeout"):
+        if not getattr(a, name) > 0:
+            return config_invalid(f"--{name.replace('_', '-')} must be positive")
+    if a.rise < 1 or a.fall < 1 or a.max_connections < 1:
+        return config_invalid("--rise, --fall and --max-connections must be at least 1")
+    front = Front(a, backends)
+    Handler.front = front
+    Handler.timeout = a.read_timeout          # an idle client connection is closed after this long
+    try:
+        srv = Server((host, int(port)), Handler)
+    except OSError as e:
+        print(f"module_front: cannot listen on {a.listen}: {e}", file=sys.stderr, flush=True)
+        return 71
+    front.write_status(front.status_doc())
+    threading.Thread(target=front.health_loop, daemon=True).start()
+    print(f"module_front: {a.module} on {a.listen}, backends {', '.join(b.url for b in backends)}", file=sys.stderr,
+          flush=True)
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
