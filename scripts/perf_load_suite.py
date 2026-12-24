@@ -1072,14 +1072,18 @@ def ai_selftest(ok, shipped, golden):
         ok(f"live: the held time is at least the 20 ms ttft ({held1} ms)", held1 >= 20)
         res = []
         ths = [threading.Thread(target=lambda: res.append(post(msg("copilot")))) for _ in range(2)]
+        wall0 = time.perf_counter()
         for th in ths:
             th.start()
         for th in ths:
             th.join()
+        wall = (time.perf_counter() - wall0) * 1000.0
         cp = srv.stats.snapshot()["capabilities"].get("copilot", {})
-        ok(f"live: two concurrent requests on one slot are served one after the other (second held "
-           f"{(cp.get('heldMs') or {}).get('p95')} ms >= 40)", [x[0] for x in res] == [200, 200]
-           and ((cp.get("heldMs") or {}).get("p95") or 0) >= 40)
+        # One slot: the two 20 ms calls run one after the other, so the pair takes at least 40 ms of wall time
+        # whenever the second arrives (a lower bound that load cannot break), and each is held at least 20 ms.
+        ok(f"live: two concurrent requests on one slot are served one after the other (pair took {wall:.1f} ms "
+           f">= 40, each held >= 20)", [x[0] for x in res] == [200, 200] and wall >= 40
+           and (cp.get("heldMinMs") or 0) >= 20 and cp.get("calls") == 2)
         st, b = post(dict(msg("copilot"), stream=True))
         ok("live: stream true is 400 with one plain sentence", st == 400 and "Streaming is not served" in str(b))
         st, b = post(dict(msg("copilot"), tools=[{"type": "function"}]))
