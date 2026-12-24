@@ -542,6 +542,8 @@ def part_p(label):
     # Two real committee deals for the quorum case: their engine gates (quorum 2) are read live from the shared workflow.
     qhi, dh = deal("CmQuorumHi", 300_000_000)
     qlo, dl = deal("CmQuorumLo", 300_000_000)
+    sp1, _ = deal("CmSpeedA", 300_000_000)
+    sp2, _ = deal("CmSpeedB", 300_000_000)
     if not (dh.get("committeeMode") and dl.get("committeeMode") and dh.get("committeeLabel") == label
             and dl.get("committeeLabel") == label):
         check("P0 the quorum deals routed to the meeting's committee", False, (dh, dl))
@@ -623,6 +625,8 @@ def part_p(label):
         check("P2 a committee-mode row naming no committee is NO_COMMITTEE_LABEL",
               a.get("CM-NOLABEL-1", [{}])[0].get("reason") == "NO_COMMITTEE_LABEL", b)
 
+        _minutes_speed(label, denv, dtmp, [qhi, qlo, sp1, sp2])
+
         def plant(sql, args=()):
             with sqlite3.connect(cdb, timeout=30) as db:
                 db.execute(sql, args)
@@ -659,6 +663,132 @@ def part_p(label):
                     p.wait(timeout=60)
                 except Exception:  # noqa: BLE001
                     p.kill()
+
+
+class _SlowWorkflow:
+    """A loopback proxy to the shared workflow-service that holds every answer for `delay` seconds."""
+
+    def __init__(self, upstream):
+        import http.server
+        self.delay = 0.0
+        self.reads = 0
+        outer = self
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def _fwd(self):
+                n = int(self.headers.get("Content-Length") or 0)
+                body = self.rfile.read(n) if n else None
+                if self.command == "GET":
+                    outer.reads += 1
+                time.sleep(outer.delay)
+                req = urllib.request.Request(upstream + self.path, data=body, method=self.command)
+                for k, v in self.headers.items():
+                    if k.lower() not in ("host", "content-length", "connection"):
+                        req.add_header(k, v)
+                try:
+                    with urllib.request.urlopen(req, timeout=60) as r:
+                        st, data, ct = r.status, r.read(), r.headers.get("Content-Type", "application/json")
+                except urllib.error.HTTPError as e:
+                    st, data, ct = e.code, e.read(), e.headers.get("Content-Type", "application/json")
+                try:
+                    self.send_response(st)
+                    self.send_header("Content-Type", ct)
+                    self.send_header("Content-Length", str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(data)
+                except OSError:
+                    pass  # the caller gave up (the budget case): nothing to answer
+
+            do_GET = do_POST = do_PUT = _fwd
+
+        self.port = _free_port()
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", self.port), H)
+        self.server.daemon_threads = True
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+
+def _minutes_speed(label, denv, dtmp, refs):
+    """S. The minutes' workflow reads run side by side, and a slow engine is refused within the read budget."""
+    print("== S. minutes reads side by side, within the read budget, through a slowed workflow ==")
+    wf = os.environ.get("WORKFLOW_SERVICE_URL", "http://localhost:8089")
+    slow = _SlowWorkflow(wf)
+    stmp = tempfile.mkdtemp(prefix="cm-speed-")
+    sport = _free_port()
+    senv = dict(denv, SERVER_PORT=str(sport), HELIX_DATA_DIR=stmp,
+                WORKFLOW_SERVICE_URL=f"http://127.0.0.1:{slow.port}",
+                SPRING_APPLICATION_JSON=json.dumps({"helix.decision.committee-minutes.read-budget-seconds": 6}))
+    sproc = None
+    try:
+        djar = os.path.join(ROOT, "decision-service", "target", "decision-service.jar")
+        sproc, up = _boot(djar, sport, senv, stmp, "decision-speed")
+        check("S0 a private decision-service came up behind a slowed workflow (read budget 6 s)", up)
+        if not up:
+            return
+        D = f"http://127.0.0.1:{sport}"
+        st, m = _pcall(D, "POST", "/api/committee-meetings", {"committeeLabel": label, "meetingDate": next_date(), "chair": CHAIR})
+        if not check("S0 a meeting opened on the private store", st == 200, (st, m)):
+            return
+        mid = m["id"]
+        now = int(time.time() * 1000)
+        with sqlite3.connect(os.path.join(stmp, "decision.db"), timeout=30) as db:
+            for ref in refs:
+                db.execute("INSERT INTO credit_decisions (amount, application_reference, below_hurdle, committee_label,"
+                           " committee_mode, counterparty_name, created_at, quorum_required, raroc, rating_escalated,"
+                           " require_coi_attestation, required_authority, routed_by, status, approval_gate_stage_key)"
+                           " VALUES (300000000, ?, 0, ?, 1, 'Planted', ?, 2, 0.15, 0, 0, 'CREDIT_COMMITTEE', 'credit.ops',"
+                           " 'PENDING_APPROVAL', 'APPROVAL')", (ref, label, now))
+        st, b = _pcall(D, "POST", f"/api/committee-meetings/{mid}/agenda/build", {"references": refs})
+        added = [r for r, xs in answers_by_ref(b).items() if xs and xs[0].get("outcome") == "ADDED"]
+        if not check(f"S0 all {len(refs)} planted items are on the agenda", sorted(added) == sorted(refs), (st, b)):
+            return
+        for who in (SEC, CHAIR):
+            _pcall(D, "PUT", f"/api/committee-meetings/{mid}/attendance", {"attendee": who, "status": "PRESENT"})
+        for step in ("start", "end"):
+            st, b = _pcall(D, "POST", f"/api/committee-meetings/{mid}/{step}")
+            if not check(f"S0 the private meeting {step}s", st == 200, (st, b)):
+                return
+
+        # Every engine answer held 2 s. One after the other, these items would take at least
+        # len(refs) x 2 reads x 2 s (the gate read twice per undecided item before this change); side by side the
+        # whole draft is one item's reads: about 2 s.
+        slow.delay, slow.reads = 2.0, 0
+        t0 = time.monotonic()
+        st, b = _pcall(D, "POST", f"/api/committee-meetings/{mid}/minutes/draft")
+        took = time.monotonic() - t0
+        serial = len(refs) * 2 * slow.delay
+        check(f"S1 the draft over {len(refs)} items with every engine read held 2 s answers 200 in {took:.1f} s,"
+              f" under half of the {serial:.0f} s the reads take one after the other",
+              st == 200 and took < serial / 2, (st, round(took, 1), b if st != 200 else None))
+        check(f"S1 one engine read per undecided item, no second read of the same gate ({slow.reads} for {len(refs)})",
+              slow.reads == len(refs), slow.reads)
+
+        # Every engine answer held 10 s, beyond the 6 s budget: refused 503 at the budget, nothing written.
+        slow.delay = 10.0
+        t0 = time.monotonic()
+        st, b2 = _pcall(D, "POST", f"/api/committee-meetings/{mid}/minutes/draft")
+        took = time.monotonic() - t0
+        check(f"S2 an engine slower than the read budget: 503 MINUTES_READS_TIMED_OUT in {took:.1f} s (budget 6 s,"
+              " every read held 10 s)", code(st, b2, 503, "MINUTES_READS_TIMED_OUT") and took < 9.5,
+              (st, round(took, 1), b2))
+        slow.delay = 0.0
+        _, v = _pcall(D, "GET", f"/api/committee-meetings/{mid}")
+        check("S2 the refused draft wrote nothing (still one minutes version, a DRAFT)",
+              isinstance(v, dict) and [x["version"] for x in v.get("minutes", [])] == [1], (v or {}).get("minutes"))
+    finally:
+        if sproc is not None and sproc.poll() is None:
+            sproc.terminate()
+            try:
+                sproc.wait(timeout=60)
+            except Exception:  # noqa: BLE001
+                sproc.kill()
+        slow.close()
 
 
 # ====================================================================================================== main
