@@ -1722,6 +1722,8 @@ EXTRA_PLANTS = [
                                                                         r"        value: localhost\n", "")),
     ("KS6", "a probe Host not in the allowed list", _sub(T + "_helpers.tpl", "value: localhost", "value: autoscoring-0",
                                                          3)),
+    ("KS6", "localhost dropped from the allowed hosts", _cats(lambda s: s["autoscoring"]["environment"].update(
+        {"CPS_AUTOSCORING_ALLOWED_HOSTS": "autoscoring,127.0.0.1"}))),
     ("KN1", "0.0.0.0/0 in a schema default", _json(CHART + "/values.schema.json", lambda d: d["definitions"]["cidrs"]
                                                    .update({"default": ["0.0.0.0/0"]}))),
     ("KN1", "/00 as a prefix", _sub(CHART + "/values.schema.json", "/([1-9]|[12][0-9]|3[0-2])$",
