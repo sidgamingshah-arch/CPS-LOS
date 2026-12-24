@@ -38,8 +38,11 @@ Run:  python3 scripts/e2e_hybrid_retrieval.py                  (needs: mvn -Dski
 import datetime as dt
 import hashlib
 import json
+import math
 import os
+import copy
 import re
+import sqlite3
 import sys
 import threading
 import time
@@ -52,6 +55,7 @@ import _ai_safety_harness as H  # noqa: E402
 import _knowledge_harness as K  # noqa: E402
 import e2e_document_integrity as DI  # noqa: E402  (pure-Python PDF builder, EICAR)
 import e2e_policy_library as PL  # noqa: E402  (pdf_pages)
+import _hybrid_twin as T  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 GOLDEN = os.path.join(ROOT, "scripts", "fixtures", "hybrid_retrieval_golden_none.json")
@@ -538,13 +542,770 @@ def capture(force):
         stop(stack, provider, proxy)
 
 
+# ---------------------------------------------------------------- the master
+
+SEED = {"enabled": False, "mode": "SHADOW", "illustrative": True,
+        "embedder": {"kind": "BUNDLED", "label": "helix-concept-hash-v1", "dimensions": 256},
+        "fusion": {"method": "RRF", "k": 60, "weights": {"bm25": 1.0, "dense": 1.0}},
+        "dense": {"minSimilarity": 0.35, "candidateDepth": 50},
+        "features": ["POLICY_LIBRARY", "DECISION_MEMORY", "DEAL_DOCUMENTS"],
+        "maxEmbedPerQuestion": 2000,
+        "note": "Illustrative values, off as shipped. A bank switches it on by maker-checker after reviewing SHADOW results."}
+# The suite's working policy: the seed switched on, with a similarity floor the decision-memory fixture reaches (its
+# passages carry a long entry header that dilutes the concept overlap).
+FLOOR = 0.25
+
+
+def payload(**over):
+    """The seed with dotted-path overrides: payload(**{"fusion.k": 10, "enabled": True})."""
+    p = copy.deepcopy(SEED)
+    for path, v in over.items():
+        cur = p
+        parts = path.split(".")
+        for x in parts[:-1]:
+            cur = cur[x]
+        if v is DROP:
+            cur.pop(parts[-1], None)
+        else:
+            cur[parts[-1]] = v
+    return p
+
+
+DROP = object()
+
+
+def working(mode="ON", **over):
+    return payload(**dict({"enabled": True, "mode": mode, "dense.minSimilarity": FLOOR}, **over))
+
+
+def submit(stack, body, actor="config.admin", jurisdiction=None):
+    return H.call(stack.url("config"), "POST", "/api/masters/HYBRID_RETRIEVAL",
+                  {"recordKey": "DEFAULT", "jurisdiction": jurisdiction, "payload": body}, actor=actor)
+
+
+def set_policy(stack, body, jurisdiction=None):
+    st, rec = submit(stack, body, jurisdiction=jurisdiction)
+    if st != 200 or not isinstance(rec, dict):
+        raise K.Abort(f"submit HYBRID_RETRIEVAL: {st} {str(rec)[:300]}")
+    st2, ap = H.approve_master(stack, rec.get("id"))
+    if st2 != 200:
+        raise K.Abort(f"approve HYBRID_RETRIEVAL: {st2} {str(ap)[:300]}")
+    return rec
+
+
+def live_policy(stack):
+    return H.call(stack.url("config"), "GET", "/api/masters/HYBRID_RETRIEVAL/DEFAULT", actor="config.admin")
+
+
+def db(stack, name, sql, args=(), write=False):
+    with sqlite3.connect(os.path.join(stack.data_dir, name), timeout=30) as c:
+        c.row_factory = sqlite3.Row
+        cur = c.execute(sql, args)
+        if write:
+            return cur.rowcount
+        return [dict(r) for r in cur.fetchall()]
+
+
+# ---------------------------------------------------------------- the corpora, rebuilt as each service builds them
+
+def policy_docs(stack, doc_ids):
+    rows = db(stack, "decision.db", "SELECT id, section, text FROM policy_library_passages WHERE document_id IN (%s)"
+              % ",".join("?" * len(doc_ids)), tuple(doc_ids))
+    return [(r["id"], ((r["section"] + " ") if r["section"] is not None else "") + r["text"]) for r in rows]
+
+
+def memory_docs(stack, refs=None):
+    entries = {e["id"]: e for e in db(stack, "decision.db", "SELECT * FROM decision_memory_entries")
+               if refs is None or e["application_reference"] in refs}
+    out = []
+    for p in db(stack, "decision.db", "SELECT id, entry_id, label, text FROM decision_memory_passages ORDER BY id"):
+        e = entries.get(p["entry_id"])
+        if e is None:
+            continue
+        head = " ".join(x or "" for x in (e["counterparty_name"], e["application_reference"], e["sector"], e["segment"],
+                                          e["outcome"], e["authority"], e["request_type"])).replace("_", " ")
+        out.append((p["id"], head + " " + p["label"] + " " + p["text"]))
+    return out, entries
+
+
+def deal_docs(stack, fx):
+    st, body = H.call(stack.url("origination"), "GET", f"/api/applications/{fx['dealRef']}/documents/corpus",
+                      actor="credit.officer")
+    out, keys, pid = [], {}, 0
+    for d in (body or {}).get("documents", []) if st == 200 else []:
+        if d.get("sourceStatus") != "SOURCE_TEXT":
+            continue
+        for b in d.get("blocks") or []:
+            text = b.get("text") or ""
+            if not text.strip():
+                continue
+            t = b.get("translation")
+            tr = t.get("text") if isinstance(t, dict) else None
+            pid += 1
+            out.append((pid, text + ("" if tr is None else "\n" + tr)))
+            keys[pid] = (d.get("documentId"), b.get("id"))
+    return out, keys
+
+
+FEATURES = ("POLICY_LIBRARY", "DECISION_MEMORY", "DEAL_DOCUMENTS")
+TOPK = {"POLICY_LIBRARY": 5, "DECISION_MEMORY": 6, "DEAL_DOCUMENTS": 6}
+TOK = {"POLICY_LIBRARY": T.terms, "DECISION_MEMORY": T.terms, "DEAL_DOCUMENTS": T.unicode_terms}
+
+
+class Corpus:
+    """One feature's documents as the service sees them, and how its answers name a passage."""
+
+    def __init__(self, stack, fx, feature, refs=None):
+        self.feature = feature
+        self.keys = {}
+        if feature == "POLICY_LIBRARY":
+            self.docs = policy_docs(stack, [fx["policyDocs"]["v2"], fx["policyDocs"]["note"]])
+        elif feature == "DECISION_MEMORY":
+            self.docs, _ = memory_docs(stack, refs)
+        else:
+            self.docs, self.keys = deal_docs(stack, fx)
+        self.text = dict(self.docs)
+        self.by_key = {v: k for k, v in self.keys.items()}
+
+    def ids(self, passages):
+        if self.feature == "DEAL_DOCUMENTS":
+            return [self.by_key.get((p.get("documentId"), p.get("blockId"))) for p in passages or []]
+        return [p.get("passageId") for p in passages or []]
+
+    def ref(self, i):
+        if self.feature == "DEAL_DOCUMENTS":
+            d, b = self.keys[i]
+            return f"{d}/{b}"
+        return i
+
+
+LEX_DOC, LEX = T.load_lexicon()
+
+
+def twin(corpus, question, pol):
+    """The engine's ranking for this corpus and question under policy `pol` (a payload)."""
+    tok, top_k = TOK[corpus.feature], TOPK[corpus.feature]
+    gated = T.rank(question, corpus.docs, 500, tok)
+    if not gated:
+        return None
+    sc = T.scored(question, corpus.docs, tok)
+    by = {h[0]: h for h in sc}
+    order = sorted(sc, key=lambda h: (-h[1], h[0]))[:max(0, pol["maxEmbedPerQuestion"] - 1)]
+    dims, cw = LEX_DOC["dimensions"], LEX_DOC["conceptWeight"]
+    qv = T.embed(question, LEX, dims, cw, tok)
+    sim = {h[0]: T.similarity(qv, T.embed(corpus.text[h[0]], LEX, dims, cw, tok)) for h in order}
+    depth = pol["dense"]["candidateDepth"]
+    dense = sorted([i for i in sim if sim[i] >= pol["dense"]["minSimilarity"]], key=lambda i: (-sim[i], i))[:depth]
+    bm = [h[0] for h in gated[:depth]]
+    w = pol["fusion"]["weights"]
+    fused = T.fuse(bm, dense, pol["fusion"]["k"], w["bm25"], w["dense"], {i: by[i][1] for i in by}, top_k)
+    return {"base": [h[0] for h in gated[:top_k]], "fused": fused, "sim": sim, "dense": dense, "bm25": bm,
+            "scored": by, "embedded": len(order), "skipped": len(corpus.docs) - len(order)}
+
+
+def sim_ok(got_exact, got4, want):
+    """Item 5's comparison: within 1e-9 unrounded; equal at 4 dp unless the twin lies within 1e-9 of a boundary."""
+    if got_exact is None or abs(got_exact - want) > 1e-9:
+        return False
+    x = want * 10000.0
+    near = abs((x - math.floor(x)) - 0.5) < 1e-5
+    return near or got4 == T.rnd(want)
+
+
+def hybrid_of(body):
+    return ((body or {}).get("retrieval") or {}).get("hybrid") if isinstance(body, dict) else None
+
+
+def code_of(h):
+    return str((h or {}).get("reason") or "").split(":")[0]
+
+
+def has_key(o, key):
+    if isinstance(o, dict):
+        return key in o or any(has_key(v, key) for v in o.values())
+    if isinstance(o, list):
+        return any(has_key(v, key) for v in o)
+    return False
+
+
+def strip_key(o, key):
+    if isinstance(o, dict):
+        return {k: strip_key(v, key) for k, v in o.items() if k != key}
+    if isinstance(o, list):
+        return [strip_key(v, key) for v in o]
+    return o
+
+
+def diff_paths(a, b, path="", out=None, limit=8):
+    out = [] if out is None else out
+    if len(out) >= limit:
+        return out
+    if isinstance(a, dict) and isinstance(b, dict):
+        for k in sorted(set(a) | set(b)):
+            if k not in a or k not in b:
+                out.append(f"{path}.{k} only in {'golden' if k in a else 'run'}")
+            else:
+                diff_paths(a[k], b[k], f"{path}.{k}", out, limit)
+    elif isinstance(a, list) and isinstance(b, list) and len(a) == len(b):
+        for i, (x, y) in enumerate(zip(a, b)):
+            diff_paths(x, y, f"{path}[{i}]", out, limit)
+    elif a != b:
+        out.append(f"{path}: {str(a)[:80]} != {str(b)[:80]}")
+    return out
+
+
+CUT_RETRIEVAL_KEYS = {
+    "POLICY_LIBRARY": {"method", "minCoverage", "topK", "documentsInForce", "passagesSearched", "questionTerms"},
+    "DECISION_MEMORY": {"method", "minCoverage", "topK", "entriesInScope", "passagesSearched", "questionTerms"},
+    "DEAL_DOCUMENTS": {"method", "minCoverage", "topK", "documentsSearched", "passagesSearched", "questionTerms"},
+}
+CUT_PASSAGE_KEYS = {
+    "POLICY_LIBRARY": {"marker", "passageId", "documentId", "libraryKey", "versionNo", "title", "documentNumber", "issuer",
+                       "docType", "status", "effectiveFrom", "page", "section", "quote", "score", "coverage",
+                       "matchedTerms", "injectionSuspected", "safetySignals"},
+    "DECISION_MEMORY": {"passageId", "entryKey", "sourceType", "sourceId", "label", "citationPath", "proposalVersion",
+                        "applicationReference", "decisionId", "counterpartyName", "quote", "marker", "score", "coverage",
+                        "matchedTerms", "outcome", "decidedAt"},
+    "DEAL_DOCUMENTS": {"marker", "documentId", "fileName", "page", "blockId", "kind", "language", "machineTranslation",
+                       "translationLanguage", "translationReview", "quote", "translationQuote", "score", "coverage",
+                       "matchedTerms"},
+}
+SYN_Q = {"POLICY_LIBRARY": Q_POLICY_SYN, "DECISION_MEMORY": Q_MEMORY_SYN, "DEAL_DOCUMENTS": Q_DEAL_SYN}
+# The synonym each feature's dense-only passage carries (the passage the scripted model is asked to cite in case G).
+DENSE_TEXT = {"POLICY_LIBRARY": "Hypothecation of stock", "DECISION_MEMORY": "gearing to stay",
+              "DEAL_DOCUMENTS": "coupon on the facility"}
+
+
+def asks_syn(stack, provider, fx, norm):
+    out = {}
+    for f in FEATURES:
+        _, _, rec = record_answer(stack, provider, fx, f, SYN_Q[f], "cited")
+        out[f] = normalise_record(norm, rec)
+    return out
+
+
+# ---------------------------------------------------------------- case A: the master
+
+def case_a(stack):
+    print("\n-- A. the HYBRID_RETRIEVAL master --")
+    st, cur = live_policy(stack)
+    check("A the seed reads back ACTIVE, global, enabled false, illustrative true, the brief's values",
+          st == 200 and cur.get("status") == "ACTIVE" and not cur.get("jurisdiction") and cur.get("payload") == SEED,
+          (st, cur))
+    plants = [
+        ("record key other than DEFAULT", None, "record key", "OTHER"),
+        ("an unknown top-level key", {"extra": 1}, "extra", None),
+        ("an unknown embedder key", {"embedder.model": "x"}, "embedder.model", None),
+        ("an unknown fusion key", {"fusion.alpha": 1}, "fusion.alpha", None),
+        ("an unknown weights key", {"fusion.weights.other": 1}, "fusion.weights.other", None),
+        ("an unknown dense key", {"dense.extra": 1}, "dense.extra", None),
+        ("enabled not a boolean", {"enabled": "yes"}, "enabled", None),
+        ("mode outside SHADOW | ON", {"mode": "OFF"}, "mode", None),
+        ("embedder.kind HTTP (not built)", {"embedder.kind": "HTTP"}, "embedder.kind", None),
+        ("embedder.kind unknown", {"embedder.kind": "REMOTE"}, "embedder.kind", None),
+        ("a malformed label", {"embedder.label": "-bad label"}, "embedder.label", None),
+        ("dimensions below 8", {"embedder.dimensions": 4}, "embedder.dimensions", None),
+        ("dimensions not an integer", {"embedder.dimensions": 256.5}, "embedder.dimensions", None),
+        ("fusion.method other than RRF", {"fusion.method": "SUM"}, "fusion.method", None),
+        ("k 0", {"fusion.k": 0}, "fusion.k", None),
+        ("k above 1000", {"fusion.k": 1001}, "fusion.k", None),
+        ("weights.bm25 0 (never 0)", {"fusion.weights.bm25": 0}, "fusion.weights.bm25", None),
+        ("weights.bm25 above 10", {"fusion.weights.bm25": 11}, "fusion.weights.bm25", None),
+        ("weights.dense negative", {"fusion.weights.dense": -1}, "fusion.weights.dense", None),
+        ("minSimilarity 0", {"dense.minSimilarity": 0}, "dense.minSimilarity", None),
+        ("minSimilarity above 1", {"dense.minSimilarity": 1.5}, "dense.minSimilarity", None),
+        ("candidateDepth below 6", {"dense.candidateDepth": 5}, "dense.candidateDepth", None),
+        ("candidateDepth above 500", {"dense.candidateDepth": 501}, "dense.candidateDepth", None),
+        ("dense.timeBudgetSeconds (not built)", {"dense.timeBudgetSeconds": 5}, "dense.timeBudgetSeconds", None),
+        ("features empty", {"features": []}, "features", None),
+        ("features duplicated", {"features": ["POLICY_LIBRARY", "POLICY_LIBRARY"]}, "features", None),
+        ("features unknown", {"features": ["COMPANY_INTEL"]}, "features", None),
+        ("maxEmbedPerQuestion 0", {"maxEmbedPerQuestion": 0}, "maxEmbedPerQuestion", None),
+        ("maxEmbedPerQuestion above 20000", {"maxEmbedPerQuestion": 20001}, "maxEmbedPerQuestion", None),
+        ("illustrative not a boolean", {"illustrative": "true"}, "illustrative", None),
+        ("a note over 500 characters", {"note": "x" * 501}, "note", None),
+    ]
+    for label, over, field, key in plants:
+        body = payload(**(over or {}))
+        st, b = H.call(stack.url("config"), "POST", "/api/masters/HYBRID_RETRIEVAL",
+                       {"recordKey": key or "DEFAULT", "jurisdiction": None, "payload": body}, actor="config.admin")
+        check(f"A 400 {label}, naming {field}", st == 400 and field in K.msg(b), (st, K.msg(b)[:300]))
+    rows0 = db(stack, "config.db", "SELECT id, status, payload FROM master_records WHERE master_type='HYBRID_RETRIEVAL'"
+               " ORDER BY id")
+    st, b = H.call(stack.url("config"), "POST", "/api/masters/HYBRID_RETRIEVAL/bulk",
+                   [{"recordKey": "DEFAULT", "payload": payload(**{"fusion.weights.bm25": 0})}], actor="config.admin")
+    rows1 = db(stack, "config.db", "SELECT id, status, payload FROM master_records WHERE master_type='HYBRID_RETRIEVAL'"
+               " ORDER BY id")
+    check("A an invalid bulk row is refused by the same gate (400 naming fusion.weights.bm25), nothing written",
+          st == 400 and "fusion.weights.bm25" in K.msg(b) and rows0 == rows1, (st, K.msg(b)[:200]))
+    st, rec = submit(stack, SEED)
+    rid = (rec or {}).get("id") if isinstance(rec, dict) else None
+    check("A the seeded payload re-submitted through the API is accepted by the gate", st == 200 and rid, (st, rec))
+    st, b = H.approve_master(stack, rid, actor="config.admin")
+    check("A maker = checker is 403", st == 403, (st, b))
+    st, b = H.approve_master(stack, rid)
+    st2, cur = live_policy(stack)
+    check("A ...approved by a second person, the record in force is the seed again",
+          st == 200 and st2 == 200 and cur.get("payload") == SEED and not cur.get("jurisdiction"), (st, b, cur))
+
+
+# ---------------------------------------------------------------- case B: provider none (Stack A)
+
+def case_b(stack, provider, proxy, fx):
+    print("\n-- B. provider none is byte-identical to the golden --")
+    golden = json.load(open(GOLDEN))
+    check("B the golden was captured at a recorded commit", bool(golden.get("capturedAt")), golden.get("capturedAt"))
+    reads0 = proxy.reads()
+    results, raw = golden_run(stack, provider, fx)
+    for k, want in sorted(golden["results"].items()):
+        got = results.get(k)
+        check(f"B {k}: response, persisted row, audit event and prompt hashes equal to the golden",
+              got == want, diff_paths(want, got))
+    check("B no `hybrid` key in any body, persisted row or audit detail", not has_key(raw, "hybrid"), "")
+    for k, rec in sorted(raw.items()):
+        f = k.split("/")[0]
+        body = rec["response"] or {}
+        ret = body.get("retrieval") or {}
+        want = CUT_RETRIEVAL_KEYS[f] - ({"questionTerms"} if k.endswith("policy_block") else set())
+        if f == "DEAL_DOCUMENTS" and k.endswith("policy_block"):
+            continue
+        check(f"B {k}: retrieval's key set is the cut's", set(ret) == want, sorted(set(ret) ^ want))
+        for pv in body.get("passages") or []:
+            if set(pv) != CUT_PASSAGE_KEYS[f]:
+                check(f"B {k}: a passage view's key set is the cut's", False, sorted(set(pv) ^ CUT_PASSAGE_KEYS[f]))
+                break
+    for f in FEATURES:
+        c = Corpus(stack, fx, f)
+        body = raw[f"{f}/drafted"]["response"]
+        want = [h[0] for h in T.rank(QUESTIONS[f], c.docs, TOPK[f], TOK[f])]
+        check(f"B {f}: the passages are the BM25 twin's ranking (non-vacuous: {len(want)} passage(s) of {len(c.docs)})",
+              want and c.ids(body.get("passages")) == want
+              and (body.get("retrieval") or {}).get("passagesSearched") == len(c.docs),
+              (c.ids(body.get("passages")), want, (body.get("retrieval") or {}).get("passagesSearched"), len(c.docs)))
+    syn = asks_syn(stack, provider, fx, Normaliser(fx))
+    try:
+        set_policy(stack, working("ON"))
+        again, raw2 = golden_run(stack, provider, fx)
+        check("B with the master switched enabled:true, mode:ON, every answer is STILL equal to the golden",
+              again == golden["results"], [k for k in golden["results"] if again.get(k) != golden["results"][k]])
+        check("B ...and no `hybrid` key appears", not has_key(raw2, "hybrid"), "")
+    finally:
+        set_policy(stack, SEED)
+    st, cur = live_policy(stack)
+    check("B the seeded payload is restored", st == 200 and cur.get("payload") == SEED, cur)
+    check("B Stack A's proxy counted ZERO HYBRID_RETRIEVAL reads across the whole case (none reads no master)",
+          proxy.reads() == reads0 == 0, (reads0, proxy.reads()))
+    return golden["results"], syn
+
+
+# ---------------------------------------------------------------- case M (snapshot)
+
+def snapshot(stack, fx):
+    out = {}
+    for ref in fx["refs"]:
+        out[f"figures/{ref}"] = K.figures_of_record(ref)
+        st, rs = K.call("GET", f"/risk/api/risk/{ref}")
+        out[f"ratingRead/{ref}"] = (st, bool(((rs or {}).get("rating") or {}).get("finalGrade")) if isinstance(rs, dict) else False)
+        st, hist = K.call("GET", f"/decision/api/decisions/{ref}/history")
+        out[f"historyRead/{ref}"] = (st, isinstance(hist, list) and len(hist) > 0)
+    for path in ("/portfolio/api/portfolio/exposures", "/portfolio/api/portfolio/summary"):
+        st, b = K.call("GET", path, actor="credit.officer")
+        out[path] = (st, K.canon(b))
+    out["library"] = K.canon(db(stack, "decision.db", "SELECT * FROM policy_library_documents ORDER BY id"))
+    out["passages"] = K.canon(db(stack, "decision.db", "SELECT * FROM policy_library_passages ORDER BY id"))
+    out["memory"] = K.canon(db(stack, "decision.db", "SELECT * FROM decision_memory_entries ORDER BY id"))
+    out["memoryPassages"] = K.canon(db(stack, "decision.db", "SELECT * FROM decision_memory_passages ORDER BY id"))
+    out["rulePacks"] = K.canon(db(stack, "config.db", "SELECT * FROM rule_packs ORDER BY id"))
+    out["masters"] = K.canon(db(stack, "config.db", "SELECT * FROM master_records WHERE master_type NOT IN"
+                                " ('HYBRID_RETRIEVAL', 'AI_GOVERNANCE') ORDER BY id"))
+    return out
+
+
+# ---------------------------------------------------------------- Stack B: cases C - L
+
+def check_ranked(tag, c, body, tw, pol):
+    """E: the shown passages, their per-passage facts and the block equal the twins'."""
+    h = hybrid_of(body) or {}
+    ids = c.ids(body.get("passages"))
+    want = [x[0] for x in tw["fused"]]
+    check(f"{tag}: APPLIED, the passages are the RRF twin's fused order", h.get("status") == "APPLIED" and ids == want,
+          (h.get("status"), code_of(h), ids, want))
+    facts = {i: p.get("hybrid") for i, p in zip(ids, body.get("passages") or [])}
+    ok, bad = True, []
+    for i, fs, rb, rd in tw["fused"]:
+        f = facts.get(i) or {}
+        by = "BOTH" if rb and rd else "BM25" if rb else "DENSE"
+        s = tw["sim"].get(i)
+        good = (f.get("retrievedBy") == by and f.get("bm25Rank") == rb and f.get("denseRank") == rd
+                and abs((f.get("fusedScore") or -1) - fs) < 1e-12
+                and (s is None and f.get("similarity") is None or s is not None and sim_ok(f.get("similarityExact"), f.get("similarity"), s)))
+        if not good:
+            ok = False
+            bad.append((i, f, (by, rb, rd, fs, s)))
+    check(f"{tag}: every passage's retrievedBy, ranks, similarity and fusedScore equal the twins'", ok and facts, bad[:3])
+    d = h.get("dense") or {}
+    check(f"{tag}: dense block (embedded, skipped, candidates, floor, depth) equals the twin's",
+          d.get("embedded") == tw["embedded"] and d.get("skipped") == tw["skipped"]
+          and d.get("candidates") == len(tw["dense"]) and d.get("minSimilarity") == pol["dense"]["minSimilarity"]
+          and d.get("candidateDepth") == pol["dense"]["candidateDepth"], (d, tw["embedded"], tw["skipped"], len(tw["dense"])))
+    w = pol["fusion"]["weights"]
+    check(f"{tag}: fusion block is the policy's (RRF, k {pol['fusion']['k']}, weights {w['bm25']} / {w['dense']}) and"
+          " retrieval.method ends with its methodLabel",
+          h.get("fusion") == {"method": "RRF", "k": pol["fusion"]["k"], "weights": w}
+          and str((body.get("retrieval") or {}).get("method", "")).endswith(" + " + str(h.get("methodLabel")))
+          and f"k {pol['fusion']['k']}" in str(h.get("methodLabel")), (h.get("fusion"), (body.get("retrieval") or {}).get("method")))
+    dense_only = [i for i, _, rb, rd in tw["fused"] if rd and not rb]
+    check(f"{tag}: denseOnly counts the dense-only passages shown", h.get("denseOnly") == len(dense_only), (h.get("denseOnly"), dense_only))
+    return ids, facts
+
+
+def case_c_to_l(stack, provider, proxy, fx, stack_a_results, stack_a_syn):
+    norm_c = Normaliser(fx)
+    corpora = {f: Corpus(stack, fx, f) for f in FEATURES}
+
+    print("\n-- C. bundled, master OFF --")
+    results, raw = golden_run(stack, provider, fx)
+    for k, rec in sorted(raw.items()):
+        h = hybrid_of(rec["response"])
+        name = k.split("/")[1]
+        want = {"drafted": "HYBRID_DISABLED", "abstained_uncited": "HYBRID_DISABLED", "out_of_scope": "GATE_CLOSED",
+                "passages_only": "CAPABILITY_OFF", "policy_block": None}[name]
+        if want is None:
+            check(f"C {k}: no hybrid block (refused before retrieval)", h is None, h)
+        else:
+            check(f"C {k}: NOT_APPLIED {want}", (h or {}).get("status") == "NOT_APPLIED" and code_of(h) == want, h)
+        if want == "GATE_CLOSED":
+            check(f"C {k}: ...with no policy read (policy null)", (h or {}).get("policy") is None, h)
+        stripped = strip_key(results[k], "hybrid")
+        check(f"C {k}: with `hybrid` stripped, equal to Stack A's (response, row, audit, prompts)",
+              stripped == stack_a_results[k], diff_paths(stack_a_results[k], stripped))
+        if want == "HYBRID_DISABLED":
+            ev = (rec.get("audit") or {}).get("detail") or {}
+            check(f"C {k}: the audit detail carries the hybrid summary",
+                  (ev.get("hybrid") or {}).get("reasonCode") == "HYBRID_DISABLED"
+                  and (ev.get("hybrid") or {}).get("embedderLabel") == "helix-concept-hash-v1"
+                  and set(ev.get("hybrid") or {}) == {"status", "reasonCode", "policyVersion", "embedderLabel", "denseOnly"},
+                  ev.get("hybrid"))
+            check(f"C {k}: the persisted row carries the same hybrid block", hybrid_of((rec.get("row") or {}).get("result") or rec.get("row")) == h
+                  or has_key(rec.get("row"), "hybrid"), "")
+    passages_c = {f: raw[f"{f}/drafted"]["response"].get("passages") for f in FEATURES}
+
+    print("\n-- D. SHADOW --")
+    pol = working("SHADOW")
+    set_policy(stack, pol)
+    for f in FEATURES:
+        c = corpora[f]
+        st, body, rec = record_answer(stack, provider, fx, f, QUESTIONS[f], "cited")
+        h = hybrid_of(body) or {}
+        tw = twin(c, QUESTIONS[f], pol)
+        check(f"D {f}: SHADOW, the passages shown are BM25's (equal to C's, normalised)",
+              h.get("status") == "SHADOW" and norm_c.v(body.get("passages")) == norm_c.v(passages_c[f])
+              and c.ids(body.get("passages")) == tw["base"], (h.get("status"), code_of(h)))
+        sh = h.get("shadow") or []
+        want = [c.ref(x[0]) for x in tw["fused"]]
+        check(f"D {f}: hybrid.shadow lists the RRF twin's fused order as refs ({len(want)})",
+              [s.get("ref") for s in sh] == want and all(abs(s.get("fusedScore") - x[1]) < 1e-12 for s, x in zip(sh, tw["fused"])),
+              ([s.get("ref") for s in sh], want))
+        check(f"D {f}: under SHADOW no passage carries a per-passage hybrid, and the method is unchanged",
+              not any("hybrid" in p for p in body.get("passages") or [])
+              and " + " not in str((body.get("retrieval") or {}).get("method")), "")
+        check(f"D {f}: shadow entries are refs only, no text",
+              all(set(s) == {"ref", "retrievedBy", "bm25Rank", "denseRank", "similarity", "similarityExact", "fusedScore"} for s in sh), sh[:1])
+
+    print("\n-- E. ON --")
+    pol = working("ON")
+    set_policy(stack, pol)
+    for f in FEATURES:
+        c = corpora[f]
+        st, body, rec = record_answer(stack, provider, fx, f, QUESTIONS[f], "cited")
+        tw = twin(c, QUESTIONS[f], pol)
+        ids, facts = check_ranked(f"E {f}", c, body, tw, pol)
+        gained = [i for i in ids if (facts.get(i) or {}).get("retrievedBy") == "DENSE"]
+        covs = {i: p.get("coverage") for i, p in zip(ids, body.get("passages") or [])}
+        check(f"E {f}: a passage only the lexicon's synonyms reach joins (DENSE, coverage < 0.5)",
+              gained and all(covs[i] < 0.5 for i in gained) and any(DENSE_TEXT[f] in c.text[i] for i in gained),
+              (gained, covs))
+        check(f"E {f}: the answer is still cited or abstained (mode {body.get('mode')})",
+              body.get("mode") in ("DRAFTED", "ABSTAINED"), body.get("mode"))
+        ev = (rec.get("audit") or {}).get("detail") or {}
+        check(f"E {f}: the audit detail says APPLIED with the dense-only count",
+              (ev.get("hybrid") or {}).get("status") == "APPLIED" and (ev.get("hybrid") or {}).get("denseOnly") == len(gained),
+              ev.get("hybrid"))
+    for tag, over in (("dense weight 0", {"fusion.weights.dense": 0}),
+                      ("skewed weights bm25 0.01 / dense 10", {"fusion.weights.bm25": 0.01, "fusion.weights.dense": 10}),
+                      ("k 10", {"fusion.k": 10}), ("k 1", {"fusion.k": 1})):
+        p2 = working("ON", **over)
+        set_policy(stack, p2)
+        for f in FEATURES:
+            c = corpora[f]
+            st, body, _ = record_answer(stack, provider, fx, f, QUESTIONS[f], "cited")
+            tw = twin(c, QUESTIONS[f], p2)
+            ids, _ = check_ranked(f"E {f} [{tag}]", c, body, tw, p2)
+            if tag == "dense weight 0":
+                check(f"E {f} [{tag}]: the order equals BM25's", ids == tw["base"], (ids, tw["base"]))
+            if tag.startswith("skewed"):
+                lead = [i for i in tw["dense"] if i in ids]
+                check(f"E {f} [{tag}]: the dense candidates come first, in the dense order",
+                      ids[:len(lead)] == lead and lead, (ids, tw["dense"]))
+    set_policy(stack, pol)
+
+    print("\n-- F. abstention unchanged --")
+    syn = {}
+    for f in FEATURES:
+        r0 = proxy.reads()
+        _, body, rec = record_answer(stack, provider, fx, f, SYN_Q[f], "cited")
+        h = hybrid_of(body) or {}
+        syn[f] = normalise_record(Normaliser(fx), rec)
+        check(f"F {f}: a synonym-only question is ABSTAINED, GATE_CLOSED, policy null, no master read",
+              body.get("mode") == "ABSTAINED" and code_of(h) == "GATE_CLOSED" and h.get("policy") is None
+              and proxy.reads() == r0 and not body.get("passages"), (body.get("mode"), h, proxy.reads() - r0))
+        check(f"F {f}: ...exactly as on Stack A (with `hybrid` stripped)",
+              strip_key(syn[f], "hybrid") == stack_a_syn[f], diff_paths(stack_a_syn[f], strip_key(syn[f], "hybrid")))
+        n0 = provider.count()
+        _, body, _ = record_answer(stack, provider, fx, f, Q_OUT, "cited")
+        check(f"F {f}: an out-of-scope question abstains with no model call",
+              body.get("mode") == "ABSTAINED" and not [r for r in provider.since(n0) if r["cap"] == CAP_OF[f]], body.get("mode"))
+        _, body, _ = record_answer(stack, provider, fx, f, Q_INSTR, "cited")
+        check(f"F {f}: an instruction-carrying question is POLICY_BLOCK (ABSTAINED, kind POLICY_BLOCK)",
+              body.get("mode") == "ABSTAINED" and (body.get("abstention") or {}).get("kind") == "POLICY_BLOCK",
+              body.get("abstention"))
+
+    print("\n-- G. cites or abstains --")
+    for f in FEATURES:
+        c = corpora[f]
+        n0 = provider.count()
+        _, body, _ = record_answer(stack, provider, fx, f, QUESTIONS[f], "cite:" + DENSE_TEXT[f])
+        reqs = [r for r in provider.since(n0) if r["cap"] == CAP_OF[f]]
+        ids = c.ids(body.get("passages"))
+        dense_id = next((i for i in ids if DENSE_TEXT[f] in c.text[i]), None)
+        marker = None
+        for p in body.get("passages") or []:
+            if c.ids([p])[0] == dense_id:
+                marker = p.get("marker")
+        cites = [x for s in body.get("answer") or [] for x in s.get("citations") or []]
+        check(f"G {f}: the DRAFTED answer's citation resolves to the dense-only passage",
+              body.get("mode") == "DRAFTED" and dense_id and cites and all(x.get("marker") == marker for x in cites),
+              (body.get("mode"), marker, cites[:1], body.get("abstention")))
+        fenced = [t for r in reqs for _, _, t in PASSAGE.findall(r.get("user") or "")]
+        check(f"G {f}: the model saw that passage inside its <document source=…> fence",
+              any(DENSE_TEXT[f] in t for t in fenced), len(fenced))
+        for shape in ("uncited", "badcite", "wrongfigure"):
+            _, body, _ = record_answer(stack, provider, fx, f, QUESTIONS[f], shape)
+            check(f"G {f}: a {shape} draft ABSTAINS by the platform, the draft discarded",
+                  body.get("mode") == "ABSTAINED" and not body.get("answer")
+                  and (body.get("abstention") or {}).get("by") != "MODEL", (body.get("mode"), body.get("abstention")))
+        _, body, _ = record_answer(stack, provider, fx, f, QUESTIONS[f], "abstain")
+        check(f"G {f}: the model's ABSTAIN is kept", body.get("mode") == "ABSTAINED"
+              and (body.get("abstention") or {}).get("by") == "MODEL", body.get("abstention"))
+
+    print("\n-- H. the capability is off --")
+    for f in FEATURES:
+        c = corpora[f]
+        set_capability(stack, CAP_OF[f], False)
+        try:
+            _, body, _ = record_answer(stack, provider, fx, f, QUESTIONS[f], "cited")
+        finally:
+            set_capability(stack, CAP_OF[f], True)
+        h = hybrid_of(body) or {}
+        check(f"H {f}: NOT_APPLIED CAPABILITY_OFF, PASSAGES_ONLY, the passages BM25's",
+              h.get("status") == "NOT_APPLIED" and code_of(h) == "CAPABILITY_OFF" and body.get("mode") == "PASSAGES_ONLY"
+              and c.ids(body.get("passages")) == twin(c, QUESTIONS[f], pol)["base"], (h, body.get("mode")))
+
+    print("\n-- J. governance labels --")
+    set_policy(stack, working("ON", features=["DECISION_MEMORY", "DEAL_DOCUMENTS"]))
+    _, b1, _ = record_answer(stack, provider, fx, "POLICY_LIBRARY", Q_POLICY, "cited")
+    _, b2, _ = record_answer(stack, provider, fx, "DECISION_MEMORY", Q_MEMORY, "cited")
+    check("J a feature removed from features: FEATURE_NOT_LISTED for that feature, BM25's passages",
+          code_of(hybrid_of(b1)) == "FEATURE_NOT_LISTED"
+          and corpora["POLICY_LIBRARY"].ids(b1.get("passages")) == twin(corpora["POLICY_LIBRARY"], Q_POLICY, pol)["base"],
+          hybrid_of(b1))
+    check("J ...and only for that feature (DECISION_MEMORY still APPLIED)", (hybrid_of(b2) or {}).get("status") == "APPLIED",
+          hybrid_of(b2))
+    for tag, over in (("embedder.label changed", {"embedder.label": "helix-concept-hash-v9"}),
+                      ("dimensions changed", {"embedder.dimensions": 128})):
+        set_policy(stack, working("ON", **over))
+        for f in FEATURES:
+            _, b, _ = record_answer(stack, provider, fx, f, QUESTIONS[f], "cited")
+            h = hybrid_of(b) or {}
+            check(f"J {f} [{tag}]: EMBEDDER_NOT_GOVERNED naming both, BM25's passages",
+                  code_of(h) == "EMBEDDER_NOT_GOVERNED" and "helix-concept-hash-v1" in h.get("reason", "")
+                  and corpora[f].ids(b.get("passages")) == twin(corpora[f], QUESTIONS[f], pol)["base"], h)
+    set_policy(stack, pol)
+
+    print("\n-- K. policy read failures --")
+    snap = db(stack, "config.db", "SELECT * FROM master_records WHERE master_type='HYBRID_RETRIEVAL' ORDER BY id")
+    active = [r for r in snap if r["status"] == "ACTIVE"]
+    check("K non-vacuity: one ACTIVE global HYBRID_RETRIEVAL row to plant around",
+          len(active) == 1 and not active[0]["jurisdiction"], [(r["id"], r["status"], r["jurisdiction"]) for r in snap])
+    gid = active[0]["id"] if active else None
+    now = active[0]["created_at"] if active else None
+
+    def k_ask(label, extra=""):
+        for f in FEATURES:
+            c = corpora[f]
+            st, b, _ = record_answer(stack, provider, fx, f, QUESTIONS[f], "cited")
+            h = hybrid_of(b) or {}
+            check(f"K {f}: {label} answers 200, NOT_APPLIED {label}, BM25's passages{extra}",
+                  st == 200 and h.get("status") == "NOT_APPLIED" and code_of(h) == label
+                  and c.ids(b.get("passages")) == twin(c, QUESTIONS[f], pol)["base"] and b.get("passages"),
+                  (st, h))
+            if f == "POLICY_LIBRARY":
+                yield h
+
+    try:
+        db(stack, "config.db", "UPDATE master_records SET status='INACTIVE' WHERE master_type='HYBRID_RETRIEVAL'", write=True)
+        list(k_ask("HYBRID_POLICY_NOT_STATED"))
+        db(stack, "config.db", "INSERT INTO master_records (master_type, record_key, jurisdiction, payload, status, version,"
+           " maker, created_at) VALUES ('HYBRID_RETRIEVAL', 'DEFAULT', 'IN-RBI', ?, 'ACTIVE', 99, 'e2e', ?)",
+           (json.dumps(pol), now), write=True)
+        list(k_ask("HYBRID_POLICY_NOT_GLOBAL"))
+        db(stack, "config.db", "DELETE FROM master_records WHERE master_type='HYBRID_RETRIEVAL' AND version=99"
+           " AND jurisdiction='IN-RBI'", write=True)
+        for tag, field, over in (("k 0", "fusion.k", {"fusion.k": 0}), ("bm25 weight 0", "fusion.weights.bm25",
+                                                                         {"fusion.weights.bm25": 0})):
+            db(stack, "config.db", "UPDATE master_records SET status='ACTIVE', payload=? WHERE id=?",
+               (json.dumps(working("ON", **over)), gid), write=True)
+            for h in k_ask("HYBRID_POLICY_INVALID", f" ({tag})"):
+                check(f"K [{tag}]: the INVALID reason names {field}", field in h.get("reason", ""), h.get("reason"))
+    finally:
+        db(stack, "config.db", "DELETE FROM master_records WHERE master_type='HYBRID_RETRIEVAL' AND id NOT IN (%s)"
+           % ",".join(str(r["id"]) for r in snap), write=True)
+        for r in snap:
+            db(stack, "config.db", "UPDATE master_records SET status=?, payload=?, jurisdiction=? WHERE id=?",
+               (r["status"], r["payload"], r["jurisdiction"], r["id"]), write=True)
+    after = db(stack, "config.db", "SELECT * FROM master_records WHERE master_type='HYBRID_RETRIEVAL' ORDER BY id")
+    check("K the planted rows are restored row for row", after == snap, diff_paths(snap, after))
+    proxy.broken = True
+    try:
+        list(k_ask("HYBRID_POLICY_UNREADABLE"))
+    finally:
+        proxy.broken = False
+    st, rec = submit(stack, pol, jurisdiction="IN-RBI")
+    st2, ap = H.approve_master(stack, (rec or {}).get("id"))
+    _, b, _ = record_answer(stack, provider, fx, "POLICY_LIBRARY", Q_POLICY, "cited")
+    h = hybrid_of(b) or {}
+    check("K the gap, stated: a scoped record approved through maker-checker while the global one is ACTIVE is accepted"
+          " and never read (the answer carries the global record's id)",
+          st == 200 and st2 == 200 and (h.get("policy") or {}).get("recordId") == gid, (st, st2, h.get("policy"), gid))
+    n = db(stack, "config.db", "UPDATE master_records SET status='INACTIVE' WHERE master_type='HYBRID_RETRIEVAL'"
+           " AND jurisdiction='IN-RBI'", write=True)
+    g_after = db(stack, "config.db", "SELECT * FROM master_records WHERE id=?", (gid,))
+    check("K ...the scoped line is set INACTIVE underneath the API and the global row is unchanged",
+          n >= 1 and g_after == [r for r in snap if r["id"] == gid], (n, g_after))
+
+    print("\n-- L. scope and in-force rules hold for dense --")
+    set_policy(stack, pol)
+    own, entries = memory_docs(stack, {fx["memoryRefs"]["A"], fx["memoryRefs"]["C"]})
+    scoped = Corpus(stack, fx, "DECISION_MEMORY", {fx["memoryRefs"]["A"], fx["memoryRefs"]["C"]})
+    _, b, _ = record_answer(stack, provider, fx, "DECISION_MEMORY", Q_MEMORY, "cited", actor="rm.hra")
+    h = hybrid_of(b) or {}
+    refs = {p.get("applicationReference") for p in b.get("passages") or []}
+    tw = twin(scoped, Q_MEMORY, pol)
+    check("L an RM reading OWN_BOOK never receives another book's passage carrying the synonym (deal B's 'gearing')",
+          h.get("status") == "APPLIED" and refs <= {fx["memoryRefs"]["A"], fx["memoryRefs"]["C"]}
+          and not any("gearing" in (p.get("quote") or "") for p in b.get("passages") or []), (h.get("status"), refs))
+    check("L ...dense.embedded is at most the scoped pool's passage count, and the ranking is the twin's over that pool",
+          (h.get("dense") or {}).get("embedded", 10 ** 6) <= len(own) and tw is not None
+          and scoped.ids(b.get("passages")) == [x[0] for x in tw["fused"]], (h.get("dense"), len(own)))
+    excluded = set(r["id"] for r in db(stack, "decision.db", "SELECT id FROM policy_library_passages WHERE document_id IN"
+                                        " (?, ?)", (fx["policyDocs"]["v1"], fx["policyDocs"]["v3"])))
+    _, b, _ = record_answer(stack, provider, fx, "POLICY_LIBRARY", Q_POLICY, "cited")
+    shown = set(corpora["POLICY_LIBRARY"].ids(b.get("passages")))
+    check("L a REJECTED version and a superseded version outside the as-of date are never dense-retrieved",
+          excluded and not (shown & excluded) and all(p.get("documentId") not in (fx["policyDocs"]["v1"], fx["policyDocs"]["v3"])
+                                                       for p in b.get("passages") or []), (shown, excluded))
+    set_policy(stack, working("SHADOW"))
+    _, b, _ = record_answer(stack, provider, fx, "POLICY_LIBRARY", Q_POLICY, "cited")
+    check("L ...nor listed in the SHADOW ranking", not ({s.get("ref") for s in (hybrid_of(b) or {}).get("shadow") or []} & excluded),
+          (hybrid_of(b) or {}).get("shadow"))
+    set_policy(stack, pol)
+    _, b, _ = record_answer(stack, provider, fx, "DEAL_DOCUMENTS", Q_DEAL, "cited")
+    qid = fx["dealDocs"]["synthetic_board_note.txt"]
+    check("L a quarantined deal document holding the synonym is listed as not searched and never retrieved",
+          any(n.get("documentId") == qid for n in b.get("notSearched") or [])
+          and all(p.get("documentId") != qid for p in b.get("passages") or [])
+          and (hybrid_of(b) or {}).get("status") == "APPLIED", (b.get("notSearched"), hybrid_of(b)))
+
+
+# e2e_rationale_precedent's rule (that suite runs at import, so its words are repeated here, verbatim).
+BANNED_WORDS = ("similarity", "relevance", "semantic", "embedding", "vector", "cosine", "score")
+
+
+def _keys(o):
+    if isinstance(o, dict):
+        for k, v in o.items():
+            yield str(k).lower()
+            yield from _keys(v)
+    elif isinstance(o, list):
+        for v in o:
+            yield from _keys(v)
+
+
+def precedent_keys_clean(fx):
+    """(reads that answered 200, the banned keys any of them carry)."""
+    ok, bad = 0, []
+    for ref in fx["refs"]:
+        st, b = K.call("GET", f"/decision/api/decision-memory/precedents/{ref}", actor="credit.officer")
+        if st == 200:
+            ok += 1
+            bad += sorted(k for k in set(_keys(b)) if any(w in k for w in BANNED_WORDS))
+    return ok, bad
+
+
 def main():
     if "--capture-golden" in sys.argv:
         capture("--force" in sys.argv)
         return
-    print("== e2e_hybrid_retrieval: the suite's cases arrive with the product commits ==")
-    sys.exit(2)
+    t0 = time.time()
+    print("== e2e_hybrid_retrieval ==")
+    if not os.path.exists(GOLDEN):
+        print("NOT RUN: the golden is missing")
+        sys.exit(2)
+    # ---- Stack A: provider none
+    stack, provider, proxy = boot("hybrid-none")
+    try:
+        fx = build_fixture(stack)
+        stack_a_results, stack_a_syn = case_b(stack, provider, proxy, fx)
+    finally:
+        stop(stack, provider, proxy)
+    # ---- Stack B: provider bundled
+    stack, provider, proxy = boot("hybrid-bundled", embedding="bundled")
+    try:
+        case_a(stack)
+        fx = build_fixture(stack)
+        before = snapshot(stack, fx)
+        check("M non-vacuity: the book and decision reads answer 200 with content (rating, decided history)",
+              all(v[0] == 200 for k, v in before.items() if k.startswith(("ratingRead", "historyRead", "/portfolio")))
+              and all(before[f"ratingRead/{r}"][1] for r in fx["refs"])
+              and all(before[f"historyRead/{fx['memoryRefs'][x]}"][1] for x in "ABC"),
+              {k: v for k, v in before.items() if k.startswith(("ratingRead", "historyRead"))})
+        try:
+            case_c_to_l(stack, provider, proxy, fx, stack_a_results, stack_a_syn)
+        finally:
+            set_policy(stack, SEED)
+            st, cur = live_policy(stack)
+            check("the seeded payload is restored and asserted", st == 200 and cur.get("payload") == SEED, cur)
+        print("\n-- M. nothing of record moves --")
+        after = snapshot(stack, fx)
+        exp = json.loads(before["/portfolio/api/portfolio/exposures"][1] or "null")
+        n_exp = len(exp) if isinstance(exp, list) else len((exp or {}).get("content") or []) if isinstance(exp, dict) else 0
+        print(f"  NOTE  the fixture books {n_exp} exposure(s); the book reads are compared as they stand")
+        for k in sorted(before):
+            check(f"M {k} byte-identical", before[k] == after.get(k), diff_paths(before[k], after.get(k), limit=3))
+        ok, bad = precedent_keys_clean(fx)
+        check(f"M a precedent read for the fixture deals ({ok} answered 200) carries no key containing a banned word",
+              ok >= 1 and not bad, (ok, bad))
+    finally:
+        stop(stack, provider, proxy)
+    print(f"\n(suite time {int(time.time() - t0)} s)")
+    print(f"\n== e2e_hybrid_retrieval: {R.passed} passed, {R.failed} failed ==")
+    sys.exit(1 if R.failed else 0)
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except K.Abort as e:
+        print(f"ABORT: {e}")
+        print(f"\n== e2e_hybrid_retrieval: {R.passed} passed, {R.failed + 1} failed ==")
+        sys.exit(1)
