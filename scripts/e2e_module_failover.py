@@ -109,6 +109,10 @@ def free_port():
     raise RuntimeError("no free port outside the reserved ranges")
 
 
+def ok2xx(s):
+    return isinstance(s, int) and 200 <= s < 300
+
+
 def wait_until(fn, timeout, step=0.05):
     deadline = time.time() + timeout
     while time.time() < deadline:
@@ -936,7 +940,7 @@ def module_drill(name, dfile, cwd, path_dirs, base_env, per_copy_env, health_pat
     acked = []
     for i in range(20):
         s, ident = write(fr.port, f"b{i}")
-        if s == 200 and ident:
+        if ok2xx(s) and ident:
             acked.append(ident)
     check(len(acked) == 20, f"{name}: twenty writes acknowledged ({len(acked)})")
     rows_before = count_rows(store)
@@ -965,13 +969,13 @@ def module_drill(name, dfile, cwd, path_dirs, base_env, per_copy_env, health_pat
     check(gone_at is not None, f"{name}: A's process group is empty after the kill")
     if java:
         java("gap", fr)
-    first_ok = wait_until(lambda: next((t for s, _, t in answers if s == 200 and t > t_kill), None), 180, 0.1)
+    first_ok = wait_until(lambda: next((t for s, _, t in answers if ok2xx(s) and t > t_kill), None), 180, 0.1)
     time.sleep(1.0)
     stop.set()
     wt.join(30)
-    bad = [s for s, _, _ in answers if not (s == 200 or s in (502, 503, 504) or str(s).startswith("conn:"))]
+    bad = [s for s, _, _ in answers if not (ok2xx(s) or s in (502, 503, 504) or str(s).startswith("conn:"))]
     check(not bad, f"{name}: every answer was a 2xx or 502 / 503 / 504 / a connection error ({sorted(set(map(str, bad)))})")
-    acked_c = [ident for s, ident, _ in answers if s == 200 and ident]
+    acked_c = [ident for s, ident, _ in answers if ok2xx(s) and ident]
     acked += acked_c
 
     print(f"-- {name} d. B takes over")
@@ -1058,7 +1062,7 @@ def module_drill(name, dfile, cwd, path_dirs, base_env, per_copy_env, health_pat
           f"{name}: history epoch 3, C's pid, takeover", h[2:])
     check(fr.wait_state("SERVING", 120, fr2_backends[1]), f"{name}: the front serves C", fr.st())
     s, ident = write(fr.port, "i0")
-    check(s == 200 and ident, f"{name}: a write through the front is acknowledged by C ({s})")
+    check(ok2xx(s) and ident, f"{name}: a write through the front is acknowledged by C ({s})")
     if ident:
         acked.append(ident)
     ids = list_ids(fr.port)
@@ -1278,27 +1282,233 @@ def finextract_drill():
                         extra_rewrites=(("--host 0.0.0.0", "--host 127.0.0.1"),), bind_check=bind_check)
 
 
-# FinExtract's cheapest write, as e2e_finextract_adoption makes it (filled in below).
-FINEX = {}
+# FinExtract's cheapest write is the one e2e_finextract_adoption makes through origination's client: the statement
+# upload, POST /api/v1/documents (multipart, X-Actor). The same fixture PDF with a unique trailing comment per write,
+# so the module's content-hash de-duplication never answers a write with an earlier document.
+FINEX_PDF = os.path.join(ROOT, "docs", "demo-case", "documents", "01_Audited_Financial_Statements_FY2025.pdf")
 
 
 def finextract_write(port, tag, hdrs):
-    raise NotImplementedError
+    pdf = open(FINEX_PDF, "rb").read() + f"\n%failover-drill {tag} {time.time_ns()}\n".encode()
+    b = "drillboundary" + hashlib.sha256(pdf).hexdigest()[:16]
+    body = (f"--{b}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"drill-{tag}.pdf\"\r\n"
+            "Content-Type: application/pdf\r\n\r\n").encode() + pdf + f"\r\n--{b}--\r\n".encode()
+    h = dict(hdrs)
+    h["Content-Type"] = f"multipart/form-data; boundary={b}"
+    s, doc, _, _ = http_call(port, "POST", "/api/v1/documents", body, h, timeout=120)
+    ident = (doc or {}).get("id") if ok2xx(s) else None
+    if ident and (doc or {}).get("duplicate_of"):
+        ident = None          # never count a de-duplicated answer as a new write
+    return s, ident
 
 
 def finextract_list(port, hdrs):
-    raise NotImplementedError
+    s, doc, _, _ = http_call(port, "GET", "/api/v1/documents", headers=hdrs, timeout=60)
+    return [d["id"] for d in (doc or {}).get("documents", [])] if s == 200 else None
 
 
 def finextract_count(store):
-    raise NotImplementedError
+    con = sqlite3.connect(f"file:{os.path.join(store, 'finextract.db')}?mode=ro", uri=True)
+    try:
+        return con.execute("SELECT COUNT(*) FROM documents").fetchone()[0]
+    finally:
+        con.close()
 
 
 # ===================================================================== the compose override (section 7, Tier 2)
 
+COMPOSE_MODULES = {"finextract": ("Dockerfile.finextract", 8091), "aicam": ("Dockerfile.aicam", 8092),
+                   "autoscoring": ("Dockerfile.autoscoring", 8093)}
+
+
+class _Tagged:
+    def __init__(self, tag, value):
+        self.tag, self.value = tag, value
+
+
+def _yaml_load(path):
+    import yaml
+
+    class Loader(yaml.SafeLoader):
+        pass
+    for tag in ("!reset", "!override"):
+        Loader.add_constructor(tag, lambda ld, node, tag=tag: _Tagged(
+            tag, ld.construct_mapping(node, deep=True) if isinstance(node, yaml.MappingNode)
+            else ld.construct_sequence(node, deep=True) if isinstance(node, yaml.SequenceNode)
+            else ld.construct_scalar(node)))
+    with open(path, encoding="utf-8") as fh:
+        return yaml.load(fh, Loader=Loader)
+
+
+def _norm_service(svc):
+    """The parts of a service the rules read, in one shape (compose's JSON or the PyYAML merge)."""
+    nets = svc.get("networks")
+    nets = set(nets) if isinstance(nets, (list, dict)) else {"default"}
+    vols = []
+    for v in svc.get("volumes") or []:
+        if isinstance(v, dict):
+            vols.append((v.get("source"), v.get("target")))
+        else:
+            src, _, tgt = str(v).partition(":")
+            vols.append((src, tgt.split(":")[0]))
+    env = svc.get("environment") or {}
+    if isinstance(env, list):
+        env = dict(e.partition("=")[::2] for e in env)
+    build = svc.get("build") or {}
+    return {"networks": nets, "volumes": vols, "env": {k: str(v) for k, v in env.items()},
+            "ports": svc.get("ports") or [], "image": svc.get("image"), "command": svc.get("command"),
+            "security_opt": svc.get("security_opt") or [], "restart": svc.get("restart"),
+            "healthcheck": svc.get("healthcheck") or {}, "dockerfile": build.get("dockerfile") if isinstance(
+                build, dict) else None, "network_mode": svc.get("network_mode")}
+
+
+def _merge_static(base, over):
+    """A PyYAML merge sufficient for the override: a tagged key replaces, an untagged mapping merges, anything else
+    replaces (the override tags every key it changes on a base service)."""
+    out = json.loads(json.dumps(base, default=str))
+    for name, svc in (over.get("services") or {}).items():
+        tgt = out.setdefault("services", {}).setdefault(name, {})
+        for k, v in svc.items():
+            if isinstance(v, _Tagged):
+                tgt[k] = v.value
+            elif isinstance(v, dict) and isinstance(tgt.get(k), dict):
+                tgt[k].update(v)
+            else:
+                tgt[k] = v
+    return out
+
+
+def compose_models(override_path):
+    """(base, merged, how): docker compose config when the CLI is present, else PyYAML with the same rules."""
+    base_path = os.path.join(ROOT, "docker-compose.yml")
+    if shutil.which("docker"):
+        def cfg(*files):
+            argv = ["docker", "compose"]
+            for f in files:
+                argv += ["-f", f]
+            p = subprocess.run(argv + ["--project-directory", ROOT, "config", "--format", "json"],
+                               capture_output=True, text=True, timeout=120, cwd=ROOT,
+                               env={**os.environ, "COMPOSE_PROJECT_NAME": "helix-ha-check"})
+            return json.loads(p.stdout) if p.returncode == 0 else None, p
+        b, pb = cfg(base_path)
+        m, pm = cfg(base_path, override_path)
+        if b is not None and m is not None:
+            return b, m, "docker compose config"
+        if b is not None and m is None:
+            return b, None, f"docker compose config refused the override: {pm.stderr.strip()[:300]}"
+    import yaml
+    b = yaml.safe_load(open(base_path))
+    return b, _merge_static(b, _yaml_load(override_path)), "PyYAML (no docker CLI)"
+
+
+def compose_problems(base, merged):
+    out = []
+    if merged is None:
+        return ["the override does not resolve"]
+    bs, ms = base["services"], merged["services"]
+    golden = {}
+    for m, (dfile, port) in COMPOSE_MODULES.items():
+        net = f"{m}-net"
+        text = open(os.path.join(ROOT, "docker", dfile)).read().replace("\\\n", " ")
+        hm = re.search(r"^HEALTHCHECK\s+.*?\s+CMD\s+(\[.*\])\s*$", text, re.M)
+        image_health = json.loads(hm.group(1)) if hm else None
+        volume = (re.findall(r"^VOLUME\s+(\S+)", text, re.M) or [None])[0]
+        front, copies = ms.get(m), [ms.get(f"{m}-a"), ms.get(f"{m}-b")]
+        if front is None or None in copies:
+            out.append(f"{m}: the front {m} and the copies {m}-a / {m}-b must all exist")
+            continue
+        f = _norm_service(front)
+        if f["dockerfile"] != "docker/Dockerfile.module-front":
+            out.append(f"{m}: the front must build docker/Dockerfile.module-front ({f['dockerfile']})")
+        if f["volumes"]:
+            out.append(f"{m}: the front mounts {f['volumes']}; it must mount no volume (the store is the copies')")
+        if f["env"]:
+            out.append(f"{m}: the front carries the module's environment {sorted(f['env'])}; it must carry none")
+        cmd = f["command"] or []
+        backends = [cmd[i + 1] for i, a in enumerate(cmd[:-1]) if a == "--backend"]
+        if backends != [f"http://{m}-a:{port}", f"http://{m}-b:{port}"]:
+            out.append(f"{m}: the front's backends must be exactly the two copies on {net} ({backends})")
+        if f"0.0.0.0:{port}" not in cmd:
+            out.append(f"{m}: the front must listen on the callers' port {port}")
+        hh = [cmd[i + 1] for i, a in enumerate(cmd[:-1]) if a == "--health-host"]
+        if hh != [m]:
+            out.append(f"{m}: the front's --health-host must be the callers' name {m}, never a copy's ({hh})")
+        for label, s in [(m, f)] + [(f"{m}-{c}", _norm_service(x)) for c, x in zip("ab", copies)]:
+            if s["ports"]:
+                out.append(f"{label}: publishes {s['ports']}; no module service publishes a port")
+            if s["networks"] != {net} or s["network_mode"]:
+                out.append(f"{label}: must be on {net} only ({sorted(s['networks'])})")
+            if "no-new-privileges:true" not in s["security_opt"]:
+                out.append(f"{label}: must carry no-new-privileges")
+            if s["image"] and "@sha256:" not in str(s["image"]):
+                out.append(f"{label}: an image without a digest ({s['image']})")
+        bm = _norm_service(bs[m])
+        for c, x in zip("ab", copies):
+            s = _norm_service(x)
+            label = f"{m}-{c}"
+            if s["dockerfile"] != f"docker/{dfile}":
+                out.append(f"{label}: must build the module's own docker/{dfile} ({s['dockerfile']})")
+            if s["volumes"] != [(f"{m}-data", volume)]:
+                out.append(f"{label}: must mount exactly {m}-data at the image's VOLUME {volume} ({s['volumes']})")
+            want_env = dict(bm["env"], HELIX_SINGLE_WRITER_MODE="standby")
+            if any(s["env"].get(k) != v for k, v in want_env.items()):
+                out.append(f"{label}: the base service's environment plus HELIX_SINGLE_WRITER_MODE=standby is "
+                           "required, unchanged")
+            if s["command"] or x.get("entrypoint"):
+                out.append(f"{label}: must not override the image's command (the guard runs first)")
+            if s["restart"] != "unless-stopped":
+                out.append(f"{label}: restart must be unless-stopped (a killed active returns as the standby)")
+            test = s["healthcheck"].get("test")
+            if test != ["CMD", "python", "/opt/helix/module_single_writer.py", "--probe", "--"] + (image_health or []):
+                out.append(f"{label}: the health check must be the image's own HEALTHCHECK wrapped in the guard's "
+                           "--probe, verbatim")
+        base_members = {n for n, x in bs.items() if net in _norm_service(x)["networks"]}
+        members = {n for n, x in ms.items() if net in _norm_service(x)["networks"]}
+        want = base_members | {f"{m}-a", f"{m}-b"}
+        if members != want:
+            out.append(f"{m}: {net}'s members must be the front, the two copies and the base file's callers "
+                       f"({sorted(members)} != {sorted(want)})")
+        golden[m] = sorted(base_members - {m})
+    for n, x in bs.items():
+        for k, v in (_norm_service(x)["env"]).items():
+            if k.endswith("_SERVICE_URL") and _norm_service(ms.get(n, {}))["env"].get(k) != v:
+                out.append(f"{n}: the callers' {k} must be unchanged ({v})")
+    return out
+
+
 def section_compose():
     print("== 7. the compose override docker-compose.module-ha.yml (static)")
-    raise NotImplementedError
+    if not check(os.path.exists(OVERRIDE), "docker-compose.module-ha.yml exists"):
+        return
+    base, merged, how = compose_models(OVERRIDE)
+    print(f"  ..    read with {how}")
+    probs = compose_problems(base, merged)
+    check(not probs, "the override: front on the callers' name with no store, two standby copies on the store, no "
+          "published port, the module networks' members unchanged but for the copies, no-new-privileges, the "
+          "callers' URLs unchanged", probs)
+    check(all(n not in base["services"] for m in COMPOSE_MODULES for n in (f"{m}-a", f"{m}-b"))
+          and all(not _norm_service(base["services"][m])["env"].get("HELIX_SINGLE_WRITER_MODE")
+                  for m in COMPOSE_MODULES),
+          "docker-compose.yml alone still runs one copy per module, in the single mode")
+    tracked = subprocess.run(["git", "ls-files"], capture_output=True, text=True, cwd=ROOT).stdout.split()
+    auto = [f for f in tracked + os.listdir(ROOT) if os.path.basename(f) in (
+        "docker-compose.override.yml", "docker-compose.override.yaml", "compose.override.yml",
+        "compose.override.yaml")]
+    check(not auto, "no file Compose would load on its own (docker-compose.override.yml / compose.override.yml)", auto)
+    # Two plants the rules must catch (each on a copy of the override, never on the file itself).
+    text = open(OVERRIDE, encoding="utf-8").read()
+    for why, old, new in (
+            ("the front given the store volume", "    volumes: !reset []\n    command: !override [\"--listen\", "
+             "\"0.0.0.0:8093\"", "    volumes: !override [\"autoscoring-data:/data\"]\n    command: !override "
+             "[\"--listen\", \"0.0.0.0:8093\""),
+            ("a copy given a published port", "  autoscoring-a:\n    build:", "  autoscoring-a:\n    ports: "
+             "[\"18093:8093\"]\n    build:")):
+        planted = os.path.join(TMP, "planted-module-ha.yml")
+        ok = text.count(old) == 1
+        open(planted, "w").write(text.replace(old, new))
+        _, pm, _ = compose_models(planted)
+        pp = compose_problems(base, pm)
+        check(ok and pp, f"CONTROL: {why} is caught ({pp[:1]})")
 
 
 # ===================================================================== main
@@ -1328,9 +1538,8 @@ def main():
                     return
             java(phase, fr)
         autoscoring_drill(hook)
-        if os.environ.get("DRILL_TIER2"):
-            finextract_drill()
-            section_compose()
+        finextract_drill()
+        section_compose()
     finally:
         java.stop()
         for p in GROUPS:
