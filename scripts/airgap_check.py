@@ -24,6 +24,7 @@ configuration lets anything leave the bank's network:
   LIVE_*          (with --stack) every running service's effective LLM lane and egress list, and the governed
                   LLM_EGRESS_ALLOWLIST / EXTERNAL_DATA_PROVIDER records, name no outside host
   EGRESS_BROKER / LIVE_COMMODITY_BROKER  (Theme T2) the BROKER egress list and the approved COMMODITY_BROKER records name no outside host
+  EGRESS_FILING / LIVE_FILING_ENDPOINT  (U4 a) the FILING egress list and the enabled FILING_ENDPOINT records name no outside host
 
 Usage:
   python3 scripts/airgap_check.py                         # this environment's variables + the repo's shipped config
@@ -226,6 +227,22 @@ def check_broker_egress(env, internal, rep):
         rep.add("EGRESS_BROKER", "PASS", "the BROKER egress allow-list is loopback" + (" + internal hosts" if extra else " only"),
                 ", ".join(listed))
     return {"BROKER": set(listed)}
+
+
+def check_filing_egress(env, internal, rep):
+    """U4 a: the FILING channel's boot list (a charge registry, or the bank's filing relay) names only loopback or
+    internal hosts."""
+    var = "HELIX_FILING_EGRESS_ALLOWED_HOSTS"
+    listed = hosts(env.get(var, LOOPBACK_DEFAULT))
+    outside = [h for h in listed if not is_loopback(h) and h not in internal]
+    if outside:
+        rep.add("EGRESS_FILING", "FAIL", "the FILING egress allow-list names a host outside the bank",
+                f"{var}: {', '.join(outside)} (declare internal hosts with --internal-hosts)")
+    else:
+        extra = [h for h in listed if not is_loopback(h)]
+        rep.add("EGRESS_FILING", "PASS", "the FILING egress allow-list is loopback" + (" + internal hosts" if extra else " only"),
+                ", ".join(listed))
+    return {"FILING": set(listed)}
 
 
 def check_connectors(env, internal, rep):
@@ -615,12 +632,29 @@ def check_live(stack, internal, rep):
                 "; ".join(outside))
     except Exception as e:  # noqa: BLE001
         rep.add("LIVE_COMMODITY_BROKER", "WARN", "the governed COMMODITY_BROKER records could not be read", str(e)[:160])
+    # U4 a: an enabled FILING_ENDPOINT record names its registry's (or relay's) host; it must be inside the bank too.
+    try:
+        recs = get_json(f"{base}/config/api/masters/FILING_ENDPOINT")
+        outside = []
+        for r in recs or []:
+            p = (r or {}).get("payload") or {}
+            if p.get("enabled") is not True:
+                continue
+            hx = str(p.get("host") or host_of(p.get("endpoint")) or "").lower()
+            if hx and not is_loopback(hx) and hx not in internal:
+                outside.append(f"{r.get('recordKey')}: {hx}")
+        rep.add("LIVE_FILING_ENDPOINT", "FAIL" if outside else "PASS",
+                "the enabled FILING_ENDPOINT records name " + ("hosts outside the bank" if outside else "no outside host"),
+                "; ".join(outside))
+    except Exception as e:  # noqa: BLE001
+        rep.add("LIVE_FILING_ENDPOINT", "WARN", "the governed FILING_ENDPOINT records could not be read", str(e)[:160])
 
 
 def run(env, internal, stack=None, frontend_src=None):
     rep = Report()
     lists = check_egress(env, internal, rep)
     lists.update(check_broker_egress(env, internal, rep))
+    lists.update(check_filing_egress(env, internal, rep))
     check_llm(env, internal, lists, rep)
     check_ocr_scan(env, internal, lists, rep)
     check_connectors(env, internal, rep)

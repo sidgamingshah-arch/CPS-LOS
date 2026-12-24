@@ -80,6 +80,9 @@ def main():
     check("...and the Theme T2 BROKER egress check (EGRESS_BROKER), passing on the shipped loopback default",
           "EGRESS_BROKER" in ids and next((c for c in out.get("checks") or [] if c["check"] == "EGRESS_BROKER"),
                                           {}).get("status") == "PASS", str(sorted(ids)))
+    check("...and the U4 a FILING egress check (EGRESS_FILING), passing on the shipped loopback default",
+          "EGRESS_FILING" in ids and next((c for c in out.get("checks") or [] if c["check"] == "EGRESS_FILING"),
+                                          {}).get("status") == "PASS", str(sorted(ids)))
     check("...and the U2c UDIN verifier check (UDIN), passing on the shipped none provider",
           "UDIN" in ids and next((c for c in out.get("checks") or [] if c["check"] == "UDIN"), {}).get("status") == "PASS",
           str(sorted(ids)))
@@ -95,6 +98,7 @@ def main():
          {"llm.bank.internal"}, "LLM_BASE_URL"),
         ({"HELIX_OCR_PROVIDER": "http", "HELIX_OCR_HTTP_URL": "https://ocr.cloud.example/v1"}, set(), "OCR"),
         ({"HELIX_BROKER_EGRESS_ALLOWED_HOSTS": "broker.example.com"}, set(), "EGRESS_BROKER"),
+        ({"HELIX_FILING_EGRESS_ALLOWED_HOSTS": "registry.example.com"}, set(), "EGRESS_FILING"),
         ({"HELIX_DMS_SCAN_PROVIDER": "http", "HELIX_DMS_SCAN_HTTP_URL": "https://scan.cloud.example"}, set(), "SCAN"),
         ({"HELIX_DMS_UDIN_PROVIDER": "http", "HELIX_DMS_UDIN_HTTP_URL": "https://udin.cloud.example/verify"}, set(), "UDIN"),
         ({"HELIX_BUREAU_BASE_URL": "https://bureau.example.com"}, set(), "CONNECTORS"),

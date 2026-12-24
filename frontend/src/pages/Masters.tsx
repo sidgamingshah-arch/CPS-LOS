@@ -66,6 +66,10 @@ const TYPES: MasterType[] = [
 
   { key: CP_MASTER, label: "CP templates (pre-disbursement conditions)", family: "Documents, CAD & CAM" },
   { key: "CHECKLIST_MASTER", label: "Documentation checklist", family: "Documents, CAD & CAM" },
+  { key: "FILING_ENDPOINT", label: "Charge filing endpoints", family: "Documents, CAD & CAM",
+    note: "One global record per code (a record for a jurisdiction is refused): the registry kind (security-interest or companies registry), the jurisdictions and filing kinds it carries, the endpoint and its exact host, enabled, SYNC answers only, the timeout, attempts and backoff. Nothing is sent unless the record is approved and enabled AND its host is on the FILING egress channel; none ships, so filing is off." },
+  { key: "CHARGE_FILING_RULE", label: "Charge filing deadlines", family: "Documents, CAD & CAM",
+    note: "One global record per key (a record for a jurisdiction is refused): the registry kind, jurisdictions, filing kind, the days from the charge's creation date, the chargor legal forms and (optionally) collateral types it covers, and its source. Exactly one matching rule states a filing's due date; none or two leave it not stated. None ships." },
   { key: "DOC_TEMPLATE_MASTER", label: "Doc templates", family: "Documents, CAD & CAM" },
   { key: "TNC_MASTER", label: "T&C master", family: "Documents, CAD & CAM" },
   { key: "DOC_CLAUSE_TEXT", label: "Document clause text", family: "Documents, CAD & CAM" },
