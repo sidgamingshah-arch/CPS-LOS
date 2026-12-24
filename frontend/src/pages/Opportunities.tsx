@@ -156,7 +156,7 @@ function LeadsTab({ rm }: { rm?: string }) {
         <>
           <Notice kind={d.enabled ? "info" : "warn"} title={d.enabled ? "Value-chain leads are on" : "Value-chain leads are off"}>{d.statement}</Notice>
           {(d.sourcesNotRead ?? []).map((n: any) => (
-            <Notice key={`${n.sourceCounterpartyRef}-${n.source}`} kind="warn" title={`${n.source} not read for ${n.sourceCounterpartyRef} · ${label(n.state)}`}>{n.reason}</Notice>
+            <Notice key={`${n.sourceCounterpartyRef}-${n.source}`} kind="warn" title={`${n.source} ${n.unreadable ? "could not be read" : "gives no lead"} for ${n.sourceCounterpartyRef} · ${label(n.state)}`}>{n.reason}</Notice>
           ))}
           {d.enabled && (
             <Card title={`Names your book's value chain states (${(d.candidates ?? []).length})`} sub="Not yet Helix counterparties. Proposing one asks an RM head (not you) to approve it.">

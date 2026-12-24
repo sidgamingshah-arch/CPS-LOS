@@ -171,7 +171,9 @@ public class EwsService {
         //    Red HIGH (0.8), amber MEDIUM (0.6), never SEVERE. Nothing landed, an outage, a record landed on a
         //    request-entered identifier, a measure the record does not state, or a clean record past its refresh policy
         //    is NOT_EVALUATED with its reason, never a pass. The rationale holds counts, bands and provenance only: no
-        //    provider text reaches it. With no external trigger enabled (as shipped) nothing is read and nothing is added.
+        //    provider text reaches it. With no external trigger enabled (as shipped) no hub fact is read and nothing is added;
+        //    the EWS_TRIGGER list is still read strictly, so while config cannot be read the scan states one
+        //    EWS_TRIGGERS_UNREADABLE check (never "no trigger enabled" inferred from a failed read).
         List<ExternalCheck> external = externalChecks(exp, raised);
 
         // Optional advisory LLM narrative: when a bank has configured an external model, it redrafts each
@@ -436,7 +438,8 @@ public class EwsService {
                 }
                 long n = 0;
                 int u = 0;
-                java.time.LocalDate from = today.minusDays(t.lookbackDays());
+                // the last lookbackDays days, today included: lookbackDays 1 is today only
+                java.time.LocalDate from = today.minusDays(t.lookbackDays() - 1L);
                 for (Object o : items) {
                     if (!(o instanceof Map<?, ?> it) || !Boolean.TRUE.equals(it.get("adverse"))) continue;
                     java.time.LocalDate on = dateOf(it.get("publishedOn"));

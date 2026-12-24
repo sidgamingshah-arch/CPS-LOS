@@ -122,7 +122,7 @@ public final class FinancialDataConnectors {
             // U3 lane c: the optional trading-party list (the borrower's GST customers and suppliers). Absent: the canon
             // and the summary are exactly as before. Present, every entry is checked; one malformed entry makes the whole
             // answer unusable, as a malformed return does.
-            List<Map<String, Object>> parties = d.containsKey("counterparties") ? tradingParties(d) : null;
+            List<Map<String, Object>> parties = d.get("counterparties") != null ? tradingParties(d) : null;   // null = absent
             if (parties != null) canon.put("counterparties", parties);
             // Turnover over the latest twelve GSTR-3B periods, per currency (never summed across currencies).
             List<Map<String, Object>> threeB = new ArrayList<>(returns.stream()

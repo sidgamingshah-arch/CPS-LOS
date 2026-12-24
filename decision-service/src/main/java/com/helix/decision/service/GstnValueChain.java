@@ -121,8 +121,10 @@ public class GstnValueChain {
             BigDecimal v = value(p);
             BigDecimal total = totals.get(rel + "|" + MemoryText.text(p, "currency"));
             if (v == null || total == null || total.signum() <= 0) continue;
-            BigDecimal share = v.multiply(BigDecimal.valueOf(100)).divide(total, 2, RoundingMode.HALF_UP);
-            if (minSharePct != null && share.compareTo(BigDecimal.valueOf(minSharePct)) < 0) continue;
+            BigDecimal exact = v.multiply(BigDecimal.valueOf(100)).divide(total, 10, RoundingMode.HALF_UP);
+            // compared unrounded: a party just under the governed floor never rounds up into it
+            if (minSharePct != null && exact.compareTo(BigDecimal.valueOf(minSharePct)) < 0) continue;
+            BigDecimal share = exact.setScale(2, RoundingMode.HALF_UP);
             String evidence = "GST returns record " + id + " from " + provider + ", fetched " + day + ": "
                     + rel.toLowerCase(Locale.ROOT) + " of " + ref + ", " + share.stripTrailingZeros().toPlainString()
                     + "% of listed " + rel.toLowerCase(Locale.ROOT) + " taxable value " + MemoryText.text(p, "periodFrom")

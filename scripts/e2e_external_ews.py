@@ -491,12 +491,25 @@ class HubProxy(Proxy):
 
 
 class ConfigProxy(Proxy):
-    """In front of config-service: `down` answers GET /api/masters/EWS_TRIGGER 503, every other path passes."""
+    """In front of config-service: `down` answers GET /api/masters/EWS_TRIGGER 503; `held` serves that list with
+    `held_key`'s amber band rewritten to a bare number (a record stored before the grammar); every other path passes."""
+    held_key = None
 
     def fault(self, path, method):
         if self.mode == "down" and method == "GET" and path == "/api/masters/EWS_TRIGGER":
             return 503, {"status": 503, "message": CFG_FAULT}
         return None
+
+    def rewrite(self, path, full, out):
+        if self.mode != "held" or path != "/api/masters/EWS_TRIGGER":
+            return out
+        rows = json.loads(out)
+        for r in rows if isinstance(rows, list) else []:
+            if r.get("recordKey") == self.held_key:
+                p = dict(r.get("payload") or {})
+                p["thresholds"] = {"amber": 1}
+                r["payload"] = p
+        return json.dumps(rows).encode()
 
 
 def private_call(port, method, path, body=None, actor="portfolio.manager"):
@@ -598,6 +611,17 @@ def private_case(cp, ref):
         c3 = checks(r3).get(NEWS_KEY, {})
         check("a record landed on a request-entered identifier: NOT_EVALUATED SUBJECT_NOT_COUNTERPARTY, no signal",
               c3.get("reasonCode") == "SUBJECT_NOT_COUNTERPARTY" and not ext(r3["signals"], NEWS_KEY), canon(c3))
+
+        hub.mode = "pass"
+        cfg.held_key, cfg.mode = LIT_KEY, "held"
+        r5 = prun()
+        c5 = checks(r5)
+        check("a stored record that fails the grammar on read: NOT_EVALUATED TRIGGER_HELD naming the problem, no signal",
+              c5.get(LIT_KEY, {}).get("reasonCode") == "TRIGGER_HELD" and "thresholds" in (c5[LIT_KEY].get("reason") or "")
+              and not ext(r5["signals"], LIT_KEY), canon(c5.get(LIT_KEY)))
+        check("...the other external trigger is still evaluated", c5.get(NEWS_KEY, {}).get("state") == "EVALUATED",
+              canon(c5.get(NEWS_KEY)))
+        cfg.mode = "pass"
 
         hub.mode = "down"
         hub.count = 0

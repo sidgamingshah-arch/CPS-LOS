@@ -803,7 +803,8 @@ public class CompanyIntelService {
                 .thenComparing(com.helix.common.policy.IndustryOutlookNotes.Note::code));
         Map<String, Object> s;
         if (quoted.isEmpty()) {
-            s = section(NOT_STATED, source, "Helix holds no INDUSTRY_OUTLOOK note for " + sec + " in " + jur);
+            s = section(NOT_STATED, source, "Helix holds no INDUSTRY_OUTLOOK note for " + sec + " in " + jur
+                    + (held.isEmpty() ? "" : "; " + held.size() + " note(s) held, not quoted (see held)"));
         } else {
             s = section(READ, source, null);
             List<Map<String, Object>> notes = new ArrayList<>();

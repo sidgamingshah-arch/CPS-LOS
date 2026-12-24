@@ -20,7 +20,9 @@ Through the gateway (HELIX_GATEWAY, default the integrated stack). Every note is
   E  config unreadable / a record that no longer passes its grammar (a private decision-service whose config-service is
      a proxy): the section is NOT_STATED with the upstream's reason, the page still 200; a malformed record is listed
      under `held` with its problems and is never quoted.
-  F  Read-only: two reads are identical, and the reads leave the decision trail and the masters unchanged.
+  F  Read-only: two reads are identical, the reads change no master, and a deal of the sector keeps its figures of
+     record, decisions, covenants, credit-proposal versions and limits byte-identical.
+  Not covered: the narrative's citation rule on a scripted provider over a note fact (F3's own suite covers the rule).
 
 Run:  python3 scripts/e2e_industry_outlook.py
 """
@@ -111,13 +113,20 @@ def body(_provider):
         st, b = submit(key, payload)
         check(f"{what}: 400 naming {word}", st == 400 and word in canon(b), f"{st} {canon(b)[:300]}")
     st, b = submit(f"io-bad-{SUF}", good)
-    check("a note code that is not a code: 400", st == 400 and "INDUSTRY_OUTLOOK" in canon(b), f"{st} {canon(b)[:200]}")
+    check("a note code that is not a code: 400 naming the note-code rule",
+          st == 400 and "the record key is the note code" in canon(b), f"{st} {canon(b)[:200]}")
+    st, b = call("POST", f"/config/api/masters/{TYPE}/bulk",
+                 [{"recordKey": f"IOBULK_{SUF}", "jurisdiction": None, "payload": {**good, "outlook": "BULLISH"}}], actor=MAKER)
+    check("the bulk path refuses a malformed note the same way (400 naming outlook)",
+          st == 400 and "outlook" in canon(b), f"{st} {canon(b)[:200]}")
     check("...nothing stored for the run's sector", not listed(), "")
     st, rec = submit(f"IOSELF_{SUF}", good)
     check("a valid note is accepted (PENDING)", st == 200 and rec.get("status") != "ACTIVE", f"{st} {rec}")
     st, b = call("POST", f"/config/api/masters/records/{(rec or {}).get('id')}/approve", actor=MAKER)
     check("maker = checker is refused 403", st == 403, f"{st} {b}")
     check("...a PENDING note is not quoted", (industry().get("industryOutlook") or {}).get("status") == "NOT_STATED", "")
+    st, b = call("POST", f"/config/api/masters/records/{(rec or {}).get('id')}/reject?comment=test%20note", actor=CHECKER)
+    check("...another person rejects it, so no test note is left pending", st == 200 and b.get("status") == "REJECTED", f"{st} {b}")
 
     print("\n-- C. quoted verbatim, newest first, scoped --")
     n_old = note("Demand steady", "Order books are flat year on year.", "Bank research desk", d(60), "STABLE", d(5))
@@ -160,6 +169,8 @@ def body(_provider):
 
     print("\n-- D. the narrative's facts --")
     cp = K.make_cp("IndOutlook", "rm.user", sector=SECTOR)
+    ref = K.make_deal(cp)
+    fig0 = K.figures_of_record(ref)
     st, nr = call("POST", f"{CI}/{cp['reference']}/narrative?includeIndustry=true", actor="credit.officer", timeout=300)
     must(st, nr, "narrative with the industry view")
     facts = [f for f in nr.get("facts") or [] if f.get("source", "").startswith(f"/config/api/masters/{TYPE}/")]
@@ -183,13 +194,12 @@ def body(_provider):
 
     print("\n-- F. read-only --")
     before = canon(listed())
-    ev0 = len(K.audit("decision", "CompanyIntel", f"industry-{SECTOR}"))
     v2, v3 = industry(), industry()
     check("two reads of the industry view's notes are identical",
           canon(v2.get("industryOutlook")) == canon(v3.get("industryOutlook")) == canon(v1.get("industryOutlook")), "")
     check("...the reads change no master record", canon(listed()) == before, "")
-    check("...and write nothing on the decision trail for the sector",
-          len(K.audit("decision", "CompanyIntel", f"industry-{SECTOR}")) == ev0, "")
+    check("a deal of the sector: its figures of record, decisions, covenants, proposal versions and limits are "
+          "byte-identical around the notes, the reads and the narratives", K.figures_of_record(ref) == fig0, "")
 
 
 def config_proxy(upstream, mode):
@@ -255,7 +265,7 @@ def private_case(codes):
         print("  NOTE  the config-outage case boots a private decision-service beside the shared stack; skipped here")
         return
     import _ai_safety_harness as H
-    mode = {"m": "down", "key": codes["new"]}
+    mode = {"m": "pass", "key": codes["new"]}
     proxy = config_proxy("http://127.0.0.1:8081", mode)
     port, dead = H.free_port(), H.free_port()
     shared = {"config": None, "counterparty": 8082, "origination": 8083, "risk": 8084, "decision": None,
@@ -280,8 +290,14 @@ def private_case(codes):
         check("a private decision-service came up (its config-service is a proxy)", up)
         if not up:
             return
+        _, base = private_get(port, path)
+        read_ok = lambda view: sorted(k for k, x in (view or {}).items()  # noqa: E731
+                                      if k != "industryOutlook" and isinstance(x, dict) and x.get("status") == "READ")
+        mode["m"] = "down"
         st, v = private_get(port, path)
         s = (v or {}).get("industryOutlook") or {}
+        check("...the other sections read before the outage are still READ during it",
+              read_ok(base) and read_ok(v) == read_ok(base), canon([read_ok(base), read_ok(v)]))
         check("INDUSTRY_OUTLOOK unreadable: the page is still 200 (fail-soft)", st == 200, f"{st} {canon(v)[:300]}")
         check("...the section is NOT_STATED with the upstream's own reason, and quotes nothing",
               s.get("status") == "NOT_STATED" and FAULT in (s.get("reason") or "") and "notes" not in s, canon(s))

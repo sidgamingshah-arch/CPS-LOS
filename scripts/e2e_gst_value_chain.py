@@ -150,6 +150,13 @@ def body(_provider):
             ("gstnMinSharePct over 100", {"sources": ["GSTN"], "gstnMinSharePct": 101}, "gstnMinSharePct")):
         st, b = submit_policy(policy_with(**leadkw), approve=False)
         check(f"{what}: 400 naming {word}", st == 400 and word in canon(b), f"{st} {canon(b)[:300]}")
+    st, rec = submit_policy(POLICY["payload"], approve=False)
+    check("the shipped record re-submitted unchanged is accepted (PENDING)", st == 200 and rec.get("status") != "ACTIVE",
+          f"{st} {rec}")
+    st, b = call("POST", f"/config/api/masters/records/{(rec or {}).get('id')}/approve", actor="config.admin")
+    check("...maker = checker is 403", st == 403, f"{st} {b}")
+    st, b = call("POST", f"/config/api/masters/records/{(rec or {}).get('id')}/approve", actor="config.checker")
+    check("...another person approves it", st == 200, f"{st} {b}")
 
     print("\n-- B. the GSTN record lands with its trading parties --")
     g_a, g_b, g_m, g_x = gstin(1), gstin(2), gstin(3), gstin(4)
@@ -158,17 +165,31 @@ def body(_provider):
     c1, c2, c3, s2 = (f"Gst Customer One {SUF}", f"Gst Customer Two {SUF}", f"Gst Customer Three {SUF}",
                       f"Gst Supplier Two {SUF}")
     cp_b = make_cp("GstKnown", g_b)          # a supplier of A's that is already a counterparty (by GSTIN)
+    b_alias = f"Known Trading Alias {SUF}"   # ...listed under another spelling, so only its GSTIN can exclude it
+    cp_r = make_cp("GstNoRec", gstin(7))     # the provider states it holds no GST record (NO_RECORD)
     cp_a = make_cp("GstA", g_a, profile={"keySuppliers": [prof_supplier]})
     cp_m = make_cp("GstMismatch", g_m)
     cp_n = make_cp("GstNone", gstin(5))
     cp_x = make_cp("GstBroken", g_x)
+    g_plain = gstin(6)
+    cp_plain = make_cp("GstPlain", g_plain)   # a GSTN answer with no trading parties
+    bad_cases = [("an unknown relation", {"relation": "DISTRIBUTOR"}), ("a value with no currency", {"currency": None}),
+                 ("periodFrom after periodTo", {"periodFrom": "2026-05", "periodTo": "2026-03"}),
+                 ("a negative value", {"taxableValue": -5})]
+    bad_cps = []
     parties = {
         g_a: [party(g_c1, c1, "CUSTOMER", 600_000_000), party(g_c2, c2, "CUSTOMER", 300_000_000),
-              party(g_c3, c3, "CUSTOMER", 100_000_000), party(g_b, cp_b["legalName"], "SUPPLIER", 500_000_000),
-              party(g_s2, s2, "SUPPLIER", 500_000_000)],
+              party(g_c3, c3, "CUSTOMER", 100_000_000), party(g_b, b_alias, "SUPPLIER", 400_000_000),
+              party(g_s2, s2, "SUPPLIER", 400_000_000), party(gstin(18), cp_m["legalName"], "SUPPLIER", 200_000_000)],
         g_m: [party(gstin(16), f"Mismatch Customer {SUF}", "CUSTOMER", 900_000_000)],
         g_x: [party(broken(gstin(17)), f"Broken Customer {SUF}", "CUSTOMER", 900_000_000)],
     }
+    for i, (what, change) in enumerate(bad_cases):
+        g = gstin(30 + i)
+        bad_cps.append((what, make_cp(f"GstBad{i}", g)))
+        e = party(gstin(40 + i), f"Bad Party {i} {SUF}", "CUSTOMER", 900_000_000)
+        e.update(change)
+        parties[g] = [{k: v for k, v in e.items() if v is not None}]
     record_gstin = {g_m: g_other}   # the provider answers with another GSTIN than the one asked on
 
     def sample(domain, subject, mode):
@@ -185,29 +206,59 @@ def body(_provider):
     before = {}
     try:
         must(*govern_provider(code, stub.port, prefix), "register the GSTN test provider")
-        for cp in (cp_a, cp_b, cp_m, cp_n, cp_x):
+        for cp in (cp_a, cp_b, cp_m, cp_n, cp_x, cp_r):
             before[cp["id"]] = cp_state(cp["id"])
-        for cp in (cp_a, cp_m):
+        for cp in (cp_a, cp_m, cp_plain):
             st, b = call("POST", f"{OXD}/{q(cp['reference'])}/GSTN/fetch", {"providerCode": code}, actor="analyst.user")
             check(f"{cp['legalName']}: the GSTN answer LANDS in origination", st == 200 and b.get("outcome") == "LANDED",
                   f"{st} {canon(b)[:300]}")
+        stub.set(prefix, mode="no_record")
+        st, b = call("POST", f"{OXD}/{q(cp_r['reference'])}/GSTN/fetch", {"providerCode": code}, actor="analyst.user")
+        check("a provider's stated absence is answered (NO_RECORD)", st == 200 and "NO_RECORD" in canon(b), f"{st} {canon(b)[:300]}")
+        stub.set(prefix, mode="ok")
         _, pan = call("GET", f"{OXD}/{q(cp_a['reference'])}")
         rec_a = next((d for d in (pan or {}).get("domains") or [] if d.get("domain") == "GSTN"), {}).get("record") or {}
         listed = (rec_a.get("data") or {}).get("counterparties") or []
-        check("the record carries the five trading parties in canonical shape, sorted by relation then GSTIN",
-              len(listed) == 5 and [p["relation"] for p in listed] == ["CUSTOMER"] * 3 + ["SUPPLIER"] * 2
+        check("the record carries the six trading parties in canonical shape, sorted by relation then GSTIN",
+              len(listed) == 6 and [p["relation"] for p in listed] == ["CUSTOMER"] * 3 + ["SUPPLIER"] * 3
+              and [p["gstin"] for p in listed] == sorted(x["gstin"] for x in listed if x["relation"] == "CUSTOMER")
+              + sorted(x["gstin"] for x in listed if x["relation"] == "SUPPLIER")
               and all(set(p) >= {"gstin", "legalName", "relation", "taxableValue", "currency", "periodFrom", "periodTo"}
                       for p in listed), canon(listed)[:400])
         summ = rec_a.get("summary") or {}
         check("...the summary counts them per relation and sums their value per relation per currency",
-              summ.get("counterpartiesListed") == {"CUSTOMER": 3, "SUPPLIER": 2}
+              summ.get("counterpartiesListed") == {"CUSTOMER": 3, "SUPPLIER": 3}
               and summ.get("counterpartyValueBy") == {"CUSTOMER": {"INR": 1_000_000_000}, "SUPPLIER": {"INR": 1_000_000_000}},
               canon({k: summ.get(k) for k in ("counterpartiesListed", "counterpartyValueBy")}))
-        st, b = call("POST", f"{OXD}/{q(cp_x['reference'])}/GSTN/fetch", {"providerCode": code}, actor="analyst.user")
-        _, panx = call("GET", f"{OXD}/{q(cp_x['reference'])}")
-        gx = next((d for d in (panx or {}).get("domains") or [] if d.get("domain") == "GSTN"), {})
-        check("a party GSTIN failing its check digit: the answer is unusable and nothing lands",
-              (b or {}).get("outcome") != "LANDED" and gx.get("state") == "NOT_STATED", f"{st} {canon(b)[:300]} / {canon(gx)[:200]}")
+        rec_p = gstn_record(cp_plain)
+        data_p, summ_p = rec_p.get("data") or {}, rec_p.get("summary") or {}
+        check("an answer with no trading parties lands with canon keys exactly {gstin, legalName, status, returns}",
+              set(data_p) == {"gstin", "legalName", "status", "returns"}, canon(sorted(data_p)))
+        check("...and the summary key set of the cut (no counterparties key)",
+              set(summ_p) == {"gstin", "status", "returns", "lateFilings", "notFiled", "turnoverLatest12Periods",
+                              "turnoverPeriods", "turnoverFrom", "turnoverTo"}, canon(sorted(summ_p)))
+        check("...every summary value equals an oracle over the landed returns", summ_p == gstn_oracle(data_p),
+              f"{canon(summ_p)} vs {canon(gstn_oracle(data_p))}")
+        sent = REAL_SAMPLE("gstn", {"gstin": g_plain}, "ok")["returns"]
+        check("...the landed returns are the provider's own (period, filed, due, turnover)",
+              [(r["period"], r["filedOn"], r["dueOn"], r["taxableTurnover"]) for r in sent]
+              == [(r.get("period"), str(r.get("filedOn")), str(r.get("dueOn")), r.get("taxableTurnover"))
+                  for r in data_p.get("returns") or []], "")
+        for what, cpx in [("a party GSTIN failing its check digit", cp_x)] + bad_cps:
+            st, b = call("POST", f"{OXD}/{q(cpx['reference'])}/GSTN/fetch", {"providerCode": code}, actor="analyst.user")
+            gx = gstn_domain(cpx)
+            check(f"{what}: the answer is unusable and nothing lands",
+                  (b or {}).get("outcome") != "LANDED" and gx.get("state") == "NOT_STATED",
+                  f"{st} {canon(b)[:300]} / {canon(gx)[:200]}")
+        landed_a = canon(rec_a)
+
+        print("\n-- C0. leads OFF as shipped --")
+        v_off = leads()
+        check("leads OFF: no candidate even with a landed trading list", v_off.get("enabled") is False
+              and v_off.get("candidates") == [] and "sources" not in v_off, canon(v_off)[:300])
+        st, b = call("POST", f"{OP}/leads", {"sourceCounterpartyRef": cp_a["reference"], "leadName": c1,
+                                             "relation": "CUSTOMER"}, actor=RM)
+        check("...a proposal is 409 VALUE_CHAIN_LEADS_DISABLED", st == 409 and "VALUE_CHAIN_LEADS_DISABLED" in K.msg(b), f"{st} {b}")
 
         print("\n-- C. leads ON, no sources stated: as before --")
         must(*submit_policy(policy_with()), "leads on, no sources")
@@ -229,14 +280,16 @@ def body(_provider):
         na = names(v1, cp_a["reference"])
         check("the parties at or above 20 % are candidates (60 %, 30 %, 50 %); 10 % is not",
               {(c1, "CUSTOMER"), (c2, "CUSTOMER"), (s2, "SUPPLIER")} <= na and (c3, "CUSTOMER") not in na, canon(sorted(na)))
-        check("...a party already a counterparty by GSTIN is not a candidate", (cp_b["legalName"], "SUPPLIER") not in na, "")
+        check("...a party already a counterparty by GSTIN (listed under another name) is not a candidate",
+              (b_alias, "SUPPLIER") not in na and (cp_b["legalName"], "SUPPLIER") not in na, "")
+        check("...nor one already a counterparty by name (20 % share, at the floor)", (cp_m["legalName"], "SUPPLIER") not in na, "")
         check("...the profile's name stays a candidate", (prof_supplier, "SUPPLIER") in na, "")
         ev = next((c for c in v1["candidates"] if c["leadName"] == c1), {}).get("evidence") or ""
         check("...evidence names the record id, the provider, the share and the period",
               str(rec_a.get("id")) in ev and code in ev and "60%" in ev and "2025-04" in ev and "2026-03" in ev, ev)
         alltext = json.dumps(v1)
         check("...no GSTIN of a party appears anywhere in the view",
-              not any(g in alltext for g in (g_c1, g_c2, g_c3, g_s2, g_b)), "")
+              not any(g in alltext for g in (g_c1, g_c2, g_c3, g_s2, g_b, gstin(18))), "")
         check("...the view names the sources the policy states", v1.get("sources") == ["BORROWER_PROFILE", "SCF_PROGRAMME", "GSTN"]
               and "GSTN" in (v1.get("statement") or ""), canon({k: v1.get(k) for k in ("sources", "statement")}))
         st, l1 = call("POST", f"{OP}/leads", {"sourceCounterpartyRef": cp_a["reference"], "leadName": c1,
@@ -244,6 +297,11 @@ def body(_provider):
         check("a GSTN candidate proposes: PROPOSED, contacted false, the GSTN evidence kept",
               st == 200 and l1.get("status") == "PROPOSED" and l1.get("contacted") is False
               and code in (l1.get("evidence") or "") and g_c1 not in json.dumps(l1), f"{st} {l1}")
+        ev_rows = [e for e in K.audit("decision", "ValueChainLead", str((l1 or {}).get("id")))
+                   if e.get("eventType") == "VALUE_CHAIN_LEAD_PROPOSED"]
+        check("...the VALUE_CHAIN_LEAD_PROPOSED event keeps the evidence (HUMAN)",
+              len(ev_rows) == 1 and (ev_rows[0].get("detail") or {}).get("evidence") == l1.get("evidence")
+              and ev_rows[0].get("actorType") == "HUMAN", canon(ev_rows)[:300])
         st, b = call("POST", f"{OP}/leads/{(l1 or {}).get('id')}/decision", {"approve": True}, actor=RM)
         check("...its proposer cannot approve it (403)", st == 403, f"{st} {b}")
         st, ap = call("POST", f"{OP}/leads/{(l1 or {}).get('id')}/decision", {"approve": True, "note": "fine"}, actor="rm.head")
@@ -257,6 +315,9 @@ def body(_provider):
         m = not_read(v1, cp_m["reference"])
         check("a record for another GSTIN: GSTN_SUBJECT_MISMATCH, listed under sourcesNotRead, no candidate",
               (m or {}).get("state") == "GSTN_SUBJECT_MISMATCH" and not names(v1, cp_m["reference"]), canon(m))
+        r = not_read(v1, cp_r["reference"])
+        check("a stated absence: NO_RECORD, listed under sourcesNotRead, not unreadable, no candidate",
+              (r or {}).get("state") == "NO_RECORD" and not r.get("unreadable") and not names(v1, cp_r["reference"]), canon(r))
         n = not_read(v1, cp_n["reference"])
         check("nothing landed: NOT_STATED with the reason, not marked unreadable",
               (n or {}).get("state") == "NOT_STATED" and n.get("reason") and not n.get("unreadable"), canon(n))
@@ -277,8 +338,9 @@ def body(_provider):
         private_case(cp_a, c2)
 
         print("\n-- H. nothing of record moved --")
-        for cp in (cp_a, cp_b, cp_m, cp_n, cp_x):
+        for cp in (cp_a, cp_b, cp_m, cp_n, cp_x, cp_r):
             check(f"{cp['legalName']}: the counterparty record is byte-identical", cp_state(cp["id"]) == before[cp["id"]], "")
+        check("the landed GSTN record is byte-identical after every read", canon(gstn_record(cp_a)) == landed_a, "")
     finally:
         XS.sample = REAL_SAMPLE
         if POLICY.get("payload") is not None:
@@ -289,6 +351,32 @@ def body(_provider):
         except BaseException as e:  # noqa: BLE001
             check("the test provider was retired", False, str(e))
         stub.stop()
+
+
+def gstn_domain(cp):
+    _, pan = call("GET", f"{OXD}/{q(cp['reference'])}")
+    return next((d for d in (pan or {}).get("domains") or [] if d.get("domain") == "GSTN"), {})
+
+
+def gstn_record(cp):
+    return gstn_domain(cp).get("record") or {}
+
+
+def gstn_oracle(data):
+    """The cut's GSTN summary, recomputed here from the landed canon."""
+    rets = data.get("returns") or []
+    late = sum(1 for r in rets if r.get("filedOn") and r.get("dueOn") and str(r["filedOn"]) > str(r["dueOn"]))
+    nf = sum(1 for r in rets if not r.get("filedOn"))
+    three = sorted([r for r in rets if r.get("returnType") == "GSTR-3B" and r.get("taxableTurnover") is not None],
+                   key=lambda r: r["period"], reverse=True)[:12]
+    turn = {}
+    for r in three:
+        turn[r["currency"]] = turn.get(r["currency"], 0) + r["taxableTurnover"]
+    out = {"gstin": data.get("gstin"), "status": data.get("status"), "returns": len(rets), "lateFilings": late,
+           "notFiled": nf, "turnoverLatest12Periods": turn, "turnoverPeriods": len(three)}
+    if three:
+        out["turnoverFrom"], out["turnoverTo"] = three[-1]["period"], three[0]["period"]
+    return out
 
 
 def govern_provider(code, port, prefix, approved=True):
@@ -306,13 +394,15 @@ def cp_state(cp_id):
     return canon({k: c.get(k) for k in ("legalName", "gstin", "rmId", "lifecycleStatus", "kycStatus", "sector")})
 
 
-def fault_proxy(upstream):
+def fault_proxy(upstream, mode):
+    """In front of origination: `stale` rewrites the GSTN record's freshness to STALE, `down` answers 503."""
     class P(BaseHTTPRequestHandler):
         def log_message(self, *a):
             pass
 
         def _do(self):
-            if self.path.startswith("/api/external-data/counterparties/"):
+            hit = self.path.startswith("/api/external-data/counterparties/")
+            if hit and mode["m"] == "down":
                 out = json.dumps({"status": 503, "message": FAULT}).encode()
                 self.send_response(503)
                 self.send_header("Content-Type", "application/json")
@@ -331,6 +421,12 @@ def fault_proxy(upstream):
                     st, out, ct = r.status, r.read(), r.headers.get("Content-Type", "application/json")
             except urllib.error.HTTPError as e:
                 st, out, ct = e.code, e.read(), e.headers.get("Content-Type", "application/json")
+            if hit and st == 200 and mode["m"] == "stale":
+                b = json.loads(out)
+                for d in b.get("domains") or []:
+                    if d.get("domain") == "GSTN" and isinstance(d.get("record"), dict):
+                        d["record"]["freshness"] = {**(d["record"].get("freshness") or {}), "status": "STALE"}
+                out = json.dumps(b).encode()
             self.send_response(st)
             self.send_header("Content-Type", ct)
             self.send_header("Content-Length", str(len(out)))
@@ -362,7 +458,8 @@ def private_case(cp_a, gst_only_name):
         print("  NOTE  the origination-outage case boots a private decision-service beside the shared stack; skipped here")
         return
     import _ai_safety_harness as H
-    proxy = fault_proxy("http://127.0.0.1:8083")
+    mode = {"m": "stale"}
+    proxy = fault_proxy("http://127.0.0.1:8083", mode)
     port, dead = H.free_port(), H.free_port()
     shared = {"config": 8081, "counterparty": 8082, "origination": None, "risk": 8084, "decision": None,
               "portfolio": 8086, "copilot": 8087, "limit": 8088, "workflow": 8089}
@@ -386,7 +483,12 @@ def private_case(cp_a, gst_only_name):
         if not up:
             return
         st, v = private_call(port, "GET", "/api/opportunities/leads")
-        check("the leads view still answers 200", st == 200, f"{st} {canon(v)[:300]}")
+        sn = not_read(v or {}, cp_a["reference"])
+        check("a STALE GSTN record: listed STALE with the reason, and yields no candidate",
+              st == 200 and (sn or {}).get("state") == "STALE" and not names(v or {}, cp_a["reference"]), canon(sn))
+        mode["m"] = "down"
+        st, v = private_call(port, "GET", "/api/opportunities/leads")
+        check("the leads view still answers 200 with origination down", st == 200, f"{st} {canon(v)[:300]}")
         nr = not_read(v or {}, cp_a["reference"])
         check("...GSTN listed NOT_STATED, unreadable, with the upstream's reason",
               (nr or {}).get("state") == "NOT_STATED" and nr.get("unreadable") is True and FAULT in (nr.get("reason") or ""),

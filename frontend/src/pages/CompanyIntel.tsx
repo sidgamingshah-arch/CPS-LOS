@@ -242,17 +242,17 @@ function IndustryTab({ sector, jurisdiction, segment }: { sector?: string; juris
           </Section>
           <Section title="Industry outlook notes" sec={d.industryOutlook}>
             {(d.industryOutlook?.notes ?? []).map((n: any) => (
-              <Panel key={n.noteCode} title={n.headline}
+              <Panel key={`${n.scope}-${n.noteCode}`} title={n.headline}
                 right={<>{n.reviewOverdue && <StatusChip status="OVERDUE" label="REVIEW OVERDUE" />} <StatusChip status={n.outlook} /></>}>
                 <ProvenanceBadge modelDrafted={n.modelDrafted} engineLabel="AUTHORED NOTE · QUOTED VERBATIM" />
                 <p>{n.text}</p>
                 <KeyValue items={[["Source", n.source], ["Source date", n.sourceDate], ["Scope", n.scope], ["Review by", n.reviewBy ?? "Not stated"]]} />
               </Panel>
             ))}
-            {(d.industryOutlook?.held ?? []).map((h: any) => (
-              <Notice key={h.noteCode} kind="warn">Note {h.noteCode} is held and not quoted: {(h.problems ?? []).join("; ")}</Notice>
-            ))}
           </Section>
+          {(d.industryOutlook?.held ?? []).map((h: any) => (
+            <Notice key={`${h.scope}-${h.noteCode}`} kind="warn">Note {h.noteCode} ({h.scope}) is held and not quoted: {(h.problems ?? []).join("; ")}</Notice>
+          ))}
           <Section title="AI CAM peer figures from signed memos" sec={d.aiCamPeers} />
         </>
       )}
