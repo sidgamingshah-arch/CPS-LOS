@@ -1153,6 +1153,8 @@ public class ExternalDataHub {
         m.put("recordId", c.getRecordId());
         m.put("duplicate", c.isDuplicate());
         m.put("requestedBy", c.getRequestedBy());
+        // U3 lane d: an AA call names the registered consent it ran under (absent on every other row, so unchanged)
+        if (c.getAaConsentRef() != null) m.put("aaConsentRef", c.getAaConsentRef());
         if (c.getSubjectIdentifierType() != null) {
             m.put("subjectIdentifierType", c.getSubjectIdentifierType());
             m.put("subjectMasked", c.getSubjectMasked());

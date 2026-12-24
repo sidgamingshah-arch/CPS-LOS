@@ -47,6 +47,7 @@ import uuid
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _ai_safety_harness as H  # noqa: E402
 import external_data_stub as XS  # noqa: E402
+import _aa_consent_fixture as AAC  # noqa: E402
 
 R = H.Results()
 check = R.check
@@ -435,8 +436,13 @@ def run(stack, provider, stub):
             "refreshDays": 30, "approved": True, "timeoutMs": 3000})
         govern(cfg, "EXTERNAL_DATA_ROUTING", dom, {"order": [code]})
     s1, g = H.call(orig, "POST", f"/api/external-data/counterparties/{cp['reference']}/GSTN/fetch", {"applicationRef": ref}, actor="analyst.user")
+    # U3 lane d: AA data only inside a registered live consent; the registrar holds aa-consent-manage (ANALYST does not)
+    restore_policy = AAC.enable_policy(cfg)
+    AAC.seed_registrar(cfg, stack.url("counterparty"), "aa.registrar.ri")
+    aa_consent = AAC.live_consent(cfg, stack.url("counterparty"), cp["reference"], actor="aa.registrar.ri", provider="AA_E2")
     s2, a = H.call(orig, "POST", f"/api/external-data/counterparties/{cp['reference']}/AA/fetch",
-                   {"applicationRef": ref, "consentHandle": "AA-CONSENT-E2"}, actor="analyst.user")
+                   {"applicationRef": ref, "consentRef": aa_consent["reference"]}, actor="analyst.user")
+    restore_policy()
     check("GSTN returns and an AA statement landed through the D3 hub", s1 == 200 and g.get("outcome") == "LANDED"
           and s2 == 200 and a.get("outcome") == "LANDED", f"{s1} {s2} {json.dumps(g)[:200]}")
     _, cmp_ = H.call(orig, "GET", f"{base}/comparisons")
