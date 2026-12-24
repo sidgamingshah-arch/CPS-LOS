@@ -72,7 +72,7 @@ A name shared by several classes (e.g. `risk.config`) is one override key for al
 | `origination.ocr-http` | 120 s — client default [code] | an OCR service reads every page of a scanned document before it answers |
 | `risk.autoscoring` | 180 s — `helix.autoscoring.read-timeout-seconds` (default) [seconds] | with a live model the Auto-scoring module makes one model call per qualitative question |
 
-## Clients (187 construction sites, 161 names)
+## Clients (188 construction sites, 162 names)
 
 Values are those applied when nothing overrides them (levels 2-5 above).
 
@@ -178,6 +178,7 @@ Values are those applied when nothing overrides them (levels 2-5 above).
 | `common.notification-contact-resolver` | helix-common | `com/helix/common/notify/NotificationContactResolver.java` | JDK | 5 s — service default [`helix.http.*`: Duration, bare number = ms] | 30 s — service default [`helix.http.*`: Duration, bare number = ms] |
 | `common.notification-template-resolver` | helix-common | `com/helix/common/notify/NotificationTemplateResolver.java` | JDK | 5 s — service default [`helix.http.*`: Duration, bare number = ms] | 30 s — service default [`helix.http.*`: Duration, bare number = ms] |
 | `common.oidc-jwks` | helix-common | `com/helix/common/security/HelixSecurityConfig.java` | URL_CONNECTION | 5 s — service default [`helix.http.*`: Duration, bare number = ms] | 30 s — service default [`helix.http.*`: Duration, bare number = ms] |
+| `common.org-units` | helix-common | `com/helix/common/org/OrgUnits.java` | JDK | 5 s — service default [`helix.http.*`: Duration, bare number = ms] | 30 s — service default [`helix.http.*`: Duration, bare number = ms] |
 | `common.privacy-config-masters` | helix-common | `com/helix/common/privacy/ConfigMasters.java` | JDK | 2 s — client default [code] | 8 s — client default [code] |
 | `common.s3-document-store` | helix-common | `com/helix/common/dms/S3DocumentStore.java` | URL_CONNECTION | 5 s — service default [`helix.http.*`: Duration, bare number = ms] | 60 s — client default [code] |
 | `common.s3-task-role-credentials` | helix-common | `com/helix/common/dms/S3Credentials.java` | URL_CONNECTION | 1 s — client default [code] | 2 s — client default [code] |

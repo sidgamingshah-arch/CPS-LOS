@@ -315,8 +315,8 @@ public final class DealSelector {
             boolean unitKey = "orgUnits".equals(e.getKey());
             java.util.regex.Pattern shape = unitKey ? com.helix.common.org.OrgStructurePolicy.UNIT_CODE
                     : com.helix.common.org.OrgStructurePolicy.LEVEL_CODE;
-            String what = unitKey ? "an org unit code (1-32 capitals, digits, '_' or '-')"
-                    : "an org level code (2-20 capitals, digits or '_')";
+            String what = unitKey ? "org unit codes (1-32 capitals, digits, '_' or '-')"
+                    : "org level codes (2-20 capitals, digits or '_')";
             for (String k : e.getValue()) {
                 if (!sel.containsKey(k)) continue;
                 if (unitKey) anyUnit = true; else anyLevel = true;
@@ -329,7 +329,7 @@ public final class DealSelector {
                 } else {
                     for (Object o : vals) {
                         if (!(o instanceof String s) || !shape.matcher(s).matches()) {
-                            out.add(path + "." + k + " must list " + what + "s, got " + HumanTextShim.value(o));
+                            out.add(path + "." + k + " must list " + what + ", got " + HumanTextShim.value(o));
                             break;
                         }
                     }
