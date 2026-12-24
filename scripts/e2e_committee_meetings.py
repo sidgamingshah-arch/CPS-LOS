@@ -1196,7 +1196,45 @@ def part_p(label):
 
         def plant(sql, args=()):
             with sqlite3.connect(cdb, timeout=30) as db:
-                db.execute(sql, args)
+                return db.execute(sql, args).rowcount
+
+        # P2c: the global rule at APPROVAL and at bulk (MasterDataService's requireGlobal lines, the integrator's): a
+        # PENDING record given a jurisdiction underneath the API is refused at approval and stays PENDING; a bulk that
+        # carries a jurisdiction row is refused whole. Nothing moves the policy in force.
+        C = f"http://127.0.0.1:{cport}"
+
+        def pol_rows():
+            with sqlite3.connect(cdb, timeout=30) as db:
+                return db.execute("SELECT id, jurisdiction, status, payload FROM master_records"
+                                  " WHERE master_type='COMMITTEE_MEETING_POLICY' ORDER BY id").fetchall()
+
+        st, cur = _pcall(C, "GET", "/api/masters/COMMITTEE_MEETING_POLICY/DEFAULT", actor="config.admin")
+        in_force = cur.get("payload") if st == 200 and isinstance(cur, dict) else None
+        check("P2c non-vacuity: the private config holds the policy in force", isinstance(in_force, dict), (st, cur))
+        rows0 = pol_rows()
+        st, pend = _pcall(C, "POST", "/api/masters/COMMITTEE_MEETING_POLICY",
+                          {"recordKey": "DEFAULT", "jurisdiction": None, "payload": in_force}, actor="config.admin")
+        pid = pend.get("id") if st == 200 and isinstance(pend, dict) else None
+        n = plant("UPDATE master_records SET jurisdiction='IN-RBI' WHERE id=? AND status='PENDING_APPROVAL'",
+                  (pid,)) if pid else 0
+        check("P2c non-vacuity: a global PENDING record is given a jurisdiction underneath the API", n == 1, (st, pend, n))
+        st, b = _pcall(C, "POST", f"/api/masters/records/{pid}/approve", actor="config.checker")
+        row = next((r for r in pol_rows() if r[0] == pid), None)
+        check("P2c its approval is refused 400 naming one global record; the row stays PENDING_APPROVAL",
+              st == 400 and "one global record" in msg(b) and row is not None and row[2] == "PENDING_APPROVAL",
+              (st, b, row))
+        _pcall(C, "POST", f"/api/masters/records/{pid}/reject?comment=e2e-global-rule-probe",
+               actor="config.checker")
+        rows1 = pol_rows()
+        st, b = _pcall(C, "POST", "/api/masters/COMMITTEE_MEETING_POLICY/bulk", [
+            {"recordKey": "DEFAULT", "payload": in_force},
+            {"recordKey": "DEFAULT", "jurisdiction": "IN-RBI", "payload": in_force}], actor="config.admin")
+        check("P2c a bulk carrying a jurisdiction row is refused 400 whole (its global row included), nothing written",
+              st == 400 and "one global record" in msg(b) and pol_rows() == rows1, (st, b))
+        st, now_pol = _pcall(C, "GET", "/api/masters/COMMITTEE_MEETING_POLICY/DEFAULT", actor="config.admin")
+        check("P2c the policy in force is unchanged by the refused approval and bulk",
+              st == 200 and isinstance(now_pol, dict) and now_pol.get("payload") == in_force
+              and [r for r in rows1 if r[2] == "ACTIVE"] == [r for r in rows0 if r[2] == "ACTIVE"], (st, now_pol))
 
         plant("UPDATE master_records SET status='INACTIVE' WHERE master_type='COMMITTEE_MEETING_POLICY'")
         st, b = _pcall(D, "POST", "/api/committee-meetings", {"committeeLabel": label, "meetingDate": next_date(), "chair": CHAIR})

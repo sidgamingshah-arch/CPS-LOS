@@ -117,7 +117,7 @@ const TYPES: MasterType[] = [
   { key: "ASSIGNMENT_POOL", label: "Assignment pools (work queues)", family: "Workflow & RBAC" },
   { key: "ROLE_WORKSPACE", label: "Role → workspace scope", family: "Workflow & RBAC" },
   { key: "COMMITTEE_MEETING_POLICY", label: "Committee meeting policy", family: "Workflow & RBAC",
-    note: "One global record (key DEFAULT): the agenda cap a meeting pins when it opens, and the switch for the advisory minutes narrative (off as shipped). The quorum of each item stays the delegated-authority route's." },
+    note: "One global record, key DEFAULT (a record for a jurisdiction is refused): the agenda cap a meeting pins when it opens, and the switch for the advisory minutes narrative (off as shipped). The quorum of each item stays the delegated-authority route's." },
   // P0-2b: no write path calls FieldAccessService.enforce and no screen reads fieldAccess.get, so this
   // master is configuration only — said here, where it is configured, not on every user's landing.
   { key: "FIELD_ACCESS", label: "Field access by role", family: "Workflow & RBAC",

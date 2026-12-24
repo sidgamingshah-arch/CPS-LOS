@@ -386,6 +386,30 @@ aggregations, the CAP workflow, and emits the canonical outbound feeds to ERM / 
   (decision V99.1; NULL on legacy rows, shown LEGACY_SINGLE_SIGNATORY).
   `DoaRouter` lifts every committee-class authority to committee mode with quorum = max(2, declared,
   committee_default_quorum) for credit decisions; other `route()` callers are unchanged (deferred P0-3b).
+- **A committee meeting is a record of the committee, never a vote** (U2 lane f, decision `committee/`, V99.8.450).
+  `COMMITTEE_MEETING_POLICY/DEFAULT` (one global record, helix-common `CommitteeMeetingPolicy`: a jurisdiction is 400
+  at submit, bulk and approval; the agenda cap; the narrative switch OFF) is pinned at open. A secretary holding
+  WORKFLOW_ADVANCE opens a meeting for one routed `committeeLabel` and date, naming a chair holding COMMITTEE_VOTE
+  (never the secretary), stored as the actor directory's own record; a committee sits once per date and only a
+  cancellation frees it (`MEETING_ALREADY_OPEN`). Every secretary act re-checks the secretary of record under the
+  meeting lock (409 `MEETING_MOVED`). The agenda takes PENDING committee-mode decisions, the latest per deal, each
+  answered with a reason; origination's status and the engine's gate are pre-read with no transaction open
+  (`APPLICATION_WITHDRAWN` / `WORKFLOW_NOT_ACTIVE`) within one time budget
+  (`helix.decision.committee-meeting.build-read-budget-seconds`, 20; past it `NOT_READ_IN_TIME`, nothing written), and
+  a decision that moved after them is `CHANGED_DURING_BUILD`. An attendee is a person the actor directory holds (400
+  `PERSON_NOT_IN_DIRECTORY`; an external observer is a follow-up). A person counts as eligible only with a
+  COMMITTEE_VOTE role AND a role ranking at least the routed authority (`Authorities.ranksAtLeast`, decide's rule),
+  against the higher of the routed and the gate's quorum, for information only. The minutes (`committee-minutes/1`;
+  one head per rule in `HEADS`, never edited — a new head is a new rule) state the decision's round of record (its
+  deciding round, else the gate's current round), list every other round's votes apart and flagged, and flag votes,
+  never filter them; they read the engine with no transaction open, never through `DecisionService.votes`, each item's
+  reads side by side on a bounded pool (`helix.decision.committee-minutes.read-parallelism`, 8) within one budget
+  (`helix.decision.committee-minutes.read-budget-seconds`, 90; past it 503 `MINUTES_READS_TIMED_OUT`, nothing
+  recorded). The chair confirms the latest draft into the DMS after ONE re-render before the transaction
+  (`MINUTES_MOVED`; a change after that render is not caught) and an integrity check (`MINUTES_INTEGRITY`). A
+  secretary or chair is replaced only by a third person, with a reason, recorded in the minutes. Nothing here casts,
+  counts, moves or drops a vote, arms a gate or changes a quorum; the figures of record, decision rows, `/votes` and the
+  gate are byte-identical around every act (`e2e_committee_meetings`, `committee_meeting_ui`).
 - **An exposure-norm breach ESCALATES the route, it never refuses it** (B4). Before anything is written,
   routing sends the facilities it counted, the deal's collateral and the obligor's other live decisions to
   limit-service's read-only `POST /api/limits/norms/evaluate` — limit-service owns the rule and the figures:
@@ -570,6 +594,8 @@ aggregations, the CAP workflow, and emits the canonical outbound feeds to ERM / 
   refuses a stack on another lane (exit 2), measures on its own probe applications, and asserts the measured steps wrote
   nothing to a figure of record. The shipped `scripts/golden_datasets/synthetic_v1` is SYNTHETIC and labelled so; a
   bank's dataset follows the same `helix.eval.dataset/1` format. `e2e_eval_harness`.
+  A measurement outside the harness (`e2e_scanned_ocr` part C) assesses through `eval_harness.stratum_verdict` /
+  `metric_verdict`, never a second copy of the rules.
 - **Every stored document is scanned and checked; only a quarantine changes anything** (E1, helix-common
   `dms/integrity`). `DocumentStoreService.store` runs `DocumentIntegrityService.check` in its own transaction: the malware
   scan (`helix.dms.scan.provider` builtin | command | http, or a bank's `MalwareScanner` bean; the built-in EICAR /
@@ -586,6 +612,21 @@ aggregations, the CAP workflow, and emits the canonical outbound feeds to ERM / 
   reads NOT_CHECKED, never clean. The stored bytes never change: `/watermarked` is a copy carrying the original's sha256.
   Text for any service goes through helix-common `DocumentText` (PDFBox now sits on helix-common; origination's
   `TextExtractionService` delegates its PDF / text branches to it and keeps OCR). `e2e_document_integrity`.
+- **OCR languages are governed, and a UDIN leaves only to an approved relay** (U2 lane c). Tesseract gets `-l` only
+  from an ACTIVE `OCR_LANGUAGES/DEFAULT` (helix-common `OcrLanguages`, a closed code table); the argument is built from
+  the table's values, never the payload. The record is global: a jurisdiction is 400 at submit, bulk and approval
+  (`OcrLanguages.requireGlobal`, beside `CbsEndpointPolicy.requireGlobal`), and one held from before the guard reads
+  AMBIGUOUS. The list is read strictly BEFORE the write transaction (`TextExtractionService.ocrLanguagesBeforeStore`),
+  only on a tesseract deployment and only when an image or PDF is among the documents (the upload, a channel intake, a
+  mail accept): unreadable is 502 `OCR_LANGUAGES_UNREADABLE` with nothing written; an invalid or ambiguous record
+  stores the document with no OCR and says why; with no active record the command is today's. A NEW path that stores
+  and extracts a document inside a transaction reads the list before it and passes it in. The Indic glossary pairs ship
+  inactive in `IndicGlossarySeeds`, never in `defaults()`. `helix.dms.udin.provider=http` posts only
+  `{udin, membershipNumber}`, only to a host on the SCAN channel, checked once per document (one
+  `UDIN_EGRESS_REFUSED`), within one time budget per document that the egress check is spent from; redirects are never
+  followed, and an unclear answer (a key named twice, trailing text) is NOT_VERIFIED. A document quarantined
+  NOT_SCANNED still sends its UDINs (follow-up). `GET /origination/api/doc-intel/ocr` states the provider and the
+  decision, never the command path. `e2e_indic_documents`, `e2e_scanned_ocr`, `e2e_udin_verification`.
 - **A policy-library answer cites or abstains** (F1, decision-service). Only PUBLISHED / SUPERSEDED versions in force on
   the as-of date are retrieved (`PolicyLibraryService.inForce`); BM25 with the `MIN_COVERAGE` gate decides relevance, so an
   out-of-library question is ABSTAINED with no model call. The model's draft is shown only when every sentence carries a
@@ -798,6 +839,26 @@ aggregations, the CAP workflow, and emits the canonical outbound feeds to ERM / 
   state one figure as `SINGLE_CURRENCY`, `FX_CONVERTED` (at limit-service's governed FX, snapshot recorded)
   or `FX_UNAVAILABLE` (null + a warning). Never add two currencies as one unit. A null figure reads
   **Not stated**, never 0 (`BookMoney` in portfolio, `BookAmount` in the UI).
+- **A deployment default is a `helix.deployment.*` property whose unset value is the shipped literal; the FX base is
+  fixed per store** (U2 lane b, helix-common `deployment/`, limit V2.410, `docs/DEPLOYMENT-DEFAULTS.md`). Five keys:
+  `jurisdiction` (`IN-RBI`), `base-currency` (`INR`), `currency-by-jurisdiction`, `currency-by-country`,
+  `capital-due-diligence-jurisdictions` (the FALLBACK only: a CAPITAL_SA pack in force stating the optional boolean
+  `due_diligence_required` decides, validated at draft 400 / sign-off 409, read by `CapitalEngine.dueDiligenceRule`;
+  the capital trace and a RAROC case's `capitalTrace` add `dueDiligenceRuleSource` PACK / DEPLOYMENT_DEFAULT and
+  `dueDiligenceRuleValue`; a non-boolean in force is 409 `CAPITAL_DUE_DILIGENCE_RULE_UNREADABLE`); read only through
+  `DeploymentDefaults` (a `defaultValue` uses `"${helix.deployment.jurisdiction}"`), never a new India literal in code.
+  An invalid value refuses to boot `DEPLOYMENT_DEFAULT_INVALID`, any other `helix.deployment.*` name (one Spring would
+  not bind included) `DEPLOYMENT_DEFAULT_UNKNOWN`; a NEW key is added to the holder first (the planned
+  `helix.deployment.profile` too, before any launcher exports it). Existing service properties win
+  (`helix.portfolio.reporting-currency` still INR under an AED base). Every service of a deployment carries the same
+  values (`GET /<svc>/api/platform/deployment-defaults`); when any key is SET, each boot of each service stamps ONE
+  `DEPLOYMENT_DEFAULTS_BOUND` (engine, subject `Deployment/defaults`) naming every SET key and value — nothing is
+  written when none is set. limit-service records its store's base on the first boot (`FxStoreBaseGuard`,
+  `KeyedLock("fx-table","all")`, one `fx_store_base` row by its `singleton` unique index; a pre-existing store is
+  backfilled INR / PRE_EXISTING) and refuses another (`FX_BASE_MISMATCH`, `_UNRECORDED`, `_RECORD_AMBIGUOUS`); a
+  non-shipped base seeds only itself, refuses an unrated currency 409 `FX_RATE_NOT_IN_FORCE` and a blank one 409
+  `FX_CURRENCY_NOT_STATED`, and stores a padded one trimmed (under INR the 1.0 fallback and the stored spelling are
+  unchanged). `GET /limits/api/limits/eod/fx/base`. `e2e_deployment_defaults`.
 - **Refusal and list text is for people.** An upstream failure is quoted through helix-common
   `UpstreamErrors.reason` / `refusal` (the upstream's own message, never its body). A collection in prose
   goes through `HumanText` (`list` / `sorted` / `pairs`), never a Java `toString`. A plain upstream 404
@@ -1096,6 +1157,25 @@ aggregations, the CAP workflow, and emits the canonical outbound feeds to ERM / 
   the currency's minor units. The Musharaka ratio is Not stated until a CONFIRMED T6 term states it with its source.
   `recommendedRate`, `raroc`, `breakdown` and capital are byte-identical; a conventional deal carries no
   `detail.islamic`.
+- **Charges are governed data, computed per facility, and never part of the price** (U2 lane e, decision `charges/`,
+  V99.8.440 / V99.8.441). `CHARGE_SCHEDULE` and `TAX_RATE` (helix-common `ChargeSchedulePolicy`, one validator at
+  submit, bulk, approval (409 `CHARGE_MASTER_INVALID`) and read; maker-checker; a jurisdiction allowed) hold every
+  amount, rate, slab, clamp and tax code — never a literal in code. No schedule ships (authored only). Every schedule
+  states `taxCode`, a TAX_RATE code or `EXEMPT` (tax 0, `taxBasis: EXEMPT`); a stored schedule without one fails the
+  read-time re-validation (409 `CHARGE_MASTER_INVALID`) before any line is computed, never read as 0. A FLAT / SLAB /
+  min / max schedule states its currency, and no money value has more decimals than its minor units.
+  `GET /decision/api/charges/{ref}` computes one line per (main-line facility, applying code) with `BigDecimal`,
+  HALF_UP to the facility currency's minor units, on the facility's current deal amount (`amountBasis`), pinned to
+  each record's code + version + jurisdiction. The deal jurisdiction's record is read even when retired, so it never
+  falls back to the global one. Nothing is converted: a currency mismatch, missing minor units or a tax code with no
+  rate in force is NOT_STATED. Totals are per currency; the one deal total is only `SINGLE_CURRENCY`. A waiver is two
+  persons (proposer ≠ approver, never the RM of record), applies only while its line fingerprint holds (else STALE),
+  and takes `KeyedLock("charge-waiver", "<ref>/<fac>/<code>")` first. The clause `charges_schedule` (English only) is
+  woven only when a template names it, refusing `CHARGES_NOT_STATED` / `CHARGE_WAIVER_PENDING` before anything is
+  saved, and the document stores the charges' fingerprint; its confirm reads the charges first, then locks the
+  document and every line's waiver key in one `lockAll` and refuses `CHARGE_WAIVER_PENDING` / `CHARGES_MOVED` (a
+  document naming the clause with no fingerprint too). Every other document is byte-identical and confirms as before.
+  Nothing here writes a price, rating, capital, routing or status (`e2e_charges_schedule`).
 - **A Sharia vote reaches the engine only through decision-service** (Theme T1a, workflow V1.310). On a stage declaring
   `approval.action: SHARIA_BOARD_VOTE` the engine records a vote only from a principal on
   `helix.workflow.sharia-vote.recorders` that is a declared SERVICE, `onBehalfOf` a named PERSON holding the action
