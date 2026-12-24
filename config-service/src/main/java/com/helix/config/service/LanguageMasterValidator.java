@@ -214,6 +214,21 @@ public class LanguageMasterValidator {
                     + " — change the default through the default-language switch"
                     + " (POST /config/api/languages/default-switch), which moves both records in one approved act");
         }
+        // U3 lane f: an active language that an ACTIVE document language opts in keeps a script and direction its
+        // bundled print face can set (re-run at approval under master-records/all, so it serialises with a
+        // DOCUMENT_LANGUAGE activation). A retiring language is not refused here: the renderer re-checks active.
+        if (mineActive) {
+            for (MasterRecord r : masters.listActive(DOCUMENT_LANGUAGE)) {
+                if (r.getRecordKey() == null || !r.getRecordKey().equalsIgnoreCase(k) || r.getPayload() == null
+                        || !Boolean.TRUE.equals(r.getPayload().get("active"))) continue;
+                String why = com.helix.common.lang.PrintFaces.refusal(k, String.valueOf(script),
+                        String.valueOf(dir));
+                if (why != null) {
+                    throw bad(LANGUAGE, key, "DOCUMENT_LANGUAGE/" + k + " is active and " + why
+                            + " — retire DOCUMENT_LANGUAGE/" + k + " first");
+                }
+            }
+        }
     }
 
     // ------------------------------------------------------------------ UI_TRANSLATION
@@ -515,10 +530,10 @@ public class LanguageMasterValidator {
         boolean activating = Boolean.TRUE.equals(p.get("active"));
         Map<String, Object> langRec = requireGoverned(t, key, "language", lang, !activating);
         String script = String.valueOf(langRec.get("script"));
-        if (!"rtl".equalsIgnoreCase(String.valueOf(langRec.get("direction")))) {
-            throw bad(t, key, "'" + lang + "' is written left to right: the bilingual layout (English beside a second"
-                    + " column, figures isolated left to right) is built for a right-to-left language only");
-        }
+        // U3 lane f: a second column prints only in a bundled face whose direction is the LANGUAGE record's (helix-common
+        // PrintFaces). Kept ahead of the title / label script checks below, so a faceless language is refused for that.
+        String why = com.helix.common.lang.PrintFaces.refusal(lang, script, String.valueOf(langRec.get("direction")));
+        if (why != null) throw bad(t, key, why);
         if (!(p.get("templates") instanceof Map<?, ?> templates) || templates.isEmpty()) {
             throw bad(t, key, "templates is required: {<TEMPLATE_KEY>: {title}}");
         }

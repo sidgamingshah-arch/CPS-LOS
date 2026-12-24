@@ -389,7 +389,7 @@ public class PrintService {
                 : assembler + " &rarr; awaiting HUMAN CONFIRM";
 
         return d.getLanguages() != null && d.getLanguages().size() > 1
-                ? standalone(d.getTitle(), gov.toString(), meta.toString(), flow, d.getHtml(), printFonts.faceCss())
+                ? standalone(d.getTitle(), gov.toString(), meta.toString(), flow, d.getHtml(), printFonts.faceCss(DocGenService.secondLanguage(d), DocGenService.documentScript(d)))
                 : standalone(d.getTitle(), gov.toString(), meta.toString(), flow, d.getHtml());
     }
 

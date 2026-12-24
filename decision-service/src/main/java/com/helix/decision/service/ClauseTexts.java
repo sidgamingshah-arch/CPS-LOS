@@ -105,6 +105,7 @@ final class ClauseTexts {
             if (ok) { body = b; break; }
         }
         if (body == null) return null;
+        // Every second column, whatever its direction (U3 lane f: ltr too), isolates figures and values in <bdi>.
         boolean rtlColumn = !ShippedLanguage.is(lang);
         String s = body.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;");
         if (rtlColumn) s = LITERAL_FIGURE.matcher(s).replaceAll(mr -> Matcher.quoteReplacement(

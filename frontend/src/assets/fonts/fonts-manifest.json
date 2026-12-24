@@ -216,6 +216,30 @@
    "source": "https://github.com/sharanda/manrope",
    "version": "NOT STATED",
    "sha256": "dc1b4e6285f76f561f325bdc88fd01febb191b2dd3bcaf1dfdbb479c6f5bea9a"
+  },
+  {
+   "file": "ibm-plex-sans-devanagari-devanagari-400-normal.woff2",
+   "family": "IBM Plex Sans Devanagari",
+   "weight": 400,
+   "style": "normal",
+   "subset": "devanagari",
+   "licence": "SIL Open Font License 1.1",
+   "licenceFile": "IBM-Plex-Sans-Devanagari-OFL.txt",
+   "source": "npm @fontsource/ibm-plex-sans-devanagari@5.3.1 (from https://github.com/IBM/plex)",
+   "version": "5.3.1 (fontsource package)",
+   "sha256": "4062d005210a056e8a7c05b01ee53f9be4275b21bc6243a6d2893e43d650873f"
+  },
+  {
+   "file": "ibm-plex-sans-devanagari-devanagari-700-normal.woff2",
+   "family": "IBM Plex Sans Devanagari",
+   "weight": 700,
+   "style": "normal",
+   "subset": "devanagari",
+   "licence": "SIL Open Font License 1.1",
+   "licenceFile": "IBM-Plex-Sans-Devanagari-OFL.txt",
+   "source": "npm @fontsource/ibm-plex-sans-devanagari@5.3.1 (from https://github.com/IBM/plex)",
+   "version": "5.3.1 (fontsource package)",
+   "sha256": "cd94d4c7c18ef6d4710c2f907ecd54a97b4d97be596e48c4470d188534080fc0"
   }
  ]
 }
