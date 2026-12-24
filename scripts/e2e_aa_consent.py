@@ -24,7 +24,11 @@ at run time). No real Account Aggregator is reachable; every handle and customer
      OUTSIDE_CONSENT, NOT_STATED, nothing lands, the evidence kept, the request counted.
   G. transitions: pause / resume / revoke refusals, gap-free append-only events, every audit event names the person
      and the reason.
-  -. config-service down: a registration and a fetch are 502, nothing stored or sent.
+  -. config-service down: a registration and a fetch are 502, nothing stored or sent; the sweep changes nothing.
+  K. the running-bank procedure: the pre-lane purposes gain the two categories by a maker-checker edit that lands on
+     the fresh payload byte for byte; the two retention rules are held.
+  L. the sweep: a planted expiry and a withdrawn CONSENT_RECORD are recorded once each (SYSTEM); a second run records
+     nothing; run-now is a person's act.
   H. personal data: both categories declared, the DSR export carries the masked handle only, the retention dry run
      changes nothing, an eligible consent and statement read REFUSED_OBLIGATION (the Tier-1 rules).
   C'. the sweep: the clear customer handle is in no response, refusal, list, audit trail, call row, stub hit, export or
@@ -542,9 +546,16 @@ def run(stack, stub):
     c_live = AAC.live_consent(cfg, cp_url, cp1["reference"], reg, customer=CLEAR, frequency={"unit": "DAY", "value": 4})
     body_down = AAC.consent_body(cp1["reference"], rk, customer=CLEAR)
     AAC.register(cp_url, dict(body_down, counterpartyRef="CP-WARM-THE-DIRECTORY"), reg)   # a 404: the registrar is cached
+    c_down = AAC.live_consent(cfg, cp_url, cp1["reference"], reg, customer=CLEAR)
+    plant_expiry(st_, c_down)
     n0, hits0 = st_.consents(), len(stub.hits())
     config_down(stack)
     try:
+        s, b = call(cp_url, "POST", "/api/sweeps/aa-consent-sweep/run-now", actor=reg)
+        res = (b or {}).get("result") or {}
+        check("L config-service down: the sweep changes nothing (no expiry either) and says why",
+              s == 200 and res.get("state") == "CONSENT_RECORDS_UNREADABLE" and res.get("expired") == 0
+              and stored_status(st_, c_down) == "ACTIVE", f"{s} {msg(b)[:300]}")
         s, b = AAC.register(cp_url, body_down, reg)
         check("B config-service down: a registration is 502, nothing stored", s == 502 and st_.consents() == n0,
               f"{s} {msg(b)[:200]}")
@@ -553,6 +564,64 @@ def run(stack, stub):
     finally:
         config_up(stack)
     H.call(cp_url, "POST", "/api/governance/rbac/cache/invalidate", actor="config.admin")
+
+    # ============================================================== K
+    print("\n-- K. the running-bank procedure: the purposes gain the two categories by a maker-checker edit --")
+    fresh = {k: call(cfg, "GET", f"/api/masters/PROCESSING_PURPOSE/{k}")[1].get("payload") for k in ("CREDIT_APPRAISAL", "LOAN_MONITORING")}
+    check("K (non-vacuity) the fresh purposes name AA_CONSENTS then AA_STATEMENTS, directly after DOCUMENT_TRANSLATIONS / DEAL_DOCUMENTS",
+          all(after(fresh[k]["dataCategories"], a) for k, a in (("CREDIT_APPRAISAL", "DOCUMENT_TRANSLATIONS"),
+                                                               ("LOAN_MONITORING", "DEAL_DOCUMENTS"))), msg(fresh))
+    try:
+        for k in fresh:   # the pre-lane payload: both categories removed
+            AAC.govern(cfg, "PROCESSING_PURPOSE", k, dict(fresh[k], dataCategories=[c for c in fresh[k]["dataCategories"]
+                                                                                     if c not in ("AA_CONSENTS", "AA_STATEMENTS")]))
+        pre = {k: call(cfg, "GET", f"/api/masters/PROCESSING_PURPOSE/{k}")[1].get("payload") for k in fresh}
+        check("K (simulated) the pre-lane purposes name neither category", all("AA_CONSENTS" not in pre[k]["dataCategories"]
+                                                                               for k in pre), msg(pre))
+        for k, anchor in (("CREDIT_APPRAISAL", "DOCUMENT_TRANSLATIONS"), ("LOAN_MONITORING", "DEAL_DOCUMENTS")):
+            cats_ = list(pre[k]["dataCategories"])
+            i = cats_.index(anchor) + 1
+            s, rec = D3.submit_master(cfg, "PROCESSING_PURPOSE", k, dict(pre[k], dataCategories=cats_[:i] + ["AA_CONSENTS", "AA_STATEMENTS"] + cats_[i:]),
+                                      maker="dpo.officer")
+            s2, _ = D3.approve(cfg, rec, checker="dpo.officer")
+            s3, _ = D3.approve(cfg, rec, checker="dpo.checker")
+            check(f"K the procedure on {k}: maker != checker (the maker 403), a second person approves",
+                  s == 200 and s2 in (400, 403, 409) and s3 == 200, f"{s} {s2} {s3}")
+        done = {k: call(cfg, "GET", f"/api/masters/PROCESSING_PURPOSE/{k}")[1].get("payload") for k in fresh}
+        check("K the result equals the fresh payload byte for byte", H.canon(done) == H.canon(fresh), msg(done)[:300])
+        rules = {k: call(cfg, "GET", f"/api/masters/RETENTION_RULE/{k}")[0] for k in ("AA_CONSENTS", "AA_STATEMENTS")}
+        check("K the two Tier-1 retention rules are held", all(v == 200 for v in rules.values()), msg(rules))
+    finally:
+        for k in fresh:
+            if call(cfg, "GET", f"/api/masters/PROCESSING_PURPOSE/{k}")[1].get("payload") != fresh[k]:
+                AAC.govern(cfg, "PROCESSING_PURPOSE", k, fresh[k])
+
+    # ============================================================== L
+    print("\n-- L. the sweep records EXPIRED and REVOKED once --")
+    c_e = AAC.live_consent(cfg, cp_url, cp1["reference"], reg, customer=CLEAR)
+    plant_expiry(st_, c_e)
+    k_sw = f"CNS-SWP-{SUF}"
+    c_sw = AAC.live_consent(cfg, cp_url, cp1["reference"], reg, customer=CLEAR, record_key=k_sw)
+    AAC.govern(cfg, "CONSENT_RECORD", k_sw, dict(AAC.consent_record_payload(cfg, k_sw), withdrawnAt=TODAY.isoformat()))
+    s, b = call(cp_url, "POST", "/api/sweeps/aa-consent-sweep/run-now", actor="ai.aa.agent")
+    check("L run-now by an AI agent -> 403 (a person's act)", s == 403, f"{s} {msg(b)[:200]}")
+    s, b = call(cp_url, "POST", "/api/sweeps/aa-consent-sweep/run-now", actor=None)
+    check("L run-now without X-Actor -> 400", s == 400, f"{s}")
+    ev0 = st_.events_hash()[0]
+    s, b = call(cp_url, "POST", "/api/sweeps/aa-consent-sweep/run-now", actor=reg)
+    res = (b or {}).get("result") or {}
+    check("L run-now (a person): the planted expiry recorded EXPIRED, the withdrawn record REVOKED",
+          s == 200 and c_e["reference"] in (res.get("expiredRefs") or []) and c_sw["reference"] in (res.get("revokedRefs") or [])
+          and stored_status(st_, c_e) == "EXPIRED" and stored_status(st_, c_sw) == "REVOKED", f"{s} {msg(b)[:300]}")
+    for c_, to, src in ((c_e, "EXPIRED", "EXPIRY"), (c_sw, "REVOKED", "CONSENT_RECORD_WITHDRAWN")):
+        evs = [e for e in call(cp_url, "GET", f"{AC}/{c_['reference']}", actor=reg)[1].get("events") or [] if e["toStatus"] == to]
+        check(f"L ...{to} once, SYSTEM, sourced {src}", len(evs) == 1 and evs[0]["actorType"] == "SYSTEM" and evs[0]["source"] == src,
+              msg(evs))
+    ev1 = st_.events_hash()[0]
+    s, b = call(cp_url, "POST", "/api/sweeps/aa-consent-sweep/run-now", actor=reg)
+    res = (b or {}).get("result") or {}
+    check("L a second run records nothing", s == 200 and res.get("expired") == 0 and res.get("revoked") == 0
+          and st_.events_hash()[0] == ev1, f"{s} {msg(b)[:200]} {ev0} {ev1}")
 
     # ============================================================== H
     print("\n-- H. personal data --")
@@ -639,6 +708,25 @@ def make_app(orig, cp):
     if st != 200:
         raise RuntimeError(f"application: {st} {app}")
     return app["reference"]
+
+
+def plant_expiry(st_, c):
+    """consent_expiry moved to yesterday in the PRIVATE store, written in the column's stored representation."""
+    old = st_.q("counterparty", "SELECT consent_expiry FROM aa_consents WHERE reference = ?", (c["reference"],))[0][0]
+    n = st_.x("counterparty", "UPDATE aa_consents SET consent_expiry = ? WHERE reference = ?",
+              (same_shape(old, TODAY - dt.timedelta(days=1)), c["reference"]))
+    if n != 1:
+        raise RuntimeError(f"plant the expiry of {c['reference']}: {n} rows")
+    return old
+
+
+def stored_status(st_, c):
+    return st_.q("counterparty", "SELECT status FROM aa_consents WHERE reference = ?", (c["reference"],))[0][0]
+
+
+def after(cats, anchor):
+    i = cats.index(anchor) if anchor in cats else -9
+    return cats[i + 1:i + 3] == ["AA_CONSENTS", "AA_STATEMENTS"]
 
 
 def move(cp_url, c, verb, actor):
