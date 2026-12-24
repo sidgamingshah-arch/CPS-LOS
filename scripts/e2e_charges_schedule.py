@@ -54,6 +54,8 @@ FORMAT_PAYLOAD = {"label": "Probe CAM with the charges section",
                   "sections": [{"key": "facilities", "title": "Facilities"},
                                {"key": "charges", "title": "Charges schedule"}]}
 RM_OFFICER = "charges.rm.officer"      # holds RM and CREDIT_OFFICER: the RM of record who could otherwise approve
+RM_TWO = "charges.rm.two"              # holds RM only: neither the proposer nor the RM of record (the role 403)
+SERVICE_BOT = "charges.service.bot"    # DECLARED SERVICE, holding RM and CREDIT_OFFICER (the person 403)
 JUR = "IN-RBI"
 MAKER, CHECKER = "config.admin", "config.checker"
 SCHED, TAX = "CHARGE_SCHEDULE", "TAX_RATE"
@@ -183,12 +185,15 @@ def ensure_format():
     put("PROPOSAL_FORMAT", FORMAT, FORMAT_PAYLOAD)
 
 
-def ensure_actor(key, roles):
+def ensure_actor(key, roles, kind=None):
     st, rows = call("GET", "/config/api/masters/ACTOR_ROLE", actor="rm.user")
+    payload = {"displayName": "Charges suite probe principal", "roles": list(roles)}
+    if kind:
+        payload["principalKind"] = kind
     for r in rows or []:
-        if r.get("recordKey") == key and sorted((r.get("payload") or {}).get("roles") or []) == sorted(roles):
+        if r.get("recordKey") == key and r.get("payload") == payload:
             return
-    H.seed_actor(key, "Charges RM and credit officer (probe)", roles)
+    put("ACTOR_ROLE", key, payload)
     H.invalidate_rbac()
 
 
@@ -325,6 +330,8 @@ def main():
         print("== 0. Clean-up and the 'before' reads", flush=True)
         retire_all_probes()
         ensure_actor(RM_OFFICER, ["RM", "CREDIT_OFFICER"])
+        ensure_actor(RM_TWO, ["RM"])
+        ensure_actor(SERVICE_BOT, ["RM", "CREDIT_OFFICER"], kind="SERVICE")
         ensure_template(TEMPLATE, TEMPLATE_PAYLOAD)
         ensure_format()
 
@@ -556,10 +563,12 @@ def main():
         for amt, why in ((0, "0"), (-5, "negative"), (10000.01, "above the gross"), (1.234, "past INR's minor units")):
             st, b = call("POST", wpath, dict(good, amount=amt))
             check(f"6: propose an amount {why} -> 400", st == 400, (st, msg(b)))
-        st, b = call("POST", wpath, good, actor="system.charges-bot")
-        check("6: propose by a system principal -> 403 (a person's act)", st == 403, (st, msg(b)))
+        st, b = call("POST", wpath, good, actor=SERVICE_BOT)
+        check("6: propose by a principal DECLARED SERVICE that holds the role -> 403 (a person's act)",
+              st == 403 and "named person's act" in msg(b), (st, msg(b)))
         st, b = call("POST", wpath, good, actor="analyst.user")
-        check("6: propose without charge-waiver-propose (an analyst) -> 403", st == 403, (st, msg(b)))
+        check("6: propose without charge-waiver-propose (an analyst) -> 403 naming the action",
+              st == 403 and "charge-waiver-propose" in msg(b), (st, msg(b)))
         st, b = call("POST", wpath, dict(good, facilityRef="NO-SUCH-FAC"))
         check("6: propose on a facility / code the read has no line for -> 404 naming them",
               st == 404 and "NO-SUCH-FAC" in msg(b) and "ZZ_WAIVE" in msg(b), (st, msg(b)))
@@ -583,10 +592,12 @@ def main():
             check(f"6: {word} with no X-Actor -> 400", st == 400, (st, msg(b)))
             st, b = call("POST", path, {"reason": " "}, actor="credit.officer")
             check(f"6: {word} with a blank reason -> 400", st == 400 and "reason" in msg(b).lower(), (st, msg(b)))
-        st, b = call("POST", ap, {"reason": "ok"}, actor="system.charges-bot")
-        check("6: approve by a system principal -> 403", st == 403, (st, msg(b)))
-        st, b = call("POST", ap, {"reason": "ok"}, actor="rm.user")
-        check("6: approve without charge-waiver-approve (the RM) -> 403", st == 403, (st, msg(b)))
+        st, b = call("POST", ap, {"reason": "ok"}, actor=SERVICE_BOT)
+        check("6: approve by a principal DECLARED SERVICE that holds the role -> 403 (a person's act)",
+              st == 403 and "named person's act" in msg(b), (st, msg(b)))
+        st, b = call("POST", ap, {"reason": "ok"}, actor=RM_TWO)
+        check("6: approve without charge-waiver-approve (an RM who neither proposed it nor is the RM of record) -> "
+              "403 naming the action", st == 403 and "charge-waiver-approve" in msg(b), (st, msg(b)))
         st, b = call("POST", ap, {"reason": "ok"}, actor=RM_OFFICER)
         check("6: approve by the deal's RM of record (who holds CREDIT_OFFICER) -> 403 naming the RM of record",
               st == 403 and "RM of record" in msg(b), (st, msg(b)))
@@ -641,6 +652,24 @@ def main():
         st, b = call("POST", f"/decision/api/charges/waivers/{w3['id']}/reject", {"reason": "Line moved"},
                      actor="credit.officer")
         check("6: a waiver refused MOVED can still be rejected", st == 200 and b.get("status") == "REJECTED", (st, b))
+        # A second waiver approved on the moved line, then the line moved BACK: the earlier waiver matches again and
+        # applies (the read and propose's CHARGE_WAIVER_EXISTS choose the same waiver; the line is never stuck).
+        st, w4 = call("POST", wpath, dict(good, amount=4000), actor="rm.user")
+        must(st, w4, "propose W4 on the moved line")
+        must(*call("POST", f"/decision/api/charges/waivers/{w4['id']}/approve", {"reason": "Moved-line concession"},
+                   actor="credit.officer"), "approve W4")
+        wl = lines_of(charges(deal_b)[1]).get((wc, "ZZ_WAIVE")) or {}
+        check("6: the waiver approved on the moved line applies (net 6000.00)",
+              (wl.get("waiver") or {}).get("id") == w4["id"] and D(wl.get("net")) == D("6000"), wl)
+        must(*call("PATCH", f"/origination/api/applications/facilities/{added['WORKING_CAPITAL']['id']}",
+                   {"amount": 10_000_000}, actor="rm.user"), "PATCH the working-capital facility back")
+        wl = lines_of(charges(deal_b)[1]).get((wc, "ZZ_WAIVE")) or {}
+        check("6: the line moved back: the earlier approved waiver matches again and applies (net 7500.00), not the "
+              "later stale one", (wl.get("waiver") or {}).get("id") == w1["id"]
+              and (wl.get("waiver") or {}).get("state") == "APPLIED" and D(wl.get("net")) == D("7500"), wl)
+        st, b = call("POST", wpath, dict(good, amount=100))
+        check("6: ... and a new proposal names that applying waiver (409 CHARGE_WAIVER_EXISTS)",
+              st == 409 and "CHARGE_WAIVER_EXISTS" in msg(b) and str(w1["id"]) in msg(b), (st, msg(b)))
         events = H.audit("decision", "ChargeWaiver", str(w1["id"]))
         types = sorted(e.get("eventType") for e in events)
         check("6: the trail holds CHARGE_WAIVER_PROPOSED and CHARGE_WAIVER_APPROVED as HUMAN acts",

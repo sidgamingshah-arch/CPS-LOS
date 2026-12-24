@@ -165,7 +165,13 @@ public class ChargesService {
         for (ChargeWaiver w : deal) {
             if (!w.getFacilityRef().equalsIgnoreCase(f.reference()) || !w.getChargeCode().equalsIgnoreCase(code)) continue;
             if ("PROPOSED".equals(w.getStatus())) pending = w.getId();
-            if ("APPROVED".equals(w.getStatus())) approved = w;   // ascending ids: the latest approved wins
+            // Ascending ids: the latest approved waiver that matches the line as it stands wins (the rule propose's
+            // CHARGE_WAIVER_EXISTS uses); with none matching, the latest approved one, shown STALE.
+            if ("APPROVED".equals(w.getStatus())
+                    && (approved == null || !fingerprint.equals(approved.getLineFingerprint())
+                        || fingerprint.equals(w.getLineFingerprint()))) {
+                approved = w;
+            }
         }
 
         ChargeEngine.Result r = ChargeEngine.gross(payload, amount, currency);
