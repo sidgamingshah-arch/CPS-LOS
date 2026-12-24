@@ -1,0 +1,174 @@
+# Built-in modules: active / passive on one store
+
+Week U5 lane a. The three built-in Python modules (FinExtract :8091, AI CAM :8092 with its ten internal services,
+Auto-scoring :8093) keep their state in SQLite files under one store directory each. Two processes writing one SQLite
+file corrupt it, so a module has one writer at a time (F5, `docs/DEPLOYMENT-HA-DR.md` §8). This page describes how a
+module runs as **two copies on that ONE store, one active and one passive**, how the passive one takes over, and what
+is and is not proven.
+
+It is not two writers. At every moment one process writes the store; "More than one instance of a module needs its own
+store moved to a shared database first; that is not built" (HA-DR §8) stays true.
+
+## 1. The pieces
+
+| Piece | Where | What it does |
+|---|---|---|
+| The single-writer guard, standby mode | `docker/module_single_writer.py` | Chosen by `HELIX_SINGLE_WRITER_MODE=standby` (absent or `single` = F5, byte for byte). Waits for the store's lock with no deadline, does not run the module (so it does not listen), and runs it only once it holds the lock |
+| The takeover record | `<store>/.helix-single-writer.history` | One JSON line per acquisition by a standby copy (`helix.single-writer-history/1`): `epoch`, `acquiredAt`, `host`, `pid`, `waitedSeconds`, `takeover`, `previousPid`, `settleSeconds`, and `tornPrevious` after a torn last line. A host name and a pid only: no personal data |
+| The local state | `HELIX_SINGLE_WRITER_STATE` (default `/tmp/helix-single-writer.state`, never inside the store) | `STANDBY <pid>` from the start, `ACTIVE <pid> <epoch>` just before the module runs |
+| The probe | `module_single_writer.py --probe [--state <file>] -- <health command>` | A live standby is healthy (exit 0); an active copy answers with the health command's exit code; anything else is 1. Never opens the store |
+| The health-gated front | `docker/module_front.py`, image `docker/Dockerfile.module-front` | Holds the callers' unchanged address and forwards every request to the ONE copy whose health passes |
+| The compose override | `docker-compose.module-ha.yml` (opt-in, never auto-loaded) | Two copies per module on the one volume, the front on the module's own service name |
+| The drill | `scripts/e2e_module_failover.py` | Proves the takeover on Auto-scoring and FinExtract, the front's rules, the guard's standby mode, the Java client's view and the override |
+
+### The guard's standby mode
+
+- `HELIX_SINGLE_WRITER_MODE`: `single` (absent or empty: the F5 behaviour, same waits, messages, exit codes and
+  lock-file content, no history and no state file) or `standby`. Anything else exits **78** `MODULE_GUARD_CONFIG_INVALID`
+  and the module never runs. The image's CMD is unchanged: the mode is environment, never command line, so the S7 / D5
+  lint and the F5 golden see the same command.
+- A standby waits while the lock is held (EACCES / EAGAIN) with no deadline; `--wait-seconds` is not applied. It says
+  once "standing by on <store>; the module starts when this copy holds the store". A lock error that is not contention
+  (ENOLCK, EINVAL, EOPNOTSUPP, EIO) is still **71** `MODULE_STORE_LOCK_UNSUPPORTED` at once. SIGTERM / SIGINT while
+  standing by ends the guard; the module never ran.
+- Once it holds the lock it appends the history line (`O_APPEND`, then `fsync` of the file and of the store
+  directory), waits `HELIX_SINGLE_WRITER_SETTLE_SECONDS` (default **5**, 0 to 120, else 78) when it took over a lock
+  that was held, writes `ACTIVE`, and execs the module exactly as the single mode does (same pid, the lock inherited).
+  The settle covers the window between the old holder's last descriptor closing and the rest of its process tree
+  being gone; it is not a substitute for a runtime that kills the whole tree.
+- The state file is refused (78) inside the store, and when it already names a LIVE process other than this guard
+  ("another copy writes this state file"): two copies on one host must each have their own. A dead pid, or the guard's
+  own (a container restarted with pid 1 again), is overwritten. `STANDBY` is written before the first lock attempt, so
+  a restarted container never shows the previous run's `ACTIVE`.
+
+### The front
+
+```
+python module_front.py --listen 0.0.0.0:8093 --module autoscoring \
+    --backend http://autoscoring-a:8093 --backend http://autoscoring-b:8093 \
+    --health-path /api/health --health-host autoscoring --health-json status=ok --status-file /tmp/module-front.status
+```
+
+- **Health.** A probe per backend every `--interval` (2 s), its own `--connect-timeout` (2 s). A backend becomes healthy
+  after `--rise` (2) consecutive passing answers (2xx, and each `--health-json` key) and unhealthy after `--fall` (2)
+  failures. The probe sends `--health-host` as its Host (default `localhost`, never the listen address). A deployment
+  passes the callers' own name (`autoscoring`), never a copy's (`autoscoring-a`): Auto-scoring answers only the Host
+  names on its allowed list and refuses any other 421.
+- **Selection.** Sticky: the selected backend is kept while it is healthy; when it is not, the first healthy backend in
+  list order. Every request goes to the selected backend only, never round-robin, never retried (not even a GET).
+- **Fail closed on two.** When two backends both passed their LATEST probe, nothing is forwarded. The test reads the
+  latest probe, never the rise / fall state, so a legitimate takeover (the dead active still "healthy" until `fall`
+  while the new one has already risen) is never mistaken for it. With the guard this never happens: a standby does not
+  listen. It happens when the copies were given different stores, or when a file system does not honour the lock.
+- **Refusals** (`{"code", "message"}`, one sentence each):
+
+  | Status | Code | When |
+  |---|---|---|
+  | 503 (+ `Retry-After: 5`) | `MODULE_UNAVAILABLE` | no healthy instance |
+  | 503 | `MODULE_TWO_INSTANCES_SERVING` | two instances answer at once |
+  | 503 | `MODULE_FRONT_BUSY` | more than `--max-connections` (64) requests in flight |
+  | 502 | `MODULE_CONNECTION_LOST` | the instance refused, reset or closed before its answer's headers; never retried |
+  | 504 | `MODULE_TIMEOUT` | no answer's headers within `--read-timeout` (300 s, the gateway's module routes) |
+  | 501 | `MODULE_FRONT_UPGRADE_NOT_SUPPORTED` | a request asking for a protocol upgrade |
+  | 400 | `MODULE_FRONT_BAD_REQUEST` | a malformed body framing |
+
+  After the answer's headers were relayed, a broken stream closes the client's connection; the status cannot change.
+- **Relay.** Request and response headers verbatim (Host, `X-Actor`, `X-CPS-Roles`, `Authorization` included) except
+  the hop-by-hop set and the names `Connection` lists. `Forwarded`, `X-Forwarded-*` and `X-Real-IP` are stripped and
+  none is added: AI CAM decides trust by the peer address, and the front must not become a way to claim another one.
+  Bodies stream both ways (Content-Length and chunked); a 3xx is relayed, never followed; client keep-alive is kept, so
+  a Java client's pooled connection to the front survives a failover.
+- **No surface of its own.** Every path is the module's. No request is logged (an `X-Actor` value is a person's
+  identifier). The state goes to `--status-file` (`helix.module-front-status/1`: module, state `SERVING` / `NONE` /
+  `TWO_SERVING`, since, selected, each backend's url / healthy / latest probe / consecutive / last change) and one
+  stderr line per change (`MODULE_FRONT_SELECTED <backend>`, `MODULE_FRONT_NONE`, `MODULE_FRONT_TWO_SERVING`).
+  `--probe-status <file>` exits 0 only while the state is `SERVING` and the file is fresh.
+- **Egress.** The front connects only to its configured backends, on the module's own network: an internal relay,
+  not an egress path. It needs no air-gap allow-list entry.
+
+### What a caller sees
+
+The callers keep their address and change nothing. During the gap between the active's death and the standby's first
+answer the front answers 502 (an in-flight request) or 503 `MODULE_UNAVAILABLE`, which every caller already treats as
+an absent module:
+
+| Caller | Client | A front 503 | A refused connection |
+|---|---|---|---|
+| risk, Auto-scoring status | `AutoscoringClient.health` | `up=false`: status `BUILT_IN_FALLBACK`, "Auto-scoring is not reachable." (200) | the same |
+| risk, Auto-scoring answers | `AutoscoringClient.answers` | `ModuleRefused`: answers status `REFUSED`, every question the built-in heuristic labelled BUILT_IN | `ModuleUnreachable`: status `UNREACHABLE`, the same built-in answers |
+| config, PD calibration import | `AutoscoringClient` (config) | 502 "Auto-scoring failed to … (503)", naming the hand-authored RATING_PD_MAP path | 502 "… is not reachable", naming the same path |
+| origination, FinExtract adoption | `FinExtractClient` | 502 quoting the front's refusal; the Doc Intelligence hint is NOT appended | 502 "FinExtract is not reachable", naming the Doc Intelligence fallback |
+| decision, AI CAM | `AiCamClient` | 502 "AI CAM refused to …" quoting the front's message; nothing is drafted in its place | 502 naming AI CAM as unreachable; nothing drafted |
+
+Every caller fails soft or refuses with a 502; none writes a figure. The wording differs between the two failure
+shapes, and origination's 503 path omits the fallback hint (a finding, reported in the handoff §5, not changed here:
+Java is outside this lane).
+
+The drill reads risk's status before, during and after a takeover with no restart and no configuration change.
+The other three rows are read from the clients' code (handoff `docs/handoff/u5-lane-a.md` §5).
+
+## 2. Topology per runtime
+
+**Compose (hot standby, opt-in).**
+
+```
+docker compose -f docker-compose.yml -f docker-compose.module-ha.yml up --build
+```
+
+Per module the override runs `<m>-a` and `<m>-b` (the module's own Dockerfile and CMD, the base service's environment
+unchanged plus `HELIX_SINGLE_WRITER_MODE: standby` and a 5 s settle, the SAME `<m>-data:/data` volume, the module's own
+network only, no published port, `no-new-privileges`, `restart: unless-stopped`, the image's HEALTHCHECK wrapped in
+`--probe`), and turns the base service `<m>` itself into the front (`!override` / `!reset`: its build, command and
+network replaced, its environment and volumes emptied), so the callers' name and port hold. It needs Docker Compose
+2.24.4 or later. `docker-compose.yml` is unchanged; the file is never named `docker-compose.override.yml` (which
+Compose would load on its own). AI CAM's front is on aicam-net's pinned subnet, so `CAM_CPS_TRUSTED_CLIENTS` is
+unchanged; both AI CAM copies read the one signing secret on the store. Compose does not restart an unhealthy
+container: a hung active is a runbook step (below).
+
+**Kubernetes (lane b's chart; a mapping, nothing built here).** The chart runs every module at ONE replica with
+`Recreate`. Active / passive there would map as: the Service is the front (it routes only to ready pods); readiness is
+the module's own health, which a standby fails because it does not listen; liveness is `--probe`, which a standby
+passes; every probe sends an allowed Host; two replicas need a ReadWriteMany volume that serves POSIX locks across
+nodes. Not built, not proven.
+
+**AWS ECS (cold standby, unchanged).** One task per module (`deploy/aws` D5): the scheduler replaces a dead task, and
+the new task's guard waits up to 180 s for a crashed task's lock lease. A hot standby on ECS is a follow-up: ECS has
+no separate readiness (a standby task would be replaced or sent traffic), Service Connect's health gating is unproven
+here, the reference allows exactly one load balancer, and EFS's cross-host lock is unproven.
+
+## 3. What is proven, and what is not
+
+Proven by `e2e_module_failover`, on one host and a local file system: the whole process group of the active killed
+(SIGKILL) mid-write; the standby takes the lock only after the old group is gone, records epoch 2, honours the settle,
+and serves through the SAME front address; every acknowledged write is present; Auto-scoring is not re-seeded; at most
+one POSIX write lock on the lock file at every 50 ms sample; `PRAGMA integrity_check` is `ok`; a hung active
+(SIGSTOP) is deselected and NOT taken over (it still holds the lock); a graceful SIGTERM hands over. The time from the
+kill to the first acknowledged write is printed as an observation; the RTO stays **Not stated** until measured in a
+deployment.
+
+Not proven:
+1. The lock across hosts, on EFS or any network file system (open question).
+2. A host or power loss: Auto-scoring runs SQLite with `synchronous = NORMAL`, so a committed transaction survives a
+   process death, not necessarily a power loss.
+3. A runtime that kills only AI CAM's supervisor: the lock is held by the supervisor, and its ten children would keep
+   writing. Supported only where the runtime kills the whole process tree (a container, a pod).
+
+## 4. Runbooks
+
+**Run the drill.** `python3 scripts/e2e_module_failover.py` (Linux; FinExtract's `.venv` from
+`modules/finextract/cps-run.sh start`). It binds only OS-assigned ports and never touches the shared modules.
+
+**A hung active** (the front answers 503 `MODULE_UNAVAILABLE`, the copy is up but its health fails). The standby
+cannot take over: the hung process still holds the lock. On compose, kill the active by hand
+(`docker compose -f docker-compose.yml -f docker-compose.module-ha.yml kill <m>-a`); the standby takes over, and
+`restart: unless-stopped` brings the killed copy back as the new standby.
+
+**`MODULE_TWO_INSTANCES_SERVING`.** Two copies answer at once: they are not sharing one store under one lock. Stop
+one copy at once, then check that both mount the same volume at `/data` and that the file system serves POSIX locks.
+Check the store with `PRAGMA integrity_check` before starting the second copy again.
+
+**Which copy is active.** `.helix-single-writer.history` on the store (the last line's `pid` and `host`), the copies'
+state files, or the front's status file (`selected`).
+
+**Restore.** Unchanged: the volume's backup (HA-DR §8). Stop both copies first; restore; start one copy, then the
+other.
