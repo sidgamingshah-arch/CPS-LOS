@@ -91,9 +91,23 @@ public class OrgUnits {
             return recs == null ? List.of() : recs;
         } catch (Exception e) {
             throw new ApiException(HttpStatus.BAD_GATEWAY, UNAVAILABLE + ": the " + type + " master could not be read"
-                    + " from config-service (" + UpstreamErrors.reason("config-service", e) + "); nothing was decided"
-                    + " on the org hierarchy");
+                    + " from config-service (" + UpstreamErrors.reason("config-service", e) + ")" + NOTHING_DECIDED);
         }
+    }
+
+    private static final String NOTHING_DECIDED = "; nothing was decided on the org hierarchy";
+
+    /**
+     * The plain reason of a failed org read, for a caller that states its own refusal around it: the bare "the X master
+     * could not be read from config-service (...)" of this class's {@value #UNAVAILABLE}, else the upstream's reason.
+     */
+    public static String reasonOf(Throwable e) {
+        String m = e == null ? null : e.getMessage();
+        if (e instanceof ApiException && m != null && m.startsWith(UNAVAILABLE + ": ")) {
+            String r = m.substring(UNAVAILABLE.length() + 2);
+            return r.endsWith(NOTHING_DECIDED) ? r.substring(0, r.length() - NOTHING_DECIDED.length()) : r;
+        }
+        return UpstreamErrors.reason("config-service", e);
     }
 
     @SuppressWarnings("unchecked")

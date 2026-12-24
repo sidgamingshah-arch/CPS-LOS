@@ -71,7 +71,10 @@ public class ReportSourceClient {
         try {
             return reader.snapshotStrict();
         } catch (Exception e) {
-            throw unavailable(dataset, "config", e);
+            String reason = com.helix.common.org.OrgUnits.reasonOf(e);
+            log.warn("report source config for {} unavailable ({})", dataset, reason);
+            throw new ApiException(HttpStatus.BAD_GATEWAY, dataset + " is unavailable: " + reason
+                    + ". Refusing to report zero rows.");
         }
     }
 

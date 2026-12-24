@@ -73,7 +73,7 @@ public class DoaOrgPlacement {
         try {
             return OrgPlacement.placementOf(branch, units.snapshotStrict());
         } catch (RuntimeException e) {
-            throw unavailable(reference, UpstreamErrors.reason("config-service", e));
+            throw unavailable(reference, OrgUnits.reasonOf(e));
         }
     }
 

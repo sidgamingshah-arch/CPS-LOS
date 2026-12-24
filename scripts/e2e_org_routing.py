@@ -185,14 +185,14 @@ def run(scratch, live_dir, original, pack_code, authored, _):
     print("== 0. Preflight and the suite's org tree ==")
     con = sqlite3.connect(os.path.join(live_dir, "config.db"))
     try:
-        packs = con.execute("SELECT type, code, version FROM rule_packs WHERE payload LIKE '%\"orgUnit%' "
-                            "OR payload LIKE '%\"orgLevel%'").fetchall()
+        packs = con.execute("SELECT type, code, version FROM rule_packs WHERE active = 1 AND (payload LIKE "
+                            "'%\"orgUnit%' OR payload LIKE '%\"orgLevel%')").fetchall()
         masters = con.execute("SELECT master_type, record_key FROM master_records WHERE status = 'ACTIVE' AND "
                               "master_type <> 'ACTOR_ROLE' AND (payload LIKE '%\"orgUnit%' OR payload LIKE '%\"orgLevel%')"
                               ).fetchall()
     finally:
         con.close()
-    check("preflight: no rule pack (any version, any status) carries an org selector spelling", not packs, packs)
+    check("preflight: no ACTIVE rule pack carries an org selector spelling (this suite's own superseded versions and refused drafts are history, never in force)", not packs, packs)
     check("preflight: no ACTIVE master other than ACTOR_ROLE carries an org selector spelling", not masters, masters)
     for code, level, parent in TREE:
         put("ORG_UNIT", code, H.unit(code, level, parent))
@@ -203,13 +203,13 @@ def run(scratch, live_dir, original, pack_code, authored, _):
     # R at BA2 (retired later); ZM for the amendment; Z3 for the outage (never routed on the shared stack).
     cp_z, z = deal("Z", branch=BA1)
     cp_o, o = deal("O", branch=BB1)
-    cp_n, nb = deal("N", home=BA2)
+    cp_n, nb = deal("N", home=BA1)
     cp_r, r = deal("R", branch=BA2)
     cp_m, zm = deal("M", branch=BA1)
     cp_3, z3 = deal("3", branch=BA1)
     st, gn = call("GET", f"/origination/api/applications/{nb}", actor=None)
     check("the no-branch deal states no branch while its counterparty's home branch is under the zone",
-          "branchCode" not in (gn or {}) and cp_n.get("homeBranchCode") == BA2, f"{gn.get('branchCode')} {cp_n}")
+          "branchCode" not in (gn or {}) and cp_n.get("homeBranchCode") == BA1, f"{gn.get('branchCode')} {cp_n}")
     figures_before = {ref: H.figures_of_record(ref) for ref in (z, o, nb)}
     status_before = {ref: app_status(ref) for ref in (z, o, nb, r, z3)}
 
@@ -316,6 +316,8 @@ def run(scratch, live_dir, original, pack_code, authored, _):
                                                    "code": f"k_auto_org_{SUF}", "payload": adp}, actor="pack.author.alice")
     refused("an AUTO_DECISION_POLICY scheme scope naming orgUnits is 400", st, b, 400,
             "schemes[0].scope.orgUnits is not evaluated")
+    st, h = call("GET", f"/config/api/rulepacks/history?jurisdiction={kjur}&type=AUTO_DECISION_POLICY", actor=None)
+    check("... and no auto-decision draft was written", not (h if isinstance(h, list) else []), h)
     # The existing messages read as at the cut: keys() is unchanged (its order is a Map.of's, salted per JVM, so the
     # set of keys it lists is pinned, not their order).
     cut_keys = {"jurisdictions", "jurisdiction", "segments", "segment", "facilityTypes", "facilityType",
@@ -423,6 +425,10 @@ def run(scratch, live_dir, original, pack_code, authored, _):
               and "orgPlacement" in (dx.get("routingBasis") or {})
               and "scopedDoaLevel" not in (dx.get("routingBasis") or {}),
               (dx.get("requiredAuthority"), dx.get("ruleApplied")))
+        want = ("PLACED", None) if ref == o else ("NOT_STATED", "NO_BRANCH")
+        opr = (dx.get("routingBasis") or {}).get("orgPlacement") or {}
+        check(f"route: the {name} deal's recorded placement is {want[0]}{' ' + want[1] if want[1] else ''} (never the "
+              "counterparty's home branch, which is in the zone)", (opr.get("status"), opr.get("reason")) == want, opr)
     # Amount-increasing amendment on a zone deal.
     st, fs = call("GET", f"/origination/api/applications/{zm}/facilities", actor=None)
     fref = must(st, fs, "zone deal facilities")[0]["reference"]
@@ -459,6 +465,9 @@ def run(scratch, live_dir, original, pack_code, authored, _):
             st, b = call("POST", f"/api/decisions/{z3}/route", actor="credit.ops", base=priv.base())
             refused("routing the zone deal on the outage boot is 502 ORG_PLACEMENT_UNAVAILABLE", st, b, 502,
                     "ORG_PLACEMENT_UNAVAILABLE")
+            check("... in one plain reason: the inner org read's code and closing clause are not repeated",
+                  "ORG_UNITS_UNAVAILABLE" not in msg(b) and "could not be read from config-service" in msg(b)
+                  and msg(b).count("nothing was") == 1, msg(b)[:400])
             con = sqlite3.connect(os.path.join(priv.datadir, "decision.db"))
             try:
                 n = con.execute("SELECT count(*) FROM credit_decisions WHERE application_reference = ?",

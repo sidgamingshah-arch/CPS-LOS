@@ -168,8 +168,10 @@ def run(scratch):
     rx = deal("RX", 1.0e7, branch=BX)
     put("ORG_UNIT", BX, H.unit(BX, "BRANCH", RA, active=False))
     H.rate(a1)
-    before = H.figures_of_record(a1)
+    H.rate(a2)
+    before = {r: H.figures_of_record(r) for r in (a1, a2)}
     must(*call("POST", f"/decision/api/decisions/{a1}/route", actor="credit.ops"), f"route {a1}")
+    must(*call("POST", f"/decision/api/decisions/{a2}/route", actor="credit.ops"), f"route {a2}")
     t_app = must(*call("POST", "/workflow/api/tasks", {
         "subjectType": "Application", "subjectRef": a1, "taskType": f"ORG_ROLLUP_{SUF}", "queueKey": "CREDIT_OPS",
         "assignee": "rm.user", "priority": 2, "slaHours": 48, "dedupeKey": f"orr-a-{SUF}"}, actor="credit.ops"),
@@ -178,6 +180,11 @@ def run(scratch):
         "subjectType": "Counterparty", "subjectRef": f"NOTANAPP-{SUF}", "taskType": f"ORG_ROLLUP_{SUF}",
         "queueKey": "CREDIT_OPS", "assignee": "rm.user", "priority": 2, "slaHours": 48,
         "dedupeKey": f"orr-o-{SUF}"}, actor="credit.ops"), "task on another subject")
+    t_rm2 = must(*call("POST", "/workflow/api/tasks", {
+        "subjectType": "Application", "subjectRef": a2, "taskType": f"ORG_ROLLUP_{SUF}", "queueKey": "CREDIT_OPS",
+        "assignee": rm2, "priority": 2, "slaHours": 48, "dedupeKey": f"orr-b-{SUF}"}, actor="credit.ops"),
+        "task on the second RM's application")
+    tref_rm2 = t_rm2.get("taskRef") or t_rm2.get("reference")
     tref_app = t_app.get("taskRef") or t_app.get("reference")
     tref_other = t_other.get("taskRef") or t_other.get("reference")
     refs = [a1, a2, b1, nb, fx, rx]
@@ -215,7 +222,8 @@ def run(scratch):
             data[key] = by(must(st, b, f"rows {key}").get("rows"), idf)
     for k in NEW:
         base, idf = BASE_OF[k]
-        mine = [a1] if k == "DECISIONS_BY_ORG" else ([tref_app, tref_other] if k == "TASKS_BY_ORG" else refs)
+        mine = [a1, a2] if k == "DECISIONS_BY_ORG" else ([tref_app, tref_other, tref_rm2] if k == "TASKS_BY_ORG"
+                                                          else refs)
         diffs = []
         for r in mine:
             o, b = data[k].get(r), data[base].get(r)
@@ -263,7 +271,7 @@ def run(scratch):
     check("SUM(requestedAmount) by orgUnitAtLevel1: zone A is its two deals, zone B its one, the unplaced two under "
           "NOT_STATED",
           st == 200 and cells == {ZA: 1.0e8, ZB: 3.0e7, "NOT_STATED": 3.0e7}, (st, cells, msg(r)[:300]))
-    check("... in one currency (SINGLE_CURRENCY / INR stated)", st == 200 and "MIXED" not in str(r.get("currencies")),
+    check("... in one currency: the total states INR", st == 200 and r.get("currencies") == {"total": "INR"},
           (r or {}).get("currencies"))
     st, r = run_report("PIPELINE_BY_ORG", [], [{"field": "applicationReference", "op": "IN", "value": [a1, fx]}])
     cell = ((r or {}).get("rows") or [[None]])[0] if st == 200 else None
@@ -285,8 +293,11 @@ def run(scratch):
         st_b, own_b = rows(base, actor=rm2)
         got = {x.get(idf) for x in (own or {}).get("rows") or []} if st == 200 else None
         got_b = {x.get(idf) for x in (own_b or {}).get("rows") or []} if st_b == 200 else None
-        check(f"an RM reads {k} OWN_BOOK: the same references as {base} gives them",
-              st == 200 and own.get("scope") == "OWN_BOOK" and got == got_b, (st, (own or {}).get("scope")))
+        theirs = {"PIPELINE_BY_ORG": a2, "DECISIONS_BY_ORG": a2, "TASKS_BY_ORG": tref_rm2}[k]
+        others = {"PIPELINE_BY_ORG": a1, "DECISIONS_BY_ORG": a1, "TASKS_BY_ORG": tref_app}[k]
+        check(f"an RM reads {k} OWN_BOOK: the same references as {base} gives them, their own row in, another RM's out",
+              st == 200 and own.get("scope") == "OWN_BOOK" and got == got_b and theirs in got and others not in got,
+              (st, (own or {}).get("scope"), theirs in (got or set()), others in (got or set())))
     st, own = rows("PIPELINE_BY_ORG", actor=rm2)
     got = {x.get("applicationReference") for x in (own or {}).get("rows") or []}
     check("... their own deal, not another RM's in the same zone", a2 in got and a1 not in got and b1 not in got,
@@ -321,7 +332,8 @@ def run(scratch):
             for k in NEW:
                 st, b = rows(k, base=priv.base())
                 check(f"{k} on the outage boot is 502 naming the config read, never zero rows",
-                      st == 502 and k in msg(b) and "config-service could not be read" in msg(b), (st, msg(b)[:300]))
+                      st == 502 and k in msg(b) and "could not be read from config-service" in msg(b)
+                      and "ORG_UNITS_UNAVAILABLE" not in msg(b), (st, msg(b)[:300]))
                 base, _ = BASE_OF[k]
                 st, b = rows(base, base=priv.base())
                 check(f"... while {base} reads 200 there", st == 200 and isinstance((b or {}).get("rows"), list),
@@ -336,8 +348,9 @@ def run(scratch):
 
     # ---------------------------------------------------------------- 6
     print("\n== 6. Figures of record ==")
-    check("the routed deal's rating, pricing and capital are byte-identical after every read and run",
-          H.figures_of_record(a1) == before)
+    for ref in (a1, a2):
+        check(f"{ref}: rating, pricing and capital are byte-identical after every read and run",
+              H.figures_of_record(ref) == before[ref])
 
 
 if __name__ == "__main__":
