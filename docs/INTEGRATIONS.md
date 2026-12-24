@@ -404,7 +404,8 @@ A bank's online journey, a partner or an API consumer delivers a loan applicatio
 The channel never becomes a person: it cannot adopt, approve, route or decide anything, and nothing it sends sets an
 RM of record.
 
-**Channel vocabulary.** `CODE_VALUE/CHANNEL`: `BRANCH` (default — a person's New-deal form), `ONLINE`, `PARTNER`, `API`.
+**Channel vocabulary.** `CODE_VALUE/CHANNEL`: `BRANCH` (default — a person's New-deal form), `ONLINE`, `PARTNER`, `API`,
+`PORTAL` (the bank's own application page, U3a below; never offered on the New-deal form).
 `loan_applications.source_channel` / `source_external_ref` and `counterparties.source_channel` / `source_external_ref`
 carry it (nullable; legacy rows read **Not stated**). The New-deal form may name an ACTIVE channel code (400
 otherwise) and never an external ref — only the intake writes one. `GET /origination/api/applications?sourceChannel=`
@@ -422,6 +423,34 @@ intake may set; absent or empty, an intake naming a scheme is 400 and the bank t
 (100–60000), `maxDocuments`, `maxDocumentBytes`, `illustrative`. ONLINE / PARTNER / API ship OFF with no principals,
 budget 5000 ms, caps 5 documents × 5 MiB (25 MiB of bytes is ≈ 33.4 MiB of base64, under the gateway's 50 MiB request
 limit). BRANCH has no policy.
+
+**The bank's own page (U3a).** `PORTAL` is the FIRST-PARTY channel: the bank's application page `#/portal/apply`
+(no sign-in), which runs the same intake in-process as `apiclient.portal.first-party` (`ChannelIntakePolicy.FIRST_PARTY_PRINCIPAL`).
+That name has a dot, so no API client id can hold it; the validator pins it to `PORTAL` (any other principal on PORTAL,
+or the first-party principal on any other channel, is 400), and PORTAL may be enabled only naming it. PORTAL takes no
+instant decision, no scheme and no customer reference (each 400 at submit and approval). It ships OFF and illustrative.
+No API client delivers or reads as PORTAL (`POST /origination/api/intake/applications` with vendor `PORTAL` is 403
+`PORTAL_FIRST_PARTY_ONLY`; its receipt read is the unknown-ref 404), and no person labels a deal PORTAL (400
+`PORTAL_CHANNEL_RESERVED`).
+- **The doors**, anonymous, under `/origination/api/portal/applications` — the gateway's only other token-less prefix
+  beside the RFI portal's, normal form only (400 otherwise), a caller's `X-Actor` and `Authorization` stripped:
+  `GET …/form` (jurisdictions, facility types, segments, required documents, caps, whether a check question is
+  needed), `POST …/captcha {token}`, `POST …` (the application, `X-Captcha-Token: <challengeId>:<answer>`) and
+  `POST …/status {token}`. Each body has closed keys (`PORTAL_FIELD_UNKNOWN` names the extra one).
+- **The tracking code** is 32 random bytes drawn by the browser, base64url (43 characters), sent only in request
+  bodies: the applicant's only credential and the idempotency key. The external ref is
+  `PA-` + the first 32 hex of SHA-256(`helix.portal-application/1|` + code); the code itself is stored nowhere. A
+  replay with the same body is the same application; another body is 409 `INTAKE_PAYLOAD_DIFFERS` ("start a new one").
+  An unknown and a malformed code give the same 404.
+- **A check question is required.** With the CAPTCHA provider `none` (shipped), the page is closed: 409
+  `PORTAL_CAPTCHA_NOT_CONFIGURED`. A closed or absent policy is 409 `PORTAL_APPLICATIONS_CLOSED`, one sentence naming
+  no policy fact.
+- **The applicant sees statuses only**: the application reference, its status, the document types still required,
+  each document's declared type and status, and when it was received.
+- **Identifiers the applicant typed never link.** Every identifier match of a PORTAL delivery is listed
+  `MATCH_NOT_LINKED … SELF_ASSERTED_IDENTIFIER` and a NEW prospect is created (never AMBIGUOUS, never linked); and a
+  portal prospect not yet adopted by a bank person never takes another channel's identifier link
+  (`SELF_ASSERTED_UNADOPTED`). Adoption is the ordinary channel-prospect adoption; no RM of record is set.
 
 **Scopes a channel client may hold** (none is internal-only):
 
