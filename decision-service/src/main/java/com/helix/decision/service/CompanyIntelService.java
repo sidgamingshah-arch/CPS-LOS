@@ -643,7 +643,7 @@ public class CompanyIntelService {
         String actor = reader(actorHeader);
         if (sector == null || sector.isBlank()) throw ApiException.badRequest("sector is required");
         String sec = sector.strip();
-        String jur = jurisdiction == null || jurisdiction.isBlank() ? "IN-RBI" : jurisdiction.strip();
+        String jur = jurisdiction == null || jurisdiction.isBlank() ? com.helix.common.deployment.DeploymentDefaults.jurisdiction() : jurisdiction.strip();
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("sector", sec);
         out.put("jurisdiction", jur);

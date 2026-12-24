@@ -135,7 +135,7 @@ public class NotingService {
         String ruleApplied;
         if ("DOA".equalsIgnoreCase(cfg.routing())) {
             routing = "DOA";
-            String jurisdiction = str(n.getPayload(), "jurisdiction", "IN-RBI");
+            String jurisdiction = str(n.getPayload(), "jurisdiction", com.helix.common.deployment.DeploymentDefaults.jurisdiction());
             String grade = str(n.getPayload(), "grade", "BBB");
             double amount = dbl(n.getPayload(), "amount", 0d);
             boolean hasDeviation = bool(n.getPayload(), "hasDeviation", false);

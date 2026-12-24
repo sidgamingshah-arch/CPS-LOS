@@ -305,7 +305,7 @@ public class LimitCancellationService {
         List<String> used = new ArrayList<>();
         for (LimitNode x : sub) {
             if (x.getOutstanding() != null && x.getOutstanding().signum() > 0) {
-                used.add(x.getReference() + " " + x.getOutstanding().toPlainString() + " " + FxService.BASE);
+                used.add(x.getReference() + " " + x.getOutstanding().toPlainString() + " " + FxService.base());
             }
         }
         if (!used.isEmpty()) {
@@ -325,12 +325,12 @@ public class LimitCancellationService {
             BigDecimal sanctionedDelta;
             if (Objects.equals(p.getCurrency(), n.getCurrency())) {
                 sanctionedDelta = n.getSanctionedAmount();
-            } else if (FxService.BASE.equals(p.getCurrency())) {
+            } else if (FxService.base().equals(p.getCurrency())) {
                 sanctionedDelta = base;
             } else {
                 throw ApiException.conflict("LIMIT_CANCEL_CURRENCY: limit line " + p.getReference() + " is in "
                         + p.getCurrency() + ", neither the facility's currency (" + n.getCurrency() + ") nor the base"
-                        + " currency (" + FxService.BASE + "), so its sanctioned amount cannot be reduced in one"
+                        + " currency (" + FxService.base() + "), so its sanctioned amount cannot be reduced in one"
                         + " currency — nothing was written");
             }
             out.add(new Object[]{p, sanctionedDelta, base});
@@ -365,7 +365,7 @@ public class LimitCancellationService {
             BigDecimal r = own.get(x.getId());
             if (r == null || r.signum() <= 0) continue;
             UtilisationResponse res = utilisation.apply(new UtilisationRequest(x.getCif(), List.of(new UtilisationAction(
-                    x.getReference(), "RELEASE_RESERVE", r.doubleValue(), FxService.BASE, ref + "/" + x.getReference())),
+                    x.getReference(), "RELEASE_RESERVE", r.doubleValue(), FxService.base(), ref + "/" + x.getReference())),
                     "LIMIT_CANCELLATION", false), closedBy);
             if (!res.success()) {
                 throw ApiException.conflict("LIMIT_CANCEL_RELEASE_REFUSED: the reservation on " + x.getReference()
@@ -516,7 +516,7 @@ public class LimitCancellationService {
         v.put("currency", c.getCurrency());
         v.put("sanctionedAmount", c.getSanctionedAmount());
         v.put("baseAmount", c.getBaseAmount());
-        v.put("baseCurrency", FxService.BASE);
+        v.put("baseCurrency", FxService.base());
         v.put("releasedReserved", c.getReleasedReserved());
         v.put("closedNodes", c.getClosedNodes() == null || c.getClosedNodes().isBlank()
                 ? List.of() : List.of(c.getClosedNodes().split(",")));

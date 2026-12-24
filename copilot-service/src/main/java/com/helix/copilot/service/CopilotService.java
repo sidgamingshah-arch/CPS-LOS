@@ -733,7 +733,7 @@ public class CopilotService {
 
     private Composed portfolio() {
         Map<String, Object> s = up.portfolioSummary();
-        Map<String, Object> conc = up.concentration("IN-RBI");
+        Map<String, Object> conc = up.concentration(com.helix.common.deployment.DeploymentDefaults.jurisdiction());
         if (s == null) return Composed.of("Couldn't retrieve the portfolio summary.", false, List.of());
         // portfolio-service states the totals in ONE currency under a named basis (SINGLE_CURRENCY / FX_CONVERTED
         // at limit-service's governed FX), or not at all (FX_UNAVAILABLE). A legacy upstream that names no basis
@@ -873,7 +873,7 @@ public class CopilotService {
     }
 
     private Composed concentrationDim() {
-        Map<String, Object> c = up.concentrationMulti("IN-RBI", true);
+        Map<String, Object> c = up.concentrationMulti(com.helix.common.deployment.DeploymentDefaults.jurisdiction(), true);
         if (c == null) return Composed.of("Couldn't retrieve the concentration view.", false, List.of());
         List<Map<String, Object>> dims = list(c, "dimensions");
         String top = dims.stream()
