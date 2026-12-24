@@ -13,7 +13,7 @@ from typing import Literal
 from fastapi import Depends
 from pydantic import BaseModel, Field
 
-from cam.common import external_queries, limits
+from cam.common import external_queries, limits, llm_egress
 from cam.common.app_factory import create_app
 from cam.common.citations import cite_figures
 from cam.common.config import get_settings
@@ -273,7 +273,16 @@ def config(principal: Principal = Depends(require_service)):
         # whether a PDF the plan sends whole may go as the file itself, and the
         # limits the plan holds the files to (D-25)
         "document_objects": _files_status(eff),
+        # the hosts the effective configuration would call, and the model egress
+        # list's verdict on them, computed without building a client (CPS U4f)
+        "egress": _egress_block(eff),
     }
+
+
+def _egress_block(eff) -> dict:
+    return {"chatHosts": llm_egress.chat_hosts(eff),
+            "embedHosts": llm_egress.embed_hosts(eff),
+            "refusal": llm_egress.refusal(eff, "chat") or llm_egress.refusal(eff, "embed")}
 
 
 def _files_status(eff) -> dict:
