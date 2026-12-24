@@ -63,8 +63,9 @@ DRIVERS = {"revenue_growth": 0.10, "ebitda_margin": 0.15, "interest_rate": 0.10,
            "tax_rate": 0.25, "capex_pct_revenue": 0.05}
 LINE_FIELDS = {"line", "period", "projected", "actual", "variance", "variancePct", "tolerancePct", "withinTolerance",
                "status", "reason"}
-FRACTION_NOTE = ("variancePct and tolerancePct are quoted verbatim as risk-service states them: FRACTIONS of the "
-                 "projected figure, not percentages (fraction: 0.10 = 10%)")
+FRACTION_NOTE = ("variancePct and tolerancePct are quoted verbatim as risk-service states them: variancePct a "
+                 "FRACTION of the projected figure, tolerancePct the policy's tolerance as a FRACTION; neither is a "
+                 "percentage (fraction: 0.10 = 10%)")
 PV_HEADER = "| Line | Period | Projected | Actual | Variance | Variance % | Tolerance % | Within tolerance | Status |"
 RENEWAL_KEYS = ("assessment", "prior_condition_compliance", "projection_validation")
 RENEWAL_HEADINGS = ("## Facility assessment of record", "## Prior deal — condition and covenant compliance",

@@ -771,7 +771,8 @@ public class FiguresPackageService {
 
     /** The unit note under the projection-validation lines (the table quotes the owner's fractions verbatim). */
     static final String FRACTION_NOTE = "variancePct and tolerancePct are quoted verbatim as risk-service states them: "
-            + "FRACTIONS of the projected figure, not percentages (fraction: 0.10 = 10%)";
+            + "variancePct a FRACTION of the projected figure, tolerancePct the policy's tolerance as a FRACTION; "
+            + "neither is a percentage (fraction: 0.10 = 10%)";
 
     /**
      * cps.assessment (995), cps.prior_conditions (996) and cps.projection_validation (997): CPS-only sections, each
