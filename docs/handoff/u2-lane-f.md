@@ -44,6 +44,8 @@ Oldest first, on the cut `0c88bf44`:
 - `7a0f7d7` U2 lane f: CommitteeMeetingPolicy.requireGlobal for the integrator's MasterDataService lines
 - `5da7d2d` U2 lane f: review fixes — chair-present gate reason, provenance from the version's flag, session notice, portable screenshot, MINUTES_NOT_STORED wording; suite books exposure / ECL, exercises the secretary / router exclusion and the higher-of-two quorum, names each person-gate refusal, wider end-to-end snapshot
 - `cf98586` U2-f: committee meetings suite: the application status moves by design when a vote reaches quorum, so it leaves the byte-identical list
+- `e61fbad` U2 lane f: handoff
+- `5b33216` U2 lane f: minutes reads run side by side within a 90 s budget
 - This handoff, the last commit on the branch.
 
 ## 3. Migrations
@@ -66,7 +68,8 @@ Oldest first, on the cut `0c88bf44`:
 **Build.** `mvn -o -DskipTests -Dmaven.compiler.release=21 clean package` (the diff touches helix-common): OK.
 
 **Suites on the shared stack**, a fresh `./data`, `scripts/run-all.sh` on this branch's jars:
-- `scripts/e2e_committee_meetings.py`: 116 passed, 0 failed (final jars, after the review fixes); `e2e_committee_ladder`: 16 passed, 0 failed.
+- `scripts/e2e_committee_meetings.py`: 125 passed, 0 failed (final jars, after the review fixes and the faster
+  minutes reads, Part S included); `e2e_committee_ladder`: 16 passed, 0 failed.
 - `frontend/e2e/committee_meeting_ui.mjs`: 24 passed, 0 failed (final jars).
 
 **Full regression** (`scripts/run_regression.py`, alone on the stack): 242 suites in 4,300 s; 19,380 assertions passed, 1 failed. The one failure was this lane's own new end-to-end snapshot check (A10), which listed the application status among the byte-identical facts; the status moves by design when a vote reaches quorum, so it left the list (commit `cf98586`). The suite was then rerun alone on the final jars: 116 passed, 0 failed. Every other suite passed, `e2e_channel_intake_safeguards` included. The review fixes also strengthened A8 (the print refusal of a SERVICE principal names why).
@@ -123,6 +126,16 @@ Oldest first, on the cut `0c88bf44`:
     (a stored `maxAgendaItems: 0`). The refused opens recorded nothing.
   - With config-service stopped, after one successful act, the policy read is 502.
   - Every case the brief names is reached; none is skipped.
+- **Part S, the minutes' speed** (owner decision, §6). A third private decision-service, read budget 6 s, reads the
+  workflow through a loopback proxy that holds every answer for a set time. Four real committee deals are planted as
+  agenda items. With every read held 2 s, the draft answers 200 in about 2 s, where one-after-the-other reads take at
+  least 16 s; the proxy sees exactly one read per undecided item (no second read of the same gate). With every read
+  held 10 s, the draft is 503 `MINUTES_READS_TIMED_OUT` at about 6 s, and no minutes version was written.
+  - **Round 3b (the merge, §12):** each item now makes two reads one after the other, its gate and the gate's
+    history (Round 2's round of record), so S1 expects about 4 s (still under half of the 16 s) and exactly two GETs
+    per item, the gate once and its history once (the proxy now keeps every path asked); S2 also asserts the 503
+    came no earlier than the budget. The budget is passed as `-D` on the boot (Round 2's private-boot style), and the
+    workflow the proxy forwards to is Part P's pinned `WORKFLOW_SERVICE_URL`.
 
 **Mutation proofs** (each guard reverted in the code, decision-service rebuilt and restarted, the suite run, then
 restored and the suite green again: 105 passed, 0 failed, before the review's additions):
@@ -139,6 +152,7 @@ restored and the suite green again: 105 passed, 0 failed, before the review's ad
 | ON_ANOTHER_OPEN_MEETING (`findByOpenDecisionKey`) | A4 build (the unique `open_decision_key` index then answers 500) |
 | CAP_REACHED (`onAgenda >= cap`) | A3 "oldest first, up to the pinned cap" and "a rebuild is idempotent" |
 | NOT_GLOBAL (`r.jurisdiction() != null`) | P4 "only a jurisdiction-scoped ACTIVE copy: 409 …_NOT_GLOBAL" |
+| reads side by side (the Part S service booted with `read-parallelism: 1`, i.e. one read at a time) | S1 "answers 200 … under half of the 16 s" (it ran out the 6 s budget instead: 503), and S2's "nothing written" (no v1 to keep) |
 
 The other refusals (NOT_STATED, INVALID, NO_ENGINE_GATE, NO_COMMITTEE_LABEL, NOT_PENDING, NOT_COMMITTEE_MODE,
 OTHER_COMMITTEE, CHAIR_NOT_PRESENT, MINUTES_NOT_LATEST_DRAFT, MINUTES_NOT_STORED, MINUTES_ALREADY_CONFIRMED, 502) are
@@ -214,6 +228,20 @@ The affected suites were re-run after the fixes (§4).
   - config-service seeds one new master record.
   Nothing else changes for an existing screen, door or figure.
 
+- **The minutes are built faster** (owner decision, 2026-12-24, after the first handoff named the slow case). Each
+  agenda item's workflow reads run side by side on a pool of 8 (`helix.decision.committee-minutes.read-parallelism`),
+  outside any transaction, and an undecided item reads its gate once, not twice: its votes come from that same answer,
+  by the rule `DecisionService.votes` uses (the deciding round from the engine's history when the decision states its
+  stamp, else the current round). The whole render has one read budget,
+  `helix.decision.committee-minutes.read-budget-seconds`, 90 s by default: past it the draft or confirm is 503
+  `MINUTES_READS_TIMED_OUT` and nothing is written, so a person always gets an answer inside the gateway's 120 s
+  default route. A refusal (4xx) still makes only its item NOT_STATED; an outage (5xx) still aborts the whole render.
+  Both settings are `@Value` defaults; no `application.yml` was edited.
+  - **Round 3b (the merge, §12):** the pool and the budget are kept; the reads on it are Round 2's (every item reads
+    its gate once and its history once, the round of record and every other round's votes from those two answers), so
+    the "one gate read per undecided item" saving holds as "the gate is never read twice" but an undecided item now
+    makes two reads, not one. No `DecisionService` is injected.
+
 ## 7. What was cut, and what must follow
 
 - **Tier 3, the advisory narrative (cut).** Not built:
@@ -233,18 +261,21 @@ The affected suites were re-run after the fixes (§4).
   the earlier version SUPERSEDED with its document kept. Today `draftMinutes` refuses a confirmed meeting (409
   `MINUTES_ALREADY_CONFIRMED`). The follow-up relaxes that one check behind a reason, adds the SUPERSEDED status, and
   asserts the earlier document still served and the print of each version showing that version.
-- **The minutes doors' worst case (ENG-03).**
+- **The minutes doors' worst case (ENG-03): addressed** (§6; merged with Round 2's reads in §12).
   - **Per agenda item** (as of Round 2), a draft or confirm makes two workflow reads, the gate and its history, with
     NO transaction open (M2: no longer through `DecisionService.votes`, so no connection is held across them). Each is
     bounded at 5 s connect plus 30 s read (`decision.workflow`), so one item that stalls costs up to about 70 s.
-  - **At the seeded cap of 25** a fully stalled engine costs about 1,750 s, and about 7,000 s at the schema's
-    maximum of 100. That is beyond the 120 s default route even for two stalled items, and beyond the 900 s
-    `decision-service-long` route from about thirteen. The meeting view (`GET /{id}`) has its own 20 s budget
-    (Round 2, F6).
-  - **When the gateway times out first**, a confirm can still complete server-side. The suite would then see the
-    status move on a re-read; the caller gets a 504 for an act that did happen.
-  - **The follow-up:** an overall deadline on the render (fail the draft or confirm 503 when it is passed), plus the
-    route change in §9.
+  - **Before the lane's late commit** the items were read one after the other: at the seeded cap of 25 an engine
+    answering slowly but within each bound cost about 1,750 s, and about 7,000 s at the schema's maximum of 100. (An
+    engine that stops answering was already refused at the first item: a read timeout is a 502, which aborts the
+    render.)
+  - **Now** (lane commit `5b33216`, merged in Round 3b, §12) each item's two reads are one task on a bounded pool, the
+    items side by side, and the whole render gives up at 90 s with 503 `MINUTES_READS_TIMED_OUT`, nothing recorded.
+    The meeting view (`GET /{id}`) has its own 20 s budget (Round 2, F6).
+  - **What remains:** a confirm whose reads finish inside the budget still stores its document after them, so the
+    120 s route leaves about 30 s for the DMS write; when the gateway times out first, a confirm can still complete
+    server-side (the caller gets a 504 for an act that did happen). The integrator may still put the minutes doors on
+    `decision-service-long` (§9), now optional.
 - **The DMS orphan (helix-common).** `DocumentStoreService.store` writes the blob before its row, so a rolled-back
   store (here: MINUTES_NOT_STORED) leaves an untracked blob. The same holds for every caller that refuses after
   `notServedBecause`. The fix belongs in helix-common (delete the blob on rollback), not this lane.
@@ -313,8 +344,10 @@ With these lines in, add one assertion to `e2e_committee_meetings` A2: a COMMITT
 jurisdiction `IN-RBI` is 400 naming "one global record".
 
 **Gateway** (`gateway-service/src/main/resources/application.yml`, the `decision-service-long` route at `:115`, its
-`Path` at `:118`): add `/decision/api/committee-meetings/*/minutes/**` to the route's `Path` list, so the draft,
-confirm and print doors get the 900 s bound (§7).
+`Path` at `:118`): optional now that the minutes reads stop at 90 s (§6). If wanted, add
+`/decision/api/committee-meetings/*/minutes/**` to the route's `Path` list for extra headroom on the confirm's
+document write. The two read settings (§6) may also be written into decision-service's `application.yml`, with their
+defaults, so a deployment can see them.
 
 ## 10. Round 2 — integration review (U2)
 
@@ -373,7 +406,9 @@ committee.**":
 >   (`committee-minutes/1`; one head per rule in `HEADS`, never edited — a new head is a new rule) state the decision's
 >   round of record (its deciding round, else the gate's current round), list every other round's vote apart and
 >   flagged, and flag votes, never filter them; they read the engine with no transaction open, never through
->   `DecisionService.votes`. The chair confirms the latest draft into the DMS after ONE re-render before the transaction
+>   `DecisionService.votes`, each item's reads side by side on a bounded pool within one budget
+>   (`helix.decision.committee-minutes.read-budget-seconds`, 90; past it 503 `MINUTES_READS_TIMED_OUT`, nothing
+>   recorded). The chair confirms the latest draft into the DMS after ONE re-render before the transaction
 >   (`MINUTES_MOVED`; a change after that render is not caught) and an integrity check (`MINUTES_INTEGRITY`). A
 >   secretary or chair is replaced only by a third person, with a reason, recorded in the minutes. Nothing here casts,
 >   counts, moves or drops a vote, arms a gate or changes a quorum; the figures of record, decision rows, `/votes` and
@@ -399,12 +434,16 @@ configuration, not state.
 `:118`): add `/decision/api/committee-meetings/*/minutes/**` (draft, confirm and print; a render makes two engine
 reads per item, each up to 35 s, with no overall deadline yet). Keep `GET /decision/api/committee-meetings/{id}` on the
 default route: its 20 s budget bounds it at about 55 s.
+*Round 3b (§12): the render now has its 90 s budget, so the minutes route change is optional, as §9 now says.*
 
 **Configuration the integrator may want to document** (each read by `@Value` with its default; no shipped file sets
 them): `helix.decision.committee-meeting.view-gate-budget-seconds` (20),
 `helix.decision.committee-meeting.build-read-budget-seconds` (20, Round 3; a value of 0 or below reads as 20, as the
-view's does) and the TEST-ONLY `helix.decision.committee-meeting.build-test-pause-ms` (0; set only by the suite's
-private boot).
+view's does), the TEST-ONLY `helix.decision.committee-meeting.build-test-pause-ms` (0; set only by the suite's
+private boot), and, from the lane's late commit (Round 3b, §12), `helix.decision.committee-minutes.read-parallelism`
+(8; below 1 reads as 8, above 32 as 32: the minutes' engine-read pool, one per decision-service instance) and
+`helix.decision.committee-minutes.read-budget-seconds` (90; below 1 reads as 90: the whole render's read budget, past
+it 503 `MINUTES_READS_TIMED_OUT`).
 
 **DecisionService follow-ups** (the lane may not edit `DecisionService.java`; each is one line):
 - `requireAuthorityRank` can call `Authorities.ranksAtLeast`, so the vote door and the meeting's count share one predicate;
@@ -419,7 +458,8 @@ private boot).
 
 - The post-commit re-render of confirmed minutes (audit `COMMITTEE_MINUTES_MOVED_AFTER_CONFIRM`, `movedAfterConfirm` on
   the minutes view), F3's optional half.
-- An overall deadline on the minutes render (draft / confirm 503 when it is passed), §7.
+- An overall deadline on the minutes render (draft / confirm 503 when it is passed), §7. *Done: the lane's late
+  commit, merged in Round 3b (§12).*
 - A reassignment button on the screen and its `api.ts` client (the door is API-only this round).
 - An external observer (Round 3, item 6): today every attendee must be a person the actor directory holds (400
   `PERSON_NOT_IN_DIRECTORY`, never stored with no roles), so a guest from outside the bank cannot be recorded. The
@@ -463,3 +503,60 @@ suite change below is compiled (`py_compile`) only, so the integrator's run is i
 - `python3 -m py_compile scripts/e2e_committee_meetings.py` (pycache outside the tree): OK. A `scripts/__pycache__` left by Round 2's compile was removed.
 - `scripts/check_migration_parity.py`: OK; `scripts/check_http_client_timeouts.py`: OK; `scripts/gen_http_client_inventory.py --check`: up to date (no migration and no client added).
 - NOT run: any e2e suite or service (the shared stack is in use by a regression), mutation proofs.
+
+## 12. Round 3b — merge of the lane's late commits (U2)
+
+The S: / E: file:line references in §10 and §11 belong to their own rounds and predate Rounds 3 and 3b; the references in this section are at the merge. Lane sentences in §4 and §6 that speak of one read per undecided item are the lane's, before the merge; the Round 3b sub-bullets beside them correct them.
+
+The lane session pushed two commits after the fixer branch forked: `5b33216` (the minutes' engine reads side by side
+on a bounded pool, within one 90 s budget; suite Part S through a slowed workflow proxy) and `ec1fa97` (its handoff
+text: §4 Part S, the mutation row, §6, §7 and §9). They were merged into worktree `u2fx-f` over Rounds 2 and 3
+(`git merge --no-ff --no-commit`), left uncommitted for the integrator. Only the three files below changed in the
+merge; every other file was already identical. `S`, `R` and `E` as in §10.
+
+| Conflict | Resolution (file:line) |
+|---|---|
+| `S` imports | Round 2's (`Authorities`, `PageRequest`, `Value`); the lane's `DecisionService` import is dropped. The lane's `java.util.concurrent` imports are kept, with `ExecutorCompletionService` in place of `TimeoutException` (`S:39-46`). |
+| `S` fields and constructor | Round 2's and Round 3's parameters (`UpstreamClient`, the lifecycle-sync switch, the view and build budgets, the build pause), then the lane's two (`S:119-146`): `helix.decision.committee-minutes.read-parallelism` (8) and `helix.decision.committee-minutes.read-budget-seconds` (90). The lane's pool (daemon threads `committee-minutes-read-<n>`, 1..32) and its `@PreDestroy` shutdown are kept (`S:164-178`). **No `DecisionService` is injected:** Round 2 removed it for M2 (`votes()`'s read-only transaction held the one SQLite connection across the engine read), and the lane's code needed it only for `votes(ref)` on a decision with no engine gate, which the agenda build never adds (`NO_ENGINE_GATE`), and for the `CommitteeVoteView` record. |
+| `S` the render's Javadoc and body (two hunks) | Round 2's minutes content, gates and refusals, byte for byte, in three phases (`S:920-1047`). Phase 1, on the caller's thread: every database read (the attendance, the agenda, each item's decision row). Phase 2, on the pool: for each item still of record, ONE task reads the gate it was routed to and then that gate's history (`readItem`, `S:1067-1080`), Round 2's two reads in Round 2's order (a gate refused 4xx leaves the history unread, as before), with no transaction open and no database read on a pool thread. Phase 3, on the caller's thread: Round 2's round-of-record rule, the other-round votes, the earlier-vote count, every flag, `requireCastAt` and the NOT_STATED reasons, unchanged. |
+| `S` the wait (`awaitReads`, `S:1088-1125`) | The lane's budget and refusals, taken in COMPLETION order (`ExecutorCompletionService`) rather than agenda order, so an outage (5xx) on any item aborts at once (the lane's Javadoc promised that; its in-order wait could report a slower earlier item's timeout instead). A refusal (4xx) keeps its item NOT_STATED; an outage rethrows the upstream's own 502; the budget passed is 503 `MINUTES_READS_TIMED_OUT`; on any exit every unfinished read is cancelled. Nothing is written in any of these cases: the render runs before every write transaction. |
+| `E` the deals at the top of Part P (`E:916-921`) | Both: Round 2's gate-less application `gl` and the lane's two extra committee deals for Part S. |
+| `E` after P2 | Round 2 / 3's P2b, P2c, P8, P9 and P9b in full, then the lane's `_minutes_speed(...)` call (`E:1185-1187`), still before P3 (which takes the policy away from the private config store the meeting open reads). Part S boots its OWN private decision-service on a fresh store and an OS-assigned port from Part P's environment (all twelve `*_SERVICE_URL`s pinned, config the private config-service), only the workflow moved to the proxy. |
+| `u2-lane-f.md` §7 worst case | One bullet: Round 2's per-item numbers and the lane's "addressed", with the remaining DMS-write and 504 caveats. |
+| `u2-lane-f.md` §9 gateway line, then §10–§11 | The lane's wording (the minutes route change is optional now); Round 2's §10 and Round 3's §11 kept in full. |
+
+**Semantic choices.**
+- **The lane's one-read saving is kept only as "the gate is never read twice".** Round 2's minutes list every other
+  round's votes apart (NOT_IN_RECORDED_ROUND, VOTES_IN_OTHER_ROUNDS) and count the votes cast before routing, which
+  need the gate's history for EVERY item, decided or not; the lane's saving read an undecided item's gate only. So
+  every item makes two reads (gate once, history once); the lane's "one read per undecided item" is lost. Per item the
+  two reads stay sequential (Round 2's order and refusal semantics); the items run side by side.
+- **`MINUTES_READS_TIMED_OUT` is one sentence in Round 3's style** (`S:1099-1103`): "MINUTES_READS_TIMED_OUT: the
+  workflow engine did not answer the votes of <k> of the <n> agenda item(s) within the minutes' <s> s read budget, so
+  the minutes were not rendered (try again when the engine answers); nothing was recorded" — code and 503 unchanged.
+  The pool's two other refusals (an interrupted wait 503, an unexpected `Error` on a pool thread 502) end the same
+  way. Round 2's own refusals (`requireCastAt`'s 502, MINUTES_MOVED, MINUTES_INTEGRITY) are unchanged. The suite's
+  needle is the code (`code(st, b2, 503, "MINUTES_READS_TIMED_OUT")`), so no needle changed.
+- **Part S, adapted to the merged reads** (`E:1227-1363`): the proxy keeps every GET path; S1 expects exactly two GETs
+  per item, `…/approval-gates/APPROVAL` once and `…/APPROVAL/history` once, and a draft under half of the 16 s serial
+  time and no faster than one held read (about 4 s now, not 2 s); S2 also asserts the 503 came no earlier than the
+  budget. The budget is a `-D` on the boot (`E:1295`, Round 2's private-boot style) instead of `SPRING_APPLICATION_JSON`,
+  and the proxy forwards to Part P's pinned `WORKFLOW_SERVICE_URL` rather than reading the environment again.
+- The lane's mutation row (Part S booted with `read-parallelism: 1`) still holds on the merged code by arithmetic
+  (4 items x 2 reads x 2 s = 16 s, past the 6 s budget: 503, S1 fails), but was not re-run.
+- **ENG-03 / HA-DR.** The pool adds no outbound client: its threads call the existing `decision.workflow` client
+  (`HelixRestClients`, 5 s connect + 30 s read), so `check_http_client_timeouts.py` and the inventory are unchanged
+  and pass. The pool keeps no data between requests, so HA-DR §8 gains no row. No `application.yml` was edited.
+
+**Properties** (each read by `@Value` with its default; no shipped file sets them), beside Round 2 / 3's in §10.3:
+`helix.decision.committee-minutes.read-parallelism` (8; below 1 reads as 8, above 32 as 32) and
+`helix.decision.committee-minutes.read-budget-seconds` (90; below 1 reads as 90). §10.3's CLAUDE.md bullet now names
+the minutes' budget; its gateway paragraph and §10.4's "overall deadline" follow-up are marked as overtaken.
+
+**What compiled or ran (Round 3b).**
+- `nice -n 19 timeout 1800 flock <scratchpad>/mvn.lock mvn -B -q -o -Dmaven.compiler.release=21 -DskipTests -pl decision-service -am compile`: exit 0.
+- `python3 -m py_compile scripts/e2e_committee_meetings.py` (pycache outside the tree): OK; no `__pycache__` left in the tree.
+- `scripts/check_migration_parity.py`: OK; `scripts/check_http_client_timeouts.py`: OK; `scripts/gen_http_client_inventory.py --check`: up to date.
+- No conflict marker left in the tree; the merge's staged diff is these three files only.
+- NOT run: any e2e suite or service (the shared stack is in use by a regression), so Part S and the merged render are
+  compiled only; mutation proofs. The integrator commits the merge.

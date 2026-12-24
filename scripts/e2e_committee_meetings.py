@@ -31,7 +31,10 @@ MINUTES_INTEGRITY on a hand-altered stored version, the draft and the confirm ab
 workflow engine fails (a reboot of the private decision-service on a stub engine answering 503 after 2 s, whose delay
 also spends the meeting view's 1 s gate-read budget: every later item NOT_STATED "gate read skipped", F6), the agenda
 build's 1 s read budget spent on one slow gate read (the next candidate LEFT_OUT NOT_READ_IN_TIME, never read, nothing
-written; a rebuild reads it — Round 3), and config unreachable (502).
+written; a rebuild reads it — Round 3), and config unreachable (502). Part S boots its own private decision-service on a
+fresh store with a 6 s minutes read budget behind a proxy that holds each workflow answer: at 2 s the draft reads each
+item's gate and gate history exactly once, side by side (well under half the serial time); at 10 s it is 503
+MINUTES_READS_TIMED_OUT at the budget, still one minutes version.
 """
 import datetime
 import hashlib
@@ -916,6 +919,9 @@ def part_p(label):
     qlo, dl = deal("CmQuorumLo", 300_000_000)
     # A real application with no committee route: its engine has no stage 'NO_SUCH_STAGE' (GATE_NOT_READABLE).
     gl = K.make_deal(K.make_cp("CmGateless", "rm.user"), amount=300_000_000)
+    # Two more real committee deals for Part S (the minutes' reads side by side, within the read budget).
+    sp1, _ = deal("CmSpeedA", 300_000_000)
+    sp2, _ = deal("CmSpeedB", 300_000_000)
     if not (dh.get("committeeMode") and dl.get("committeeMode") and dh.get("committeeLabel") == label
             and dl.get("committeeLabel") == label):
         check("P0 the quorum deals routed to the meeting's committee", False, (dh, dl))
@@ -1179,6 +1185,10 @@ def part_p(label):
               and b.get("readBudget") == {"seconds": BUILD_BUDGET_S, "notRead": 0}, (st, b))
         engine.shutdown()
 
+        # Part S, on its own private decision-service (it reads the shared workflow through a slowed proxy); still
+        # before P3, which takes the policy away from the private config store the open reads.
+        _minutes_speed(label, denv, [qhi, qlo, sp1, sp2])
+
         def plant(sql, args=()):
             with sqlite3.connect(cdb, timeout=30) as db:
                 db.execute(sql, args)
@@ -1215,6 +1225,145 @@ def part_p(label):
                     p.wait(timeout=60)
                 except Exception:  # noqa: BLE001
                     p.kill()
+
+
+class _SlowWorkflow:
+    """A loopback proxy to the shared workflow-service that holds every answer for `delay` seconds and keeps the path
+    of every GET it was asked (`paths`; a list append is atomic under the interpreter lock, the handler threaded)."""
+
+    def __init__(self, upstream):
+        import http.server
+        self.delay = 0.0
+        self.paths = []
+        outer = self
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def _fwd(self):
+                n = int(self.headers.get("Content-Length") or 0)
+                body = self.rfile.read(n) if n else None
+                if self.command == "GET":
+                    outer.paths.append(self.path.split("?", 1)[0])
+                time.sleep(outer.delay)
+                req = urllib.request.Request(upstream + self.path, data=body, method=self.command)
+                for k, v in self.headers.items():
+                    if k.lower() not in ("host", "content-length", "connection"):
+                        req.add_header(k, v)
+                try:
+                    with urllib.request.urlopen(req, timeout=60) as r:
+                        st, data, ct = r.status, r.read(), r.headers.get("Content-Type", "application/json")
+                except urllib.error.HTTPError as e:
+                    st, data, ct = e.code, e.read(), e.headers.get("Content-Type", "application/json")
+                try:
+                    self.send_response(st)
+                    self.send_header("Content-Type", ct)
+                    self.send_header("Content-Length", str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(data)
+                except OSError:
+                    pass  # the caller gave up (the budget case): nothing to answer
+
+            do_GET = do_POST = do_PUT = _fwd
+
+        self.port = _free_port()
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", self.port), H)
+        self.server.daemon_threads = True
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+
+# Part S's private decision-service: the minutes' read budget, set on its boot only (no shipped configuration sets it).
+MINUTES_BUDGET_S = 6
+
+
+def _minutes_speed(label, denv, refs):
+    """S. The minutes' workflow reads run side by side, and a slow engine is refused within the read budget.
+
+    Its own private decision-service on a fresh store and an OS-assigned port, booted from Part P's environment (every
+    *_SERVICE_URL pinned, config the private config-service) with only the workflow moved to the slowed proxy."""
+    print("== S. minutes reads side by side, within the read budget, through a slowed workflow ==")
+    slow = _SlowWorkflow(denv["WORKFLOW_SERVICE_URL"])
+    stmp = tempfile.mkdtemp(prefix="cm-speed-")
+    sport = _free_port()
+    senv = dict(denv, SERVER_PORT=str(sport), HELIX_DATA_DIR=stmp, WORKFLOW_SERVICE_URL=f"http://127.0.0.1:{slow.port}")
+    sproc = None
+    try:
+        djar = os.path.join(ROOT, "decision-service", "target", "decision-service.jar")
+        sproc, up = _boot(djar, sport, senv, stmp, "decision-speed",
+                          jvm=(f"-Dhelix.decision.committee-minutes.read-budget-seconds={MINUTES_BUDGET_S}",))
+        check(f"S0 a private decision-service came up behind a slowed workflow (read budget {MINUTES_BUDGET_S} s)", up)
+        if not up:
+            return
+        D = f"http://127.0.0.1:{sport}"
+        st, m = _pcall(D, "POST", "/api/committee-meetings", {"committeeLabel": label, "meetingDate": next_date(), "chair": CHAIR})
+        if not check("S0 a meeting opened on the private store", st == 200, (st, m)):
+            return
+        mid = m["id"]
+        now = int(time.time() * 1000)
+        with sqlite3.connect(os.path.join(stmp, "decision.db"), timeout=30) as db:
+            for ref in refs:
+                db.execute("INSERT INTO credit_decisions (amount, application_reference, below_hurdle, committee_label,"
+                           " committee_mode, counterparty_name, created_at, quorum_required, raroc, rating_escalated,"
+                           " require_coi_attestation, required_authority, routed_by, status, approval_gate_stage_key)"
+                           " VALUES (300000000, ?, 0, ?, 1, 'Planted', ?, 2, 0.15, 0, 0, 'CREDIT_COMMITTEE', 'credit.ops',"
+                           " 'PENDING_APPROVAL', 'APPROVAL')", (ref, label, now))
+        st, b = _pcall(D, "POST", f"/api/committee-meetings/{mid}/agenda/build", {"references": refs})
+        added = [r for r, xs in answers_by_ref(b).items() if xs and xs[0].get("outcome") == "ADDED"]
+        if not check(f"S0 all {len(refs)} planted items are on the agenda", sorted(added) == sorted(refs), (st, b)):
+            return
+        for who in (SEC, CHAIR):
+            _pcall(D, "PUT", f"/api/committee-meetings/{mid}/attendance", {"attendee": who, "status": "PRESENT"})
+        for step in ("start", "end"):
+            st, b = _pcall(D, "POST", f"/api/committee-meetings/{mid}/{step}")
+            if not check(f"S0 the private meeting {step}s", st == 200, (st, b)):
+                return
+
+        # Every engine answer held 2 s. Each item makes two engine reads, one after the other (its gate, then the
+        # gate's history: the round of record and every other round's votes, Round 2), so one after the other these
+        # items take at least len(refs) x 2 reads x 2 s; side by side the whole draft is one item's two reads: about
+        # 4 s. (The lane's one-read saving for an undecided item is not kept: Round 2's minutes need the history of
+        # every item, decided or not. The gate is still read once per item, never twice.)
+        slow.delay = 2.0
+        del slow.paths[:]
+        t0 = time.monotonic()
+        st, b = _pcall(D, "POST", f"/api/committee-meetings/{mid}/minutes/draft")
+        took = time.monotonic() - t0
+        serial = len(refs) * 2 * slow.delay
+        check(f"S1 the draft over {len(refs)} items with every engine read held 2 s answers 200 in {took:.1f} s,"
+              f" under half of the {serial:.0f} s the reads take one after the other (and at least one held read)",
+              st == 200 and 2 * slow.delay <= took < serial / 2, (st, round(took, 1), b if st != 200 else None))
+        asked = list(slow.paths)
+        per_ref = {r: (sum(x.endswith(f"/instances/{r}/approval-gates/APPROVAL") for x in asked),
+                       sum(x.endswith(f"/instances/{r}/approval-gates/APPROVAL/history") for x in asked)) for r in refs}
+        check(f"S1 two engine reads per item, its gate once and its history once, no second read of the same gate"
+              f" ({len(asked)} for {len(refs)} items)",
+              len(asked) == 2 * len(refs) and all(v == (1, 1) for v in per_ref.values()), (asked, per_ref))
+
+        # Every engine answer held 10 s, beyond the budget: refused 503 at the budget, nothing written.
+        slow.delay = 10.0
+        t0 = time.monotonic()
+        st, b2 = _pcall(D, "POST", f"/api/committee-meetings/{mid}/minutes/draft")
+        took = time.monotonic() - t0
+        check(f"S2 an engine slower than the read budget: 503 MINUTES_READS_TIMED_OUT in {took:.1f} s (budget"
+              f" {MINUTES_BUDGET_S} s, every read held 10 s)",
+              code(st, b2, 503, "MINUTES_READS_TIMED_OUT") and MINUTES_BUDGET_S <= took < 9.5, (st, round(took, 1), b2))
+        slow.delay = 0.0
+        _, v = _pcall(D, "GET", f"/api/committee-meetings/{mid}")
+        check("S2 the refused draft wrote nothing (still one minutes version, a DRAFT)",
+              isinstance(v, dict) and [x["version"] for x in v.get("minutes", [])] == [1], (v or {}).get("minutes"))
+    finally:
+        if sproc is not None and sproc.poll() is None:
+            sproc.terminate()
+            try:
+                sproc.wait(timeout=60)
+            except Exception:  # noqa: BLE001
+                sproc.kill()
+        slow.close()
 
 
 # ====================================================================================================== main

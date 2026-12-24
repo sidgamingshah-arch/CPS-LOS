@@ -36,6 +36,14 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorCompletionService;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Week U2 (lane f): committee meetings — a secretary opens a meeting and names a chair, builds its agenda from
@@ -108,6 +116,17 @@ public class CommitteeMeetingService {
      * between its pre-reads and its write transaction, so a suite can route (plant) a decision inside that window.
      */
     private final long buildTestPauseMs;
+    /**
+     * The minutes' engine reads (each agenda item's gate, then its history) run side by side on this bounded pool
+     * ({@code helix.decision.committee-minutes.read-parallelism}, default 8, at most 32), never inside a transaction:
+     * the pool's threads make HTTP reads only, through the {@code decision.workflow} client and its bounds.
+     */
+    private final ExecutorService minutesReads;
+    /**
+     * The whole render's budget for those reads ({@code helix.decision.committee-minutes.read-budget-seconds}, default
+     * 90): past it the draft / confirm is refused 503 {@code MINUTES_READS_TIMED_OUT} and nothing is recorded.
+     */
+    private final long minutesReadBudgetMillis;
 
     public CommitteeMeetingService(CommitteeMeetingRepository meetings, CommitteeMeetingItemRepository items,
                                    CommitteeMeetingAttendanceRepository attendance, CommitteeMinutesRepository minutes,
@@ -121,7 +140,10 @@ public class CommitteeMeetingService {
                                    @Value("${helix.decision.committee-meeting.build-read-budget-seconds:20}")
                                    long buildReadBudgetSeconds,
                                    @Value("${helix.decision.committee-meeting.build-test-pause-ms:0}")
-                                   long buildTestPauseMs) {
+                                   long buildTestPauseMs,
+                                   @Value("${helix.decision.committee-minutes.read-parallelism:8}") int readParallelism,
+                                   @Value("${helix.decision.committee-minutes.read-budget-seconds:90}")
+                                   long readBudgetSeconds) {
         this.meetings = meetings;
         this.items = items;
         this.attendance = attendance;
@@ -139,6 +161,20 @@ public class CommitteeMeetingService {
         this.viewGateBudgetSeconds = viewGateBudgetSeconds > 0 ? viewGateBudgetSeconds : 20;
         this.buildReadBudgetSeconds = buildReadBudgetSeconds > 0 ? buildReadBudgetSeconds : 20;
         this.buildTestPauseMs = Math.max(0, buildTestPauseMs);
+        int threads = readParallelism < 1 ? 8 : Math.min(readParallelism, 32);
+        AtomicInteger n = new AtomicInteger();
+        ThreadFactory tf = r -> {
+            Thread th = new Thread(r, "committee-minutes-read-" + n.incrementAndGet());
+            th.setDaemon(true);
+            return th;
+        };
+        this.minutesReads = Executors.newFixedThreadPool(threads, tf);
+        this.minutesReadBudgetMillis = TimeUnit.SECONDS.toMillis(readBudgetSeconds < 1 ? 90 : readBudgetSeconds);
+    }
+
+    @jakarta.annotation.PreDestroy
+    void shutdownMinutesReads() {
+        minutesReads.shutdownNow();
     }
 
     // ------------------------------------------------------------------------------------------------ open / cancel
@@ -882,13 +918,17 @@ public class CommitteeMeetingService {
     }
 
     /**
-     * Render the minutes from the reads of record. Each item reads its decision row (a short repository read), then
-     * the engine's gate and append-only history with NO transaction open (M2: never through
+     * Render the minutes from the reads of record. Phase 1, on the caller's thread: every database read — the
+     * attendance, the agenda and each item's decision row (short repository reads). Phase 2: each item still of
+     * record reads the engine's gate and its append-only history ({@link #readItem}) as one task on the bounded
+     * {@link #minutesReads} pool, the items side by side, with NO transaction open (M2: never through
      * {@code DecisionService.votes}, whose read-only transaction holds the one SQLite connection across the engine's
-     * HTTP read). The votes are the decision's ROUND OF RECORD — {@code votes()}'s rule: its deciding round when it was
-     * decided by one, else the gate's current round — and the minutes say which (F2); every other vote of the decision
-     * is listed apart, flagged {@code NOT_IN_RECORDED_ROUND}. A superseded decision, a refused read (4xx) or a deciding
-     * round the engine no longer holds makes the item NOT_STATED with its reason; an outage (502) aborts with nothing
+     * HTTP read), all within one budget for the whole render ({@link #awaitReads}: past it 503
+     * {@code MINUTES_READS_TIMED_OUT}). Phase 3, on the caller's thread: the minutes. The votes are the decision's
+     * ROUND OF RECORD — {@code votes()}'s rule: its deciding round when it was decided by one, else the gate's current
+     * round — and the minutes say which (F2); every other vote of the decision is listed apart, flagged
+     * {@code NOT_IN_RECORDED_ROUND}. A superseded decision, a refused read (4xx) or a deciding round the engine no
+     * longer holds makes the item NOT_STATED with its reason; an outage (5xx) or the budget passed aborts with nothing
      * written.
      */
     CommitteeMinutesRenderer.Rendered render(CommitteeMeeting m) {
@@ -910,8 +950,23 @@ public class CommitteeMeetingService {
         Instant end = m.getEndedAt();
         List<CommitteeMinutesRenderer.Item> out = new ArrayList<>();
         List<CommitteeMinutesRenderer.Removed> removed = new ArrayList<>();
+        // Phase 1 (this thread): the agenda and each item's decision row; one engine-read task per item of record.
+        List<CommitteeMeetingItem> agenda = items.findByMeetingIdOrderByIdAsc(m.getId());
+        Map<Long, CreditDecision> latestOf = new HashMap<>();
+        Map<Long, ReadTask> tasks = new LinkedHashMap<>();
+        for (CommitteeMeetingItem it : agenda) {
+            if (!ON_AGENDA.equals(it.getStatus())) continue;
+            CreditDecision latest = decisions.findFirstByApplicationReferenceOrderByCreatedAtDesc(
+                    it.getApplicationReference()).orElse(null);
+            latestOf.put(it.getId(), latest);
+            if (supersededReason(it, latest) != null) continue;   // the gate is never read for a superseded item
+            tasks.put(it.getId(), new ReadTask(it.getId(), it.getApplicationReference(), it.getApprovalGateStageKey()));
+        }
+        // Phase 2 (the pool): the engine reads, side by side, within the render's budget.
+        Map<Long, ItemReads> readOf = awaitReads(tasks);
+        // Phase 3 (this thread): the minutes, from what was read.
         int ordinal = 0;
-        for (CommitteeMeetingItem it : items.findByMeetingIdOrderByIdAsc(m.getId())) {
+        for (CommitteeMeetingItem it : agenda) {
             if (!ON_AGENDA.equals(it.getStatus())) {
                 removed.add(new CommitteeMinutesRenderer.Removed(it.getApplicationReference(), it.getDecisionId(),
                         it.getRemovedBy(), it.getRemovedReason()));
@@ -919,23 +974,20 @@ public class CommitteeMeetingService {
             }
             ordinal++;
             String ref = it.getApplicationReference();
-            CreditDecision latest = decisions.findFirstByApplicationReferenceOrderByCreatedAtDesc(ref).orElse(null);
+            CreditDecision latest = latestOf.get(it.getId());
             String superseded = supersededReason(it, latest);
             if (superseded != null) {
                 out.add(notStatedItem(ordinal, it, eligibility(att, voteRoles, m, it, null), superseded));
                 continue;
             }
-            ApprovalGateClient.GateView gate;
-            List<ApprovalGateClient.ApprovalDto> history;
-            try {
-                gate = gates.gate(ref, it.getApprovalGateStageKey());
-                history = gates.history(ref, it.getApprovalGateStageKey());
-            } catch (ApiException e) {
-                if (e.getStatus() == HttpStatus.BAD_GATEWAY || e.getStatus().is5xxServerError()) throw e;
+            ItemReads read = readOf.get(it.getId());
+            if (read.refused() != null) {
                 out.add(notStatedItem(ordinal, it, eligibility(att, voteRoles, m, it, null),
-                        "the votes could not be read: " + e.getMessage()));
+                        "the votes could not be read: " + read.refused().getMessage()));
                 continue;
             }
+            ApprovalGateClient.GateView gate = read.gate();
+            List<ApprovalGateClient.ApprovalDto> history = read.history();
             Eligibility elig = eligibility(att, voteRoles, m, it, gate.excludedActor());
             // The round of record: votes()'s own rule (DecisionService.roundOf), read here without a transaction.
             Long deciding = latest.getDecidingEntryStamp();
@@ -992,6 +1044,84 @@ public class CommitteeMeetingService {
                 m.getMeetingDate(), m.getSecretary(), m.getChair(), start == null ? null : start.toString(),
                 end == null ? null : end.toString(), m.getPolicyRecordId(), m.getPolicyVersion(), m.getMaxAgendaItems(),
                 reassigned, attendees, out, removed));
+    }
+
+    /** One agenda item's engine reads to make: its application reference and the gate stage it was routed to. */
+    private record ReadTask(Long itemId, String reference, String stageKey) {
+    }
+
+    /**
+     * What one item's engine reads answered: its gate and its gate's history, or the refusal (4xx) that makes the item
+     * NOT_STATED; {@code outage} carries any other failure, which aborts the render.
+     */
+    private record ItemReads(Long itemId, ApprovalGateClient.GateView gate, List<ApprovalGateClient.ApprovalDto> history,
+                             ApiException refused, RuntimeException outage) {
+    }
+
+    /**
+     * One item's engine reads, on a pool thread with no transaction open and no database read: the gate it was routed
+     * to, then that gate's append-only history — the two reads Round 2's render makes per item, in its order (a gate
+     * read refused 4xx leaves the history unread, as before). The gate is read ONCE: the current round's votes come
+     * from that same answer. Never throws: what failed is carried back to the caller's thread.
+     */
+    private ItemReads readItem(ReadTask t) {
+        try {
+            ApprovalGateClient.GateView gate = gates.gate(t.reference(), t.stageKey());
+            List<ApprovalGateClient.ApprovalDto> history = gates.history(t.reference(), t.stageKey());
+            return new ItemReads(t.itemId(), gate, history, null, null);
+        } catch (ApiException e) {
+            if (e.getStatus() == HttpStatus.BAD_GATEWAY || e.getStatus().is5xxServerError()) {
+                return new ItemReads(t.itemId(), null, null, null, e);
+            }
+            return new ItemReads(t.itemId(), null, null, e, null);
+        } catch (RuntimeException e) {
+            return new ItemReads(t.itemId(), null, null, null, e);
+        }
+    }
+
+    /**
+     * Run every item's reads on the pool and take their answers as they complete, within the render's one budget. A
+     * refusal (4xx) is kept for its item (its section reads NOT_STATED); an outage (5xx) aborts at once, whichever item
+     * it is, the other reads cancelled; the budget passed is 503 {@code MINUTES_READS_TIMED_OUT}. Either way nothing is
+     * written (the render runs before any write transaction).
+     */
+    private Map<Long, ItemReads> awaitReads(Map<Long, ReadTask> tasks) {
+        Map<Long, ItemReads> out = new HashMap<>();
+        if (tasks.isEmpty()) return out;
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(minutesReadBudgetMillis);
+        ExecutorCompletionService<ItemReads> done = new ExecutorCompletionService<>(minutesReads);
+        List<Future<ItemReads>> running = new ArrayList<>();
+        try {
+            for (ReadTask t : tasks.values()) running.add(done.submit(() -> readItem(t)));
+            while (out.size() < tasks.size()) {
+                Future<ItemReads> f = done.poll(Math.max(0, deadline - System.nanoTime()), TimeUnit.NANOSECONDS);
+                if (f == null) {
+                    throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "MINUTES_READS_TIMED_OUT: the workflow"
+                            + " engine did not answer the votes of " + (tasks.size() - out.size()) + " of the "
+                            + tasks.size() + " agenda item(s) within the minutes' "
+                            + TimeUnit.MILLISECONDS.toSeconds(minutesReadBudgetMillis) + " s read budget, so the"
+                            + " minutes were not rendered (try again when the engine answers); nothing was recorded");
+                }
+                ItemReads r;
+                try {
+                    r = f.get();
+                } catch (ExecutionException ex) {
+                    // readItem carries every RuntimeException back, so only an Error reaches here.
+                    LOG.warn("committee minutes: an engine read failed unexpectedly", ex.getCause());
+                    throw new ApiException(HttpStatus.BAD_GATEWAY, "The committee's votes could not be read: an"
+                            + " unexpected failure while reading the workflow engine; nothing was recorded");
+                }
+                if (r.outage() != null) throw r.outage();
+                out.put(r.itemId(), r);
+            }
+            return out;
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "The minutes were interrupted while reading the"
+                    + " committee's votes; nothing was recorded");
+        } finally {
+            for (Future<ItemReads> f : running) if (!f.isDone()) f.cancel(true);
+        }
     }
 
     /**
