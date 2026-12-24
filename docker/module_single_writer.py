@@ -140,9 +140,11 @@ def last_epoch(path):
             ok = isinstance(rec, dict) and rec.get("contract") == HISTORY_CONTRACT and isinstance(rec.get("epoch"), int)
         except (ValueError, UnicodeDecodeError):
             ok = False
-        if ok and not last:
+        if ok:
+            # A last line with no newline is flagged torn even when it parses; its epoch still counts, so an epoch
+            # is never handed out twice.
             epoch = max(epoch, rec["epoch"])
-        elif last:
+        if last:
             torn = True
     return epoch, torn, raw
 
@@ -163,6 +165,13 @@ def append_history(store, rec, raw):
         os.fsync(dfd)
     finally:
         os.close(dfd)
+
+
+def history_unusable(store, e, fd):
+    print(f"MODULE_STORE_HISTORY_UNWRITABLE: the history {os.path.join(store, HISTORY_NAME)} could not be read or "
+          f"written: {e.strerror} (errno {e.errno}); the module was not started", file=sys.stderr, flush=True)
+    os.close(fd)
+    return EX_OSERR
 
 
 def standby(a, cmd):
@@ -224,14 +233,20 @@ def standby(a, cmd):
     os.ftruncate(fd, 0)
     os.lseek(fd, 0, os.SEEK_SET)
     os.write(fd, f"{me}\n".encode())
-    epoch, torn, raw = last_epoch(os.path.join(store, HISTORY_NAME))
+    try:
+        epoch, torn, raw = last_epoch(os.path.join(store, HISTORY_NAME))
+    except OSError as e:
+        return history_unusable(store, e, fd)
     rec = {"contract": HISTORY_CONTRACT, "epoch": epoch + 1,
            "acquiredAt": datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z"),
            "host": socket.gethostname(), "pid": me, "waitedSeconds": round(waited, 3), "takeover": takeover,
            "previousPid": previous_pid, "settleSeconds": settle if takeover else 0.0}
     if torn:
         rec["tornPrevious"] = True
-    append_history(store, rec, raw)
+    try:
+        append_history(store, rec, raw)
+    except OSError as e:
+        return history_unusable(store, e, fd)
     print(f"module_single_writer: holds {a.store} (epoch {epoch + 1}"
           f"{', took over from ' + str(previous_pid) if takeover and previous_pid else ''})", file=sys.stderr,
           flush=True)

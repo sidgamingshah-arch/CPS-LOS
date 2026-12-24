@@ -36,6 +36,8 @@ import http.client
 import http.server
 import json
 import os
+import re
+import signal
 import socket
 import socketserver
 import sys
@@ -50,6 +52,10 @@ HOP_BY_HOP = {"connection", "keep-alive", "proxy-authenticate", "proxy-authoriza
               "transfer-encoding", "upgrade", "expect"}
 FORWARDING = {"forwarded", "x-real-ip"}
 CHUNK = 64 * 1024
+DRAIN_LIMIT = 1 << 20      # a refused request's body is read at most this far, for at most DRAIN_SECONDS
+DRAIN_SECONDS = 2.0
+DIGITS = re.compile(rb"[0-9]{1,18}")
+HEX = re.compile(rb"[0-9A-Fa-f]{1,15}")
 
 
 class ClientGone(Exception):
@@ -85,6 +91,7 @@ class Front:
         self.lock = threading.Lock()
         self.active = 0
         self.health_json = a.health_json
+        self.round_at = None          # monotonic time of the last completed health round
 
     # ------------------------------------------------------------------ health
     def probe_one(self, b):
@@ -113,8 +120,12 @@ class Front:
                    for b in self.backends]
         for t in threads:
             t.start()
+        # One deadline for the whole round: a backend that dribbles bytes or a name lookup that hangs counts as a
+        # failed probe, and the round still completes (the probe thread is a daemon and is abandoned).
+        deadline = time.monotonic() + self.a.connect_timeout + max(self.a.interval, 1.0) + 2.0
         for t in threads:
-            t.join()
+            t.join(max(0.0, deadline - time.monotonic()))
+        results = dict(results)
         with self.lock:
             for b in self.backends:
                 ok = results.get(b.url, False)
@@ -132,10 +143,12 @@ class Front:
                 if cur is not None and cur.healthy:
                     new_sel = cur
                 else:
-                    new_sel = next((b for b in self.backends if b.healthy), None)
+                    new_sel = (next((b for b in self.backends if b.healthy and b.latest), None)
+                               or next((b for b in self.backends if b.healthy), None))
                 new_state = "SERVING" if new_sel is not None else "NONE"
             changed = new_state != self.state or new_sel is not self.selected
             self.state, self.selected = new_state, new_sel
+            self.round_at = time.monotonic()
             if changed:
                 self.since = now_iso()
             snapshot = self.status_doc()
@@ -186,7 +199,8 @@ class Front:
                               f"Two instances of {self.module} answer at once, so they are not sharing one store "
                               "under one lock; nothing is forwarded until one of them stops.", {})
             b = self.selected
-            if b is None or not b.healthy:
+            stale = self.round_at is None or time.monotonic() - self.round_at > max(10.0, 5 * self.a.interval)
+            if b is None or not b.healthy or stale:
                 return None, (503, "MODULE_UNAVAILABLE",
                               f"No instance of {self.module} is serving its store right now; retry shortly.",
                               {"Retry-After": "5"})
@@ -223,15 +237,39 @@ class Handler(http.server.BaseHTTPRequestHandler):
             pass
 
     def body_reader(self):
-        """A generator over the request body as it arrives, or None when there is none."""
-        te = ",".join(self.headers.get_all("Transfer-Encoding") or []).lower()
-        if "chunked" in te:
+        """A generator over the request body as it arrives, or None when there is none.
+
+        The framing is read strictly, so that the front and the instance can never disagree on where the request ends:
+        a header value carrying a line break (an obs-fold), more than one Content-Length, a Content-Length that is not
+        plain digits, a Transfer-Encoding other than exactly "chunked", or a chunk size that is not plain hex is a
+        ValueError (400 MODULE_FRONT_BAD_REQUEST), never forwarded."""
+        for _k, v in self.headers.items():
+            if "\r" in v or "\n" in v:
+                raise ValueError("a folded header value")
+        tes = self.headers.get_all("Transfer-Encoding") or []
+        cls = self.headers.get_all("Content-Length") or []
+        if len(cls) > 1:
+            raise ValueError("more than one Content-Length")
+        if tes and [t.strip().lower() for t in ",".join(tes).split(",")] != ["chunked"]:
+            raise ValueError("a Transfer-Encoding other than chunked")
+        if tes:
+            def size_of(line):
+                if not line:
+                    raise ClientGone()
+                raw = line.split(b";", 1)[0].strip()
+                if not HEX.fullmatch(raw):
+                    raise ValueError("a chunk size that is not plain hex")
+                return int(raw, 16)
+            # The first chunk size is read before anything is sent to the instance, so a malformed first chunk never
+            # opens an upstream request. A later malformed chunk ends the upstream body unterminated (the front
+            # re-chunks, so the instance sees an incomplete body, never a second request).
+            first = size_of(self.rfile.readline(65537))
+
             def chunks():
+                pending = first
                 while True:
-                    line = self.rfile.readline(65537)
-                    if not line:
-                        raise ClientGone()
-                    size = int(line.split(b";", 1)[0].strip() or b"0", 16)
+                    size = pending if pending is not None else size_of(self.rfile.readline(65537))
+                    pending = None
                     if size == 0:
                         while True:     # trailers, then the blank line
                             t = self.rfile.readline(65537)
@@ -246,9 +284,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
                         yield part
                     self.rfile.readline(3)
             return "chunked", chunks()
-        cl = self.headers.get("Content-Length")
-        if cl is not None:
-            n = int(cl)
+        if cls:
+            if not DIGITS.fullmatch(cls[0].strip().encode("latin-1", "replace")):
+                raise ValueError("a Content-Length that is not plain digits")
+            n = int(cls[0].strip())
 
             def fixed():
                 left = n
@@ -262,11 +301,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
         return None, None
 
     def drain(self):
+        """Read a refused request's body so the client sees the answer rather than a reset, but bounded (DRAIN_LIMIT
+        bytes, DRAIN_SECONDS): a slow or endless body never holds the thread. The connection is closed after it."""
         try:
+            self.connection.settimeout(DRAIN_SECONDS)
             _, it = self.body_reader()
             if it is not None:
-                for _ in it:
-                    pass
+                got = 0
+                for part in it:
+                    got += len(part)
+                    if got >= DRAIN_LIMIT:
+                        break
         except (OSError, ValueError, ClientGone):
             pass
 
@@ -301,6 +346,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             conn_tokens.update(t.strip().lower() for t in v.split(",") if t.strip())
         try:
             framing, body = self.body_reader()
+        except ClientGone:
+            self.close_connection = True
+            return
         except ValueError:
             return self.refuse(400, "MODULE_FRONT_BAD_REQUEST",
                                f"The request to {f.module} has a malformed body framing; it was not forwarded.")
@@ -323,7 +371,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 up.putrequest(self.command, self.path, skip_host=True, skip_accept_encoding=True)
                 for k, v in self.headers.items():
                     lk = k.lower()
-                    if lk in HOP_BY_HOP or lk in conn_tokens or lk in FORWARDING or lk.startswith("x-forwarded-"):
+                    lk2 = lk.replace("_", "-")
+                    if (lk in HOP_BY_HOP or lk in conn_tokens or lk2 in FORWARDING or lk2.startswith("x-forwarded-")):
                         continue
                     if framing == "chunked" and lk == "content-length":
                         continue
@@ -518,6 +567,11 @@ def main(argv=None):
     threading.Thread(target=front.health_loop, daemon=True).start()
     print(f"module_front: {a.module} on {a.listen}, backends {', '.join(b.url for b in backends)}", file=sys.stderr,
           flush=True)
+    def stop(_signum, _frame):
+        # PID 1 in a container ignores SIGTERM without a handler; stop serving and exit at once.
+        threading.Thread(target=srv.shutdown, daemon=True).start()
+
+    signal.signal(signal.SIGTERM, stop)
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

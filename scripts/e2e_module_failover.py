@@ -425,6 +425,7 @@ def section_front():
         sent = {"X-Actor": "drill.person", "X-CPS-Roles": "analyst", "Authorization": "Bearer drill-token",
                 "X-Keep": "kept value", "Forwarded": "for=10.9.9.9", "X-Forwarded-For": "10.9.9.9",
                 "X-Forwarded-Proto": "https", "X-Forwarded-Host": "evil", "X-Real-IP": "10.9.9.9",
+                "X_Forwarded_For": "10.9.9.9", "X_Real_IP": "10.9.9.9",
                 "Connection": "keep-alive, X-Hop", "X-Hop": "hop", "Keep-Alive": "timeout=5", "TE": "trailers"}
         s, _, raw, rh = http_call(fr.port, "POST", "/echo?x=1", b"hello", sent, host="autoscoring:8093")
         got = a.user_requests("/echo")
@@ -436,7 +437,7 @@ def section_front():
         check(all(hdrs.get(k.lower()) == sent[k] for k in ("X-Actor", "X-CPS-Roles", "Authorization", "X-Keep")),
               "X-Actor, X-CPS-Roles, Authorization and an ordinary header verbatim", hdrs)
         stripped = ("forwarded", "x-forwarded-for", "x-forwarded-proto", "x-forwarded-host", "x-real-ip", "x-hop",
-                    "keep-alive", "te")
+                    "keep-alive", "te", "x_forwarded_for", "x_real_ip")
         check(not any(k in hdrs for k in stripped), "Forwarded, X-Forwarded-*, X-Real-IP, the Connection-listed and "
               "the hop-by-hop headers are stripped", [k for k in stripped if k in hdrs])
         check(not any(k.startswith("x-forwarded") or k in ("via", "forwarded") for k in hdrs),
@@ -449,10 +450,13 @@ def section_front():
         cookies = [v for k, v in r.getheaders() if k.lower() == "set-cookie"]
         check(cookies == ["a=1", "b=2"], f"a repeated response header keeps both values in order ({cookies})")
         print("-- 1e. keep-alive: a second request on the same client connection")
+        sock1 = c.sock.getsockname()[1] if c.sock is not None else None    # None: the front closed it
         c.request("GET", "/api/second")
         r2 = c.getresponse()
         r2.read()
-        check(r2.status == 200 and a.user_requests("/api/second"), f"answered on the same connection ({r2.status})")
+        sock2 = c.sock.getsockname()[1] if c.sock is not None else None
+        check(r2.status == 200 and a.user_requests("/api/second") and sock1 is not None and sock1 == sock2,
+              f"answered on the same connection: the same client socket both times ({r2.status}, {sock1}, {sock2})")
         c.close()
 
         print("-- 1f. a 5 MB body, both framings, sha256-identical")
@@ -498,6 +502,49 @@ def section_front():
         s, doc, _, _ = http_call(fr.port, "GET", "/ws", headers={"Upgrade": "websocket", "Connection": "Upgrade"})
         check(s == 501 and (doc or {}).get("code") == "MODULE_FRONT_UPGRADE_NOT_SUPPORTED"
               and len(a.user_requests()) == n0, f"501 MODULE_FRONT_UPGRADE_NOT_SUPPORTED, nothing forwarded ({s})")
+
+        print("-- 1i2. framing is read strictly: an ambiguous request is 400, never forwarded")
+
+        def raw_call(head, body=b"", wait=10):
+            sk = socket.create_connection(("127.0.0.1", fr.port), timeout=wait)
+            t0 = time.time()
+            try:
+                sk.sendall(head + body)
+                got = b""
+                while b"\r\n\r\n" not in got:
+                    part = sk.recv(65536)
+                    if not part:
+                        break
+                    got += part
+                return got.split(b"\r\n", 1)[0], got, time.time() - t0
+            finally:
+                sk.close()
+        for why, head, body in (
+                ("two Content-Length headers", b"POST /smuggle HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\n"
+                 b"Content-Length: 50\r\n\r\n", b"hello"),
+                ("a signed Content-Length", b"POST /smuggle HTTP/1.1\r\nHost: x\r\nContent-Length: +5\r\n\r\n",
+                 b"hello"),
+                ("an underscored Content-Length", b"POST /smuggle HTTP/1.1\r\nHost: x\r\nContent-Length: 1_0\r\n\r\n",
+                 b"helloworld"),
+                ("a Transfer-Encoding other than chunked", b"POST /smuggle HTTP/1.1\r\nHost: x\r\n"
+                 b"Transfer-Encoding: gzip, chunked\r\n\r\n", b"5\r\nhello\r\n0\r\n\r\n"),
+                ("a negative chunk size", b"POST /smuggle HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n",
+                 b"-5\r\nhello\r\n0\r\n\r\n"),
+                ("a 0x chunk size", b"POST /smuggle HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n",
+                 b"0x5\r\nhello\r\n0\r\n\r\n"),
+                ("a folded header value", b"POST /smuggle HTTP/1.1\r\nHost: x\r\nX-Actor: drill.person\r\n"
+                 b" X-CPS-Roles: admin\r\nContent-Length: 0\r\n\r\n", b"")):
+            n0 = len(a.user_requests("/smuggle"))
+            line, got, _ = raw_call(head, body)
+            time.sleep(0.2)
+            check(b" 400 " in line + b" " and b"MODULE_FRONT_BAD_REQUEST" in got
+                  and len(a.user_requests("/smuggle")) == n0,
+                  f"{why}: 400 MODULE_FRONT_BAD_REQUEST, nothing reaches the stub ({line!r})", got[:300])
+        line, got, took = raw_call(b"GET /ws HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                                   b"Content-Length: 100000000\r\n\r\n", b"x" * 10)
+        check(b" 501 " in line + b" " and took < 4.0,
+              f"a refused request whose body never arrives is answered within the bounded drain ({line!r}, "
+              f"{took:.2f} s)")
 
         print("-- 1j. two answering at once: 503 MODULE_TWO_INSTANCES_SERVING, nothing forwarded")
         b.health_ok = True
@@ -680,14 +727,15 @@ def section_guard():
           and h[0]["contract"] == "helix.single-writer-history/1",
           "history epoch 1, takeover false, A's pid, no previous holder, no settle", h)
     check(time.time() - t0 < 2.5, f"a first start does not settle ({time.time() - t0:.2f} s < the 3 s settle)")
-    check(state_of(stA) == ["ACTIVE", str(A.pid), "1"], "the stale ACTIVE of a dead pid was overwritten",
-          state_of(stA))
+    check(state_of(stA) == ["ACTIVE", str(A.pid), "1"], "A's state names A, never the stale pid", state_of(stA))
     check(open(os.path.join(store, ".helix-single-writer.lock")).read() == f"{A.pid}\n",
           "the lock file still holds only 'pid\\n'")
     mkB = os.path.join(TMP, "g-b-ran")
+    open(stB, "w").write(f"ACTIVE {live.pid} 4\n")      # a stale ACTIVE again, now while the lock is held by A
     B = spawn(guard_argv(store, f"touch {mkB}; {sleeper}", wait=1.0), guard_env(state=stB, settle=1.5),
               log=os.path.join(TMP, "g-b.log"))
-    check(wait_until(lambda: state_of(stB) == ["STANDBY", str(B.pid)], 5), "B writes STANDBY <pid> at start",
+    check(wait_until(lambda: state_of(stB) == ["STANDBY", str(B.pid)], 5), "B overwrites the stale ACTIVE with STANDBY <pid> "
+          "before it holds the lock (A still holds it)",
           state_of(stB))
     time.sleep(3.3)
     check(B.poll() is None and not os.path.exists(mkB), "B still waits at 3x its 1 s --wait-seconds, command not "
@@ -762,14 +810,40 @@ def section_guard():
     kill_group(D)
     D.wait(timeout=10)
 
+    print("-- 2g2. a last line that parses but has no newline is flagged torn and its epoch still counts")
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("guard_under_test", GUARD)
+    gm = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(gm)
+    hp = os.path.join(TMP, "g-parseable-torn.history")
+    with open(hp, "w") as fh:
+        fh.write('{"contract":"helix.single-writer-history/1","epoch":6}\n'
+                 '{"contract":"helix.single-writer-history/1","epoch":7}')
+    ep, torn, _ = gm.last_epoch(hp)
+    check(ep == 7 and torn is True, f"epoch 7 is kept (the next is 8, never 7 twice) and the line is torn ({ep}, {torn})")
+
+    print("-- 2g3. a history that cannot be read or written exits 71 MODULE_STORE_HISTORY_UNWRITABLE, command not run")
+    hs = os.path.join(TMP, "g-store-histdir")
+    os.makedirs(os.path.join(hs, ".helix-single-writer.history"))      # a directory where the history file goes
+    mk3 = os.path.join(TMP, "g-histdir-ran")
+    p = subprocess.run(guard_argv(hs, f"touch {mk3}"), env=guard_env(state=os.path.join(TMP, "g-histdir.state")),
+                       capture_output=True, text=True, timeout=30)
+    check(p.returncode == 71 and "MODULE_STORE_HISTORY_UNWRITABLE" in p.stderr and "Traceback" not in p.stderr
+          and not os.path.exists(mk3), f"exit 71 with one stable line, never a traceback, never runs ({p.returncode})",
+          p.stderr)
+
     print("-- 2h. a lock error that is not contention exits 71 at once in standby too")
     for code in (errno.ENOLCK, errno.EOPNOTSUPP, errno.EINVAL, errno.EIO):
         name = errno.errorcode[code]
         mk2 = os.path.join(TMP, f"g-ran-{name}")
         t0 = time.time()
-        p = subprocess.run([sys.executable, "-c", PATCHED_LOCKF, str(code)] + guard_argv(
-            os.path.join(TMP, f"g-store-{name}"), f"touch {mk2}", wait=5)[1:],
-            env=guard_env(state=os.path.join(TMP, f"g-{name}.state")), capture_output=True, text=True, timeout=30)
+        try:
+            p = subprocess.run([sys.executable, "-c", PATCHED_LOCKF, str(code)] + guard_argv(
+                os.path.join(TMP, f"g-store-{name}"), f"touch {mk2}", wait=5)[1:],
+                env=guard_env(state=os.path.join(TMP, f"g-{name}.state")), capture_output=True, text=True, timeout=30)
+        except subprocess.TimeoutExpired as e:
+            p = subprocess.CompletedProcess(e.cmd, "TIMEOUT", "", (e.stderr or b"").decode("utf-8", "replace")
+                                            if isinstance(e.stderr, bytes) else (e.stderr or ""))
         took = time.time() - t0
         check(p.returncode == 71 and "MODULE_STORE_LOCK_UNSUPPORTED" in p.stderr and f"errno {code}, {name}" in p.stderr
               and "standing by" not in p.stderr and took < 2.0 and not os.path.exists(mk2),
@@ -961,7 +1035,7 @@ def module_drill(name, dfile, cwd, path_dirs, base_env, per_copy_env, health_pat
             time.sleep(0.02)
     wt = threading.Thread(target=writer, daemon=True)
     wt.start()
-    wait_until(lambda: len(answers) >= 10, 30)
+    check(wait_until(lambda: len(answers) >= 10, 30), f"{name}: the writer is running before the kill ({len(answers)})")
     t_kill = time.time()
     kill_group(A.p)
     A.p.wait(timeout=20)
@@ -1001,15 +1075,20 @@ def module_drill(name, dfile, cwd, path_dirs, base_env, per_copy_env, health_pat
 
     print(f"-- {name} e. same address, same store")
     ids = list_ids(fr.port)
-    missing = [i for i in acked if i not in ids]
+    missing = [i for i in acked if i not in (ids or [])]
     check(ids is not None and not missing, f"{name}: through the same front port {fr.port} every acknowledged id "
           f"is listed ({len(acked)} acknowledged, {len(missing)} missing)", missing[:5])
     if seed_checks:
         seed_checks("after", A, B, store)
-    extra = len(ids or []) - (rows_before - 20 + len(acked)) if ids is not None else None
-    print(f"  ..    observed: {len(acked_c)} acknowledged during the kill, {extra} extra (in flight at the kill)")
-    check(count_rows(store) == rows_before + len(acked_c) + (extra or 0),
-          f"{name}: the row count is the count before the kill plus the acknowledged and the extra ids")
+    # A 502 / 504 / lost connection may or may not have been applied; a 503 never reached an instance. So the rows
+    # added since the count before the kill are at least the acknowledged writes and at most those plus the
+    # answers in doubt: a re-seed or a duplicated store would add more.
+    in_doubt = sum(1 for st, _, _ in answers if st in (502, 504) or str(st).startswith("conn:"))
+    added = count_rows(store) - rows_before
+    print(f"  ..    observed: {len(acked_c)} acknowledged during the kill, {in_doubt} in doubt, {added} rows added")
+    check(len(acked_c) <= added <= len(acked_c) + in_doubt,
+          f"{name}: rows added since before the kill lie between the acknowledged writes and those plus the answers "
+          f"in doubt ({len(acked_c)} <= {added} <= {len(acked_c) + in_doubt}): no re-seed, nothing lost")
 
     print(f"-- {name} g. the rule still holds during HA")
     C = Copy(f"{name}-C", argv, env_for("C"), cwd, os.path.join(TMP, f"{name}-C.state"))
@@ -1357,7 +1436,7 @@ def _norm_service(svc):
     build = svc.get("build") or {}
     return {"networks": nets, "volumes": vols, "env": {k: str(v) for k, v in env.items()},
             "ports": svc.get("ports") or [], "image": svc.get("image"), "command": svc.get("command"),
-            "security_opt": svc.get("security_opt") or [], "restart": svc.get("restart"),
+            "security_opt": svc.get("security_opt") or [], "restart": svc.get("restart"), "init": svc.get("init"),
             "healthcheck": svc.get("healthcheck") or {}, "dockerfile": build.get("dockerfile") if isinstance(
                 build, dict) else None, "network_mode": svc.get("network_mode")}
 
@@ -1433,6 +1512,9 @@ def compose_problems(base, merged):
         hh = [cmd[i + 1] for i, a in enumerate(cmd[:-1]) if a == "--health-host"]
         if hh != [m]:
             out.append(f"{m}: the front's --health-host must be the callers' name {m}, never a copy's ({hh})")
+        if f["restart"] != "unless-stopped" or f["init"] is not True:
+            out.append(f"{m}: the front holds the callers' address, so it restarts (unless-stopped) and runs under an "
+                       f"init ({f['restart']}, init {f['init']})")
         for label, s in [(m, f)] + [(f"{m}-{c}", _norm_service(x)) for c, x in zip("ab", copies)]:
             if s["ports"]:
                 out.append(f"{label}: publishes {s['ports']}; no module service publishes a port")
@@ -1502,7 +1584,9 @@ def section_compose():
              "\"0.0.0.0:8093\"", "    volumes: !override [\"autoscoring-data:/data\"]\n    command: !override "
              "[\"--listen\", \"0.0.0.0:8093\""),
             ("a copy given a published port", "  autoscoring-a:\n    build:", "  autoscoring-a:\n    ports: "
-             "[\"18093:8093\"]\n    build:")):
+             "[\"18093:8093\"]\n    build:"),
+            ("the front without its restart policy", "    networks: !override [autoscoring-net]\n    restart: "
+             "unless-stopped\n", "    networks: !override [autoscoring-net]\n")):
         planted = os.path.join(TMP, "planted-module-ha.yml")
         ok = text.count(old) == 1
         open(planted, "w").write(text.replace(old, new))
@@ -1541,7 +1625,10 @@ def main():
         finextract_drill()
         section_compose()
     finally:
-        java.stop()
+        try:
+            java.stop()
+        except Exception as e:  # noqa: BLE001 - the module groups below are killed whatever happens here
+            check(False, "clean-up: the private config-service and risk-service stopped", e)
         for p in GROUPS:
             kill_group(p)
         for p in GROUPS:

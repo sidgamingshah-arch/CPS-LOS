@@ -31,6 +31,9 @@ store moved to a shared database first; that is not built" (HA-DR §8) stays tru
   once "standing by on <store>; the module starts when this copy holds the store". A lock error that is not contention
   (ENOLCK, EINVAL, EOPNOTSUPP, EIO) is still **71** `MODULE_STORE_LOCK_UNSUPPORTED` at once. SIGTERM / SIGINT while
   standing by ends the guard; the module never ran.
+- A history the guard cannot read or write (a read-only store, a full disk) is **71**
+  `MODULE_STORE_HISTORY_UNWRITABLE` in one line, the module not started and the lock released. A last line with no
+  newline is flagged `tornPrevious`; its epoch still counts when it parses, so an epoch is never handed out twice.
 - Once it holds the lock it appends the history line (`O_APPEND`, then `fsync` of the file and of the store
   directory), waits `HELIX_SINGLE_WRITER_SETTLE_SECONDS` (default **5**, 0 to 120, else 78) when it took over a lock
   that was held, writes `ACTIVE`, and execs the module exactly as the single mode does (same pid, the lock inherited).
@@ -64,17 +67,22 @@ python module_front.py --listen 0.0.0.0:8093 --module autoscoring \
 
   | Status | Code | When |
   |---|---|---|
-  | 503 (+ `Retry-After: 5`) | `MODULE_UNAVAILABLE` | no healthy instance |
+  | 503 (+ `Retry-After: 5`) | `MODULE_UNAVAILABLE` | no healthy instance, or no health round completed for max(10 s, 5 × `--interval`) |
   | 503 | `MODULE_TWO_INSTANCES_SERVING` | two instances answer at once |
   | 503 | `MODULE_FRONT_BUSY` | more than `--max-connections` (64) requests in flight |
   | 502 | `MODULE_CONNECTION_LOST` | the instance refused, reset or closed before its answer's headers; never retried |
   | 504 | `MODULE_TIMEOUT` | no answer's headers within `--read-timeout` (300 s, the gateway's module routes) |
   | 501 | `MODULE_FRONT_UPGRADE_NOT_SUPPORTED` | a request asking for a protocol upgrade |
-  | 400 | `MODULE_FRONT_BAD_REQUEST` | a malformed body framing |
+  | 400 | `MODULE_FRONT_BAD_REQUEST` | an ambiguous framing: two Content-Length headers, one that is not plain digits, a Transfer-Encoding other than exactly `chunked`, a chunk size that is not plain hex, a folded header value |
 
   After the answer's headers were relayed, a broken stream closes the client's connection; the status cannot change.
+  The first chunk size of a chunked request is read before the instance is contacted; a later malformed chunk ends
+  the upstream body unterminated (the front re-chunks, so the instance sees an incomplete body, never a second
+  request). A refused request's body is drained at most 1 MiB for at most 2 s, then the connection closes. Each
+  health round has one deadline (`--connect-timeout` + max(`--interval`, 1 s) + 2 s): a probe still running past it
+  counts as failed. SIGTERM stops the front at once.
 - **Relay.** Request and response headers verbatim (Host, `X-Actor`, `X-CPS-Roles`, `Authorization` included) except
-  the hop-by-hop set and the names `Connection` lists. `Forwarded`, `X-Forwarded-*` and `X-Real-IP` are stripped and
+  the hop-by-hop set and the names `Connection` lists. `Forwarded`, `X-Forwarded-*` and `X-Real-IP` (also spelled with underscores) are stripped and
   none is added: AI CAM decides trust by the peer address, and the front must not become a way to claim another one.
   Bodies stream both ways (Content-Length and chunked); a 3xx is relayed, never followed; client keep-alive is kept, so
   a Java client's pooled connection to the front survives a failover.
@@ -119,7 +127,8 @@ Per module the override runs `<m>-a` and `<m>-b` (the module's own Dockerfile an
 unchanged plus `HELIX_SINGLE_WRITER_MODE: standby` and a 5 s settle, the SAME `<m>-data:/data` volume, the module's own
 network only, no published port, `no-new-privileges`, `restart: unless-stopped`, the image's HEALTHCHECK wrapped in
 `--probe`), and turns the base service `<m>` itself into the front (`!override` / `!reset`: its build, command and
-network replaced, its environment and volumes emptied), so the callers' name and port hold. It needs Docker Compose
+network replaced, its environment and volumes emptied, `restart: unless-stopped` and `init: true` added), so the
+callers' name and port hold. It needs Docker Compose
 2.24.4 or later. `docker-compose.yml` is unchanged; the file is never named `docker-compose.override.yml` (which
 Compose would load on its own). AI CAM's front is on aicam-net's pinned subnet, so `CAM_CPS_TRUSTED_CLIENTS` is
 unchanged; both AI CAM copies read the one signing secret on the store. Compose does not restart an unhealthy
