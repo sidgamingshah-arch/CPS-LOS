@@ -151,8 +151,40 @@ def make_cp(stack, name, cin=True, reg=True, pan=True, gstin=True):
 
 
 def facts(stack, cp, domain):
-    return H.canon(H.call(stack.url("counterparty"), "GET",
-                          f"{XD}/facts?counterpartyRef={H.q(cp['reference'])}&domain={domain}")[1])
+    """The facts of record for one domain. `domainVersion` is the governed EXTERNAL_DATA_DOMAIN record's version, not a
+    fact: section 5 widens and restores the MCA domain (two new versions), so it is left out of the comparison."""
+    s, b = H.call(stack.url("counterparty"), "GET", f"{XD}/facts?counterpartyRef={H.q(cp['reference'])}&domain={domain}")
+    if isinstance(b, dict):
+        b = {k: v for k, v in b.items() if k != "domainVersion"}
+    return H.canon([s, b])
+
+
+def first_diff(a, b, path=""):
+    """The first path where two JSON values differ (a diagnostic for a byte-identity check)."""
+    if isinstance(a, str) and isinstance(b, str) and a[:1] in "[{" and b[:1] in "[{":
+        try:
+            a, b = json.loads(a), json.loads(b)
+        except ValueError:
+            pass
+    if type(a) is not type(b):
+        return f"{path}: {str(a)[:120]} != {str(b)[:120]}"
+    if isinstance(a, dict):
+        for k in sorted(set(a) | set(b)):
+            if k not in a or k not in b:
+                return f"{path}/{k}: only on one side"
+            d = first_diff(a[k], b[k], f"{path}/{k}")
+            if d:
+                return d
+        return ""
+    if isinstance(a, list):
+        if len(a) != len(b):
+            return f"{path}: length {len(a)} != {len(b)}"
+        for i, (x, y) in enumerate(zip(a, b)):
+            d = first_diff(x, y, f"{path}[{i}]")
+            if d:
+                return d
+        return ""
+    return "" if a == b else f"{path}: {str(a)[:120]} != {str(b)[:120]}"
 
 
 def evidence_sha(stack, rec):
@@ -300,7 +332,14 @@ def run(stack, stub, cps):
               list(req.keys()) == ["hdr", "qry"] and list((req.get("hdr") or {}).keys()) == ["ver", "msgId", "ts"]
               and list((req.get("qry") or {}).keys()) == sends, msg(req)[:300])
         other = [k for k in ("cin", "registrationNo", "pan", "gstin") if k not in sends]
-        leaks = [k for k in other if cpC.get(k) and cpC[k].encode() in raw]
+        # A GSTIN embeds its holder's PAN by construction (state + PAN + entity + check), so an identifier is searched
+        # for with the SENT identifiers' own values blanked out: what is looked for is a value the request carries
+        # beyond what the mapping declares.
+        rest = raw
+        for k in sends:
+            if cpC.get(k):
+                rest = rest.replace(cpC[k].encode(), b"")
+        leaks = [k for k in other if cpC.get(k) and cpC[k].encode() in rest]
         leaks += [f for f, v in (("legalName", cpC["legalName"]), ("cpsReference", cpC["reference"]),
                                  ("licenceReference", f"LIC-TEST-{code}"), ("providerCode", code)) if v.encode() in raw]
         leaks += ["country"] if b'"IN"' in raw or b"country" in raw else []
@@ -359,8 +398,14 @@ def run(stack, stub, cps):
               , msg(r1.get("data"))[:300])
         check(f"{d}: providerReference is res.ref and asOf the ISO of res.asOn",
               r1.get("providerReference") == ref and r1.get("asOf") == WS.AS_OF, f"{r1.get('providerReference')} {r1.get('asOf')}")
-        check(f"{d}: the mapped record states wireMapping {CODES[d]}@1; the twin's record has NO wireMapping key",
-              r1.get("wireMapping") == CODES[d] + "@1" and "wireMapping" not in r2, f"{r1.get('wireMapping')} {list(r2)}")
+        if d != "GSTN":
+            check(f"{d}: the mapped record states wireMapping {CODES[d]}@1; the twin's record has NO wireMapping key",
+                  r1.get("wireMapping") == CODES[d] + "@1" and "wireMapping" not in r2, f"{r1.get('wireMapping')} {list(r2)}")
+        else:
+            # GSTN is ORIGINATION-owned: the record is origination's, which is unchanged and stores nothing new; the
+            # hub's call row (next check) is where the mapping is stated.
+            check(f"{d}: origination's records carry no wireMapping key, mapped or twin (origination is unchanged)",
+                  "wireMapping" not in r1 and "wireMapping" not in r2, f"{list(r1)}")
         row = next((c for c in w.calls(code) if c.get("outcome") in ("OK", "NO_RECORD")), {})
         check(f"{d}: the mapped call row states wireMapping {CODES[d]}@1", row.get("wireMapping") == CODES[d] + "@1",
               msg(row)[:200])
@@ -524,8 +569,11 @@ def run(stack, stub, cps):
           and b'"hdr"' in ev_bytes, f"{g.get('evidenceSha256')} {row.get('responseSha256')}")
     check("...the GSTN summary reads the translated 3B turnover (INR 78,500,000 over two periods)",
           ((g.get("summary") or {}).get("turnoverLatest12Periods") or {}).get("INR") == 78500000, msg(g.get("summary")))
-    check("...the application's spread, locks and status are byte-identical", app_state() == before_app,
-          f"{before_app[:200]}")
+    after_app = app_state()
+    check("...the locks are read (200, decision-service is on this stack), before and after",
+          '"locks":[200' in before_app and '"locks":[200' in after_app, first_diff(before_app, after_app))
+    check("...the application's spread, locks and status are byte-identical", after_app == before_app,
+          first_diff(before_app, after_app))
 
     print("\n-- 12. the read-time re-check: a stored mapping this release does not ship --")
     code, prefix = mapped["CIBIL"]
@@ -582,7 +630,8 @@ def run(stack, stub, cps):
     check("the counterparty master is byte-identical for every counterparty",
           all(D3.master_snapshot(stack, cid) == snap for cid, snap in snapshots.items()), "")
     check("an untouched counterparty's facts of record are unchanged in every domain",
-          all(facts(stack, cpX, d) == f for d, f in x_facts.items()), "")
+          all(facts(stack, cpX, d) == f for d, f in x_facts.items()),
+          "; ".join(f"{d} {first_diff(f, facts(stack, cpX, d))}" for d, f in x_facts.items() if facts(stack, cpX, d) != f))
     check("the fetched counterparty's other domains' facts of record are unchanged",
           all(facts(stack, cpA, d) == f for d, f in a_facts.items()), "")
     ai = [e for c in cps + [cpR] for e in H.audit(stack, "counterparty", "Counterparty", c["reference"])
@@ -755,7 +804,7 @@ def main():
     stub = XS.Stub()
     per = {"counterparty": {"HELIX_DATA_EGRESS_ALLOWED_HOSTS": "127.0.0.1"},
            "origination": {"HELIX_DATA_EGRESS_ALLOWED_HOSTS": "127.0.0.1"}}
-    stack = H.Stack(["counterparty", "origination"], {}, "india-adapters-" + uuid.uuid4().hex[:4], per_service_env=per)
+    stack = H.Stack(["counterparty", "origination", "decision"], {}, "india-adapters-" + uuid.uuid4().hex[:4], per_service_env=per)
     w = None
     try:
         stack.start()
