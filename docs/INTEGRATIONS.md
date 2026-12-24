@@ -333,7 +333,9 @@ LITIGATION: pending cases, or pending as respondent) against string bands `amber
 amber MEDIUM, source `EXTERNAL_DATA`, the rationale naming the record, provider and freshness and no provider text. A
 domain with nothing landed, a subject that is not the counterparty, a stale record breaching nothing or the hub
 unreachable is NOT_EVALUATED with its reason under `externalDataChecks`, never a pass; NO_RECORD counts 0. The two
-seeded triggers ship `enabled: false`. (2) GSTN records may carry `counterparties` (trading parties: a check-digited
+seeded triggers ship `enabled: false`. Once one is enabled, its signal is an open EWS signal like any other, so the
+automated decision lane's `ews.openSignals` fact and `noOpenEws` evidence count it (a REFER, never a decline by
+itself unless the bank's AUTO_DECISION_POLICY says so). (2) GSTN records may carry `counterparties` (trading parties: a check-digited
 GSTIN, legal name, CUSTOMER / SUPPLIER, taxable value, currency, period), validated on landing (one invalid party makes
 the answer unusable). F4 reads them as value-chain lead candidates only when `OPPORTUNITY_SCORING.valueChainLeads.sources`
 lists `GSTN` (the shipped policy states no sources), from a FRESH record whose GSTIN is the counterparty's own, at or
