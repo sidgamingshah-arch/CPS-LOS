@@ -27,14 +27,41 @@ const RULE = "REVIEWER ≠ REQUESTER";
 
 const SECTION_LABEL: Record<string, string> = { READ: "READ", NO_RECORD: "NO RECORD", STALE: "STALE", NOT_STATED: "NOT STATED" };
 
-/** The provider and landing of a section read from the external data hub (D3), when it states one. */
+/** A gateway path a value was quoted from, as the section states it. */
+function SourcePath({ path }: { path: string }) {
+  return <span className="mono">{path}</span>;
+}
+
+/**
+ * The provider and landing of a section read from the external data hub (D3), when it states one, with the landed
+ * record's own path (`recordSource`): the section's `source` names the hub panel it was read through, which the
+ * litigation section replaces with the borrower profile's path when the profile states a suit.
+ */
 function HubProvenance({ sec }: { sec?: any }) {
   if (!sec?.providerCode) return null;
   return (
     <KeyValue items={[["Provider", `${sec.providerName ?? sec.providerCode} (${sec.providerCode})`],
       ["Licence", sec.licenceReference ?? "Not stated"], ["Fetched", sec.fetchedAt ?? "Not stated"],
-      ["Freshness", sec.freshness?.status ?? "Not stated"]]} />
+      ["Freshness", sec.freshness?.status ?? "Not stated"],
+      ...(sec.recordSource ? [["Record read from", <SourcePath path={sec.recordSource} />] as [string, React.ReactNode]] : [])]} />
   );
+}
+
+/**
+ * Litigation quotes up to three reads: the hub's court-registry record (HubProvenance), the borrower profile
+ * (`profileSource`) and the news feed (the screening section's `newsSource`). Each value names its own; the registry's
+ * reason is shown beside its status when the section reads the profile instead (the section's notice is then hidden).
+ */
+function LitigationSources({ lit, newsSource }: { lit: any; newsSource?: string | null }) {
+  const items: [string, React.ReactNode][] = [
+    ["Stated in the borrower profile", lit.statedInProfile ?? "—"],
+  ];
+  if (lit.profileSource) items.push(["Borrower profile read from", <SourcePath path={lit.profileSource} />]);
+  const registry = SECTION_LABEL[lit.registry] ?? "Not stated";
+  items.push(["Court registry", lit.status === "READ" && lit.registry !== "READ" && lit.registryReason
+    ? `${registry}: ${lit.registryReason}` : registry]);
+  if ((lit.newsSignals ?? []).length > 0 && newsSource) items.push(["News signals read from", <SourcePath path={newsSource} />]);
+  return <KeyValue items={items} />;
 }
 
 function Section({ title, sec, children }: { title: string; sec?: any; children?: React.ReactNode }) {
@@ -116,8 +143,7 @@ function CompanyTab({ p }: { p: any }) {
       <Section title="Filings" sec={p.filings}><HubProvenance sec={p.filings} /><ValueView value={p.filings?.company} /></Section>
       <Section title="Charges" sec={p.charges}><HubProvenance sec={p.charges} /><ValueView value={{ summary: p.charges?.summary, charges: p.charges?.charges }} /></Section>
       <Section title="Litigation" sec={p.litigation}>
-        <KeyValue items={[["Stated in the borrower profile", p.litigation?.statedInProfile ?? "—"],
-          ["Court registry", SECTION_LABEL[p.litigation?.registry] ?? "Not stated"]]} />
+        <LitigationSources lit={p.litigation ?? {}} newsSource={scr.newsSource} />
         <HubProvenance sec={p.litigation} />
         {p.litigation?.cases && <ValueView value={{ summary: p.litigation.summary, cases: p.litigation.cases }} />}
         {(p.litigation?.newsSignals ?? []).length > 0 && <ValueView value={p.litigation.newsSignals} />}

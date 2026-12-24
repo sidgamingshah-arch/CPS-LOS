@@ -16,13 +16,17 @@ counterparty, and the person-only branch reassignment.
   ACTOR_ROLE orgUnit      optional; when present it names an ACTIVE unit
 
 Nothing reads a branch for routing, pools, lists or scope this week, and the suite proves it: two deals that differ
-only in their branch route to the same authority, rule, mode, exposure and pools; the exposure-norm preview, the DoA
-ladder, the figures of record and the deal / counterparty lists are byte-identical before and after a reassignment.
+only in their branch route to the same authority, rule, mode, exposure and pools, with identical figures of record;
+the deal's exposure-norm preview and the deal / counterparty lists are byte-identical before and after a reassignment.
+(The DoA ladder is read before and after too, as a control that no DoA pack was written: it takes no deal input, so it
+is not evidence that routing ignores a branch.)
 
 Sections:
   1. the seeded records and their payloads re-submitted (accepted); ORG_STRUCTURE refusals
   2. ORG_UNIT: a tree built through maker-checker, every refusal, the approval-time gate, ACTOR_ROLE orgUnit
-  3. the create fields: accepted, null accepted, 400 for unknown / retired / non-BRANCH, nothing written on a refusal
+  3. the create fields: accepted, null accepted, 400 for unknown / retired / non-BRANCH, nothing written on a refusal;
+     3b. a REQUIRED FIELD_POLICY rule on each field, approved through maker-checker, is enforced (400 naming it,
+     nothing written; an ACTIVE BRANCH passes), and the shipped records are restored and read back
   4. the reassign gate: 400 / 403 refusals (no actor, no reason, role-less person, RM, declared SERVICE, name-rule
      system principal, AI agent), the person's reassignment, its audit, 409 when unchanged, RM of record unchanged
   5. routing, routingBasis, DoA, pools, figures and lists byte-identical with and without a branch
@@ -72,6 +76,7 @@ def call(method, path, body=None, actor="rm.user", timeout=90, base=None):
 
 
 def check(name, cond, detail=""):
+    """Count and print one assertion; returns whether it held (so a case can stop on a failed precondition)."""
     global PASS, FAIL
     if cond:
         PASS += 1
@@ -79,6 +84,7 @@ def check(name, cond, detail=""):
     else:
         FAIL += 1
         print(f"  FAIL  {name}  {detail}")
+    return bool(cond)
 
 
 def must(st, b, label, status=200):
@@ -420,6 +426,101 @@ def config_down_proof(svc, path, body, field):
 
 # ================================================================== main
 
+FP_TTL_WAIT = 6.5   # the services cache FIELD_POLICY for 5 s (helix.fieldpolicy.cache-ttl-seconds)
+
+
+def field_policy_rule_case(branch, cp_for_deal):
+    """A FIELD_POLICY rule on branchCode / homeBranchCode is ENFORCED by the create endpoints, not merely absent from the
+    shipped lists: a REQUIRED rule is approved on each form through maker-checker, a create without the field is 400
+    naming the rule's label and writes nothing, a create with an ACTIVE BRANCH passes. The shipped records are
+    restored in finally (their previous payload approved again, maker != checker) and read back byte-identical, so
+    later suites see the shipped posture."""
+    print("\n== 3b. A FIELD_POLICY rule on the branch fields is enforced by the create endpoints ==")
+    cases = (("ORIGINATION_APPLICATION", "branchCode", f"E2E branch {SUF}"),
+             ("COUNTERPARTY_ONBOARDING", "homeBranchCode", f"E2E home branch {SUF}"))
+    shipped = {}
+    for form, _, _ in cases:
+        payload = (active_record("FIELD_POLICY", form) or {}).get("payload")
+        ok = isinstance(payload, dict) and isinstance(payload.get("fields"), list) and len(payload["fields"]) > 0
+        shipped[form] = payload if ok else None
+    if not check("both forms' shipped FIELD_POLICY records are read (non-empty field lists), so they can be restored",
+                 all(v is not None for v in shipped.values()), {k: v is not None for k, v in shipped.items()}):
+        return
+    changed = []
+    try:
+        for form, field, label in cases:
+            payload = json.loads(json.dumps(shipped[form]))
+            payload["fields"] = [f for f in payload["fields"] if f.get("field") != field] + [
+                {"field": field, "label": label, "required": True}]
+            st, sub = submit("FIELD_POLICY", form, payload)
+            if not check(f"{form}: a REQUIRED rule on {field} is submitted (maker {MAKER})", st == 200,
+                         f"HTTP {st} {msg(sub)[:200]}"):
+                return
+            st, ap = approve(sub["id"])
+            if st != 200:
+                reject(sub["id"])
+            else:
+                changed.append(form)
+            if not check(f"{form}: and approved by a different person (checker {CHECKER}), ACTIVE",
+                         st == 200 and (ap or {}).get("status") == "ACTIVE" and (ap or {}).get("maker") == MAKER
+                         and (ap or {}).get("checker") == CHECKER, f"HTTP {st} {msg(ap)[:200]}"):
+                return
+        time.sleep(FP_TTL_WAIT)
+
+        # The application form: branchCode required.
+        st, apps0 = call("GET", "/origination/api/applications", actor=None)
+        n0 = len(apps0 or [])
+        st, b = call("POST", "/origination/api/applications", app_body(cp_for_deal, 2.0e7))
+        check("ORIGINATION_APPLICATION: a create without branchCode is 400 naming the rule "
+              f"('{cases[0][2]} is required')",
+              st == 400 and "Field policy [ORIGINATION_APPLICATION]" in msg(b) and f"{cases[0][2]} is required" in msg(b),
+              f"HTTP {st} {msg(b)[:300]}")
+        st, b = call("POST", "/origination/api/applications", {**app_body(cp_for_deal, 2.0e7), "branchCode": None})
+        check("ORIGINATION_APPLICATION: an explicit null branchCode is refused the same way (400)",
+              st == 400 and f"{cases[0][2]} is required" in msg(b), f"HTTP {st} {msg(b)[:300]}")
+        st, apps1 = call("GET", "/origination/api/applications", actor=None)
+        check("ORIGINATION_APPLICATION: the refused creates wrote nothing", st == 200 and len(apps1 or []) == n0,
+              f"{n0} -> {len(apps1 or [])}")
+        st, ok_app = call("POST", "/origination/api/applications", app_body(cp_for_deal, 2.0e7, branch=branch))
+        check("ORIGINATION_APPLICATION: a create with an ACTIVE BRANCH passes the rule and records it",
+              st == 200 and (ok_app or {}).get("branchCode") == branch, f"HTTP {st} {msg(ok_app)[:300]}")
+
+        # The onboarding form: homeBranchCode required.
+        st, cps0 = call("GET", "/counterparty/api/counterparties", actor=None)
+        c0 = len(cps0 or [])
+        st, b = call("POST", "/counterparty/api/counterparties", cp_body("FP"))
+        check("COUNTERPARTY_ONBOARDING: a create without homeBranchCode is 400 naming the rule "
+              f"('{cases[1][2]} is required')",
+              st == 400 and "Field policy [COUNTERPARTY_ONBOARDING]" in msg(b) and f"{cases[1][2]} is required" in msg(b),
+              f"HTTP {st} {msg(b)[:300]}")
+        st, cps1 = call("GET", "/counterparty/api/counterparties", actor=None)
+        check("COUNTERPARTY_ONBOARDING: the refused create wrote nothing", st == 200 and len(cps1 or []) == c0,
+              f"{c0} -> {len(cps1 or [])}")
+        st, ok_cp = call("POST", "/counterparty/api/counterparties", cp_body("FP", home=branch))
+        check("COUNTERPARTY_ONBOARDING: a create with an ACTIVE BRANCH passes the rule and records it",
+              st == 200 and (ok_cp or {}).get("homeBranchCode") == branch, f"HTTP {st} {msg(ok_cp)[:300]}")
+    finally:
+        for form in changed:
+            st, sub = submit("FIELD_POLICY", form, shipped[form])
+            st2, ap = approve(sub["id"]) if st == 200 else (st, sub)
+            check(f"{form}: the shipped FIELD_POLICY payload is approved again (maker {MAKER}, checker {CHECKER})",
+                  st == 200 and st2 == 200, f"HTTP {st} / {st2} {msg(ap)[:200]}")
+        if changed:
+            time.sleep(FP_TTL_WAIT)
+            for form in changed:
+                now = (active_record("FIELD_POLICY", form) or {}).get("payload")
+                check(f"{form}: the ACTIVE FIELD_POLICY reads back byte-identical to the shipped payload",
+                      now is not None and canon(now) == canon(shipped[form]), hint(canon(now), canon(shipped[form])))
+            if "ORIGINATION_APPLICATION" in changed:
+                st, b = call("POST", "/origination/api/applications", app_body(cp_for_deal, 2.0e7))
+                check("restored: a create without branchCode passes the policy again (200, no key)",
+                      st == 200 and "branchCode" not in (b or {}), f"HTTP {st} {msg(b)[:200]}")
+            if "COUNTERPARTY_ONBOARDING" in changed:
+                st, b = call("POST", "/counterparty/api/counterparties", cp_body("FPR"))
+                check("restored: a create without homeBranchCode passes the policy again (200, no key)",
+                      st == 200 and "homeBranchCode" not in (b or {}), f"HTTP {st} {msg(b)[:200]}")
+
+
 def main():
     print(f"== {SUITE} ({SUF}) ==")
 
@@ -609,6 +710,7 @@ def main():
     check("an explicit null branchCode is accepted", st == 200 and "branchCode" not in (app_n or {}),
           f"HTTP {st} {msg(app_n)[:200]}")
     ref_a, ref_b = app_a["reference"], app_b["reference"]
+    field_policy_rule_case(B, cp_a)
 
     # ---------------------------------------------------------------- 4
     print("\n== 4. The reassign gate ==")
@@ -703,8 +805,12 @@ def main():
     st, norms_after = call("GET", f"/decision/api/decisions/{ref_b}/exposure-norms", actor=None)
     check("the exposure-norm routing preview of the deal is byte-identical before and after its branch",
           st == 200 and canon(norms_before) == canon(norms_after), f"HTTP {st}")
+    # A CONTROL, not evidence about routing: the ladder takes a jurisdiction and no deal, so it cannot see a branch. It
+    # shows only that the reassignments wrote no DOA_MATRIX pack. That a branch does not move routing is proved by the
+    # per-deal reads: the exposure-norm preview above and the fresh-pair route comparison below.
     st, ladder_after = call("GET", "/decision/api/decisions/doa/ladder?jurisdiction=IN-RBI", actor=None)
-    check("the DoA ladder is read (200 both times) and byte-identical",
+    check("control: the reassignments wrote no DoA pack (the jurisdiction's ladder, which takes no deal input, reads "
+          "200 both times and byte-identical)",
           st_lb == 200 and st == 200 and canon(ladder_before) == canon(ladder_after), f"HTTP {st_lb} / {st}")
     st, apps_list_after = call("GET", "/origination/api/applications", actor=None)
     # The reassigned row itself differs only by its new branch and the write's own updatedAt stamp.

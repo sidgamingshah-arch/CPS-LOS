@@ -40,13 +40,13 @@ The floors were origination V106.310 and counterparty V109.301, checked on both 
   - `check_pinned_supply_chain`: OK, 14 files.
   - `airgap_check`: 22 checks, 0 failed.
   - `gen_http_client_inventory.py --check`: up to date.
-  - The client grep (`git diff --name-only 3633ce64 | xargs git grep -nwI -e BDB -e UBI --`): no match.
+  - The client-name check (`python3 scripts/check_client_content.py`, the deny patterns of `scripts/client_content_policy.json`): no match.
 - **`e2e_org_hierarchy`, 131 passed / 0 failed on the final build, on a fresh stack.**
   1. The seeded payloads are re-submitted and approved (the gate at submit and at approval), and every ORG_STRUCTURE refusal is checked.
   2. A tree is built through maker-checker and read back. Every ORG_UNIT refusal is checked, with its message. The approval-time gate is checked: a pending unit whose parent was retired is 400 at approval. The ACTOR_ROLE `orgUnit` checks are run, and so is the retire guard.
   3. The create fields. The shipped FIELD_POLICY lists do not name them. A create with an unknown, retired, REGION, ZONE, head-office or malformed code is 400 and writes nothing. A create without the field, or with an explicit null, passes the shipped policy, and its JSON carries no key. A stated code is normalised.
   4. The gate. Each refusal is checked: X-Actor, reason, branchCode, a role-less person, an RM, a declared SERVICE principal holding CREDIT_HEAD, `system.*`, an AI agent holding CREDIT_HEAD, a REGION target and a retired target. The person's act succeeds (CREDIT_HEAD on the deal, RM_HEAD on the counterparty), is audited HUMAN with both codes, and is 409 on a repeat. The RM of record and the status are unchanged.
-  5. **Byte-identity.** The exposure-norm preview and the DoA ladder (both 200) are identical before and after a reassignment. The deal and counterparty lists are identical apart from the reassigned row's own branch field and `updatedAt`. Two fresh deals are compared: one with a branch on the deal and its counterparty, one with neither. Their figures of record (rating, pricing, capital), authority, rule, mode, routed exposure, DoA pack, committee, grade, RAROC, routingBasis (references scrubbed) and work-item pools (task type, queue, status, SLA) are identical, and no decision names a branch.
+  5. **Byte-identity.** The deal's exposure-norm preview is identical before and after a reassignment. (The DoA ladder is read before and after as well, but only as a control that no DoA pack was written: it takes a jurisdiction and no deal, so it is not evidence that routing ignores a branch. See Integration fixes, T4.) The deal and counterparty lists are identical apart from the reassigned row's own branch field and `updatedAt`. Two fresh deals are compared: one with a branch on the deal and its counterparty, one with neither. Their figures of record (rating, pricing, capital), authority, rule, mode, routed exposure, DoA pack, committee, grade, RAROC, routingBasis (references scrubbed) and work-item pools (task type, queue, status, SLA) are identical, and no decision names a branch.
   6. **Private boots.** The rows-present migration proof, one per service: a store is built at the floor by Flyway, then populated with the shared stack's rows. At the head, the version is applied, the column exists, every row is byte-identical, the new column is NULL, and the API JSON carries no key. A second check boots with config-service unreachable: a stated branch is 502, and the same create without one is not 502.
 - **Mutation proofs** (on the earlier build, reverted, then re-run green). Three changes were applied together, and 24 checks failed:
   - **M1** dropped the BRANCH-level check. A REGION, a ZONE and the head office were accepted on create and as a reassign target.
@@ -109,7 +109,7 @@ Refuted by the verifiers:
 7. **Retiring a branch that deals or counterparties name is not blocked.** It makes the code unusable for new creates and for reassignment targets, but the existing records keep it. Q5.
 8. **The onboarding field is labelled "Home branch"** and is renamed through NOMENCLATURE. The deal field takes the structure's BRANCH label.
 9. **The pool comparison excludes the assignee.** The assignee is least-loaded allocation and follows the queue's load, not the deal.
-10. **The `in-force.d/u1-f.json` shape is my reading of lane a's format** (`lane`, `description`, `inForce: [{masterType, recordKey, illustrative, reason}]`). Re-cut it if lane a's format differs.
+10. **The `in-force.d/u1-f.json` shape.** The lane wrote it in its own reading of lane a's format; the integration commit `596faf40` re-cut it to `helix.base-posture/1`, and the integration fixes add the `ACTION_ROLE/org-branch-reassign` declaration (X1).
 
 ## 7. Cut
 
@@ -126,3 +126,40 @@ Nothing was cut. All three tiers were built, the pickers included.
 ## 9. Proposed CLAUDE.md bullet (after "Only the deal's own RM withdraws it")
 
 - **A branch is a governed org unit, recorded on a deal and a counterparty, and moved only by a person** (U1, helix-common `org/`, config `OrgStructureValidator`, origination V106.390, counterparty V109.390). `ORG_STRUCTURE/DEFAULT` holds the ordered levels: shipped HO / ZONE / REGION / BRANCH, illustrative. A level's label renames through NOMENCLATURE, and a level in use keeps its position. `ORG_UNIT/<code>` holds `{code, level, parent, name, active}`: one ACTIVE root, every other unit under an ACTIVE parent exactly one level up, never retired while it has ACTIVE children or an ACTIVE ACTOR_ROLE names it as its `orgUnit`. Both validators run in `MasterController.gate()`. The optional `branchCode` (application) and `homeBranchCode` (counterparty) must name an ACTIVE BRANCH-level unit, read strictly: anything else is 400, config down is 502, and null is allowed and absent from the JSON. They are FIELD_POLICY fields with no shipped rule; channel intake never states one. `POST /origination/api/applications/{ref}/branch` and `POST /counterparty/api/counterparties/{id}/home-branch` take `{branchCode, reason}` from a named PERSON holding `org-branch-reassign` (CREDIT_HEAD, RM_HEAD). No X-Actor or no reason is 400, a non-person kind is 403, and the same code is 409 `BRANCH_UNCHANGED`. The transaction's first statement is `KeyedLock("org-branch", <reference>)`, and the act is audited HUMAN with both codes. The RM of record and the status are untouched. ACTOR_ROLE's optional `orgUnit` names an ACTIVE unit (`ActorDirectory.orgUnit`). Nothing reads a branch or `orgUnit` for routing, pools, lists or scope until U2a; `e2e_org_hierarchy` proves routing, DoA, pools, figures and lists byte-identical with and without one (`org_branch_ui`).
+
+## 10. Integration fixes (U1 trial)
+
+Confirmed findings of the integration review of the merged U1 trial, fixed in lane f's files only. The counts of the two
+suites below were not re-run by the fixer (no stack); the integrator runs them. Expected when every check holds:
+`e2e_org_hierarchy` 149 checks (131 + 18 in section 3b), `org_branch_ui.mjs` 39 checks (19 + 20).
+
+- **X1 — the reassign action's ACTION_ROLE seed was undeclared.** `ProtectedAction.ORG_BRANCH_REASSIGN` makes config-service's
+  `MasterSeeder` seed `ACTION_ROLE/org-branch-reassign` (no OFF key, no jurisdiction: IN_FORCE), and no `in-force.d` file
+  declared it, so `e2e_base_posture` would list it as an undeclared in-force seed. `config/base-posture/in-force.d/u1-f.json`
+  now declares it (`kind: master`, `type: ACTION_ROLE`, `key: org-branch-reassign`, with its reason). The declared ACTION_ROLE
+  keys across the `helix.base-posture/1` files now equal the 90 `ProtectedAction` keys. A lane that adds a `ProtectedAction`
+  declares its ACTION_ROLE seed in its own `in-force.d` file.
+- **X3 — this handoff named the client labels.** The §4 static-guard line quoted the client-name grep literally. It now names
+  the check (`scripts/check_client_content.py` and its policy file) without the labels. `check_client_content.py --report`
+  lists no lane f file.
+- **F1 — the deal field's label check could not fail.** The structure's shipped BRANCH label and the hook's fallback are both
+  "Branch". `frontend/e2e/org_branch_ui.mjs` section 3a now serves the `ORG_STRUCTURE/DEFAULT` read (`page.route`, nothing
+  written) with the BRANCH label `Sales office <suffix>`, and checks that the form read it, that the field shows that label,
+  and that no field is labelled "Branch". The existing check on the stack's own label is kept.
+- **F3 — "None stated" was checked on the stored record only.** The server stores `""` and null alike as no key, so only the
+  request shows what the form sent. The suite now captures the create request bodies (`page.on("request")`) of
+  `POST /counterparty/api/counterparties` and `POST /origination/api/applications`: with a branch picked the body carries the
+  code; with "None stated" it has no `homeBranchCode` / `branchCode` key. Each body is tied to its form (legal name,
+  counterparty reference). A second onboarding left at "None stated" is added (body and stored record without the key).
+- **T4 — the DoA ladder comparison was counted as routing evidence.** The ladder takes a jurisdiction and no deal, so it
+  cannot see a branch. In `scripts/e2e_org_hierarchy.py` section 5 it is now named a control ("the reassignments wrote no DoA
+  pack"), and the suite's description and §4 above no longer count it as evidence. The per-deal proofs are the exposure-norm
+  preview and the fresh-pair route comparison.
+- **T5 — no check proved that a FIELD_POLICY rule on the branch fields is enforced.** Section 3b of `e2e_org_hierarchy`
+  approves a REQUIRED rule on `branchCode` (ORIGINATION_APPLICATION) and on `homeBranchCode` (COUNTERPARTY_ONBOARDING)
+  through maker-checker (`config.admin` makes, `config.checker` approves), each with a label unique to the run. A create
+  without the field (and, for the deal, with an explicit null) is 400 naming the form and the label, and writes nothing; a
+  create with the ACTIVE branch passes and records it. In `finally` the shipped payloads are approved again, read back
+  byte-identical, and a create without the field passes once more. While the rules are in force, channel intake would be
+  refused as well (its pre-check reads the same forms); the case is short and restores the shipped posture before the
+  suite continues.

@@ -2,10 +2,12 @@
 """
 U1e — the EWS data gap: an early-warning ratio that is not a figure is NOT_EVALUATED, never read as a pass.
 
-Through the gateway (HELIX_GATEWAY, default the integrated stack). Two booked deals:
+Through the gateway (HELIX_GATEWAY, default the integrated stack). Three booked deals:
   A  a spread with real leverage and coverage figures (both ratios are figures);
   C  a spread whose EBITDA is negative, so StandardRatios publishes a NET_LEVERAGE that is a FALLBACK, not a figure
-     (the old scan read it as a healthy leverage).
+     (the old scan read it as a healthy leverage);
+  D  real figures with a weak cash flow: a DSCR below the seeded threshold (the old rule raises DSCR_PRESSURE) and a
+     leverage within it (the old rule raises no LEVERAGE_SPIKE).
 
 What is asserted:
   1. The run: POST /portfolio/api/portfolio/exposures/{ref}/ews/run answers the scan's signals and every ratio rule's
@@ -13,17 +15,22 @@ What is asserted:
      denominator EBITDA), the observed value quoted as the credit inputs carry it; DSCR EVALUATED.
   2. No signal moves with the trigger disabled (as shipped): EWS_TRIGGER/RATIO_DATA_GAP is seeded ACTIVE with
      enabled:false and illustrative; every scan's LEVERAGE_SPIKE / DSCR_PRESSURE set equals an independent oracle of the
-     OLD rule (absent leverage = 0.0, absent DSCR = 99.0, the EWS_TRIGGER thresholds) over the deal's own credit inputs,
-     no RATIO_DATA_GAP is raised, and the run's signals equal the plain scan's signals field for field.
+     OLD rule (absent leverage = 0.0, absent DSCR = 99.0, the EWS_TRIGGER thresholds) over the deal's own credit inputs
+     (D's is not empty: DSCR_PRESSURE), no RATIO_DATA_GAP is raised, and the run's signals equal the plain scan's
+     signals field for field.
   3. The trail: the EWS_SCAN event of C names the ratio not evaluated; A's EWS_SCAN detail is the signal count as before.
   4. The seeded payload, re-submitted through the API (maker-checker), is accepted; maker = checker is refused.
   5. Enabled (maker-checker, restored in `finally`): C gains EXACTLY one RATIO_DATA_GAP signal (MEDIUM, INTERNAL) naming
      NET_LEVERAGE, every other signal unchanged; A is byte-identical (no gap signal).
-  6. An ABSENT ratio and NO ratios at all, which the shared stack never produces (StandardRatios publishes every key over
-     every confirmed spread): a private portfolio-service (OS-assigned port, own data dir) reads origination through a
-     proxy that drops A's NET_LEVERAGE / DSCR keys and C's ratios and financial periods. Both deals booked there: A's
-     two checks are NOT_EVALUATED with observed null and the reason naming the absence, and raise no LEVERAGE_SPIKE /
-     DSCR_PRESSURE; C's say no ratios are stated. (Restoring `getOrDefault("DSCR", 99.0)` fails this case.)
+  6. An ABSENT ratio, NO ratios at all, and ratios with NO financial period, which the shared stack never produces
+     (StandardRatios publishes every key over every confirmed spread, and a deal is booked only on a confirmed one): a
+     private portfolio-service (OS-assigned port, own data dir) reads origination through a proxy that drops A's
+     NET_LEVERAGE / DSCR keys, C's ratios and financial periods, and only D's financial periods (D's ratios kept). All
+     three booked there: A's two checks are NOT_EVALUATED with observed null and the reason naming the absence, and
+     raise no LEVERAGE_SPIKE / DSCR_PRESSURE (restoring `getOrDefault("DSCR", 99.0)` fails this); C's say no ratios are
+     stated; D's NET_LEVERAGE (the old rule does not fire) is NOT_EVALUATED saying the deal holds no financial period,
+     and D's DSCR (the old rule fires) is EVALUATED saying it was evaluated on the value the credit inputs carry,
+     although the deal holds no financial period, with DSCR_PRESSURE raised exactly where the old rule raises it.
   7. Safety contract: rating, pricing, capital, decisions, limits, status and the booked exposure of both deals are
      byte-identical across every scan.
 
@@ -53,6 +60,8 @@ MAKER, CHECKER = "ews.gap.maker", "ews.gap.checker"
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ABSENT = "it is not in the deal's latest credit inputs"
 NO_RATIOS = "the deal's latest credit inputs state no ratios"
+NO_PERIOD = "the deal holds no financial period, so the ratio is computed over nothing"
+FIRED_ON = "evaluated on the value the credit inputs carry, although "
 ORIGINAL = {}
 
 
@@ -172,10 +181,13 @@ def body(_provider):
     K.seed_actor(CHECKER, "EWS gap checker (regression)", ["CONFIG_ADMIN"])
     K.invalidate_rbac()
 
-    print("\n-- 0. two booked deals: real figures (A) and a negative EBITDA (C) --")
+    print("\n-- 0. three booked deals: real figures (A), a negative EBITDA (C), a weak cash flow (D) --")
     _, ref_a = booked("A", [period("FY2024", 5e9, 3.2e9, 0.9e9, 0.7e9), period("FY2023", 4.5e9, 2.95e9, 0.85e9, 0.6e9)])
     _, ref_c = booked("C", [period("FY2024", 1e9, 0.9e9, 0.2e9, 0.3e9), period("FY2023", 1e9, 0.85e9, 0.2e9, 0.3e9)])
-    before = {ref_a: state(ref_a), ref_c: state(ref_c)}
+    # D: A's P&L and balance sheet (EBITDA 0.9e9, net debt 1.4e9: leverage about 1.6) with CFO 0.2e9 against a debt
+    # service of 0.35e9 (interest + current portion): DSCR about 0.57, below the seeded 1.1.
+    _, ref_d = booked("D", [period("FY2024", 5e9, 3.2e9, 0.9e9, 0.2e9), period("FY2023", 4.5e9, 2.95e9, 0.85e9, 0.2e9)])
+    before = {ref_a: state(ref_a), ref_c: state(ref_c), ref_d: state(ref_d)}
 
     print("\n-- 1. the seeded trigger: ACTIVE, enabled:false, illustrative --")
     seeded = master(GAP)
@@ -203,12 +215,21 @@ def body(_provider):
           lev_c.get("observed") == ratios_c.get("NET_LEVERAGE"), f"{lev_c.get('observed')} vs {ratios_c.get('NET_LEVERAGE')}")
     check("C: DSCR is EVALUATED (a coverage convention, not a fallback)", cc.get("DSCR", {}).get("state") == "EVALUATED",
           canon(cc.get("DSCR")))
+    rd = run(ref_d)
+    cd = checks_by_ratio(rd)
+    want_d, ratios_d = old_rule(ref_d)
+    check("fixture: D's credit inputs fire the OLD DSCR rule and not the leverage rule (a non-empty oracle)",
+          want_d == {"DSCR_PRESSURE"}, f"{want_d} over {canon({k: ratios_d.get(k) for k in ('NET_LEVERAGE', 'DSCR')})}")
+    check("D (both ratios figures): NET_LEVERAGE and DSCR are EVALUATED with no reason",
+          all(cd.get(k, {}).get("state") == "EVALUATED" and cd.get(k, {}).get("reason") is None for k in ("NET_LEVERAGE", "DSCR")),
+          canon(cd))
     check("every ratio check states the rule's operator and threshold",
-          all(c.get("operator") in (">", "<") and isinstance(c.get("threshold"), (int, float)) for c in list(ca.values()) + list(cc.values())),
-          canon([ca, cc]))
+          all(c.get("operator") in (">", "<") and isinstance(c.get("threshold"), (int, float))
+              for c in list(ca.values()) + list(cc.values()) + list(cd.values())),
+          canon([ca, cc, cd]))
 
     print("\n-- 3. no signal moves while the trigger is disabled --")
-    for tag, ref, r in (("A", ref_a, ra), ("C", ref_c, rc)):
+    for tag, ref, r in (("A", ref_a, ra), ("C", ref_c, rc), ("D", ref_d, rd)):
         want, _ = old_rule(ref)
         check(f"{tag}: the leverage / coverage signals equal the OLD rule's (oracle over the credit inputs)",
               ratio_types(r["signals"]) == want, f"{ratio_types(r['signals'])} vs {want}")
@@ -256,18 +277,19 @@ def body(_provider):
     check("restored to disabled, the gap signal is gone again", all(s["signalType"] != GAP for s in rc2["signals"]), "")
 
     print("\n-- 6b. an ABSENT ratio, and no ratios at all (a private portfolio-service, credit inputs proxied) --")
-    absent_case(ref_a, ref_c)
+    absent_case(ref_a, ref_c, ref_d)
 
     print("\n-- 7. nothing of record moved --")
-    for ref in (ref_a, ref_c):
+    for ref in (ref_a, ref_c, ref_d):
         check(f"{ref}: rating, pricing, capital, decisions, limits, status and the booked exposure are byte-identical",
               state(ref) == before[ref], "")
 
 
-def inputs_proxy(upstream, drop_keys_for, no_ratios_for):
+def inputs_proxy(upstream, drop_keys_for, no_ratios_for, no_period_for):
     """Forwards every request to origination-service. The credit-inputs answer of `drop_keys_for` loses its
-    NET_LEVERAGE and DSCR keys; that of `no_ratios_for` loses its ratios and financial periods altogether — the two
-    shapes the shared stack never produces (StandardRatios publishes every key over every confirmed spread)."""
+    NET_LEVERAGE and DSCR keys; that of `no_ratios_for` loses its ratios and financial periods altogether; that of
+    `no_period_for` loses only its financial periods (its ratios kept) — the three shapes the shared stack never
+    produces (StandardRatios publishes every key over every confirmed spread)."""
     class P(BaseHTTPRequestHandler):
         def log_message(self, *a):
             pass
@@ -291,6 +313,8 @@ def inputs_proxy(upstream, drop_keys_for, no_ratios_for):
                     body["ratios"] = {k: v for k, v in (body.get("ratios") or {}).items() if k not in ("NET_LEVERAGE", "DSCR")}
                 elif path == f"/api/applications/{no_ratios_for}/credit-inputs":
                     body["ratios"] = None
+                    body["latestFinancials"] = None
+                elif path == f"/api/applications/{no_period_for}/credit-inputs":
                     body["latestFinancials"] = None
                 out = json.dumps(body).encode()
             self.send_response(st)
@@ -318,14 +342,22 @@ def private_call(port, method, path, body=None, actor="portfolio.manager"):
         return e.code, {"raw": e.read().decode()[:300]}
 
 
-def absent_case(ref_a, ref_c):
-    """An ABSENT ratio and NO ratios at all, through a private portfolio-service whose origination is the proxy."""
+def absent_case(ref_a, ref_c, ref_d):
+    """An ABSENT ratio, NO ratios at all and NO financial period, through a private portfolio-service whose origination
+    is the proxy."""
     jar = os.path.join(ROOT, "portfolio-service", "target", "portfolio-service.jar")
     if K.GW != "http://localhost:8080" or not os.path.exists(jar):
         print("  NOTE  the absent-ratio case boots a private portfolio-service beside the shared stack; skipped here")
         return
     import _ai_safety_harness as H
-    proxy = inputs_proxy("http://127.0.0.1:8083", ref_a, ref_c)
+    # D's credit inputs as the shared stack serves them: the proxy keeps these ratios and drops only the periods, so
+    # the old rule over them is the oracle for the private scan, and the periods it drops must be there to drop.
+    want_d, ratios_d = old_rule(ref_d)
+    _, ci_d = call("GET", f"/origination/api/applications/{ref_d}/credit-inputs")
+    check("fixture: D's credit inputs hold a financial period and both ratios (what the proxy drops is really there)",
+          bool((ci_d or {}).get("latestFinancials")) and all(isinstance(ratios_d.get(k), (int, float)) for k in ("NET_LEVERAGE", "DSCR")),
+          canon({"latestFinancials": bool((ci_d or {}).get("latestFinancials")), "ratios": {k: ratios_d.get(k) for k in ("NET_LEVERAGE", "DSCR")}}))
+    proxy = inputs_proxy("http://127.0.0.1:8083", ref_a, ref_c, ref_d)
     port, dead = H.free_port(), H.free_port()
     shared = {"config": 8081, "counterparty": 8082, "origination": None, "risk": 8084, "decision": 8085,
               "portfolio": None, "copilot": 8087, "limit": 8088, "workflow": 8089}
@@ -348,15 +380,16 @@ def absent_case(ref_a, ref_c):
         check("a private portfolio-service came up (its origination is the credit-inputs proxy)", up)
         if not up:
             return
-        for ref in (ref_a, ref_c):
+        for ref in (ref_a, ref_c, ref_d):
             st, b = private_call(port, "POST", f"/api/portfolio/exposures/{ref}/register", {"daysPastDue": 0}, actor="credit.ops")
             check(f"{ref} is booked on the private portfolio-service", st == 200, f"{st} {b}")
         st, ra = private_call(port, "POST", f"/api/portfolio/exposures/{ref_a}/ews/run")
         st2, rc = private_call(port, "POST", f"/api/portfolio/exposures/{ref_c}/ews/run")
-        check("both runs answer 200", st == 200 and st2 == 200, f"{st} {ra} / {st2} {rc}")
-        if st != 200 or st2 != 200:
+        st3, rd = private_call(port, "POST", f"/api/portfolio/exposures/{ref_d}/ews/run")
+        check("all three runs answer 200", st == 200 and st2 == 200 and st3 == 200, f"{st} {ra} / {st2} {rc} / {st3} {rd}")
+        if st != 200 or st2 != 200 or st3 != 200:
             return
-        ca, cc = checks_by_ratio(ra), checks_by_ratio(rc)
+        ca, cc, cd = checks_by_ratio(ra), checks_by_ratio(rc), checks_by_ratio(rd)
         check("A without NET_LEVERAGE / DSCR keys: both NOT_EVALUATED, observed null, the reason names the absence",
               all(ca.get(k, {}).get("state") == "NOT_EVALUATED" and ca.get(k, {}).get("observed") is None
                   and ca.get(k, {}).get("reason") == ABSENT for k in ("NET_LEVERAGE", "DSCR")), canon(ca))
@@ -365,8 +398,20 @@ def absent_case(ref_a, ref_c):
         check("C with no ratios and no financial period: both NOT_EVALUATED, the reason says no ratios are stated",
               all(cc.get(k, {}).get("state") == "NOT_EVALUATED" and cc.get(k, {}).get("reason") == NO_RATIOS
                   for k in ("NET_LEVERAGE", "DSCR")), canon(cc))
+        lev_d, dscr_d = cd.get("NET_LEVERAGE", {}), cd.get("DSCR", {})
+        check("D with ratios but no financial period: NET_LEVERAGE (the old rule does not fire) is NOT_EVALUATED, "
+              "the reason says the deal holds no financial period",
+              lev_d.get("state") == "NOT_EVALUATED" and lev_d.get("reason") == NO_PERIOD, canon(lev_d))
+        check("...D's DSCR (the old rule fires) is EVALUATED, the reason says it was evaluated on the value the credit "
+              "inputs carry although the deal holds no financial period",
+              dscr_d.get("state") == "EVALUATED" and dscr_d.get("reason") == FIRED_ON + NO_PERIOD, canon(dscr_d))
+        check("...both observed values are the credit inputs' own, never replaced",
+              lev_d.get("observed") == ratios_d.get("NET_LEVERAGE") and dscr_d.get("observed") == ratios_d.get("DSCR"),
+              f"{lev_d.get('observed')}, {dscr_d.get('observed')} vs {ratios_d.get('NET_LEVERAGE')}, {ratios_d.get('DSCR')}")
+        check("...and D's leverage / coverage signals are exactly the OLD rule's (DSCR_PRESSURE raised, no LEVERAGE_SPIKE)",
+              want_d == {"DSCR_PRESSURE"} and ratio_types(rd["signals"]) == want_d, f"{ratio_types(rd['signals'])} vs {want_d}")
         check(f"...and no {GAP} signal while the trigger is disabled",
-              all(s["signalType"] != GAP for s in ra["signals"] + rc["signals"]), "")
+              all(s["signalType"] != GAP for s in ra["signals"] + rc["signals"] + rd["signals"]), "")
     finally:
         proc.send_signal(signal.SIGTERM)
         try:

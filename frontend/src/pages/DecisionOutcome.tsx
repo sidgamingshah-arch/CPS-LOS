@@ -14,7 +14,7 @@
 import React from "react";
 import { GateButton, HumanBadge, NavLink, RefusalNotice, useAction, type AskResult } from "../ui";
 import { useCoiPreVote, type CoiGate } from "./coi-prompt";
-import { chosenReasonCode, reasonCodeFields, useReasonCodes } from "../components/ReasonCodePicker";
+import { chosenReasonCode, reasonCodeFields, useReasonCodes, withReasonCodeNotice } from "../components/ReasonCodePicker";
 
 export type OutcomeCode = "APPROVE" | "CONDITIONAL_APPROVE" | "DECLINE" | "REFER";
 
@@ -96,7 +96,9 @@ export function DecisionOutcome({
     {
       confirm: {
         title: `${o.label} — record your ${verb}`,
-        body: summary,
+        // On a Decline whose DECLINE_REASON list could not be read the body says so (a DegradedNotice naming the list);
+        // every other dialog's body is the summary itself, unchanged.
+        body: o.code === "DECLINE" && declineReasonCodes ? withReasonCodeNotice(summary, "DECLINE_REASON", declineCodes) : summary,
         confirmLabel: verb === "vote" ? `Cast vote: ${o.label}` : `Record: ${o.label}`,
         tone: o.code === "DECLINE" ? "danger" : "default",
         wide: true,

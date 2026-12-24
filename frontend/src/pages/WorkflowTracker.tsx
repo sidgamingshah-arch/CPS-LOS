@@ -18,7 +18,7 @@ import { counterparty, fmt, origination, workflow, type WorkflowStage, type Work
 import { useApp } from "../app-context";
 import { isOpsRole, sameActor } from "../authz";
 import { CommitteeGateChip } from "../governed";
-import { chosenReasonCode, reasonCodeFields, useReasonCodes } from "../components/ReasonCodePicker";
+import { ReasonCodesUnreadable, chosenReasonCode, reasonCodeFields, useReasonCodes } from "../components/ReasonCodePicker";
 import {
   ActorTypeChip, AsyncState, Badge, Button, Card, type Col, DataTable, DeterministicBadge, Fold, GateButton, HumanBadge,
   NavLink, Notice, PageHeader, Panel, RefusalNotice, RequireDeal, StatGrid, StatusChip, Tabs, useAction, useAsync,
@@ -180,6 +180,7 @@ function Lifecycle({ reference, focusStage }: { reference: string; focusStage?: 
                   </Notice>
                 )}
                 <CommitteeGateChip reference={reference} />
+                <ReasonCodesUnreadable type="RETURN_REASON" codes={returnCodes} />
               </div>
             ),
             confirmLabel: "Send back",

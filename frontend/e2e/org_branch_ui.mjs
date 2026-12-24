@@ -4,10 +4,13 @@
  *   1. It seeds its own little tree under the head office: a ZONE, a REGION, an ACTIVE branch and a RETIRED branch.
  *   2. New counterparty: the "Home branch" field lists the active branch (with its region beside it) and "None
  *      stated"; it never offers the region, the zone, the head office (searched by name) or the retired branch. Onboarding through the
- *      form records the chosen code as homeBranchCode.
- *   3. New deal for that counterparty: the field is labelled with ORG_STRUCTURE's BRANCH label, offers the same units,
- *      and creating the deal records the chosen code as branchCode.
- *   4. A deal created with "None stated" carries no branchCode at all.
+ *      form SENDS the chosen code as homeBranchCode (the request body is read) and records it. A second onboarding left
+ *      at "None stated" sends a body with no homeBranchCode key, and the record carries none.
+ *   3. New deal for that counterparty: the field is labelled with ORG_STRUCTURE's BRANCH label. The label is proved to
+ *      come from the structure by serving the structure read (page.route, nothing written) with a BRANCH label that is
+ *      not the "Branch" fallback: the field then shows that label and no "Branch" field is on the form. The field
+ *      offers the same units, and creating the deal sends and records the chosen code as branchCode.
+ *   4. A deal created with "None stated" sends a body with no branchCode key, and the record carries none.
  * Usage: node e2e/org_branch_ui.mjs [screenshot dir]   (Vite on :5173, gateway on :8080)
  */
 import { BASE, GW, launch, login } from "./e2e_common.mjs";
@@ -39,6 +42,21 @@ await unit(BX, "BRANCH", R, NAMES[BX]);
 await unit(BX, "BRANCH", R, NAMES[BX], false);   // retired: a new version with active false
 const structure = await api("GET", "/config/api/masters/ORG_STRUCTURE/DEFAULT");
 const branchLabel = (structure?.payload?.levels ?? []).find((l) => l.code === "BRANCH")?.label ?? "Branch";
+// A BRANCH label the fallback can never produce: the structure read is served with it in section 3a.
+const RELABEL = `Sales office ${SUF}`;
+
+/** Capture the JSON bodies of the POSTs a page sends to one gateway path (exact path, preflights excluded). */
+function captureBodies(page, pathname) {
+  const bodies = [];
+  page.on("request", (r) => {
+    if (r.method() !== "POST") return;
+    try { if (new URL(r.url()).pathname !== pathname) return; } catch { return; }
+    let b; try { b = r.postDataJSON(); } catch { b = r.postData(); }
+    bodies.push(b);
+  });
+  return bodies;
+}
+const isObj = (b) => b !== null && typeof b === "object" && !Array.isArray(b);
 
 const { browser } = await launch();
 const shot = async (page, name, sel) => {
@@ -95,42 +113,98 @@ function checkOffer(where, opts) {
     !opts.some((o) => o.includes(NAMES[Z]) || o.startsWith(NAMES[R]) || o.includes(NAMES[BX])), all);
 }
 
-// 2. New counterparty, with a home branch
-let cp;
-{
+// 2. New counterparty: with a home branch (its record is the deals' counterparty), then left at "None stated"
+async function onboard(withBranch) {
   const page = await (await browser.newContext({ viewport: { width: 1440, height: 1000 } })).newPage();
+  const sent = captureBodies(page, "/counterparty/api/counterparties");
+  const where = withBranch ? "onboarding" : "onboarding (None stated)";
   await login(page, "rm.user");
   await page.goto(`${BASE}/#/counterparties`);
   await page.click('button:has-text("+ New counterparty")', { timeout: 20000 });
   await page.waitForSelector(`${DLG} .lbl`, { timeout: 15000 });
-  ok("onboarding: a Home branch field is on the form", await page.locator(field("Home branch")).count() === 1);
-  const legal = `Org UI ${SUF} Ltd`;
+  ok(`${where}: a Home branch field is on the form`, await page.locator(field("Home branch")).count() === 1);
+  const legal = withBranch ? `Org UI ${SUF} Ltd` : `Org UI ${SUF} Unbranched Ltd`;
   await page.locator(`${field("Legal name")} input`).fill(legal);
-  await page.locator(`${field("Registration / trade-licence no")} input`).fill(`ORGUI${SUF}`);
+  await page.locator(`${field("Registration / trade-licence no")} input`).fill(withBranch ? `ORGUI${SUF}` : `ORGUN${SUF}`);
   await choose(page, "Jurisdiction", "IN-RBI");
   await choose(page, "Segment", "MID_CORPORATE");
-  await noHeadOffice(page, "onboarding", "Home branch");
-  const opts = await pick(page, "Home branch", NAMES[B]);
-  ok("onboarding: the picker's first choice is \"None stated\" (the field is optional)", opts.first === "None stated", opts.first);
-  checkOffer("onboarding", opts);
-  const trig = await page.locator(`${field("Home branch")} .entity-picker-trigger`).innerText();
-  ok("onboarding: the trigger shows the chosen branch", trig.includes(NAMES[B]), trig);
-  await shot(page, "01-onboarding-home-branch", DLG);
+  if (withBranch) {
+    await noHeadOffice(page, "onboarding", "Home branch");
+    const opts = await pick(page, "Home branch", NAMES[B]);
+    ok("onboarding: the picker's first choice is \"None stated\" (the field is optional)", opts.first === "None stated", opts.first);
+    checkOffer("onboarding", opts);
+    const trig = await page.locator(`${field("Home branch")} .entity-picker-trigger`).innerText();
+    ok("onboarding: the trigger shows the chosen branch", trig.includes(NAMES[B]), trig);
+    await shot(page, "01-onboarding-home-branch", DLG);
+  } else {
+    const trig = await page.locator(`${field("Home branch")} .entity-picker-trigger`).innerText();
+    ok(`${where}: the field starts at None stated`, /None stated/.test(trig), trig);
+  }
   // RM: required whenever the RM directory lists any; rm.user when offered.
   if (await page.locator(`${field("Relationship Manager (RM)")} select`).count()) await choose(page, "Relationship Manager (RM)", "rm.user");
   const still = await page.locator(`${DLG} span.small.muted:has-text("Required:")`).allInnerTexts();
-  ok("onboarding: every required field is filled (Onboard enabled)", still.length === 0, still.join(" "));
+  ok(`${where}: every required field is filled (Onboard enabled)`, still.length === 0, still.join(" "));
   await page.click(`${DLG} button:has-text("Onboard")`, { timeout: 10000 });
   await page.waitForSelector(DLG, { state: "detached", timeout: 20000 }).catch(() => {});
+  await page.waitForTimeout(500);
+  // The request the form sent (the server would store "" and null alike as no key, so only the body shows the form's own act).
+  ok(`${where}: the form sent exactly one create request`, sent.length === 1 && isObj(sent[0]), JSON.stringify(sent).slice(0, 300));
+  const body = isObj(sent[0]) ? sent[0] : null;
+  ok(`${where}: the create body carries the onboarded legal name (the captured body is this form's)`, body?.legalName === legal, JSON.stringify(body).slice(0, 300));
+  if (withBranch) ok("onboarding: the create body carries homeBranchCode = the chosen code", body?.homeBranchCode === B, JSON.stringify(body).slice(0, 300));
+  else ok(`${where}: the create body has no homeBranchCode key`, body !== null && !("homeBranchCode" in body), JSON.stringify(body).slice(0, 300));
   const list = await api("GET", "/counterparty/api/counterparties");
-  cp = (Array.isArray(list) ? list : list?.content ?? []).find((c) => c.legalName === legal);
-  ok("onboarding through the form records homeBranchCode = the chosen code", cp?.homeBranchCode === B, JSON.stringify(cp ?? null).slice(0, 300));
+  const made = (Array.isArray(list) ? list : list?.content ?? []).find((c) => c.legalName === legal);
+  if (withBranch) ok("onboarding through the form records homeBranchCode = the chosen code", made?.homeBranchCode === B, JSON.stringify(made ?? null).slice(0, 300));
+  else ok(`${where}: the record carries no homeBranchCode key`, !!made && !("homeBranchCode" in made), JSON.stringify(made ?? null).slice(0, 300));
   await page.close();
+  return made;
+}
+const cp = await onboard(true);
+await onboard(false);
+
+// 3a. The deal field's label comes from ORG_STRUCTURE: the structure read is served with a BRANCH label the fallback
+//     ("Branch") can never produce. Nothing is written: the form is opened and the page closed.
+if (cp) {
+  const page = await (await browser.newContext({ viewport: { width: 1440, height: 1000 } })).newPage();
+  const levels = Array.isArray(structure?.payload?.levels) ? structure.payload.levels : [];
+  ok("the shared stack's ORG_STRUCTURE/DEFAULT has a BRANCH level to relabel", levels.some((l) => l?.code === "BRANCH"), JSON.stringify(structure).slice(0, 300));
+  const served = JSON.parse(JSON.stringify(structure ?? {}));
+  if (served.payload) served.payload.levels = levels.map((l) => (l?.code === "BRANCH" ? { ...l, label: RELABEL } : l));
+  let hits = 0;
+  const isStructure = (u) => u.pathname === "/config/api/masters/ORG_STRUCTURE/DEFAULT";
+  const answer = (route) => {
+    const req = route.request();
+    const h = req.headers();
+    const cors = { "access-control-allow-origin": h["origin"] || "*", "vary": "Origin",
+      "access-control-allow-methods": "GET,OPTIONS", "access-control-allow-headers": h["access-control-request-headers"] || "*" };
+    if (req.method() === "OPTIONS") return route.fulfill({ status: 204, headers: cors });
+    hits++;
+    return route.fulfill({ status: 200, headers: { ...cors, "content-type": "application/json" }, body: JSON.stringify(served) });
+  };
+  await page.route(isStructure, answer);
+  try {
+    await login(page, "rm.user");
+    await page.goto(`${BASE}/#/deals?filter=counterparty:${encodeURIComponent(cp.reference)}&focus=create`);
+    await page.waitForSelector(`${DLG} .lbl`, { timeout: 20000 });
+    await page.waitForFunction((sel) => document.querySelectorAll(sel).length > 0, `${DLG} label.field span.lbl`, { timeout: 10000 });
+    await page.locator(field(RELABEL)).first().waitFor({ timeout: 10000 }).catch(() => {});
+    ok("deal: the form read ORG_STRUCTURE (the served structure was requested)", hits > 0, `hits ${hits}`);
+    ok(`deal: with the structure's BRANCH label set to "${RELABEL}", the field shows that label`, await page.locator(field(RELABEL)).count() === 1,
+      (await page.locator(`${DLG} span.lbl`).allInnerTexts()).join(" | "));
+    ok("deal: and no field on the form is labelled with the \"Branch\" fallback", await page.locator(field("Branch")).count() === 0,
+      (await page.locator(`${DLG} span.lbl`).allInnerTexts()).join(" | "));
+    await shot(page, "02a-new-deal-relabelled", DLG);
+  } finally {
+    await page.unroute(isStructure, answer).catch(() => {});
+    await page.close();
+  }
 }
 
 // 3 + 4. New deal for that counterparty: with the branch, then with "None stated"
 async function newDeal(withBranch) {
   const page = await (await browser.newContext({ viewport: { width: 1440, height: 1000 } })).newPage();
+  const sent = captureBodies(page, "/origination/api/applications");
   await login(page, "rm.user");
   const before = new Set((await api("GET", "/origination/api/applications")).map((a) => a.reference));
   await page.goto(`${BASE}/#/deals?filter=counterparty:${encodeURIComponent(cp.reference)}&focus=create`);
@@ -154,14 +228,23 @@ async function newDeal(withBranch) {
   await page.click(`${DLG} button:has-text("Create")`);
   await page.waitForSelector(DLG, { state: "detached", timeout: 30000 }).catch(() => {});
   await page.waitForTimeout(800);
+  const where = withBranch ? "with a branch" : "none stated";
+  // The request the form sent: the server stores "" and null alike as no key, so the stored read alone cannot show
+  // that a branch-less body is the pre-U1 body.
+  ok(`deal: the form sent exactly one create request (${where})`, sent.length === 1 && isObj(sent[0]), JSON.stringify(sent).slice(0, 300));
+  const body = isObj(sent[0]) ? sent[0] : null;
+  ok(`deal: the create body names the counterparty (the captured body is this form's, ${where})`, body?.counterpartyRef === cp.reference, JSON.stringify(body).slice(0, 300));
+  if (withBranch) ok("deal: the create body carries branchCode = the chosen code", body?.branchCode === B, JSON.stringify(body).slice(0, 300));
+  else ok("deal: a deal created with None stated sends a body with no branchCode key", body !== null && !("branchCode" in body), JSON.stringify(body).slice(0, 300));
   const made = (await api("GET", "/origination/api/applications")).filter((a) => !before.has(a.reference) && a.counterpartyRef === cp.reference);
-  ok(`deal: exactly one deal was created (${withBranch ? "with a branch" : "none stated"})`, made.length === 1, made.map((a) => a.reference).join(","));
+  ok(`deal: exactly one deal was created (${where})`, made.length === 1, made.map((a) => a.reference).join(","));
   const app = made[0] ? await api("GET", `/origination/api/applications/${made[0].reference}`) : null;
   if (withBranch) ok("deal: creating through the form records branchCode = the chosen code", app?.branchCode === B, JSON.stringify(app ?? null).slice(0, 300));
   else ok("deal: a deal created with None stated carries no branchCode key", app && !("branchCode" in app), JSON.stringify(app ?? null).slice(0, 300));
   await page.close();
 }
 if (cp) { await newDeal(true); await newDeal(false); }
+else ok("the deals' counterparty was onboarded (sections 3 and 4 need it)", false);
 
 await browser.close();
 const failed = results.filter(([, p]) => !p).length;

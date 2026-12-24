@@ -3,6 +3,7 @@ package com.helix.decision.service;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.helix.common.web.ApiException;
+import com.helix.common.web.UpstreamErrors;
 import com.helix.decision.client.MemoSourcesClient;
 import com.helix.decision.client.UpstreamClient;
 import com.helix.decision.entity.CadCase;
@@ -37,6 +38,14 @@ public class RenewalPackReads {
 
     public static final String NOT_INSTALLED = "projection validation is not installed";
     public static final String NOT_A_RENEWAL = "not a renewal";
+    /**
+     * A copy-from source of ANOTHER counterparty (U1 integration B1). Origination copies a structure from any deal, so
+     * a copy is a renewal's prior deal only when both applications name the same counterparty: the rule lane c's
+     * {@code ProjectionValidationService} applies, in the same words.
+     */
+    public static final String NOT_THIS_COUNTERPARTY = "not a renewal of this counterparty";
+    /** A copy-from source whose counterparty could not be compared (an application unreadable, or naming none). */
+    public static final String NOT_STATABLE = "not a renewal that can be stated";
     public static final String ASSESSMENT_PATH = "/api/assessments/{r}/of-record";
     public static final String PROJECTION_VALIDATION_PATH = "/api/risk/{r}/projection-validation";
 
@@ -63,9 +72,13 @@ public class RenewalPackReads {
     public record Pack(Quoted assessment, Prior prior, Quoted projectionValidation, Conduct conduct) {
     }
 
-    /** All four reads for {@code ref}; HTTP, so never call it inside a transaction. */
+    /**
+     * All four reads for {@code ref}; HTTP, so never call it inside a transaction. The renewal check runs once and
+     * gates both sections that read the prior deal (its conditions, and the validation of its projection).
+     */
     public Pack pack(String ref) {
-        return new Pack(assessment(ref), priorConditions(ref), projectionValidation(ref), accountConduct(ref));
+        Renewal r = renewal(ref);
+        return new Pack(assessment(ref), priorConditions(r), projectionValidation(ref, r), accountConduct(ref));
     }
 
     private final UpstreamClient upstream;
@@ -109,12 +122,20 @@ public class RenewalPackReads {
 
     // ---------------------------------------------------------------------------------------- projection validation
 
+    /** {@link #projectionValidation(String, Renewal)} with the renewal check read here. */
+    public Quoted projectionValidation(String ref) {
+        return projectionValidation(ref, renewal(ref));
+    }
+
     /**
      * risk-service's projection validation (projected lines against the actuals of record), verbatim. Its 404 means
-     * the read is not installed on this deployment; any other non-200 is NOT_STATED with the upstream's reason.
+     * the read is not installed on this deployment; any other non-200 is NOT_STATED with the upstream's reason. A
+     * copy-from source that is not a renewal of this counterparty ({@link Renewal#sourceRefused}) is NOT_STATED with
+     * that reason and risk is not asked: the pack never presents another obligor's projection beside this deal.
      */
-    public Quoted projectionValidation(String ref) {
+    public Quoted projectionValidation(String ref, Renewal renewal) {
         String ep = "/risk" + PROJECTION_VALIDATION_PATH.replace("{r}", ref);
+        if (renewal != null && renewal.sourceRefused()) return new Quoted(false, null, renewal.reason(), ep);
         UpstreamClient.StatusRead r = upstream.riskRead(PROJECTION_VALIDATION_PATH, ref);
         if (r.ok()) return new Quoted(true, r.body(), null, ep);
         if (r.status() == 404) return new Quoted(false, null, NOT_INSTALLED, ep);
@@ -123,24 +144,92 @@ public class RenewalPackReads {
 
     // ---------------------------------------------------------------------------------------- prior conditions
 
-    /** The deal this one was copied from (origination's {@code structure.copiedFromReference}), or the reason none. */
-    public record Renewal(String priorReference, String reason) {
-    }
-
-    public Renewal renewal(String ref) {
-        if (sources == null) return new Renewal(null, "the renewal source could not be read here");
-        try {
-            JsonNode st = sources.structure(ref);
-            JsonNode copied = st == null ? null : st.path("structure").get("copiedFromReference");
-            String prior = copied == null || copied.isNull() || copied.asText().isBlank() ? null : copied.asText();
-            return prior == null ? new Renewal(null, NOT_A_RENEWAL) : new Renewal(prior, null);
-        } catch (ApiException e) {
-            return new Renewal(null, "the deal structure could not be read: " + e.getMessage());
+    /**
+     * The deal this one renews, or the reason none. {@code copiedFrom} is origination's
+     * {@code structure.copiedFromReference} as read (null when the structure names none or could not be read);
+     * {@code priorReference} is set only when that source is a deal of the SAME counterparty, and {@code reason} says
+     * why not otherwise.
+     */
+    public record Renewal(String priorReference, String reason, String copiedFrom) {
+        /** A copy-from source that is not a renewal of this counterparty, or whose counterparty could not be compared. */
+        public boolean sourceRefused() {
+            return copiedFrom != null && priorReference == null;
         }
     }
 
+    /** Reads the structure's copy-from source, then {@link #renewalOf}. HTTP; never inside a transaction. */
+    public Renewal renewal(String ref) {
+        if (sources == null) return new Renewal(null, "the renewal source could not be read here", null);
+        String copied;
+        try {
+            JsonNode st = sources.structure(ref);
+            JsonNode c = st == null ? null : st.path("structure").get("copiedFromReference");
+            copied = c == null || c.isNull() || c.asText().isBlank() ? null : c.asText();
+        } catch (ApiException e) {
+            return new Renewal(null, "the deal structure could not be read: " + e.getMessage(), null);
+        }
+        return copied == null ? new Renewal(null, NOT_A_RENEWAL, null) : renewalOf(ref, copied);
+    }
+
+    /**
+     * Whether {@code copiedFrom} (the structure's copy-from source) is a renewal of THIS counterparty: both
+     * applications are read through origination and their {@code counterpartyRef} compared (trimmed, case-insensitive,
+     * as lane c's projection validation compares them). A different counterparty is {@link #NOT_THIS_COUNTERPARTY}
+     * naming both deals and both counterparties; an application that cannot be read, is not held, or names no
+     * counterparty is {@link #NOT_STATABLE} with the reason (never a 5xx, never a guess). HTTP; never inside a
+     * transaction.
+     */
+    public Renewal renewalOf(String ref, String copiedFrom) {
+        if (copiedFrom == null || copiedFrom.isBlank()) return new Renewal(null, NOT_A_RENEWAL, null);
+        String prior = copiedFrom.strip();
+        if (sources == null) {
+            return new Renewal(null, NOT_STATABLE + ": the applications of " + ref + " and of its source " + prior
+                    + " could not be read here", prior);
+        }
+        String ownCp;
+        String priorCp;
+        try {
+            JsonNode own = sources.application(ref);
+            if (own == null) {
+                return new Renewal(null, NOT_STATABLE + ": origination-service holds no application " + ref, prior);
+            }
+            JsonNode src = sources.application(prior);
+            if (src == null) {
+                return new Renewal(null, NOT_STATABLE + ": " + ref + " is copied from " + prior
+                        + ", which origination-service does not hold", prior);
+            }
+            ownCp = counterpartyRef(own);
+            priorCp = counterpartyRef(src);
+        } catch (ApiException e) {
+            return new Renewal(null, NOT_STATABLE + ": " + e.getMessage(), prior);
+        } catch (RuntimeException e) {
+            return new Renewal(null, NOT_STATABLE + ": the applications of " + ref + " and " + prior
+                    + " could not be read: " + UpstreamErrors.reason("origination-service", e), prior);
+        }
+        if (ownCp == null || priorCp == null) {
+            return new Renewal(null, NOT_STATABLE + ": " + ref + " or its source " + prior + " names no counterparty",
+                    prior);
+        }
+        if (!ownCp.equalsIgnoreCase(priorCp)) {
+            return new Renewal(null, NOT_THIS_COUNTERPARTY + ": " + ref + " (" + ownCp + ") is copied from " + prior
+                    + ", a deal of " + priorCp + "; another obligor's conditions, covenants and projections are never "
+                    + "quoted as this deal's", prior);
+        }
+        return new Renewal(prior, null, prior);
+    }
+
+    private static String counterpartyRef(JsonNode application) {
+        JsonNode c = application.get("counterpartyRef");
+        String s = c == null || c.isNull() ? null : c.asText().strip();
+        return s == null || s.isEmpty() ? null : s;
+    }
+
     public Prior priorConditions(String ref) {
-        Renewal r = renewal(ref);
+        return priorConditions(renewal(ref));
+    }
+
+    /** The prior deal's conditions when {@code r} names one (a renewal of this counterparty), else NOT_STATED. */
+    public Prior priorConditions(Renewal r) {
         return priorConditions(r.priorReference(), r.reason());
     }
 

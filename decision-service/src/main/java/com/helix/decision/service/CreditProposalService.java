@@ -1556,16 +1556,32 @@ public class CreditProposalService {
                     "Within tolerance", "Status"});
             for (com.fasterxml.jackson.databind.JsonNode l : lines) {
                 md.row(nv(jt(l, "line")), nv(jt(l, "period")), ns(jt(l, "projected")), ns(jt(l, "actual")),
-                        ns(jt(l, "variance")), ns(jt(l, "variancePct")), ns(jt(l, "tolerancePct")),
+                        ns(jt(l, "variance")), percentOfFraction(l, "variancePct"), percentOfFraction(l, "tolerancePct"),
                         ns(jt(l, "withinTolerance")), ns(jt(l, "status")));
             }
         }
-        md.muted("Source: risk-service GET " + q.endpoint() + ". Quoted verbatim; nothing here moves a rating, price or "
-                + "assessment.");
+        md.muted("Source: risk-service GET " + q.endpoint() + ". Quoted verbatim"
+                + (lines.size() > 0 ? ", except that Variance % and Tolerance % show risk-service's fractions of the "
+                + "projected figure (variancePct, tolerancePct) multiplied by 100 and rounded HALF_UP to two places "
+                + "(0.10 = 10.00%); Within tolerance is risk-service's own verdict on the unrounded fraction" : "")
+                + "; nothing here moves a rating, price or assessment.");
     }
 
     private static String ns(String s) {
         return s == null || s.isBlank() ? "Not stated" : s;
+    }
+
+    /**
+     * A value risk-service states as a FRACTION ({@code 0.10} = ten per cent; ProjectionValidationDtos.LineView) shown
+     * as a percentage: multiplied by 100, rounded HALF_UP to two places, with "%". A missing value is "Not stated",
+     * never 0; a value that is not a number is quoted as it is.
+     */
+    static String percentOfFraction(com.fasterxml.jackson.databind.JsonNode n, String k) {
+        com.fasterxml.jackson.databind.JsonNode v = n == null ? null : n.get(k);
+        if (v == null || v.isNull() || v.isMissingNode()) return "Not stated";
+        if (!v.isNumber()) return ns(jt(n, k));
+        return new java.math.BigDecimal(v.asText()).movePointRight(2)
+                .setScale(2, java.math.RoundingMode.HALF_UP).toPlainString() + "%";
     }
 
     /** Deviations & justifications — CAD waivers/deviations + any routing deviations. */

@@ -12,6 +12,14 @@
  *   2b. Deal Structuring (rm.user, deal B): the amendment picker offers exactly the usable AMENDMENT_REASON codes; with
  *      none chosen the propose body has no reasonCode key, with one chosen it carries it (both answered here, never sent).
  *   3. The inactive probe sent directly is refused REASON_CODE_UNKNOWN — the server is the gate.
+ *   4. The list cannot be read (UI-CONTRACT §6.2; the browser answers the master read itself, config-service untouched):
+ *      4a. Decision Cockpit (cro, deal C routed to a single signatory): while the DECLINE_REASON read is held the Decline
+ *          dialog's field says "Loading codes…" and offers no code; once it is answered 503 the dialog shows the
+ *          DegradedNotice naming the list, offers no field, and the decline is still recorded — the body has exactly the
+ *          keys of a decide with no code chosen, in their order, and the decision of record carries no code.
+ *      4b. Workflow Tracker (cro, deal D decided APPROVE): the RETURN_REASON read answered 503, the send-back dialog shows
+ *          the DegradedNotice naming the list and offers no field; the send-back is recorded (the case is back at INTAKE)
+ *          with a body of exactly toStageKey + note, and its WORKFLOW_SENT_BACK trail carries no code.
  * Finally the active probe is retired (a new version with active: false), so the lists are as before.
  * Usage: node e2e/reason_code_ui.mjs [screenshot dir]   (Vite on :5173, gateway on :8080)
  */
@@ -57,13 +65,19 @@ a = H.make_deal(H.make_cp("RcA", "rm.user"), amount=40_000_000)
 d = must(*call("POST", f"/decision/api/decisions/{a}/route", actor="credit.ops"), "route A")
 b = H.make_deal(H.make_cp("RcB", "rm.user"), amount=40_000_000)
 H.route_and_decide(b, "APPROVE", "Within appetite")
-print(json.dumps({"a": a, "aCommittee": bool(d.get("committeeMode")), "b": b}))
+c = H.make_deal(H.make_cp("RcC", "rm.user"), amount=40_000_000)
+dc = must(*call("POST", f"/decision/api/decisions/{c}/route", actor="credit.ops"), "route C")
+dd = H.make_deal(H.make_cp("RcD", "rm.user"), amount=40_000_000)
+H.route_and_decide(dd, "APPROVE", "Within appetite")
+print(json.dumps({"a": a, "aCommittee": bool(d.get("committeeMode")), "b": b,
+                  "c": c, "cCommittee": bool(dc.get("committeeMode")), "d": dd}))
 `;
 let fx = null;
 try {
   fx = JSON.parse(execFileSync("python3", ["-c", py], { encoding: "utf8", timeout: 300000 }).trim().split("\n").pop());
 } catch (e) { ok("fixture: two probe deals are built", false, String(e?.stdout ?? e?.message ?? e)); }
 if (fx) ok("fixture: deal A routed to a single signatory, deal B decided", !!fx.a && !!fx.b && !fx.aCommittee, JSON.stringify(fx));
+if (fx) ok("fixture: deal C routed to a single signatory, deal D decided", !!fx.c && !!fx.d && !fx.cCommittee, JSON.stringify(fx));
 
 const EXE = PW_NAME === "playwright-core" ? chromePath() : undefined;
 const browser = await pw.chromium.launch(EXE ? { executablePath: EXE, headless: true, args: ["--no-sandbox"] } : {});
@@ -77,15 +91,38 @@ const pickerOptions = async (page, label) => {
   if (!(await sel.count())) return null;
   return (await sel.locator("option").evaluateAll((os) => os.map((o) => o.value))).filter(Boolean).sort();
 };
-const open = async (who, hash, waitText) => {
+const open = async (who, hash, waitText, beforeLogin) => {
   const context = await browser.newContext({ viewport: { width: 1440, height: 1100 } });
   const page = await context.newPage();
+  if (beforeLogin) await beforeLogin(page);
   await login(page, who);
   await page.goto(`${BASE}/#/${hash}`);
   await page.locator(`.content button:has-text("${waitText}")`).first().waitFor({ state: "visible", timeout: 30000 });
   await page.waitForTimeout(1000);
   return { context, page };
 };
+// A governed list's read, answered by the browser itself (never sent): held until `release()`, then 503.
+const failListRead = async (page, type) => {
+  const state = { reads: 0, release: () => undefined };
+  const held = new Promise((r) => { state.release = r; });
+  await page.route(new RegExp(`/config/api/masters/${type}(\\?|$)`), async (route) => {
+    state.reads += 1;
+    await held;
+    await route.fulfill({ status: 503, contentType: "application/json",
+      body: JSON.stringify({ message: `${type} read held by the browser probe` }) });
+  });
+  return state;
+};
+const until = async (cond, ms = 15000) => {
+  const end = Date.now() + ms;
+  while (Date.now() < end) { if (await cond()) return true; await new Promise((r) => setTimeout(r, 200)); }
+  return !!(await cond());
+};
+const degraded = async (page, type) => {
+  const n = dialog(page).locator(`[data-reason-codes-unreadable="${type}"] .degraded`);
+  return (await n.count()) ? (await n.first().innerText()).replace(/\s+/g, " ").trim() : null;
+};
+let declineKeysWithCode = null;
 
 try {
   if (fx && !fx.aCommittee) {
@@ -111,6 +148,7 @@ try {
     await dialog(page).locator('button:has-text("Record: Decline")').click();
     await page.waitForTimeout(2500);
     ok("the chosen code is in the decide body", sent?.reasonCode === chosen && sent?.outcome === "DECLINE", JSON.stringify(sent));
+    if (sent) declineKeysWithCode = Object.keys(sent);
     const latest = (await api("GET", `/decision/api/decisions/${fx.a}`)).data;
     ok("the decision of record carries it", Array.isArray(latest?.reasonCodes) && latest.reasonCodes.includes(chosen),
       JSON.stringify(latest).slice(0, 400));
@@ -220,6 +258,85 @@ try {
     { toStageKey: "INTAKE", note: "probe", reasonCode: OFF }, "credit.ops");
   ok("the inactive probe sent directly is refused REASON_CODE_UNKNOWN", off.status === 400 && /REASON_CODE_UNKNOWN/.test(JSON.stringify(off.data)),
     JSON.stringify(off).slice(0, 300));
+
+  if (fx && fx.c && !fx.cCommittee) {
+    // ---------------------------------------------------------------- 4a. DECLINE_REASON unreadable (deal C)
+    let probe = null;
+    const { context, page } = await open("cro", `cockpit/${fx.c}`, "Decline", async (p) => { probe = await failListRead(p, "DECLINE_REASON"); });
+    ok("fixture: the Decision Cockpit asked for the DECLINE_REASON list (held by the browser)", await until(() => probe.reads > 0), String(probe.reads));
+    await page.locator('.content button:has-text("Decline")').first().click();
+    await dialog(page).waitFor({ timeout: 10000 });
+    const loadingSel = dialog(page).locator('.field:has-text("Decline reason code") select').first();
+    const loadingOpts = (await loadingSel.count())
+      ? await loadingSel.locator("option").evaluateAll((os) => os.map((o) => ({ v: o.value, t: o.textContent })))
+      : null;
+    ok("while the list is loading, Decline shows the field saying \"Loading codes…\" with no code to choose",
+      Array.isArray(loadingOpts) && loadingOpts.length === 1 && loadingOpts[0].v === "" && /Loading codes/.test(loadingOpts[0].t ?? ""),
+      JSON.stringify(loadingOpts));
+    ok("...and no degraded notice yet (the read has not failed)", (await degraded(page, "DECLINE_REASON")) === null, "");
+    await shot(page, "04a-decline-loading", '[role="dialog"]');
+    await dialog(page).locator('button:has-text("Cancel")').click();
+    await page.waitForTimeout(400);
+    probe.release();
+    await page.waitForTimeout(1500);
+    await page.locator('.content button:has-text("Decline")').first().click();
+    await dialog(page).waitFor({ timeout: 10000 });
+    const note = await degraded(page, "DECLINE_REASON");
+    ok("the read answered 503: the Decline dialog shows the DegradedNotice naming the list",
+      note != null && /Decline reason code list unavailable/i.test(note) && /the decline is recorded without one/.test(note), String(note));
+    ok("...and offers no reason-code field", (await pickerOptions(page, "Decline reason code")) === null, "");
+    await shot(page, "04a-decline-degraded", '[role="dialog"]');
+    let sent = null;
+    page.on("request", (r) => { if (r.method() === "POST" && /\/decisions\/[^/]+\/decide$/.test(r.url())) sent = r.postDataJSON(); });
+    await dialog(page).locator("textarea").first().fill("Leverage above appetite (browser probe, list unreadable)");
+    await dialog(page).locator('button:has-text("Record: Decline")').click();
+    await page.waitForTimeout(2500);
+    const expectKeys = declineKeysWithCode ? declineKeysWithCode.filter((k) => k !== "reasonCode") : ["outcome", "role", "rationale", "conditions"];
+    ok("...the decline is still sent: a DECLINE body with no reasonCode key, the keys of a decide with none chosen, in order",
+      sent != null && sent.outcome === "DECLINE" && !("reasonCode" in sent) && expectKeys.length > 0
+        && JSON.stringify(Object.keys(sent)) === JSON.stringify(expectKeys), `${JSON.stringify(sent)} vs keys ${JSON.stringify(expectKeys)}`);
+    const latest = (await api("GET", `/decision/api/decisions/${fx.c}`)).data;
+    ok("...and recorded: the decision of record is a DECIDED DECLINE carrying no reason code",
+      latest?.status === "DECIDED" && latest?.outcome === "DECLINE" && !(Array.isArray(latest?.reasonCodes) && latest.reasonCodes.length > 0),
+      JSON.stringify(latest).slice(0, 400));
+    await context.close();
+  }
+
+  if (fx && fx.d) {
+    // ---------------------------------------------------------------- 4b. RETURN_REASON unreadable (deal D)
+    let probe = null;
+    const { context, page } = await open("cro", `workflowtracker/${fx.d}`, "Send back to", async (p) => {
+      probe = await failListRead(p, "RETURN_REASON");
+      probe.release();
+    });
+    ok("fixture: the Workflow Tracker asked for the RETURN_REASON list (answered 503 by the browser)", await until(() => probe.reads > 0), String(probe.reads));
+    await page.waitForTimeout(800);
+    const before = (await api("GET", `/workflow/api/workflow/instances/${fx.d}`)).data;
+    await page.locator('.content button:has-text("Send back to")').first().click();
+    await dialog(page).waitFor({ timeout: 10000 });
+    await dialog(page).locator('.field:has-text("Send back to") select').first().selectOption("INTAKE");
+    await dialog(page).locator("textarea").first().fill("Documents to complete (browser probe, list unreadable)");
+    const note = await degraded(page, "RETURN_REASON");
+    ok("the send-back dialog shows the DegradedNotice naming the list",
+      note != null && /Send-back reason code list unavailable/i.test(note) && /the send-back is recorded without one/.test(note), String(note));
+    ok("...and offers no reason-code field", (await pickerOptions(page, "Send-back reason code")) === null, "");
+    await shot(page, "04b-send-back-degraded", '[role="dialog"]');
+    let sent = null;
+    page.on("request", (r) => { if (r.method() === "POST" && r.url().endsWith(`/instances/${fx.d}/send-back`)) sent = r.postDataJSON(); });
+    await dialog(page).locator('button:has-text("Send back")').last().click();
+    await page.waitForTimeout(2500);
+    ok("...the send-back is sent with exactly toStageKey and note (no reasonCode key)",
+      sent != null && JSON.stringify(Object.keys(sent)) === JSON.stringify(["toStageKey", "note"]) && sent.toStageKey === "INTAKE",
+      JSON.stringify(sent));
+    const moved = (await api("GET", `/workflow/api/workflow/instances/${fx.d}`)).data;
+    ok("...and recorded: the case moved back to INTAKE", stageOf(before) && stageOf(before) !== "INTAKE" && stageOf(moved) === "INTAKE",
+      `${stageOf(before)} → ${stageOf(moved)}`);
+    const trail = (await api("GET", `/workflow/api/audit?subjectType=WorkflowInstance&subjectId=${fx.d}&eventType=WORKFLOW_SENT_BACK`)).data;
+    const ev = (Array.isArray(trail) ? trail : []).filter((e) => e.eventType === "WORKFLOW_SENT_BACK");
+    ok("...its WORKFLOW_SENT_BACK event carries no reason code", ev.length === 1 && !(ev[0].detail || {}).reasonCode,
+      JSON.stringify(ev).slice(0, 400));
+    await context.close();
+  }
 } catch (e) {
   ok("the suite ran to its end", false, String(e?.message ?? e).split("\n").slice(0, 4).join(" | "));
 } finally {

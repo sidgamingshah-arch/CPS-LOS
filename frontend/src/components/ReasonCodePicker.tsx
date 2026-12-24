@@ -6,12 +6,15 @@
  * A code is OPTIONAL everywhere here: with none chosen the request carries no `reasonCode` key at all, so it is
  * byte-identical to the request before the picker existed. Only ACTIVE records whose payload does not say
  * `active: false` are offered (the server's own usable rule, ReasonCodes.usable). Labels go through term(). When the
- * list cannot be read the picker offers nothing and says so; the act can still be recorded without a code.
+ * list cannot be read the picker offers nothing and says so with a DegradedNotice naming the list (contract §6.2): a
+ * confirm dialog carries it in its body (`ReasonCodesUnreadable`, `withReasonCodeNotice`), a form in place of the picker.
+ * The act can still be recorded without a code. While the list is still loading, the field reads "Loading codes…" and
+ * offers no code, rather than being left out without a word.
  */
 import React from "react";
 import { masters } from "../api";
 import { term } from "../nomenclature";
-import { Field, Select, useAsync, type AskField, type SelectOption } from "../ui";
+import { DegradedNotice, Field, Select, useAsync, type AskField, type SelectOption } from "../ui";
 
 export type ReasonCodeType = "DECLINE_REASON" | "RETURN_REASON" | "AMENDMENT_REASON";
 
@@ -41,17 +44,67 @@ const LIST_LABEL: Record<ReasonCodeType, string> = {
   AMENDMENT_REASON: "Amendment reason code",
 };
 
+/** The act a code is recorded on, as the notice names it. */
+const ACT_LABEL: Record<ReasonCodeType, string> = {
+  DECLINE_REASON: "the decline",
+  RETURN_REASON: "the send-back",
+  AMENDMENT_REASON: "the amendment",
+};
+
+/** The list could not be read and holds no code from an earlier read: nothing can be offered. */
+function unreadable(codes: ReasonCodes): boolean {
+  return !!codes.error && codes.options.length === 0;
+}
+
+/** Still loading, with no code from an earlier read. */
+function stillLoading(codes: ReasonCodes): boolean {
+  return codes.loading && !codes.error && codes.options.length === 0;
+}
+
 /**
- * The confirm-dialog field for a code (useAction / useConfirm `fields`), or none when the list offers no code.
- * Never required; "No reason code" is the empty choice.
+ * The confirm-dialog field for a code (useAction / useConfirm `fields`). Never required; "No reason code" is the empty
+ * choice. None when the list was read and offers no code, or could not be read (the dialog body then carries
+ * `ReasonCodesUnreadable`). While the list is still loading, a field that offers no code and says it is loading: the
+ * dialog does not re-render its fields, so the hint says how to choose one.
  */
 export function reasonCodeFields(type: ReasonCodeType, codes: ReasonCodes, name = "reasonCode"): AskField[] {
+  if (stillLoading(codes)) {
+    return [{
+      name, label: `${LIST_LABEL[type]} (optional)`, kind: "select", options: [], placeholder: "Loading codes…",
+      hint: "The governed list was still loading when this dialog opened: cancel and open it again to choose a code, "
+        + `or go on and ${ACT_LABEL[type]} is recorded without one.`,
+    }];
+  }
   if (codes.options.length === 0) return [];
   return [{
     name, label: `${LIST_LABEL[type]} (optional)`, kind: "select", options: codes.options,
     placeholder: "No reason code",
     hint: "From the governed list; leave it empty to record the reason in the text only.",
   }];
+}
+
+/**
+ * The DegradedNotice (contract §6.2) for a list that could not be read: it names the list and says the act is recorded
+ * without a code. Nothing when the list was read (or still offers codes from an earlier read).
+ */
+export function ReasonCodesUnreadable({ type, codes }: { type: ReasonCodeType; codes: ReasonCodes }) {
+  if (!unreadable(codes)) return null;
+  return (
+    <div data-reason-codes-unreadable={type}>
+      <DegradedNotice source={term(`${LIST_LABEL[type]} list`)} error={codes.error}>
+        no reason code can be chosen; {ACT_LABEL[type]} is recorded without one
+      </DegradedNotice>
+    </div>
+  );
+}
+
+/**
+ * A confirm dialog's body with the notice after it when the list could not be read; otherwise the body itself,
+ * unchanged.
+ */
+export function withReasonCodeNotice(body: React.ReactNode, type: ReasonCodeType, codes: ReasonCodes): React.ReactNode {
+  if (!unreadable(codes)) return body;
+  return <>{body}<ReasonCodesUnreadable type={type} codes={codes} /></>;
 }
 
 /** The chosen code, or undefined (so the key is left out of the request). */
@@ -66,7 +119,17 @@ export function ReasonCodePicker({ type, value, onChange, codes }: {
 }) {
   const own = useReasonCodes(type, !codes);
   const c = codes ?? own;
-  if (c.error) return <span className="small muted" data-reason-codes-unreadable="">The {term(LIST_LABEL[type]).toLowerCase()} list could not be read; the act can be recorded without a code.</span>;
+  if (unreadable(c)) return <ReasonCodesUnreadable type={type} codes={c} />;
+  if (stillLoading(c)) {
+    return (
+      <span data-reason-codes-loading={type}>
+        <Field label={`${LIST_LABEL[type]} (optional)`}>
+          <Select value="" onChange={() => undefined} options={[]} placeholder="Loading codes…" autoSingle={false}
+            disabled ariaLabel={LIST_LABEL[type]} />
+        </Field>
+      </span>
+    );
+  }
   if (c.options.length === 0) return null;
   return (
     <span data-reason-code-picker={type}>

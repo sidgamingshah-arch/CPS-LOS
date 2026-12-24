@@ -107,11 +107,14 @@ public class FiguresPackageService {
      * on its section ("not stated: ..."), never a 0 and never a failure of the whole package.
      */
     record Extras(String renewedFrom, JsonNode renewedEnvelope, String renewalNote, JsonNode raroc,
-                  String rarocNote, String counterpartyRef, JsonNode conduct, String conductNote) {
+                  String rarocNote, String counterpartyRef, JsonNode conduct, String conductNote,
+                  RenewalPackReads.Renewal renewal) {
         static Extras none() {
-            return new Extras(null, null, "the renewal source could not be read here", null,
+            String note = "the renewal source could not be read here";
+            return new Extras(null, null, note, null,
                     "portfolio-service's RAROC tracking could not be read here", null, null,
-                    "portfolio-service's account-conduct read could not be read here");
+                    "portfolio-service's account-conduct read could not be read here",
+                    new RenewalPackReads.Renewal(null, note, null));
         }
     }
 
@@ -120,18 +123,18 @@ public class FiguresPackageService {
 
     /**
      * U1 lane b: the renewal pack's three reads, each quoted verbatim or NOT_STATED with the reason. The prior deal
-     * is the renewal source {@link #extras} already read ({@code copiedFromReference}); no source is "not a renewal",
-     * a structure read that failed is that failure, never "not a renewal".
+     * is the renewal source {@link #extras} already checked ({@code copiedFromReference}, and only when it is the same
+     * counterparty's deal); no source is "not a renewal", a structure read that failed is that failure, never "not a
+     * renewal", and another counterparty's source is "not a renewal of this counterparty" for both sections that read
+     * the prior deal (its conditions and the validation of its projection).
      */
     record RenewalPack(RenewalPackReads.Quoted assessment, RenewalPackReads.Prior prior,
                        RenewalPackReads.Quoted projectionValidation) {
     }
 
     private RenewalPack renewalPack(String ref, Extras extras) {
-        String noPrior = extras.renewedFrom() != null ? null
-                : NOT_COPIED_NOTE.equals(extras.renewalNote()) ? RenewalPackReads.NOT_A_RENEWAL : extras.renewalNote();
-        return new RenewalPack(renewalReads.assessment(ref), renewalReads.priorConditions(extras.renewedFrom(), noPrior),
-                renewalReads.projectionValidation(ref));
+        return new RenewalPack(renewalReads.assessment(ref), renewalReads.priorConditions(extras.renewal()),
+                renewalReads.projectionValidation(ref, extras.renewal()));
     }
 
     private Extras extras(String ref, JsonNode env) {
@@ -139,18 +142,33 @@ public class FiguresPackageService {
         String renewedFrom = null;
         JsonNode srcEnv = null;
         String renewalNote = null;
+        RenewalPackReads.Renewal renewal;
         try {
             JsonNode st = sources.structure(ref);
             JsonNode copied = st == null ? null : st.path("structure").get("copiedFromReference");
-            renewedFrom = copied == null || copied.isNull() || copied.asText().isBlank() ? null : copied.asText();
-            if (renewedFrom == null) {
+            String copiedFrom = copied == null || copied.isNull() || copied.asText().isBlank() ? null : copied.asText();
+            // U1 integration B1: a copy-from source is the renewed proposal only when it is the same counterparty's
+            // deal; another obligor's limits, conditions and projections are never quoted as this deal's.
+            renewal = renewalReads.renewalOf(ref, copiedFrom);
+            if (copiedFrom == null) {
                 renewalNote = NOT_COPIED_NOTE;
+            } else if (renewal.priorReference() == null) {
+                renewalNote = renewal.reason();
             } else {
-                srcEnv = sources.envelope(renewedFrom);
-                if (srcEnv == null) renewalNote = "origination holds no envelope for the renewed proposal " + renewedFrom;
+                renewedFrom = renewal.priorReference();
             }
         } catch (ApiException e) {
             renewalNote = "the deal structure could not be read: " + e.getMessage();
+            renewal = new RenewalPackReads.Renewal(null, renewalNote, null);
+        }
+        if (renewedFrom != null) {
+            try {
+                srcEnv = sources.envelope(renewedFrom);
+                if (srcEnv == null) renewalNote = "origination holds no envelope for the renewed proposal " + renewedFrom;
+            } catch (ApiException e) {
+                renewalNote = "the envelope of the renewed proposal " + renewedFrom + " could not be read: "
+                        + e.getMessage();
+            }
         }
         JsonNode raroc = null;
         String rarocNote = null;
@@ -191,7 +209,7 @@ public class FiguresPackageService {
                 conductNote = "portfolio-service's account conduct could not be read: " + e.getMessage();
             }
         }
-        return new Extras(renewedFrom, srcEnv, renewalNote, raroc, rarocNote, cpRef, conduct, conductNote);
+        return new Extras(renewedFrom, srcEnv, renewalNote, raroc, rarocNote, cpRef, conduct, conductNote, renewal);
     }
 
     public FiguresPackage assemble(String ref) {
@@ -725,6 +743,8 @@ public class FiguresPackageService {
                 sb.append("Projection line ").append(cellText(c, "line")).append(' ').append(cellText(c, "period"))
                         .append(": projected ").append(orNotStated(c, "projected")).append(", actual ")
                         .append(orNotStated(c, "actual")).append(", variance ").append(orNotStated(c, "variance"))
+                        .append(", variance as a fraction of projected ").append(fractionOrNotStated(c, "variancePct"))
+                        .append(", tolerance as a fraction ").append(fractionOrNotStated(c, "tolerancePct"))
                         .append(", status ").append(orNotStated(c, "status")).append(".\n");
             }
         } else {
@@ -737,6 +757,21 @@ public class FiguresPackageService {
         String t = cellText(c, k);
         return t.isBlank() ? "not stated" : t;
     }
+
+    /**
+     * A cell risk-service states as a FRACTION ({@code variancePct}, {@code tolerancePct}: 0.10 = ten per cent), shown
+     * verbatim with its exact percentage beside it ({@link #display} FRACTION), so a fraction is never read as a
+     * percent.
+     */
+    private static String fractionOrNotStated(Map<String, Object> c, String k) {
+        Object v = c.get(k);
+        if (!(v instanceof JsonNode n) || n.isNull() || n.isMissingNode()) return "not stated";
+        return display(n, "FRACTION", null);
+    }
+
+    /** The unit note under the projection-validation lines (the table quotes the owner's fractions verbatim). */
+    static final String FRACTION_NOTE = "variancePct and tolerancePct are quoted verbatim as risk-service states them: "
+            + "FRACTIONS of the projected figure, not percentages (fraction: 0.10 = 10%)";
 
     /**
      * cps.assessment (995), cps.prior_conditions (996) and cps.projection_validation (997): CPS-only sections, each
@@ -791,6 +826,7 @@ public class FiguresPackageService {
             md3.append("_Not stated: ").append(notStated.get("projectionValidation")).append("._\n\n");
         } else {
             JsonNode v = rp.projectionValidation().body();
+            if (!validationLines.isEmpty()) md3.append("_").append(FRACTION_NOTE).append("._\n\n");
             md3.append("_Status ").append(v.path("status").asText("not stated"))
                     .append(v.hasNonNull("reason") ? ": " + v.get("reason").asText() : "")
                     .append(v.hasNonNull("currency") ? "; currency " + v.get("currency").asText() : "")
