@@ -135,6 +135,8 @@ const TYPES: MasterType[] = [
   // find where it lives, but its payload is never rendered or edited here.
   { key: "LLM_CONFIG", label: "LLM provider configuration", family: "AI & Reporting", linkOnly: true },
   { key: "REPORT_DEFINITION", label: "Saved report definitions", family: "AI & Reporting" },
+  { key: "NARRATIVE_METRIC_TERMS", label: "Narrative metric terms (figure attribution)", family: "AI & Reporting",
+    note: "One record, key DEFAULT: metrics {<figures-package key>: {terms: [words a narrative uses for it], rounding: decimal places}} and window (5–200 characters). A figure printed beside a term in an AI-drafted memo narrative must be that metric's value at its rounding, or the section is held for a person. Each term names one metric. It decides nothing and moves no figure." },
 
   { key: "CODE_VALUE", label: "Code values (dropdown domains)", family: "Reference / Generic" },
   { key: "FIELD_POLICY", label: "Field rules (labels, help, show / hide, required)", family: "Reference / Generic",

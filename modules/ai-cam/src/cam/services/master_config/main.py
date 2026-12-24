@@ -5,8 +5,10 @@ runtime; every lifecycle step is audited (FR-F03).
 """
 from __future__ import annotations
 
+import os
 from datetime import datetime, timezone
 from typing import Literal, get_args, get_origin
+from urllib.parse import urlsplit
 
 from fastapi import Depends, Query, Response, UploadFile
 from pydantic import BaseModel, Field, StrictBool, ValidationError, field_validator
@@ -536,6 +538,34 @@ class LlmConfigPatch(BaseModel):
     azure_openai_reasoning: bool | None = None
 
 
+# The hosts a model or embedding endpoint saved here may name (CPS U1, lane d): exact hosts, comma-separated,
+# loopback only when the variable is unset. A host not on it is refused where it is written, beside the scheme
+# checks, and so is an update that would leave the module calling one (a host stored before this rule), so the
+# settings API can never point the module's model calls at a host the operator did not list.
+LLM_EGRESS_HOSTS_ENV = "CAM_LLM_EGRESS_ALLOWED_HOSTS"
+LLM_EGRESS_DEFAULT_HOSTS = "localhost,127.0.0.1,::1"
+
+
+def llm_egress_allowed_hosts() -> set[str]:
+    raw = os.environ.get(LLM_EGRESS_HOSTS_ENV)
+    if raw is None:
+        raw = LLM_EGRESS_DEFAULT_HOSTS
+    return {h.strip().strip("[]").lower() for h in raw.split(",") if h.strip()}
+
+
+def _refuse_unlisted_llm_host(field: str, url: str) -> None:
+    try:
+        host = (urlsplit(url.strip()).hostname or "").lower()
+    except ValueError:
+        host = ""
+    if not host:
+        raise ApiError.validation(f"{field} names no host")
+    if host not in llm_egress_allowed_hosts():
+        raise ApiError.validation(
+            f"{field} names the host {host}, which is not on the model egress list "
+            f"({LLM_EGRESS_HOSTS_ENV}); an operator adds the exact host there first")
+
+
 @app.put("/api/masters/llm-config")
 def put_llm_config(body: LlmConfigPatch,
                    principal: Principal = Depends(require("masters:settings"))):
@@ -560,6 +590,8 @@ def put_llm_config(body: LlmConfigPatch,
             raise ApiError.validation("genai_base_url is required when llm_provider is 'openai'")
         if updates.get("genai_base_url") and not base_url.lower().startswith(("http://", "https://")):
             raise ApiError.validation("genai_base_url must start with http:// or https://")
+        if updates.get("genai_base_url"):
+            _refuse_unlisted_llm_host("genai_base_url", base_url)
         # embedding egress (the hybrid passage ranking): an openai embedder needs a base URL (its own or
         # the chat base_url it falls back to) and a model.
         embed_base = str(merged.get("genai_embed_base_url") or "").strip() or base_url
@@ -574,6 +606,8 @@ def put_llm_config(body: LlmConfigPatch,
         if updates.get("genai_embed_base_url") and not str(
                 updates["genai_embed_base_url"]).lower().startswith(("http://", "https://")):
             raise ApiError.validation("genai_embed_base_url must start with http:// or https://")
+        if updates.get("genai_embed_base_url"):
+            _refuse_unlisted_llm_host("genai_embed_base_url", str(updates["genai_embed_base_url"]))
         # Azure OpenAI egress: chat or embeddings on 'azure' needs an endpoint and
         # a deployment name (deployments reuse genai_model / genai_embed_model).
         azure_endpoint = str(merged.get("azure_openai_endpoint") or "").strip()
@@ -582,10 +616,20 @@ def put_llm_config(body: LlmConfigPatch,
             raise ApiError.validation("azure_openai_endpoint is required when a provider is 'azure'")
         if updates.get("azure_openai_endpoint") and not azure_endpoint.lower().startswith("https://"):
             raise ApiError.validation("azure_openai_endpoint must start with https://")
+        if updates.get("azure_openai_endpoint"):
+            _refuse_unlisted_llm_host("azure_openai_endpoint", azure_endpoint)
         if merged.get("llm_provider") == "azure" and not str(merged.get("genai_model") or "").strip():
             raise ApiError.validation("genai_model (chat deployment name) is required for azure chat")
         if merged.get("genai_embed_provider") == "azure" and not str(merged.get("genai_embed_model") or "").strip():
             raise ApiError.validation("genai_embed_model (embedding deployment name) is required for azure embeddings")
+        # The hosts the saved configuration will CALL, whichever request stored them: a host saved before the
+        # egress list existed cannot be switched on by a later update that names only the provider.
+        if merged.get("llm_provider") == "openai":
+            _refuse_unlisted_llm_host("genai_base_url", base_url)
+        if merged.get("genai_embed_provider") == "openai":
+            _refuse_unlisted_llm_host("genai_embed_base_url", embed_base)
+        if uses_azure:
+            _refuse_unlisted_llm_host("azure_openai_endpoint", azure_endpoint)
         before = {k: stored.get(k) for k in updates}
         for key, value in updates.items():
             row = db.get(Setting, key)

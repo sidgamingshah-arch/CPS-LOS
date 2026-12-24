@@ -144,6 +144,9 @@ public class MasterController {
         // Theme N: BRANDING (one DEFAULT record: product name, a stored PNG / JPEG logo, Studio palette tokens with WCAG AA
         // text contrast; the provenance lanes and any remote reference refused).
         if (branding != null) branding.validate(masterType, recordKey, payload);
+        // U1 lane d: NARRATIVE_METRIC_TERMS (the figure-attribution check's terms: package keys, terms named once,
+        // rounding and window in range).
+        com.helix.common.llm.NarrativeMetricTerms.validate(masterType, recordKey, payload);
         // Theme K / H: the reason-code lists, ELIGIBILITY_POLICY criteria and AUTO_DECISION_SUSPENSION records.
         if (decisioning != null) decisioning.validate(masterType, recordKey, payload);
         // Theme P: INDIVIDUAL_IDENTITY_POLICY (ID types, document kinds, validity, online checks against their domains).
