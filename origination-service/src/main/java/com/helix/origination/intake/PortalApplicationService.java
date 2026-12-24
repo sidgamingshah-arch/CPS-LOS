@@ -112,12 +112,13 @@ public class PortalApplicationService {
                 reason = "CHANNEL_INTAKE_POLICY/PORTAL does not pass its schema: " + String.join("; ", problems);
             } else {
                 policy = ChannelIntakePolicy.of(rec.recordKey(), rec.payload());
-                if (!policy.admits(ChannelIntakePolicy.FIRST_PARTY_PRINCIPAL)) {
-                    state = "PRINCIPAL_NOT_NAMED";
-                    reason = "CHANNEL_INTAKE_POLICY/PORTAL does not name " + ChannelIntakePolicy.FIRST_PARTY_PRINCIPAL;
-                } else if (!policy.intakeEnabled()) {
+                // OFF first: the shipped record is OFF and names no principal, and OFF is the reason a person acts on.
+                if (!policy.intakeEnabled()) {
                     state = "OFF";
                     reason = "CHANNEL_INTAKE_POLICY/PORTAL has intake switched off";
+                } else if (!policy.admits(ChannelIntakePolicy.FIRST_PARTY_PRINCIPAL)) {
+                    state = "PRINCIPAL_NOT_NAMED";
+                    reason = "CHANNEL_INTAKE_POLICY/PORTAL does not name " + ChannelIntakePolicy.FIRST_PARTY_PRINCIPAL;
                 } else {
                     state = "ON";
                 }
