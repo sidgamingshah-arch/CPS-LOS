@@ -10,6 +10,7 @@
  *   F. The form's lists and caps; an oversize file and one file too many are refused on the page and never sent.
  *   C. The check question appears; the answer goes in X-Captcha-Token; the body's keys are exactly the door's; the
  *      code is 43 base64url characters; a refusal is its sentence (no code); a retry resends the SAME code and body.
+ *   M. (Tier 2) From an INFORMATION_REQUIRED status view, a missing document is sent with the code in the body.
  *   R. The receipt shows the code once; status sends the code in the BODY; the URL and hash never hold it; no storage
  *      holds it after the flow; INFORMATION_REQUIRED lists the document types; an unknown code is its sentence.
  *
@@ -49,6 +50,12 @@ function gatewayFor(state) {
         return { status: 400, json: { status: 400, message: "CAPTCHA_WRONG_ANSWER: Answer the new check question and send again" } };
       }
       return { json: VIEW(state.submitStatus ?? "RECEIVED", state.submitRequired ?? []) };
+    }
+    if (req.path === `${P}/more-documents` && req.method === "POST") {
+      state.more = (state.more ?? 0) + 1;
+      const v = VIEW("RECEIVED");
+      v.documents.push({ declaredType: "KYC_ID", status: "RECEIVED" });
+      return { json: v };
     }
     if (req.path === `${P}/status` && req.method === "POST") {
       const b = JSON.parse(req.body ?? "{}");
@@ -174,6 +181,23 @@ try {
       JSON.parse(sreq.body).token === code && !sreq.path.includes(code) && !(sreq.query ?? "").includes(code));
     R.check("…and shows INFORMATION_REQUIRED with the type still needed",
       (await page.locator("[data-applicant-view]").innerText()).includes("KYC ID"));
+    // Tier 2: the missing document, sent later from the status view
+    await page.waitForSelector("[data-more-documents]", { timeout: 10000 });
+    await page.setInputFiles('input[aria-label="Missing documents"]', [f("kyc.txt")]);
+    await page.waitForTimeout(200);
+    await page.locator('select[aria-label="Document type of kyc.txt"]').selectOption("KYC_ID");
+    await page.locator("[data-more-documents]").getByRole("button", { name: "Continue" }).click();
+    await page.waitForSelector('input[aria-label="Check answer (documents)"]', { timeout: 10000 });
+    await page.fill('input[aria-label="Check answer (documents)"]', "5");
+    await page.getByRole("button", { name: "Send documents" }).click();
+    await page.waitForFunction(() => !document.querySelector("[data-more-documents]"), null, { timeout: 10000 });
+    const mreq = portalReqs(log).filter((r) => r.path === `${P}/more-documents`).pop();
+    const mb = mreq ? JSON.parse(mreq.body) : {};
+    R.check("a missing document is sent with the code in the BODY (keys token, documents), never the URL",
+      mreq && mb.token === code && JSON.stringify(Object.keys(mb).sort()) === '["documents","token"]'
+      && mb.documents.length === 1 && mb.documents[0].declaredType === "KYC_ID" && !mreq.path.includes(code), mreq?.body?.slice(0, 200));
+    R.check("…and the view is the server's answer (RECEIVED, the panel gone)",
+      (await page.locator("[data-applicant-view]").innerText()).includes("Received"));
     await page.getByLabel("Tracking code").fill("not-a-known-code");
     await page.getByRole("button", { name: "Check" }).click();
     await page.waitForFunction(() => document.body.innerText.includes("No application is held for that tracking code"), null, { timeout: 10000 });

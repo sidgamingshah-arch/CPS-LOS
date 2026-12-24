@@ -451,6 +451,9 @@ No API client delivers or reads as PORTAL (`POST /origination/api/intake/applica
   `MATCH_NOT_LINKED … SELF_ASSERTED_IDENTIFIER` and a NEW prospect is created (never AMBIGUOUS, never linked); and a
   portal prospect not yet adopted by a bank person never takes another channel's identifier link
   (`SELF_ASSERTED_UNADOPTED`). Adoption is the ordinary channel-prospect adoption; no RM of record is set.
+- **The bank's view.** `GET /origination/api/channel-intake/portal-posture` (a person holding `channel-intake-review`;
+  internal-only) states whether the page is OPEN or CLOSED and why, the policy's state, the `CODE_VALUE` entry and the
+  CAPTCHA provider. The Channel Intake screen shows it as a card, and PORTAL rows carry "Self-asserted identity".
 
 **Scopes a channel client may hold** (none is internal-only):
 
@@ -463,7 +466,8 @@ No API client delivers or reads as PORTAL (`POST /origination/api/intake/applica
 **Internal-only additions** (`ApiClientScopes.INTERNAL_ONLY`; no API client can hold them): `* /counterparty/api/initiation/intake/**`
 (the SERVICE-only resolution door, writers `helix.counterparty.intake.writers` = `system.origination-service`, and the
 bank's adoption), `GET /origination/api/intake` (the bank's register), `GET /origination/api/applications/*/intake`
-(the documents verdict — deliberately not under the receipt scope), `GET /origination/api/applications/*/channel-duplicates`, `POST /origination/api/applications/*/intake/documents/*/type`,
+(the documents verdict — deliberately not under the receipt scope), `* /origination/api/channel-intake/**` (U3a: the
+bank's view of its application page, `GET …/portal-posture`), `GET /origination/api/applications/*/channel-duplicates`, `POST /origination/api/applications/*/intake/documents/*/type`,
 `GET /decision/api/channel-decisions/*/readiness` and `…/record`. The bank's reads are person-only behind
 `channel-intake-review` (RM, RM_HEAD, CREDIT_OPS, CREDIT_OFFICER, CREDIT_HEAD, COMPLIANCE); the verdict also admits
 `helix.origination.intake.verdict-readers` (shipped `system.decision-service`).

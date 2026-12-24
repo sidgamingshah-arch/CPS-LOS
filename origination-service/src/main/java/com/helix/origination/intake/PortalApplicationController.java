@@ -18,7 +18,8 @@ import java.util.Map;
  *   <li>{@code GET /api/portal/applications/form} — the form's facts;</li>
  *   <li>{@code POST /api/portal/applications/captcha} {@code {token}} — a check question for the tracking code;</li>
  *   <li>{@code POST /api/portal/applications} — the application (closed body);</li>
- *   <li>{@code POST /api/portal/applications/status} {@code {token}} — the applicant's view.</li>
+ *   <li>{@code POST /api/portal/applications/status} {@code {token}} — the applicant's view;</li>
+ *   <li>{@code POST /api/portal/applications/more-documents} {@code {token, documents}} — a missing document, later.</li>
  * </ul>
  */
 @RestController
@@ -44,6 +45,12 @@ public class PortalApplicationController {
     public Map<String, Object> submit(@RequestBody(required = false) JsonNode body,
                                       @RequestHeader(value = "X-Captcha-Token", required = false) String captcha) {
         return portal.submit(body, captcha);
+    }
+
+    @PostMapping("/api/portal/applications/more-documents")
+    public Map<String, Object> moreDocuments(@RequestBody(required = false) JsonNode body,
+                                             @RequestHeader(value = "X-Captcha-Token", required = false) String captcha) {
+        return portal.moreDocuments(body, captcha);
     }
 
     @PostMapping("/api/portal/applications/status")

@@ -9,12 +9,15 @@
  * the adopter becomes the maker, so a DIFFERENT person approves the obligor (the server enforces both). Nothing here
  * approves, routes or decides, and nothing sets an RM of record — ownership moves only through the transfer handshake.
  *
+ * U3a: a card states whether the bank's own application page (the first-party channel PORTAL) is open, and why not;
+ * a PORTAL row carries "Self-asserted identity" — every identifier on it is the applicant's own statement.
+ *
  * Reading needs channel-intake-review (RM, RM head, credit ops, credit officer, head of credit, compliance).
  */
 import { channelIntake, fmt } from "../api";
 import { useApp } from "../app-context";
 import {
-  AsyncState, Card, DataTable, GateButton, PageHeader, SourceBadge, StatusChip, SubjectLink, humanize, plainText,
+  AsyncState, Card, DataTable, GateButton, KeyValue, PageHeader, SourceBadge, StatusChip, SubjectLink, humanize, plainText,
   useAction, useAsync,
 } from "../ui";
 import { mayOriginate } from "../role-scope";
@@ -60,6 +63,7 @@ export default function ChannelIntake() {
   const act = useAction();
   const channels = useCodes("CHANNEL");
   const list = useAsync<any[]>(() => channelIntake.register(ctx.actor), [ctx.actor]);
+  const posture = useAsync<any>(() => channelIntake.portalPosture(ctx.actor), [ctx.actor]);
   const rows = (list.data ?? []) as any[];
   const canAdopt = mayOriginate(ctx.roles);
   const channelLabel = (code?: string | null) =>
@@ -83,6 +87,22 @@ export default function ChannelIntake() {
   return (
     <div className="stack" data-channel-intake>
       <PageHeader lanes={["human", "det"]} context="config" />
+      <Card title={term("The bank's application page")}
+        sub="Applications a customer sends through the bank's own page (no sign-in) arrive on the PORTAL channel. Every identifier on them is the applicant's own statement.">
+        <AsyncState q={posture} what="the application page's state">
+          {(p: any) => (
+            <div data-portal-posture>
+              <KeyValue items={[
+                ["Page", <StatusChip key="s" status={p.pageState} tone={p.pageState === "OPEN" ? "ok" : "neutral"} />],
+                ["Why it is closed", p.closedReason ? plainText(p.closedReason) : <span className="muted">Not applicable</span>],
+                ["Policy", humanize(p.policyState)],
+                ["Channel code active", p.channelCodeActive ? "Yes" : "No"],
+                ["Check question", `${humanize(p.captcha?.provider ?? "none")}${p.captcha?.required ? " (required)" : " (not available)"}`],
+              ]} />
+            </div>
+          )}
+        </AsyncState>
+      </Card>
       <Card title={term("Applications received from channels")}
         sub="Delivered by a registered channel client through the canonical intake. A new customer lands as a prospect with no RM of record. The channel reference and the documents' declared types are the channel's own statements.">
         {/* A refused read (403) is a RefusalNotice, an outage the service-unreachable copy; "No rows" only after a good read. */}
@@ -110,7 +130,14 @@ export default function ChannelIntake() {
                       label={r.counterpartyName ?? r.counterpartyRef} title="Open the counterparty profile" />
                     : "" ,
                   value: (r: any) => r.counterpartyName ?? r.counterpartyRef ?? "" },
-                { key: "matchKind", header: "Resolved as", render: (r: any) => r.matchKind ? humanize(r.matchKind) : term("Not stated") },
+                { key: "matchKind", header: "Resolved as",
+                  render: (r: any) => (
+                    <>
+                      {r.matchKind ? humanize(r.matchKind) : term("Not stated")}
+                      {r.channel === "PORTAL" && <> <StatusChip status="SELF_ASSERTED" label="Self-asserted identity" tone="warn" /></>}
+                    </>
+                  ),
+                  value: (r: any) => `${r.matchKind ?? ""}${r.channel === "PORTAL" ? " (self-asserted identity)" : ""}` },
                 { key: "possibleDuplicates", header: "Possible duplicates",
                   render: (r: any) => ((r.possibleDuplicates ?? []) as string[]).join(", ") || <span className="muted">None</span>,
                   value: (r: any) => ((r.possibleDuplicates ?? []) as string[]).join(", ") },

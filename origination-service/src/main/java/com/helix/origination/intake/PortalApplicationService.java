@@ -1,6 +1,7 @@
 package com.helix.origination.intake;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.helix.common.ingest.Canonical.ApplicationIntake.IntakeDocument;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -132,6 +133,38 @@ public class PortalApplicationService {
         return new Posture(policy, state, reason, codeActive, captcha, gate == null ? "none" : gate.provider());
     }
 
+    /**
+     * Tier 2: {@code GET /api/channel-intake/portal-posture} — the bank's view of the page. A bank person holding
+     * channel-intake-review (the intake's own gate). It states the policy's state and why the page is closed, the
+     * CODE_VALUE entry and the CAPTCHA posture; it reads strictly (502 on an outage) and writes nothing.
+     */
+    public Map<String, Object> postureFor(String actor) {
+        intake.requireBankPerson(actor);
+        Posture p = posture();
+        boolean open = p.open() && p.captchaRequired();
+        Map<String, Object> v = new LinkedHashMap<>();
+        v.put("channel", ChannelIntakePolicy.PORTAL);
+        v.put("principal", ChannelIntakePolicy.FIRST_PARTY_PRINCIPAL);
+        v.put("pageState", open ? "OPEN" : "CLOSED");
+        v.put("policyState", p.state());
+        String why = p.closedReason() != null ? p.closedReason()
+                : !p.captchaRequired() ? "the CAPTCHA provider is 'none': the page needs a check question" : null;
+        v.put("closedReason", why);
+        v.put("channelCodeActive", p.channelCodeActive());
+        Map<String, Object> captcha = new LinkedHashMap<>();
+        captcha.put("provider", p.captchaProvider());
+        captcha.put("required", p.captchaRequired());
+        v.put("captcha", captcha);
+        if (p.policy() != null) {
+            v.put("jurisdictions", p.policy().jurisdictions());
+            v.put("requiredDocuments", p.policy().requiredDocuments());
+            v.put("maxDocuments", p.policy().maxDocuments());
+            v.put("maxDocumentBytes", p.policy().maxDocumentBytes());
+            v.put("illustrative", p.policy().illustrative());
+        }
+        return v;
+    }
+
     /** Steps 2-3: an open page with a CAPTCHA provider, else the applicant's refusal (the staff reason to the log). */
     private Posture requireOpen() {
         Posture p;
@@ -213,6 +246,41 @@ public class PortalApplicationService {
         // A replay with a different body answers 200 with payloadDiffers from the intake: never shown as a receipt.
         if (answer.payloadDiffers()) throw ApiException.conflict(PAYLOAD_DIFFERS);
         return applicantView(answer.channelView());
+    }
+
+    /**
+     * Tier 2: {@code POST /api/portal/applications/more-documents {token, documents}} with {@code X-Captcha-Token} —
+     * a document still required, sent later. Steps 1-4 of the submit (closed keys, an open page, the check question),
+     * then the intake's own locked append ({@link ChannelIntakeService#moreDocumentsFirstParty}). An unknown code is
+     * the status read's 404; a refusal is its own sentence.
+     */
+    public Map<String, Object> moreDocuments(JsonNode body, String captchaAnswer) {
+        String token = token(body, Set.of("token", "documents"));
+        JsonNode docs = body.get("documents");
+        if (docs == null || !docs.isArray()) throw ApiException.badRequest("documents must be a list");
+        List<IntakeDocument> sent = new ArrayList<>();
+        int i = 0;
+        for (JsonNode d : docs) {
+            if (d == null || !d.isObject()) throw ApiException.badRequest("documents[" + i + "] must be a document");
+            unknown(d, DOCUMENT_KEYS, "documents[" + i + "].");
+            sent.add(new IntakeDocument(text(d, "fileName"), text(d, "declaredType"), text(d, "contentType"),
+                    text(d, "contentBase64")));
+            i++;
+        }
+        requireOpen();
+        checkCaptcha(token, captchaAnswer);
+        try {
+            return applicantView(intake.moreDocumentsFirstParty(externalRef(token), sent));
+        } catch (ApiException e) {
+            if (e.getStatus().is5xxServerError()) throw new ApiException(HttpStatus.BAD_GATEWAY, UNAVAILABLE);
+            if (e.getStatus() == HttpStatus.NOT_FOUND) throw ApiException.notFound(NOT_FOUND);
+            throw e;
+        }
+    }
+
+    private static String text(JsonNode d, String k) {
+        JsonNode v = d.get(k);
+        return v == null || v.isNull() ? null : v.asText();
     }
 
     /** {@code POST /api/portal/applications/status {token}}: the applicant's view. Step 1 and a reduced step 2. */

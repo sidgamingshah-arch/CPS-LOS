@@ -33,11 +33,18 @@ Part B (a private origination with the built-in CAPTCHA, behind a private ENFORC
   B7 two parallel submits with one code: one application, one prospect;
   B8 a required type missing: INFORMATION_REQUIRED naming it;
   B9 an EICAR document NOT_ACCEPTED, not counted; the bank's verdict shows the quarantine;
+  B14 more-documents: no check answer / a type not missing are refused with nothing written; an EICAR upload is
+      NOT_ACCEPTED and the status stays INFORMATION_REQUIRED; the missing type makes it RECEIVED; then 409; eight
+      parallel uploads stay within the cap (the lock); over the cap is 409;
+  B15 the bank's posture read: CLOSED (OFF) in A3, CLOSED (no check question) in A5, OPEN on the private service; a
+      SERVICE principal 403; an API client's token refused at the gateway (internal-only);
   B10 self-asserted identifiers never link (one obligor, and two obligors sharing a second set: never AMBIGUOUS), the
       register reads SELF_ASSERTED_IDENTIFIER, the obligors byte-identical, the answer B4's shape;
   B11 an unadopted portal prospect never takes an ONLINE delivery's link (SELF_ASSERTED_UNADOPTED); once adopted, the
       same identifiers make an ONLINE delivery AMBIGUOUS;
   B12 adoption by a person with a reason; the adopter cannot approve; rmId stays null;
+  B16 a rate-limited private gateway (capacity 5, refill 0.01/s): the sixth token-less form read is 429 RATE_LIMITED
+      with Retry-After, whatever X-Actor the caller sends.
   B13 the fixture deal's figures byte-identical across A and B; the portal application has no rating, price or
       decision.
 """
@@ -73,6 +80,7 @@ OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 SHARED = {"config": 8081, "counterparty": 8082, "origination": 8083, "risk": 8084, "decision": 8085,
           "portfolio": 8086, "copilot": 8087, "limit": 8088, "workflow": 8089, "finextract": 8091, "aicam": 8092,
           "autoscoring": 8093}
+POSTURE = "/origination/api/channel-intake/portal-posture"
 ERROR_KEYS = {"timestamp", "status", "error", "message", "details", "path"}
 STAFF_WORDS = ["intakeenabled", "principal", "channel_intake_policy", "apiclient", "captcha provider", "code_value",
                "illustrative", "jurisdictions"]
@@ -97,6 +105,19 @@ def http(base, method, path, body=None, headers=None, timeout=120):
             return e.code, (json.loads(txt) if txt else None)
         except Exception:
             return e.code, txt
+
+
+def http_headers(base, method, path, headers=None, timeout=60):
+    """A read that also returns the answer's headers (B16's Retry-After)."""
+    req = urllib.request.Request(base + path, method=method)
+    for k, v in (headers or {}).items():
+        req.add_header(k, v)
+    try:
+        with OPENER.open(req, timeout=timeout) as r:
+            txt = r.read().decode()
+            return r.status, txt, dict(r.headers.items())
+    except urllib.error.HTTPError as e:
+        return e.code, e.read().decode(), dict(e.headers.items())
 
 
 def token():
@@ -213,17 +234,29 @@ class Private:
         self.procs.append(subprocess.Popen(
             ["java", "-jar", str(ROOT / "origination-service" / "target" / "origination-service.jar")],
             env=oenv, stdout=open(os.path.join(self.data, "origination.log"), "w"), stderr=subprocess.STDOUT))
-        dead = "http://127.0.0.1:1"
-        gurls = {v: dead for v in H.URL_ENV.values()}
-        gurls["ORIGINATION_SERVICE_URL"] = self.orig
-        genv = dict(env, **gurls, SERVER_PORT=str(self.gw_port), HELIX_AUTH_MODE="ENFORCED",
-                    HELIX_AUTH_ALLOW_DEV_SECRET="true", HELIX_GATEWAY_RESPONSE_TIMEOUT="600s")
-        self.procs.append(subprocess.Popen(
-            ["java", "-jar", str(ROOT / "gateway-service" / "target" / "gateway-service.jar")],
-            env=genv, stdout=open(os.path.join(self.data, "gateway.log"), "w"), stderr=subprocess.STDOUT))
+        self.env = env
+        self.gateway(self.gw_port, "gateway.log")
         ok_o = H.wait_health(self.orig_port, timeout=300)
         ok_g = H.wait_health(self.gw_port, timeout=300)
         return ok_o and ok_g
+
+    def gateway(self, port, log, **extra):
+        """A private ENFORCED gateway: /origination to the private service, every other route dead."""
+        dead = "http://127.0.0.1:1"
+        gurls = {v: dead for v in H.URL_ENV.values()}
+        gurls["ORIGINATION_SERVICE_URL"] = self.orig
+        genv = dict(self.env, **gurls, SERVER_PORT=str(port), HELIX_AUTH_MODE="ENFORCED",
+                    HELIX_AUTH_ALLOW_DEV_SECRET="true", HELIX_GATEWAY_RESPONSE_TIMEOUT="600s", **extra)
+        self.procs.append(subprocess.Popen(
+            ["java", "-jar", str(ROOT / "gateway-service" / "target" / "gateway-service.jar")],
+            env=genv, stdout=open(os.path.join(self.data, log), "w"), stderr=subprocess.STDOUT))
+
+    def limited_gateway(self):
+        """B16: a second private gateway whose bucket empties (capacity 5, refill 0.01 per second)."""
+        port = H.free_port()
+        self.gateway(port, "gateway-limited.log", HELIX_GATEWAY_LIMITS_RATE_CAPACITY="5",
+                     HELIX_GATEWAY_LIMITS_RATE_REFILL_PER_SECOND="0.01")
+        return f"http://127.0.0.1:{port}" if H.wait_health(port, timeout=300) else None
 
     def stop(self):
         for p in self.procs:
@@ -300,6 +333,13 @@ def part_a(fixture, before):
 
     print("== A3. every door while the page is OFF ==")
     c0, cp0 = CI.counts(), shared_cp_count()
+    st, pz = call("GET", POSTURE, actor=REVIEWER)
+    check("B15: a person reads the page's posture: CLOSED, policy OFF, with the staff reason",
+          st == 200 and pz.get("pageState") == "CLOSED" and pz.get("policyState") == "OFF"
+          and "switched off" in str(pz.get("closedReason")) and pz.get("channelCodeActive") is True
+          and pz.get("captcha") == {"provider": "none", "required": False}, f"{st} {pz}")
+    st, b = call("GET", POSTURE, actor="system.e2e-portal")
+    check("B15: a SERVICE principal is refused the posture (403)", st == 403, f"{st} {msg(b)}")
     tok = token()
     st, b = call("GET", f"{PREFIX}/form")
     check("the form read is 409 PORTAL_APPLICATIONS_CLOSED, one sentence naming no policy fact",
@@ -335,6 +375,13 @@ def part_a(fixture, before):
     check("…and a check question 409 PORTAL_CAPTCHA_NOT_CONFIGURED",
           st == 409 and msg(b).startswith("PORTAL_CAPTCHA_NOT_CONFIGURED: "), f"{st} {msg(b)}")
     check("…nothing was written", CI.counts() == c0 and shared_cp_count() == cp0)
+    st, pz = call("GET", POSTURE, actor=REVIEWER)
+    check("B15: the posture reads CLOSED (policy ON) because there is no check question",
+          st == 200 and pz.get("pageState") == "CLOSED" and pz.get("policyState") == "ON"
+          and "CAPTCHA" in str(pz.get("closedReason")), f"{st} {pz}")
+    st, b = call("GET", POSTURE, token=tok_on)
+    check("B15: an API client's token is refused the posture at the gateway (internal-only)",
+          CI.internal_refused(st, b, "* /origination/api/channel-intake/**"), f"{st} {msg(b)}")
     first_party_refusals(tok_on, "while PORTAL is ON")
     check("the fixture deal's figures are byte-identical after Part A", figures(fixture) == before)
 
@@ -506,6 +553,11 @@ def part_b(priv, fixture, before):
     check("CHANNEL_INTAKE_ACCEPTED is SYSTEM under the portal's principal (never the forged X-Actor)",
           len(ev) == 1 and ev[0].get("actorType") == "SYSTEM" and ev[0].get("actor") == FIRST_PARTY, ev)
 
+    st, pz = po("GET", "/api/channel-intake/portal-posture", actor=REVIEWER)
+    check("B15: on the private origination (builtin check question) the posture reads OPEN with no reason",
+          st == 200 and pz.get("pageState") == "OPEN" and pz.get("closedReason") is None
+          and pz.get("captcha") == {"provider": "builtin", "required": True}, f"{st} {pz}")
+
     print("== B5. status by the tracking code ==")
     st, s5 = gw("POST", f"{PREFIX}/status", {"token": tok4})
     check("status by the code (in the body) is the same view", st == 200 and s5 == v, f"{st} {s5} vs submit {v}")
@@ -559,7 +611,8 @@ def part_b(priv, fixture, before):
     check("…one application and one prospect were made", c1[0] == c0[0] + 1 and c1[3] == c0[3] + 1, f"{c0} {c1}")
 
     print("== B8. a required type missing ==")
-    st, v8 = submit(body(token(), f"Half Pack {RUN} Ltd", docs=[fin_doc()]))
+    tok8 = token()
+    st, v8 = submit(body(tok8, f"Half Pack {RUN} Ltd", docs=[fin_doc()]))
     check("INFORMATION_REQUIRED names the missing type", st == 200 and (v8 or {}).get("status") == "INFORMATION_REQUIRED"
           and v8.get("documentsRequired") == ["KYC_ID"], f"{st} {v8}")
 
@@ -576,6 +629,65 @@ def part_b(priv, fixture, before):
         check("the bank's verdict shows the quarantine (NOT_ACCEPTED, its refusal reason)",
               st == 200 and q9 and q9[0].get("liveVerdict") == "NOT_ACCEPTED" and q9[0].get("liveRefusal"),
               f"{st} {q9}")
+
+    print("== B14. missing documents later ==")
+    MORE = f"{PREFIX}/more-documents"
+
+    def more(tok, docs):
+        _, answer = challenge(tok)
+        return gw("POST", MORE, {"token": tok, "documents": docs}, {"X-Captcha-Token": answer})
+
+    def held(app_ref):
+        return len((register_row(app_ref) or {}).get("documents") or [])
+
+    app8 = (v8 or {}).get("applicationRef")
+    c0, h0 = pcounts(), held(app8)
+    st, b = gw("POST", MORE, {"token": tok8, "documents": [kyc_doc()]})
+    check("no check answer: 400 CAPTCHA_REQUIRED, nothing written",
+          st == 400 and msg(b).startswith("CAPTCHA_REQUIRED: ") and pcounts() == c0, f"{st} {msg(b)}")
+    st, b = more(tok8, [fin_doc()])
+    check("a type not missing is 400 PORTAL_DOCUMENT_NOT_REQUIRED, nothing written",
+          st == 400 and msg(b).startswith("PORTAL_DOCUMENT_NOT_REQUIRED: ") and pcounts() == c0 and held(app8) == h0,
+          f"{st} {msg(b)}")
+    st, b = more(tok8, [doc("kyc_bad.txt", "KYC_ID", CI.EICAR)])
+    check("an EICAR upload is NOT_ACCEPTED and the status stays INFORMATION_REQUIRED (KYC_ID)",
+          st == 200 and b.get("status") == "INFORMATION_REQUIRED" and b.get("documentsRequired") == ["KYC_ID"]
+          and [d.get("status") for d in b.get("documents", [])][-1] == "NOT_ACCEPTED" and set(b) == VIEW_KEYS, f"{st} {b}")
+    st, b = more(tok8, [kyc_doc()])
+    check("an upload of the missing type makes the application RECEIVED, the applicant's view only",
+          st == 200 and b.get("status") == "RECEIVED" and b.get("documentsRequired") == [] and set(b) == VIEW_KEYS
+          and len(b.get("documents", [])) == 3, f"{st} {b}")
+    row8 = register_row(app8) or {}
+    check("…the register keeps every document, the later ones marked receivedLater",
+          [bool(d.get("receivedLater")) for d in row8.get("documents", [])] == [False, True, True], row8.get("documents"))
+    st, b = more(tok8, [kyc_doc()])
+    check("once RECEIVED, a further upload is 409 PORTAL_DOCUMENTS_NOT_EXPECTED",
+          st == 409 and msg(b).startswith("PORTAL_DOCUMENTS_NOT_EXPECTED: "), f"{st} {msg(b)}")
+    st, b = more(token(), [kyc_doc()])
+    check("an unknown code is the status read's 404", st == 404 and msg(b).startswith("PORTAL_APPLICATION_NOT_FOUND: "),
+          f"{st} {msg(b)}")
+    # The cap under the lock: an application holding one document; eight parallel quarantined uploads (each keeps the
+    # status INFORMATION_REQUIRED) can add at most four (maxDocuments 5).
+    tok14 = token()
+    st, v14 = submit(body(tok14, f"Cap Check {RUN} Ltd", docs=[fin_doc()]))
+    app14 = must(st, v14, "the cap case's application")["applicationRef"]
+    answers = [challenge(tok14)[1] for _ in range(8)]
+    out = [None] * 8
+
+    def up(i):
+        out[i] = gw("POST", MORE, {"token": tok14, "documents": [doc(f"kyc_{i}.txt", "KYC_ID", CI.EICAR)]},
+                    {"X-Captcha-Token": answers[i]})
+
+    ts = [threading.Thread(target=up, args=(i,)) for i in range(8)]
+    [t.start() for t in ts]
+    [t.join() for t in ts]
+    oks = [r for r in out if r and r[0] == 200]
+    caps = [r for r in out if r and r[0] == 409 and msg(r[1]).startswith("PORTAL_DOCUMENT_CAP: ")]
+    check("eight parallel uploads stay within the cap: four accepted, four 409 PORTAL_DOCUMENT_CAP, five held",
+          len(oks) == 4 and len(caps) == 4 and held(app14) == 5, f"{[r[0] if r else None for r in out]} held={held(app14)}")
+    st, b = more(tok14, [doc("kyc_9.txt", "KYC_ID", CI.EICAR)])
+    check("over the cap is 409 PORTAL_DOCUMENT_CAP", st == 409 and msg(b).startswith("PORTAL_DOCUMENT_CAP: "),
+          f"{st} {msg(b)}")
 
     print("== B10. a self-asserted identifier never links ==")
     reg1, pan1 = f"U24110MH2010PTC{RUN[-6:]}", f"AAACP{RUN[-4:]}Q"
@@ -649,6 +761,18 @@ def part_b(priv, fixture, before):
           f"{st} {str(rk)[:300]}")
     st, hist = call("GET", f"/decision/api/decisions/{app4}/history", actor=RM)
     check("…and no decision (decision states an empty history)", st == 200 and hist == [], f"{st} {hist}")
+
+    print("== B16. the anonymous door is rate-limited ==")
+    lim = priv.limited_gateway()
+    must(200 if lim else None, lim, "the rate-limited private gateway")
+    answers = [http(lim, "GET", f"{PREFIX}/form", headers={"X-Actor": f"e2e.rotating.{i}"}) for i in range(6)]
+    check("five token-less form reads from one address are answered (200)",
+          [a[0] for a in answers[:5]] == [200] * 5, [a[0] for a in answers])
+    st6, b6 = answers[5]
+    check("…the sixth is 429 RATE_LIMITED, one sentence (a rotating X-Actor is stripped, so the caller's address is the key)",
+          st6 == 429 and (b6 or {}).get("code") == "RATE_LIMITED" and bool(msg(b6)), f"{st6} {b6}")
+    st, b, hdrs = http_headers(lim, "GET", f"{PREFIX}/form")
+    check("…with Retry-After", st == 429 and any(k.lower() == "retry-after" for k in hdrs), f"{st} {hdrs}")
 
 
 if __name__ == "__main__":

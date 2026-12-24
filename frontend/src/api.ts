@@ -2449,6 +2449,10 @@ export const portalApplication = {
     callAnon<PortalApplicationView>("/origination/api/portal/applications", "POST", body, captchaHeader(captchaToken)),
   status: (token: string) =>
     callAnon<PortalApplicationView>("/origination/api/portal/applications/status", "POST", { token }),
+  /** Tier 2: a document still required, sent later (the code in the body, the check answer in the header). */
+  moreDocuments: (token: string, documents: PortalApplicationDocument[], captchaToken?: string) =>
+    callAnon<PortalApplicationView>("/origination/api/portal/applications/more-documents", "POST", { token, documents },
+      captchaHeader(captchaToken)),
 };
 
 // ---- post-sanction facility amendments (DoA-routed) ----
@@ -4533,6 +4537,8 @@ export const inboundMail = {
 // Every read here is person-only (channel-intake-review); a channel's own API client cannot reach any of them.
 export const channelIntake = {
   register: (actor: string) => call<any[]>("/origination/api/intake", "GET", undefined, actor),
+  /** U3a: the bank's view of its own application page (a person holding channel-intake-review). */
+  portalPosture: (actor: string) => call<any>("/origination/api/channel-intake/portal-posture", "GET", undefined, actor),
   verdict: (ref: string, actor: string) =>
     call<any>(`/origination/api/applications/${encodeURIComponent(ref)}/intake`, "GET", undefined, actor),
   duplicates: (ref: string, actor: string) =>

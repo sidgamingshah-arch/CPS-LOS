@@ -78,6 +78,8 @@ import java.util.regex.Pattern;
 public class ChannelIntakeService {
 
     public static final String DOC_TYPE_LOCK = com.helix.common.db.KeyedLock.register("channel-intake-doc-type");
+    /** U3a Tier 2: one applicant's later documents, keyed by the PORTAL external ref (the code's digest). */
+    public static final String PORTAL_DOCS_LOCK = com.helix.common.db.KeyedLock.register("portal-application-documents");
     public static final Pattern REF = Pattern.compile("[A-Za-z0-9._~-]{1,120}");
     public static final Set<String> ENVELOPE_KEYS = Set.of("source", "vendor", "idempotencyKey", "payloadVersion", "payload");
 
@@ -417,6 +419,107 @@ public class ChannelIntakeService {
             throw ApiException.notFound(NOT_FOUND);
         }
         return receiptView(ChannelIntakePolicy.PORTAL, externalRef, policy);
+    }
+
+    /**
+     * U3a Tier 2: the applicant sends a missing document later. The governed OCR language list is read BEFORE the
+     * transaction (U2C-6); the transaction's first statement is {@code KeyedLock(PORTAL_DOCS_LOCK, externalRef)}, so
+     * parallel sends are serialised and the cap holds. Accepted only while the application is still at INTAKE and
+     * reads INFORMATION_REQUIRED; each declared type must be one still required; held plus new stay within
+     * {@code maxDocuments}. Each document is stored through the intake's own E1 path and appended to the row with
+     * {@code receivedLater: true}. Every refusal writes nothing.
+     */
+    Map<String, Object> moreDocumentsFirstParty(String externalRef, List<IntakeDocument> sent) {
+        if (externalRef == null || !REF.matcher(externalRef).matches()) throw ApiException.notFound(NOT_FOUND);
+        ChannelIntakePolicy policy = policyOrNull(ChannelIntakePolicy.PORTAL);
+        if (policy == null || !policy.admits(ChannelIntakePolicy.FIRST_PARTY_PRINCIPAL)) {
+            throw ApiException.notFound(NOT_FOUND);
+        }
+        List<IntakeDocument> docs = sent == null ? List.of() : sent;
+        if (docs.isEmpty()) throw ApiException.badRequest("PORTAL_DOCUMENTS_EMPTY: Choose at least one document to send");
+        if (docs.size() > policy.maxDocuments()) {
+            throw ApiException.conflict("PORTAL_DOCUMENT_CAP: At most " + policy.maxDocuments()
+                    + " documents can be held for one application");
+        }
+        Set<String> types = new LinkedHashSet<>(Arrays.stream(Enums.DocumentType.values()).map(Enum::name).toList());
+        List<byte[]> bytes = new ArrayList<>();
+        List<com.helix.origination.service.TextExtractionService.FileRef> files = new ArrayList<>();
+        for (int i = 0; i < docs.size(); i++) {
+            IntakeDocument d = docs.get(i);
+            String at = "documents[" + i + "]";
+            if (d == null) throw ApiException.badRequest(at + " is empty");
+            require(d.fileName(), at + ".fileName");
+            if (d.fileName().strip().length() > 200) throw ApiException.badRequest(at + ".fileName must be at most 200 characters");
+            require(d.declaredType(), at + ".declaredType");
+            if (!types.contains(d.declaredType().strip().toUpperCase(Locale.ROOT))) {
+                throw ApiException.badRequest(at + ".declaredType '" + d.declaredType() + "' is not a document type");
+            }
+            require(d.contentBase64(), at + ".contentBase64");
+            byte[] b;
+            try {
+                b = Base64.getDecoder().decode(d.contentBase64().strip());
+            } catch (IllegalArgumentException e) {
+                throw ApiException.badRequest(at + ".contentBase64 is not base64");
+            }
+            if (b.length == 0) throw ApiException.badRequest(at + " is empty");
+            if (b.length > policy.maxDocumentBytes()) {
+                throw ApiException.badRequest(at + " is " + b.length + " bytes; the most this page takes is "
+                        + policy.maxDocumentBytes());
+            }
+            bytes.add(b);
+            files.add(new com.helix.origination.service.TextExtractionService.FileRef(d.fileName().strip(), d.contentType()));
+        }
+        com.helix.origination.service.TextExtractionService.OcrLanguagesRead ocr;
+        try {
+            ocr = origination.ocrLanguagesBeforeUpload(files);
+        } catch (ApiException e) {
+            throw new ApiException(HttpStatus.BAD_GATEWAY, "The documents could not be received just now; nothing"
+                    + " was applied — send them again later");
+        }
+        ChannelIntake saved = tx.execute(s -> {
+            keyedLock.lock(PORTAL_DOCS_LOCK, externalRef);          // first statement
+            ChannelIntake row = intakes.findByChannelAndExternalRef(ChannelIntakePolicy.PORTAL, externalRef).orElse(null);
+            if (row == null) throw ApiException.notFound(NOT_FOUND);
+            LoanApplication app = applications.findByReference(row.getApplicationRef()).orElse(null);
+            Map<String, Object> view = channelView(row, app, policy);
+            if (app == null || !Enums.ApplicationStatus.INTAKE.name().equals(app.getStatus())
+                    || !INFORMATION_REQUIRED.equals(view.get("status"))) {
+                throw ApiException.conflict("PORTAL_DOCUMENTS_NOT_EXPECTED: No further documents are expected for"
+                        + " this application");
+            }
+            @SuppressWarnings("unchecked")
+            List<String> missing = (List<String>) view.get("documentsRequired");
+            for (int i = 0; i < docs.size(); i++) {
+                String t = docs.get(i).declaredType().strip().toUpperCase(Locale.ROOT);
+                if (missing == null || !missing.contains(t)) {
+                    throw ApiException.badRequest("PORTAL_DOCUMENT_NOT_REQUIRED: documents[" + i + "] is a "
+                            + t + "; only a document type still required can be sent");
+                }
+            }
+            List<Map<String, Object>> held = new ArrayList<>(row.getDocuments() == null ? List.of() : row.getDocuments());
+            if (held.size() + docs.size() > policy.maxDocuments()) {
+                throw ApiException.conflict("PORTAL_DOCUMENT_CAP: At most " + policy.maxDocuments()
+                        + " documents can be held for one application");
+            }
+            for (int i = 0; i < docs.size(); i++) {
+                IntakeDocument d = docs.get(i);
+                Document doc = origination.uploadDocumentFromIntake(app.getReference(), d.fileName().strip(),
+                        d.contentType(), bytes.get(i), d.declaredType(), ChannelIntakePolicy.FIRST_PARTY_PRINCIPAL, ocr);
+                boolean refused = refusalOf(doc.getStoredDocId()) != null;
+                Map<String, Object> m = new LinkedHashMap<>();
+                m.put("documentId", doc.getId());
+                m.put("storedDocId", doc.getStoredDocId());
+                m.put("declaredType", d.declaredType().strip().toUpperCase(Locale.ROOT));
+                m.put("classifiedType", doc.getClassifiedType());
+                m.put("verdict", refused ? DOC_NOT_ACCEPTED : DOC_RECEIVED);
+                m.put("receivedLater", true);
+                held.add(m);
+            }
+            row.setDocuments(held);
+            return intakes.saveAndFlush(row);
+        });
+        LoanApplication app = tx.execute(s -> applications.findByReference(saved.getApplicationRef()).orElse(null));
+        return channelView(saved, app, policy);
     }
 
     private Map<String, Object> receiptView(String ch, String externalRef, ChannelIntakePolicy policy) {

@@ -72,7 +72,7 @@ export default function PortalApplication() {
       {mode === "apply" && (closed
         ? <Card><RefusalNotice message={closed} /></Card>
         : form ? <ApplyForm form={form} /> : <Card><p className="muted">Opening the application form…</p></Card>)}
-      {mode === "check" && <CheckApplication />}
+      {mode === "check" && <CheckApplication form={form} />}
     </div>
   );
 }
@@ -284,18 +284,23 @@ function ViewBody({ view }: { view: PortalApplicationView }) {
   );
 }
 
-function CheckApplication() {
+function CheckApplication({ form }: { form: PortalApplicationForm | null }) {
   const { run, busy } = useAction();
   const [refusal, setRefusal] = useState<string | null>(null);
   const [code, setCode] = useState("");
+  // The code a view was read with, in memory only while that view is shown (the upload needs it); never stored.
+  const [viewCode, setViewCode] = useState<string | null>(null);
   const [view, setView] = useState<PortalApplicationView | null>(null);
   const check = () => run(async () => {
     setRefusal(null);
     setView(null);
+    setViewCode(null);
     try {
-      const v = await portalApplication.status(code.trim());
+      const c = code.trim();
+      const v = await portalApplication.status(c);
       setView(v);
-      setCode("");   // never kept once read
+      setViewCode(c);
+      setCode("");
       return v;
     } catch (e) {
       setRefusal(sentence(e));
@@ -311,6 +316,79 @@ function CheckApplication() {
       <div className="row mt-8"><Button onClick={check} busy={busy} disabled={!ready}>Check</Button></div>
       {refusal && <RefusalNotice message={refusal} />}
       {view && <ViewBody view={view} />}
+      {view && viewCode && form && view.status === "INFORMATION_REQUIRED" && view.documentsRequired.length > 0 && (
+        <MoreDocuments code={viewCode} view={view} form={form} onView={setView} />
+      )}
     </Card>
+  );
+}
+
+/** Tier 2: send a document still required. The types offered are the ones the view says are still needed. */
+function MoreDocuments({ code, view, form, onView }: {
+  code: string; view: PortalApplicationView; form: PortalApplicationForm; onView: (v: PortalApplicationView) => void;
+}) {
+  const { run, busy } = useAction();
+  const [refusal, setRefusal] = useState<string | null>(null);
+  const [files, setFiles] = useState<File[]>([]);
+  const [types, setTypes] = useState<Record<string, string>>({});
+  const [captcha, setCaptcha] = useState<PortalCaptcha | null>(null);
+  const [answer, setAnswer] = useState("");
+  const room = Math.max(0, form.maxDocuments - view.documents.length);
+  const pick = (fs: File[]) => {
+    setRefusal(null);
+    if (fs.length > room) { setRefusal(`At most ${room} more document${room === 1 ? "" : "s"} can be sent for this application.`); return; }
+    const big = fs.find((f) => f.size > form.maxDocumentBytes);
+    if (big) { setRefusal(`${big.name} is larger than ${Math.floor(form.maxDocumentBytes / 1024)} KB, the most this page takes.`); return; }
+    setFiles(fs);
+  };
+  const send = () => run(async () => {
+    setRefusal(null);
+    try {
+      if (!captcha?.challengeId) {
+        setCaptcha(await portalApplication.captcha(code));
+        setAnswer("");
+        return null;
+      }
+      const spent = `${captcha.challengeId}:${answer.trim()}`;
+      setCaptcha(null);
+      setAnswer("");
+      const docs = [];
+      for (const f of files) {
+        docs.push({ fileName: f.name, declaredType: types[f.name] || "", contentType: f.type || "application/octet-stream",
+          contentBase64: await fileToBase64(f) });
+      }
+      const v = await portalApplication.moreDocuments(code, docs, spent);
+      setFiles([]);
+      setTypes({});
+      onView(v);
+      return v;
+    } catch (e) {
+      setRefusal(sentence(e));
+      return null;
+    }
+  });
+  return (
+    <div className="stack mt-8" data-more-documents>
+      <strong>{term("Send a missing document")}</strong>
+      <MultiFileInput files={files} onChange={pick} ariaLabel="Missing documents" />
+      {files.map((f) => (
+        <Field key={f.name} label={`Document type of ${f.name}`}>
+          <Select value={types[f.name] ?? ""} placeholder="Choose…" autoSingle={false} ariaLabel={`Document type of ${f.name}`}
+            options={view.documentsRequired.map((t) => ({ code: t, label: humanizeKey(t) }))}
+            onChange={(v) => setTypes((t) => ({ ...t, [f.name]: v }))} />
+        </Field>
+      ))}
+      {captcha?.question && (
+        <Field label="Check question" hint={captcha.question}>
+          <input value={answer} onChange={(e) => setAnswer(e.target.value)} aria-label="Check answer (documents)" />
+        </Field>
+      )}
+      {refusal && <RefusalNotice message={refusal} />}
+      <div className="row">
+        <Button onClick={send} busy={busy} disabled={files.length === 0 || (!!captcha?.question && !answer.trim())}>
+          {captcha?.question ? "Send documents" : "Continue"}
+        </Button>
+      </div>
+    </div>
   );
 }
