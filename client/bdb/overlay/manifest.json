@@ -1,7 +1,7 @@
 {
   "contract": "helix.overlay/1",
   "name": "bdb",
-  "description": "The BDB overlay (client/bdb/BRANCH-PLAN.md §5.2): the uat activation of the illustrative BH-CBB pack as shipped on base. BHD on the FX table; the 11 BH-CBB lines kept as shipped, dual-signed; the 4 Islamic lines patched from the copied base content into v2 and dual-signed; the Islamic facility types; the re-review rule; Arabic customer documents; then BH-CBB opened at onboarding. Production carries only the FX rate and the facility types until the bank supplies its own packs (steps 3P, 8, 12P and 13 wait for them). Each person runs their own role under their own identity.",
+  "description": "The BDB overlay (client/bdb/BRANCH-PLAN.md §5.2): the uat activation of the illustrative BH-CBB pack as shipped on base. BHD on the FX table; the 11 BH-CBB lines kept as shipped, dual-signed; the 4 Islamic lines patched from the copied base content into v2 and dual-signed; the Islamic facility types; the re-review rule; Arabic customer documents; the commodity broker and the three Bahrain data providers on the contract stubs (uat only); then BH-CBB opened at onboarding. Production carries only the FX rate and the facility types until the bank supplies its own packs (steps 3P, 8, 12P and 13 wait for them). Each person runs their own role under their own identity.",
   "illustrative": true,
   "steps": [
     {
@@ -551,6 +551,270 @@
         "facility-types-islamic",
         "sharia-review-policy",
         "doc-language-ar"
+      ]
+    },
+    {
+      "id": "broker-uat",
+      "kind": "master",
+      "type": "COMMODITY_BROKER",
+      "recordKey": "BDB_UAT_BROKER",
+      "payload": {
+        "name": "UAT commodity broker (contract stub, not a licensed broker)",
+        "approved": true,
+        "baseUrl": {
+          "$input": "broker.baseUrl"
+        },
+        "host": {
+          "$input": "broker.host"
+        },
+        "buyerId": {
+          "$input": "broker.buyerId"
+        },
+        "jurisdictions": [
+          "BH-CBB"
+        ],
+        "commodities": [
+          "COPPER",
+          "ALUMINIUM"
+        ],
+        "currencies": [
+          "BHD"
+        ],
+        "contract": "helix.commodity-broker/1",
+        "licence": "UAT only: contract stub, no licence",
+        "illustrative": true
+      },
+      "stages": [
+        "uat"
+      ],
+      "comment": "BDB uat: the commodity broker of the Murabaha adapter, on the contract stub"
+    },
+    {
+      "id": "broker-egress-uat",
+      "kind": "master",
+      "type": "LLM_EGRESS_ALLOWLIST",
+      "recordKey": {
+        "$input": "broker.host"
+      },
+      "payload": {
+        "host": {
+          "$input": "broker.host"
+        },
+        "channels": [
+          "BROKER"
+        ],
+        "purpose": "BDB uat: the commodity broker contract stub (step 6)"
+      },
+      "stages": [
+        "uat"
+      ],
+      "comment": "BDB uat: the broker's exact host on the BROKER egress channel"
+    },
+    {
+      "id": "data-bh-cr-registry-uat",
+      "kind": "master",
+      "type": "EXTERNAL_DATA_PROVIDER",
+      "recordKey": "BDB_UAT_BH_CR_REGISTRY",
+      "payload": {
+        "providerName": "UAT BH_CR_REGISTRY (contract stub, not a licensed provider)",
+        "domain": "BH_CR_REGISTRY",
+        "baseUrl": {
+          "$input": "data.baseUrl"
+        },
+        "host": {
+          "$input": "data.host"
+        },
+        "path": "/v1/bh_cr_registry",
+        "licenceReference": "UAT only: contract stub, no licence",
+        "coverage": "UAT only: the contract stub's sample answers, no live data",
+        "quota": {
+          "calls": 100,
+          "period": "MONTH"
+        },
+        "unitCost": 0.0,
+        "currency": "BHD",
+        "refreshDays": 90,
+        "approved": true,
+        "timeoutMs": 5000,
+        "contractVersion": "1",
+        "illustrative": true
+      },
+      "stages": [
+        "uat"
+      ],
+      "comment": "BDB uat: the BH_CR_REGISTRY provider, on the contract stub"
+    },
+    {
+      "id": "data-bh-credit-bureau-uat",
+      "kind": "master",
+      "type": "EXTERNAL_DATA_PROVIDER",
+      "recordKey": "BDB_UAT_BH_CREDIT_BUREAU",
+      "payload": {
+        "providerName": "UAT BH_CREDIT_BUREAU (contract stub, not a licensed provider)",
+        "domain": "BH_CREDIT_BUREAU",
+        "baseUrl": {
+          "$input": "data.baseUrl"
+        },
+        "host": {
+          "$input": "data.host"
+        },
+        "path": "/v1/bh_credit_bureau",
+        "licenceReference": "UAT only: contract stub, no licence",
+        "coverage": "UAT only: the contract stub's sample answers, no live data",
+        "quota": {
+          "calls": 100,
+          "period": "MONTH"
+        },
+        "unitCost": 0.0,
+        "currency": "BHD",
+        "refreshDays": 30,
+        "approved": true,
+        "timeoutMs": 5000,
+        "contractVersion": "1",
+        "illustrative": true
+      },
+      "stages": [
+        "uat"
+      ],
+      "comment": "BDB uat: the BH_CREDIT_BUREAU provider, on the contract stub"
+    },
+    {
+      "id": "data-bh-ekyc-uat",
+      "kind": "master",
+      "type": "EXTERNAL_DATA_PROVIDER",
+      "recordKey": "BDB_UAT_BH_EKYC",
+      "payload": {
+        "providerName": "UAT BH_EKYC (contract stub, not a licensed provider)",
+        "domain": "BH_EKYC",
+        "baseUrl": {
+          "$input": "data.baseUrl"
+        },
+        "host": {
+          "$input": "data.host"
+        },
+        "path": "/v1/bh_ekyc",
+        "licenceReference": "UAT only: contract stub, no licence",
+        "coverage": "UAT only: the contract stub's sample answers, no live data",
+        "quota": {
+          "calls": 100,
+          "period": "MONTH"
+        },
+        "unitCost": 0.0,
+        "currency": "BHD",
+        "refreshDays": 30,
+        "approved": true,
+        "timeoutMs": 5000,
+        "contractVersion": "1",
+        "illustrative": true
+      },
+      "stages": [
+        "uat"
+      ],
+      "comment": "BDB uat: the BH_EKYC provider, on the contract stub"
+    },
+    {
+      "id": "data-egress-uat",
+      "kind": "master",
+      "type": "LLM_EGRESS_ALLOWLIST",
+      "recordKey": {
+        "$input": "data.host"
+      },
+      "payload": {
+        "host": {
+          "$input": "data.host"
+        },
+        "channels": [
+          "DATA"
+        ],
+        "purpose": "BDB uat: the Bahrain external data contract stub (step 7)"
+      },
+      "stages": [
+        "uat"
+      ],
+      "comment": "BDB uat: the data providers' exact host on the DATA egress channel"
+    },
+    {
+      "id": "approve-uat-connectors",
+      "kind": "master-approve",
+      "steps": [
+        "broker-uat",
+        "broker-egress-uat",
+        "data-bh-cr-registry-uat",
+        "data-bh-credit-bureau-uat",
+        "data-bh-ekyc-uat",
+        "data-egress-uat"
+      ],
+      "stages": [
+        "uat"
+      ]
+    },
+    {
+      "id": "data-routing-bh-cr-registry-uat",
+      "kind": "master",
+      "type": "EXTERNAL_DATA_ROUTING",
+      "recordKey": "BH_CR_REGISTRY",
+      "payload": {
+        "order": [
+          "BDB_UAT_BH_CR_REGISTRY"
+        ],
+        "illustrative": true
+      },
+      "after": [
+        "data-bh-cr-registry-uat"
+      ],
+      "stages": [
+        "uat"
+      ],
+      "comment": "BDB uat: BH_CR_REGISTRY is fetched from the UAT provider (a routing record needs its provider active)"
+    },
+    {
+      "id": "data-routing-bh-credit-bureau-uat",
+      "kind": "master",
+      "type": "EXTERNAL_DATA_ROUTING",
+      "recordKey": "BH_CREDIT_BUREAU",
+      "payload": {
+        "order": [
+          "BDB_UAT_BH_CREDIT_BUREAU"
+        ],
+        "illustrative": true
+      },
+      "after": [
+        "data-bh-credit-bureau-uat"
+      ],
+      "stages": [
+        "uat"
+      ],
+      "comment": "BDB uat: BH_CREDIT_BUREAU is fetched from the UAT provider (a routing record needs its provider active)"
+    },
+    {
+      "id": "data-routing-bh-ekyc-uat",
+      "kind": "master",
+      "type": "EXTERNAL_DATA_ROUTING",
+      "recordKey": "BH_EKYC",
+      "payload": {
+        "order": [
+          "BDB_UAT_BH_EKYC"
+        ],
+        "illustrative": true
+      },
+      "after": [
+        "data-bh-ekyc-uat"
+      ],
+      "stages": [
+        "uat"
+      ],
+      "comment": "BDB uat: BH_EKYC is fetched from the UAT provider (a routing record needs its provider active)"
+    },
+    {
+      "id": "approve-data-routing",
+      "kind": "master-approve",
+      "steps": [
+        "data-routing-bh-cr-registry-uat",
+        "data-routing-bh-credit-bureau-uat",
+        "data-routing-bh-ekyc-uat"
+      ],
+      "stages": [
+        "uat"
       ]
     },
     {

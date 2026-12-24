@@ -4,11 +4,17 @@
   "title": "BDB overlay inputs",
   "description": "Every $input key client/bdb/overlay/manifest.json reads. The inputs file itself is the bank's, held outside git and passed with --inputs; apply_overlay.py never reads this schema (e2e_bdb_overlay checks that it matches the manifest). It holds no secret, no credential and no person's name.",
   "type": "object",
-  "required": ["fx"],
+  "required": [
+    "fx",
+    "broker",
+    "data"
+  ],
   "properties": {
     "fx": {
       "type": "object",
-      "required": ["bhd"],
+      "required": [
+        "bhd"
+      ],
       "properties": {
         "bhd": {
           "type": "number",
@@ -17,6 +23,52 @@
         }
       },
       "additionalProperties": false
+    },
+    "broker": {
+      "type": "object",
+      "required": [
+        "baseUrl",
+        "host",
+        "buyerId"
+      ],
+      "additionalProperties": false,
+      "description": "Tier 3, uat only (step 6): the commodity broker the Murabaha adapter calls.",
+      "properties": {
+        "baseUrl": {
+          "type": "string",
+          "format": "uri",
+          "description": "The broker's base URL: https, or plain http only on a loopback host; no credential, query or fragment."
+        },
+        "host": {
+          "type": "string",
+          "description": "The exact, lower-case host of broker.baseUrl: the COMMODITY_BROKER host and its BROKER egress record."
+        },
+        "buyerId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The bank's buyer id at the broker, sent unchanged with every order."
+        }
+      }
+    },
+    "data": {
+      "type": "object",
+      "required": [
+        "baseUrl",
+        "host"
+      ],
+      "additionalProperties": false,
+      "description": "Tier 3, uat only (step 7): the provider endpoint of the three Bahrain data domains.",
+      "properties": {
+        "baseUrl": {
+          "type": "string",
+          "format": "uri",
+          "description": "The provider's base URL (http or https; no credential, query or fragment). Each domain's path is appended."
+        },
+        "host": {
+          "type": "string",
+          "description": "The exact, lower-case host of data.baseUrl: each EXTERNAL_DATA_PROVIDER host and the DATA egress record."
+        }
+      }
     }
   },
   "additionalProperties": false

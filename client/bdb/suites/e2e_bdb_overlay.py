@@ -18,7 +18,9 @@ People (seeded personas, password from UserSeeder):
   scholars           legal.counsel, lie.engineer (SHARIA_BOARD granted here as the bank's ACCESS_ADMIN act,
                      a fixture: people are never in the manifest)
 
-Assertions (client/bdb/handoff/authoring-brief.md item 5): S1, S2, 1-6, 8-11 (Tier 1), 7 and 12 (Tier 2), and 14
+Assertions (client/bdb/handoff/authoring-brief.md item 5): S1, S2, 1-6, 8-11 (Tier 1), 7 and 12 (Tier 2), 13 (Tier 3:
+the broker and the three Bahrain data providers at uat, on scripts/commodity_broker_stub.py and
+scripts/external_data_stub.py, each on an OS-assigned port) and 14
 (Tier 3: client/bdb/deploy/bdb.properties loads, on a second short boot after the main stack has stopped).
 """
 import json
@@ -36,6 +38,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.a
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
 import _ai_safety_harness as H  # noqa: E402
 import _islamic_fixture as F  # noqa: E402
+import commodity_broker_stub as BROKER_STUB  # noqa: E402
+import external_data_stub as DATA_STUB  # noqa: E402
 
 CLIENT = os.path.join(ROOT, "client", "bdb")
 MANIFEST = os.path.join(CLIENT, "overlay", "manifest.json")
@@ -63,8 +67,16 @@ KEPT = {"ECRA_MAPPING": "cbb_ecra_illustrative", "RATING_PD_MAP": "cbb_rating_pd
         "ASSESSMENT_METHOD": "cbb_assessment_methods_illustrative"}
 PATCHED = {"WORKFLOW_DEFINITION": "workflow_mid_corp_cbb_illustrative", "PRICING": "cbb_pricing_illustrative",
            "CAPITAL_SA": "cbb_sa_basel3_illustrative", "EXPOSURE_LIMITS": "cbb_large_exposure_illustrative"}
-UAT_ONLY_PREFIXES = ("sign-", "ack-", "patch-")
-UAT_ONLY = {"sharia-review-policy", "doc-language-ar", "onboarding-bh", "approve-onboarding"}
+UAT_ONLY_PREFIXES = ("sign-", "ack-", "patch-", "broker-", "data-")
+UAT_ONLY = {"sharia-review-policy", "doc-language-ar", "onboarding-bh", "approve-onboarding", "approve-uat-connectors",
+            "approve-data-routing"}
+DATA_DOMAINS = ["BH_CR_REGISTRY", "BH_CREDIT_BUREAU", "BH_EKYC"]
+# The data stub listens on 127.0.0.2, which is not on any service's loopback boot list (localhost, 127.0.0.1, ::1),
+# so the overlay's DATA egress record is what opens it. The broker stub is reached as localhost, which decision's
+# BROKER boot list is narrowed to exclude on this private boot (as e2e_commodity_murabaha does). The two hosts
+# differ because an egress record's key is its host: one record per host.
+DATA_HOST = "127.0.0.2"
+DATA_PREFIX = "bdbuat"
 PRODUCTION_STEPS = ["fx-bhd", "facility-types-islamic", "approve-content"]
 
 R = H.Results()
@@ -77,6 +89,8 @@ class Abort(Exception):
 
 class Ctx:
     shipped_reporting = None
+    data_stub = None
+    broker_stub = None
     gw = None
     stack = None
     tokens = {}
@@ -327,8 +341,13 @@ def run():
     usd = rates.get("USD")
     bhd = round(usd * 2.6596, 4) if isinstance(usd, (int, float)) and usd > 0 else 221.0
     inputs = os.path.join(Ctx.work, "inputs.json")
+    broker_port = Ctx.broker_stub.server.server_address[1]
     with open(inputs, "w") as fh:
-        json.dump({"fx": {"bhd": bhd}}, fh)
+        json.dump({"fx": {"bhd": bhd},
+                   "broker": {"baseUrl": f"http://localhost:{broker_port}", "host": "localhost",
+                              "buyerId": "BDB-UAT-BUYER-1"},
+                   "data": {"baseUrl": f"http://{DATA_HOST}:{Ctx.data_stub.port}/{DATA_PREFIX}",
+                            "host": DATA_HOST}}, fh)
 
     print("== before: the state the overlay must change, and what it must not ==")
     canon_before = canon_snapshot()
@@ -349,6 +368,11 @@ def run():
     check("12. before the run there is no SHARIA_REVIEW_POLICY/BH-CBB (decision reads its built-in default)",
           srp_before is None, srp_before)
     check("5. before the run BHD is not on the FX table", "BHD" not in rates, sorted(rates))
+    provs = must(*call("GET", "/counterparty/api/external-data/providers", who="config.admin"), "provider registry")
+    check("13. before the run no BDB_UAT_ data provider is in the registry, and no BH domain's provider is callable",
+          not any(str(p.get("providerCode", "")).startswith("BDB_UAT_") for p in provs)
+          and not any(p.get("callable") for p in provs if p.get("domain") in DATA_DOMAINS),
+          [(p.get("providerCode"), p.get("callable")) for p in provs if p.get("domain") in DATA_DOMAINS])
 
     print("== 1. --plan writes nothing; the receipt is the only file it writes ==")
     marks, tree, files = audit_marks(), tree_state(), files_under(Ctx.work)
@@ -447,6 +471,7 @@ def run():
     check("2. --check exits 0 after the full run", c == 0, o[-600:])
     check("12. --check covers sharia-review-policy (IN FORCE)", "sharia-review-policy [master]: IN FORCE" in o,
           step_line(o, "sharia-review-policy"))
+    connectors()
 
     print("== 4. the 15 BH-CBB lines ==")
     content = json.load(open(os.path.join(CLIENT, "overlay", "content", "islamic-finance.json"), encoding="utf-8"))
@@ -589,6 +614,48 @@ def properties_proof():
         stack2.stop()
 
 
+def connectors():
+    """Assertion 13 (Tier 3): the broker and the three Bahrain data providers, on the contract stubs."""
+    print("== 13. the broker and the Bahrain data providers (uat, on the stubs) ==")
+    br = active_master("COMMODITY_BROKER", "BDB_UAT_BROKER")
+    eg = active_master("LLM_EGRESS_ALLOWLIST", "localhost")
+    check("13. COMMODITY_BROKER/BDB_UAT_BROKER is ACTIVE and approved, and localhost is on the BROKER channel",
+          br is not None and (br.get("payload") or {}).get("approved") is True
+          and "BROKER" in ((eg or {}).get("payload") or {}).get("channels", []), (br, eg))
+    deadline, provs = time.monotonic() + 40, {}
+    while time.monotonic() < deadline:   # the egress approvals reach each service within its 10 s cache TTL
+        provs = {p.get("providerCode"): p for p in must(*call("GET", "/counterparty/api/external-data/providers",
+                                                              who="config.admin"), "provider registry")}
+        if all(provs.get(f"BDB_UAT_{d}", {}).get("callable") is True for d in DATA_DOMAINS):
+            break
+        time.sleep(2)
+    for d in DATA_DOMAINS:
+        p = provs.get(f"BDB_UAT_{d}", {})
+        check(f"13. the registry lists BDB_UAT_{d} approved, egress allowed by the overlay's record, no blocker",
+              p.get("approved") is True and not p.get("blockers") and p.get("callable") is True
+              and (p.get("egress") or {}).get("allowed") is True and (p.get("egress") or {}).get("source") == "MASTER",
+              {k: p.get(k) for k in ("approved", "blockers", "callable", "egress")})
+    for d in DATA_DOMAINS:
+        rt = active_master("EXTERNAL_DATA_ROUTING", d)
+        check(f"13. EXTERNAL_DATA_ROUTING/{d} routes to BDB_UAT_{d} only",
+              ((rt or {}).get("payload") or {}).get("order") == [f"BDB_UAT_{d}"], rt)
+    suf = int(time.time()) % 99999 + 1
+    body = {"legalName": f"Overlay CR Probe {suf} W.L.L.", "legalForm": "PRIVATE_LTD", "registrationNo": f"{suf}-1",
+            "jurisdiction": BH, "segment": "MID_CORPORATE", "sector": "STEEL", "country": "BH",
+            "presentationCurrency": "BHD", "listedEntity": False, "regulatedFi": False, "pep": False,
+            "adverseMedia": False, "highRiskJurisdiction": False, "complexOwnership": False, "rmId": "rm.user"}
+    cp = must(*call("POST", "/counterparty/api/counterparties", body, who="rm.user"), "the CR probe counterparty")
+    before = len(Ctx.data_stub.hits(prefix=DATA_PREFIX))
+    st, b = call("POST", f"/counterparty/api/external-data/counterparties/{cp['id']}/BH_CR_REGISTRY/fetch", {},
+                 who="analyst.user")
+    rec = (b or {}).get("record") or {}
+    check("13. one BH_CR_REGISTRY fetch for a BH-CBB counterparty lands a record from the UAT provider",
+          st == 200 and (b or {}).get("outcome") == "LANDED" and rec.get("providerCode") == "BDB_UAT_BH_CR_REGISTRY",
+          (st, json.dumps(b, default=str)[:400]))
+    check("13. the stub received exactly that one call", len(Ctx.data_stub.hits(prefix=DATA_PREFIX)) == before + 1,
+          Ctx.data_stub.hits(prefix=DATA_PREFIX)[-1:])
+
+
 def murabaha_probe():
     st, roles = call("GET", "/config/api/masters/ACTOR_ROLE", who="config.admin")
     holders = [x.get("recordKey") for x in (roles or []) if isinstance(x, dict)
@@ -652,10 +719,13 @@ def main():
     Ctx.work = tempfile.mkdtemp(prefix="client-overlay-")
     stack = None
     try:
+        Ctx.data_stub = DATA_STUB.Stub(host=DATA_HOST)
+        Ctx.broker_stub = BROKER_STUB.Stub()
         stack = H.Stack(["counterparty", "origination", "risk", "decision", "portfolio", "limit", "workflow",
                          "gateway"], {}, "client-overlay",
                         per_service_env={"gateway": {"HELIX_AUTH_MODE": "ENFORCED",
-                                                     "HELIX_AUTH_ALLOW_DEV_SECRET": "true"}})
+                                                     "HELIX_AUTH_ALLOW_DEV_SECRET": "true"},
+                                         "decision": {"HELIX_BROKER_EGRESS_ALLOWED_HOSTS": "127.0.0.1"}})
         Ctx.stack = stack
         stack.start()
         Ctx.gw = stack.url("gateway")
@@ -680,6 +750,9 @@ def main():
     finally:
         if stack:
             stack.stop()
+        for stub in (Ctx.data_stub, Ctx.broker_stub):
+            if stub:
+                stub.stop()
     try:
         if stack and Ctx.shipped_reporting is not None:
             properties_proof()
