@@ -139,7 +139,7 @@ function WidgetBody({ w, res, loading, error }: { w: DashboardWidget; res: Widge
       <Card title={w.title} sub={boundCcy ? `${w.dataset} · ${boundCcy}` : w.dataset} right={<DeterministicBadge label="DETERMINISTIC" />}>
         {loading && !res && <span className="muted">Reading…</span>}
         {error && <RefusalNotice message={error} />}
-        {res && <p className="small muted" data-read-as>Read as {res.readAs} · scope {scopeText(res.scope)}</p>}
+        {res && <p className="small muted" data-read-as>Read as {res.readAs} · scope {res.scope ?? "Not stated"}</p>}
         {res && res.state === "NOT_STATED" && <Notice kind="warn" title="Not stated">{res.reason}</Notice>}
         {res && res.state === "STATED" && r && (
           w.kind === "KPI" ? <KpiView r={r} title={w.title} />
@@ -389,8 +389,12 @@ export default function DashboardDesigner() {
 
   const cur = drafts[Math.min(sel, drafts.length - 1)];
   const keyMissing = !dashKey.trim();
+  // useAsync keeps its last answer through a failed or changed read: draw a dashboard only when it is the one picked
+  // and its latest read succeeded, so a held dashboard never shows the previous one's widgets under its refusal.
+  const shown = view.data && !view.error && !view.loading
+    && pick === `${view.data.source === "SHARED" ? "shared" : "personal"}:${view.data.key}` ? view.data : null;
   const runner = (w: DashboardWidget) => () => {
-    const v = view.data;
+    const v = shown;
     if (!v) return Promise.reject(new Error("No dashboard"));
     return v.source === "SHARED" ? dashboards.sharedWidget(v.key, w.id, v.version, actor) : dashboards.personalWidget(v.key, w.id, v.version, actor);
   };
@@ -399,21 +403,19 @@ export default function DashboardDesigner() {
     <div className="stack">
       {list.error && <RefusalNotice message={list.error} />}
       {list.data?.shared.state === "NOT_STATED" && <Notice kind="warn" title="Shared dashboards not stated">{list.data.shared.reason}</Notice>}
-      {list.data && <p className="small muted">Read as {list.data.readAs} · scope {scopeText(list.data.scope)}</p>}
-      <Field label="Dashboard">
-        <EntityPicker items={items} value={pick} onChange={setPick} placeholder={items.length ? "Choose a dashboard" : "No dashboard yet"}
-          ariaLabel="Dashboard" loading={list.loading && !list.data} />
-      </Field>
+      {list.data && <p className="small muted">Read as {list.data.readAs} · scope {list.data.scope}</p>}
+      <EntityPicker label="Dashboard" items={items} value={pick} onChange={setPick}
+        placeholder={items.length ? "Choose a dashboard" : "No dashboard yet"} loading={list.loading && !list.data} />
       {view.error && <RefusalNotice message={view.error} />}
-      {view.data && (
+      {shown && (
         <>
-          {view.data.description && <p className="muted">{view.data.description}</p>}
+          {shown.description && <p className="muted">{shown.description}</p>}
           <div className="row">
-            {view.data.source === "PERSONAL"
-              ? <Button size="sm" kind="ghost" onClick={() => loadIntoDesign(view.data!, true)}>Edit in Design</Button>
-              : <Button size="sm" kind="ghost" onClick={() => loadIntoDesign({ ...view.data!, key: `${view.data!.key}-copy` }, false)}>Make a personal copy</Button>}
+            {shown.source === "PERSONAL"
+              ? <Button size="sm" kind="ghost" onClick={() => loadIntoDesign(shown, true)}>Edit in Design</Button>
+              : <Button size="sm" kind="ghost" onClick={() => loadIntoDesign({ ...shown, key: `${shown.key}-copy` }, false)}>Make a personal copy</Button>}
           </div>
-          <DashboardGrid key={`${view.data.source}:${view.data.key}:${view.data.version}`} widgets={view.data.widgets} runner={runner} />
+          <DashboardGrid key={`${shown.source}:${shown.key}:${shown.version}`} widgets={shown.widgets} runner={runner} />
         </>
       )}
     </div>

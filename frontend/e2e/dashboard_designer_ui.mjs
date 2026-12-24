@@ -1,0 +1,250 @@
+#!/usr/bin/env node
+/**
+ * The Dashboard Designer in the browser (U5 lane e).
+ *
+ *   A. STACK-FREE (a private Vite on an OS-assigned port, a fake gateway; stackfree_common.mjs, harness-dashboard):
+ *      a shared dashboard of a KPI, a BAR holding a null bar, a PER_ROW TABLE and a NOT_STATED widget, read in scope
+ *      OWN_BOOK, and a HELD dashboard. One page header; no raw JSON; the null bar reads "Not stated" with no bar and
+ *      never a 0; each bar's width is value / max of the stated values; the currency is stated with every money
+ *      figure; the NOT_STATED card shows its reason; the HELD dashboard is one refusal and no widget card; the TABLE
+ *      offers CSV / Excel / Print; widgets of one stored row share one .grid in column order; the page source has no
+ *      inline style.
+ *   B. STACK (only with --stack: Vite at E2E_BASE_URL, default :5173, and the gateway at :8080): as credit.ops, the
+ *      browser tab names the screen; build a KPI and a BAR on PIPELINE, preview them, save to my dashboards, reload:
+ *      the dashboard is still there; Propose as shared lands a PENDING record; once a different person approves it,
+ *      rm.user opens it: the scope reads OWN_BOOK and the other RM's deal is in no widget.
+ *
+ *   node e2e/dashboard_designer_ui.mjs [--stack]
+ */
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { startVite, launchBrowser, fakeGateway, reporter, until } from "./stackfree_common.mjs";
+import { inlineStyleCount } from "../scripts/ui-contract-lint.mjs";
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const R = reporter("dashboard designer (U5 lane e)");
+const STACK = process.argv.includes("--stack");
+
+const col = (key, label, role) => ({ key, label, role });
+const result = (columns, rows, currencies = {}, extra = {}) => ({
+  datasetKey: "PIPELINE", columns, rows, totals: {}, scannedRows: rows.length, returnedRows: rows.length,
+  currencies, warnings: [], scope: "OWN_BOOK", sources: ["origination-service GET /api/applications"], ...extra,
+});
+const pos = (row, c) => ({ row, col: c, width: 4, height: 1 });
+const W = {
+  kpi: { id: "kpi", kind: "KPI", title: "Pipeline INR", dataset: "PIPELINE", measures: [{ field: "requestedAmount", agg: "SUM", as: "amount" }],
+    filters: [{ field: "currency", op: "EQ", value: "INR" }], position: pos(0, 0) },
+  bar: { id: "bar", kind: "BAR", title: "By status", dataset: "PIPELINE", dimensions: ["status"],
+    measures: [{ field: "requestedAmount", agg: "SUM", as: "amount" }], filters: [{ field: "currency", op: "EQ", value: "INR" }], position: pos(0, 4) },
+  tab: { id: "tab", kind: "TABLE", title: "By currency", dataset: "PIPELINE", dimensions: ["currency"],
+    measures: [{ field: "requestedAmount", agg: "SUM", as: "amount" }], filters: [], position: pos(1, 6) },
+  ns: { id: "ns", kind: "KPI", title: "Tasks", dataset: "TASKS_SLA", measures: [{ field: "*", agg: "COUNT", as: "n" }], filters: [], position: pos(1, 0) },
+};
+const NS_REASON = "PIPELINE could not be read: origination-service unreachable";
+const HELD_REASON = "DASHBOARD_DEFINITION_INVALID: the shared dashboard 'held-dash' is held, so nothing on it is read: widgets[0].kind must be one of KPI, TABLE, BAR";
+const RUNS = {
+  kpi: { widgetId: "kpi", kind: "KPI", state: "STATED", readAs: "a.user", scope: "OWN_BOOK",
+    result: result([col("amount", "Amount", "MEASURE")], [[25000000]], { amount: "INR" }) },
+  bar: { widgetId: "bar", kind: "BAR", state: "STATED", readAs: "a.user", scope: "OWN_BOOK",
+    result: result([col("status", "Status", "DIMENSION"), col("amount", "Amount", "MEASURE")],
+      [["APPROVED", 10000000], ["DRAFT", null], ["PRICING", 4000000]], { amount: "INR" }) },
+  tab: { widgetId: "tab", kind: "TABLE", state: "STATED", readAs: "a.user", scope: "OWN_BOOK",
+    result: result([col("currency", "Currency", "DIMENSION"), col("amount", "Amount", "MEASURE")],
+      [["AED", null], ["INR", 25000000]], { amount: "PER_ROW" }) },
+  ns: { widgetId: "ns", kind: "KPI", state: "NOT_STATED", readAs: "a.user", scope: "OWN_BOOK", reason: NS_REASON },
+};
+
+async function pick(page, label) {
+  await page.click(".entity-picker-trigger");
+  await page.click(`[role=option]:has-text("${label}")`);
+  await until(page, () => !document.querySelector("[role=option]"), undefined, 5000);
+}
+
+const vite = STACK ? null : await startVite();
+let browser;
+try {
+  browser = await launchBrowser();
+
+  if (vite) {
+    R.section("A. a dashboard read in the reader's scope (stack-free)");
+    const context = await browser.newContext({ viewport: { width: 1400, height: 1000 } });
+    await fakeGateway(context, (req) => {
+      const p = req.path;
+      if (p === "/portfolio/api/dashboards") {
+        return { json: { readAs: "a.user", scope: "OWN_BOOK", personal: [], shared: { state: "READ", items: [
+          { key: "sf-dash", title: "Book overview", version: 3, state: "ACTIVE" },
+          { key: "held-dash", title: "Broken board", version: 1, state: "HELD", reason: HELD_REASON }] } } };
+      }
+      if (p === "/portfolio/api/reports/datasets") return { json: [] };
+      if (p === "/portfolio/api/dashboards/shared/sf-dash") {
+        return { json: { key: "sf-dash", version: 3, title: "Book overview", widgets: [W.ns, W.tab, W.bar, W.kpi], source: "SHARED", readAs: "a.user", scope: "OWN_BOOK" } };
+      }
+      if (p === "/portfolio/api/dashboards/shared/held-dash") return { status: 409, json: { status: 409, message: HELD_REASON } };
+      const m = /^\/portfolio\/api\/dashboards\/shared\/sf-dash\/widgets\/([a-z]+)$/.exec(p);
+      if (m && RUNS[m[1]]) {
+        return req.query === "?version=3" ? { json: { dashboardKey: "sf-dash", dashboardVersion: 3, ...RUNS[m[1]] } }
+          : { status: 409, json: { message: "DASHBOARD_DEFINITION_MOVED" } };
+      }
+      return undefined;
+    });
+    const page = await context.newPage();
+    await page.goto(`${vite.base}/e2e/stackfree/harness-dashboard.html?actor=a.user&roles=RM`);
+    await page.waitForSelector(".entity-picker-trigger");
+    await pick(page, "Book overview · shared · v3");
+    await until(page, () => document.querySelectorAll("[data-widget] [data-read-as]").length === 4
+      && !!document.querySelector("[data-widget=tab] .dt-table"), undefined, 15000);
+
+    R.check("one page header", (await page.locator(".page-header").count()) === 1);
+    const text = await page.locator("#root").innerText();
+    R.check("no raw JSON on screen", !/[{[]\s*"[A-Za-z]+"\s*:/.test(text) && (await page.locator("pre").count()) === 0);
+    R.check("the scope is stated as OWN_BOOK on every widget",
+      (await page.$$eval("[data-read-as]", (els) => els.map((e) => e.textContent))).every((t) => /Read as a\.user · scope OWN_BOOK/.test(t)));
+
+    const bars = await page.$$eval("[data-bar-widget=bar] [data-bar-row]", (els) => els.map((e) => ({
+      label: e.getAttribute("data-bar-row"), value: e.querySelector("[data-bar-value]")?.textContent?.trim(),
+      fill: e.querySelector(".progress-fill")?.style.width ?? null })));
+    const draft = bars.find((b) => b.label === "DRAFT");
+    R.check("the null bar reads Not stated, draws no bar, and is never a 0",
+      draft?.value === "Not stated" && draft?.fill === null && !/^₹?0\b/.test(draft?.value ?? ""), JSON.stringify(bars));
+    R.check("each bar's width is value / max of the stated values (100.0 %, 40.0 %)",
+      bars.find((b) => b.label === "APPROVED")?.fill === "100%" && bars.find((b) => b.label === "PRICING")?.fill === "40%", JSON.stringify(bars));
+    R.check("the bars stay in the result's order", bars.map((b) => b.label).join(",") === "APPROVED,DRAFT,PRICING");
+    const bound = await page.$$eval("[data-widget=bar] > .card > .flexbetween .sub, [data-widget=kpi] > .card > .flexbetween .sub", (els) => els.map((e) => e.textContent ?? ""));
+    R.check("the bound currency is stated in the head of each bound card", bound.length === 2 && bound.every((t) => t === "PIPELINE · INR"), bound.map((t) => t.slice(0, 60)));
+    const kpiText = await page.locator("[data-widget=kpi]").innerText();
+    R.check("the KPI's money figure carries its currency (₹2.5 Cr for 25,000,000 INR)", /₹\s?2\.5\s+Cr/.test(kpiText), kpiText);
+    const tabText = await page.locator("[data-widget=tab] .dt-table").innerText();
+    R.check("the PER_ROW table states INR's figure in INR and AED's null as Not stated", /INR\s+₹\s?2\.5\s+Cr/.test(tabText) && /AED\s+Not stated/.test(tabText), tabText);
+    R.check("money is shown only with a currency mark: no bare 25,000,000 or 10,000,000 anywhere", !/\b(25|10),000,000\b/.test(text));
+    const nsText = await page.locator("[data-widget=ns]").innerText();
+    R.check("the NOT_STATED card shows its reason and no figure", nsText.includes(NS_REASON) && !/\d{2,}/.test(nsText.replace(NS_REASON, "")), nsText);
+    R.check("the TABLE widget offers CSV, Excel and Print / PDF (never minimal)",
+      (await page.locator("[data-widget=tab] button:has-text('Export CSV')").count()) === 1
+      && (await page.locator("[data-widget=tab] button[data-export=xlsx]").count()) === 1
+      && (await page.locator("[data-widget=tab] button[data-export=print]").count()) === 1);
+    const grid = await page.$$eval("[data-dashboard-row]", (rows) => rows.map((r) => ({
+      cls: r.className, ids: Array.from(r.querySelectorAll(":scope > [data-widget]")).map((w) => w.getAttribute("data-widget")) })));
+    R.check("widgets of one stored row share one .grid row, in column order (row 0: kpi, bar; row 1: ns, tab)",
+      grid.length === 2 && grid[0].ids.join(",") === "kpi,bar" && grid[1].ids.join(",") === "ns,tab"
+      && grid.every((g) => /\bgrid\b/.test(g.cls) && /\bcols-2\b/.test(g.cls)), JSON.stringify(grid));
+    const src = fs.readFileSync(path.join(HERE, "..", "src", "pages", "DashboardDesigner.tsx"), "utf8");
+    R.check("DashboardDesigner.tsx carries no inline style", inlineStyleCount(src, true) === 0, inlineStyleCount(src, true));
+
+    await pick(page, "Broken board · shared · v1");
+    await until(page, () => document.querySelectorAll("[data-widget]").length === 0 && document.body.innerText.includes("DASHBOARD_DEFINITION_INVALID"), undefined, 10000);
+    const refusals = await page.locator("#root").getByText("DASHBOARD_DEFINITION_INVALID", { exact: false }).count();
+    R.check("the HELD dashboard is exactly one refusal and no widget card",
+      refusals === 1 && (await page.locator("[data-widget]").count()) === 0, refusals);
+    await context.close();
+  }
+
+  if (STACK) {
+    R.section("B. design, save, propose, read as an RM (live stack)");
+    const { BASE, login, gw, shellScreen } = await import("./e2e_common.mjs");
+    const suf = String(Date.now()).slice(-8);
+    const must = (r, what) => { if (r.status !== 200) throw new Error(`${what}: ${r.status} ${JSON.stringify(r.data).slice(0, 300)}`); return r.data; };
+    const other = `dash.ui.rm.${suf}`;
+    const role = must(await gw("POST", "/config/api/masters/ACTOR_ROLE", { recordKey: other, jurisdiction: null,
+      payload: { displayName: "Another RM", roles: ["RM"] } }, "config.admin"), "seed RM");
+    must(await gw("POST", `/config/api/masters/records/${role.id}/approve`, undefined, "config.checker"), "approve RM");
+    for (const s of ["counterparty", "origination", "portfolio", "decision"]) await gw("POST", `/${s}/api/governance/rbac/cache/invalidate`, undefined, "config.admin");
+    const mkCp = async (tag, rm) => must(await gw("POST", "/counterparty/api/counterparties", {
+      legalName: `DashUi${tag} ${suf} Ltd`, legalForm: "PRIVATE_LTD", registrationNo: `DU${tag}${suf}`, jurisdiction: "IN-RBI",
+      segment: "MID_CORPORATE", sector: "STEEL", country: "IN", listedEntity: false, regulatedFi: false, pep: false, adverseMedia: false,
+      highRiskJurisdiction: false, complexOwnership: false, rmId: rm }, "rm.user"), `cp ${tag}`);
+    const mkApp = async (cp, amount, rm) => must(await gw("POST", "/origination/api/applications", {
+      counterpartyId: cp.id, counterpartyRef: cp.reference, counterpartyName: cp.legalName, jurisdiction: "IN-RBI", segment: "MID_CORPORATE",
+      facilityType: "TERM_LOAN", requestedAmount: amount, currency: "INR", tenorMonths: 36, purpose: "Capex", collateralType: "PROPERTY",
+      collateralValue: amount * 0.8, secured: true }, rm), "application").reference;
+    const mine = await mkApp(await mkCp("A", "rm.user"), 6000000, "rm.user");
+    const theirs = await mkApp(await mkCp("B", other), 9000000, other);
+
+    const context = await browser.newContext({ viewport: { width: 1460, height: 1000 } });
+    const page = await context.newPage();
+    await login(page, "credit.ops", { nav: "modules" });
+    await page.goto(`${BASE}/?nav=modules#/dashboarddesigner`);
+    await page.waitForSelector(".page-header", { timeout: 30000 });
+    await until(page, () => document.title === "Dashboard Designer · Helix", undefined, 15000).catch(() => {});
+    R.check("the browser tab names the screen", (await page.evaluate(() => document.title)) === "Dashboard Designer · Helix" && (await shellScreen(page)) === "Dashboard Designer");
+    R.check("one page header", (await page.locator(".content .page-header").count()) === 1);
+
+    await page.click("[role=tab]:has-text('Design')");
+    const key = `ui-dash-${suf}`;
+    await page.fill("input[aria-label='Dashboard key']", key);
+    await page.fill("input[aria-label='Dashboard title']", `UI dashboard ${suf}`);
+    await until(page, () => document.querySelectorAll("select[aria-label=Dataset] option").length > 2, undefined, 15000);
+    const build = async (kind, title, dim) => {
+      await page.fill("input[aria-label='Widget title']", title);
+      await page.selectOption("select[aria-label='Widget kind']", kind);
+      await page.selectOption("select[aria-label=Dataset]", "PIPELINE");
+      if (dim) await page.selectOption("select[aria-label='Add a dimension']", dim);
+      await page.selectOption("select[aria-label='Measure 1 field']", "requestedAmount");
+      await page.selectOption("select[aria-label='Measure 1 aggregation']", "SUM");
+      await page.fill("input[aria-label='Measure 1 column name']", "amount");
+      await page.fill("input[aria-label=Currency]", "INR");
+      await page.click("button:has-text('Add filter')");
+      await page.selectOption("select[aria-label='Filter 1 field']", "applicationReference");
+      await page.selectOption("select[aria-label='Filter 1 operator']", "IN");
+      await page.fill("input[aria-label='Filter 1 value']", `${mine}, ${theirs}`);
+      await page.click("button:has-text('Preview')");
+      await page.waitForSelector(`[data-widget] [data-read-as]`, { timeout: 20000 });
+    };
+    await build("KPI", "Pipeline INR");
+    const kpiPrev = await page.locator("[data-widget]").last().innerText();
+    R.check("the KPI preview is read as credit.ops, bank-wide, ₹1.5 Cr (6,000,000 + 9,000,000)",
+      /Read as credit\.ops · scope BANKWIDE/.test(kpiPrev) && /₹\s?1\.5\s+Cr/.test(kpiPrev), kpiPrev);
+    await page.click("button:has-text('Add widget')");
+    await page.fill("input[aria-label='Widget id']", "by-status");
+    await page.fill("input[aria-label='Grid row']", "0");
+    await page.fill("input[aria-label='Grid column']", "4");
+    await build("BAR", "By status", "status");
+    R.check("the BAR preview draws bars", (await page.locator("[data-bar-widget] .progress-fill").count()) >= 1);
+
+    await page.click("button:has-text('Save to my dashboards')");
+    await until(page, () => (window.__toasts ?? []).length >= 0 && !!document.querySelector("button:has-text('Delete')") || document.body.innerText.includes("Editing your dashboard at version 1"), undefined, 15000).catch(() => {});
+    await page.reload();
+    await page.waitForSelector(".entity-picker-trigger", { timeout: 30000 });
+    await page.click(".entity-picker-trigger");
+    R.check("after a reload the saved dashboard is still listed under mine",
+      (await page.locator(`[role=option]:has-text("UI dashboard ${suf} · mine · v1")`).count()) === 1);
+    await page.click(`[role=option]:has-text("UI dashboard ${suf} · mine · v1")`);
+    await page.waitForSelector("[data-widget] [data-read-as]", { timeout: 20000 });
+    R.check("it renders two widgets read as credit.ops", (await page.locator("[data-widget] [data-read-as]").count()) === 2);
+
+    await page.click("button:has-text('Edit in Design')");
+    await page.click("button:has-text('Check for sharing')");
+    await until(page, () => !document.querySelector("button[aria-disabled=true]:has-text('Propose as shared')"), undefined, 15000).catch(() => {});
+    await page.click("button:has-text('Propose as shared')");
+    const ok = page.locator(".dialog button:has-text('Confirm'), [role=dialog] button:has-text('Propose as shared'), [role=dialog] button:has-text('Confirm')");
+    if (await ok.count()) await ok.first().click();
+    await page.waitForSelector(`text=Submitted ${key} for approval`, { timeout: 20000 }).catch(() => {});
+    const pend = await gw("GET", "/config/api/masters/queue/pending", undefined, "config.admin");
+    const rec = (pend.data ?? []).find((r) => r.masterType === "DASHBOARD_DEFINITION" && r.recordKey === key);
+    R.check("Propose as shared lands a PENDING DASHBOARD_DEFINITION record, made by credit.ops", !!rec && rec.maker === "credit.ops", JSON.stringify(rec ?? null).slice(0, 200));
+    if (rec) must(await gw("POST", `/config/api/masters/records/${rec.id}/approve`, undefined, "portfolio.manager"), "approve the dashboard");
+
+    const rmCtx = await browser.newContext({ viewport: { width: 1460, height: 1000 } });
+    const rp = await rmCtx.newPage();
+    await login(rp, "rm.user", { nav: "modules" });
+    await rp.goto(`${BASE}/?nav=modules#/dashboarddesigner`);
+    await rp.waitForSelector(".entity-picker-trigger", { timeout: 30000 });
+    await rp.click(".entity-picker-trigger");
+    await rp.click(`[role=option]:has-text("UI dashboard ${suf} · shared")`);
+    await rp.waitForSelector("[data-widget] [data-read-as]", { timeout: 20000 });
+    await until(rp, () => document.querySelectorAll("[data-widget] [data-read-as]").length === 2, undefined, 20000);
+    const rmText = await rp.locator(".content").innerText();
+    R.check("as rm.user the scope reads OWN_BOOK on every widget",
+      (await rp.$$eval("[data-read-as]", (els) => els.map((e) => e.textContent))).every((t) => /scope OWN_BOOK/.test(t)));
+    R.check("rm.user's KPI is ₹60 L (their 6,000,000 alone): the other RM's 9,000,000 is in no widget",
+      /₹\s?60\s+L/.test(rmText) && !/₹\s?1\.5\s+Cr/.test(rmText) && !/₹\s?90\s+L/.test(rmText), rmText.slice(-600));
+    await rmCtx.close();
+    await context.close();
+  }
+} catch (e) {
+  R.check("the suite ran to completion", false, e?.stack ?? String(e));
+} finally {
+  await browser?.close();
+  await vite?.close();
+}
+process.exit(R.done(STACK ? 8 : 15) ? 0 : 1);
