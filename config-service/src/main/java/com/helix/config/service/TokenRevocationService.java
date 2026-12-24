@@ -42,6 +42,13 @@ public class TokenRevocationService {
     private final Set<String> writers;
     private final com.helix.common.db.ClusterLock clusterLock;
     private final org.springframework.transaction.support.TransactionTemplate tx;
+    /** U4 lane d: the session registry, purged with the revocations (set by its setter; absent in no configuration). */
+    private com.helix.config.repo.AuthSessionRepository sessions;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setSessions(com.helix.config.repo.AuthSessionRepository sessions) {
+        this.sessions = sessions;
+    }
 
     public TokenRevocationService(TokenRevocationRepository repo, AuditService audit, KeyedLock keyedLock,
                                   @Value("${helix.auth.secret:helix-dev-secret-change-me}") String secret,
@@ -105,6 +112,43 @@ public class TokenRevocationService {
         return out;
     }
 
+    /**
+     * U4 lane d: records a REGISTERED session's jti as revoked without the token itself — the leaver approval's sweep of
+     * the person's live sessions, and the refusal of a sign-in that raced a disabled login ({@code SessionRegistry}).
+     * {@code KeyedLock("auth-revocation", jti)}; idempotent on the jti (a second call returns the first row). Joins the
+     * caller's transaction, which holds {@code login} first (the lock order). Audited: a person's act by the approver, a
+     * system act otherwise.
+     */
+    @Transactional
+    public Map<String, Object> revokeRegistered(String jti, String subject, Instant expiresAt, String actor, String reason) {
+        keyedLock.lock("auth-revocation", jti);
+        TokenRevocation row = repo.findByJti(jti).orElse(null);
+        boolean created = row == null;
+        if (created) {
+            row = new TokenRevocation();
+            row.setJti(jti);
+            row.setSubject(subject);
+            row.setExpiresAt(expiresAt);
+            row.setRevokedAt(Instant.now());
+            row.setRecordedBy(actor);
+            row = repo.save(row);
+            Map<String, Object> detail = new LinkedHashMap<>();
+            detail.put("jti", jti);
+            detail.put("subject", subject);
+            detail.put("expiresAt", expiresAt.toString());
+            detail.put("reason", reason);
+            String text = subject + "'s session was ended (" + reason + "); the token is revoked until it expires";
+            if (PrincipalKind.byName(actor) != null) {
+                audit.system(actor, "SESSION_ENDED", "Session", jti, text, detail);
+            } else {
+                audit.human(actor, "SESSION_ENDED", "Session", jti, text, detail);
+            }
+        }
+        Map<String, Object> out = view(row);
+        out.put("created", created);
+        return out;
+    }
+
     /** True when this jti has been revoked (and the row has not yet expired). */
     @Transactional(readOnly = true)
     public boolean isRevoked(String jti) {
@@ -143,6 +187,14 @@ public class TokenRevocationService {
             if (n != null && n > 0) {
                 org.slf4j.LoggerFactory.getLogger(TokenRevocationService.class)
                         .info("purged {} expired session revocation(s)", n);
+            }
+            // U4 lane d: the session registry's rows of tokens that expired over an hour ago protect nothing either.
+            if (sessions != null) {
+                Long m = tx.execute(st -> sessions.deleteByExpiresAtBefore(Instant.now().minusSeconds(3600)));
+                if (m != null && m > 0) {
+                    org.slf4j.LoggerFactory.getLogger(TokenRevocationService.class)
+                            .info("purged {} expired registered session(s)", m);
+                }
             }
         });
     }

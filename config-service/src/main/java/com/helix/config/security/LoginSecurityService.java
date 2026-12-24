@@ -217,6 +217,11 @@ public class LoginSecurityService {
                 record(event + "_FAILED", u.getUsername(), u.getActorKey(), null, "INACTIVE", origin);
                 return new Attempt(null, "INACTIVE");
             }
+            // U4 lane d: an initial credential that was never changed stops working at its expiry (the same words).
+            if (u.getCredentialExpiresAt() != null && !u.getCredentialExpiresAt().isAfter(now)) {
+                record(event + "_FAILED", u.getUsername(), u.getActorKey(), null, "INITIAL_CREDENTIAL_EXPIRED", origin);
+                return new Attempt(null, "INITIAL_CREDENTIAL_EXPIRED");
+            }
             if (!passwordOk) {
                 if (lk == null) {
                     lk = new LoginLockout();
@@ -262,6 +267,32 @@ public class LoginSecurityService {
             return new Attempt(u, "OK");
         });
         return a == null ? new Attempt(null, "UNKNOWN") : a;
+    }
+
+    /**
+     * U4 lane d: replaces a login's password hash after the person proved the current one, clearing the change-required
+     * flag and the initial credential's expiry; records {@code PASSWORD_CHANGED} and audits it HUMAN (no password, no
+     * hash). {@code KeyedLock("login", username)} first, as {@link #attempt}. Returns the row as saved.
+     */
+    public AppUser replacePassword(String rawUsername, String newHash, ClientOrigin origin) {
+        String username = cleanUsername(rawUsername);
+        return tx.execute(st -> {
+            keyedLock.lock("login", username.toLowerCase(Locale.ROOT));
+            AppUser u = users.findByUsername(username).orElseThrow(() -> ApiException.unauthorized(REFUSAL));
+            if (!u.isActive()) throw ApiException.unauthorized(REFUSAL);
+            boolean wasInitial = u.isPasswordChangeRequired();
+            u.setPasswordHash(newHash);
+            u.setPasswordChangeRequired(false);
+            u.setCredentialExpiresAt(null);
+            AppUser saved = users.save(u);
+            record("PASSWORD_CHANGED", u.getUsername(), u.getActorKey(), null, wasInitial ? "INITIAL_REPLACED" : "OK", origin);
+            Map<String, Object> detail = new LinkedHashMap<>();
+            detail.put("username", u.getUsername());
+            detail.put("initialCredentialReplaced", wasInitial);
+            audit.human(u.getActorKey(), "PASSWORD_CHANGED", "Login", u.getUsername(),
+                    u.getActorKey() + " set a new password for their sign-in " + u.getUsername(), detail);
+            return saved;
+        });
     }
 
     /** The session life granted: the request (when shorter), capped by the configured default and the policy. */

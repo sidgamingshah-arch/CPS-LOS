@@ -282,6 +282,54 @@ public class MasterDataService {
     }
 
     /**
+     * U4 lane d: applies an APPROVED user change (joiner / mover / leaver) — called by
+     * {@code UserAdminService#approve} inside its transaction, after it took {@code master-records} / {@code user-admin}
+     * / {@code login} in one {@code lockAll} and re-checked the pins. For each of ACTOR_ROLE and USER_HIERARCHY with a
+     * non-null next payload, the next version of the record's DEFAULT (no-jurisdiction) line is written ACTIVE with
+     * maker = the proposer and checker = the approver, the prior version goes INACTIVE, and a {@code MASTER_APPROVED}
+     * names {@code changeRef}. Then the org rules run on the written ACTOR_ROLE (its {@code orgUnit} must be ACTIVE).
+     * Returns the records written, ACTOR_ROLE first.
+     */
+    List<MasterRecord> applyUserChange(String recordKey, Map<String, Object> rolePayload,
+                                       Map<String, Object> hierarchyPayload, String proposer, String approver,
+                                       String changeRef, String comment) {
+        List<MasterRecord> out = new java.util.ArrayList<>();
+        java.util.LinkedHashMap<String, Map<String, Object>> next = new java.util.LinkedHashMap<>();
+        if (rolePayload != null) next.put("ACTOR_ROLE", rolePayload);
+        if (hierarchyPayload != null) next.put("USER_HIERARCHY", hierarchyPayload);
+        for (Map.Entry<String, Map<String, Object>> e : next.entrySet()) {
+            String type = e.getKey();
+            int version = versionsFor(type, recordKey, null).stream().mapToInt(MasterRecord::getVersion).max().orElse(0) + 1;
+            activeFor(type, recordKey, null).ifPresent(prior -> {
+                prior.setStatus(INACTIVE);
+                repo.save(prior);
+            });
+            MasterRecord m = new MasterRecord();
+            m.setMasterType(type);
+            m.setRecordKey(recordKey);
+            m.setJurisdiction(null);
+            m.setPayload(new java.util.LinkedHashMap<>(e.getValue()));
+            m.setStatus(ACTIVE);
+            m.setVersion(version);
+            m.setMaker(proposer);
+            m.setMakerAt(Instant.now());
+            m.setChecker(approver);
+            m.setCheckerAt(Instant.now());
+            m.setComment("user change " + changeRef + (comment == null || comment.isBlank() ? "" : " — " + comment.strip()));
+            MasterRecord saved = repo.save(m);
+            audit.human(approver, "MASTER_APPROVED", "Master:" + type, recordKey,
+                    "Approved %s/%s v%d (user change %s)".formatted(type, recordKey, version, changeRef),
+                    Map.of("masterType", type, "recordKey", recordKey, "changeRef", changeRef, "proposedBy", proposer));
+            out.add(saved);
+        }
+        OrgStructureValidator org = orgStructure == null ? null : orgStructure.getIfAvailable();
+        if (org != null) {
+            for (MasterRecord r : out) org.validate(r.getMasterType(), r.getRecordKey(), r.getPayload());
+        }
+        return out;
+    }
+
+    /**
      * Theme O week 4: whether {@link #seedIfAbsent} would leave (type, key, jurisdiction) alone — a version of it
      * reached ACTIVE at some point (ACTIVE now, or INACTIVE), the same presence rule. A seeder asks this first and
      * validates only what it is about to insert: a delivered record is governed now, and its shipped payload need not
