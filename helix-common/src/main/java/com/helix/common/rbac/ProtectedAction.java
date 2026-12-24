@@ -311,6 +311,21 @@ public enum ProtectedAction {
      */
     CBS_DELIVERY_OPERATE("cbs-delivery-operate", Set.of("LOAN_OPS", "CREDIT_ADMIN")),
     /**
+     * Prepare a charge filing with the central registry of security interests or the companies registry (U4 lane a,
+     * decision-service {@code /api/charge-filings}) for one collateral of a decided deal, naming the executed instrument
+     * in the DMS, or withdraw one's own PREPARED filing. HARD gate, person-only; a different person approves.
+     */
+    CHARGE_FILING_PREPARE("charge-filing-prepare", Set.of("CAD_OPS", "CREDIT_OPS")),
+    /**
+     * Approve (queue) or reject a PREPARED charge filing (U4 lane a): never its preparer. HARD gate, person-only.
+     */
+    CHARGE_FILING_APPROVE("charge-filing-approve", Set.of("CAD_HEAD", "CREDIT_ADMIN", "LEGAL")),
+    /**
+     * Operate the charge filing outbox (U4 lane a): read the filings, their attempts and the coverage, and requeue a
+     * REFUSED / FAILED / ANSWER_QUARANTINED filing with a reason (person-only). Nothing it does writes a figure.
+     */
+    CHARGE_FILING_OPERATE("charge-filing-operate", Set.of("CAD_OPS", "CAD_HEAD", "CREDIT_ADMIN")),
+    /**
      * Run third-party report intelligence over a stored report (E2, origination-service
      * {@code /api/applications/{ref}/third-party-reports}) and record a response to an observation. A first-line
      * act, so a SOFT gate ({@link ActorDirectory#requireRecognised}) behind a person-only check; extraction is

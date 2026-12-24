@@ -160,6 +160,10 @@ public class MasterController {
         if (individualIdentity != null) individualIdentity.validate(masterType, recordKey, payload);
         // Week U2 (lane f): COMMITTEE_MEETING_POLICY (the agenda cap 1..100 and the advisory narrative switch; closed keys).
         com.helix.common.committee.CommitteeMeetingPolicy.validate(masterType, recordKey, payload);
+        // U4 lane a: FILING_ENDPOINT (a charge registry endpoint: https, its exact host, registry kind, jurisdictions, SYNC).
+        com.helix.common.filing.FilingEndpointPolicy.validate(masterType, recordKey, payload);
+        // U4 lane a: CHARGE_FILING_RULE (a statutory filing window in calendar days per registry kind and jurisdiction).
+        com.helix.common.filing.ChargeFilingRulePolicy.validate(masterType, recordKey, payload);
         // Theme M: REPORT_SCHEDULE (an ACTIVE REPORT_DEFINITION, a DAILY / WEEKLY / MONTHLY cadence, recipient ROLES only).
         if (reportSchedules != null) reportSchedules.validate(masterType, recordKey, payload);
         // U1a: JURISDICTION_AVAILABILITY (a jurisdiction profile's key, exactly {onboarding: boolean}; global, MasterDataService).
