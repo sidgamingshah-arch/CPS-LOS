@@ -22,6 +22,13 @@ import { term } from "../nomenclature";
 
 type Mode = "apply" | "check";
 
+/** A refusal's sentence for the applicant: the server's own words, without its leading code. */
+export function sentence(e: unknown, fallback = "The request could not be completed. Try again."): string {
+  const m = String((e as { message?: unknown })?.message ?? "").trim();
+  const s = m.replace(/^[A-Z][A-Z0-9_]*:\s*/, "").trim();
+  return s || fallback;
+}
+
 /** A fresh 256-bit tracking code, base64url without padding (43 characters). */
 export function drawTrackingCode(): string {
   const b = new Uint8Array(32);
@@ -54,7 +61,7 @@ export default function PortalApplication() {
   const [closed, setClosed] = useState<string | null>(null);
   useEffect(() => {
     portalApplication.form().then(setForm).catch((e: any) =>
-      setClosed(String(e?.message || "Applications through this page are not open")));
+      setClosed(sentence(e, "Applications through this page are not open")));
   }, []);
   return (
     <div className="stack" data-portal-application>
@@ -71,7 +78,9 @@ export default function PortalApplication() {
 }
 
 function ApplyForm({ form }: { form: PortalApplicationForm }) {
-  const { run, busy, refusal, clearRefusal } = useAction();
+  const { run, busy } = useAction();
+  const [refusal, setRefusal] = useState<string | null>(null);
+  const clearRefusal = () => setRefusal(null);
   const [d, setD] = useState<Draft>(EMPTY);
   const [files, setFiles] = useState<File[]>([]);
   const [types, setTypes] = useState<Record<string, string>>({});
@@ -130,25 +139,32 @@ function ApplyForm({ form }: { form: PortalApplicationForm }) {
     };
   };
 
-  /** First click: draw the code and ask the check question. Second: send with the answer. */
+  /**
+   * First click: draw the code and ask the check question. Second: send with the answer. A refusal is shown as its
+   * sentence on the page; the code and frozen body stay for a retry (a new check question is asked for it).
+   */
   const send = () => run(async () => {
-    if (!pending.current) {
-      const code = drawTrackingCode();
-      pending.current = { code, body: await buildBody(code) };
-    }
-    if (!captcha?.challengeId) {
-      await ask(pending.current.code);
-      return null;
-    }
-    const { code, body } = pending.current;
+    setRefusal(null);
     try {
-      const view = await portalApplication.submit(body, `${captcha.challengeId}:${answer.trim()}`);
+      if (!pending.current) {
+        const code = drawTrackingCode();
+        pending.current = { code, body: await buildBody(code) };
+      }
+      if (!captcha?.challengeId) {
+        await ask(pending.current.code);
+        return null;
+      }
+      const { code, body } = pending.current;
+      const spent = `${captcha.challengeId}:${answer.trim()}`;
+      setCaptcha(null);   // the answer is spent either way
+      setAnswer("");
+      const view = await portalApplication.submit(body, spent);
       setReceipt({ code, view });
       pending.current = null;
       return view;
-    } finally {
-      setCaptcha(null);   // the answer is spent either way
-      setAnswer("");
+    } catch (e) {
+      setRefusal(sentence(e));
+      return null;
     }
   });
 
@@ -269,14 +285,22 @@ function ViewBody({ view }: { view: PortalApplicationView }) {
 }
 
 function CheckApplication() {
-  const { run, busy, refusal } = useAction();
+  const { run, busy } = useAction();
+  const [refusal, setRefusal] = useState<string | null>(null);
   const [code, setCode] = useState("");
   const [view, setView] = useState<PortalApplicationView | null>(null);
   const check = () => run(async () => {
-    const v = await portalApplication.status(code.trim());
-    setView(v);
-    setCode("");   // never kept once read
-    return v;
+    setRefusal(null);
+    setView(null);
+    try {
+      const v = await portalApplication.status(code.trim());
+      setView(v);
+      setCode("");   // never kept once read
+      return v;
+    } catch (e) {
+      setRefusal(sentence(e));
+      return null;
+    }
   });
   const ready = useMemo(() => code.trim().length > 0, [code]);
   return (
