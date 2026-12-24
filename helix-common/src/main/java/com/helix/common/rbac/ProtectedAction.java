@@ -341,6 +341,17 @@ public enum ProtectedAction {
             Set.of("RM", "RM_HEAD", "ANALYST", "CREDIT_OPS", "CREDIT_OFFICER", "CREDIT_HEAD", "CAD_OPS", "CAD_HEAD",
                    "CREDIT_ADMIN", "COMPLIANCE", "LEGAL")),
     /**
+     * Propose a waiver of a governed charge on one facility of a deal (U2 lane e, decision {@code /api/charges}): a
+     * named person states the amount and a reason. HARD gate, person-only. The waiver changes nothing until a DIFFERENT
+     * person approves it ({@link #CHARGE_WAIVER_APPROVE}); it never moves the price of record.
+     */
+    CHARGE_WAIVER_PROPOSE("charge-waiver-propose", Set.of("RM", "RM_HEAD", "CREDIT_OFFICER", "CREDIT_HEAD")),
+    /**
+     * Approve or reject a proposed charge waiver (U2 lane e). HARD gate, person-only, never the proposer and never the
+     * deal's RM of record.
+     */
+    CHARGE_WAIVER_APPROVE("charge-waiver-approve", Set.of("CREDIT_OFFICER", "CREDIT_HEAD")),
+    /**
      * Change the platform's DEFAULT language (Theme O week 4, config-service {@code /api/languages/default-switch}):
      * the language a person with no preference sees and a counterparty whose preference names no language is written
      * to. One person requests (with a reason), a DIFFERENT person approves or rejects; the approval moves both LANGUAGE

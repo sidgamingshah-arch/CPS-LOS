@@ -1,5 +1,5 @@
 {
- "_about": "Theme O: the labels the shipped Arabic catalogue (config-service i18n/ui-translation-ar.json) must cover, pinned at week 3 (navigation, shell, onboarding, pipeline) and week 4 (workspace, case, docgen). npm run i18n:selftest FAILS when one of these has no Arabic; a navigation label added later is REPORTED, not failed, until a translator adds it and it is pinned here.",
+ "_about": "Theme O: the labels the shipped Arabic catalogue (config-service i18n/ui-translation-ar.json) must cover, pinned at week 3 (navigation, shell, onboarding, pipeline), week 4 (workspace, case, docgen) and U2 (committee: the Committee Meetings screen, whose navigation label is pinned under navigation). npm run i18n:selftest FAILS when one of these has no Arabic; a navigation label added later is REPORTED, not failed, until a translator adds it and it is pinned here.",
  "navigation": [
   "My Workspace",
   "Portfolio Dashboard",
@@ -138,7 +138,8 @@
   "Limits tree",
   "Quick Decision",
   "Quick decision",
-  "Channel Intake"
+  "Channel Intake",
+  "Committee Meetings"
  ],
  "shell": [
   "All screens",
@@ -359,5 +360,37 @@
   "Template text, never a model's. Figures and names stay left to right.",
   "Title",
   "Title (optional)"
+ ],
+ "committee": [
+  "A person holding the committee vote; never the secretary",
+  "Agenda cap",
+  "Attendance",
+  "Attendee",
+  "Cancelled",
+  "Capacity",
+  "Chair",
+  "Committee",
+  "Date",
+  "Detail",
+  "Document",
+  "Drafted by",
+  "Eligible present",
+  "Flags",
+  "Gate votes",
+  "Item",
+  "Meeting",
+  "Meeting date",
+  "Optional, e.g. member, invitee",
+  "Provenance",
+  "Quorum",
+  "Recorded by",
+  "Role reassignments",
+  "Roles when recorded",
+  "Rule",
+  "Secretary",
+  "Session",
+  "The committee label the decisions were routed to (the DoA level's committee label)",
+  "Version",
+  "sha256"
  ]
 }

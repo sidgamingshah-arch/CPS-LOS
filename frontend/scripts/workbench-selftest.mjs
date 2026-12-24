@@ -76,7 +76,7 @@ const ALL = () => true;
 console.log("== 1. the mapping ==");
 const WANT = [
   ["wb-workspace", "My Workspace", "Personal & Pipeline", ["home", "casework"]],
-  ["wb-pipeline", "Pipeline & RM Book", "Personal & Pipeline", ["deals", "opportunities", "cpt", "ipnotes", "scf", "raroccase", "autodecisionquote", "workspace", "workflowtracker"]],
+  ["wb-pipeline", "Pipeline & RM Book", "Personal & Pipeline", ["deals", "opportunities", "cpt", "ipnotes", "scf", "raroccase", "autodecisionquote", "workspace", "workflowtracker", "committeemeetings"]],
   ["wb-counterparty", "Counterparty & Group 360", "Entity Hub", ["counterparties", "customer360", "groups", "globalcashflow", "companyintel", "sourcefeeds", "limits", "icrcountry", "collateraljourney"]],
   ["wb-request", "Request & Structuring", "Deal Stages", ["structuring", "syndication", "syndicationim"]],
   ["wb-evidence", "Evidence & Financials", "Deal Stages", ["docintel", "thirdpartyreports", "bankingasr", "spreading", "projections", "assessment"]],
@@ -116,9 +116,9 @@ for (const w of W.WORKBENCHES) for (const x of w.tabs) homes.set(x.key, [...(hom
 const NAV = REG.filter((s) => s.nav);
 const placed = NAV.filter((s) => s.key !== "copilot");
 t(`${placed.length} nav screens (all but Credit Intel), each a tab of exactly one workbench`,
-  placed.length === 88 && placed.every((s) => homes.get(s.key)?.length === 1),
+  placed.length === 89 && placed.every((s) => homes.get(s.key)?.length === 1),
   placed.filter((s) => homes.get(s.key)?.length !== 1).map((s) => `${s.key}:${homes.get(s.key)?.length ?? 0}`).join(", "));
-t("88 tabs in all, no key twice", [...homes.values()].reduce((a, h) => a + h.length, 0) === 88 && [...homes.values()].every((h) => h.length === 1));
+t("89 tabs in all, no key twice", [...homes.values()].reduce((a, h) => a + h.length, 0) === 89 && [...homes.values()].every((h) => h.length === 1));
 t("every tab is a nav registry key", [...homes.keys()].every((k) => META[k]?.nav), [...homes.keys()].filter((k) => !META[k]?.nav).join(", "));
 t("no retired stage hub is a tab or a registry key (a #/stage-… link only redirects)",
   Object.keys(S.RETIRED_HUBS).length === 5 && Object.keys(S.RETIRED_HUBS).every((k) => !homes.has(k) && !META[k]));
@@ -275,7 +275,7 @@ const P = W.paletteEntries(REG);
 const byKind = (k) => P.filter((e) => e.kind === k);
 t("Case: no rows — the stage hubs are retired, no registry entry is in the Case group", byKind("case").length === 0 && !REG.some((s) => s.group === "Case"));
 t("Workbenches: all sixteen, their keys the alias", eq(byKind("workbench").map((e) => e.key), W.WORKBENCHES.map((w) => w.key)) && byKind("workbench").every((e) => W.isWorkbenchKey(e.key)));
-t("Screens: the 88 tabs, workbench by workbench, each at its canonical screen key",
+t("Screens: the 89 tabs, workbench by workbench, each at its canonical screen key",
   eq(byKind("screen").map((e) => e.key), W.WORKBENCHES.flatMap((w) => keys(w.tabs))));
 t("Assistant: Credit Intel alone", eq(byKind("assistant").map((e) => [e.key, e.label, e.section]), [["copilot", "Credit Intel", "Assistant"]]));
 const navKeysListed = P.filter((e) => e.kind !== "workbench").map((e) => e.key);

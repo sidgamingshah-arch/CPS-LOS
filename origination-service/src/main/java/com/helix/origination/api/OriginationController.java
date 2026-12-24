@@ -210,7 +210,14 @@ public class OriginationController {
                                @RequestParam("file") MultipartFile file,
                                @RequestParam(value = "declaredType", required = false) String declaredType,
                                @RequestHeader(value = "X-Actor", defaultValue = "analyst.user") String actor) {
-        return autoExtract(origination.uploadDocumentFile(reference, file, declaredType, actor), actor);
+        // U2c review fix U2C-6: the governed OCR language list is read here, BEFORE the upload's write transaction
+        // (502 when it cannot be read, nothing written), and handed in. Round 3: an unknown deal is its own 404 first
+        // (a read-only lookup), never hidden behind an unreadable list.
+        origination.get(reference);
+        com.helix.origination.service.TextExtractionService.OcrLanguagesRead ocr = file == null || file.isEmpty() ? null
+                : origination.ocrLanguagesBeforeUpload(java.util.List.of(new com.helix.origination.service
+                        .TextExtractionService.FileRef(file.getOriginalFilename(), file.getContentType())));
+        return autoExtract(origination.uploadDocumentFile(reference, file, declaredType, actor, ocr), actor);
     }
 
     @GetMapping("/{reference}/documents")

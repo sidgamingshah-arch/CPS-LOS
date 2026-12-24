@@ -174,6 +174,31 @@ public class ActorDirectory {
     }
 
     /**
+     * The ACTOR_ROLE record keys that name {@code actor} as {@link com.helix.common.actor.ActorIdentity#same} compares
+     * names (canonicalised, case-insensitive), in the directory's order, each once — so a caller naming a THIRD party
+     * (an attendee typed "CRO" for the record "cro") can read that party's roles under the directory's own key, which
+     * {@link #rolesFor} matches exactly. Empty for a blank name or one no record names. An outage follows the governed
+     * posture exactly as {@link #rolesFor} does: fail-closed throws 403, fail-open returns {@code null} (unknown).
+     */
+    public List<String> recordKeysNaming(String actor) {
+        List<Map<String, Object>> recs = records();
+        if (recs == null) {
+            if (failClosed()) {
+                throw ApiException.forbiddenPosture(actor);
+            }
+            return null;
+        }
+        if (actor == null || actor.isBlank()) return List.of();
+        java.util.LinkedHashSet<String> keys = new java.util.LinkedHashSet<>();
+        for (Map<String, Object> r : recs) {
+            if (r.get("recordKey") instanceof String key && com.helix.common.actor.ActorIdentity.same(key, actor)) {
+                keys.add(key);
+            }
+        }
+        return List.copyOf(keys);
+    }
+
+    /**
      * WHAT KIND OF PRINCIPAL this actor is (P0-3c) — see {@link com.helix.common.actor.PrincipalKind} for
      * the resolution order: the system-principal NAME rule first (no directory read), then the ACTOR_ROLE
      * record's declared {@code payload.principalKind}, then the {@code AI_AGENT} role (the stricter

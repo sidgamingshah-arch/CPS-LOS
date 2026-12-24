@@ -44,7 +44,7 @@ public class BookCurrencyPolicy {
                               @Value("${helix.portfolio.jurisdiction-currency:IN-RBI=INR,AE-CBUAE=AED}") String jurisdictionCurrency) {
         this.fx = fx;
         String r = BookFxClient.norm(reportingCurrency);
-        this.reportingCurrency = r == null ? "INR" : r;
+        this.reportingCurrency = r == null ? com.helix.common.deployment.DeploymentDefaults.baseCurrency() : r;
         this.jurisdictionCurrency = parse(jurisdictionCurrency);
     }
 

@@ -1,0 +1,25 @@
+{
+  "contract": "helix.base-posture/1",
+  "lane": "u2-e",
+  "note": "Lane e also seeds TAX_RATE/GST for IN-RBI (config ChargesSeeder) with payload active:false and illustrative:true. e2e_base_posture classifies it ILLUSTRATIVE (not in force), so it is not declared here: a declaration that matches no in-force seed would fail the suite as stale. No CHARGE_SCHEDULE is seeded.",
+  "inForce": [
+    {
+      "kind": "master",
+      "type": "ACTION_ROLE",
+      "key": "charge-waiver-propose",
+      "reason": "Written by MasterSeeder's ProtectedAction loop for CHARGE_WAIVER_PROPOSE; ActorDirectory reads it to gate who may propose a charge waiver (RM, RM_HEAD, CREDIT_OFFICER, CREDIT_HEAD). It is a person-only gate, and a waiver moves no price, rating, capital, routing or status."
+    },
+    {
+      "kind": "master",
+      "type": "ACTION_ROLE",
+      "key": "charge-waiver-approve",
+      "reason": "Written by MasterSeeder's ProtectedAction loop for CHARGE_WAIVER_APPROVE; ActorDirectory reads it to gate who may approve or reject a charge waiver (CREDIT_OFFICER, CREDIT_HEAD), never the proposer or the deal's RM of record."
+    },
+    {
+      "kind": "master",
+      "type": "DOC_CLAUSE_TEXT",
+      "key": "en:charges_schedule",
+      "reason": "The optional English charges clause, ACTIVE and illustrative; read only by a DOC_TEMPLATE_MASTER that names charges_schedule, and no shipped template does, so every shipped document is unchanged."
+    }
+  ]
+}

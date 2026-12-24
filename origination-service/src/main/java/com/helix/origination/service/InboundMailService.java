@@ -1,5 +1,6 @@
 package com.helix.origination.service;
 
+import com.helix.common.actor.ActorIdentity;
 import com.helix.common.audit.AuditService;
 import com.helix.common.dms.DocumentStoreService;
 import com.helix.common.dms.StoredDocument;
@@ -255,6 +256,46 @@ public class InboundMailService {
     // ================================================================ 2. the named-human gates
 
     /**
+     * U2c review fix U2C-6: the governed OCR language list for the attachments an accept would promote, read BEFORE the
+     * accept's write transaction (this method is not transactional: the mail, the deal and the attachment names are
+     * read-only queries, and the strict config read is 502 when the list cannot be read, before anything is written).
+     *
+     * <p>U2c round 3: the list never hides the accept's own refusals. A mail that is absent, no longer RECEIVED,
+     * delivered by the accepter, or naming no deal Helix holds is not read for: the "not read" value is returned and
+     * the accept refuses it itself (404 / 409 / 403 / 400 / 404).
+     */
+    public TextExtractionService.OcrLanguagesRead ocrLanguagesBeforeAccept(Long mailItemId, AcceptMailRequest req,
+                                                                         String actor) {
+        TextExtractionService.OcrLanguagesRead notRead = new TextExtractionService.OcrLanguagesRead(null);
+        boolean promote = req == null || req.promoteAttachments() == null || req.promoteAttachments();
+        if (!promote || mailItemId == null) return notRead;
+        InboundMailItem item = mails.findById(mailItemId).orElse(null);
+        if (item == null || !"RECEIVED".equals(item.getStatus()) || deliveredBy(actor, item)) return notRead;
+        String reference = acceptReference(req, item);
+        if (reference == null || reference.isBlank() || applications.findByReference(reference).isEmpty()) {
+            return notRead;
+        }
+        List<TextExtractionService.FileRef> files = attachments.findByMailItemIdOrderByOrdinalAsc(mailItemId).stream()
+                .map(a -> new TextExtractionService.FileRef(a.getFilename(), a.getContentType())).toList();
+        return textExtraction.ocrLanguagesBeforeStore(files, TextExtractionService.StoreAct.MAIL_ACCEPT);
+    }
+
+    /**
+     * The accept's segregation-of-duties rule, ONE function for the accept and its pre-read: the mailbox account the
+     * mail was delivered under is the same person as the accepter ({@link ActorIdentity#same}).
+     */
+    private static boolean deliveredBy(String actor, InboundMailItem item) {
+        return ActorIdentity.same(actor, item.getIngestedBy());
+    }
+
+    /** The deal an accept files the mail against: the accepter's {@code reference}, else the mail's own match. */
+    private static String acceptReference(AcceptMailRequest req, InboundMailItem item) {
+        return req != null && req.reference() != null && !req.reference().isBlank()
+                ? req.reference().trim().toUpperCase(Locale.ROOT)
+                : item.getMatchedSubjectRef();
+    }
+
+    /**
      * Human gate: admit the mail and promote its quarantined attachments into the governed document
      * lane, under the ACCEPTING human's name.
      *
@@ -264,24 +305,27 @@ public class InboundMailService {
      * admits. {@link ApiException#forbiddenAutonomy} (403), not a generic 400.
      *
      * <p>This gate writes NO figure. It creates documents, exactly as a hand upload does, and stops.
+     *
+     * <p>U2c review fix U2C-6: {@code ocr} is the OCR language list read before this transaction ({@link
+     * #ocrLanguagesBeforeAccept}); it is never read here. A null is the "not read" value: an attachment that would
+     * need tesseract is promoted with no OCR run and a note saying why.
      */
     @Transactional
-    public MailAcceptResult accept(Long mailItemId, AcceptMailRequest req, String actor) {
+    public MailAcceptResult accept(Long mailItemId, AcceptMailRequest req, String actor,
+                                   TextExtractionService.OcrLanguagesRead ocr) {
         InboundMailItem item = mails.findById(mailItemId)
                 .orElseThrow(() -> ApiException.notFound("No inbound mail: " + mailItemId));
         if (!"RECEIVED".equals(item.getStatus())) {
             throw ApiException.conflict("Inbound mail #" + mailItemId + " already " + item.getStatus());
         }
-        if (actor != null && actor.equalsIgnoreCase(item.getIngestedBy())) {
+        if (deliveredBy(actor, item)) {
             throw ApiException.forbiddenAutonomy("Segregation of duties: " + actor
                     + " delivered inbound mail #" + mailItemId
                     + " and may not also accept it — an unauthenticated mail becomes deal evidence "
                     + "only when a DIFFERENT named human admits it");
         }
 
-        String reference = req != null && req.reference() != null && !req.reference().isBlank()
-                ? req.reference().trim().toUpperCase(Locale.ROOT)
-                : item.getMatchedSubjectRef();
+        String reference = acceptReference(req, item);
         if (reference == null || reference.isBlank()) {
             throw ApiException.badRequest("This mail resolved to no deal (" + item.getMatchBasis()
                     + ") — supply 'reference' naming the deal it belongs to. A mail is never filed "
@@ -327,7 +371,7 @@ public class InboundMailService {
                 String quarantined = documentStore.notServedBecause(stored.getId());
                 TextExtractionService.ExtractedText extracted = quarantined != null
                         ? new TextExtractionService.ExtractedText("", 0, "QUARANTINED", false, quarantined)
-                        : textExtraction.extract(att.getFilename(), att.getContentType(), bytes);
+                        : textExtraction.extract(att.getFilename(), att.getContentType(), bytes, ocr);
                 DocumentClassifier.Classification c =
                         classifier.classify(att.getFilename(), declaredKind, extracted.text());
 

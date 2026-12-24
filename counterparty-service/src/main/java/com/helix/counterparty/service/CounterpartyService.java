@@ -305,18 +305,9 @@ public class CounterpartyService {
 
     /** Best-effort default analysis currency from the jurisdiction, then the country ISO. */
     private String defaultCurrencyFor(String jurisdiction, String country) {
-        String j = jurisdiction == null ? "" : jurisdiction.toUpperCase();
-        if (j.startsWith("IN")) return "INR";
-        if (j.startsWith("AE")) return "AED";
-        String c = country == null ? "" : country.toUpperCase();
-        return switch (c) {
-            case "IN" -> "INR";
-            case "AE" -> "AED";
-            case "US" -> "USD";
-            case "GB", "UK" -> "GBP";
-            case "SG" -> "SGD";
-            default -> null;
-        };
+        // helix.deployment.currency-by-jurisdiction (prefix, in order), then helix.deployment.currency-by-country
+        // (exact), else null; the shipped maps are the literals this method held (U2 lane b).
+        return com.helix.common.deployment.DeploymentDefaults.presentationCurrencyFor(jurisdiction, country);
     }
 
     @Transactional(readOnly = true)

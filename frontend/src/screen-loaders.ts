@@ -53,6 +53,7 @@ export const SCREEN_LOADERS: Readonly<Record<string, PageLoader>> = {
   doccompare: () => import("./pages/DocCompare"),
   cockpit: () => import("./pages/DecisionCockpit"),
   committee: () => import("./pages/Committee"),
+  committeemeetings: () => import("./pages/CommitteeMeetings"),
   coi: () => import("./pages/Coi"),
   notings: () => import("./pages/Notings"),
   cad: () => import("./pages/Cad"),
