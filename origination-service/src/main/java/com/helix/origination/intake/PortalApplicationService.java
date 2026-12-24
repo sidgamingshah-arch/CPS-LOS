@@ -331,6 +331,15 @@ public class PortalApplicationService {
     }
 
     /** The applicant's view: a projection of the channel's view, with no channel, ref, document id or principal. */
+    static Object millis(Object at) {
+        if (!(at instanceof String t)) return at;
+        try {
+            return java.time.Instant.parse(t).truncatedTo(java.time.temporal.ChronoUnit.MILLIS).toString();
+        } catch (java.time.format.DateTimeParseException e) {
+            return at;
+        }
+    }
+
     static Map<String, Object> applicantView(Map<String, Object> channelView) {
         Map<String, Object> v = new LinkedHashMap<>();
         v.put("applicationRef", channelView.get("applicationRef"));
@@ -347,7 +356,9 @@ public class PortalApplicationService {
             }
         }
         v.put("documents", docs);
-        v.put("receivedAt", channelView.get("receivedAt"));
+        // The store keeps milliseconds: the time is stated to the millisecond, so the answer at the send and every
+        // later status read state the same instant in the same words.
+        v.put("receivedAt", millis(channelView.get("receivedAt")));
         return v;
     }
 }

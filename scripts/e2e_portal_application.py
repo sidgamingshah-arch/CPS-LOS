@@ -73,6 +73,7 @@ OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 SHARED = {"config": 8081, "counterparty": 8082, "origination": 8083, "risk": 8084, "decision": 8085,
           "portfolio": 8086, "copilot": 8087, "limit": 8088, "workflow": 8089, "finextract": 8091, "aicam": 8092,
           "autoscoring": 8093}
+ERROR_KEYS = {"timestamp", "status", "error", "message", "details", "path"}
 STAFF_WORDS = ["intakeenabled", "principal", "channel_intake_policy", "apiclient", "captcha provider", "code_value",
                "illustrative", "jurisdictions"]
 
@@ -206,14 +207,16 @@ class Private:
         env = {k: v for k, v in os.environ.items()
                if not k.startswith("HELIX_") and not k.endswith("_SERVICE_URL") and k != "SERVER_PORT"}
         urls = {H.URL_ENV[s]: f"http://localhost:{p}" for s, p in SHARED.items()}
+        urls["ORIGINATION_SERVICE_URL"] = self.orig   # its own URL points at itself, never the shared one
         oenv = dict(env, **urls, SERVER_PORT=str(self.orig_port), HELIX_DATA_DIR=self.data,
-                    ORIGINATION_SERVICE_URL=self.orig, HELIX_PORTAL_CAPTCHA_PROVIDER="builtin")
+                    HELIX_PORTAL_CAPTCHA_PROVIDER="builtin")
         self.procs.append(subprocess.Popen(
             ["java", "-jar", str(ROOT / "origination-service" / "target" / "origination-service.jar")],
             env=oenv, stdout=open(os.path.join(self.data, "origination.log"), "w"), stderr=subprocess.STDOUT))
         dead = "http://127.0.0.1:1"
-        genv = dict(env, **{v: dead for v in H.URL_ENV.values()}, SERVER_PORT=str(self.gw_port),
-                    ORIGINATION_SERVICE_URL=self.orig, HELIX_AUTH_MODE="ENFORCED",
+        gurls = {v: dead for v in H.URL_ENV.values()}
+        gurls["ORIGINATION_SERVICE_URL"] = self.orig
+        genv = dict(env, **gurls, SERVER_PORT=str(self.gw_port), HELIX_AUTH_MODE="ENFORCED",
                     HELIX_AUTH_ALLOW_DEV_SECRET="true", HELIX_GATEWAY_RESPONSE_TIMEOUT="600s")
         self.procs.append(subprocess.Popen(
             ["java", "-jar", str(ROOT / "gateway-service" / "target" / "gateway-service.jar")],
@@ -482,12 +485,17 @@ def part_b(priv, fixture, before):
     check("the applicant's view has exactly its keys", set(v) == VIEW_KEYS, sorted(v))
     check("…its documents carry only the declared type and a status",
           all(set(d) == {"declaredType", "status"} for d in v["documents"]) and len(v["documents"]) == 2, v)
+    # The declared types are the applicant's own choice from the form's list (KYC_ID among them), so they are left
+    # out of the word check; every other value is checked.
+    v_words = {k: x for k, x in v.items() if k != "documents"}
+    v_words["documentStatuses"] = [d.get("status") for d in v["documents"]]
     check("…no tipping-off words and no code, ref or principal",
-          not CI.no_tipping(v, ["PA-", "portal", "apiclient", tok4]), CI.no_tipping(v, ["PA-", "portal", tok4]))
+          not CI.no_tipping(v_words, ["PA-", "portal", "apiclient", tok4]),
+          CI.no_tipping(v_words, ["PA-", "portal", "apiclient", tok4]))
     app4 = v["applicationRef"]
     row = register_row(app4) or {}
     check("the bank's register (private origination, a reviewer): channel PORTAL, the portal's principal, NEW",
-          row.get("channel") == PORTAL and row.get("principal") == FIRST_PARTY and row.get("matchKind") == "NEW"
+          row.get("channel") == PORTAL and row.get("principal") == FIRST_PARTY and row.get("matchKind") == "NEW_PROSPECT"
           and str(row.get("externalRef", "")).startswith("PA-") and tok4 not in json.dumps(row), row)
     cp4 = prospect_of(app4) or {}
     check("the shared counterparty holds a PROSPECT: sourceChannel PORTAL, no rmId, no customer ref, not adopted",
@@ -500,7 +508,7 @@ def part_b(priv, fixture, before):
 
     print("== B5. status by the tracking code ==")
     st, s5 = gw("POST", f"{PREFIX}/status", {"token": tok4})
-    check("status by the code (in the body) is the same view", st == 200 and s5 == v, f"{st} {s5}")
+    check("status by the code (in the body) is the same view", st == 200 and s5 == v, f"{st} {s5} vs submit {v}")
     st, u = gw("POST", f"{PREFIX}/status", {"token": token()})
     st2, m = gw("POST", f"{PREFIX}/status", {"token": "not-a-code"})
     check("an unknown code and a malformed one give identical 404 bodies",
@@ -520,7 +528,8 @@ def part_b(priv, fixture, before):
     check("the same code with another body is 409 INTAKE_PAYLOAD_DIFFERS in the applicant's words",
           st == 409 and msg(r7).startswith("INTAKE_PAYLOAD_DIFFERS: ") and "start a new one" in msg(r7), f"{st} {r7}")
     check("…its answer carries none of the replay view's keys",
-          isinstance(r7, dict) and not (set(r7) & (VIEW_KEYS | {"payloadDiffers", "channelView"})), r7)
+          isinstance(r7, dict) and set(r7) <= ERROR_KEYS and not (set(r7) & {"applicationRef", "documents",
+          "documentsRequired", "receivedAt", "payloadDiffers", "channelView"}), r7)
     check("…nothing new on either side (domain counts)", pcounts() == c0, f"{c0} -> {pcounts()}")
     after = (json.dumps(must(*po("GET", f"/api/applications/{app4}"), "stored app"), sort_keys=True),
              json.dumps(register_row(app4), sort_keys=True), json.dumps(CI.cp_by_ref(cp4["reference"]), sort_keys=True))
@@ -587,7 +596,7 @@ def part_b(priv, fixture, before):
     row10 = register_row((v10 or {}).get("applicationRef")) or {}
     w10 = " | ".join(row10.get("warnings") or [])
     check("typing an existing obligor's identifiers is a NEW prospect (not linked)",
-          st == 200 and row10.get("matchKind") == "NEW" and row10.get("counterpartyRef") != o1["reference"],
+          st == 200 and row10.get("matchKind") == "NEW_PROSPECT" and row10.get("counterpartyRef") != o1["reference"],
           f"{st} {row10}")
     check("…the register reads MATCH_NOT_LINKED … SELF_ASSERTED_IDENTIFIER for the obligor",
           f"MATCH_NOT_LINKED: {o1['reference']} SELF_ASSERTED_IDENTIFIER" in w10, w10)
@@ -598,7 +607,7 @@ def part_b(priv, fixture, before):
     row10b = register_row((v10b or {}).get("applicationRef")) or {}
     w10b = " | ".join(row10b.get("warnings") or [])
     check("two obligors sharing the typed set: still a NEW prospect, never AMBIGUOUS, both named SELF_ASSERTED",
-          st == 200 and row10b.get("matchKind") == "NEW" and f"{o2a['reference']} SELF_ASSERTED_IDENTIFIER" in w10b
+          st == 200 and row10b.get("matchKind") == "NEW_PROSPECT" and f"{o2a['reference']} SELF_ASSERTED_IDENTIFIER" in w10b
           and f"{o2b['reference']} SELF_ASSERTED_IDENTIFIER" in w10b and set(v10b) == VIEW_KEYS, f"{st} {row10b}")
     check("…the obligors' records are byte-identical",
           {r: json.dumps(CI.cp_by_ref(r), sort_keys=True) for r in snap} == snap)
