@@ -37,7 +37,10 @@ rate in force, an INR-reported book figure reads `FX_UNAVAILABLE` (Not stated), 
 - **Unknown keys refuse to boot** `DEPLOYMENT_DEFAULT_UNKNOWN: <name> (<where>)`: any other `helix.deployment.*`
   name, in any property source (a misspelling such as `HELIX_DEPLOYMENT_BASE_CURRANCY`). A typo must never boot on the
   shipped value, because the FX base recorded on a store's first boot is fixed for good. A later key in this
-  namespace is added to the holder's list first.
+  namespace is added to the holder's list first. A name counts as known only where Spring would bind it to a key:
+  its property spelling (relaxed forms such as `helix.deployment.baseCurrency` included), or the environment spelling
+  `HELIX_DEPLOYMENT_<KEY>` in the process environment only. `-DHELIX_DEPLOYMENT_BASE_CURRENCY=…` or a moved separator
+  (`helix.deployment.base.currency`) would never bind, so it refuses rather than boot on the shipped value.
 - **No jurisdiction is checked against config-service's profiles at boot** (a boot makes no network call). An unknown
   jurisdiction behaves as the same explicit request does today.
 
