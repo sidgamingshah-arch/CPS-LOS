@@ -18,7 +18,8 @@ People (seeded personas, password from UserSeeder):
   scholars           legal.counsel, lie.engineer (SHARIA_BOARD granted here as the bank's ACCESS_ADMIN act,
                      a fixture: people are never in the manifest)
 
-Assertions (client/bdb/handoff/authoring-brief.md item 5): S1, S2, 1-6, 8-11 (Tier 1), 7 and 12 (Tier 2).
+Assertions (client/bdb/handoff/authoring-brief.md item 5): S1, S2, 1-6, 8-11 (Tier 1), 7 and 12 (Tier 2), and 14
+(Tier 3: client/bdb/deploy/bdb.properties loads, on a second short boot after the main stack has stopped).
 """
 import json
 import os
@@ -41,6 +42,7 @@ MANIFEST = os.path.join(CLIENT, "overlay", "manifest.json")
 SCHEMA = os.path.join(CLIENT, "overlay", "inputs.schema.json")
 REGRESSION = os.path.join(CLIENT, "regression.json")
 PERF = os.path.join(CLIENT, "perf-targets.json")
+PROPERTIES = os.path.join(CLIENT, "deploy", "bdb.properties")
 TOOL = os.path.join(ROOT, "scripts", "apply_overlay.py")
 PASSWORD = "Helix@2026"
 BH = "BH-CBB"
@@ -74,6 +76,7 @@ class Abort(Exception):
 
 
 class Ctx:
+    shipped_reporting = None
     gw = None
     stack = None
     tokens = {}
@@ -555,7 +558,35 @@ def run():
         hint = " (exit 2: a ref does not resolve or the clone is shallow; run git fetch origin product/base " \
                "client/bdb)" if p.returncode == 2 else ""
         check(f"9. {name} exits 0", p.returncode == 0, out[-300:] + hint)
+    st, summ = H.call(Ctx.stack.url("portfolio"), "GET", "/api/portfolio/summary", actor="portfolio.manager")
+    Ctx.shipped_reporting = (summ or {}).get("reportingCurrency") if st == 200 else None
+    check("14. without the properties file the book summary states the shipped reporting currency (INR)",
+          Ctx.shipped_reporting == "INR", (st, Ctx.shipped_reporting))
     print(f"   suite body wall time: {time.monotonic() - t_start:.0f} s")
+
+
+def properties_proof():
+    """Assertion 14 (Tier 3): a second short boot of config, limit, portfolio and decision, each loading
+    client/bdb/deploy/bdb.properties through SPRING_CONFIG_ADDITIONAL_LOCATION. Each boots, and the book summary
+    states its reporting currency as BHD. Nothing else is asserted."""
+    print("== 14. deploy/bdb.properties loads on a second boot ==")
+    env = {"SPRING_CONFIG_ADDITIONAL_LOCATION": "file:" + os.path.abspath(PROPERTIES)}
+    stack2 = H.Stack(["limit", "portfolio", "decision"], {}, "client-overlay-props",
+                     per_service_env={s: dict(env) for s in ("config", "limit", "portfolio", "decision")})
+    try:
+        try:
+            stack2.start()
+            booted = True
+        except RuntimeError as e:
+            booted = str(e)
+        check("14. config, limit, portfolio and decision each boot with the properties file loaded", booted is True,
+              booted)
+        if booted is True:
+            st, summ = H.call(stack2.url("portfolio"), "GET", "/api/portfolio/summary", actor="portfolio.manager")
+            check("14. the book summary states its reporting currency as BHD",
+                  st == 200 and (summ or {}).get("reportingCurrency") == "BHD", (st, (summ or {}).get("reportingCurrency")))
+    finally:
+        stack2.stop()
 
 
 def murabaha_probe():
@@ -649,6 +680,14 @@ def main():
     finally:
         if stack:
             stack.stop()
+    try:
+        if stack and Ctx.shipped_reporting is not None:
+            properties_proof()
+    except Exception as e:  # noqa: BLE001
+        import traceback
+        traceback.print_exc()
+        check("the properties boot ran to completion", False, f"{type(e).__name__}: {e}")
+    finally:
         shutil.rmtree(Ctx.work, ignore_errors=True)
     print(f"   wall time: {time.monotonic() - t0:.0f} s")
     print(f"\n== e2e_bdb_overlay: {R.passed} passed, {R.failed} failed ==")
