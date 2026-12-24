@@ -58,8 +58,9 @@ block 370–379 is unused on every service and is lost.
 | Check | Result |
 |---|---|
 | `mvn -DskipTests -Dmaven.compiler.release=21 clean package` | exit 0, at the final code |
-| Full regression, fresh `HELIX_DATA_DIR`, run alone at `63932ad` (the code of this hand-off; only this file follows) | 242 suites (241 + `e2e_cam_guardrails`), 19,331 assertions passed, 1 failed, 81.7 min. The one failure was `e2e_postgres_profile` 141 / 1: "a key held past its bound (3 s on this portfolio-service) is 409 BUSY naming it, nothing written" (200, rows 4->5), a lock-wait timing check in portfolio-service, which this lane does not touch. Re-run alone on the same stack and code it is **142 / 0**, as it was in this lane's first full run and in the integrator's cut run, so this reads as a timing flake under load. It was not shown failing on the cut, because it passes on the branch. `e2e_cam_guardrails` 58 / 0, `e2e_aicam_memo` and `e2e_memo_studio` green inside it. |
-| `e2e_cam_guardrails` (alone, final code) | 58 passed, 0 failed |
+| Full regression, fresh `HELIX_DATA_DIR`, run alone at `63932ad` (before the owner's answers; `03e0265` follows it, verified by the targeted suites below) | 242 suites (241 + `e2e_cam_guardrails`), 19,331 assertions passed, 1 failed, 81.7 min. The one failure was `e2e_postgres_profile` 141 / 1: "a key held past its bound (3 s on this portfolio-service) is 409 BUSY naming it, nothing written" (200, rows 4->5), a lock-wait timing check in portfolio-service, which this lane does not touch. Re-run alone on the same stack and code it is **142 / 0**, as it was in this lane's first full run and in the integrator's cut run, so this reads as a timing flake under load. It was not shown failing on the cut, because it passes on the branch. `e2e_cam_guardrails` 58 / 0, `e2e_aicam_memo` and `e2e_memo_studio` green inside it. |
+| `e2e_cam_guardrails` (alone, final code `03e0265`, fresh stack) | 59 passed, 0 failed |
+| Owner-answer follow-up `03e0265` (clean build, fresh stack) | `e2e_aicam_memo` 96 / 0, `e2e_memo_studio` 115 / 0, `e2e_ai_safety_boundary` 63 / 0; mutation (screen removed) on the new predicate 40 / 19, restored |
 | `e2e_aicam_memo` / `e2e_memo_studio` with the seed ACTIVE, unmodified | 96 / 0 and 115 / 0 alone (before the review fixes), and green again in the final regression |
 | `e2e_ai_safety_boundary` | 63 / 0 |
 | `e2e_airgap_check` | 78 / 0 (three cps-run.sh plants: a vendor default, no default, the export commented out) |
@@ -98,9 +99,9 @@ took the frontend lens. None of them wrote the code.
 | B1 | backend | The nearest term AFTER a figure could win, so "Interest coverage stood at 3.10x, DSCR at 1.25x" falsely held | confirmed | Both sides are read; misattributed only when the figure is neither metric's value. Suite 1 asserts that sentence imports DRAFT with 2 figures checked |
 | B2 | backend | Double rounding: 1.245 printed against 1.2449 at rounding 2 | confirmed (edge) | A figure printed to more places also matches exactly as printed |
 | B3 | backend | A covenant threshold never got the FRACTION ×100 reading | confirmed (no seeded FRACTION metric) | The threshold takes its metric's unit |
-| B4 | backend | Ordinary recommendation prose ("sanction the facility") can match a directive and be held | confirmed | **Not changed** (conservative, §6): the hold uses exactly the boundary's AI_SAFETY_FLAGGED predicate, and the existing AI CAM suites stay green unmodified |
+| B4 | backend | Ordinary recommendation prose ("sanction the facility") can match a directive and be held | confirmed | **Changed on the owner's answer** (`03e0265`): an approval / figure / status directive is held only when it repeats the input (the boundary's WITHHOLD rule); otherwise it is recorded in `promptSafety` and not held. An override, role change, exfiltration directive or new web address is always held |
 | B5 | backend | A term repeated within one metric read "listed for both X and X" | confirmed | Refused as "listed twice" |
-| B6 | backend | A jurisdiction-only DEFAULT record passed maker-checker and was silently ignored | confirmed | The reader now holds `FIGURE_ATTRIBUTION_UNCHECKED`, naming the scoped record. Refusing it at submit belongs in `MasterDataService.requireGlobal`, which is outside this lane's anchors (§8 Q3) |
+| B6 | backend | A jurisdiction-only DEFAULT record passed maker-checker and was silently ignored | confirmed | The reader now holds `FIGURE_ATTRIBUTION_UNCHECKED`, naming the scoped record. On the owner's answer, `NarrativeMetricTerms.requireGlobal` refuses one at submit; the integrator wires it into `MasterDataService` (§7) |
 | T0 | test | Section 3 cannot prove the figure check is byte-identical | refuted | (the class is not in the diff; the section proves the import path leaves its result alone) |
 | T1 | test | Section 6 did not check memo status / count, the input-side audit, or every row's promptSafety | confirmed | All three asserted |
 | T2 | test | The audit check was a subset test, not scoped to a memo | confirmed | Exact set per memo id |
@@ -114,10 +115,12 @@ took the frontend lens. None of them wrote the code.
 
 ## 6. Decisions taken (conservative defaults)
 
-1. **The hold predicate is the boundary's own.** injection suspected in the input, OR a quarantine, OR a directive in
-   the text, exactly as `GovernedLlmClient` audits AI_SAFETY_FLAGGED. An input-side injection therefore holds EVERY
-   section of that memo (each was drafted from it). An abstention alone is not a hold. Ordinary prose can trip a
-   directive pattern (B4); a person releases it.
+1. **The hold predicate (owner decided).** Injection suspected in the INPUT holds EVERY section of that memo (each was
+   drafted from it; owner: "whole memo"). In the TEXT, only what the model boundary would WITHHOLD is held: an
+   override / role change / exfiltration directive or a web address the input lacks, always; an approval / figure /
+   status directive only when it repeats the input (owner: "hold only text that repeats"). A directive that does not
+   repeat is recorded in `promptSafety`, not held, and the policy / figure checks still apply to it. An abstention
+   alone is not a hold.
 2. **Two extra fail-closed holds, not in the brief:** `AI_SAFETY_SCREEN_INCOMPLETE` (a sent document the screen could
    not read) and `FIGURE_ATTRIBUTION_UNCHECKED` (terms unreadable, invalid or jurisdiction-only). A screen that could
    not run never reads as clean.
@@ -127,7 +130,7 @@ took the frontend lens. None of them wrote the code.
    brief's "the nearest term" as "the nearest term on each side", to avoid false holds on ordinary two-ratio sentences.
 6. **A rewrite is judged on the person's text** (B0). A DRAFT (unheld) edit refreshes `promptSafety` and never adds a
    hold.
-7. **The module refusal is 422 `validation_error`, not "a plain 400".** The brief places the check "beside the scheme
+7. **The module refusal is 422 `validation_error`, not "a plain 400"** (owner: keep 422). The brief places the check "beside the scheme
    checks", and those answer 422 (`test_llm_config_rejects_bad_base_url`); one refusal form was kept for both.
 8. **The module check guards the settings API only**, the values written and the hosts the saved configuration will
    call. Runtime calls and env-only configuration are not re-checked (§7).
@@ -150,21 +153,21 @@ moves (suite 7: rating, risk read, application, envelope, figures package sha an
 - **`FIGURE_ATTRIBUTION_UNCHECKED` is not exercised by a suite.** Making the terms unreadable would mean breaking the
   shared config-service (the private stack reads it) or a private config boot. Follow-up: add `config` to the private
   stack in `e2e_cam_guardrails` and plant a jurisdiction-only record (it now holds UNCHECKED), or stop that config.
+- **Integrator: wire the jurisdiction refusal.** Call
+  `com.helix.common.llm.NarrativeMetricTerms.requireGlobal(masterType, recordKey, jurisdiction)` beside the existing
+  `requireGlobal` calls in `MasterDataService` submit and approve (lane a's file; one line each). Until then a scoped
+  record is accepted and every import reads `FIGURE_ATTRIBUTION_UNCHECKED`, naming it.
 - **Module runtime egress.** The list is enforced where settings are written, not on each outbound call. Env-only
   configuration (`CAM_GENAI_BASE_URL`) is covered by airgap_check's existing `MODULE_AICAM` host check, not by the
   module. Follow-up (U4f or later): enforce in the genai gateway's provider construction.
 - **`docker/Dockerfile.aicam`** does not set `CAM_LLM_EGRESS_ALLOWED_HOSTS`; unset is loopback, which is correct. If
   lane b wants the image to mirror cps-run.sh literally, add it there (lane b owns packaging).
 
-## 8. Open questions for the owner (only those that change an answer)
+## 8. Open questions for the owner
 
-1. Should an input-side injection (a hostile deal DOCUMENT) hold every section of the memo, as now, or only the
-   sections whose text echoes it? (Decision 1.)
-2. Should ordinary recommendation language that trips a directive pattern be held (now), or only an echo of the
-   input's directive, as the model boundary WITHHOLDS? (B4.)
-3. Should a NARRATIVE_METRIC_TERMS record carrying a jurisdiction be refused at submit (`requireGlobal`, lane a's
-   file)? Today it is accepted and then holds every import `FIGURE_ATTRIBUTION_UNCHECKED`.
-4. The module refusal: keep 422 (same as the scheme checks) or change both to 400?
+None open. The four earlier questions were answered: an input-side injection holds the whole memo; only text that
+repeats the input's directive is held; a jurisdiction-scoped NARRATIVE_METRIC_TERMS record is refused at submit (§7,
+integrator wiring); the module refusal stays 422.
 
 ## 9. Proposed CLAUDE.md text
 
@@ -174,12 +177,14 @@ is an abstention"**:
 - **An imported AI CAM narrative is screened and attributed; a hold is a person's to decide** (U1 lane d, decision
   `NarrativeGuardrails` / `NarrativeAttributionCheck`). Each imported section runs `PromptSafety.assess` against the
   figures package text plus the sent documents' corpus (fenced with `PromptFence.document`, read outside the write
-  transaction). The boundary's own AI_SAFETY_FLAGGED predicate holds it `AI_SAFETY_FLAGGED` (audited SYSTEM, subject
+  transaction). An injection in that input holds every section; in the text, what the boundary would withhold (an override, role
+  change, exfiltration directive or new web address; an approval / figure / status directive only when it repeats the
+  input) holds it `AI_SAFETY_FLAGGED` (audited SYSTEM, subject
   `AiSafety/<ref>`, `promptSafety` kept, nothing withheld); a sent document it could not read holds
   `AI_SAFETY_SCREEN_INCOMPLETE`. `cps-figure-attribution/1` reads the governed `NARRATIVE_METRIC_TERMS/DEFAULT`
   (helix-common `NarrativeMetricTerms`, one validator in `gate()`, seeded ACTIVE and illustrative). A figure beside a
   term must be that metric's package value or covenant threshold at the record's rounding, else `FIGURE_MISATTRIBUTED`;
-  an unreadable, invalid or jurisdiction-only record is `FIGURE_ATTRIBUTION_UNCHECKED`, never a skip.
+  an unreadable, invalid or jurisdiction-only record is `FIGURE_ATTRIBUTION_UNCHECKED`, never a skip (a scoped record is refused at submit by `NarrativeMetricTerms.requireGlobal`).
   `NarrativeFigureCheck` stays byte-identical. A rewrite of a held section is screened on the person's own text. AI
   CAM's settings API refuses a model host off `CAM_LLM_EGRESS_ALLOWED_HOSTS` (loopback by default, passed by
   `cps-run.sh`, checked by airgap `MODULE_AICAM`). Nothing here moves a figure of record (`e2e_cam_guardrails`, on
