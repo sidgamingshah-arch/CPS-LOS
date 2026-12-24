@@ -152,6 +152,28 @@ public class ChannelIntakeService {
         if (channel == null || !channel.matches("[A-Z0-9_]{2,40}")) {
             throw ApiException.badRequest("vendor must be the channel code (2-40 capital letters, digits or '_')");
         }
+        // U3a: the first-party channel is delivered only by the bank's own page, in-process. Refused before the policy
+        // is read, so an API client learns nothing about PORTAL's state.
+        if (ChannelIntakePolicy.isFirstParty(channel)) {
+            throw ApiException.forbiddenAutonomy("PORTAL_FIRST_PARTY_ONLY: the " + channel + " channel is the bank's"
+                    + " own application page; no API client delivers on it");
+        }
+        return admitted(body, channel, principal);
+    }
+
+    /**
+     * U3a: the bank's own application page delivers here, in-process, as {@link ChannelIntakePolicy#FIRST_PARTY_PRINCIPAL}
+     * (the portal door, never reachable from HTTP). Every intake step runs as for a channel's API client.
+     */
+    IntakeAnswer intakeFirstParty(JsonNode body) {
+        String channel = body == null ? null : text(body.get("vendor"));
+        if (!ChannelIntakePolicy.isFirstParty(channel)) {
+            throw new IllegalStateException("the first-party intake takes only the PORTAL channel");
+        }
+        return admitted(body, channel.strip(), ChannelIntakePolicy.FIRST_PARTY_PRINCIPAL);
+    }
+
+    private IntakeAnswer admitted(JsonNode body, String channel, String principal) {
         ChannelIntakePolicy policy = policy(channel);
         if (!policy.admits(principal)) {
             throw ApiException.forbiddenAutonomy("'" + principal + "' is not a principal of the " + channel
@@ -376,8 +398,28 @@ public class ChannelIntakeService {
         if (!ch.matches("[A-Z0-9_]{2,40}") || externalRef == null || !REF.matcher(externalRef).matches()) {
             throw ApiException.notFound(NOT_FOUND);
         }
+        // U3a: a first-party receipt is read only by the bank's own page: an API client gets the unknown-ref words.
+        if (ChannelIntakePolicy.isFirstParty(ch)) throw ApiException.notFound(NOT_FOUND);
         ChannelIntakePolicy policy = policyOrNull(ch);
         if (policy == null || !policy.admits(principal)) throw ApiException.notFound(NOT_FOUND);
+        return receiptView(ch, externalRef, policy);
+    }
+
+    /**
+     * U3a: the bank's own page reads its applicant's receipt, as the channel receipt is read: the PORTAL policy must be
+     * held (valid) and must name the first-party principal; {@code intakeEnabled} is not required. Otherwise, and for an
+     * unknown ref, {@link #NOT_FOUND}.
+     */
+    Map<String, Object> receiptFirstParty(String externalRef) {
+        if (externalRef == null || !REF.matcher(externalRef).matches()) throw ApiException.notFound(NOT_FOUND);
+        ChannelIntakePolicy policy = policyOrNull(ChannelIntakePolicy.PORTAL);
+        if (policy == null || !policy.admits(ChannelIntakePolicy.FIRST_PARTY_PRINCIPAL)) {
+            throw ApiException.notFound(NOT_FOUND);
+        }
+        return receiptView(ChannelIntakePolicy.PORTAL, externalRef, policy);
+    }
+
+    private Map<String, Object> receiptView(String ch, String externalRef, ChannelIntakePolicy policy) {
         ChannelIntake row = tx.execute(s -> intakes.findByChannelAndExternalRef(ch, externalRef).orElse(null));
         if (row == null) throw ApiException.notFound(NOT_FOUND);
         LoanApplication app = tx.execute(s -> applications.findByReference(row.getApplicationRef()).orElse(null));
@@ -724,7 +766,7 @@ public class ChannelIntakeService {
         return p;
     }
 
-    private ChannelIntakePolicy policyOrNull(String channel) {
+    ChannelIntakePolicy policyOrNull(String channel) {
         List<MasterRecordDto> recs = masters.listActiveStrict(ChannelIntakePolicy.TYPE);   // 502 on an outage
         for (MasterRecordDto r : recs) {
             if (r.recordKey() == null || !r.recordKey().equals(channel)) continue;

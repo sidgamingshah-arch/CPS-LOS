@@ -1,5 +1,6 @@
 package com.helix.config.seed;
 
+import com.helix.common.ingest.ChannelIntakePolicy;
 import com.helix.config.service.MasterDataService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -16,9 +17,11 @@ import java.util.Map;
  * Theme I (W3 lane a) — what the channel intake needs, seeded ABSENT-ONLY (a bank's approved edit is never clobbered; a
  * running deployment receives a missing record on its next restart):
  * <ul>
- *   <li>the {@code CODE_VALUE/CHANNEL} list: BRANCH (the default, a person's channel), ONLINE, PARTNER, API;</li>
+ *   <li>the {@code CODE_VALUE/CHANNEL} list: BRANCH (the default, a person's channel), ONLINE, PARTNER, API, and (U3a)
+ *       PORTAL, the bank's own application page;</li>
  *   <li>one {@code CHANNEL_INTAKE_POLICY} per outside channel (ONLINE, PARTNER, API), each with intake and instant
- *       decision OFF, no principals and no jurisdictions, ILLUSTRATIVE. BRANCH has none: an intake on it is refused;</li>
+ *       decision OFF, no principals and no jurisdictions, ILLUSTRATIVE. BRANCH has none: an intake on it is refused;
+ *       PORTAL (U3a) has one of the same shape, validated before it is inserted;</li>
  *   <li>the internal {@code CHANNEL_DUPLICATE} notice (template + route; no {@code _APPLICANT} template, so the channel
  *       and the applicant are never told).</li>
  * </ul>
@@ -50,6 +53,7 @@ public class ChannelIntakeSeeder implements CommandLineRunner {
         values.add(map("code", "ONLINE", "label", "Online", "sortOrder", 1));
         values.add(map("code", "PARTNER", "label", "Partner platform", "sortOrder", 2));
         values.add(map("code", "API", "label", "Bank API client", "sortOrder", 3));
+        values.add(map("code", ChannelIntakePolicy.PORTAL, "label", "Bank's application page", "sortOrder", 4));
         seed(rollout, "CODE_VALUE", "CHANNEL", map("domain", "CHANNEL", "label", "Source channel", "values", values));
 
         for (String channel : List.of("ONLINE", "PARTNER", "API")) {
@@ -63,6 +67,25 @@ public class ChannelIntakeSeeder implements CommandLineRunner {
                     "maxDocuments", SEEDED_MAX_DOCUMENTS,
                     "maxDocumentBytes", SEEDED_MAX_DOCUMENT_BYTES,
                     "illustrative", true));
+        }
+        // U3a: the bank's own application page, the first-party channel. OFF, no principal, no jurisdiction,
+        // illustrative; validated by the shared schema BEFORE it is inserted (seedIfAbsent does not validate).
+        Map<String, Object> portal = map(
+                "intakeEnabled", false,
+                "instantDecision", false,
+                "principals", List.of(),
+                "jurisdictions", List.of(),
+                "requiredDocuments", List.of("FINANCIAL_STATEMENT", "KYC_ID"),
+                "decisionLatencyBudgetMs", SEEDED_BUDGET_MS,
+                "maxDocuments", SEEDED_MAX_DOCUMENTS,
+                "maxDocumentBytes", SEEDED_MAX_DOCUMENT_BYTES,
+                "illustrative", true);
+        List<String> portalProblems = ChannelIntakePolicy.problems(ChannelIntakePolicy.PORTAL, portal);
+        if (portalProblems.isEmpty()) {
+            seed(rollout, ChannelIntakePolicy.TYPE, ChannelIntakePolicy.PORTAL, portal);
+        } else {
+            log.error("The shipped {}/{} is refused by its own schema ({}) — leaving it absent",
+                    ChannelIntakePolicy.TYPE, ChannelIntakePolicy.PORTAL, portalProblems);
         }
 
         seed(rollout, "EMAIL_TEMPLATE", "CHANNEL_DUPLICATE", map(

@@ -335,6 +335,12 @@ public class OriginationService {
             app.setScheme(scheme);
         }
         if (req.sourceChannel() != null && !req.sourceChannel().isBlank()) {
+            // U3a: the first-party channel is set only by the bank's own page (through the intake); a person's create
+            // never labels a deal PORTAL. The intake's own write runs this helper too, hence !fromIntake.
+            if (!fromIntake && com.helix.common.ingest.ChannelIntakePolicy.isFirstParty(req.sourceChannel())) {
+                throw ApiException.badRequest("PORTAL_CHANNEL_RESERVED: the source channel '" + req.sourceChannel().strip()
+                        + "' is set only by the bank's application page");
+            }
             if (channelSupport == null) {
                 throw ApiException.badRequest("sourceChannel cannot be checked against the CHANNEL code list here");
             }

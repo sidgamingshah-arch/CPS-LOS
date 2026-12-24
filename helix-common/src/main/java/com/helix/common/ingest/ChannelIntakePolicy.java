@@ -43,6 +43,20 @@ public record ChannelIntakePolicy(String channel, boolean intakeEnabled, boolean
 
     public static final String TYPE = "CHANNEL_INTAKE_POLICY";
 
+    /** U3a: the bank's own application page, the FIRST-PARTY channel (a platform constant, not a regime value). */
+    public static final String PORTAL = "PORTAL";
+
+    /**
+     * U3a: the portal's own principal. A SERVICE principal by name that no API client can ever hold (a client id has no
+     * dot), so no token carries it; the validator pins it to {@link #PORTAL} and {@link #PORTAL} to it.
+     */
+    public static final String FIRST_PARTY_PRINCIPAL = "apiclient.portal.first-party";
+
+    /** U3a: true for the first-party channel code (exact, after strip). */
+    public static boolean isFirstParty(String channel) {
+        return channel != null && PORTAL.equals(channel.strip());
+    }
+
     public static final Set<String> KEYS = Set.of("intakeEnabled", "instantDecision", "principals", "jurisdictions",
             "requiredDocuments", "schemes", "decisionLatencyBudgetMs", "maxDocuments", "maxDocumentBytes", "illustrative");
 
@@ -115,10 +129,19 @@ public record ChannelIntakePolicy(String channel, boolean intakeEnabled, boolean
         bool(payload, "instantDecision", out);
         bool(payload, "illustrative", out);
         List<String> principals = strings(payload, "principals", out);
+        boolean firstParty = recordKey != null && isFirstParty(recordKey);
         for (String p : principals) {
             String v = p == null ? "" : p.strip();
             if (v.isEmpty()) {
                 out.add("a principal may not be blank");
+            } else if (firstParty) {
+                if (!FIRST_PARTY_PRINCIPAL.equals(v)) {
+                    out.add("principal '" + v + "' may not act for PORTAL: the bank's own page acts only as "
+                            + FIRST_PARTY_PRINCIPAL);
+                }
+            } else if (FIRST_PARTY_PRINCIPAL.equalsIgnoreCase(v)) {
+                out.add("principal '" + v + "' is the portal's own principal; a channel's API client names its"
+                        + " registered id");
             } else if (!v.toLowerCase(Locale.ROOT).startsWith("apiclient.") || v.length() <= "apiclient.".length()
                     || !v.matches("[A-Za-z0-9._~-]+")) {
                 out.add("principal '" + v + "' is not a registered API client (apiclient.<clientId>): a channel acts only"
@@ -142,6 +165,22 @@ public record ChannelIntakePolicy(String channel, boolean intakeEnabled, boolean
                 out.add("a scheme may not be blank");
             } else if (!SCHEME.matcher(sc.strip().toUpperCase(Locale.ROOT)).matches()) {
                 out.add("scheme '" + sc + "' must be 2-80 letters, digits, '_' or '-'");
+            }
+        }
+        if (firstParty) {
+            // U3a: the first-party rules. Run at submit, at approval and on every read, like every other rule here.
+            if (Boolean.TRUE.equals(payload.get("instantDecision"))) {
+                out.add("PORTAL is the bank's own page: an instant decision is not offered");
+            }
+            if (principals.size() > 1) {
+                out.add("PORTAL names at most one principal, " + FIRST_PARTY_PRINCIPAL);
+            }
+            if (Boolean.TRUE.equals(payload.get("intakeEnabled"))
+                    && principals.stream().noneMatch(x -> x != null && FIRST_PARTY_PRINCIPAL.equals(x.strip()))) {
+                out.add("PORTAL may be enabled only when it names its own principal, " + FIRST_PARTY_PRINCIPAL);
+            }
+            if (!strings(payload, "schemes", new ArrayList<>()).isEmpty()) {
+                out.add("PORTAL is the bank's own page: no scheme tag is taken");
             }
         }
         Long budget = integer(payload, "decisionLatencyBudgetMs", out);
