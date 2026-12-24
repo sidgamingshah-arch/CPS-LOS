@@ -58,7 +58,7 @@ The floors were origination V106.310 and counterparty V109.301, checked on both 
   - `e2e_channel_intake` 144/0
   - `e2e_config_dimensions` 31/0
 - **Full `run_regression.py`, run 1, on the pre-review build.** It ran alone on a fresh data dir. 235 suites had finished, all green, when the container restarted, at uptime zero, during `e2e_client_credentials`. The stack and the runner went with it, so this run is incomplete.
-- **Full `run_regression.py`, run 2, on the final build:** RESULT_PENDING
+- **Full `run_regression.py`, run 2, on the final build:** a clean build, a fresh data dir, `run-all.sh`, the runner alone on the stack: **242 suites, 19,401 assertions passed, 0 failed, Overall PASS** (5,302 s). Against the cut's 241 / 19,267, that is `e2e_org_hierarchy` (131 / 0) plus 3 assertions from suites whose count follows the data they meet. `e2e_channel_intake_safeguards` passed (83 / 0). The report file was kept out of the repository, like the integrator's.
 - **Frontend:**
   - `npm ci` passed.
   - `tsc --noEmit` passed.
