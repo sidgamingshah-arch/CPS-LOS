@@ -201,6 +201,11 @@ def part_a():
     st, b = call("POST", "/config/api/masters/COMMITTEE_MEETING_POLICY",
                  {"recordKey": "OTHER", "jurisdiction": None, "payload": seeded}, actor="config.admin")
     check("A0 a key other than DEFAULT is 400", st == 400 and "DEFAULT" in msg(b), (st, b))
+    st, b = call("POST", "/config/api/masters/COMMITTEE_MEETING_POLICY",
+                 {"recordKey": "DEFAULT", "jurisdiction": "IN-RBI", "payload": seeded}, actor="config.admin")
+    check("A0 a record for a jurisdiction is 400 naming one global record (MasterDataService.requireGlobal)",
+          st == 400 and "one global record" in msg(b), (st, b))
+    check("A0 ... and the refused submit left the policy as it was", policy_now() == seeded, policy_now())
 
     print("== A1. deals: committee (x7), below committee, the board tier, a re-route, an unrouted deal ==")
     d1, r1 = deal("CmMain", 300_000_000)
