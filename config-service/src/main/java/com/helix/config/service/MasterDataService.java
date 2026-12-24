@@ -106,6 +106,10 @@ public class MasterDataService {
         JurisdictionAvailabilityValidator.requireGlobal(masterType, recordKey, jurisdiction);
         // U1d: NARRATIVE_METRIC_TERMS is one global term list (400 for a jurisdiction; the reader takes only the global).
         com.helix.common.llm.NarrativeMetricTerms.requireGlobal(masterType, recordKey, jurisdiction);
+        // U2c: OCR_LANGUAGES is one global list (400 for a jurisdiction; the reader would refuse it as AMBIGUOUS).
+        com.helix.common.lang.OcrLanguages.requireGlobal(masterType, recordKey, jurisdiction);
+        // U2f: COMMITTEE_MEETING_POLICY is one global record (400 for a jurisdiction; decision reads only the global).
+        com.helix.common.committee.CommitteeMeetingPolicy.requireGlobal(masterType, recordKey, jurisdiction);
         // Normalise blank → null so a record's stored jurisdiction matches the scope it
         // was versioned under (the IsNull helpers treat blank as the default line).
         String jur = normaliseJurisdiction(jurisdiction);
@@ -175,6 +179,8 @@ public class MasterDataService {
         com.helix.common.export.CbsEndpointPolicy.requireGlobal(m.getMasterType(), m.getRecordKey(), m.getJurisdiction());
         JurisdictionAvailabilityValidator.requireGlobal(m.getMasterType(), m.getRecordKey(), m.getJurisdiction());
         com.helix.common.llm.NarrativeMetricTerms.requireGlobal(m.getMasterType(), m.getRecordKey(), m.getJurisdiction());
+        com.helix.common.lang.OcrLanguages.requireGlobal(m.getMasterType(), m.getRecordKey(), m.getJurisdiction());
+        com.helix.common.committee.CommitteeMeetingPolicy.requireGlobal(m.getMasterType(), m.getRecordKey(), m.getJurisdiction());
         // U1f (G1): the org rules (one ACTIVE root, a parent exactly one level up, no retiring a unit with ACTIVE children
         // or one an ACTIVE ACTOR_ROLE names) are check-then-act across records, like LANGUAGE's above: the controller's gate
         // read them before this lock, so two approvals at once (retire a zone, approve a region under it) could both pass.

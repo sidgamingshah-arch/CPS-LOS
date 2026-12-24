@@ -65,6 +65,7 @@ A name shared by several classes (e.g. `risk.config`) is one override key for al
 | `common.malware-scanner` | 30 s — `helix.dms.scan.timeout-ms` (default) [milliseconds] | a scanner reads the whole document before it answers |
 | `common.s3-document-store` | 60 s — client default [code] | puts / gets a whole document's bytes |
 | `common.s3-task-role-credentials` | 2 s — client default [code] | reads the ECS task role's temporary S3 credentials from the container credentials endpoint |
+| `common.udin-verifier` | 5 s — `helix.dms.udin.timeout-ms` (default) [milliseconds] | one UDIN lookup at an internal verification relay, bounded per document |
 | `common.workflow-evidence` | 20 s — `helix.workflow-service.evidence-read-timeout-ms` (default) [milliseconds] | the engine makes several sequential bounded reads of the act's owner before it answers |
 | `llm.provider` | 20 s — LLM_CONFIG timeoutMs / helix.llm.timeout-ms (default) [milliseconds] | a model call: the provider generates the whole answer before it responds |
 | `origination.external-data-hub` | 90 s — client default [code] | the hub may try several providers in turn (EXTERNAL_DATA_ROUTING), each bounded by its own timeout |
@@ -72,7 +73,7 @@ A name shared by several classes (e.g. `risk.config`) is one override key for al
 | `origination.ocr-http` | 120 s — client default [code] | an OCR service reads every page of a scanned document before it answers |
 | `risk.autoscoring` | 180 s — `helix.autoscoring.read-timeout-seconds` (default) [seconds] | with a live model the Auto-scoring module makes one model call per qualitative question |
 
-## Clients (189 construction sites, 163 names)
+## Clients (190 construction sites, 164 names)
 
 Values are those applied when nothing overrides them (levels 2-5 above).
 
@@ -186,6 +187,7 @@ Values are those applied when nothing overrides them (levels 2-5 above).
 | `common.sms-transport` | helix-common | `com/helix/common/notify/SmsTransport.java` | JDK | 5 s — service default [`helix.http.*`: Duration, bare number = ms] | 30 s — service default [`helix.http.*`: Duration, bare number = ms] |
 | `common.step-up-policy` | helix-common | `com/helix/common/security/StepUpGuard.java` | JDK | 2 s — client default [code] | 3 s — client default [code] |
 | `common.task-client` | helix-common | `com/helix/common/workflow/TaskClient.java` | URL_CONNECTION | 3 s — `helix.workflow-service.connect-timeout-ms` (default) [milliseconds] | 10 s — `helix.workflow-service.read-timeout-ms` (default) [milliseconds] |
+| `common.udin-verifier` | helix-common | `com/helix/common/dms/integrity/HttpCertificateVerifier.java` | JDK_HTTP_CLIENT | 2 s — client default [code] | 5 s — `helix.dms.udin.timeout-ms` (default) [milliseconds] |
 | `common.validity-rules` | helix-common | `com/helix/common/dms/integrity/ValidityRules.java` | URL_CONNECTION | 2 s — client default [code] | 3 s — client default [code] |
 | `common.workflow-client` | helix-common | `com/helix/common/workflow/WorkflowClient.java` | JDK | 3 s — `helix.workflow-service.connect-timeout-ms` (default) [milliseconds] | 10 s — `helix.workflow-service.read-timeout-ms` (default) [milliseconds] |
 | `common.workflow-evidence` | helix-common | `com/helix/common/workflow/WorkflowClient.java` | JDK | 3 s — `helix.workflow-service.connect-timeout-ms` (default) [milliseconds] | 20 s — `helix.workflow-service.evidence-read-timeout-ms` (default) [milliseconds] |

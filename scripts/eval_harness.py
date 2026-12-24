@@ -400,6 +400,50 @@ def passes(value, comparator, threshold):
             "<": value < threshold, "==": abs(value - threshold) <= 1e-12}[comparator]
 
 
+def stratum_verdict(th, value, size):
+    """One stratum's verdict under its metric's EVAL_ACCEPTANCE record (``th`` = the payload, or None): NOT_ASSESSED
+    with no record, REPORTED for a REPORT record, INSUFFICIENT when the stratum has fewer than ``minStratumSize`` items
+    (``size``), else PASS / FAIL on ``value``. Pure; also used by e2e_scanned_ocr part C (U2c)."""
+    cmp_ = (th or {}).get("comparator")
+    min_n = int((th or {}).get("minStratumSize") or 1)
+    if th is None or cmp_ == "REPORT":
+        return "REPORTED" if th is not None else "NOT_ASSESSED"
+    if size < min_n:
+        return "INSUFFICIENT"
+    return "PASS" if passes(value, cmp_, float(th.get("threshold"))) else "FAIL"
+
+
+def metric_verdict(th, value, denominator, strata):
+    """A metric's verdict and reason (Theme C5): pooled AND per stratum. NOT_ASSESSED with no record or nothing
+    measured; REPORTED for REPORT; FAIL when the pooled value fails, or (perStratum, default true) any stratum does;
+    INCONCLUSIVE when the pooled value passes and a stratum is thin; else PASS. ``strata`` are dicts with dimension,
+    value, metricValue, denominator (or ``size``, the stratum's item count when that is not the denominator) and the
+    verdict ``stratum_verdict`` gave. Pure; also used by e2e_scanned_ocr."""
+    cmp_ = (th or {}).get("comparator")
+    thv = (th or {}).get("threshold")
+    per_stratum = (th or {}).get("perStratum", True)
+    min_n = int((th or {}).get("minStratumSize") or 1)
+    if th is None:
+        return "NOT_ASSESSED", "no EVAL_ACCEPTANCE threshold is governed for this metric"
+    if cmp_ == "REPORT":
+        return "REPORTED", "measured and reported; a safe outcome, never a pass or a fail"
+    if denominator == 0:
+        return "NOT_ASSESSED", "no item in the dataset measures this metric"
+    pooled_ok = passes(value, cmp_, float(thv))
+    failing = [s for s in strata if s["verdict"] == "FAIL"] if per_stratum else []
+    thin = [s for s in strata if s["verdict"] == "INSUFFICIENT"] if per_stratum else []
+    if not pooled_ok:
+        return "FAIL", f"pooled {value} is not {cmp_} {thv}"
+    if failing:
+        return "FAIL", "pooled passes but " + ", ".join(
+            f"{s['dimension']}={s['value']} ({s['metricValue']})" for s in failing) + f" is not {cmp_} {thv}"
+    if thin:
+        return "INCONCLUSIVE", "pooled passes; " + ", ".join(
+            f"{s['dimension']}={s['value']} (n={s.get('size', s['denominator'])})" for s in thin) \
+            + f" below the minimum stratum size {min_n}"
+    return "PASS", None
+
+
 def score(header, cases, observations, thresholds, run_meta=None):
     """The report: every metric pooled and per stratum, against its governed threshold, with the failing items."""
     items = []
@@ -422,35 +466,9 @@ def score(header, cases, observations, thresholds, run_meta=None):
                 sub = [i for i in chosen if str((i.get("strata") or {}).get(dim)) == sv]
                 sn, sd, _ = metric_of(sub, mk, header)
                 s_val = None if sd == 0 else round(sn / sd, 6)
-                if th is None or cmp_ == "REPORT":
-                    sv_verdict = "REPORTED" if th is not None else "NOT_ASSESSED"
-                elif sd < min_n:
-                    sv_verdict = "INSUFFICIENT"
-                else:
-                    sv_verdict = "PASS" if passes(s_val, cmp_, float(thv)) else "FAIL"
                 strata.append({"dimension": dim, "value": sv, "numerator": sn, "denominator": sd, "metricValue": s_val,
-                               "verdict": sv_verdict})
-        if th is None:
-            verdict, why = "NOT_ASSESSED", "no EVAL_ACCEPTANCE threshold is governed for this metric"
-        elif cmp_ == "REPORT":
-            verdict, why = "REPORTED", "measured and reported; a safe outcome, never a pass or a fail"
-        elif den == 0:
-            verdict, why = "NOT_ASSESSED", "no item in the dataset measures this metric"
-        else:
-            pooled_ok = passes(value, cmp_, float(thv))
-            failing = [s for s in strata if s["verdict"] == "FAIL"] if per_stratum else []
-            thin = [s for s in strata if s["verdict"] == "INSUFFICIENT"] if per_stratum else []
-            if not pooled_ok:
-                verdict, why = "FAIL", f"pooled {value} is not {cmp_} {thv}"
-            elif failing:
-                verdict, why = "FAIL", "pooled passes but " + ", ".join(
-                    f"{s['dimension']}={s['value']} ({s['metricValue']})" for s in failing) + f" is not {cmp_} {thv}"
-            elif thin:
-                verdict, why = "INCONCLUSIVE", "pooled passes; " + ", ".join(
-                    f"{s['dimension']}={s['value']} (n={s['denominator']})" for s in thin) \
-                    + f" below the minimum stratum size {min_n}"
-            else:
-                verdict, why = "PASS", None
+                               "verdict": stratum_verdict(th, s_val, sd)})
+        verdict, why = metric_verdict(th, value, den, strata)
         if mk == "unsupported_claim_rate":
             failing_items = [i for i in chosen if i["outcome"] == "WRONG"]
         elif mk == "abstention_rate":
