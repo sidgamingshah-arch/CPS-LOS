@@ -218,6 +218,35 @@ public class OriginationClient {
         }
     }
 
+    /** origination-service's deal structure, narrowed to the one field projection validation reads. */
+    @com.fasterxml.jackson.annotation.JsonIgnoreProperties(ignoreUnknown = true)
+    public record StructureViewDto(StructureDto structure) {
+        @com.fasterxml.jackson.annotation.JsonIgnoreProperties(ignoreUnknown = true)
+        public record StructureDto(String applicationReference, String structureType, String copiedFromReference) {
+        }
+    }
+
+    /**
+     * The deal's structure ({@code GET /api/applications/{ref}/structure}), on the bounded client. origination answers
+     * 404 both for a deal with no structure set and for an unknown deal, so a 404 is {@code null} here: the caller
+     * establishes that the deal exists first (projection validation reads the spread of record before this). Anything
+     * else is a 502, never read as "not a renewal".
+     */
+    public StructureViewDto structure(String applicationReference) {
+        try {
+            return boundedClient.get()
+                    .uri("/api/applications/{ref}/structure", applicationReference)
+                    .retrieve()
+                    .body(StructureViewDto.class);
+        } catch (org.springframework.web.client.HttpClientErrorException.NotFound nf) {
+            return null;
+        } catch (Exception e) {
+            throw new ApiException(org.springframework.http.HttpStatus.BAD_GATEWAY,
+                    "origination-service unavailable for the structure of " + applicationReference + ": "
+                            + UpstreamErrors.reason(e));
+        }
+    }
+
     /**
      * {@link #creditInputs(String)} that returns {@code null} for a deal that does not exist,
      * while still THROWING on an outage. The consolidation path needs that distinction per member:
