@@ -332,8 +332,8 @@ class Stub:
 
 class FrontProc:
     def __init__(self, label, backends, extra=(), health_path="/health", health_json=("status=ok",),
-                 health_host=None):
-        self.port = free_port()
+                 health_host=None, port=None):
+        self.port = port or free_port()
         self.status = os.path.join(TMP, f"front-{label}.status")
         self.log = os.path.join(TMP, f"front-{label}.log")
         argv = [sys.executable, FRONT, "--listen", f"127.0.0.1:{self.port}", "--module", label,
@@ -663,6 +663,7 @@ def section_guard():
           f"{p.returncode})")
 
     print("-- 2c. a first start: epoch 1, takeover false, no settle; then a standby waits past 3x its wait")
+    store = os.path.join(TMP, "g-store2")
     stA, stB = os.path.join(TMP, "g-a.state"), os.path.join(TMP, "g-b.state")
     open(stA, "w").write(f"ACTIVE {live.pid} 9\n")      # a stale ACTIVE from a dead pid
     t0 = time.time()
@@ -782,6 +783,7 @@ class LockSampler(threading.Thread):
         self.lock_path = lock_path
         self.max_writers = 0
         self.samples = 0
+        self.offending = None
         self.holders = set()
         self.stop_flag = False
 
@@ -790,13 +792,21 @@ class LockSampler(threading.Thread):
             try:
                 ino = os.stat(self.lock_path).st_ino
                 n = 0
-                with open("/proc/locks") as fh:
-                    for ln in fh:
+                fd = os.open("/proc/locks", os.O_RDONLY)
+                try:
+                    text = os.read(fd, 1 << 20).decode("ascii", "replace")   # one read: one snapshot
+                finally:
+                    os.close(fd)
+                if True:
+                    for ln in text.splitlines():
                         f = ln.split()
                         if len(f) >= 6 and "->" not in ln and f[1] == "POSIX" and f[3] == "WRITE" \
                                 and f[5].split(":")[-1] == str(ino):
                             n += 1
                             self.holders.add(int(f[4]))
+                if n > 1 and self.offending is None:
+                    self.offending = [ln for ln in text.splitlines() if ln.split()[5:6] and
+                                      ln.split()[5].split(":")[-1] == str(ino)]
                 self.max_writers = max(self.max_writers, n)
                 self.samples += 1
             except OSError:
@@ -1008,10 +1018,13 @@ def module_drill(name, dfile, cwd, path_dirs, base_env, per_copy_env, health_pat
     fr2_backends = [f"http://127.0.0.1:{ports['B']}", f"http://127.0.0.1:{ports['C']}"]
 
     print(f"-- {name} h. a hung active: deselected, and no takeover without the lock")
-    # The pair is now B (active) and C (standby): a front over exactly those two.
+    # The pair is now B (active) and C (standby): the front is restarted over exactly those two, on the SAME port,
+    # so the callers' address never changes.
+    same_port = fr.port
     fr.stop()
     fr = FrontProc(f"{name}-bc", fr2_backends, ["--interval", "0.5", "--rise", "2", "--fall", "2"],
-                   health_path=health_path, health_json=health_json, health_host="localhost")
+                   health_path=health_path, health_json=health_json, health_host="localhost", port=same_port)
+    check(fr.port == same_port, f"{name}: the front keeps the callers' address ({fr.port})")
     check(fr.wait_state("SERVING", 30, fr2_backends[0]), f"{name}: the front over B and C selects B")
     os.killpg(B.pid, signal.SIGSTOP)
     try:
@@ -1064,7 +1077,8 @@ def module_drill(name, dfile, cwd, path_dirs, base_env, per_copy_env, health_pat
     sampler.join(5)
     check(sampler.samples > 100 and sampler.max_writers == 1 and {A.pid, B.pid, C.pid} >= sampler.holders
           and len(sampler.holders) == 3, f"{name}: at most ONE POSIX write lock on the lock file at every one of "
-          f"{sampler.samples} samples, held in turn by A, B and C ({sampler.max_writers}, {sorted(sampler.holders)})")
+          f"{sampler.samples} samples, held in turn by A, B and C ({sampler.max_writers}, {sorted(sampler.holders)})",
+          sampler.offending)
     for dbf in db_files(store):
         con = sqlite3.connect(f"file:{dbf}?mode=ro", uri=True)
         try:
