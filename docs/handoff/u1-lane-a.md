@@ -46,7 +46,7 @@ None, on either line. Lane a's block 340–349 is unused, and is lost.
 
 **Build.** `mvn -DskipTests -Dmaven.compiler.release=21 clean package`: exit 0. The deployed helix-common was checked with the `javap` recipe (the reordered `IndividualIdentityPolicySchema`).
 
-**Full regression.** It ran on a FRESH `HELIX_DATA_DIR` with `bash scripts/run-all.sh`, alone on its stack. Its report is `regression-reports/20261223T231238.md` (not committed).
+**Full regression.** It ran on a FRESH `HELIX_DATA_DIR` with `bash scripts/run-all.sh`, alone on its stack. Its report is `regression-reports/20261223T231238.md` (and `.json`).
 - **The counts:** 245 suites, 19,394 assertions passed, 1 failed, in 4,637 s (77 minutes). The cut's reference was 241 suites, 19,267 passed and 0 failed.
 - **The SHA.** The report names `c3587fa`. The run started on `cf66bab`; the SHA is read when the report is written, and `c3587fa` changes only the suite fixed below.
 - **The one failure was mine:** `e2e_base_posture`, 29 passed and 1 failed, on the check "every declaration matches an in-force seed".
