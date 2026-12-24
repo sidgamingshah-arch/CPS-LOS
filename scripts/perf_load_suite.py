@@ -157,6 +157,152 @@ def validate_targets(t):
             extra = set(d) - {"percentile", "maxPeakOverNominal", "floorMs", "note"}
             if extra:
                 out.append(f"degradation has unknown keys {sorted(extra)}")
+    if "ai" in t:
+        out.extend(_validate_ai(t["ai"], t))
+    return out
+
+
+AI_KEYS = {"note", "responder", "llmTimeoutMs", "classes", "endpoints", "load", "services"}
+AI_RESPONDER_KEYS = {"ttftMs", "tokensPerSecond", "completionTokens", "slots", "label", "jitterPct"}
+AI_CLASS_KEYS = {"overheadBoundMs", "label"}
+AI_ENDPOINT_KEYS = {"key", "class", "method", "path", "capability", "drafted", "actor", "body"}
+AI_SERVICES = {"copilot"}
+MAX_COMPLETION_TOKENS = 1024     # config/llm.yml helix.llm.max-tokens: a longer answer is never asked for
+TIMEOUT_MARGIN_MS = 1000         # a modelled call must end at least this far inside helix.llm.timeout-ms
+LABEL_PATTERN = r"^[a-z0-9][a-z0-9._-]{0,63}$"
+
+
+def _num(v, positive=True):
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and (v > 0 if positive else v >= 0)
+
+
+def _whole(v):
+    return isinstance(v, int) and not isinstance(v, bool) and v > 0
+
+
+def _validate_ai(ai, t):
+    """Problems with the optional `ai` block (U5 lane c), each naming its key. Run only when the block is present."""
+    import re
+    out = []
+    if not isinstance(ai, dict):
+        return ["ai must be an object"]
+    extra = set(ai) - AI_KEYS
+    if extra:
+        out.append(f"ai has unknown keys {sorted(extra)}")
+    r = ai.get("responder")
+    modelled = {}
+    if not isinstance(r, dict):
+        out.append("ai.responder must be an object")
+        r = {}
+    else:
+        extra = set(r) - AI_RESPONDER_KEYS
+        if extra:
+            out.append(f"ai.responder has unknown keys {sorted(extra)}")
+        if not _num(r.get("ttftMs"), positive=False):
+            out.append("ai.responder.ttftMs must be a number >= 0")
+        if not _num(r.get("tokensPerSecond")):
+            out.append("ai.responder.tokensPerSecond must be a positive number")
+        if not _whole(r.get("slots")):
+            out.append("ai.responder.slots must be a positive whole number")
+        if not isinstance(r.get("label"), str) or not re.match(LABEL_PATTERN, r["label"]):
+            out.append("ai.responder.label must match " + LABEL_PATTERN)
+        if "jitterPct" in r and r["jitterPct"] != 0:
+            out.append("ai.responder.jitterPct must be 0 in a gated run")
+        ct = r.get("completionTokens")
+        if not isinstance(ct, dict) or "default" not in ct:
+            out.append("ai.responder.completionTokens must be an object with a default")
+            ct = {}
+        for cap, n in ct.items():
+            if not _whole(n):
+                out.append(f"ai.responder.completionTokens.{cap} must be a positive whole number")
+            elif n > MAX_COMPLETION_TOKENS:
+                out.append(f"ai.responder.completionTokens.{cap} is above {MAX_COMPLETION_TOKENS} (helix.llm.max-tokens)")
+            elif _num(r.get("ttftMs"), positive=False) and _num(r.get("tokensPerSecond")):
+                modelled[cap] = r["ttftMs"] + n * 1000.0 / r["tokensPerSecond"]
+    tmo = ai.get("llmTimeoutMs")
+    if not _whole(tmo):
+        out.append("ai.llmTimeoutMs must be a positive whole number")
+    else:
+        for cap, ms in sorted(modelled.items()):
+            if ms > tmo - TIMEOUT_MARGIN_MS:
+                out.append(f"ai.responder.completionTokens.{cap}: the modelled call ({ms:.0f} ms) is not at least "
+                           f"{TIMEOUT_MARGIN_MS} ms under ai.llmTimeoutMs ({tmo} ms); it would time out into the fallback")
+    top_classes = t.get("classes") if isinstance(t.get("classes"), dict) else {}
+    classes = ai.get("classes")
+    if not isinstance(classes, dict) or not classes:
+        out.append("ai.classes must be a non-empty object")
+        classes = {}
+    for name, c in classes.items():
+        if name in top_classes:
+            out.append(f"ai.classes.{name} has the name of a top-level class")
+        if not isinstance(c, dict):
+            out.append(f"ai.classes.{name} must be an object")
+            continue
+        extra = set(c) - AI_CLASS_KEYS
+        if extra:
+            out.append(f"ai.classes.{name} has unknown keys {sorted(extra)}")
+        if not _num(c.get("overheadBoundMs")):
+            out.append(f"ai.classes.{name}.overheadBoundMs must be a positive number")
+    load = ai.get("load")
+    conc = {}
+    if not isinstance(load, dict):
+        out.append("ai.load must be an object")
+        load = {}
+    extra = set(load) - {"nominal", "peak"}
+    if extra:
+        out.append(f"ai.load has unknown keys {sorted(extra)}")
+    for lvl in ("nominal", "peak"):
+        L = load.get(lvl)
+        if not isinstance(L, dict):
+            out.append(f"ai.load.{lvl} is required")
+            continue
+        extra = set(L) - {"concurrency"}
+        if extra:
+            out.append(f"ai.load.{lvl} has unknown keys {sorted(extra)}")
+        if not _whole(L.get("concurrency")):
+            out.append(f"ai.load.{lvl}.concurrency must be a positive whole number")
+        else:
+            conc[lvl] = L["concurrency"]
+    if "nominal" in conc and "peak" in conc and conc["peak"] < conc["nominal"]:
+        out.append("ai.load.peak.concurrency must be at least ai.load.nominal.concurrency")
+    if "peak" in conc and _whole(r.get("slots")) and conc["peak"] > r["slots"]:
+        out.append(f"ai.load.peak.concurrency ({conc['peak']}) is above ai.responder.slots ({r['slots']}); "
+                   "responder queueing would be charged to Helix")
+    svcs = ai.get("services", [])
+    if not isinstance(svcs, list) or any(s not in AI_SERVICES for s in svcs):
+        out.append(f"ai.services may name only {sorted(AI_SERVICES)}")
+    eps = ai.get("endpoints")
+    if not isinstance(eps, list) or not eps:
+        out.append("ai.endpoints must be a non-empty list")
+        eps = []
+    keys = {e.get("key") for e in (t.get("endpoints") or []) if isinstance(e, dict)}
+    for i, e in enumerate(eps):
+        if not isinstance(e, dict):
+            out.append(f"ai.endpoints[{i}] is not an object")
+            continue
+        k = e.get("key")
+        extra = set(e) - AI_ENDPOINT_KEYS
+        if extra:
+            out.append(f"ai.endpoints[{i}] ({k}) has unknown keys {sorted(extra)}")
+        if not isinstance(k, str) or not k.strip():
+            out.append(f"ai.endpoints[{i}]: key must be a non-blank string")
+        elif k in keys:
+            out.append(f"ai.endpoints[{i}]: duplicate key {k}")
+        keys.add(k)
+        if e.get("class") not in classes:
+            out.append(f"ai.endpoints[{i}] ({k}): class {e.get('class')} is not an ai class")
+        if e.get("method") not in ("GET", "POST"):
+            out.append(f"ai.endpoints[{i}] ({k}): method must be GET or POST")
+        if not isinstance(e.get("path"), str) or not e["path"].startswith("/"):
+            out.append(f"ai.endpoints[{i}] ({k}): path must start with /")
+        for f in ("capability", "drafted", "actor"):
+            if not isinstance(e.get(f), str) or not e[f].strip():
+                out.append(f"ai.endpoints[{i}] ({k}): {f} must be a non-blank string")
+        if "body" in e and not isinstance(e["body"], dict):
+            out.append(f"ai.endpoints[{i}] ({k}): body must be an object")
+    for name in classes:
+        if not any(isinstance(e, dict) and e.get("class") == name for e in eps):
+            out.append(f"ai class {name} has no endpoint mapped to it")
     return out
 
 
@@ -204,6 +350,178 @@ def evaluate(targets, levels, correctness_ok):
                           "ratio": round(ratio, 3), "bound": bound, "ok": ratio <= bound,
                           "detail": f"p{p} {b:.0f} ms / max({a:.0f}, {floor}) ms = {ratio:.2f} vs {bound}"})
     return gates
+
+
+# ------------------------------------------------------------------ the AI lane's pure parts (U5 lane c)
+
+AI_BAD_OUTCOMES = ("QUARANTINED", "EGRESS_REFUSED", "FAILED")
+HONEST_SLACK_MS = 5.0   # an overhead sample below -5 ms means the responder answered faster than its profile
+EXTERNAL_LATENCY = "external model: no modelled service time"
+
+
+def ai_modelled_ms(ai, cap):
+    """The responder's modelled service time of one `cap` call (scripts/perf_llm_responder.modelled_ms, at the
+    max-tokens the services send, which the validator keeps above every completion length)."""
+    r = ai["responder"]
+    ct = r["completionTokens"]
+    return float(r["ttftMs"]) + ct.get(cap, ct["default"]) * 1000.0 / float(r["tokensPerSecond"])
+
+
+def ai_samples_by_capability(ai, ai_levels):
+    out = {}
+    for e in ai["endpoints"]:
+        out.setdefault(e["capability"], 0)
+        for res in ai_levels.values():
+            out[e["capability"]] += len((res.get("byEndpoint") or {}).get(e["key"], []))
+    return out
+
+
+def _parse_instant(v):
+    if not isinstance(v, str) or not v:
+        return None
+    try:
+        d = datetime.datetime.fromisoformat(v.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return d if d.tzinfo else d.replace(tzinfo=datetime.timezone.utc)
+
+
+def _pcts(xs, ps=(50, 90, 95)):
+    return {f"p{p}": (None if percentile(xs, p) is None else round(percentile(xs, p), 1)) for p in ps}
+
+
+def ledger_summary(rows, start, end):
+    """Counts and percentiles of the ledger rows (GET /api/llm/usage) that occurred in [start, end] (UTC). It reads
+    only latencyMs, promptTokens, completionTokens, outcome, modelCall, modelLabel and occurredAt, and copies no row:
+    a row's `model` (the provider's identifier), `error` and `subjectRef` never reach the report."""
+    inside, outcomes = [], {}
+    for r in rows or []:
+        if not isinstance(r, dict):
+            continue
+        at = _parse_instant(r.get("occurredAt"))
+        if at is None or at < start or at > end:
+            continue
+        inside.append(r)
+        o = str(r.get("outcome"))
+        outcomes[o] = outcomes.get(o, 0) + 1
+    num = lambda k: [r[k] for r in inside if isinstance(r.get(k), (int, float)) and not isinstance(r.get(k), bool)]
+    return {"rows": len(inside),
+            "answered": sum(1 for r in inside if r.get("modelCall") is True and r.get("outcome") == "ANSWERED"),
+            "modelCalls": sum(1 for r in inside if r.get("modelCall") is True),
+            "outcomes": dict(sorted(outcomes.items())),
+            "latencyMs": _pcts(num("latencyMs")),
+            "promptTokens": {**_pcts(num("promptTokens"), (50, 95)), "sum": sum(num("promptTokens"))},
+            "completionTokens": {**_pcts(num("completionTokens"), (50, 95)), "sum": sum(num("completionTokens"))},
+            "modelLabels": sorted({str(r.get("modelLabel")) for r in inside if r.get("modelLabel")})}
+
+
+def ai_gates(ai, ai_levels, ledger, responder_stats, figures, percentiles=(90, 95), external=False):
+    """The AI lane's gates, appended after evaluate()'s list (which they never alter). `ledger` maps capability to
+    {"readable", "reason"?, **ledger_summary}; `responder_stats` is the responder's /stats (None in external mode);
+    `figures` is {"ok": bool, "detail": str}."""
+    gates = []
+    for lvl, res in ai_levels.items():
+        for cname, c in ai["classes"].items():
+            for p in percentiles:
+                if external:
+                    gates.append({"gate": "AI_LATENCY", "level": lvl, "class": cname, "percentile": p,
+                                  "status": "NOT_ASSESSED", "ok": True, "detail": f"NOT_ASSESSED: {EXTERNAL_LATENCY}"})
+                    continue
+                v = percentile((res.get("overhead") or {}).get(cname, []), p)
+                ok = v is not None and v <= c["overheadBoundMs"]
+                gates.append({"gate": "AI_LATENCY", "level": lvl, "class": cname, "percentile": p, "valueMs": v,
+                              "boundMs": c["overheadBoundMs"], "ok": ok,
+                              "detail": "no model-drafted sample" if v is None
+                              else f"overhead p{p} {v:.0f} ms vs {c['overheadBoundMs']} ms"})
+        fb = res.get("fallbacks") or {}
+        nfb = sum(fb.values())
+        empty = [e["key"] for e in ai["endpoints"] if not (res.get("byEndpoint") or {}).get(e["key"])]
+        parts = []
+        if nfb:
+            parts.append(f"{nfb} fallback answer(s): " + ", ".join(f"{k} {n}" for k, n in sorted(fb.items()) if n))
+        if empty:
+            parts.append("no model-drafted sample for " + ", ".join(empty))
+        gates.append({"gate": "AI_MODEL_DRAFTED", "level": lvl, "ok": not parts,
+                      "detail": "every answer model-drafted; every endpoint sampled" if not parts else "; ".join(parts)})
+        sts = res.get("statuses") or {}
+        five = sum(n for s, n in sts.items() if str(s).startswith("5"))
+        unexpected = {s: n for s, n in sts.items() if s != 200}
+        gates.append({"gate": "AI_NO_5XX", "level": lvl, "ok": five == 0, "detail": f"{five} 5xx"})
+        gates.append({"gate": "AI_NO_UNEXPECTED_STATUS", "level": lvl, "ok": not unexpected,
+                      "detail": "none" if not unexpected else ", ".join(f"{s}: {n}" for s, n in sorted(unexpected.items(),
+                                                                                                         key=str))})
+    samples = ai_samples_by_capability(ai, ai_levels)
+    for cap in sorted(samples):
+        L = (ledger or {}).get(cap)
+        if not L or not L.get("readable"):
+            gates.append({"gate": "AI_LEDGER", "level": "after", "capability": cap, "ok": False,
+                          "detail": f"the ledger could not be read ({(L or {}).get('reason') or 'not read'})"})
+            continue
+        bad = {o: n for o, n in (L.get("outcomes") or {}).items() if o in AI_BAD_OUTCOMES}
+        ok = L.get("answered", 0) >= samples[cap] and not bad
+        gates.append({"gate": "AI_LEDGER", "level": "after", "capability": cap, "ok": ok,
+                      "detail": f"{L.get('answered', 0)} answered model calls in the window vs {samples[cap]} samples"
+                      + ("" if not bad else "; " + ", ".join(f"{o}: {n}" for o, n in sorted(bad.items())))})
+    if not external:
+        probs = []
+        caps = (responder_stats or {}).get("capabilities")
+        if not isinstance(caps, dict):
+            probs.append("the responder's stats could not be read")
+            caps = {}
+        for cap in sorted(samples):
+            got = caps.get(cap) or {}
+            if (got.get("calls") or 0) < samples[cap]:
+                probs.append(f"{cap}: {got.get('calls') or 0} responder calls vs {samples[cap]} samples")
+            if samples[cap]:
+                p50 = (got.get("heldMs") or {}).get("p50")
+                m = ai_modelled_ms(ai, cap)
+                if p50 is None or p50 < m:
+                    probs.append(f"{cap}: held p50 {p50} ms is under the modelled {m:.0f} ms")
+        low = [x for res in ai_levels.values() for xs in (res.get("overhead") or {}).values() for x in xs
+               if x < -HONEST_SLACK_MS]
+        if low:
+            probs.append(f"{len(low)} overhead sample(s) below -{HONEST_SLACK_MS:.0f} ms (lowest {min(low):.1f} ms)")
+        gates.append({"gate": "AI_RESPONDER_HONEST", "level": "after", "ok": not probs,
+                      "detail": "the responder served every sample at its modelled time" if not probs
+                      else "; ".join(probs)})
+    f = figures or {}
+    gates.append({"gate": "AI_FIGURES_UNCHANGED", "level": "after", "ok": f.get("ok") is True,
+                  "detail": f.get("detail") or ("the AI deals' figures of record are byte-identical" if f.get("ok") is True
+                                                else "the figures of record could not be compared")})
+    return gates
+
+
+def ai_level_report(ai, res, external=False):
+    """Per AI class and endpoint: samples, fallbacks, latency and overhead percentiles (reported)."""
+    classes = {}
+    for cname, c in ai["classes"].items():
+        keys = [e["key"] for e in ai["endpoints"] if e["class"] == cname]
+        lat = (res.get("samples") or {}).get(cname, [])
+        ov = (res.get("overhead") or {}).get(cname, [])
+        classes[cname] = {"samples": len(lat), "fallbacks": sum((res.get("fallbacks") or {}).get(k, 0) for k in keys),
+                          "latencyMs": _pcts(lat), "overheadMs": None if external else _pcts(ov),
+                          "overheadBoundMs": c["overheadBoundMs"]}
+    eps = {}
+    for e in ai["endpoints"]:
+        lat = (res.get("byEndpoint") or {}).get(e["key"], [])
+        ov = (res.get("overheadByEndpoint") or {}).get(e["key"], [])
+        eps[e["key"]] = {"capability": e["capability"], "samples": len(lat),
+                         "fallbacks": (res.get("fallbacks") or {}).get(e["key"], 0), "latencyMs": _pcts(lat),
+                         "overheadMs": None if external else _pcts(ov),
+                         "modelledMs": None if external else round(ai_modelled_ms(ai, e["capability"]), 1)}
+    return {"concurrency": res.get("concurrency"), "statuses": {str(k): v for k, v in (res.get("statuses") or {}).items()},
+            "connectionErrors": connection_errors(res.get("statuses") or {}), "errors": res.get("errors") or [],
+            "classes": classes, "endpoints": eps}
+
+
+def ai_peak_over_nominal(ai, ai_levels, percentile_=95):
+    """AI peak over nominal per class, on latency (reported, never gated: responder queueing is the GPU's model)."""
+    out = {}
+    for cname in ai["classes"]:
+        a = percentile(((ai_levels.get("nominal") or {}).get("samples") or {}).get(cname, []), percentile_)
+        b = percentile(((ai_levels.get("peak") or {}).get("samples") or {}).get(cname, []), percentile_)
+        out[f"{cname} p{percentile_}"] = None if not a or b is None else round(b / a, 2)
+    return out
 
 
 def degradation(targets, levels):
@@ -445,6 +763,78 @@ def selftest(targets_path=TARGETS):
 
 # ------------------------------------------------------------------ the measured run
 
+GATEWAY_LIMITS = ("the shipped Theme L limits, unchanged (rate capacity 5000, refill 1000/s per principal and route); "
+                  "virtual users rotate over distinct principals")
+
+
+def build_report(meta, targets, levels, gates, correctness, ai_part=None):
+    """The report of a measured run, as a pure function of what was measured (the selftest calls it on a fixed fake
+    run). Without the AI lane it has the cut's top-level keys and a `targets` copy with no `ai` key, whether or not
+    the targets file carries the block; with the AI lane it adds only the `ai` key."""
+    report = {
+        "label": LABEL, "build": meta.get("build"), "at": meta.get("at"), "host": meta.get("host"),
+        "jvm": meta.get("jvm"), "jvmFlags": JVM_FLAGS, "postgres": meta.get("postgres"),
+        "postgresDurability": meta.get("postgresDurability"), "database": meta.get("database"),
+        "services": meta.get("services"), "gatewayLimits": GATEWAY_LIMITS,
+        "targets": targets if ai_part is not None else {k: v for k, v in targets.items() if k != "ai"},
+        "levels": {n: {"concurrency": r["concurrency"], "durationSeconds": r["durationSeconds"],
+                       "warmupSeconds": r["warmupSeconds"], "statuses": {str(k): v for k, v in r["statuses"].items()},
+                       "errors": r["errors"], "connectionErrors": connection_errors(r["statuses"]),
+                       "endpoints": endpoint_percentiles(r["byEndpoint"]),
+                       "classes": {c: {"samples": len(s), "throughputPerSecond": round(len(s) / r["durationSeconds"], 2),
+                                       **{f"p{p}Ms": (None if percentile(s, p) is None else round(percentile(s, p), 1))
+                                          for p in [50] + targets["percentiles"]},
+                                       "maxMs": round(max(s), 1) if s else None}
+                                   for c, s in r["samples"].items()}}
+                   for n, r in levels.items()},
+        "gates": gates, "degradationPeakOverNominal": degradation(targets, levels),
+        "correctness": correctness,
+    }
+    if ai_part is not None:
+        report["ai"] = ai_part
+    report["passed"] = all(g["ok"] for g in gates)
+    return report
+
+
+LOOPBACK = ("localhost", "127.0.0.1", "::1")
+
+
+def external_model_problems(url, egress_host, label):
+    """Refusals of --model-base-url before anything boots (empty list = usable)."""
+    import re
+    import urllib.parse
+    out = []
+    if not label or not re.match(LABEL_PATTERN, label):
+        out.append("--model-label is required and must match " + LABEL_PATTERN)
+    try:
+        u = urllib.parse.urlsplit(url or "")
+        host = (u.hostname or "").lower()
+    except ValueError:
+        return out + ["--model-base-url is not a URL"]
+    if u.scheme not in ("http", "https") or not host:
+        out.append("--model-base-url must be an http(s) URL with a host")
+    if u.username is not None or u.password is not None or "@" in (u.netloc or ""):
+        out.append("--model-base-url must not carry userinfo")
+    if u.query or u.fragment or "?" in (url or "") or "#" in (url or ""):
+        out.append("--model-base-url must not carry a query or a fragment")
+    if host and host not in LOOPBACK and host != (egress_host or "").lower():
+        out.append(f"--model-base-url's host {host} is neither loopback nor exactly --model-egress-host")
+    return out
+
+
+def ai_request(e, ref):
+    """(method, path, body, actor) of one AI endpoint on one deal: {ref} in the path and in every body string."""
+    def sub(v):
+        if isinstance(v, str):
+            return v.replace("{ref}", ref)
+        if isinstance(v, dict):
+            return {k: sub(x) for k, x in v.items()}
+        if isinstance(v, list):
+            return [sub(x) for x in v]
+        return v
+    return e["method"], e["path"].replace("{ref}", ref), (sub(e["body"]) if "body" in e else None), e["actor"]
+
+
 def run(args):
     import _ai_safety_harness as H
     import _pg_harness as PG
@@ -454,10 +844,24 @@ def run(args):
     if probs:
         print("targets file refused: " + "; ".join(probs))
         return 1
+    ai = targets.get("ai") if args.ai else None
+    external = bool(args.ai and args.model_base_url)
+    if args.ai and not isinstance(ai, dict):
+        print("NOT RUN: --ai needs an `ai` block in the targets file")
+        return 2
+    if (args.model_base_url or args.model_label or args.model_name or args.model_egress_host) and not args.ai:
+        print("NOT RUN: the --model-* options belong to --ai")
+        return 2
+    if external:
+        bad = external_model_problems(args.model_base_url, args.model_egress_host, args.model_label)
+        if bad:
+            print("NOT RUN: " + "; ".join(bad))
+            return 2
+    services = SERVICES + list((ai or {}).get("services") or [])
     if PG.find_bin() is None:
         print("NOT RUN: no PostgreSQL binaries found (set HELIX_PG_BIN)")
         return 2
-    for s in SERVICES:
+    for s in services:
         jar = os.path.join(ROOT, H.SERVICE_JARS[s], "target", f"{H.SERVICE_JARS[s]}.jar")
         if not os.path.exists(jar):
             print(f"NOT RUN: missing jar {jar} (mvn -DskipTests clean package)")
@@ -480,13 +884,34 @@ def run(args):
                                  stderr=subprocess.STDOUT, cwd=ROOT)
             self.procs.append((svc, p))
 
+    responder = None
+    llm_env = {}
+    if ai is not None and not external:
+        import perf_llm_responder as R
+        try:
+            responder, rport = R.start(ai["responder"])
+            refuse_reserved(rport)
+        except (RuntimeError, OSError) as e:
+            print(f"NOT RUN: the responder could not start ({e})")
+            return 2
+        llm_env = {"HELIX_LLM_PROVIDER": "openai", "HELIX_LLM_BASE_URL": f"http://127.0.0.1:{rport}",
+                   "HELIX_LLM_API_KEY": "unused", "HELIX_LLM_MODEL_LABEL": ai["responder"]["label"],
+                   "HELIX_LLM_TIMEOUT_MS": str(ai["llmTimeoutMs"])}
+    elif external:
+        llm_env = {"HELIX_LLM_PROVIDER": "openai", "HELIX_LLM_BASE_URL": args.model_base_url,
+                   "HELIX_LLM_API_KEY": os.environ.get("PERF_MODEL_API_KEY") or "unused",
+                   "HELIX_LLM_MODEL_LABEL": args.model_label, "HELIX_LLM_TIMEOUT_MS": str(ai["llmTimeoutMs"]),
+                   "HELIX_LLM_EGRESS_ALLOWED_HOSTS": ",".join(list(LOOPBACK) + [args.model_egress_host.lower()])}
+        if args.model_name:
+            llm_env["HELIX_LLM_MODEL"] = args.model_name
     pg = PG.PgCluster(label="perf").start(extra_conf=DURABLE_CONF)
     refuse_reserved(pg.port)
     env = {"HELIX_DB": "postgres", "HELIX_DB_URL": pg.jdbc_url, "HELIX_DB_USER": pg.user}
-    stack = PerfStack(SERVICES, env, "perf")
+    env.update(llm_env)
+    stack = PerfStack(services, env, "perf")
     t0 = time.time()
     try:
-        print(f"booting PostgreSQL 16 :{pg.port} and {len(SERVICES)} JVMs ({' '.join(JVM_FLAGS)}) ...", flush=True)
+        print(f"booting PostgreSQL 16 :{pg.port} and {len(services)} JVMs ({' '.join(JVM_FLAGS)}) ...", flush=True)
         stack.start()
         print(f"stack up in {time.time() - t0:.0f} s", flush=True)
         gw = stack.url("gateway")
@@ -519,6 +944,50 @@ def run(args):
         before = snapshot()
         endpoints = targets["endpoints"]
 
+        # ---------------- the AI lane's fixtures and pre-flight, untimed (U5 lane c)
+        ai_deals, before_ai, ai_eps = [], {}, []
+
+        def strict_figures(ref):
+            """H.figures_of_record, after the same sources answered 200 on the stack's service ports (that helper
+            swallows statuses, so a failed read would compare equal to another failed read), plus the status."""
+            st, rs = H.call(stack.url("risk"), "GET", f"/api/risk/{ref}")
+            if st != 200 or not isinstance(rs, dict) or not all(rs.get(k) for k in ("rating", "pricing", "capital")):
+                raise RuntimeError(f"risk read of {ref} failed: {st}")
+            st, an = H.call(stack.url("origination"), "GET", f"/api/applications/{ref}/analysis")
+            if st != 200 or not isinstance(an, dict):
+                raise RuntimeError(f"spread read of {ref} failed: {st}")
+            st, app = H.call(stack.url("origination"), "GET", f"/api/applications/{ref}")
+            if st != 200 or not isinstance(app, dict) or not app.get("status"):
+                raise RuntimeError(f"application read of {ref} failed: {st}")
+            st, nodes = H.call(stack.url("limit"), "GET", f"/api/limits/by-application?applicationRef={H.q(ref)}")
+            if st != 200:
+                raise RuntimeError(f"limit read of {ref} failed: {st}")
+            st, countries = H.call(stack.url("limit"), "GET", "/api/limits/countries")
+            if st != 200:
+                raise RuntimeError(f"country-limit read failed: {st}")
+            f = H.figures_of_record(stack, ref)
+            f["applicationStatus"] = app["status"]
+            return f
+
+        if ai is not None:
+            ai_eps = ai["endpoints"]
+            n_ai = ai["load"]["peak"]["concurrency"]
+            ai_deals = [H.make_deal(stack, f"Perf AI {i}", "Capex", 40_000_000, cp=cps[i % len(cps)])
+                        for i in range(n_ai)]
+            for e in ai_eps:
+                m, path, body, actor = ai_request(e, ai_deals[0])
+                st, b = call(m, path, body, actor)
+                flag = b.get(e["drafted"]) if isinstance(b, dict) else None
+                if st != 200 or flag is not True:
+                    print(f"NOT RUN: the pre-flight call of AI endpoint {e['key']} answered {st} with "
+                          f"{e['drafted']} = {flag!r}; the lane never measures a fallback "
+                          f"({str((b or {}).get('message') if isinstance(b, dict) else b)[:200]})")
+                    return 2
+            if responder is not None:
+                responder.stats.reset()
+            before_ai = {ref: strict_figures(ref) for ref in ai_deals}
+            print(f"AI lane: {len(ai_eps)} endpoints pre-flighted model-drafted on {len(ai_deals)} AI deals", flush=True)
+
         def request_for(e, vu, n):
             klass = e["class"]
             pool = PRINCIPALS.get(e["key"]) or PRINCIPALS.get(klass) or ["analyst.user"]
@@ -536,6 +1005,8 @@ def run(args):
                 body = {"facilityType": "TERM_LOAN", "amount": 1_000_000, "currency": "INR", "tenorMonths": 24,
                         "purpose": "perf"}
             return e["method"], path, body, actor
+
+        ai_levels = {}
 
         def level(name, L):
             conc, dur, warm = L["concurrency"], L["durationSeconds"], L.get("warmupSeconds", 0)
@@ -567,17 +1038,62 @@ def run(args):
                     n += 1
 
             threads = [threading.Thread(target=vu_loop, args=(i,), daemon=True) for i in range(conc)]
-            print(f"level {name}: {conc} virtual users, {warm} s warm-up + {dur} s measured ...", flush=True)
-            for th in threads:
+            ai_threads = []
+            if ai is not None:
+                # The AI virtual users run inside the same window; their samples never reach the classic lists.
+                ares = {"concurrency": ai["load"][name]["concurrency"],
+                        "samples": {c: [] for c in ai["classes"]}, "overhead": {c: [] for c in ai["classes"]},
+                        "byEndpoint": {e["key"]: [] for e in ai_eps}, "overheadByEndpoint": {e["key"]: [] for e in ai_eps},
+                        "fallbacks": {e["key"]: 0 for e in ai_eps}, "statuses": {}, "errors": []}
+                ai_levels[name] = ares
+                modelled = {e["key"]: ai_modelled_ms(ai, e["capability"]) for e in ai_eps}
+
+                def ai_loop(vu):
+                    n = 0
+                    order = ai_eps[:]
+                    random.Random(10_000 + vu).shuffle(order)
+                    ref = ai_deals[vu % len(ai_deals)]
+                    while time.time() < stop_at:
+                        e = order[n % len(order)]
+                        method, path, body, actor = ai_request(e, ref)
+                        t = time.perf_counter()
+                        st, b = call(method, path, body, actor)
+                        ms = (time.perf_counter() - t) * 1000.0
+                        if time.time() >= measure_from:
+                            drafted = isinstance(b, dict) and b.get(e["drafted"]) is True
+                            with lock:
+                                ares["statuses"][st] = ares["statuses"].get(st, 0) + 1
+                                if st == 200 and drafted:
+                                    ares["samples"][e["class"]].append(ms)
+                                    ares["byEndpoint"][e["key"]].append(ms)
+                                    if not external:
+                                        ov = ms - modelled[e["key"]]
+                                        ares["overhead"][e["class"]].append(ov)
+                                        ares["overheadByEndpoint"][e["key"]].append(ov)
+                                elif st == 200:
+                                    ares["fallbacks"][e["key"]] += 1   # a fallback is counted, never a sample
+                                elif len(ares["errors"]) < 20:
+                                    ares["errors"].append({"endpoint": e["key"], "status": st, "actor": actor,
+                                                           "message": str((b or {}).get("message") if isinstance(b, dict)
+                                                                          else b)[:300]})
+                        n += 1
+
+                ai_threads = [threading.Thread(target=ai_loop, args=(i,), daemon=True)
+                              for i in range(ares["concurrency"])]
+            print(f"level {name}: {conc} virtual users" + (f" + {len(ai_threads)} AI" if ai_threads else "")
+                  + f", {warm} s warm-up + {dur} s measured ...", flush=True)
+            for th in threads + ai_threads:
                 th.start()
-            for th in threads:
+            for th in threads + ai_threads:
                 th.join()
             return {"concurrency": conc, "durationSeconds": dur, "warmupSeconds": warm, "samples": samples,
                     "statuses": statuses, "errors": errors, "byEndpoint": by_endpoint}
 
         levels = {}
+        run_start = datetime.datetime.now(datetime.timezone.utc)
         for name in ("nominal", "peak"):
             levels[name] = level(name, targets["load"][name])
+        run_end = datetime.datetime.now(datetime.timezone.utc)
         try:
             after = snapshot()
             correctness = after == before
@@ -586,42 +1102,81 @@ def run(args):
             after, correctness = {}, False
         moved = [r for r in compute if before.get(r) != after.get(r)]
         gates = evaluate(targets, levels, correctness)
-        deg = degradation(targets, levels)
+        ai_part = None
+        if ai is not None:
+            figures, moved_ai, country_moved = {"ok": False}, [], False
+            try:
+                after_ai = {ref: strict_figures(ref) for ref in ai_deals}
+                for ref in ai_deals:
+                    b0, a0 = before_ai[ref], after_ai[ref]
+                    if H.canon(b0) == H.canon(a0):
+                        continue
+                    per_deal = {k for k in set(b0) | set(a0) if k != "countryLimits"}
+                    if all(b0.get(k) == a0.get(k) for k in per_deal):
+                        country_moved = True   # book-wide, moved by the classic writes: compared per deal only
+                    else:
+                        moved_ai.append({"ref": ref, "keys": sorted(k for k in per_deal if b0.get(k) != a0.get(k))})
+                figures = {"ok": not moved_ai,
+                           "detail": ("the AI deals' figures of record are byte-identical" if not moved_ai
+                                      else "moved: " + "; ".join(f"{m['ref']} {', '.join(m['keys'])}" for m in moved_ai))
+                           + (" (the book-wide countryLimits moved under the classic writes, so it was compared per "
+                              "deal only)" if country_moved else "")}
+            except RuntimeError as e:
+                figures = {"ok": False, "detail": f"a figures read failed, never compared as unchanged: {e}"}
+            ledger = {}
+            for e in ai_eps:
+                cap, svc = e["capability"], e["path"].strip("/").split("/")[0]
+                if cap in ledger:
+                    continue
+                st, rows = H.call(stack.url(svc), "GET", f"/api/llm/usage?capability={H.q(cap)}")
+                if st != 200 or not isinstance(rows, list):
+                    ledger[cap] = {"readable": False, "reason": f"{svc} answered {st}"}
+                else:
+                    ledger[cap] = {"readable": True, "service": svc, **ledger_summary(rows, run_start, run_end)}
+            stats = responder.stats.snapshot() if responder is not None else None
+            agates = ai_gates(ai, ai_levels, ledger, stats, figures, targets["percentiles"], external)
+            gates = gates + agates
+            ai_part = {
+                "mode": "external" if external else "responder",
+                "profile": ({"responder": ai["responder"], "label": "SYNTHETIC: " + ("a stated latency profile of "
+                             "scripts/perf_llm_responder.py; not a model, not a measurement of any hardware")}
+                            if not external else {"label": args.model_label,
+                                                  "egressHost": args.model_egress_host.lower(),
+                                                  "note": "an external OpenAI-compatible server; latency reported only"}),
+                "gates": agates,
+                "levels": {n: ai_level_report(ai, r, external) for n, r in ai_levels.items()},
+                "peakOverNominal": ai_peak_over_nominal(ai, ai_levels),
+                "ledger": ledger, "responder": stats,
+                "figures": {**figures, "deals": len(ai_deals), "countryLimitsMoved": country_moved,
+                            "notChecked": "the AI deals are rated but never routed, booked or provisioned, so routing, "
+                                          "exposure and ECL do not exist for them"},
+                "tokens": ("estimates from the responder (prompt characters / 4, completion words)" if not external
+                           else "the server's own counts, as the ledger recorded them"),
+            }
         st, mode = call("GET", "/config/api/schema/database", actor=None)
         pgver = pg.psql("postgres", "show server_version").strip()
         jv = subprocess.run(["java", "-version"], capture_output=True, text=True).stderr.strip().splitlines()
         jv = [l for l in jv if not l.startswith("Picked up")]
-        report = {
-            "label": LABEL, "build": build,
-            "at": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
-            "host": {"node": platform.node(), "platform": platform.platform(), "cpus": os.cpu_count(),
-                     "python": platform.python_version()},
-            "jvm": jv[0] if jv else None, "jvmFlags": JVM_FLAGS, "postgres": pgver,
-            "postgresDurability": {k: pg.psql("postgres", f"show {k}").strip()
-                                   for k in ("fsync", "synchronous_commit", "full_page_writes")},
-            "database": mode if st == 200 else None, "services": SERVICES,
-            "gatewayLimits": "the shipped Theme L limits, unchanged (rate capacity 5000, refill 1000/s per principal and "
-                             "route); virtual users rotate over distinct principals",
-            "targets": targets,
-            "levels": {n: {"concurrency": r["concurrency"], "durationSeconds": r["durationSeconds"],
-                           "warmupSeconds": r["warmupSeconds"], "statuses": {str(k): v for k, v in r["statuses"].items()},
-                           "errors": r["errors"], "connectionErrors": connection_errors(r["statuses"]),
-                           "endpoints": endpoint_percentiles(r["byEndpoint"]),
-                           "classes": {c: {"samples": len(s), "throughputPerSecond": round(len(s) / r["durationSeconds"], 2),
-                                           **{f"p{p}Ms": (None if percentile(s, p) is None else round(percentile(s, p), 1))
-                                              for p in [50] + targets["percentiles"]},
-                                           "maxMs": round(max(s), 1) if s else None}
-                                       for c, s in r["samples"].items()}}
-                       for n, r in levels.items()},
-            "gates": gates, "degradationPeakOverNominal": degradation(targets, levels),
-            "correctness": {"ok": correctness, "fixtures": len(compute), "moved": moved},
-            "passed": all(g["ok"] for g in gates),
-        }
+        meta = {"build": build, "at": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
+                "host": {"node": platform.node(), "platform": platform.platform(), "cpus": os.cpu_count(),
+                         "python": platform.python_version()},
+                "jvm": jv[0] if jv else None, "postgres": pgver,
+                "postgresDurability": {k: pg.psql("postgres", f"show {k}").strip()
+                                       for k in ("fsync", "synchronous_commit", "full_page_writes")},
+                "database": mode if st == 200 else None, "services": services}
+        report = build_report(meta, targets, levels, gates,
+                              {"ok": correctness, "fixtures": len(compute), "moved": moved}, ai_part)
+        if args.model_name and args.model_name in json.dumps(report, default=str):
+            print("the report would carry the --model-name value; it is never written")
+            return 1
         write_report(report, args.out)
         return 0 if report["passed"] else 1
     finally:
         stack.stop()
         pg.stop()
+        if responder is not None:
+            responder.shutdown()
+            responder.server_close()
 
 
 def write_report(report, out_dir=None):
@@ -649,7 +1204,8 @@ def write_report(report, out_dir=None):
                          f"{report['targets']['classes'][c]['boundMs']} |")
     lines += ["", "| Gate | Level | Result | Detail |", "|---|---|---|---|"]
     for g in report["gates"]:
-        name = g["gate"] + (f" {g['class']} p{g['percentile']}" if g.get("class") else "")
+        name = g["gate"] + (f" {g['class']} p{g['percentile']}" if g.get("class") else "") + (
+            f" {g['capability']}" if g.get("capability") else "")
         lines.append(f"| {name} | {g['level']} | {'PASS' if g['ok'] else 'FAIL'} | {g['detail']} |")
     lines += ["", "Per endpoint (reported, not gated):", "", "| Level | Endpoint | Samples | p50 ms | p90 ms | p95 ms |",
               "|---|---|---|---|---|---|"]
@@ -665,6 +1221,8 @@ def write_report(report, out_dir=None):
         if r["errors"]:
             lines += ["", f"Non-200 answers at {lvl} (first {len(r['errors'])}):", ""]
             lines += [f"- {e['endpoint']} {e['status']} as {e['actor']}: {e['message']}" for e in r["errors"]]
+    if report.get("ai"):
+        lines += ai_report_lines(report["ai"])
     with open(os.path.join(d, "report.md"), "w", encoding="utf-8") as fh:
         fh.write("\n".join(lines) + "\n")
     print("\n".join(lines))
@@ -672,11 +1230,74 @@ def write_report(report, out_dir=None):
     return d
 
 
+def ai_report_lines(a):
+    """The report.md section of the AI lane (its gate rows are in the gate table above)."""
+    def p3(d):
+        return " | ".join(str((d or {}).get(k)) for k in ("p50", "p90", "p95")) if d else "Not stated | Not stated | Not stated"
+    prof = a.get("profile") or {}
+    lines = ["", "## AI lane", ""]
+    if a.get("mode") == "responder":
+        r = prof.get("responder") or {}
+        lines += [f"- Responder: a synthetic profile: ttft {r.get('ttftMs')} ms, {r.get('tokensPerSecond')} tokens/s per "
+                  f"sequence, completion tokens {r.get('completionTokens')}, {r.get('slots')} slots, label "
+                  f"`{r.get('label')}` — not a model, not a measurement of any hardware."]
+    else:
+        lines += [f"- External model: label `{prof.get('label')}` at {prof.get('egressHost')}; AI_LATENCY is NOT_ASSESSED "
+                  f"({EXTERNAL_LATENCY})."]
+    lines += [f"- Tokens: {a.get('tokens')}.", f"- Figures of record: {(a.get('figures') or {}).get('detail')}; "
+              f"{(a.get('figures') or {}).get('notChecked')}.", "",
+              "| Level | Class | Samples | Fallbacks | p50 ms | p90 ms | p95 ms | Overhead p50 ms | Overhead p90 ms | "
+              "Overhead p95 ms | Overhead bound ms |", "|---|---|---|---|---|---|---|---|---|---|---|"]
+    for lvl, r in (a.get("levels") or {}).items():
+        for c, s in (r.get("classes") or {}).items():
+            lines.append(f"| {lvl} ({r.get('concurrency')} AI VUs) | {c} | {s['samples']} | {s['fallbacks']} | "
+                         f"{p3(s['latencyMs'])} | {p3(s['overheadMs'])} | {s['overheadBoundMs']} |")
+    lines += ["", "Per AI endpoint (reported, not gated):", "",
+              "| Level | Endpoint | Capability | Samples | Fallbacks | p50 ms | p90 ms | p95 ms | Modelled ms | "
+              "Overhead p50 ms | Overhead p90 ms | Overhead p95 ms |", "|---|---|---|---|---|---|---|---|---|---|---|---|"]
+    for lvl, r in (a.get("levels") or {}).items():
+        for k, e in (r.get("endpoints") or {}).items():
+            lines.append(f"| {lvl} | {k} | {e['capability']} | {e['samples']} | {e['fallbacks']} | {p3(e['latencyMs'])} | "
+                         f"{'Not stated' if e.get('modelledMs') is None else e['modelledMs']} | {p3(e['overheadMs'])} |")
+    lines += ["", "The ledger per capability (the call as the boundary saw it; reported):", "",
+              "| Capability | Rows | Answered model calls | Outcomes | latency p50 / p90 / p95 ms | prompt tokens p50 / p95 | "
+              "completion tokens p50 / p95 |", "|---|---|---|---|---|---|---|"]
+    for cap, L in (a.get("ledger") or {}).items():
+        if not L.get("readable"):
+            lines.append(f"| {cap} | Not stated ({L.get('reason')}) | | | | | |")
+            continue
+        lt, pt, ct = L.get("latencyMs") or {}, L.get("promptTokens") or {}, L.get("completionTokens") or {}
+        lines.append(f"| {cap} | {L['rows']} | {L['answered']} | "
+                     + ", ".join(f"{o} {n}" for o, n in (L.get("outcomes") or {}).items())
+                     + f" | {lt.get('p50')} / {lt.get('p90')} / {lt.get('p95')} | {pt.get('p50')} / {pt.get('p95')} | "
+                       f"{ct.get('p50')} / {ct.get('p95')} |")
+    st = a.get("responder")
+    if st:
+        lines += ["", "The responder's held time (queue + service; reported):", "",
+                  "| Capability | Calls | held p50 / p90 / p95 ms |", "|---|---|---|"]
+        for cap, c in (st.get("capabilities") or {}).items():
+            h = c.get("heldMs") or {}
+            lines.append(f"| {cap} | {c.get('calls')} | {h.get('p50')} / {h.get('p90')} / {h.get('p95')} |")
+    lines += ["", "AI peak over nominal on latency (reported, not gated):", ""]
+    for k, v in (a.get("peakOverNominal") or {}).items():
+        lines.append(f"- {k}: {'Not stated' if v is None else f'{v}×'}")
+    for lvl, r in (a.get("levels") or {}).items():
+        if r.get("errors"):
+            lines += ["", f"Non-200 AI answers at {lvl} (first {len(r['errors'])}):", ""]
+            lines += [f"- {e['endpoint']} {e['status']} as {e['actor']}: {e['message']}" for e in r["errors"]]
+    return lines
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--selftest", action="store_true", help="no stack: the pure parts only")
     ap.add_argument("--out", help="report directory (default regression-reports/perf-<ts>/)")
     ap.add_argument("--targets", default=TARGETS, help="targets file (default config/perf/targets.json)")
+    ap.add_argument("--ai", action="store_true", help="also run the AI lane (the targets file's `ai` block, U5 lane c)")
+    ap.add_argument("--model-base-url", help="--ai against an external OpenAI-compatible server instead of the responder")
+    ap.add_argument("--model-egress-host", help="the external server's host, added to the stack's LLM egress list")
+    ap.add_argument("--model-label", help="the label the report carries (required with --model-base-url)")
+    ap.add_argument("--model-name", help="the server's model name: sent in the request only, never written")
     args = ap.parse_args()
     if args.selftest:
         return selftest(args.targets)

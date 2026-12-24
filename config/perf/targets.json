@@ -21,5 +21,22 @@
     {"key": "rate", "class": "HEAVY_COMPUTE", "method": "POST", "path": "/risk/api/risk/{ref}/rate"},
     {"key": "capital", "class": "HEAVY_COMPUTE", "method": "POST", "path": "/risk/api/risk/{ref}/capital"},
     {"key": "pricing", "class": "HEAVY_COMPUTE", "method": "POST", "path": "/risk/api/risk/{ref}/pricing"}
-  ]
+  ],
+  "ai": {
+    "note": "U5 lane c. The AI lane of perf_load_suite.py --ai, opt-in: the private stack on the openai provider pointed at scripts/perf_llm_responder.py. The responder profile is SYNTHETIC (a stated ttft, tokens per second and completion length per capability), not a claim about any model or hardware. Each AI class gates Helix's OVERHEAD (latency minus the modelled call) at the top-level percentiles; the bounds are borrowed from the classic classes and are an open question for the bank.",
+    "responder": {"ttftMs": 300, "tokensPerSecond": 40, "completionTokens": {"default": 120, "commentary": 200, "translation": 40}, "slots": 8, "label": "perf-responder"},
+    "llmTimeoutMs": 20000,
+    "classes": {
+      "AI_DRAFT": {"overheadBoundMs": 3000, "label": "AI draft (an advisory row and its audit per call)"},
+      "AI_COPILOT": {"overheadBoundMs": 5000, "label": "AI copilot (a read fan-out per call)"}
+    },
+    "load": {"nominal": {"concurrency": 2}, "peak": {"concurrency": 6}},
+    "services": ["copilot"],
+    "endpoints": [
+      {"key": "rag", "class": "AI_DRAFT", "method": "POST", "path": "/risk/api/risk/{ref}/rag", "capability": "rag-narrative", "drafted": "llmDrafted", "actor": "risk.analyst"},
+      {"key": "commentary", "class": "AI_DRAFT", "method": "POST", "path": "/decision/api/commentary/applications/{ref}/draft", "capability": "commentary", "drafted": "llmDrafted", "actor": "analyst.user", "body": {"section": "financial_commentary"}},
+      {"key": "translate", "class": "AI_DRAFT", "method": "POST", "path": "/origination/api/doc-intel/translate", "capability": "translation", "drafted": "llmDrafted", "actor": "analyst.user", "body": {"text": "The borrower shall repay the facility on maturity.", "targetLanguage": "fr"}},
+      {"key": "copilot", "class": "AI_COPILOT", "method": "POST", "path": "/copilot/api/copilot/ask", "capability": "copilot", "drafted": "llmDrafted", "actor": "analyst.user", "body": {"question": "What's the rating and PD?", "reference": "{ref}"}}
+    ]
+  }
 }
