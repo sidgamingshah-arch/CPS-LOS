@@ -4441,6 +4441,100 @@
   },
   {
    "type": "file",
+   "bom-ref": "file:frontend/src/assets/fonts/ibm-plex-sans-devanagari-devanagari-400-normal.woff2",
+   "name": "ibm-plex-sans-devanagari-devanagari-400-normal.woff2",
+   "version": "5.3.1 (fontsource package)",
+   "hashes": [
+    {
+     "alg": "SHA-256",
+     "content": "4062d005210a056e8a7c05b01ee53f9be4275b21bc6243a6d2893e43d650873f"
+    }
+   ],
+   "licenses": [
+    {
+     "license": {
+      "name": "SIL Open Font License 1.1"
+     }
+    }
+   ],
+   "externalReferences": [
+    {
+     "type": "website",
+     "url": "npm @fontsource/ibm-plex-sans-devanagari@5.3.1 (from https://github.com/IBM/plex)"
+    }
+   ],
+   "properties": [
+    {
+     "name": "family",
+     "value": "IBM Plex Sans Devanagari"
+    },
+    {
+     "name": "weight",
+     "value": "400"
+    },
+    {
+     "name": "style",
+     "value": "normal"
+    },
+    {
+     "name": "subset",
+     "value": "devanagari"
+    },
+    {
+     "name": "licenceFile",
+     "value": "IBM-Plex-Sans-Devanagari-OFL.txt"
+    }
+   ]
+  },
+  {
+   "type": "file",
+   "bom-ref": "file:frontend/src/assets/fonts/ibm-plex-sans-devanagari-devanagari-700-normal.woff2",
+   "name": "ibm-plex-sans-devanagari-devanagari-700-normal.woff2",
+   "version": "5.3.1 (fontsource package)",
+   "hashes": [
+    {
+     "alg": "SHA-256",
+     "content": "cd94d4c7c18ef6d4710c2f907ecd54a97b4d97be596e48c4470d188534080fc0"
+    }
+   ],
+   "licenses": [
+    {
+     "license": {
+      "name": "SIL Open Font License 1.1"
+     }
+    }
+   ],
+   "externalReferences": [
+    {
+     "type": "website",
+     "url": "npm @fontsource/ibm-plex-sans-devanagari@5.3.1 (from https://github.com/IBM/plex)"
+    }
+   ],
+   "properties": [
+    {
+     "name": "family",
+     "value": "IBM Plex Sans Devanagari"
+    },
+    {
+     "name": "weight",
+     "value": "700"
+    },
+    {
+     "name": "style",
+     "value": "normal"
+    },
+    {
+     "name": "subset",
+     "value": "devanagari"
+    },
+    {
+     "name": "licenceFile",
+     "value": "IBM-Plex-Sans-Devanagari-OFL.txt"
+    }
+   ]
+  },
+  {
+   "type": "file",
    "bom-ref": "file:frontend/src/assets/fonts/manrope-latin-600-normal.woff2",
    "name": "manrope-latin-600-normal.woff2",
    "hashes": [
