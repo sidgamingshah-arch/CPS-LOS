@@ -1,0 +1,1337 @@
+#!/usr/bin/env python3
+"""
+Week U5 lane a: module high availability, active / passive on ONE store (docs/MODULE-HA.md).
+
+A built-in module may run as two copies of its image on one store: the active one under the single-writer guard
+(docker/module_single_writer.py) and the passive one in the guard's STANDBY mode, which waits on the store's lock,
+never listens and runs the module only once it holds the lock. The callers reach whichever copy holds it through the
+health-gated module front (docker/module_front.py) at the address they already use. This drill proves it, on one
+host, a local file system and a process death (Linux only):
+
+  1  the front, against stub backends that record every request: headers relayed verbatim (Host, X-Actor,
+     X-CPS-Roles, Authorization), the forwarding and hop-by-hop headers stripped and none added; a 5 MB body
+     sha256-identical with Content-Length and chunked framing, a chunked answer relayed; a 3xx relayed, never
+     followed; keep-alive; none healthy -> 503 MODULE_UNAVAILABLE + Retry-After, nothing forwarded; a backend used
+     only after `rise` passing probes; two answering -> 503 MODULE_TWO_INSTANCES_SERVING, nothing forwarded; a
+     handover (the active stops, the other passes on the very next probe) never read as two serving; a probe Host
+     a stub refuses (421) leaves it unhealthy; a lost connection -> 502 and exactly ONE POST at the stub; read
+     timeout -> 504; Upgrade -> 501; over --max-connections -> 503 MODULE_FRONT_BUSY; bad arguments -> 78; the
+     status file and --probe-status follow every state
+  2  the guard's standby mode, stack-free: waits past 3x its --wait-seconds without running the command; a single
+     copy on the same store still exits 75; ENOLCK / EOPNOTSUPP / EINVAL / EIO exit 71 at once; an unknown mode, a
+     bad settle, a state file inside the store or naming another live copy -> 78, command not run; a stale ACTIVE
+     state is overwritten with STANDBY before the first attempt; SIGTERM ends a standby; history epochs 1 then 2,
+     takeover false then true, the settle honoured; a torn last history line tolerated and flagged; the single mode
+     writes no history and no state file; --probe
+  3  Auto-scoring, the image's own CMD (only its head and --store rewritten), two copies A (active) and B (standby),
+     the front at one address: twenty acknowledged writes; A's whole process group killed mid-write; B takes over
+     (epoch 2, takeover, settle honoured), the front serves B at the SAME address; every acknowledged write present;
+     no re-seed; at most one POSIX write lock on the lock file at every 50 ms sample, and A's group gone before B
+     acquired; a third copy C keeps standing by; a single copy exits 75; a hung active (SIGSTOP) is deselected and C
+     does NOT take over without the lock; a graceful SIGTERM hands over to C (epoch 3); PRAGMA integrity_check ok
+  4  the Java client through the unchanged address: a private config-service and risk-service whose
+     AUTOSCORING_SERVICE_URL is the front read GET /api/risk/autoscoring/status as AUTOSCORING before the kill,
+     BUILT_IN_FALLBACK (200, "Auto-scoring is not reachable.") while no copy serves, AUTOSCORING again after the
+     takeover, with no restart and no configuration change (read only: nothing is written)
+  5  AWS, Kubernetes and the images stay single: no module Dockerfile and no file under deploy/aws or deploy/k8s
+     names HELIX_SINGLE_WRITER_MODE, and the three CMDs are the F5 golden
+  6  FinExtract (Tier 2): the same takeover on its image's CMD, bound to 127.0.0.1 only
+  7  the compose override docker-compose.module-ha.yml (Tier 2), statically: the front holds the callers' name, the
+     copies the store, nobody publishes a port, every module network's members are the front, the two copies and
+     the callers, no-new-privileges everywhere, no auto-loaded override file
+
+Every port is OS-assigned and outside 8080-8089, 5173, 8091-8093 and 8101-8110: nothing touches the shared stack.
+What is NOT proven here: the lock across hosts on EFS or any network file system, a host or power loss (Auto-scoring
+runs SQLite with synchronous = NORMAL), and a runtime that kills only a supervisor and leaves its children writing.
+"""
+import errno
+import hashlib
+import http.client
+import http.server
+import json
+import os
+import re
+import shutil
+import signal
+import socket
+import socketserver
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from datetime import datetime
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+GUARD = os.path.join(ROOT, "docker", "module_single_writer.py")
+FRONT = os.path.join(ROOT, "docker", "module_front.py")
+CMD_GOLDEN = os.path.join(ROOT, "scripts", "fixtures", "module_cmd_cut_golden.json")
+OVERRIDE = os.path.join(ROOT, "docker-compose.module-ha.yml")
+RESERVED = set(range(8080, 8090)) | {5173} | set(range(8091, 8094)) | set(range(8101, 8111))
+sys.path.insert(0, os.path.join(ROOT, "scripts"))
+import check_deploy_templates as L  # noqa: E402
+
+passed = failed = 0
+GROUPS = []        # every process group the drill started, killed in `finally`
+TMP = tempfile.mkdtemp(prefix="helix-module-failover-")
+# The guard in a process whose fcntl.lockf raises the given errno (the F5 suite's technique).
+PATCHED_LOCKF = """
+import fcntl, os, runpy, sys
+code = int(sys.argv[1])
+def lockf(fd, op, *args):
+    raise OSError(code, os.strerror(code))
+fcntl.lockf = lockf
+guard = sys.argv[2]
+sys.argv = [guard] + sys.argv[3:]
+runpy.run_path(guard, run_name="__main__")
+"""
+
+
+def check(cond, what, detail=""):
+    global passed, failed
+    if cond:
+        passed += 1
+        print(f"  PASS  {what}", flush=True)
+    else:
+        failed += 1
+        print(f"  FAIL  {what}  {str(detail)[:600]}", flush=True)
+    return cond
+
+
+def free_port():
+    for _ in range(200):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.bind(("127.0.0.1", 0))
+            p = s.getsockname()[1]
+        if p not in RESERVED:
+            return p
+    raise RuntimeError("no free port outside the reserved ranges")
+
+
+def wait_until(fn, timeout, step=0.05):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        v = fn()
+        if v:
+            return v
+        time.sleep(step)
+    return fn()
+
+
+def read_json(path):
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        return None
+
+
+def history(store):
+    out = []
+    try:
+        with open(os.path.join(store, ".helix-single-writer.history"), encoding="utf-8") as fh:
+            for ln in fh:
+                if ln.strip():
+                    try:
+                        out.append(json.loads(ln))
+                    except ValueError:
+                        out.append({"_torn": ln})
+    except OSError:
+        pass
+    return out
+
+
+def state_of(path):
+    try:
+        return open(path).read().split()
+    except OSError:
+        return None
+
+
+def group_gone(pgid):
+    try:
+        os.killpg(pgid, 0)
+    except ProcessLookupError:
+        return True
+    except PermissionError:
+        return False
+    return False
+
+
+def spawn(argv, env, cwd=None, log=None, new_session=True):
+    out = open(log, "ab") if log else subprocess.DEVNULL
+    p = subprocess.Popen(argv, env=env, cwd=cwd, stdout=out, stderr=subprocess.STDOUT if log else subprocess.DEVNULL,
+                         stdin=subprocess.DEVNULL, start_new_session=new_session)
+    if new_session:
+        GROUPS.append(p)
+    return p
+
+
+def kill_group(p, sig=signal.SIGKILL):
+    try:
+        os.killpg(p.pid, sig)
+    except ProcessLookupError:
+        pass
+
+
+def http_call(port, method, path, body=None, headers=None, timeout=30, host=None):
+    c = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
+    try:
+        hdrs = dict(headers or {})
+        data = None
+        if body is not None:
+            data = body if isinstance(body, (bytes, bytearray)) else json.dumps(body).encode()
+            hdrs.setdefault("Content-Type", "application/json")
+        if host:
+            c.putrequest(method, path, skip_host=True, skip_accept_encoding=True)
+            c.putheader("Host", host)
+            for k, v in hdrs.items():
+                c.putheader(k, v)
+            if data is not None:
+                c.putheader("Content-Length", str(len(data)))
+            c.endheaders(data)
+        else:
+            c.request(method, path, body=data, headers=hdrs)
+        r = c.getresponse()
+        raw = r.read()
+        try:
+            doc = json.loads(raw.decode()) if raw else None
+        except ValueError:
+            doc = None
+        return r.status, doc, raw, dict(r.getheaders())
+    finally:
+        c.close()
+
+
+# ===================================================================== stub backends (section 1)
+
+class Stub:
+    """A backend that records every non-health request it receives; its health, Host rule and very presence on its
+    port are switched by the test."""
+
+    def __init__(self, name, allowed_hosts=None):
+        self.name = name
+        self.port = free_port()
+        self.health_ok = False
+        self.allowed_hosts = allowed_hosts
+        self.requests = []
+        self.health_passes = 0
+        self.health_hosts = []
+        self.srv = None
+        self.lock = threading.Lock()
+
+    def start(self):
+        stub = self
+
+        class H(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, *a):
+                pass
+
+            def _host_ok(self):
+                if stub.allowed_hosts is None:
+                    return True
+                h = (self.headers.get("Host") or "").rsplit(":", 1)[0] if not (self.headers.get("Host") or "").startswith("[") else self.headers.get("Host")
+                return h.lower() in stub.allowed_hosts
+
+            def _body(self):
+                te = (self.headers.get("Transfer-Encoding") or "").lower()
+                if "chunked" in te:
+                    out = b""
+                    while True:
+                        size = int(self.rfile.readline().split(b";")[0].strip() or b"0", 16)
+                        if size == 0:
+                            self.rfile.readline()
+                            return out
+                        out += self.rfile.read(size)
+                        self.rfile.readline()
+                n = int(self.headers.get("Content-Length") or 0)
+                return self.rfile.read(n) if n else b""
+
+            def _answer(self, status, body=b"", headers=()):
+                self.send_response_only(status)
+                for k, v in headers:
+                    self.send_header(k, v)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                if self.command != "HEAD":
+                    self.wfile.write(body)
+
+            def _do(self):
+                if self.path.startswith("/health"):
+                    with stub.lock:
+                        stub.health_hosts.append(self.headers.get("Host"))
+                    if not self._host_ok():
+                        return self._answer(421, b'{"error":{"code":"bad_host"}}')
+                    if stub.health_ok:
+                        with stub.lock:
+                            stub.health_passes += 1
+                        return self._answer(200, json.dumps({"status": "ok", "module": stub.name}).encode(),
+                                            [("Content-Type", "application/json")])
+                    return self._answer(503, b'{"status":"down"}')
+                body = self._body()
+                with stub.lock:
+                    stub.requests.append({"method": self.command, "path": self.path, "headers": self.headers.items(),
+                                          "sha": hashlib.sha256(body).hexdigest(), "len": len(body)})
+                if self.path.startswith("/close"):
+                    self.close_connection = True
+                    self.connection.shutdown(socket.SHUT_RDWR)
+                    return
+                if self.path.startswith("/slow"):
+                    time.sleep(3.0)
+                    return self._answer(200, b"late")
+                if self.path.startswith("/busy"):
+                    time.sleep(1.5)
+                    return self._answer(200, b"done")
+                if self.path.startswith("/redirect"):
+                    return self._answer(302, b"", [("Location", "/elsewhere")])
+                if self.path.startswith("/echo"):
+                    hdrs = [("X-Stub", stub.name), ("X-Body-Sha256", hashlib.sha256(body).hexdigest()),
+                            ("Set-Cookie", "a=1"), ("Set-Cookie", "b=2")]
+                    if "chunked=1" in self.path:
+                        self.send_response_only(200)
+                        for k, v in hdrs:
+                            self.send_header(k, v)
+                        self.send_header("Transfer-Encoding", "chunked")
+                        self.end_headers()
+                        for i in range(0, len(body), 100000):
+                            part = body[i:i + 100000]
+                            self.wfile.write(b"%x\r\n" % len(part) + part + b"\r\n")
+                        self.wfile.write(b"0\r\n\r\n")
+                        return
+                    return self._answer(200, body, hdrs)
+                return self._answer(200, json.dumps({"stub": stub.name, "path": self.path}).encode(),
+                                    [("Content-Type", "application/json"), ("X-Stub", stub.name)])
+
+            do_GET = do_POST = do_PUT = do_DELETE = do_HEAD = _do
+
+        class S(socketserver.ThreadingMixIn, http.server.HTTPServer):
+            daemon_threads = True
+            allow_reuse_address = True
+
+            def handle_error(self, request, client_address):
+                pass        # a client the test hung up on (the front's read timeout) is expected
+
+        self.srv = S(("127.0.0.1", self.port), H)
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+        return self
+
+    def stop(self):
+        """The port refuses connections from now on."""
+        if self.srv:
+            self.srv.shutdown()
+            self.srv.server_close()
+            self.srv = None
+
+    def user_requests(self, path_prefix=""):
+        with self.lock:
+            return [r for r in self.requests if r["path"].startswith(path_prefix)]
+
+
+class FrontProc:
+    def __init__(self, label, backends, extra=(), health_path="/health", health_json=("status=ok",),
+                 health_host=None):
+        self.port = free_port()
+        self.status = os.path.join(TMP, f"front-{label}.status")
+        self.log = os.path.join(TMP, f"front-{label}.log")
+        argv = [sys.executable, FRONT, "--listen", f"127.0.0.1:{self.port}", "--module", label,
+                "--health-path", health_path, "--status-file", self.status]
+        for b in backends:
+            argv += ["--backend", b]
+        for hj in health_json:
+            argv += ["--health-json", hj]
+        if health_host:
+            argv += ["--health-host", health_host]
+        argv += list(extra)
+        self.argv = argv
+        self.p = spawn(argv, dict(os.environ), log=self.log)
+        wait_until(lambda: read_json(self.status) is not None, 10)
+
+    def st(self):
+        return read_json(self.status) or {}
+
+    def wait_state(self, state, timeout=15, selected=None):
+        return wait_until(lambda: self.st().get("state") == state
+                          and (selected is None or self.st().get("selected") == selected), timeout)
+
+    def stderr(self):
+        try:
+            return open(self.log, encoding="utf-8", errors="replace").read()
+        except OSError:
+            return ""
+
+    def probe(self):
+        return subprocess.run([sys.executable, FRONT, "--probe-status", self.status], capture_output=True,
+                              timeout=20).returncode
+
+    def stop(self):
+        kill_group(self.p)
+        try:
+            self.p.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            pass
+
+
+def section_front():
+    print("== 1. the health-gated module front, against stub backends")
+    print("-- 1a. bad arguments are refused 78 before anything listens")
+    for args, why in (
+            (["--backend", "https://127.0.0.1:1", "--backend", "http://127.0.0.1:2"], "an https backend"),
+            (["--backend", "http://127.0.0.1:1/api", "--backend", "http://127.0.0.1:2"], "a backend with a path"),
+            (["--backend", "http://u:p@127.0.0.1:1", "--backend", "http://127.0.0.1:2"], "a backend with userinfo"),
+            (["--backend", "http://127.0.0.1:1"], "only one backend"),
+            (["--backend", "http://127.0.0.1", "--backend", "http://127.0.0.1:2"], "a backend with no port"),
+            (["--backend", "http://127.0.0.1:1", "--backend", "http://127.0.0.1:1"], "the same backend twice")):
+        p = subprocess.run([sys.executable, FRONT, "--listen", f"127.0.0.1:{free_port()}", "--module", "m",
+                            "--health-path", "/health"] + args, capture_output=True, text=True, timeout=20)
+        check(p.returncode == 78 and "MODULE_FRONT_CONFIG_INVALID" in p.stderr, f"{why}: exit 78 "
+              f"MODULE_FRONT_CONFIG_INVALID (exit {p.returncode})", p.stderr)
+
+    a, b = Stub("a").start(), Stub("b").start()
+    fast = ["--interval", "0.2", "--rise", "3", "--fall", "2", "--read-timeout", "1.5"]
+    fr = FrontProc("relay", [f"http://127.0.0.1:{a.port}", f"http://127.0.0.1:{b.port}"], fast)
+    try:
+        print("-- 1b. none healthy: 503 MODULE_UNAVAILABLE, nothing forwarded")
+        check(fr.wait_state("NONE", 5), "the status file reads NONE", fr.st())
+        s, doc, _, h = http_call(fr.port, "POST", "/api/anything", {"x": 1}, {"X-Actor": "drill.person"})
+        check(s == 503 and (doc or {}).get("code") == "MODULE_UNAVAILABLE" and h.get("Retry-After") == "5"
+              and "retry shortly" in (doc or {}).get("message", ""),
+              f"503 MODULE_UNAVAILABLE with Retry-After 5 and one sentence ({s}, {doc}, {h.get('Retry-After')})")
+        check(not a.user_requests() and not b.user_requests(), "neither unhealthy stub recorded the request")
+        check(fr.probe() == 1, "--probe-status exits 1 while NONE")
+
+        print("-- 1c. a backend is used only after `rise` passing probes")
+        a.health_ok = True
+        s, doc, _, _ = http_call(fr.port, "GET", "/api/early")
+        check(s == 503 and (doc or {}).get("code") == "MODULE_UNAVAILABLE",
+              f"right after A starts passing, still 503 ({s}, {doc})")
+        check(fr.wait_state("SERVING", 10, f"http://127.0.0.1:{a.port}"), "A is selected", fr.st())
+        st = fr.st()
+        ca = next(x for x in st["backends"] if x["url"].endswith(str(a.port)))
+        check(ca["healthy"] and ca["consecutive"] >= 3 and a.health_passes >= 3,
+              f"after at least rise = 3 passing probes (consecutive {ca['consecutive']}, stub passes "
+              f"{a.health_passes})")
+        check(not a.user_requests("/api/early"), "the early request never reached A")
+        check(f"MODULE_FRONT_SELECTED http://127.0.0.1:{a.port}" in fr.stderr(), "stderr logs MODULE_FRONT_SELECTED")
+        check(fr.probe() == 0, "--probe-status exits 0 while SERVING")
+
+        print("-- 1d. headers relayed verbatim, forwarding and hop-by-hop headers stripped, none added")
+        sent = {"X-Actor": "drill.person", "X-CPS-Roles": "analyst", "Authorization": "Bearer drill-token",
+                "X-Keep": "kept value", "Forwarded": "for=10.9.9.9", "X-Forwarded-For": "10.9.9.9",
+                "X-Forwarded-Proto": "https", "X-Forwarded-Host": "evil", "X-Real-IP": "10.9.9.9",
+                "Connection": "keep-alive, X-Hop", "X-Hop": "hop", "Keep-Alive": "timeout=5", "TE": "trailers"}
+        s, _, raw, rh = http_call(fr.port, "POST", "/echo?x=1", b"hello", sent, host="autoscoring:8093")
+        got = a.user_requests("/echo")
+        hdrs = {k.lower(): v for k, v in (got[-1]["headers"] if got else [])}
+        check(s == 200 and raw == b"hello", f"the answer came through ({s})")
+        check(got and got[-1]["method"] == "POST" and got[-1]["path"] == "/echo?x=1",
+              "method, path and query verbatim", got[-1:] )
+        check(hdrs.get("host") == "autoscoring:8093", f"Host verbatim ({hdrs.get('host')})")
+        check(all(hdrs.get(k.lower()) == sent[k] for k in ("X-Actor", "X-CPS-Roles", "Authorization", "X-Keep")),
+              "X-Actor, X-CPS-Roles, Authorization and an ordinary header verbatim", hdrs)
+        stripped = ("forwarded", "x-forwarded-for", "x-forwarded-proto", "x-forwarded-host", "x-real-ip", "x-hop",
+                    "keep-alive", "te")
+        check(not any(k in hdrs for k in stripped), "Forwarded, X-Forwarded-*, X-Real-IP, the Connection-listed and "
+              "the hop-by-hop headers are stripped", [k for k in stripped if k in hdrs])
+        check(not any(k.startswith("x-forwarded") or k in ("via", "forwarded") for k in hdrs),
+              "the front adds no forwarding header of its own", list(hdrs))
+        check(rh.get("X-Stub") == "a", "a response header relayed verbatim")
+        c = http.client.HTTPConnection("127.0.0.1", fr.port, timeout=10)
+        c.request("GET", "/echo")
+        r = c.getresponse()
+        r.read()
+        cookies = [v for k, v in r.getheaders() if k.lower() == "set-cookie"]
+        check(cookies == ["a=1", "b=2"], f"a repeated response header keeps both values in order ({cookies})")
+        print("-- 1e. keep-alive: a second request on the same client connection")
+        c.request("GET", "/api/second")
+        r2 = c.getresponse()
+        r2.read()
+        check(r2.status == 200 and a.user_requests("/api/second"), f"answered on the same connection ({r2.status})")
+        c.close()
+
+        print("-- 1f. a 5 MB body, both framings, sha256-identical")
+        big = os.urandom(5 * 1024 * 1024)
+        want = hashlib.sha256(big).hexdigest()
+        s, _, raw, rh = http_call(fr.port, "POST", "/echo", big, {"Content-Type": "application/octet-stream"},
+                                  timeout=60)
+        check(s == 200 and a.user_requests("/echo")[-1]["sha"] == want and hashlib.sha256(raw).hexdigest() == want,
+              "Content-Length framing: the stub received and returned the same 5 MB")
+        c = http.client.HTTPConnection("127.0.0.1", fr.port, timeout=60)
+
+        def gen():
+            for i in range(0, len(big), 300000):
+                yield big[i:i + 300000]
+        c.request("POST", "/echo?chunked=1", body=gen(), headers={"Transfer-Encoding": "chunked"},
+                  encode_chunked=True)
+        r = c.getresponse()
+        raw = r.read()
+        c.close()
+        last = a.user_requests("/echo")[-1]
+        check(r.status == 200 and last["sha"] == want and hashlib.sha256(raw).hexdigest() == want
+              and r.getheader("Transfer-Encoding", "").lower() == "chunked",
+              "chunked framing both ways: the same 5 MB in and out", (r.status, last["len"]))
+
+        print("-- 1g. a 3xx is relayed, never followed")
+        s, _, _, rh = http_call(fr.port, "GET", "/redirect")
+        check(s == 302 and rh.get("Location") == "/elsewhere" and not a.user_requests("/elsewhere"),
+              f"302 relayed with its Location, /elsewhere never requested ({s})")
+
+        print("-- 1h. a lost connection is 502 and is never retried")
+        n0 = len(a.user_requests("/close"))
+        s, doc, _, _ = http_call(fr.port, "POST", "/close", {"write": 1})
+        time.sleep(0.5)
+        check(s == 502 and (doc or {}).get("code") == "MODULE_CONNECTION_LOST", f"502 MODULE_CONNECTION_LOST ({s})",
+              doc)
+        check(len(a.user_requests("/close")) - n0 == 1, f"the stub counts exactly ONE POST "
+              f"({len(a.user_requests('/close')) - n0})")
+
+        print("-- 1i. read timeout is 504; Upgrade is 501")
+        s, doc, _, _ = http_call(fr.port, "GET", "/slow")
+        check(s == 504 and (doc or {}).get("code") == "MODULE_TIMEOUT", f"504 MODULE_TIMEOUT ({s})", doc)
+        n0 = len(a.user_requests())
+        s, doc, _, _ = http_call(fr.port, "GET", "/ws", headers={"Upgrade": "websocket", "Connection": "Upgrade"})
+        check(s == 501 and (doc or {}).get("code") == "MODULE_FRONT_UPGRADE_NOT_SUPPORTED"
+              and len(a.user_requests()) == n0, f"501 MODULE_FRONT_UPGRADE_NOT_SUPPORTED, nothing forwarded ({s})")
+
+        print("-- 1j. two answering at once: 503 MODULE_TWO_INSTANCES_SERVING, nothing forwarded")
+        b.health_ok = True
+        check(fr.wait_state("TWO_SERVING", 5), "the status file reads TWO_SERVING", fr.st())
+        na, nb = len(a.user_requests()), len(b.user_requests())
+        s, doc, _, _ = http_call(fr.port, "POST", "/api/write", {"x": 1})
+        check(s == 503 and (doc or {}).get("code") == "MODULE_TWO_INSTANCES_SERVING"
+              and "not sharing one store under one lock" in (doc or {}).get("message", ""),
+              f"503 MODULE_TWO_INSTANCES_SERVING ({s}, {doc})")
+        check(len(a.user_requests()) == na and len(b.user_requests()) == nb, "neither stub recorded the request")
+        check("MODULE_FRONT_TWO_SERVING" in fr.stderr(), "stderr logs MODULE_FRONT_TWO_SERVING")
+        check(fr.probe() == 1, "--probe-status exits 1 while TWO_SERVING")
+        b.health_ok = False
+        check(fr.wait_state("SERVING", 5, f"http://127.0.0.1:{a.port}"), "once B stops answering, A serves again")
+    finally:
+        fr.stop()
+
+    print("-- 1k. a handover is not two serving (judged on each backend's latest probe)")
+    # rise 1 / fall 3: the dead active still reads healthy for two rounds after the new one has risen, which is
+    # exactly when a hysteresis-based count would see two.
+    a.health_ok, b.health_ok = True, False
+    if a.srv is None:
+        a.start()
+    fr = FrontProc("handover", [f"http://127.0.0.1:{a.port}", f"http://127.0.0.1:{b.port}"],
+                   ["--interval", "0.2", "--rise", "1", "--fall", "3"])
+    try:
+        check(fr.wait_state("SERVING", 5, f"http://127.0.0.1:{a.port}"), "A selected")
+        a.stop()
+        b.health_ok = True
+        statuses = set()
+
+        def poll():
+            s, doc, _, _ = http_call(fr.port, "GET", "/api/h")
+            statuses.add((s, (doc or {}).get("code") if s >= 500 else None))
+            return fr.st().get("selected") == f"http://127.0.0.1:{b.port}" and s == 200
+        check(wait_until(poll, 10, 0.05), "B selected and answering", fr.st())
+        check("MODULE_FRONT_TWO_SERVING" not in fr.stderr(), "MODULE_FRONT_TWO_SERVING never logged",
+              fr.stderr()[-400:])
+        check(all(s == 200 or code in ("MODULE_CONNECTION_LOST", "MODULE_UNAVAILABLE") for s, code in statuses),
+              f"every answer in the handover was 200, 502 or 503 MODULE_UNAVAILABLE ({sorted(statuses, key=str)})")
+    finally:
+        fr.stop()
+
+    print("-- 1l. the probe's Host: the default is localhost, never the listen address; a copy's name is refused")
+    c1, c2 = Stub("h1", {"localhost", "autoscoring"}).start(), Stub("h2", {"localhost", "autoscoring"}).start()
+    c1.health_ok = True
+    fr = FrontProc("host", [f"http://127.0.0.1:{c1.port}", f"http://127.0.0.1:{c2.port}"],
+                   ["--interval", "0.2", "--rise", "1"])
+    try:
+        check(fr.wait_state("SERVING", 5), "with the default --health-host the stub that checks Host is healthy",
+              (fr.st(), c1.health_hosts[-3:]))
+        check(c1.health_hosts and all(h == "localhost" for h in c1.health_hosts), f"the probe sent Host: localhost "
+              f"({sorted(set(c1.health_hosts))})")
+    finally:
+        fr.stop()
+    fr = FrontProc("hostcopy", [f"http://127.0.0.1:{c1.port}", f"http://127.0.0.1:{c2.port}"],
+                   ["--interval", "0.2", "--rise", "1"], health_host="autoscoring-a")
+    try:
+        time.sleep(1.5)
+        n0 = len(c1.user_requests())
+        s, doc, _, _ = http_call(fr.port, "GET", "/api/x")
+        check(fr.st().get("state") == "NONE" and s == 503 and len(c1.user_requests()) == n0,
+              f"a probe Host the module refuses (421) leaves it unhealthy: NONE, 503, nothing forwarded ({s})")
+    finally:
+        fr.stop()
+
+    print("-- 1m. over --max-connections: 503 MODULE_FRONT_BUSY")
+    fr = FrontProc("busy", [f"http://127.0.0.1:{c1.port}", f"http://127.0.0.1:{c2.port}"],
+                   ["--interval", "0.2", "--rise", "1", "--max-connections", "1"])
+    try:
+        fr.wait_state("SERVING", 5)
+        res = {}
+        t = threading.Thread(target=lambda: res.setdefault("first", http_call(fr.port, "GET", "/busy")[0]))
+        t.start()
+        wait_until(lambda: c1.user_requests("/busy"), 5)
+        s, doc, _, _ = http_call(fr.port, "GET", "/api/second")
+        t.join(10)
+        check(s == 503 and (doc or {}).get("code") == "MODULE_FRONT_BUSY" and res.get("first") == 200,
+              f"the second concurrent request is 503 MODULE_FRONT_BUSY, the first completes ({s}, {res})")
+        check(not c1.user_requests("/api/second"), "the refused request was not forwarded")
+    finally:
+        fr.stop()
+    print("-- 1n. a stopped front reads unhealthy")
+    check(subprocess.run([sys.executable, FRONT, "--probe-status", os.path.join(TMP, "absent.status")],
+                         capture_output=True).returncode == 1, "--probe-status of a missing file exits 1")
+    stale = os.path.join(TMP, "stale.status")
+    doc = read_json(fr.status) or {}
+    doc["updatedAtEpoch"] = time.time() - 600
+    json.dump(doc, open(stale, "w"))
+    check(subprocess.run([sys.executable, FRONT, "--probe-status", stale], capture_output=True).returncode == 1,
+          "--probe-status of a SERVING file not updated for 10 minutes exits 1")
+    for s in (a, b, c1, c2):
+        s.stop()
+
+
+# ===================================================================== the guard's standby mode (section 2)
+
+def guard_env(mode="standby", state=None, settle=None, **extra):
+    env = {k: v for k, v in os.environ.items() if not k.startswith("HELIX_SINGLE_WRITER")}
+    if mode is not None:
+        env["HELIX_SINGLE_WRITER_MODE"] = mode
+    if state is not None:
+        env["HELIX_SINGLE_WRITER_STATE"] = state
+    if settle is not None:
+        env["HELIX_SINGLE_WRITER_SETTLE_SECONDS"] = str(settle)
+    env.update(extra)
+    return env
+
+
+def guard_argv(store, script, wait=1.0):
+    return [sys.executable, GUARD, "--store", store, "--wait-seconds", str(wait), "--poll-seconds", "0.05", "--",
+            "/bin/sh", "-c", script]
+
+
+def section_guard():
+    print("== 2. the guard's standby mode (stack-free)")
+    store = os.path.join(TMP, "g-store")
+    sleeper = f"exec {sys.executable} -c 'import time; time.sleep(600)'"
+
+    print("-- 2a. the single mode writes no history and no state file")
+    st_single = os.path.join(TMP, "g-single.state")
+    p = subprocess.run(guard_argv(store, "true"), env=guard_env(mode=None, state=st_single), capture_output=True,
+                       text=True, timeout=20)
+    p2 = subprocess.run(guard_argv(store, "true"), env=guard_env(mode="single", state=st_single),
+                        capture_output=True, text=True, timeout=20)
+    p3 = subprocess.run(guard_argv(store, "true"), env=guard_env(mode="", state=st_single), capture_output=True,
+                        text=True, timeout=20)
+    check(p.returncode == 0 and p2.returncode == 0 and p3.returncode == 0, "absent, 'single' and empty all run the "
+          "command", (p.stderr, p2.stderr, p3.stderr))
+    check(not os.path.exists(os.path.join(store, ".helix-single-writer.history")) and not os.path.exists(st_single),
+          "no history file in the store and no state file")
+
+    print("-- 2b. configuration refusals: 78, the command never runs")
+    mk = os.path.join(TMP, "g-ran")
+    cases = [
+        (guard_env(mode="active"), "an unknown mode", "HELIX_SINGLE_WRITER_MODE"),
+        (guard_env(mode="Standby"), "a mode in another case", "HELIX_SINGLE_WRITER_MODE"),
+        (guard_env(state=os.path.join(TMP, "g-x.state"), settle="soon"), "a settle that is not a number",
+         "HELIX_SINGLE_WRITER_SETTLE_SECONDS"),
+        (guard_env(state=os.path.join(TMP, "g-x.state"), settle="121"), "a settle above 120 s",
+         "HELIX_SINGLE_WRITER_SETTLE_SECONDS"),
+        (guard_env(state=os.path.join(TMP, "g-x.state"), settle="-1"), "a negative settle",
+         "HELIX_SINGLE_WRITER_SETTLE_SECONDS"),
+        (guard_env(state=os.path.join(store, "copy.state")), "a state file inside the store",
+         "inside the store"),
+    ]
+    for env, why, needle in cases:
+        p = subprocess.run(guard_argv(store, f"touch {mk}"), env=env, capture_output=True, text=True, timeout=20)
+        check(p.returncode == 78 and "MODULE_GUARD_CONFIG_INVALID" in p.stderr and needle in p.stderr
+              and not os.path.exists(mk), f"{why}: exit 78 MODULE_GUARD_CONFIG_INVALID, not run (exit "
+              f"{p.returncode})", p.stderr)
+    live = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    shared = os.path.join(TMP, "g-shared.state")
+    open(shared, "w").write(f"ACTIVE {live.pid} 4\n")
+    p = subprocess.run(guard_argv(store, f"touch {mk}"), env=guard_env(state=shared), capture_output=True,
+                       text=True, timeout=20)
+    check(p.returncode == 78 and "another copy writes this state file" in p.stderr and not os.path.exists(mk)
+          and state_of(shared) == ["ACTIVE", str(live.pid), "4"],
+          f"a state file naming another LIVE process: 78, not run, the file untouched (exit {p.returncode})", p.stderr)
+    live.kill()
+    live.wait()
+    p = subprocess.run([sys.executable, GUARD, "--probe", "--store", store, "--", "true"], capture_output=True,
+                       text=True, timeout=20)
+    check(p.returncode == 78 and "MODULE_GUARD_CONFIG_INVALID" in p.stderr, "--probe with --store: 78")
+    p = subprocess.run([sys.executable, GUARD, "--", "true"], capture_output=True, text=True, timeout=20)
+    check(p.returncode == 2 and "--store" in p.stderr, f"--store is still required outside --probe (exit "
+          f"{p.returncode})")
+
+    print("-- 2c. a first start: epoch 1, takeover false, no settle; then a standby waits past 3x its wait")
+    stA, stB = os.path.join(TMP, "g-a.state"), os.path.join(TMP, "g-b.state")
+    open(stA, "w").write(f"ACTIVE {live.pid} 9\n")      # a stale ACTIVE from a dead pid
+    t0 = time.time()
+    A = spawn(guard_argv(store, sleeper), guard_env(state=stA, settle=3), log=os.path.join(TMP, "g-a.log"))
+    check(wait_until(lambda: state_of(stA) == ["ACTIVE", str(A.pid), "1"], 10), "A runs its command: state "
+          "ACTIVE <pid> 1", state_of(stA))
+    h = history(store)
+    check(len(h) == 1 and h[0]["epoch"] == 1 and h[0]["takeover"] is False and h[0]["pid"] == A.pid
+          and h[0]["previousPid"] is None and h[0]["settleSeconds"] == 0.0
+          and h[0]["contract"] == "helix.single-writer-history/1",
+          "history epoch 1, takeover false, A's pid, no previous holder, no settle", h)
+    check(time.time() - t0 < 2.5, f"a first start does not settle ({time.time() - t0:.2f} s < the 3 s settle)")
+    check(state_of(stA) == ["ACTIVE", str(A.pid), "1"], "the stale ACTIVE of a dead pid was overwritten",
+          state_of(stA))
+    check(open(os.path.join(store, ".helix-single-writer.lock")).read() == f"{A.pid}\n",
+          "the lock file still holds only 'pid\\n'")
+    mkB = os.path.join(TMP, "g-b-ran")
+    B = spawn(guard_argv(store, f"touch {mkB}; {sleeper}", wait=1.0), guard_env(state=stB, settle=1.5),
+              log=os.path.join(TMP, "g-b.log"))
+    check(wait_until(lambda: state_of(stB) == ["STANDBY", str(B.pid)], 5), "B writes STANDBY <pid> at start",
+          state_of(stB))
+    time.sleep(3.3)
+    check(B.poll() is None and not os.path.exists(mkB), "B still waits at 3x its 1 s --wait-seconds, command not "
+          "run")
+    blog = open(os.path.join(TMP, "g-b.log")).read()
+    check(blog.count("standing by on") == 1 and "MODULE_STORE_HELD" not in blog,
+          "B said once that it stands by, never MODULE_STORE_HELD", blog)
+    p = subprocess.run([sys.executable, GUARD, "--probe", "--state", stB, "--", "false"], capture_output=True,
+                       timeout=20)
+    check(p.returncode == 0, "--probe of a live standby exits 0 without running the health command")
+    p = subprocess.run([sys.executable, GUARD, "--probe", "--state", stA, "--", "sh", "-c", "exit 3"],
+                       capture_output=True, timeout=20)
+    check(p.returncode == 3, f"--probe of an active copy answers the health command's exit code ({p.returncode})")
+    garbled = os.path.join(TMP, "g-garbled.state")
+    open(garbled, "w").write("ACTIVE soon\n")
+    check(subprocess.run([sys.executable, GUARD, "--probe", "--state", garbled, "--", "true"],
+                         capture_output=True).returncode == 1, "--probe of a garbled state exits 1")
+    check(subprocess.run([sys.executable, GUARD, "--probe", "--state", os.path.join(TMP, "none.state"), "--", "true"],
+                         capture_output=True).returncode == 1, "--probe of a missing state exits 1")
+    deadst = os.path.join(TMP, "g-dead.state")
+    open(deadst, "w").write(f"STANDBY {live.pid}\n")
+    check(subprocess.run([sys.executable, GUARD, "--probe", "--state", deadst, "--", "true"],
+                         capture_output=True).returncode == 1, "--probe of a STANDBY whose pid is gone exits 1")
+
+    print("-- 2d. the rule still holds: a single copy on the same store exits 75 after its wait")
+    mkS = os.path.join(TMP, "g-s-ran")
+    p = subprocess.run(guard_argv(store, f"touch {mkS}", wait=1.0), env=guard_env(mode=None), capture_output=True,
+                       text=True, timeout=20)
+    check(p.returncode == 75 and "MODULE_STORE_HELD" in p.stderr and not os.path.exists(mkS),
+          f"exit 75 MODULE_STORE_HELD, not run (exit {p.returncode})", p.stderr)
+
+    print("-- 2e. SIGTERM ends a standby; its command never ran")
+    stC = os.path.join(TMP, "g-c.state")
+    mkC = os.path.join(TMP, "g-c-ran")
+    C = spawn(guard_argv(store, f"touch {mkC}"), guard_env(state=stC), log=os.path.join(TMP, "g-c.log"))
+    wait_until(lambda: (state_of(stC) or [""])[0] == "STANDBY", 5)
+    time.sleep(0.3)
+    C.send_signal(signal.SIGTERM)
+    rc = C.wait(timeout=10)
+    check(rc != 0 and not os.path.exists(mkC) and len(history(store)) == 1,
+          f"the standby ended (exit {rc}), command not run, history unchanged")
+
+    print("-- 2f. A dies: B takes over, epoch 2, takeover true, the settle honoured")
+    kill_group(A)
+    A.wait(timeout=10)
+    t_kill = time.time()
+    check(wait_until(lambda: os.path.exists(mkB), 10), "B ran its command")
+    h = history(store)
+    check(len(h) == 2 and h[1]["epoch"] == 2 and h[1]["takeover"] is True and h[1]["pid"] == B.pid
+          and h[1]["previousPid"] == A.pid and h[1]["waitedSeconds"] > 0 and h[1]["settleSeconds"] == 1.5,
+          "history epoch 2: B's pid, takeover true, previous holder A, waited > 0, settle 1.5", h[1:])
+    acq = datetime.fromisoformat(h[1]["acquiredAt"].replace("Z", "+00:00")).timestamp() if len(h) > 1 else 0
+    ran = os.stat(mkB).st_mtime if os.path.exists(mkB) else 0
+    check(ran >= acq + 1.5 - 0.05, f"the command ran at least the settle after acquiredAt ({ran - acq:.2f} s)")
+    check(acq >= t_kill - 0.05, "B acquired only after A was gone")
+    check(state_of(stB) == ["ACTIVE", str(B.pid), "2"], "B's state reads ACTIVE <pid> 2", state_of(stB))
+
+    print("-- 2g. a torn last history line is skipped and flagged")
+    with open(os.path.join(store, ".helix-single-writer.history"), "a") as fh:
+        fh.write('{"contract":"helix.single-writer-history/1","epoch":3,"acq')
+    stD = os.path.join(TMP, "g-d.state")
+    D = spawn(guard_argv(store, sleeper), guard_env(state=stD, settle=0), log=os.path.join(TMP, "g-d.log"))
+    wait_until(lambda: (state_of(stD) or [""])[0] == "STANDBY", 5)
+    kill_group(B)
+    B.wait(timeout=10)
+    check(wait_until(lambda: (state_of(stD) or [""])[0] == "ACTIVE", 10), "D takes over")
+    h = history(store)
+    good = [x for x in h if "_torn" not in x]
+    check(len(good) == 3 and good[-1]["epoch"] == 3 and good[-1].get("tornPrevious") is True
+          and good[-1]["settleSeconds"] == 0.0 and len(h) == 4,
+          "the torn line is skipped (epoch 3, not 4), the new line says tornPrevious and stands on its own line", h)
+    kill_group(D)
+    D.wait(timeout=10)
+
+    print("-- 2h. a lock error that is not contention exits 71 at once in standby too")
+    for code in (errno.ENOLCK, errno.EOPNOTSUPP, errno.EINVAL, errno.EIO):
+        name = errno.errorcode[code]
+        mk2 = os.path.join(TMP, f"g-ran-{name}")
+        t0 = time.time()
+        p = subprocess.run([sys.executable, "-c", PATCHED_LOCKF, str(code)] + guard_argv(
+            os.path.join(TMP, f"g-store-{name}"), f"touch {mk2}", wait=5)[1:],
+            env=guard_env(state=os.path.join(TMP, f"g-{name}.state")), capture_output=True, text=True, timeout=30)
+        took = time.time() - t0
+        check(p.returncode == 71 and "MODULE_STORE_LOCK_UNSUPPORTED" in p.stderr and f"errno {code}, {name}" in p.stderr
+              and "standing by" not in p.stderr and took < 2.0 and not os.path.exists(mk2),
+              f"{name}: exit 71 MODULE_STORE_LOCK_UNSUPPORTED at once, never stands by, never runs "
+              f"(exit {p.returncode}, {took:.2f} s)", p.stderr)
+
+
+# ===================================================================== the module drills (sections 3 to 6)
+
+class LockSampler(threading.Thread):
+    """Every 50 ms: how many POSIX WRITE locks /proc/locks holds on the lock file's inode, and by whom."""
+
+    def __init__(self, lock_path):
+        super().__init__(daemon=True)
+        self.lock_path = lock_path
+        self.max_writers = 0
+        self.samples = 0
+        self.holders = set()
+        self.stop_flag = False
+
+    def run(self):
+        while not self.stop_flag:
+            try:
+                ino = os.stat(self.lock_path).st_ino
+                n = 0
+                with open("/proc/locks") as fh:
+                    for ln in fh:
+                        f = ln.split()
+                        if len(f) >= 6 and "->" not in ln and f[1] == "POSIX" and f[3] == "WRITE" \
+                                and f[5].split(":")[-1] == str(ino):
+                            n += 1
+                            self.holders.add(int(f[4]))
+                self.max_writers = max(self.max_writers, n)
+                self.samples += 1
+            except OSError:
+                pass
+            time.sleep(0.05)
+
+
+def requirements_importable(req_file):
+    """The module's requirement lines, imported in this interpreter; returns the missing names."""
+    missing = []
+    try:
+        lines = open(req_file).read().splitlines()
+    except OSError:
+        return ["(requirements file unreadable)"]
+    for ln in lines:
+        ln = ln.split("#", 1)[0].strip()
+        if not ln or ln.startswith("-"):
+            continue
+        name = re.split(r"[<>=!~\[; ]", ln, 1)[0].replace("-", "_").lower()
+        try:
+            __import__(name)
+        except ImportError:
+            missing.append(name)
+    return missing
+
+
+def image_argv(dfile, store, extra_rewrites=()):
+    """The image's own CMD with exactly its head and --store rewritten (each asserted to occur exactly once)."""
+    _, _, cmd = L._module_cmd(L.Tree(ROOT), dfile)
+    ok = isinstance(cmd, list) and cmd[:2] == ["python", "/opt/helix/module_single_writer.py"]
+    ok = ok and cmd.count("/data") == 1 and cmd[cmd.index("--store") + 1] == "/data"
+    script_ok = True
+    out = [sys.executable, GUARD] + cmd[2:]
+    out[out.index("--store") + 1] = store
+    for old, new in extra_rewrites:
+        script_ok = script_ok and out[-1].count(old) == 1
+        out[-1] = out[-1].replace(old, new)
+    return out, ok and script_ok, cmd
+
+
+def dockerfile_env(dfile):
+    """The ENV lines of a module Dockerfile, as a dict."""
+    text = open(os.path.join(ROOT, "docker", dfile)).read().replace("\\\n", " ")
+    env = {}
+    for m in re.finditer(r"^ENV\s+(.+)$", text, re.M):
+        for k, v in re.findall(r'(\w+)=("[^"]*"|\S+)', m.group(1)):
+            env[k] = v.strip('"')
+    return env
+
+
+class Copy:
+    def __init__(self, label, argv, env, cwd, state):
+        self.label, self.state, self.log = label, state, os.path.join(TMP, f"{label}.log")
+        self.p = spawn(argv, env, cwd=cwd, log=self.log)
+        self.pid = self.p.pid
+
+    def st(self):
+        return state_of(self.state)
+
+    def logtext(self):
+        try:
+            return open(self.log, encoding="utf-8", errors="replace").read()
+        except OSError:
+            return ""
+
+
+def module_drill(name, dfile, cwd, path_dirs, base_env, per_copy_env, health_path, health_json, write, list_ids,
+                 count_rows, db_files, extra_rewrites=(), java=None, bind_check=None, seed_checks=None):
+    """Sections a to i of the drill on one module. Returns the copies for the caller's clean-up."""
+    store = os.path.join(TMP, f"{name}-store")
+    os.makedirs(store)
+    argv, rewrite_ok, cmd = image_argv(dfile, store, extra_rewrites)
+    check(rewrite_ok, f"{name}: the image's CMD is read through the lint and only its head, --store"
+          f"{' and the bind address' if extra_rewrites else ''} are rewritten, each exactly once")
+    bindir = os.path.join(TMP, f"{name}-bin")
+    os.makedirs(bindir)
+    os.symlink(sys.executable, os.path.join(bindir, "python"))
+    path = os.pathsep.join([bindir] if not path_dirs else path_dirs) + os.pathsep + os.environ.get("PATH", "")
+    ports = {}
+
+    def env_for(label):
+        port = free_port()
+        ports[label] = port
+        e = {k: v for k, v in os.environ.items() if not k.startswith("HELIX_SINGLE_WRITER")}
+        e.update(base_env)
+        e.update(per_copy_env(label, port, store))
+        e["PATH"] = path
+        e["HELIX_SINGLE_WRITER_MODE"] = "standby"
+        e["HELIX_SINGLE_WRITER_SETTLE_SECONDS"] = "2"
+        e["HELIX_SINGLE_WRITER_STATE"] = os.path.join(TMP, f"{name}-{label}.state")
+        return e
+
+    print(f"-- {name} a. A starts first, B stands by, the front selects A")
+    A = Copy(f"{name}-A", argv, env_for("A"), cwd, os.path.join(TMP, f"{name}-A.state"))
+    check(wait_until(lambda: (A.st() or [""])[0] == "ACTIVE", 30), f"{name}: A is ACTIVE", A.logtext()[-800:])
+    B = Copy(f"{name}-B", argv, env_for("B"), cwd, os.path.join(TMP, f"{name}-B.state"))
+    sampler = LockSampler(os.path.join(store, ".helix-single-writer.lock"))
+    sampler.start()
+    check(all(p not in RESERVED for p in ports.values()), f"{name}: every copy's port is outside the reserved ranges "
+          f"({sorted(ports.values())})")
+    fr = FrontProc(name, [f"http://127.0.0.1:{ports['A']}", f"http://127.0.0.1:{ports['B']}"],
+                   ["--interval", "0.5", "--rise", "2", "--fall", "2"], health_path=health_path,
+                   health_json=health_json, health_host="localhost")
+    check(fr.port not in RESERVED, f"{name}: the front's port {fr.port} is outside the reserved ranges")
+    check(fr.wait_state("SERVING", 240, f"http://127.0.0.1:{ports['A']}"), f"{name}: the front selects A",
+          (fr.st(), A.logtext()[-800:]))
+    h = history(store)
+    check(len(h) == 1 and h[0]["epoch"] == 1 and h[0]["takeover"] is False and h[0]["pid"] == A.pid,
+          f"{name}: history epoch 1, takeover false, A's pid", h)
+    check(B.st() == ["STANDBY", str(B.pid)], f"{name}: B is STANDBY", B.st())
+
+    def refused(port):
+        try:
+            socket.create_connection(("127.0.0.1", port), timeout=1).close()
+            return False
+        except OSError:
+            return True
+    check(refused(ports["B"]), f"{name}: B's port refuses connections (a standby does not listen)")
+    if bind_check:
+        bind_check(ports["A"])
+    if seed_checks:
+        seed_checks("before", A, B, store)
+    if java:
+        java("before", fr)
+
+    print(f"-- {name} b. twenty acknowledged writes through the front")
+    acked = []
+    for i in range(20):
+        s, ident = write(fr.port, f"b{i}")
+        if s == 200 and ident:
+            acked.append(ident)
+    check(len(acked) == 20, f"{name}: twenty writes acknowledged ({len(acked)})")
+    rows_before = count_rows(store)
+
+    print(f"-- {name} c. A's whole process group is killed mid-write")
+    answers = []
+    stop = threading.Event()
+
+    def writer():
+        i = 0
+        while not stop.is_set():
+            try:
+                s, ident = write(fr.port, f"c{i}")
+            except OSError as e:
+                s, ident = f"conn:{type(e).__name__}", None
+            answers.append((s, ident, time.time()))
+            i += 1
+            time.sleep(0.02)
+    wt = threading.Thread(target=writer, daemon=True)
+    wt.start()
+    wait_until(lambda: len(answers) >= 10, 30)
+    t_kill = time.time()
+    kill_group(A.p)
+    A.p.wait(timeout=20)
+    gone_at = wait_until(lambda: time.time() if group_gone(A.pid) else None, 10, 0.01)
+    check(gone_at is not None, f"{name}: A's process group is empty after the kill")
+    if java:
+        java("gap", fr)
+    first_ok = wait_until(lambda: next((t for s, _, t in answers if s == 200 and t > t_kill), None), 180, 0.1)
+    time.sleep(1.0)
+    stop.set()
+    wt.join(30)
+    bad = [s for s, _, _ in answers if not (s == 200 or s in (502, 503, 504) or str(s).startswith("conn:"))]
+    check(not bad, f"{name}: every answer was a 2xx or 502 / 503 / 504 / a connection error ({sorted(set(map(str, bad)))})")
+    acked_c = [ident for s, ident, _ in answers if s == 200 and ident]
+    acked += acked_c
+
+    print(f"-- {name} d. B takes over")
+    h = history(store)
+    check(len(h) == 2 and h[1]["epoch"] == 2 and h[1]["pid"] == B.pid and h[1]["takeover"] is True
+          and h[1]["waitedSeconds"] > 0 and h[1]["previousPid"] == A.pid and h[1]["settleSeconds"] == 2.0,
+          f"{name}: history epoch 2, B's pid, takeover, waited > 0, previous holder A, settle 2", h[1:])
+    acq = datetime.fromisoformat(h[1]["acquiredAt"].replace("Z", "+00:00")).timestamp() if len(h) > 1 else 0
+    check(gone_at is not None and gone_at <= acq + 0.05, f"{name}: A's group was gone before B's acquiredAt "
+          f"({(acq - (gone_at or 0)):.3f} s before)")
+    check(B.st() == ["ACTIVE", str(B.pid), "2"], f"{name}: B's state reads ACTIVE", B.st())
+    check(first_ok is not None and fr.st().get("selected") == f"http://127.0.0.1:{ports['B']}",
+          f"{name}: the first 2xx after the kill came through the front from B")
+    if first_ok:
+        print(f"  ..    observed: kill to first acknowledged write {first_ok - t_kill:.1f} s (an observation, "
+              "not a target)")
+        check(first_ok - t_kill < 120, f"{name}: bounded at 120 s")
+    if first_ok and acq:
+        check(first_ok >= acq + 2.0 - 0.05, f"{name}: no write was acknowledged before the settle ended")
+    check("MODULE_FRONT_TWO_SERVING" not in fr.stderr(), f"{name}: the front never logged MODULE_FRONT_TWO_SERVING")
+    if java:
+        java("after", fr)
+
+    print(f"-- {name} e. same address, same store")
+    ids = list_ids(fr.port)
+    missing = [i for i in acked if i not in ids]
+    check(ids is not None and not missing, f"{name}: through the same front port {fr.port} every acknowledged id "
+          f"is listed ({len(acked)} acknowledged, {len(missing)} missing)", missing[:5])
+    if seed_checks:
+        seed_checks("after", A, B, store)
+    extra = len(ids or []) - (rows_before - 20 + len(acked)) if ids is not None else None
+    print(f"  ..    observed: {len(acked_c)} acknowledged during the kill, {extra} extra (in flight at the kill)")
+    check(count_rows(store) == rows_before + len(acked_c) + (extra or 0),
+          f"{name}: the row count is the count before the kill plus the acknowledged and the extra ids")
+
+    print(f"-- {name} g. the rule still holds during HA")
+    C = Copy(f"{name}-C", argv, env_for("C"), cwd, os.path.join(TMP, f"{name}-C.state"))
+    check(wait_until(lambda: C.st() == ["STANDBY", str(C.pid)], 10), f"{name}: a third copy C stands by")
+    mk = os.path.join(TMP, f"{name}-single-ran")
+    p = subprocess.run(guard_argv(store, f"touch {mk}", wait=1.0), env=guard_env(mode=None), capture_output=True,
+                       text=True, timeout=30)
+    check(p.returncode == 75 and not os.path.exists(mk), f"{name}: a single copy on the store exits 75 "
+          f"(exit {p.returncode})", p.stderr)
+    fr2_backends = [f"http://127.0.0.1:{ports['B']}", f"http://127.0.0.1:{ports['C']}"]
+
+    print(f"-- {name} h. a hung active: deselected, and no takeover without the lock")
+    # The pair is now B (active) and C (standby): a front over exactly those two.
+    fr.stop()
+    fr = FrontProc(f"{name}-bc", fr2_backends, ["--interval", "0.5", "--rise", "2", "--fall", "2"],
+                   health_path=health_path, health_json=health_json, health_host="localhost")
+    check(fr.wait_state("SERVING", 30, fr2_backends[0]), f"{name}: the front over B and C selects B")
+    os.killpg(B.pid, signal.SIGSTOP)
+    try:
+        check(fr.wait_state("NONE", 30), f"{name}: B stopped (SIGSTOP) is deselected after `fall`", fr.st())
+        s, doc, _, _ = http_call(fr.port, "GET", health_path)
+        check(s == 503 and (doc or {}).get("code") == "MODULE_UNAVAILABLE", f"{name}: the front answers 503 "
+              f"MODULE_UNAVAILABLE ({s})")
+        if java:
+            java("hung", fr)
+        time.sleep(3)
+        check(C.st() == ["STANDBY", str(C.pid)] and len(history(store)) == 2,
+              f"{name}: C stays STANDBY and the history is unchanged (the hung active still holds the lock)")
+    finally:
+        os.killpg(B.pid, signal.SIGCONT)
+    check(fr.wait_state("SERVING", 30, fr2_backends[0]), f"{name}: SIGCONT: the front serves B again")
+    if java:
+        java("resumed", fr)
+    ids = list_ids(fr.port)
+    check(ids is not None and all(i in ids for i in acked), f"{name}: nothing acknowledged was lost")
+
+    print(f"-- {name} i. a graceful handover: SIGTERM to B")
+    os.kill(B.pid, signal.SIGTERM)
+    try:
+        B.p.wait(timeout=60)
+    except subprocess.TimeoutExpired:
+        pass
+    check(B.p.poll() is not None, f"{name}: B exited on SIGTERM ({B.p.poll()})")
+    check(wait_until(lambda: (C.st() or [""])[0] == "ACTIVE", 60), f"{name}: C takes over")
+    h = history(store)
+    check(len(h) == 3 and h[2]["epoch"] == 3 and h[2]["pid"] == C.pid and h[2]["takeover"] is True,
+          f"{name}: history epoch 3, C's pid, takeover", h[2:])
+    check(fr.wait_state("SERVING", 120, fr2_backends[1]), f"{name}: the front serves C", fr.st())
+    s, ident = write(fr.port, "i0")
+    check(s == 200 and ident, f"{name}: a write through the front is acknowledged by C ({s})")
+    if ident:
+        acked.append(ident)
+    ids = list_ids(fr.port)
+    check(ids is not None and all(i in ids for i in acked), f"{name}: every acknowledged write is still present")
+    check("MODULE_FRONT_TWO_SERVING" not in fr.stderr(), f"{name}: no MODULE_FRONT_TWO_SERVING in the handover")
+
+    print(f"-- {name} f. no double writer, and the store is intact")
+    fr.stop()
+    for c in (A, B, C):
+        kill_group(c.p)
+        try:
+            c.p.wait(timeout=20)
+        except subprocess.TimeoutExpired:
+            pass
+    sampler.stop_flag = True
+    sampler.join(5)
+    check(sampler.samples > 100 and sampler.max_writers == 1 and {A.pid, B.pid, C.pid} >= sampler.holders
+          and len(sampler.holders) == 3, f"{name}: at most ONE POSIX write lock on the lock file at every one of "
+          f"{sampler.samples} samples, held in turn by A, B and C ({sampler.max_writers}, {sorted(sampler.holders)})")
+    for dbf in db_files(store):
+        con = sqlite3.connect(f"file:{dbf}?mode=ro", uri=True)
+        try:
+            ic = con.execute("PRAGMA integrity_check").fetchone()[0]
+        finally:
+            con.close()
+        check(ic == "ok", f"{name}: PRAGMA integrity_check of {os.path.basename(dbf)} is ok ({ic})")
+    return acked
+
+
+def autoscoring_drill(java_hook):
+    print("== 3. Auto-scoring: active / passive on one store, the image's own CMD")
+    cwd = os.path.join(ROOT, "modules", "autoscoring")
+    missing = requirements_importable(os.path.join(cwd, "requirements.txt"))
+    check(not missing, f"Auto-scoring's requirements import in {sys.executable} (none missing)", missing)
+    base = dockerfile_env("Dockerfile.autoscoring")
+    check(base.get("AUTOSCORING_LLM") == "fixture" and base.get("CPS_EMBEDDED") == "1",
+          "the image's ENV is read from docker/Dockerfile.autoscoring", base)
+
+    def per_copy(label, port, store):
+        return {"AUTOSCORING_HOST": "127.0.0.1", "AUTOSCORING_PORT": str(port),
+                "AUTOSCORING_DB": os.path.join(store, "workbench.db"),
+                "AUTOSCORING_LOG": os.path.join(TMP, f"autoscoring-{label}.module.log")}
+    hdrs = {"X-Actor": "drill.failover", "X-CPS-Roles": "analyst"}
+
+    def write(port, tag):
+        s, doc, _, _ = http_call(port, "POST", "/api/cases",
+                                 {"borrower_name": f"Failover drill borrower {tag}", "model_code": "CORP_V1",
+                                  "assessment_date": "2026-04-30"}, hdrs, timeout=60)
+        return s, ((doc or {}).get("case") or {}).get("id") if s == 200 else None
+
+    def list_ids(port):
+        s, doc, _, _ = http_call(port, "GET", "/api/cases", headers=hdrs, timeout=60)
+        return [c["id"] for c in (doc or {}).get("cases", [])] if s == 200 else None
+
+    def count_rows(store):
+        con = sqlite3.connect(f"file:{os.path.join(store, 'workbench.db')}?mode=ro", uri=True)
+        try:
+            return con.execute("SELECT COUNT(*) FROM rating_case").fetchone()[0]
+        finally:
+            con.close()
+
+    def seed_checks(phase, A, B, store):
+        mlog = lambda lab: open(os.path.join(TMP, f"autoscoring-{lab}.module.log"), errors="replace").read() \
+            if os.path.exists(os.path.join(TMP, f"autoscoring-{lab}.module.log")) else ""
+        if phase == "before":
+            check("seeded case" in mlog("A"), "Auto-scoring: A seeded the empty store (its log says 'seeded case')")
+            try:
+                cl = open(f"/proc/{A.pid}/cmdline", "rb").read().split(b"\0")
+            except OSError:
+                cl = []
+            check(b"--seed" in cl and b"--cps-embedded" in cl, "Auto-scoring: A's command line carries --seed and "
+                  "--cps-embedded (the image's CMD ran)")
+        else:
+            try:
+                cl = open(f"/proc/{B.pid}/cmdline", "rb").read().split(b"\0")
+            except OSError:
+                cl = []
+            check(cl and b"--seed" not in cl and b"--cps-embedded" in cl,
+                  "Auto-scoring: B's command line carries no --seed (it found A's database)", cl)
+            check("seeded case" not in mlog("B"), "Auto-scoring: B's log has no 'seeded case' line")
+
+    return module_drill("autoscoring", "Dockerfile.autoscoring", cwd, None, base, per_copy, "/api/health",
+                        ("status=ok",), write, list_ids, count_rows,
+                        lambda store: [os.path.join(store, "workbench.db")], java=java_hook, seed_checks=seed_checks)
+
+
+class JavaProbe:
+    """Section 4: a private config-service and risk-service whose AUTOSCORING_SERVICE_URL is the front."""
+
+    def __init__(self):
+        self.stack = None
+        self.error = None
+        self.front_port = None
+        self.seen = {}
+
+    def boot(self, front_port):
+        from _ai_safety_harness import Stack  # noqa: E402 - wrapped, never edited
+        url = f"http://127.0.0.1:{front_port}"
+        env = {"AUTOSCORING_SERVICE_URL": url}
+        self.stack = Stack(["risk"], {}, "module-failover", per_service_env={"config": env, "risk": env})
+        self.stack.start()
+
+    def status(self):
+        s, doc, _, _ = http_call(self.stack.ports["risk"], "GET", "/api/risk/autoscoring/status", timeout=30)
+        return s, doc or {}
+
+    def __call__(self, phase, fr):
+        if self.stack is None:
+            return
+        if phase in ("before", "after", "resumed"):
+            ok = wait_until(lambda: self.status()[1].get("primaryPath") == "AUTOSCORING", 30, 0.5)
+            s, doc = self.status()
+            check(ok and s == 200 and doc.get("available") is True and doc.get("module") == "autoscoring",
+                  f"Java: risk reads Auto-scoring through the front as AUTOSCORING, available ({phase})", doc)
+        elif phase == "gap":
+            def in_gap():
+                if fr.st().get("state") != "NONE":
+                    return None
+                s, doc = self.status()
+                return (s, doc) if doc.get("primaryPath") == "BUILT_IN_FALLBACK" else None
+            got = wait_until(in_gap, 20, 0.1)
+            if got:
+                self.seen["gap"] = got
+        elif phase == "hung":
+            s, doc = wait_until(lambda: (lambda r: r if r[1].get("primaryPath") == "BUILT_IN_FALLBACK" else None)(
+                self.status()), 30, 0.5) or self.status()
+            check(s == 200 and doc.get("primaryPath") == "BUILT_IN_FALLBACK" and doc.get("available") is False
+                  and str(doc.get("message", "")).startswith("Auto-scoring is not reachable."),
+                  "Java: while the front serves no copy, risk answers 200 BUILT_IN_FALLBACK, available false, "
+                  "'Auto-scoring is not reachable.' (never a 5xx)", (s, doc))
+            if "gap" in self.seen:
+                print("  ..    observed: the fallback was also read inside the kill's own gap")
+            else:
+                print("  ..    observed: the takeover closed the kill's gap before a poll landed in it; the hung "
+                      "active held the gap open instead")
+
+    def stop(self):
+        if self.stack:
+            self.stack.stop()
+
+
+def section_static_single():
+    print("== 5. AWS, Kubernetes and the images stay single")
+    hits = []
+    for rel in ["docker/Dockerfile.autoscoring", "docker/Dockerfile.finextract", "docker/Dockerfile.aicam"]:
+        if "HELIX_SINGLE_WRITER_MODE" in open(os.path.join(ROOT, rel)).read():
+            hits.append(rel)
+    for top in ("deploy/aws", "deploy/k8s"):
+        d = os.path.join(ROOT, top)
+        if not os.path.isdir(d):
+            print(f"  ..    {top} is not in this tree (stated, not a failure)")
+            continue
+        for dp, _, files in os.walk(d):
+            for fn in files:
+                try:
+                    if "HELIX_SINGLE_WRITER_MODE" in open(os.path.join(dp, fn), errors="replace").read():
+                        hits.append(os.path.relpath(os.path.join(dp, fn), ROOT))
+                except OSError:
+                    pass
+    check(not hits, "no module Dockerfile and no file under deploy/aws or deploy/k8s names HELIX_SINGLE_WRITER_MODE",
+          hits)
+    golden = read_json(CMD_GOLDEN) or {}
+    t = L.Tree(ROOT)
+    for k, dfile in L.MODULE_DOCKERFILES.items():
+        probs = L.guard_problems(t, dfile)
+        _, _, cmd = L._module_cmd(t, dfile)
+        check(not probs and cmd and cmd[7:] == (golden.get("commands") or {}).get(dfile),
+              f"{k}: the CMD starts under the guard and equals the F5 golden", probs)
+
+
+# ===================================================================== FinExtract (section 6, Tier 2)
+
+def finextract_drill():
+    print("== 6. FinExtract: the same takeover on its image's CMD, loopback only")
+    cwd = os.path.join(ROOT, "modules", "finextract")
+    venv_bin = os.path.join(cwd, ".venv", "bin")
+    if not check(os.path.exists(os.path.join(venv_bin, "python")),
+                 "FinExtract's virtual environment exists (modules/finextract/cps-run.sh start builds it)"):
+        return
+    base = dockerfile_env("Dockerfile.finextract")
+    check(base.get("HF_HUB_OFFLINE") == "1" and base.get("TRANSFORMERS_OFFLINE") == "1",
+          "the image's ENV keeps the model hubs offline", base)
+
+    def per_copy(label, port, store):
+        return {"CPS_FINEXTRACT_PORT": str(port), "FINEX_DATABASE_URL": f"sqlite:///{store}/finextract.db",
+                "FINEX_OBJECT_STORE_ROOT": os.path.join(store, "object_store"), "CPS_EMBEDDED": "1"}
+
+    def bind_check(port):
+        hexport = f"{port:04X}"
+        rows = []
+        for f in ("/proc/net/tcp", "/proc/net/tcp6"):
+            try:
+                for ln in open(f).read().splitlines()[1:]:
+                    p = ln.split()
+                    if p[1].endswith(":" + hexport) and p[3] == "0A":
+                        rows.append(p[1])
+            except OSError:
+                pass
+        check(rows and all(r.startswith("0100007F:") for r in rows),
+              f"FinExtract: the copy listens on 127.0.0.1 only ({rows})")
+
+    hdrs = {"X-Actor": "drill.failover"}
+
+    def write(port, tag):
+        return finextract_write(port, tag, hdrs)
+
+    def list_ids(port):
+        return finextract_list(port, hdrs)
+
+    def count_rows(store):
+        return finextract_count(store)
+
+    return module_drill("finextract", "Dockerfile.finextract", cwd, [venv_bin], base, per_copy, "/health",
+                        ("module=finextract",), write, list_ids, count_rows,
+                        lambda store: [os.path.join(store, "finextract.db")],
+                        extra_rewrites=(("--host 0.0.0.0", "--host 127.0.0.1"),), bind_check=bind_check)
+
+
+# FinExtract's cheapest write, as e2e_finextract_adoption makes it (filled in below).
+FINEX = {}
+
+
+def finextract_write(port, tag, hdrs):
+    raise NotImplementedError
+
+
+def finextract_list(port, hdrs):
+    raise NotImplementedError
+
+
+def finextract_count(store):
+    raise NotImplementedError
+
+
+# ===================================================================== the compose override (section 7, Tier 2)
+
+def section_compose():
+    print("== 7. the compose override docker-compose.module-ha.yml (static)")
+    raise NotImplementedError
+
+
+# ===================================================================== main
+
+def main():
+    if not sys.platform.startswith("linux") or not os.path.exists("/proc/locks"):
+        print("RESULT: not run: the drill needs Linux (/proc/locks, process groups)")
+        return 2
+    java = JavaProbe()
+    try:
+        section_front()
+        section_guard()
+        section_static_single()
+        # Section 4 boots while the Auto-scoring copies come up; it needs the front's port, which the drill
+        # knows only once the front starts, so the hook boots the stack on its first call.
+        hook_state = {"booted": False}
+
+        def hook(phase, fr):
+            if phase == "before" and not hook_state["booted"]:
+                hook_state["booted"] = True
+                print("== 4. the Java client through the unchanged address (private config + risk)")
+                try:
+                    java.boot(fr.port)
+                except Exception as e:  # noqa: BLE001
+                    check(False, "the private config-service and risk-service boot", e)
+                    java.stack = None
+                    return
+            java(phase, fr)
+        autoscoring_drill(hook)
+        if os.environ.get("DRILL_TIER2"):
+            finextract_drill()
+            section_compose()
+    finally:
+        java.stop()
+        for p in GROUPS:
+            kill_group(p)
+        for p in GROUPS:
+            try:
+                p.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                pass
+        alive = [p.pid for p in GROUPS if not group_gone(p.pid)]
+        check(not alive, f"clean-up: every process group the drill started is gone ({len(GROUPS)} started)", alive)
+        shutil.rmtree(TMP, ignore_errors=True)
+    print(f"\nRESULT: {passed} passed, {failed} failed")
+    return 0 if failed == 0 else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
