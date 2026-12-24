@@ -17,7 +17,7 @@ import { useState } from "react";
 import { externalData, fmt } from "../api";
 import { useApp } from "../app-context";
 import {
-  Button, Card, DataTable, DatePicker, DeterministicBadge, EmptyState, Field, GateButton, HumanBadge, KeyValue, NavLink,
+  Button, Card, DataTable, DatePicker, DeterministicBadge, EmptyState, Field, Fold, GateButton, HumanBadge, KeyValue, NavLink,
   Notice, PageHeader, RefusalNotice, Stat, StatGrid, StatusChip, Tabs, useAction, useAsync, type Col,
 } from "../ui";
 
@@ -39,6 +39,8 @@ function RegistryTab() {
     { key: "providerCode", header: "Provider", render: (p) => <span className="stack"><span className="ref">{p.providerCode}</span>
       <span className="muted small">{p.providerName}</span></span> },
     { key: "domainLabel", header: "Data" },
+    { key: "wireMapping", header: "Wire mapping", render: (p) => p.wireMapping
+      ? <span className="mono small">{p.wireMapping}</span> : <span className="muted small">Canonical contract</span> },
     { key: "approved", header: "Approved", render: (p) => <StatusChip status={p.approved ? "APPROVED" : "PENDING"}
       label={p.approved ? "APPROVED" : "NOT APPROVED"} /> },
     { key: "egress", header: "Host on DATA egress", render: (p) => p.egress?.allowed == null
@@ -67,8 +69,37 @@ function RegistryTab() {
         <DataTable id="xdata-providers" rows={providers.data ?? []} loading={providers.loading} error={providers.error}
           rowKey={(p: any) => p.providerCode} columns={cols} initialPageSize={20}
           empty={<EmptyState title="No provider is registered" sub="Add the bank's licensed providers in Master Data." />} />
+        <Fold label="Wire mappings (read-only)">
+          <WireMappings />
+        </Fold>
       </div>
     </Card>
+  );
+}
+
+/** U3 lane e: the closed wire-mapping catalogue a provider record may select (docs/INTEGRATIONS.md §2d-W). */
+function WireMappings() {
+  const wires = useAsync<any[]>(() => externalData.wireMappings(), []);
+  const cols: Col<any>[] = [
+    { key: "code", header: "Code", render: (w) => <span className="mono small">{w.code}</span> },
+    { key: "domain", header: "Data" },
+    { key: "synthetic", header: "Kind", render: (w) => w.synthetic
+      ? <span className="stack"><StatusChip status="PENDING" label="SYNTHETIC" />
+        <span className="muted small">Synthetic reference shapes — not a licensed provider</span></span>
+      : <span className="small">Provider adapter</span> },
+    { key: "adapterVersion", header: "Adapter version", align: "right" },
+    { key: "wireVersion", header: "Wire version" },
+    { key: "sends", header: "Sends", render: (w) => (w.sends ?? []).join(", ") },
+    { key: "requiresOneOf", header: "Needs one of", render: (w) => (w.requiresOneOf ?? []).join(", ") },
+  ];
+  return (
+    <div className="stack">
+      <Notice kind="info">A wire mapping is code in the release. A provider record names one in its <span className="mono">wireMapping</span> field;
+        with none, the provider speaks the canonical contract.</Notice>
+      <DataTable id="xdata-wire-mappings" rows={wires.data ?? []} loading={wires.loading} error={wires.error}
+        rowKey={(w: any) => w.code} columns={cols} minimal
+        empty={<EmptyState title="This release ships no wire mapping" sub="Every provider speaks the canonical contract." />} />
+    </div>
   );
 }
 
