@@ -115,6 +115,9 @@ public class DoaRouter {
         for (String k : com.helix.common.policy.DealSelector.keys()) {
             if (level.containsKey(k)) out.put(k, level.get(k));
         }
+        for (String k : com.helix.common.policy.DealSelector.orgKeys()) {   // U2a: after the existing keys
+            if (level.containsKey(k)) out.put(k, level.get(k));
+        }
         return out;
     }
 
@@ -234,6 +237,20 @@ public class DoaRouter {
         return false;
     }
 
+    /**
+     * U2a: whether the pack declares a level scoped by org unit ({@code orgUnits} / {@code orgLevels}); a caller reads
+     * the deal's placement only then, so a pack with none makes no org read and meets no org outage.
+     */
+    @SuppressWarnings("unchecked")
+    public static boolean hasOrgScopedLevels(RulePackDto doaPack) {
+        Object raw = doaPack == null || doaPack.payload() == null ? null : doaPack.payload().get("levels");
+        if (!(raw instanceof List<?> l)) return false;
+        for (Object o : l) {
+            if (o instanceof Map<?, ?> m && com.helix.common.policy.DealSelector.declaresOrg((Map<String, Object>) m)) return true;
+        }
+        return false;
+    }
+
     /** Whether a level is considered for this deal: unscoped always; scoped only when its dimensions match. */
     static boolean applies(Map<String, Object> level, com.helix.common.policy.DealSelector.Facts facts) {
         if (!com.helix.common.policy.DealSelector.declaresAny(level)) return true;
@@ -245,6 +262,9 @@ public class DoaRouter {
         if (!com.helix.common.policy.DealSelector.declaresAny(level)) return "";
         StringBuilder b = new StringBuilder(" [scoped level");
         for (String k : com.helix.common.policy.DealSelector.keys()) {
+            if (level.containsKey(k)) b.append("; ").append(k).append(" ").append(scopeValue(level.get(k)));
+        }
+        for (String k : com.helix.common.policy.DealSelector.orgKeys()) {   // U2a: after the existing keys
             if (level.containsKey(k)) b.append("; ").append(k).append(" ").append(scopeValue(level.get(k)));
         }
         return b.append("]").toString();

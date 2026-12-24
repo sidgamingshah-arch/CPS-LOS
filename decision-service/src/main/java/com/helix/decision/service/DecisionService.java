@@ -512,7 +512,7 @@ public class DecisionService {
 
         // Theme K: the deal's configuration dimensions, for a DOA_MATRIX level scoped by segment / facility type /
         // scheme / sector / amount band (a pack with no scoped level routes exactly as before).
-        com.helix.common.policy.DealSelector.Facts dealFacts = dealFacts(inputs, exposure);
+        com.helix.common.policy.DealSelector.Facts dealFacts = orgPlacement.place(dealFacts(inputs, exposure), reference, doaPack, exposure.basis());
         shariaGate(reference, risk, exposure, dealFacts);
 
         // H.1: origination's eligibility verdict, read strictly (502 on an outage). No applicable policy
@@ -819,7 +819,7 @@ public class DecisionService {
             return out;
         }
         // The preview resolves the tier on the same deal facts the route uses (scoped DOA levels, Theme K).
-        com.helix.common.policy.DealSelector.Facts previewFacts = dealFacts(inputs, exposure);
+        com.helix.common.policy.DealSelector.Facts previewFacts = orgPlacement.place(dealFacts(inputs, exposure), reference, doaPack, out);
         DoaRouter.Resolution resolution = router.resolve(exposure.amount(), risk.rating().finalGrade(),
                 !deviationsOf(risk).isEmpty(), doaPack, previewFacts);
         DoaRouter.Routing routed = resolution.routing();
@@ -2184,6 +2184,7 @@ public class DecisionService {
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private ShariaReviewService shariaReviews;
+    @org.springframework.beans.factory.annotation.Autowired(required = false) private DoaOrgPlacement orgPlacement;
 
     /**
      * Theme T: the Sharia gate, inside {@link #readRoute} so it stops every route (automated, human, an H.4 override /

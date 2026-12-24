@@ -57,6 +57,7 @@ public class FacilityAmendmentService {
     private final DisbursementRepository disbursements;
     private final DoaRouter doaRouter;
     private final UpstreamClient upstream;
+    @org.springframework.beans.factory.annotation.Autowired private DoaOrgPlacement orgPlacement;
     private final LimitClient limits;
     private final ActorDirectory roles;
     private final AuditService audit;
@@ -234,6 +235,11 @@ public class FacilityAmendmentService {
             amendFacts = com.helix.common.policy.DealSelector.Facts.of(in.jurisdiction(), in.segment(), types,
                     in.scheme(), in.sector(), routedExposure, mc.currency());
         }
+        // U2a: a level scoped by org unit matches on the deal's placement (its application's branch), read strictly
+        // only when the matrix declares one, so an amount increase never routes below the org-scoped level it met.
+        com.helix.common.org.OrgPlacement amendOrg = amendFacts == null ? null
+                : orgPlacement.placementIfDeclared(applicationReference, doaPack);
+        if (amendOrg != null) amendFacts = amendFacts.withOrg(amendOrg);
         // A scoped level may only RAISE the authority (DoaRouter.resolve): lifted to the unscoped ladder's when lower.
         DoaRouter.Resolution resolution = doaRouter.resolve(routedExposure, grade, false, doaPack, amendFacts);
         DoaRouter.Routing base = resolution.routing();
@@ -300,6 +306,7 @@ public class FacilityAmendmentService {
         detail.put("exposureNormsBreached", normsBreached);
         if (normsRecord != null) detail.put("exposureNormEscalation", normsRecord.get("escalation"));
         if (resolution.scopedLevel() != null) detail.put("scopedDoaLevel", resolution.scopedLevel());
+        if (amendOrg != null) detail.put("orgPlacement", amendOrg.toMap());
         audit.human(actor, "FACILITY_AMENDMENT_PROPOSED", "FacilityAmendment", String.valueOf(saved.getId()),
                 "%s on %s: amount %.2f -> %s, tenor %d -> %s; routed to %s on %.2f %s (post-amendment deal total)%s"
                         .formatted(

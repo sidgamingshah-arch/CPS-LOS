@@ -62,6 +62,14 @@ import java.util.Set;
 @Component
 public class DoaMatrixValidator {
 
+    /**
+     * U2a: the org masters, read in-process for an org-scoped level ({@code orgUnits} / {@code orgLevels}). Through an
+     * {@link org.springframework.beans.factory.ObjectProvider} so no bean cycle forms; absent (a unit test's
+     * {@code new DoaMatrixValidator()}), an org-scoped level is refused as uncheckable.
+     */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private org.springframework.beans.factory.ObjectProvider<OrgStructureValidator> orgStructure;
+
     public static final String TYPE = "DOA_MATRIX";
 
     /** decision-service {@code Authorities.GRADES}. */
@@ -147,6 +155,7 @@ public class DoaMatrixValidator {
                 // own — the ladder rules below (open-ended top, strictly increasing bands and authorities) are the
                 // unscoped ladder's, which every deal outside a scope still routes on.
                 out.addAll(scopedLevelProblems(tier, asMap));
+                if (com.helix.common.policy.DealSelector.declaresOrg(asMap)) out.addAll(orgUnitProblems(tier, asMap));
                 if (i == n - 1) {
                     out.add(tier + ": the top tier must be an unscoped tier (a scoped level can only precede the ladder)");
                 }
@@ -263,7 +272,8 @@ public class DoaMatrixValidator {
 
     /** The checks a scoped DOA level must pass on its own (Theme K). */
     private static List<String> scopedLevelProblems(String tier, Map<String, Object> level) {
-        List<String> out = new java.util.ArrayList<>(com.helix.common.policy.DealSelector.problems(level, tier));
+        // U2a: routing reads the deal's placement for a level naming an org key, so this path opts in (shape checked).
+        List<String> out = new java.util.ArrayList<>(com.helix.common.policy.DealSelector.problems(level, tier, true));
         Object rawAuth = level.get("authority");
         String authority = rawAuth == null ? null : String.valueOf(rawAuth).trim().toUpperCase(Locale.ROOT);
         String label = tier + " (scoped, " + (authority == null ? "no authority" : authority) + ")";
@@ -289,6 +299,57 @@ public class DoaMatrixValidator {
         }
         if ((committeeClass || committee) && (quorum == null || quorum < MIN_COMMITTEE_QUORUM)) {
             out.add(label + ": a committee must declare an integer quorum >= " + MIN_COMMITTEE_QUORUM);
+        }
+        return out;
+    }
+
+    /**
+     * U2a: every unit an org-scoped level names is an ACTIVE {@code ORG_UNIT} whose payload is switched on, and, with
+     * {@code orgLevels}, every named level is a level of the ACTIVE {@code ORG_STRUCTURE/DEFAULT} and every named unit
+     * is at one of them. Read in-process at each of the validator's four sites (dry run, draft, sign-off, readiness), so
+     * a unit retired between draft and sign-off refuses the sign-off. A malformed code is left to the shape check.
+     */
+    private List<String> orgUnitProblems(String tier, Map<String, Object> level) {
+        List<String> out = new ArrayList<>();
+        OrgStructureValidator org = orgStructure == null ? null : orgStructure.getIfAvailable();
+        String label = tier + " (scoped by org unit)";
+        if (org == null) {
+            out.add(label + ": the org masters cannot be read here, so the units it names cannot be checked");
+            return out;
+        }
+        Map<String, Map<String, Object>> units = org.activeUnits();
+        List<String> levelCodes = org.activeLevels().stream().map(com.helix.common.org.OrgStructurePolicy.Level::code)
+                .toList();
+        List<String> named = orgList(level, "orgUnits", "orgUnit");
+        List<String> namedLevels = orgList(level, "orgLevels", "orgLevel");
+        for (String l : namedLevels) {
+            if (!com.helix.common.org.OrgStructurePolicy.LEVEL_CODE.matcher(l).matches()) continue;
+            if (!levelCodes.contains(l)) {
+                out.add(label + ": orgLevels names " + l + ", which is not a level of the ACTIVE ORG_STRUCTURE/"
+                        + com.helix.common.org.OrgStructurePolicy.STRUCTURE_KEY + " (" + HumanText.list(levelCodes) + ")");
+            }
+        }
+        for (String u : named) {
+            if (!com.helix.common.org.OrgStructurePolicy.UNIT_CODE.matcher(u).matches()) continue;
+            Map<String, Object> rec = units.get(u);
+            if (rec == null) {
+                out.add(label + ": orgUnits names " + u + ", which is not an org unit (no ACTIVE ORG_UNIT record holds it)");
+            } else if (!com.helix.common.org.OrgStructurePolicy.unitActive(rec)) {
+                out.add(label + ": orgUnits names " + u + ", which is retired (active is false)");
+            } else if (!namedLevels.isEmpty() && !namedLevels.contains(String.valueOf(rec.get("level")))) {
+                out.add(label + ": orgUnits names " + u + " at level " + rec.get("level") + ", which is not one of"
+                        + " the orgLevels it names (" + HumanText.list(namedLevels) + ")");
+            }
+        }
+        return out;
+    }
+
+    private static List<String> orgList(Map<String, Object> level, String... keys) {
+        List<String> out = new ArrayList<>();
+        for (String k : keys) {
+            Object v = level.get(k);
+            if (v instanceof String s) out.add(s.trim());
+            else if (v instanceof List<?> l) for (Object o : l) if (o instanceof String s) out.add(s.trim());
         }
         return out;
     }
