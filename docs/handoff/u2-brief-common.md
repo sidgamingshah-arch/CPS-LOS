@@ -6,7 +6,9 @@ You are one of four lanes of week U2 of the RFP alignment plan for Helix (this r
 - the charges schedule (lane e);
 - committee meetings (lane f).
 
-Lanes a (DoA, committee and pool by org unit; it needs U1 lane f) and d (the IN-RBI pack review through the overlay tool; it needs U1 lane a) start AFTER U1 is integrated. They get their own briefs then, and this brief is revised for them. The plan's Q13 follow-up (an optional `reasonCode` on the task door's send-back) is in none of the four lanes of this run; no lane here builds it.
+Lanes a (DoA, committee and pool by org unit; it needs U1 lane f) and d (the IN-RBI pack review through the overlay tool; it needs U1 lane a) start AFTER U1 is integrated. They get their own briefs then, and this brief is revised for them.
+
+**Revision 2 (lanes a and d).** This brief is now revised for lanes a and d; the section "Revision 2: lanes a and d" just before "Your lane" is binding for them and wins over the text above where they differ. For lanes a and d, the paragraph below ("The U1 lanes' code is not on your cut") does NOT apply: U1 IS on their cut. The plan's Q13 follow-up (an optional `reasonCode` on the task door's send-back) is in none of the four lanes of this run; no lane here builds it.
 
 **The U1 lanes' code is not on your cut.** U1 runs on branches `claude/ubi-u1-{a..f}-*`, cut from `3633ce64`. Never depend on its code, its suites or its scripts, never merge a U1 branch and never cherry-pick from one. Some U1 work is not on your cut: `check_client_content.py`, `check_masters_catalogue.py`, `e2e_base_posture`, `run_regression.py --list`, `config/base-posture/`, `ORG_UNIT` and the `MasterController` / `Masters.tsx` entries of the U1 lanes. If U1 work would change yours, write the follow-up in your handoff §7; the integrator reconciles after U1 merges.
 
@@ -249,15 +251,49 @@ Push it. Confirm with `git status -sb` that you are ON your branch, not detached
 5. **Last commits.** The handoffs' §9 text: the CLAUDE.md bullets, the HA-DR rows and the `requireGlobal` lines, each with its suite case.
 6. **One PR to `main`** with all six U2 lanes, merged only on the owner's OK ("The week merges as ONE pull request"). After the merge, `product/base` is fast-forwarded to `main`, and every client branch merges it forward with `--no-ff` and runs its CI in client mode.
 
+## Revision 2: lanes a and d (binding for them)
+
+Lanes b, c, e and f have handed off. Lanes a and d start now, cut from `product/base` AFTER U1 was integrated into it.
+
+**The cut.**
+- U1 code IS on the cut: the U1 lanes' masters, suites and scripts (`check_client_content.py` hard, `check_masters_catalogue.py`, `e2e_base_posture`, `run_regression.py --list`, `config/base-posture/`, `ORG_UNIT`, `apply_overlay.py`, `docs/OVERLAYS.md`). Use them.
+- Lanes b, c, e and f are NOT on the cut. They sit on the integrator's local integration branch, merged in the order f, e, c, b. Never fetch, merge or cherry-pick their branches.
+- The lane briefs' line numbers were measured at `9f9ed35a`, the last U1 integration commit before the cut. Re-check each anchor verbatim at `<cut>`; if it moved, use the same text, not the same number.
+
+**Exception 1: `DecisionService.java` (lane a only).** It stays on "Files no lane edits" for every other lane. Lane a may add exactly the three hunks its brief names: the call at `:515`, the wrap at `:822`, and one field after `:2186`, at the anchor text its brief quotes. No early lane's diff touches the file (checked against b, c, e and f).
+
+**Exception 2: `OrgStructureValidator.java` (U1 lane f's; lane a only).** Lane a may add a public read (`activeUnits()` / `activeLevels()`) and, with its item 8 only, one `else if` branch in `validate` beside the ACTOR_ROLE branch. No early lane edits the file. Every other U1-owned file stays under "No U2 lane edits any other U1-owned file".
+
+**Lane a's single-owner files** (lane d and every early lane leave them alone): `DealSelector.java`, `DoaRouter.java`, `StageWhen.java`, the workflow pool code (`WorkItemService.java`, `WorkflowEngine.java`'s stage-entry hook and routed owner, `WorkflowMasterClient.java`), `ThemeMDatasets.java`, `DoaMatrixValidator.java`, `FacilityAmendmentService.java`, `ServicingAmendmentService.java`, the new helix-common `org/` classes, and decision `UpstreamClient.java`'s `LoanApplicationRefDto` (`branchCode` component only).
+
+**Lane d's files:** everything under `config/jurisdiction-packs/IN-RBI/`, `docs/JURISDICTION-PACK-IN-RBI.md` and its two suites. Lane d edits no Java, SQL, `application.yml`, seeder or frontend file.
+
+**Co-edited files (lanes a, d, with the early lanes).**
+
+| File | Anchors |
+|---|---|
+| `scripts/run_regression.py` | **a** both suites after `e2e_org_hierarchy`, one hunk · **f** after `e2e_committee_ladder` · **c** after `e2e_cross_lingual` · **b** after `e2e_fx_persistence` · **e** after `e2e_bilingual_documents` · **d** both suites after `e2e_overlay_applier`, before `e2e_individuals` · `e2e_lifecycle_rekyc` LAST |
+| `ConfigService.java` | **b** its two CAPITAL_SA blocks (the draft one just above `return doCreateDraft(`, and the sign-off check) · **a** item 7 only, inside `stageWhenProblems` and beside its draft and sign-off calls. At least one unchanged line between any two hunks; quote the anchor text in handoff §5 |
+| `docs/HTTP-CLIENT-INVENTORY.md` | regenerated by a (`common.org-units`), c, e and f; the integrator re-runs the generator after the merge |
+
+**Migrations.**
+- Lane a takes ONLY workflow `V1.400__u2a_work_item_pool_key.sql` and its twin, with item 8, and a rows-present proof. Its decision, portfolio and config numbers (400–409) are unused and lost. No early lane writes a workflow migration this week, so `V1.400` sorts above every workflow version in use. The sorting caveat under "The week merges as ONE pull request" therefore does not arise for lane a.
+- Lane d takes none. Its block (430–439, including counterparty `V109.430`–`439`) is lost.
+- Seeder orders 38 (a) and 41 (d) stay reserved and unused.
+
+**Merge place.** After f, e, c and b: lane a (it co-edits lane b's `ConfigService.java`), then lane d (data and suites only).
+
+**The reference green count** is the full regression on the cut, given in the session prompt.
+
 ## Your lane
 
 Your lane's brief is `docs/handoff/u2-brief-<x>.md`. Read it in full before you start. It names your branch, block, anchors, build order and cut lines.
 
 | Lane | Scope | Branch | Block |
 |---|---|---|---|
-| a | DoA, committee and pool by org unit; rollups (starts after U1 is integrated) | named in its own brief | `400`–`409` |
+| a | DoA, committee and pool by org unit; rollups (starts after U1 is integrated) | `claude/ubi-u2-a-org-routing` | `400`–`409` (only workflow `V1.400` used) |
 | b | Deployment defaults: the India literals as `helix.deployment.*`, the FX base fixed per store | `claude/ubi-u2-b-deployment-defaults` | `410`–`419` |
 | c | Document AI depth: Indic glossary pairs, `OCR_LANGUAGES`, the scanned-document measurement, the UDIN `http` verifier | `claude/ubi-u2-c-document-ai` | `420`–`429` |
-| d | IN-RBI pack review, Indian agencies, PAN verification, CKYC (starts after U1 is integrated) | named in its own brief | `430`–`439` |
+| d | IN-RBI pack review, Indian agencies, PAN verification, CKYC (starts after U1 is integrated) | `claude/ubi-u2-d-in-rbi-pack` | `430`–`439` (none used) |
 | e | Charges schedule: `CHARGE_SCHEDULE`, `TAX_RATE`, waivers, the proposal section, the `charges_schedule` clause | `claude/ubi-u2-e-charges` | `440`–`449` |
 | f | Committee meetings: agenda, attendance, deterministic minutes into the DMS, the advisory narrative, the screen | `claude/ubi-u2-f-committee-meetings` | `450`–`459` |

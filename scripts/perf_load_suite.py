@@ -283,7 +283,14 @@ def provenance_line(build):
 
 # ------------------------------------------------------------------ selftest
 
-def selftest():
+def load_targets(path):
+    """Read and validate a targets file (contract helix.perf.targets/1). Returns (targets, problems)."""
+    with open(path, encoding="utf-8") as fh:
+        t = json.load(fh)
+    return t, validate_targets(t)
+
+
+def selftest(targets_path=TARGETS):
     fails = []
 
     def ok(name, cond):
@@ -322,6 +329,25 @@ def selftest():
     lonely = json.loads(json.dumps(shipped))
     lonely["endpoints"] = [e for e in lonely["endpoints"] if e["class"] != "TRANSACTION_WRITE"]
     ok("a class with no endpoint mapped is refused", any("TRANSACTION_WRITE has no endpoint" in p for p in validate_targets(lonely)))
+    # --targets <file> (U1a): a second, temporary targets file is read through the same loader the run uses.
+    import tempfile
+    second = json.loads(json.dumps(shipped))
+    second["classes"]["HEAVY_COMPUTE"]["boundMs"] = 7000
+    with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8") as fh:
+        json.dump(second, fh)
+        tmp_targets = fh.name
+    try:
+        t2, p2 = load_targets(tmp_targets)
+        ok("--targets: a second, temporary targets file is valid and read as written",
+           p2 == [] and t2["classes"]["HEAVY_COMPUTE"]["boundMs"] == 7000)
+        second["classes"]["HEAVY_COMPUTE"]["boundMs"] = 0
+        with open(tmp_targets, "w", encoding="utf-8") as fh:
+            json.dump(second, fh)
+        ok("--targets: a broken second targets file is refused", any("boundMs" in p for p in load_targets(tmp_targets)[1]))
+    finally:
+        os.unlink(tmp_targets)
+    if os.path.abspath(targets_path) != os.path.abspath(TARGETS):
+        ok(f"--targets {targets_path} is valid", load_targets(targets_path)[1] == [])
     for port in (8080, 8093, 8101, 8110, 5173):
         try:
             refuse_reserved(port)
@@ -424,9 +450,7 @@ def run(args):
     import _pg_harness as PG
 
     build = build_provenance()   # before anything is measured: the tree the jars under target/ were built from
-    with open(TARGETS, encoding="utf-8") as fh:
-        targets = json.load(fh)
-    probs = validate_targets(targets)
+    targets, probs = load_targets(args.targets)
     if probs:
         print("targets file refused: " + "; ".join(probs))
         return 1
@@ -652,9 +676,10 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--selftest", action="store_true", help="no stack: the pure parts only")
     ap.add_argument("--out", help="report directory (default regression-reports/perf-<ts>/)")
+    ap.add_argument("--targets", default=TARGETS, help="targets file (default config/perf/targets.json)")
     args = ap.parse_args()
     if args.selftest:
-        return selftest()
+        return selftest(args.targets)
     return run(args)
 
 

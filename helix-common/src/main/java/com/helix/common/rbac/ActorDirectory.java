@@ -151,6 +151,29 @@ public class ActorDirectory {
     }
 
     /**
+     * Org hierarchy I (week U1): the org unit the actor's ACTOR_ROLE record names in its optional {@code payload.orgUnit}
+     * (config-service validates that it names an ACTIVE {@code ORG_UNIT}); {@code null} when the record names none or the
+     * directory holds no record for the actor. A directory OUTAGE follows the governed posture as {@link #rolesFor}
+     * does: fail-closed throws 403, fail-open returns {@code null}. Nothing reads it in U1.
+     */
+    public String orgUnit(String actor) {
+        List<Map<String, Object>> recs = records();
+        if (recs == null) {
+            if (failClosed()) throw ApiException.forbiddenPosture(actor);
+            return null;
+        }
+        if (actor == null || actor.isBlank()) return null;
+        String unit = null;
+        for (Map<String, Object> r : recs) {
+            if (!actor.equals(r.get("recordKey"))) continue;
+            if (r.get("payload") instanceof Map<?, ?> p && p.get("orgUnit") instanceof String s && !s.isBlank()) {
+                unit = s.strip();
+            }
+        }
+        return unit;
+    }
+
+    /**
      * WHAT KIND OF PRINCIPAL this actor is (P0-3c) — see {@link com.helix.common.actor.PrincipalKind} for
      * the resolution order: the system-principal NAME rule first (no directory read), then the ACTOR_ROLE
      * record's declared {@code payload.principalKind}, then the {@code AI_AGENT} role (the stricter

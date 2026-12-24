@@ -29,7 +29,7 @@ public class DecisioningMasterValidator {
         List<String> errors = null;
         if (ReasonCodes.isReasonList(masterType)) {
             errors = ReasonCodes.problems(masterType, recordKey, payload);
-            if (errors.isEmpty()) errors = customerTextLanguages(masterType, payload);
+            if (errors.isEmpty()) errors = customerTextLanguages(masterType, recordKey, payload);
         } else if (com.helix.common.eligibility.EligibilityPolicySchema.TYPE.equalsIgnoreCase(masterType)) {
             errors = com.helix.common.eligibility.EligibilityPolicySchema.problems(payload, declineCodes());
         } else if (com.helix.common.autodecision.AutoDecisionPolicyValidator.SUSPENSION_TYPE.equalsIgnoreCase(masterType)) {
@@ -118,16 +118,23 @@ public class DecisioningMasterValidator {
      * Theme O: every {@code customerTexts} language of a DECLINE_REASON must be an ACTIVE, non-default LANGUAGE — or, on a
      * retirement ({@code active: false}), a retired one too, so a code can be retired without deleting its texts once
      * their language is retired. Each text is checked against its language's script either way.
+     *
+     * <p>U1a: an EXISTING code may also keep, or correct, a text in a retired language that its live record already
+     * carries — the live ACTIVE record of that type and key, as {@link MasterDataService#findActive} resolves it (the
+     * null-jurisdiction record first, else any ACTIVE one; the gate sees no jurisdiction). Without this, retiring a
+     * language would freeze every seeded code that carries a text in it. A language key the live record does not carry,
+     * and every key of a NEW code, must still be ACTIVE; the script and shipped-language checks apply throughout.
      */
-    private List<String> customerTextLanguages(String masterType, Map<String, Object> payload) {
+    private List<String> customerTextLanguages(String masterType, String recordKey, Map<String, Object> payload) {
         List<String> out = new java.util.ArrayList<>();
         if (!ReasonCodes.DECLINE.equalsIgnoreCase(masterType) || payload == null
                 || !(payload.get("customerTexts") instanceof Map<?, ?> texts)) return out;
         LanguageMasterValidator languages = new LanguageMasterValidator(masters);
         boolean retiring = Boolean.FALSE.equals(payload.get("active"));
+        java.util.Set<String> carried = carriedLanguages(masterType, recordKey);
         for (Object k : texts.keySet()) {
             String lang = String.valueOf(k);
-            var rec = retiring ? languages.languageRecord(lang) : languages.activeLanguage(lang);
+            var rec = (retiring || carried.contains(lang)) ? languages.languageRecord(lang) : languages.activeLanguage(lang);
             if (rec.isEmpty()) {
                 out.add("customerTexts." + lang + ": '" + lang + "' is not an active Language (active: "
                         + String.join(", ", languages.activeCodes()) + ")");
@@ -139,6 +146,20 @@ public class DecisioningMasterValidator {
             }
         }
         return out;
+    }
+
+    /** The {@code customerTexts} languages the live ACTIVE record of this type and key carries (empty for a new code). */
+    private java.util.Set<String> carriedLanguages(String masterType, String recordKey) {
+        if (recordKey == null || recordKey.isBlank()) return java.util.Set.of();
+        return masters.findActive(masterType, recordKey)
+                .map(r -> r.getPayload() == null ? null : r.getPayload().get("customerTexts"))
+                .filter(t -> t instanceof Map<?, ?>)
+                .map(t -> {
+                    java.util.Set<String> s = new java.util.HashSet<>();
+                    for (Object key : ((Map<?, ?>) t).keySet()) s.add(String.valueOf(key));
+                    return s;
+                })
+                .orElse(java.util.Set.of());
     }
 
     /** The usable DECLINE_REASON codes, read in-process (the list a policy's reasonCode must name). */

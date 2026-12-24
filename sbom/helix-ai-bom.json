@@ -1,7 +1,7 @@
 {
  "bomFormat": "Helix-AI-BOM",
  "specVersion": "1",
- "generatedAt": "2026-12-23T16:31:06+00:00",
+ "generatedAt": "2026-12-24T01:23:50+00:00",
  "generatedFrom": "the repository's own configuration (scripts/ai_bom.py); no model identifier is recorded",
  "boundary": {
   "client": "helix-common GovernedLlmClient (the one LLM boundary: fence, egress allow-list, answer screen, ledger)",
@@ -254,7 +254,7 @@
     "capabilities": [
      "company-intel"
     ],
-    "sha256": "47f809a99807ec94be8bc55dbe27e206cb47c45c9fc7582b07a4405c716d660e",
+    "sha256": "e20e9b4db17ed23bbae2b63f3668dc6bed451dd92052be725ca53de683497e5c",
     "fencesDocuments": true
    },
    {
@@ -271,7 +271,7 @@
     "capabilities": [
      "proposal-draft"
     ],
-    "sha256": "0324520969c8208c2a34036674e6a73b54a1fd4472813cc1391a1a6048c3f107",
+    "sha256": "a168744298ea586d552aafd191dc198cce7af808ecac40c8d85bb2b9ad662a2f",
     "fencesDocuments": false
    },
    {
@@ -374,7 +374,7 @@
      "doc-classify",
      "spreading-extract"
     ],
-    "sha256": "946744f44c43af20c3cdf641eb3a9346eab372bcd32e5b0623ecb05587f50fe6",
+    "sha256": "8c12a43e7481aae1c0064ca88c54833b669cebd5838688353da7e0cb656edcb7",
     "fencesDocuments": false
    },
    {
@@ -390,7 +390,7 @@
     "capabilities": [
      "ews-narrative"
     ],
-    "sha256": "bed972fdaef6fd9391f98f6b5a4bc185fd098321be4120ee1d94e437a89db8bd",
+    "sha256": "e3b752d1afdd2f8cf47cdfbfcc97fc3a717fa25e9fa29dcb5433684921d9be50",
     "fencesDocuments": false
    },
    {
@@ -542,6 +542,10 @@
    "sha256": "21a6eaab4ad1d79e2ea9e1f80b2030b30ae102c5fc9125492d47c1dafa58ba13"
   },
   {
+   "file": "modules/ai-cam/seed/prompts/p2_assessed_limits.md",
+   "sha256": "1a39026550893723a29ae0f6c0e215a29eeaa09e84583551616cf5bf3a512e9d"
+  },
+  {
    "file": "modules/ai-cam/seed/prompts/p2_banking_relationships.md",
    "sha256": "a2a9e2e893314f95d4ef2900eb25003893ea4071b7e7add96a6a018a0580e009"
   },
@@ -582,6 +586,10 @@
    "sha256": "5cae981aefa8be480ce7086f740ad32ad10e94f454b7d4423bbe64c00da7dbd1"
   },
   {
+   "file": "modules/ai-cam/seed/prompts/p2_prior_conditions.md",
+   "sha256": "582424761e420d8d059bdd22cfa86cb2d9f8ca455223aeaf5646755657d0a6c0"
+  },
+  {
    "file": "modules/ai-cam/seed/prompts/p2_risk_rating.md",
    "sha256": "11d429e2e436feaa4dbbc3c5d247f76760fc5d402ef2564022c2d74d1ba61745"
   },
@@ -599,11 +607,11 @@
   },
   {
    "file": "modules/ai-cam/seed/sections.json",
-   "sha256": "e0e508d37671188cc17a25b068d4b99384ead71487eabb6d0303ecf27def7890"
+   "sha256": "1fee45259f710fb997b4147e7a97cc4ca6c55992e457aed27b3e4f6f2ed3af52"
   },
   {
    "file": "modules/ai-cam/seed/template.json",
-   "sha256": "6504bda230c8f381d8102c17da87ac6aebc2a22a805a61c0305d39157a542945"
+   "sha256": "f070de4bf86991ced0654d2f1f56ad97f229dce87ea5f625f6f48ea639a4dce7"
   },
   {
    "file": "modules/ai-cam/seed/templates/ca-short-note.json",

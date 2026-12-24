@@ -409,7 +409,7 @@ export default function AiCamMemoPanel({ refId, onChanged }: { refId: string; on
                       <div className="stack">
                         <MarkdownView md={n.narrative} />
                         {n.tablesWithheld > 0 && <span className="muted small">{n.tablesWithheld} table(s) withheld — CPS renders figures from its figures of record.</span>}
-                        {n.releasedBy && <span className="muted small">held at import ({holds.map((h: any) => h.check).join(", ")}); released by {n.releasedBy}: “{n.releaseReason}”</span>}
+                        {n.releasedBy && <span className="muted small">held before release ({holds.map((h: any) => h.check).join(", ")}); released by {n.releasedBy}: “{n.releaseReason}”</span>}
                         {/* The module's own provenance for this section, as one sentence (ids behind Technical detail). */}
                         {n.sources && Object.keys(n.sources).length > 0 && <CommentarySources sources={n.sources} />}
                         {(n.figureCheck?.flagged || []).length > 0 && (

@@ -437,6 +437,12 @@ public class PortfolioService {
         return ews.scan(exposure(reference));
     }
 
+    /** U1e: one scan with the state of every ratio rule (an absent ratio NOT_EVALUATED, never a pass). */
+    @Transactional
+    public EwsService.ScanRun scanRun(String reference, String actor) {
+        return ews.scanRun(exposure(reference));
+    }
+
     @Transactional
     public List<com.helix.portfolio.entity.EwsSignal> scanAll(String actor) {
         List<com.helix.portfolio.entity.EwsSignal> all = new ArrayList<>();

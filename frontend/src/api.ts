@@ -2619,7 +2619,8 @@ export const workflow = {
   /** Append-only history of every approval round on the gate (superseded rounds included). */
   gateHistory: (ref: string, stageKey = "APPROVAL") =>
     call<WorkflowApproval[]>(`/workflow/api/workflow/instances/${ref}/approval-gates/${stageKey}/history`, "GET"),
-  sendBack: (ref: string, body: { toStageKey: string; note: string }, actor: string) =>
+  /** `reasonCode`: an optional RETURN_REASON code (Theme K); left out of the body when none was chosen. */
+  sendBack: (ref: string, body: { toStageKey: string; note: string; reasonCode?: string }, actor: string) =>
     call<WorkflowInstance>(`/workflow/api/workflow/instances/${ref}/send-back`, "POST", body, actor),
   withdraw: (ref: string, body: { note?: string }, actor: string) =>
     call<WorkflowInstance>(`/workflow/api/workflow/instances/${ref}/withdraw`, "POST", body, actor),
@@ -4323,6 +4324,24 @@ export const calibration = {
 };
 // ---- end [unit 3b-risk] ----
 
+// ---- [U1 lane c] projection validation (risk-service; read-only, deterministic) ----
+export type ProjectionValidationLine = {
+  line: string; period: string; projected: number | null; actual: number | null; variance: number | null;
+  variancePct: number | null; tolerancePct: number | null; withinTolerance: boolean | null; status: string; reason: string;
+};
+export type ProjectionValidation = {
+  reference: string; status: "EVALUATED" | "NOT_EVALUATED" | "NOT_STATED"; reason: string;
+  policy: { recordKey: string; version: number } | null;
+  basis: { projection: { reference: string; versionNo: number | null; confirmedBy: string | null };
+           actual: { reference: string; spreadVersionNo: number | null } } | null;
+  currency: string | null; lines: ProjectionValidationLine[];
+};
+/** A renewed deal's prior confirmed projection against its spread of record, under PROJECTION_VALIDATION_POLICY.
+ *  (A standalone export: the `risk` client object lives at another lane's anchor, so it is not extended here.) */
+export const riskProjectionValidation = (ref: string) =>
+  call<ProjectionValidation>(`/risk/api/risk/${encodeURIComponent(ref)}/projection-validation`, "GET");
+// ---- end [U1 lane c] ----
+
 // ---- [unit 4] AI CAM memo narrative (CPS figures go in as input) ----
 // decision-service calls AI CAM server-to-server with CPS's figures package as a structured input;
 // figure sections are CPS's own deterministic render, AI CAM writes only the narrative, and each
@@ -4743,6 +4762,20 @@ export const counterpartyLifecycle = {
   },
   clearRerateFlag: (flagId: number, note: string, actor: string) =>
     call<any>(`/counterparty/api/rerate-flags/${flagId}/clear`, "POST", { note }, actor),
+};
+
+// ---- Org hierarchy I (U1): org levels, org units, branch reassignment ----
+export const orgUnits = {
+  /** ORG_STRUCTURE/DEFAULT: the ordered levels ({code, label}); 404 when none is ACTIVE. */
+  structure: () => call<any>("/config/api/masters/ORG_STRUCTURE/DEFAULT", "GET"),
+  /** Every ACTIVE ORG_UNIT record (a retired unit is a record with payload.active false). */
+  units: () => call<any[]>("/config/api/masters/ORG_UNIT", "GET"),
+  /** Move a deal's branch (a person holding org-branch-reassign, with a reason). */
+  reassignApplicationBranch: (ref: string, body: { branchCode: string; reason: string }, actor: string) =>
+    call<any>(`/origination/api/applications/${encodeURIComponent(ref)}/branch`, "POST", body, actor),
+  /** Move a counterparty's home branch (a person holding org-branch-reassign, with a reason). */
+  reassignHomeBranch: (id: number, body: { branchCode: string; reason: string }, actor: string) =>
+    call<any>(`/counterparty/api/counterparties/${id}/home-branch`, "POST", body, actor),
 };
 
 // ---- Theme L: API platform ----

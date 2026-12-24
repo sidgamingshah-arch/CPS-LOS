@@ -305,6 +305,8 @@ public class OriginationService {
             submitted.put("collateralType", req.collateralType());
             submitted.put("collateralValue", req.collateralValue());
             submitted.put("secured", req.secured());
+            // Org hierarchy I (U1): the branch, so a FIELD_POLICY version can govern it (the shipped list names no rule).
+            submitted.put("branchCode", req.branchCode());
             fp.enforce("ORIGINATION_APPLICATION", submitted);
         }
 
@@ -341,6 +343,8 @@ public class OriginationService {
         if (fromIntake) {
             app.setSourceExternalRef(externalRef);
         }
+        // Org hierarchy I (U1): checked against ORG_UNIT by the create endpoint, outside this transaction.
+        app.setBranchCode(com.helix.common.org.OrgStructurePolicy.normaliseCode(req.branchCode()));
         app.setStatus(ApplicationStatus.INTAKE.name());
         app.setStatusBasis(BASIS_ORIGINATION);
         app.setStatusChangedAt(java.time.Instant.now());

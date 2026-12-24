@@ -39,7 +39,7 @@ import { ChannelReceivedCard } from "./ChannelReceivedCard";
 import { ThirdPartyReportsSummary } from "./ThirdPartyReports";
 import CollectionsCard from "./CollectionsCard";
 import { ServicingCard } from "./ServicingCard";
-import { DecisionOutcome, outcomeLabel } from "./DecisionOutcome";
+import { DecisionOutcome, outcomeLabel, decideBody } from "./DecisionOutcome";
 import { AutoDecisionLog, AutoDecisionProvenance, EligibilityCard } from "./EligibilityCard";
 import { AutoDecisionReversalCard } from "./AutoDecisionGates";
 import { decideConsequence, ratingConfirmConsequence, routeConsequence, spreadConfirmConsequence } from "./gate-consequence";
@@ -1783,8 +1783,8 @@ function DecideForm({ reference, d, rating, pricing, onDone }: { reference: stri
             ["Recorded as", <span className="ref">{actor}</span>],
           ]} />
         }
-        onDecide={(o) => decision.decide(reference,
-          { outcome: o.outcome, role: d.requiredAuthority, rationale: o.rationale, conditions: o.conditions }, actor)}
+        declineReasonCodes={!committee}
+        onDecide={(o) => decision.decide(reference, decideBody(o, d.requiredAuthority), actor)}
       />
       <div className="small muted">
         The full decision view is on the <NavLink to="cockpit" deal={reference}>Decision Cockpit</NavLink>.

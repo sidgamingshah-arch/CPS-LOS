@@ -219,6 +219,19 @@ aggregations, the CAP workflow, and emits the canonical outbound feeds to ERM / 
   active one. Confirm (`ASSESSMENT_CONFIRM`: CREDIT_OFFICER / CREDIT_HEAD, person-only, runner ≠ confirmer, latest DRAFT
   only, complete, inputs not moved) supersedes the prior assessment of record; the case view quotes it as `assessment`.
   Advisory to the credit decision: nothing reads it into rating, capital, pricing or routing (`e2e_assessment_engines`).
+- **The renewal pack quotes, never computes** (U1b, decision `RenewalPackReads`). A renewal is a deal whose structure
+  was copied (`copiedFromReference`) from a prior deal of the SAME counterparty; a copy of another counterparty's deal
+  is "not a renewal of this counterparty" for the prior conditions, the projection validation and Theme A5's renewed
+  limits (risk's projection validation applies the same rule). The figures package's CPS-only `cps.assessment` (risk's
+  assessment of record), `cps.prior_conditions` (the prior deal's CP / covenant-tracking / CAD registers, the
+  register's own state beside MET / BREACHED / WAIVED / OPEN / NOT_STATED) and `cps.projection_validation` (risk's
+  read; a 404 is "projection validation is not installed") are each a verbatim read with endpoint + pointer,
+  NOT_STATED with the reason otherwise, outside `figuresSha256`. A fraction is shown as a fraction or as its stated
+  percentage (the proposal's Variance % / Tolerance % are risk's fractions × 100), never a fraction under a % header.
+  The proposal's RENEWAL_CAM sections and account conduct's core-banking block read through `RenewalPackReads.pack`,
+  taken BEFORE the proposal's transaction. `PROPOSAL_FORMAT/RENEWAL_CAM` is explicit-pick and illustrative; AI CAM's
+  `p2_assessed_limits` / `p2_prior_conditions` are NOT_IMPORTED (their content is the CPS-only sections). Nothing
+  moves a rating, price, capital figure, assessment or route (`e2e_renewal_pack`).
 - **The rating OF RECORD is a governed lane, resolved at read time** (roadmap D1, risk V109.70). The jurisdiction's
   `RATING_SYSTEM_OF_RECORD` master (maker-checker) is `INTERNAL_OF_RECORD` (shipped, both jurisdictions: Helix's row,
   byte-identical to before) or `EXTERNAL_OF_RECORD` (the bank's own rating system's ingested grade, or an authorised
@@ -234,6 +247,21 @@ aggregations, the CAP workflow, and emits the canonical outbound feeds to ERM / 
   unchanged. Requests need the governed `INTERNAL_RATING_FIELD_MAP`'s mandatory fields (409 `RATING_REQUEST_INCOMPLETE`)
   and an endpoint on `helix.risk.internal-rating.allowed-hosts`; override / fallback is maker (`external-rating-propose`)
   ≠ checker (`external-rating-authorise`), both persons (`e2e_external_rating_adapter`; contract in docs/INTEGRATIONS.md).
+- **Projection validation compares a renewal's prior CONFIRMED projection with its spread of record, never a guess**
+  (U1c, risk `ProjectionValidationService`, helix-common `policy/ProjectionValidationPolicy`). `GET
+  /risk/api/risk/{ref}/projection-validation` is read-only (no row, no audit event, no model call).
+  `PROJECTION_VALIDATION_POLICY/DEFAULT` (maker-checker; one validator at submit, approval and read) states each line
+  (`projectionKey` → `spreadLine`, never inferred from a name), the tolerance per line class (a FRACTION),
+  `minimumPeriods` and `scale`; seeded illustrative with `active: false`, so every read is NOT_EVALUATED until a bank
+  approves a version in force (no / invalid / not-in-force record NOT_EVALUATED, config down 502). The prior deal is
+  `copiedFromReference` of the SAME counterparty only (else NOT_EVALUATED). Its latest CONFIRMED SOLO projection is
+  compared with this deal's confirmed spread (SIMULATED_SPREAD / SPREAD_NOT_CONFIRMED NOT_STATED);
+  `ProjectionYear.year` is an index from the prior deal's ordinal-0 period, dated only when that period is confirmed
+  no later than the projection, 12 months and dated; a year pairs with exactly one 12-month period ending in it.
+  `variance = actual − projected`, `variancePct = variance / |projected|` (HALF_UP to `scale`; the ROUNDED value is
+  compared with the tolerance); a projected 0 is NOT_STATED, another currency NOT_COMPARABLE with null figures, never
+  converted. Nothing reads it into a rating, price, capital figure, assessment, routing or status
+  (`e2e_projection_validation`, `projection_validation_ui`).
 - **Account conduct is governed core-banking data, never a figure of record** (roadmap D2, portfolio V1.70). Values
   arrive only through `POST /portfolio/api/portfolio/conduct/ingest/core-banking` (canonical Envelope, key namespaced
   `ACCOUNT_CONDUCT/`), each code a governed `ACCOUNT_CONDUCT_METRIC` (an ungoverned code is 400 and nothing is stored; the
@@ -393,6 +421,21 @@ aggregations, the CAP workflow, and emits the canonical outbound feeds to ERM / 
   `helix.workflow.withdraw.override-roles` empty), read from origination + counterparty-service BEFORE the write
   transaction (502 fail closed; no deal of record or unknown counterparty 404; no `rmId` 403). It ends the workflow
   only, never the application's status. A test that withdraws a workflow does it on a REAL deal as its RM of record.
+- **A branch is a governed org unit, recorded on a deal and a counterparty, and moved only by a person** (U1f,
+  helix-common `org/`, config `OrgStructureValidator`, origination V106.390, counterparty V109.390).
+  `ORG_STRUCTURE/DEFAULT` holds the ordered levels (shipped HO / ZONE / REGION / BRANCH, illustrative; labels rename
+  through NOMENCLATURE, a level in use keeps its position). `ORG_UNIT/<code>` is `{code, level, parent, name,
+  active}`: one ACTIVE root, every other unit under an ACTIVE parent exactly one level up, never retired while it has
+  ACTIVE children or an ACTIVE ACTOR_ROLE names it as its `orgUnit`; the rules run in `MasterController.gate()` and
+  again under the approval lock. The optional `branchCode` (application) / `homeBranchCode` (counterparty) must name
+  an ACTIVE BRANCH-level unit, read strictly (anything else 400, config down 502; null allowed and absent from the
+  JSON); they are FIELD_POLICY fields with no shipped rule, and channel intake never states one. `POST
+  /origination/api/applications/{ref}/branch` and `POST /counterparty/api/counterparties/{id}/home-branch` take
+  `{branchCode, reason}` from a named PERSON holding `org-branch-reassign` (CREDIT_HEAD, RM_HEAD): no X-Actor / reason
+  400, a non-person 403, the same code 409 `BRANCH_UNCHANGED`; `KeyedLock("org-branch", <ref>)` first; audited HUMAN
+  with both codes; the RM of record and the status untouched. ACTOR_ROLE's optional `orgUnit` names an ACTIVE unit
+  (`ActorDirectory.orgUnit`). Nothing reads a branch or `orgUnit` for routing, pools, lists or scope until U2a
+  (`e2e_org_hierarchy`, `org_branch_ui`).
 - **Financials of record are locked past PRICING** (409 `FINANCIALS_LOCKED` on spread writes, overrides
   and doc-intel population once the deal is past PRICING or has a routed / decided credit decision), and
   **a spread holding any `SIMULATED` cell can never be confirmed** (409 `SIMULATED_SPREAD`, checked before
@@ -467,6 +510,42 @@ aggregations, the CAP workflow, and emits the canonical outbound feeds to ERM / 
   NOT_CONFIGURED) and `safety_flags` count them apart from answers. `provider: none` is unchanged (nothing screened,
   nothing flagged). A suite that boots private services pins ALL twelve `*_SERVICE_URL`s (`_ai_safety_harness.Stack`),
   or its services fall through to the shared stack's localhost:808x defaults.
+- **An imported AI CAM narrative is screened and attributed; a hold is a person's to decide** (U1 lane d, decision
+  `NarrativeGuardrails` / `NarrativeAttributionCheck`).
+  - **Screen.** Each imported section runs `PromptSafety.assess` against the figures package text plus the sent
+    documents' corpus (fenced with `PromptFence.document`, read outside the write transaction).
+  - **What holds `AI_SAFETY_FLAGGED`** (audited SYSTEM, subject `AiSafety/<ref>`, `promptSafety` kept, nothing
+    withheld): instruction-like text in the INPUT, which holds every section of that memo; a quarantine (an override, a
+    role change, an exfiltration directive, an echo of an approval / figure / status directive the input carried, a web
+    address the input lacks); approval language in the section.
+  - **What does not hold.** A figure or status directive found only in the section (ordinary enhancement prose) is
+    recorded in `promptSafety` and holds nothing; the figure checks below still judge its figures. A sent document the
+    screen could not read holds `AI_SAFETY_SCREEN_INCOMPLETE`.
+  - **Attribution.** `cps-figure-attribution/1` reads the governed `NARRATIVE_METRIC_TERMS/DEFAULT` (helix-common
+    `NarrativeMetricTerms`, one validator in `gate()`, seeded ACTIVE and illustrative). It is ONE global record: a
+    jurisdiction is 400 at submit, bulk and approval (`NarrativeMetricTerms.requireGlobal` in `MasterDataService`). A
+    figure is paired with the nearest term (same sentence, within the record's `window`) only when its own unit fits
+    the metric's (`%`, `x`, money, days / months, bps). A figure separated from the term by a nearer figure the term
+    could describe keeps the term's verdict only when every gap between the printed figures is separators and the
+    closed `CONNECTIVES` list (to, from, against, a, and, …); any other word ends the pairing. A term on the figure's
+    far side is an alternative only when no fitting figure lies between them. A paired figure must be that metric's
+    package value or covenant threshold at the record's rounding, else `FIGURE_MISATTRIBUTED`. The seed is five ratios
+    (the DSCR also by AI CAM's "debt service cover ratio"); AI CAM's ICR / interest cover, gearing and debt-to-EBITDA
+    labels are defined differently from CPS's figures and are NOT seeded — add a term only once its definition matches.
+    An unreadable, invalid or jurisdiction-only record (stored before the global rule) is
+    `FIGURE_ATTRIBUTION_UNCHECKED`, never a skip. `NarrativeFigureCheck` stays byte-identical.
+  - **Rewrites.** A person's rewrite of a held section is judged by the same rule on the person's own text; an
+    input-side flag or `AI_SAFETY_SCREEN_INCOMPLETE` never holds a rewrite. A rewrite that passes leaves no
+    `holdReasons` (the `AICAM_NARRATIVE_EDITED` event keeps them as `holdsBefore`), and the row's `figureAttribution` is
+    always the latest text's. An edit of a DRAFT section runs no hold (a known gap).
+  - **Request type.** The memo's request type is a renewal only through the figures package's `renewedFrom`
+    (`RenewalPackReads.renewalOf`). A copy of another counterparty's deal is derived as a deal with no prior, the copy
+    named in `derivation.renewalSource`.
+  - **Module egress.** AI CAM's settings API refuses a model host off `CAM_LLM_EGRESS_ALLOWED_HOSTS` (loopback by
+    default, passed by `cps-run.sh`), including `llm_provider: anthropic` unless the host it calls (`ANTHROPIC_BASE_URL`,
+    else the SDK's public default) is listed (422 `validation_error`). Airgap `MODULE_AICAM` judges the same hosts.
+  - Nothing here moves a figure of record (`e2e_cam_guardrails`, on `aicam_answer_stub.py` and the synthetic
+    `fixtures/adversarial-pack`).
 - **AI telemetry is the ledger and the gates, priced by provider + model LABEL, and a rate without a denominator is
   Not stated** (Theme C4). The ONE ledger (`llm_usage`) carries per row `model_call`, `model_label`, `abstention_kind`
   and `confidence` (all nullable; a pre-C4 row states none). An abstention a capability decides WITHOUT a model call is
@@ -530,10 +609,23 @@ aggregations, the CAP workflow, and emits the canonical outbound feeds to ERM / 
   registry asset id, an instrument reference, or a description AND a location. `e2e_decision_memory`.
 - **Company intelligence quotes owners and says NOT_STATED** (F3). `GET /decision/api/company-intel/{cpRef}` and
   `/industry/{sector}` assemble sections that are `READ` (with the gateway path they were quoted from) or `NOT_STATED`
-  with the reason — never a 0. Filings / charges / litigation registers stay NOT_STATED until the D3 connectors land;
-  AI CAM's sector guide is read through `AiCamClient` as the named person (analyst role), its signed-memo peers are
-  NOT_STATED (a service-only route). The narrative is drafted only from numbered facts fenced with `PromptFence.document`,
-  cited or abstained, and reviewed by a person other than its requester (403). `e2e_company_intelligence`.
+  with the reason — never a 0. Filings and charges read the external data hub's MCA domain and the court registry its
+  LITIGATION domain, from the per-counterparty panel: READ, NO_RECORD (a provider's stated absence), STALE (past its
+  refresh policy, still quoted) or NOT_STATED with the panel's reason (the profile still 200); a registry answer that
+  is not READ never hides a profile-stated suit (`registry` keeps its status); optional `?asOf=`; AI CAM's sector
+  guide is read through `AiCamClient` as the named person (analyst role), its signed-memo peers are NOT_STATED (a
+  service-only route). The narrative is drafted only from numbered facts fenced with `PromptFence.document`, cited or
+  abstained, and reviewed by a person other than its requester (403). `e2e_company_intelligence`.
+- **An EWS ratio that is not a figure is NOT_EVALUATED, never a pass; the masters catalogue is checked** (U1e). `POST
+  /portfolio/api/portfolio/exposures/{ref}/ews/run` states each leverage / coverage rule EVALUATED / NOT_EVALUATED /
+  RULE_DISABLED with its reason (absent, no ratios, no financial period, or NET_LEVERAGE's EBITDA fallback). The
+  firing rules are unchanged, so signals are byte-identical while `EWS_TRIGGER/RATIO_DATA_GAP` (seeded
+  `enabled:false`, illustrative) is off; enabled, it raises one MEDIUM signal naming the gaps. A new ratio rule states
+  its check the same way and never reads an absent value as a default. `scripts/check_masters_catalogue.py` (CI) fails
+  a seeded master type with no `Masters.tsx` catalogue entry: a new seeded type gets an entry, or an `EXCLUDED` line
+  with its reason. The decline / send-back / amendment dialogs offer the governed reason codes (`ReasonCodePicker`,
+  optional; an unreadable list is a DegradedNotice and the body is byte-identical without a code) (`e2e_ews_data_gap`,
+  `reason_code_ui`).
 - **RM next-best-action is deterministic, governed, and contacts no one** (F4). Scores come from the `OPPORTUNITY_SCORING`
   master (helix-common `OpportunityScoringPolicy`: one validator in `MasterController.gate()`, the seed, and the
   decision-service fallback labelled `BUILT_IN_DEFAULT`) — never weights in code. Each factor states weight, signal,
@@ -605,6 +697,45 @@ aggregations, the CAP workflow, and emits the canonical outbound feeds to ERM / 
   build must not need it); the AI-BOM lists model LABELS only and a hash per prompt site — regenerate `sbom/` when a
   prompt or a dependency changes. Each bundled font is a CycloneDX `file` component in `sbom/helix-frontend.cdx.json`
   (`build_sbom.py`); regenerate when a font changes.
+- **Base names no client; an overlay is applied, never coded** (U1, `docs/OVERLAYS.md`).
+  - **The content guard.** `scripts/check_client_content.py` reads every deny pattern, exclusion and allow row from
+    `scripts/client_content_policy.json`; the script names no client. It matches each line with its excludeLines spans
+    blanked (a `data:` URI with its base64 body, a 200-character base64 run, a lockfile integrity hash): a token inside
+    a span is skipped, a token beside one on the same line is a hit. CI runs it hard (no `--report`). In base mode a
+    top-level `client/` directory fails it. A client branch keeps everything in `client/<name>/`, and
+    `check_overlay_thin.py` (`--no-renames`) fails any other difference from base. A client's
+    `client/<name>/regression.json` suites run before the rekyc suites, which stay last (`run_regression.py`, exit 2
+    otherwise).
+  - **The overlay tool.** `scripts/apply_overlay.py` applies a `helix.overlay/1` manifest through the governed public
+    APIs only: masters, master patches, packs, pack patches, sign-offs, preview-acks, FX and the default language. It
+    never uses a SERVICE door, `auto-decision/control` or a `_test` switch. `module-setting` is NOT_PROVED (exit 2).
+  - **Roles.** Each person runs only their `--role`, with their own bearer under ENFORCED (`--actor` only under
+    PERMISSIVE). The tool checks HUMAN, the authority and maker ≠ checker before any write; the server still enforces
+    every rule.
+  - **`after` and `stages`.** An `after` step WAITS until its named steps are in force. A step outside the run's
+    `stages` is SKIPPED_BY_STAGE.
+  - **Stale check.** A `pack-patch` re-reads its line before the POST against the receipt's base / latest / head, and
+    reads `basedOnVersion` back. A pending master-patch record that the live record has moved past is refused STALE.
+  - **Production.** It refuses an `illustrative:true` payload and a seeded illustrative base.
+  - **Two homes.** Generic overlays go under `config/overlays/<name>/`; a client's goes in
+    `client/<name>/overlay/manifest.json` on its branch only.
+  - **`JURISDICTION_AVAILABILITY/<profile>` `{onboarding: boolean}`** is global only: `requireGlobal` runs in
+    `MasterDataService` submit and approve, and a jurisdiction is 400. The key is an existing profile, written exactly.
+    An absent record means the jurisdiction is offered. AE-CBUAE and BH-CBB ship `false`. It hides a jurisdiction when
+    onboarding a NEW counterparty and blocks nothing at the API. An IP note, like a deal, is booked under its
+    counterparty's own jurisdiction, shown read-only and never picked from the onboarding list (the server does not yet
+    compare an IP note's jurisdiction with its counterparty's).
+  - **Reason texts.** An edited DECLINE_REASON may keep or correct a `customerTexts` language that the live record
+    already carries, even once that LANGUAGE is retired. A new key, or a new record, needs an ACTIVE language.
+  - **Base posture.** `e2e_base_posture` (read-only; `--live` on a merged stack; `--selftest` offline) fails any
+    in-force seed not declared, exactly and with a reason, in `config/base-posture/in-force.d/*.json` (format:
+    `config/base-posture/README.md`; one entry per seed, no wildcard; a pack entry names jurisdiction + type + code and
+    covers every version of that line). Those files declare base seeds only. Under `--live` every `rule_packs` row
+    counts whoever drafted it: an ACTIVE person-drafted new line is reported undeclared (a finding for that
+    deployment, never an entry in base), and the BH-CBB unsigned / inactive check reads every BH-CBB row. A seeded,
+    dual-signed pack re-signed later keeps its declaration. A NEW seed that ships in force adds its entry.
+  - **Suites:** `e2e_overlay_applier`, `e2e_jurisdiction_availability`, `e2e_reason_text_languages`,
+    `e2e_base_posture`.
 - **Personal data is declared by its owner, acted on only on a second person's approval, and the trail is never in
   scope** (G3, helix-common `privacy/`, counterparty `/api/privacy`). A service declares its categories in code
   (`PersonalDataCatalog`: table, export / anonymise columns, retention clock, eligibility, subject link) — never from a

@@ -8,7 +8,7 @@
  * path. The note is authoritative AS A RECORD — it never moves a limit, exposure, rating or price.
  */
 import { type ReactNode, useMemo, useState } from "react";
-import { fmt, ipNotes } from "../api";
+import { config, fmt, ipNotes } from "../api";
 import { useApp } from "../app-context";
 import { sameActor } from "../authz";
 import {
@@ -16,7 +16,6 @@ import {
   GateButton, HumanBadge, KeyValue, Modal, NavLink, Notice, PageHeader, Panel, RefusalNotice, reloadDeals, Select,
   StatusChip, SubjectLink, useAction, useAsync, useCounterparties, useCounterparty, useFocus,
 } from "../ui";
-import { useOnboardingJurisdictions } from "./onboarding-shared";
 
 const CONFLICT = "Already decided / changed since you loaded it — reload to see the note's current status.";
 
@@ -118,16 +117,27 @@ function CreateIpNoteModal({ onClose, onDone }: { onClose: () => void; onDone: (
   const { actor } = useApp();
   const { cp } = useCounterparty();
   const { counterparties, loading: cpLoading, error: cpError } = useCounterparties();
-  const jur = useOnboardingJurisdictions();
+  // Every ACTIVE jurisdiction profile, not the onboarding list: an IP note is not onboarding, and
+  // JURISDICTION_AVAILABILITY governs only which jurisdictions a NEW counterparty may be onboarded under.
+  const profiles = useAsync<any[]>(() => config.jurisdictions(), []);
   const { run, busy, refusal } = useAction();
 
-  // The sponsored counterparty defaults to the active one; its jurisdiction and segment default
-  // from the counterparty record. Every value stays the human's to change.
+  // The sponsored counterparty defaults to the active one; its segment defaults from the counterparty
+  // record and stays the human's to change. The jurisdiction is the counterparty's own and is not a
+  // choice: the deal the note converts into is booked under it, as + New deal books one (Deals.tsx).
+  // Nothing here ever picks another jurisdiction for the counterparty.
   const [cpPick, setCpPick] = useState<string | null>(null);
   const cpId = cpPick ?? (cp?.id != null ? String(cp.id) : "");
   const sel = counterparties.find((c: any) => String(c.id) === cpId);
-  const [jurPick, setJurPick] = useState<string | null>(null);
-  const jurisdiction = jurPick ?? (sel?.jurisdiction && jur.codes.includes(sel.jurisdiction) ? sel.jurisdiction : "");
+  const jurisdiction = sel?.jurisdiction ? String(sel.jurisdiction) : "";
+  const activeCodes = useMemo(() => new Set<string>((profiles.data ?? [])
+    .map((j: any) => String(j?.code ?? "")).filter(Boolean)), [profiles.data]);
+  const jurisdictionProblem = !sel ? null
+    : !jurisdiction ? `${sel.legalName ?? sel.reference} states no jurisdiction — record it on the counterparty first`
+    : profiles.error ? `Jurisdiction profiles unavailable — ${profiles.error}`
+    : profiles.data && !activeCodes.has(jurisdiction)
+      ? `${jurisdiction}, the counterparty's jurisdiction, is not an active jurisdiction profile — no note can be raised under it`
+      : null;
   const [segPick, setSegPick] = useState<string | null>(null);
   const segment = segPick ?? (sel?.segment ?? "");
   const [facilityType, setFacilityType] = useState("");
@@ -140,7 +150,7 @@ function CreateIpNoteModal({ onClose, onDone }: { onClose: () => void; onDone: (
 
   const errors = {
     cp: !sel ? "Select a counterparty" : null,
-    jurisdiction: !jurisdiction ? "Select a jurisdiction" : null,
+    jurisdiction: jurisdictionProblem ?? (sel && profiles.loading ? "Still reading the jurisdiction profiles — try again in a moment" : null),
     segment: !segment ? "Select a segment" : null,
     facilityType: !facilityType ? "Select a facility type" : null,
     amount: !(Number(proposedAmount) > 0) ? "Proposed amount must be a positive number" : null,
@@ -187,9 +197,10 @@ function CreateIpNoteModal({ onClose, onDone }: { onClose: () => void; onDone: (
             placeholder={cpLoading ? "Loading counterparties…" : "Select a counterparty"}
             options={counterparties.map((c: any) => ({ code: String(c.id), label: `${c.legalName} · ${c.reference}` }))} />
         </Field>
-        <Field label="Jurisdiction" required error={show(errors.jurisdiction) ?? (jur.error ? `Jurisdictions unavailable — ${jur.error}` : null)}>
-          <Select value={jurisdiction} onChange={(v) => setJurPick(v)} options={jur.options} ariaLabel="Jurisdiction"
-            placeholder={jur.loading ? "Loading jurisdictions…" : "Select a jurisdiction"} />
+        <Field label="Jurisdiction" required error={jurisdictionProblem ?? show(errors.jurisdiction)}
+          hint="The counterparty's own: the deal this note converts into is booked under it.">
+          <input value={jurisdiction} readOnly aria-readonly="true" aria-label="Jurisdiction"
+            placeholder={sel ? "" : "Select a counterparty first"} />
         </Field>
         <Field label="Segment" required error={show(errors.segment)}>
           <CodeSelect domain="SEGMENT" value={segment} onChange={(v) => setSegPick(v)} placeholder="Select a segment" ariaLabel="Segment" />

@@ -70,6 +70,9 @@ after the relationship ends). Each basis is an **illustrative reading** the bank
    fact `score`) and a scorecard version with a `{source: BUREAU}` factor. A deal with no landed bureau score then
    refuses to rate (409 `INPUTS_MISSING`) rather than scoring it as zero; a later bureau answer never changes a
    rating already made — only a new rating reads it.
+7. Offer BH-CBB at onboarding, once the packs are in force: a maker submits `JURISDICTION_AVAILABILITY/BH-CBB`
+   `{onboarding: true}` (one global record, no jurisdiction) and a second person approves it. Until then BH-CBB is not
+   offered on the onboarding screens (shipped `{onboarding: false}`); nothing else at the API is blocked by it.
 
 ## Proof
 

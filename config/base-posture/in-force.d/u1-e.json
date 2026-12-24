@@ -1,0 +1,6 @@
+{
+  "contract": "helix.base-posture/1",
+  "lane": "u1-e",
+  "note": "Lane e seeds one record, EWS_TRIGGER/RATIO_DATA_GAP (config EwsDataGapSeeder), ACTIVE with payload enabled:false and illustrative:true. e2e_base_posture classifies it ILLUSTRATIVE (an OFF key is false), not in force, so it is not declared here: a declaration that matches no in-force seed would fail the suite as stale. A bank enables it by maker-checker.",
+  "inForce": []
+}

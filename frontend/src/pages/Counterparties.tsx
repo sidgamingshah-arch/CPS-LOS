@@ -1,5 +1,7 @@
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { PolicyField, policyMissing, useFormPolicy } from "../policy-field";
+import { term } from "../nomenclature";
+import { BranchPicker } from "../org-branch";
 import { counterparty, documents, fmt, initiation, OWNERSHIP_REASONS, type PendingTransfer, profileSuggestions, sourceIngest } from "../api";
 import { useApp } from "../app-context";
 import {
@@ -544,7 +546,7 @@ function UboGraphView({ nodes, edges, threshold, classification }: {
 const ONBOARDING_LABELS: Record<string, string> = {
   legalName: "Legal name", registrationNo: "Registration / trade-licence no", cin: "CIN", gstin: "GSTIN",
   legalForm: "Legal form", jurisdiction: "Jurisdiction", segment: "Segment", sector: "Sector", country: "Country",
-  rmId: "Relationship Manager (RM)", groupTag: "Borrower group",
+  rmId: "Relationship Manager (RM)", groupTag: "Borrower group", homeBranchCode: "Home branch",
 };
 
 function CreateForm({ onClose, onDone }: {
@@ -576,7 +578,7 @@ function CreateForm({ onClose, onDone }: {
   const [f, setF] = useState<any>({
     legalName: "", legalForm: "", registrationNo: "", cin: "", gstin: "",
     jurisdiction: "", segment: "", sector: "", country: "",
-    rmId: "", groupTag: "",
+    rmId: "", groupTag: "", homeBranchCode: "",
   });
   const [flags, setFlags] = useState<Record<string, boolean>>({});
   const [extracting, setExtracting] = useState(false);
@@ -630,6 +632,7 @@ function CreateForm({ onClose, onDone }: {
       ...f, legalName: f.legalName.trim(),
       legalForm: f.legalForm || undefined, sector: f.sector || undefined, country: f.country || undefined,
       rmId: f.rmId || undefined, groupTag: f.groupTag || undefined,
+      homeBranchCode: f.homeBranchCode || undefined,
       listedEntity: false, regulatedFi: false, pep: false, adverseMedia: false,
       highRiskJurisdiction: false, complexOwnership: false, extraRiskFlags: {},
     };
@@ -727,7 +730,8 @@ function CreateForm({ onClose, onDone }: {
         <PolicyField policy={pol} name="legalForm" label="Legal form" hint="Constitution — drives KYB documentation">
           <CodeSelect domain="LEGAL_FORM" value={f.legalForm} onChange={(v) => setF({ ...f, legalForm: v })} placeholder="— choose —" />
         </PolicyField>
-        <PolicyField policy={pol} name="jurisdiction" label="Jurisdiction" required hint="Onboarding is RBI (India) only."
+        <PolicyField policy={pol} name="jurisdiction" label="Jurisdiction" required
+          hint="Only the jurisdictions open for onboarding are listed (Master Data → Jurisdiction availability)."
           error={jur.error ? `Jurisdictions unavailable — ${jur.error}` : null}>
           <Select value={f.jurisdiction} onChange={(v) => setF({ ...f, jurisdiction: v })}
             options={jur.options} placeholder={jur.loading ? "Loading…" : "— choose —"} ariaLabel="Jurisdiction" />
@@ -750,6 +754,10 @@ function CreateForm({ onClose, onDone }: {
           <Select value={f.groupTag} onChange={(v) => setF({ ...f, groupTag: v })} placeholder="— ungrouped —" autoSingle={false}
             options={taggableGroups.map((g: any) => ({ code: String(g.name), label: `${g.name} · ${g.reference}` }))}
             ariaLabel="Borrower group" />
+        </PolicyField>
+        <PolicyField policy={pol} name="homeBranchCode" label="Home branch"
+          hint="Optional: the branch that holds the relationship. Recorded on the counterparty; nothing routes on it yet.">
+          <BranchPicker value={f.homeBranchCode} onChange={(v) => setF({ ...f, homeBranchCode: v })} ariaLabel={term("Home branch")} />
         </PolicyField>
       </div>
       {rmDir.error && <DegradedNotice source="RM directory" error={rmDir.error}>no RM can be picked — the RM defaults server-side to you, the creator</DegradedNotice>}

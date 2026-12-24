@@ -458,7 +458,13 @@ public enum ProtectedAction {
     /**
      * Confirm an entered Islamic contract term (Theme T6). A HUMAN principal, never the person who entered it.
      */
-    ISLAMIC_TERM_CONFIRM("islamic-term-confirm", Set.of("CREDIT_OFFICER", "CREDIT_HEAD"));
+    ISLAMIC_TERM_CONFIRM("islamic-term-confirm", Set.of("CREDIT_OFFICER", "CREDIT_HEAD")),
+    /**
+     * Reassign a deal's branch or a counterparty's home branch to another ACTIVE branch-level org unit, with a reason
+     * (org hierarchy I, week U1). A HUMAN principal; the RM of record is unaffected, and nothing reads a branch for
+     * routing, pools, lists or scope in U1.
+     */
+    ORG_BRANCH_REASSIGN("org-branch-reassign", Set.of("CREDIT_HEAD", "RM_HEAD"));
 
     private final String key;
     private final Set<String> allowedRoles;

@@ -82,6 +82,12 @@ public class LoanApplication {
     @Column(name = "source_channel", length = 40)
     private String sourceChannel;
 
+    /** Org hierarchy I (U1, origination V106.390): the deal's branch, an ORG_UNIT code at level BRANCH (NULL = not
+     *  stated). Left out of the JSON when NULL, so a deal with no branch reads byte-identical to before. */
+    @Column(name = "branch_code", length = 32)
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    private String branchCode;
+
     /** Theme I: the channel's own application reference — written only by the channel intake (NULL otherwise). */
     @Column(name = "source_external_ref", length = 120)
     private String sourceExternalRef;

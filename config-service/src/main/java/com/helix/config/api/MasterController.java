@@ -66,9 +66,13 @@ public class MasterController {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.helix.config.service.ReportScheduleValidator reportSchedules;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.helix.config.service.OrgStructureValidator orgStructure;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.helix.config.service.LanguageMasterValidator language;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.helix.config.security.SecurityMasterValidator security;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.helix.config.service.JurisdictionAvailabilityValidator jurisdictionAvailability;
 
     public MasterController(MasterDataService masters, TemplateFormulaValidator formulas,
                             ModelDefinitionValidator models, CpConfigValidator cpConfig,
@@ -126,6 +130,8 @@ public class MasterController {
         // Theme Q: SERVICING_POLICY (schedule methods / caps, the servicing amendment switches — only a built type may be
         // enabled — the settlement waivers, never PRINCIPAL, and the quote's day count, fee and window).
         com.helix.common.facility.ServicingPolicy.validate(masterType, recordKey, payload);
+        // U1 lane c: PROJECTION_VALIDATION_POLICY (closed keys, every line's class has a tolerance, no duplicate line).
+        com.helix.common.policy.ProjectionValidationPolicy.validate(masterType, recordKey, payload);
         // D3 / E2: EXTERNAL_DATA_PROVIDER (domain, licence, coverage, quota, unit cost, refresh policy, approved, the
         // exact host the DATA egress channel must also approve), EXTERNAL_DATA_ROUTING (the governed fallback order of
         // a domain's providers) and REPORT_INTEL_POLICY (third-party report variance thresholds).
@@ -140,12 +146,17 @@ public class MasterController {
         // Theme N: BRANDING (one DEFAULT record: product name, a stored PNG / JPEG logo, Studio palette tokens with WCAG AA
         // text contrast; the provenance lanes and any remote reference refused).
         if (branding != null) branding.validate(masterType, recordKey, payload);
+        // U1 lane d: NARRATIVE_METRIC_TERMS (the figure-attribution check's terms: package keys, terms named once,
+        // rounding and window in range).
+        com.helix.common.llm.NarrativeMetricTerms.validate(masterType, recordKey, payload);
         // Theme K / H: the reason-code lists, ELIGIBILITY_POLICY criteria and AUTO_DECISION_SUSPENSION records.
         if (decisioning != null) decisioning.validate(masterType, recordKey, payload);
         // Theme P: INDIVIDUAL_IDENTITY_POLICY (ID types, document kinds, validity, online checks against their domains).
         if (individualIdentity != null) individualIdentity.validate(masterType, recordKey, payload);
         // Theme M: REPORT_SCHEDULE (an ACTIVE REPORT_DEFINITION, a DAILY / WEEKLY / MONTHLY cadence, recipient ROLES only).
         if (reportSchedules != null) reportSchedules.validate(masterType, recordKey, payload);
+        // U1a: JURISDICTION_AVAILABILITY (a jurisdiction profile's key, exactly {onboarding: boolean}; global, MasterDataService).
+        if (jurisdictionAvailability != null) jurisdictionAvailability.validate(masterType, recordKey, payload);
         // Theme O: LANGUAGE (one active default, ltr / rtl, a script), UI_TRANSLATION and the <EVENT>_APPLICANT_<LANG> templates.
         if (language != null) language.validate(masterType, recordKey, payload);
         // Theme R: LOGIN_POLICY (lockout threshold / window, the session cap, client token life, step-up) and
@@ -153,6 +164,10 @@ public class MasterController {
         if (security != null) security.validate(masterType, recordKey, payload);
         com.helix.common.ingest.ChannelIntakePolicy.validate(masterType, recordKey, payload);
         com.helix.common.export.CbsEndpointPolicy.validate(masterType, recordKey, payload);
+        // Org hierarchy I (U1): ORG_STRUCTURE (ordered levels, BRANCH among them) and ORG_UNIT (one root, an ACTIVE parent
+        // exactly one level up, no cycle, no retiring a unit with active children), and ACTOR_ROLE's optional orgUnit.
+        com.helix.common.org.OrgStructurePolicy.validate(masterType, recordKey, payload);
+        if (orgStructure != null) orgStructure.validate(masterType, recordKey, payload);
     }
 
     @GetMapping("/{type}")

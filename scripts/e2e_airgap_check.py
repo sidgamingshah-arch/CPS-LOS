@@ -109,6 +109,12 @@ def main():
         ({"CAM_CONNECTOR_NEWS_URL": "https://news.vendor.example/feed"}, set(), "MODULE_AICAM"),
         ({"CAM_RETRIEVAL_HTTPS_PROXY": "http://proxy.bank:3128"}, set(), "MODULE_AICAM"),
         ({"CAM_LLM_PROVIDER": "openai"}, set(), "MODULE_AICAM"),
+        # U1 integration: the anthropic provider calls ANTHROPIC_BASE_URL, else the public default host — never
+        # CAM_GENAI_BASE_URL, so a loopback CAM_GENAI_BASE_URL beside it (which the old rule passed) is no answer
+        ({"CAM_LLM_PROVIDER": "anthropic"}, set(), "MODULE_AICAM"),
+        ({"CAM_LLM_PROVIDER": "anthropic", "CAM_GENAI_BASE_URL": "http://127.0.0.1:9/v1"}, set(), "MODULE_AICAM"),
+        ({"CAM_LLM_PROVIDER": "anthropic", "ANTHROPIC_BASE_URL": "https://relay.vendor.example"}, set(), "MODULE_AICAM"),
+        ({"CAM_LLM_EGRESS_ALLOWED_HOSTS": "localhost,api.vendor.example"}, set(), "MODULE_AICAM"),
         ({"AUTOSCORING_LLM": "anthropic"}, set(), "MODULE_AUTOSCORING"),
         ({"OTEL_EXPORTER_OTLP_ENDPOINT": "http://collector:4317"}, set(), "TELEMETRY_ENV"),
         ({"MANAGEMENT_TRACING_ENABLED": "true"}, set(), "TELEMETRY_ENV"),
@@ -125,6 +131,32 @@ def main():
     check("a local model on a declared internal host that IS on the LLM allow-list passes (Helix and AI CAM)",
           status(rep, "LLM_BASE_URL") == "PASS" and status(rep, "EGRESS_LLM") == "PASS" and status(rep, "MODULE_AICAM") == "PASS"
           and not rep.failed(), str([(r["check"], r["status"], r["detail"]) for r in rep.rows if r["status"] != "PASS"]))
+    rep = AC.run({"CAM_LLM_PROVIDER": "anthropic", "ANTHROPIC_BASE_URL": "https://llm.bank.internal/relay"},
+                 {"llm.bank.internal"})
+    check("AI CAM's anthropic provider pointed (ANTHROPIC_BASE_URL) at a declared internal host passes",
+          status(rep, "MODULE_AICAM") == "PASS", str([(r["check"], r["status"], r["detail"]) for r in rep.rows if r["status"] != "PASS"]))
+    rep = AC.run({"CAM_LLM_EGRESS_ALLOWED_HOSTS": "localhost,llm.bank.internal"}, {"llm.bank.internal"})
+    check("AI CAM's model-host list naming only loopback and a declared internal host passes",
+          status(rep, "MODULE_AICAM") == "PASS", str([(r["check"], r["status"], r["detail"]) for r in rep.rows if r["status"] != "PASS"]))
+    # U1 lane d: the default cps-run.sh passes must be loopback only — planted in a temporary copy
+    import tempfile as _tf
+    _orig_run_sh = AC.CAM_RUN_SH
+    with open(_orig_run_sh, encoding="utf-8") as _f:
+        _text = _f.read()
+    for _label, _planted in (("a vendor host in the default", _text.replace(
+            'CAM_LLM_EGRESS_ALLOWED_HOSTS:-localhost,127.0.0.1,::1', 'CAM_LLM_EGRESS_ALLOWED_HOSTS:-localhost,api.vendor.example')),
+            ("no default passed at all", _text.replace('export CAM_LLM_EGRESS_ALLOWED_HOSTS=', 'export CAM_LLM_EGRESS_NOT_THE_LIST=')),
+            ("the export commented out", _text.replace('export CAM_LLM_EGRESS_ALLOWED_HOSTS=', '# export CAM_LLM_EGRESS_ALLOWED_HOSTS='))):
+        with _tf.NamedTemporaryFile("w", suffix=".sh", delete=False) as _t:
+            _t.write(_planted)
+        AC.CAM_RUN_SH = _t.name
+        try:
+            rep = AC.run({}, set())
+            check(f"MODULE_AICAM FAILs on cps-run.sh with {_label}", status(rep, "MODULE_AICAM") == "FAIL",
+                  str([(r["check"], r["status"], r["detail"]) for r in rep.rows if r["check"] == "MODULE_AICAM"]))
+        finally:
+            AC.CAM_RUN_SH = _orig_run_sh
+            os.unlink(_t.name)
     rc, out = cli(["HELIX_LLM_EGRESS_ALLOWED_HOSTS=localhost,api.vendor.example", "AUTOSCORING_LLM=anthropic"])
     check("the CLI exits 1 and counts the failures", rc == 1 and out.get("failed") == 2, json.dumps(out)[:300])
     rc, out = cli(["HELIX_LLM_PROVIDER=recorded"])
