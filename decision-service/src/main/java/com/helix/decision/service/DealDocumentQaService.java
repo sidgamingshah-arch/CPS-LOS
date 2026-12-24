@@ -63,10 +63,12 @@ public class DealDocumentQaService {
     private final ActorDirectory roles;
     private final AuditService audit;
     private final TransactionTemplate tx;
+    private final com.helix.decision.retrieval.HybridRetrieval hybrid;
 
     public DealDocumentQaService(IntelReadClient reads, DealDocumentAnswerRepository answers, LlmClient llm,
                                  AiGovernanceClient governance, ActorDirectory roles, AuditService audit,
-                                 PlatformTransactionManager txm) {
+                                 PlatformTransactionManager txm, com.helix.decision.retrieval.HybridRetrieval hybrid) {
+        this.hybrid = hybrid;
         this.reads = reads;
         this.answers = answers;
         this.llm = llm;
@@ -165,11 +167,23 @@ public class DealDocumentQaService {
         retrieval.put("passagesSearched", pool.size());
         retrieval.put("questionTerms", PolicyRetrieval.queryTerms(q, PolicyRetrieval::unicodeTerms));
 
-        List<PolicyRetrieval.Hit> hits = PolicyRetrieval.rank(q,
-                pool.stream().map(p -> new PolicyRetrieval.Doc(p.id(), p.searchText())).toList(), TOP_K,
-                PolicyRetrieval::unicodeTerms);
         Map<Long, Passage> byId = new LinkedHashMap<>();
         for (Passage p : pool) byId.put(p.id(), p);
+        com.helix.decision.retrieval.HybridRetrieval.Result hr = hybrid.retrieve(
+                com.helix.decision.retrieval.HybridRetrieval.DEAL_DOCUMENTS, q,
+                pool.stream().map(p -> new PolicyRetrieval.Doc(p.id(), p.searchText())).toList(), TOP_K,
+                PolicyRetrieval::unicodeTerms, () -> {
+                    try {
+                        return governance.isEnabled(AiCapability.DOCUMENT_QA, null);
+                    } catch (Exception e) {
+                        return false;
+                    }
+                }, id -> byId.get(id).documentId() + "/" + byId.get(id).blockId());
+        List<PolicyRetrieval.Hit> hits = hr.hits();
+        if (hr.hybrid() != null) {
+            retrieval.put("method", com.helix.decision.retrieval.HybridRetrieval.method((String) retrieval.get("method"), hr.hybrid()));
+            retrieval.put("hybrid", hr.hybrid());
+        }
         List<Retrieved> got = new ArrayList<>();
         int n = 0;
         for (PolicyRetrieval.Hit h : hits) got.add(new Retrieved(++n, byId.get(h.id()), h));
@@ -181,7 +195,12 @@ public class DealDocumentQaService {
             return finish(out, applicationRef, "ABSTAINED", "Not answered: nothing in this deal's documents addresses the question",
                     List.of(), null, a, null, false, retrieval, notSearched, actor);
         }
-        List<Map<String, Object>> passageViews = got.stream().map(DealDocumentQaService::passageView).toList();
+        List<Map<String, Object>> passageViews = got.stream().map(rp -> {
+            Map<String, Object> v = passageView(rp);
+            Map<String, Object> ph = hr.perPassage().get(rp.passage().id());
+            if (ph != null) v.put("hybrid", ph);
+            return v;
+        }).toList();
 
         boolean capabilityOn;
         try {
@@ -306,6 +325,10 @@ public class DealDocumentQaService {
             detail.put("citedDocuments", passageViews.stream().map(p -> p.get("documentId")).distinct().toList());
             if (abstention != null) detail.put("abstention", abstention.toMap());
             if (ps != null) detail.put("promptSafety", ps);
+            if (retrieval.get("hybrid") instanceof Map<?, ?> hb) {
+                @SuppressWarnings("unchecked") Map<String, Object> hm = (Map<String, Object>) hb;
+                detail.put("hybrid", com.helix.decision.retrieval.HybridRetrieval.auditOf(hm));
+            }
             audit.advisory(llmDrafted, CAPABILITY, "DEAL_DOCUMENT_QUESTION_ANSWERED", "Application", ref,
                     "Question across the deal's documents (%s): %s".formatted(mode, cut(String.valueOf(out.get("question")), 160)),
                     detail);

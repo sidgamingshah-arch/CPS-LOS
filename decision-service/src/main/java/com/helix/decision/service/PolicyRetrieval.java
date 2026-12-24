@@ -169,6 +169,32 @@ public final class PolicyRetrieval {
     /** {@link #rank(String, List, int)} under another tokenizer: the same BM25 and the same coverage gate. */
     public static List<Hit> rank(String question, List<Doc> docs, int k,
                                  java.util.function.Function<String, List<String>> tokenizer) {
+        List<Hit> hits = new ArrayList<>();
+        for (Scored s : bm25(question, docs, tokenizer)) {
+            if (s.gateOpen()) hits.add(s.hit());
+        }
+        hits.sort(Comparator.comparingDouble(Hit::score).reversed().thenComparingLong(Hit::id));
+        return hits.size() > k ? hits.subList(0, k) : hits;
+    }
+
+    /**
+     * Week U5 (lane d): BM25 for EVERY doc, ungated and unsorted, in input order (rounded as {@link #rank} rounds).
+     * {@link #rank} is this list filtered by the coverage gate, sorted and cut; hybrid retrieval reads a dense-only
+     * passage's real BM25 numbers from here. A question with no terms, or no docs, is an empty list.
+     */
+    public static List<Hit> scored(String question, List<Doc> docs,
+                                   java.util.function.Function<String, List<String>> tokenizer) {
+        List<Hit> out = new ArrayList<>();
+        for (Scored s : bm25(question, docs, tokenizer)) out.add(s.hit());
+        return out;
+    }
+
+    /** One doc's BM25 hit, and whether the gate opened for it (decided on the UNROUNDED score and coverage). */
+    private record Scored(Hit hit, boolean gateOpen) {
+    }
+
+    private static List<Scored> bm25(String question, List<Doc> docs,
+                                     java.util.function.Function<String, List<String>> tokenizer) {
         List<String> q = queryTerms(question, tokenizer);
         if (q.isEmpty() || docs.isEmpty()) return List.of();
         int n = docs.size();
@@ -186,7 +212,7 @@ public final class PolicyRetrieval {
             for (String t : f.keySet()) df.merge(t, 1, Integer::sum);
         }
         double avg = Math.max(1.0, (double) total / n);
-        List<Hit> hits = new ArrayList<>();
+        List<Scored> hits = new ArrayList<>();
         for (Doc d : docs) {
             Map<String, Integer> f = tf.get(d.id());
             double score = 0;
@@ -201,12 +227,10 @@ public final class PolicyRetrieval {
                 score += idf * (c * (K1 + 1)) / (c + K1 * (1 - B + B * l / avg));
             }
             double coverage = (double) matched.size() / q.size();
-            if (score > 0 && coverage >= MIN_COVERAGE) {
-                hits.add(new Hit(d.id(), round(score), round(coverage), matched));
-            }
+            hits.add(new Scored(new Hit(d.id(), round(score), round(coverage), matched),
+                    score > 0 && coverage >= MIN_COVERAGE));
         }
-        hits.sort(Comparator.comparingDouble(Hit::score).reversed().thenComparingLong(Hit::id));
-        return hits.size() > k ? hits.subList(0, k) : hits;
+        return hits;
     }
 
     private static double round(double v) {

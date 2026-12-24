@@ -48,9 +48,12 @@ public class DecisionMemoryAnswerService {
     private final AiGovernanceClient governance;
     private final AuditService audit;
     private final TransactionTemplate tx;
+    private final com.helix.decision.retrieval.HybridRetrieval hybrid;
 
     public DecisionMemoryAnswerService(DecisionMemoryService memory, DecisionMemoryAnswerRepository answers, LlmClient llm,
-                                       AiGovernanceClient governance, AuditService audit, PlatformTransactionManager txm) {
+                                       AiGovernanceClient governance, AuditService audit, PlatformTransactionManager txm,
+                                       com.helix.decision.retrieval.HybridRetrieval hybrid) {
+        this.hybrid = hybrid;
         this.memory = memory;
         this.answers = answers;
         this.llm = llm;
@@ -104,7 +107,15 @@ public class DecisionMemoryAnswerService {
                 docs.add(new PolicyRetrieval.Doc(p.getId(), header(e) + " " + p.getLabel() + " " + p.getText()));
             }
         }
-        List<PolicyRetrieval.Hit> hits = PolicyRetrieval.rank(q, docs, TOP_K);
+        com.helix.decision.retrieval.HybridRetrieval.Result hr = hybrid.retrieve(
+                com.helix.decision.retrieval.HybridRetrieval.DECISION_MEMORY, q, docs, TOP_K, PolicyRetrieval::terms, () -> {
+                    try {
+                        return governance.isEnabled(AiCapability.DECISION_MEMORY_ANSWER, null);
+                    } catch (Exception e) {
+                        return false;
+                    }
+                }, id -> id);
+        List<PolicyRetrieval.Hit> hits = hr.hits();
         List<Cited> got = new ArrayList<>();
         int n = 0;
         for (PolicyRetrieval.Hit h : hits) {
@@ -117,10 +128,16 @@ public class DecisionMemoryAnswerService {
             c.put("matchedTerms", h.matched());
             c.put("outcome", e.getOutcome());
             c.put("decidedAt", e.getDecidedAt() == null ? null : e.getDecidedAt().toString());
+            Map<String, Object> ph = hr.perPassage().get(p.getId());
+            if (ph != null) c.put("hybrid", ph);
             got.add(new Cited(++n, citeLabel(e, p), p.getText(), c));
         }
         Map<String, Object> retrieval = retrievalInfo(pool.rows().size(), docs.size());
         retrieval.put("questionTerms", PolicyRetrieval.queryTerms(q));
+        if (hr.hybrid() != null) {
+            retrieval.put("method", com.helix.decision.retrieval.HybridRetrieval.method((String) retrieval.get("method"), hr.hybrid()));
+            retrieval.put("hybrid", hr.hybrid());
+        }
         if (got.isEmpty()) {
             Abstention a = Abstention.missing("Nothing in the decision memory within your scope answers this: no passage "
                     + "holds at least half of the question's terms (" + String.join(", ", PolicyRetrieval.queryTerms(q)) + ")",
@@ -342,6 +359,10 @@ public class DecisionMemoryAnswerService {
                     .distinct().toList());
             if (abstention != null) detail.put("abstention", abstention.toMap());
             if (ps != null) detail.put("promptSafety", ps);
+            if (retrieval.get("hybrid") instanceof Map<?, ?> hb) {
+                @SuppressWarnings("unchecked") Map<String, Object> hm = (Map<String, Object>) hb;
+                detail.put("hybrid", com.helix.decision.retrieval.HybridRetrieval.auditOf(hm));
+            }
             // ATTRIBUTION: AI only when a model's draft is what is shown (DRAFTED); otherwise the deterministic retrieval's.
             audit.advisory(llmDrafted, CAPABILITY, "QUESTION".equals(kind) ? "DECISION_MEMORY_QUESTION_ANSWERED"
                             : "DECISION_MEMORY_NARRATIVE_DRAFTED", "DecisionMemory", "answer-" + row.getId(),

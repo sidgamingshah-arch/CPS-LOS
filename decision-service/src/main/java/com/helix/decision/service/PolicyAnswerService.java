@@ -65,10 +65,13 @@ public class PolicyAnswerService {
     private final ActorDirectory roles;
     private final AuditService audit;
     private final TransactionTemplate tx;
+    private final com.helix.decision.retrieval.HybridRetrieval hybrid;
 
     public PolicyAnswerService(PolicyDocumentRepository docs, PolicyPassageRepository passages,
                                PolicyAnswerRepository answers, LlmClient llm, AiGovernanceClient governance,
-                               ActorDirectory roles, AuditService audit, PlatformTransactionManager txm) {
+                               ActorDirectory roles, AuditService audit, PlatformTransactionManager txm,
+                               com.helix.decision.retrieval.HybridRetrieval hybrid) {
+        this.hybrid = hybrid;
         this.docs = docs;
         this.passages = passages;
         this.answers = answers;
@@ -123,9 +126,17 @@ public class PolicyAnswerService {
         Map<Long, PolicyDocument> byId = inForce.stream().collect(Collectors.toMap(PolicyDocument::getId, Function.identity()));
         List<PolicyPassage> pool = byId.isEmpty() ? List.of() : passages.findByDocumentIdIn(byId.keySet());
         Map<Long, PolicyPassage> passageById = pool.stream().collect(Collectors.toMap(PolicyPassage::getId, Function.identity()));
-        List<PolicyRetrieval.Hit> hits = PolicyRetrieval.rank(q,
+        com.helix.decision.retrieval.HybridRetrieval.Result hr = hybrid.retrieve(
+                com.helix.decision.retrieval.HybridRetrieval.POLICY_LIBRARY, q,
                 pool.stream().map(p -> new PolicyRetrieval.Doc(p.getId(), (p.getSection() == null ? "" : p.getSection() + " ") + p.getText())).toList(),
-                PolicyRetrieval.TOP_K);
+                PolicyRetrieval.TOP_K, PolicyRetrieval::terms, () -> {
+                    try {
+                        return governance.isEnabled(AiCapability.POLICY_ANSWER, null);
+                    } catch (Exception e) {
+                        return false;
+                    }
+                }, id -> id);
+        List<PolicyRetrieval.Hit> hits = hr.hits();
         List<Retrieved> got = new ArrayList<>();
         int n = 0;
         for (PolicyRetrieval.Hit h : hits) {
@@ -134,6 +145,10 @@ public class PolicyAnswerService {
         }
         Map<String, Object> retrieval = retrievalInfo(inForce.size(), pool.size());
         retrieval.put("questionTerms", PolicyRetrieval.queryTerms(q));
+        if (hr.hybrid() != null) {
+            retrieval.put("method", com.helix.decision.retrieval.HybridRetrieval.method((String) retrieval.get("method"), hr.hybrid()));
+            retrieval.put("hybrid", hr.hybrid());
+        }
         if (got.isEmpty()) {
             Abstention a = Abstention.missing("No published, in-force document in the library answers this: no passage "
                     + "holds at least half of the question's terms (" + String.join(", ", PolicyRetrieval.queryTerms(q))
@@ -141,7 +156,12 @@ public class PolicyAnswerService {
             return finish(out, "ABSTAINED", "Not answered: nothing in force in the library addresses this question",
                     List.of(), null, a, null, false, retrieval, actor, asOf);
         }
-        List<Map<String, Object>> passageViews = got.stream().map(PolicyAnswerService::passageView).toList();
+        List<Map<String, Object>> passageViews = got.stream().map(rp -> {
+            Map<String, Object> v = passageView(rp);
+            Map<String, Object> ph = hr.perPassage().get(rp.passage().getId());
+            if (ph != null) v.put("hybrid", ph);
+            return v;
+        }).toList();
 
         // ---- draft (only with a provider and the capability on)
         boolean capabilityOn;
@@ -265,6 +285,10 @@ public class PolicyAnswerService {
                     .distinct().toList());
             if (abstention != null) detail.put("abstention", abstention.toMap());
             if (ps != null) detail.put("promptSafety", ps);
+            if (retrieval.get("hybrid") instanceof Map<?, ?> hb) {
+                @SuppressWarnings("unchecked") Map<String, Object> hm = (Map<String, Object>) hb;
+                detail.put("hybrid", com.helix.decision.retrieval.HybridRetrieval.auditOf(hm));
+            }
             // ATTRIBUTION: AI only when a model's draft is what is shown (DRAFTED); a withheld / abstained / no-model
             // answer is the deterministic retrieval's, so the trail says SYSTEM rather than claiming a model wrote it.
             audit.advisory(llmDrafted, CAPABILITY, "POLICY_QUESTION_ANSWERED", "PolicyLibrary", "answer-" + row.getId(),
