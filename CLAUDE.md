@@ -247,6 +247,21 @@ aggregations, the CAP workflow, and emits the canonical outbound feeds to ERM / 
   unchanged. Requests need the governed `INTERNAL_RATING_FIELD_MAP`'s mandatory fields (409 `RATING_REQUEST_INCOMPLETE`)
   and an endpoint on `helix.risk.internal-rating.allowed-hosts`; override / fallback is maker (`external-rating-propose`)
   ≠ checker (`external-rating-authorise`), both persons (`e2e_external_rating_adapter`; contract in docs/INTEGRATIONS.md).
+- **Projection validation compares a renewal's prior CONFIRMED projection with its spread of record, never a guess**
+  (U1c, risk `ProjectionValidationService`, helix-common `policy/ProjectionValidationPolicy`). `GET
+  /risk/api/risk/{ref}/projection-validation` is read-only (no row, no audit event, no model call).
+  `PROJECTION_VALIDATION_POLICY/DEFAULT` (maker-checker; one validator at submit, approval and read) states each line
+  (`projectionKey` → `spreadLine`, never inferred from a name), the tolerance per line class (a FRACTION),
+  `minimumPeriods` and `scale`; seeded illustrative with `active: false`, so every read is NOT_EVALUATED until a bank
+  approves a version in force (no / invalid / not-in-force record NOT_EVALUATED, config down 502). The prior deal is
+  `copiedFromReference` of the SAME counterparty only (else NOT_EVALUATED). Its latest CONFIRMED SOLO projection is
+  compared with this deal's confirmed spread (SIMULATED_SPREAD / SPREAD_NOT_CONFIRMED NOT_STATED);
+  `ProjectionYear.year` is an index from the prior deal's ordinal-0 period, dated only when that period is confirmed
+  no later than the projection, 12 months and dated; a year pairs with exactly one 12-month period ending in it.
+  `variance = actual − projected`, `variancePct = variance / |projected|` (HALF_UP to `scale`; the ROUNDED value is
+  compared with the tolerance); a projected 0 is NOT_STATED, another currency NOT_COMPARABLE with null figures, never
+  converted. Nothing reads it into a rating, price, capital figure, assessment, routing or status
+  (`e2e_projection_validation`, `projection_validation_ui`).
 - **Account conduct is governed core-banking data, never a figure of record** (roadmap D2, portfolio V1.70). Values
   arrive only through `POST /portfolio/api/portfolio/conduct/ingest/core-banking` (canonical Envelope, key namespaced
   `ACCOUNT_CONDUCT/`), each code a governed `ACCOUNT_CONDUCT_METRIC` (an ungoverned code is 400 and nothing is stored; the
