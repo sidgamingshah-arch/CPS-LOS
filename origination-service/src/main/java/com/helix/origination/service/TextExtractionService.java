@@ -66,6 +66,25 @@ public class TextExtractionService {
     public record OcrLanguagesRead(com.helix.common.lang.OcrLanguages.Decision decision) {
     }
 
+    /** U2c round 3: the "not read" value an in-transaction extraction is handed when its caller passed none. */
+    private static final OcrLanguagesRead NOT_READ = new OcrLanguagesRead(null);
+
+    /**
+     * U2c round 3: the act a pre-read is for, which words its refusal when the list cannot be read (the upload's text
+     * is unchanged).
+     */
+    public enum StoreAct {
+        UPLOAD("a document that may need OCR was not stored and nothing was written — upload it again"),
+        MAIL_ACCEPT("the mail was not accepted, an attachment that may need OCR was not stored and nothing was written"
+                + " — accept it again");
+
+        private final String outcome;
+
+        StoreAct(String outcome) {
+            this.outcome = outcome;
+        }
+    }
+
     /** The routing of a document by name / type: ONE function, used by {@link #extract} and by the pre-read alike. */
     private enum Kind { PDF, TEXT, IMAGE, OTHER }
 
@@ -90,9 +109,11 @@ public class TextExtractionService {
      * SQLite) connection. Read only on a tesseract deployment and only when one of the documents can reach tesseract
      * (an image, or a PDF that may be a scan). Strict: a list that cannot be read is 502 {@code
      * OCR_LANGUAGES_UNREADABLE}, before anything is written. A list that is read but cannot be trusted (AMBIGUOUS,
-     * INVALID) is handed on: those documents are stored and their extraction says why no OCR ran.
+     * INVALID) is handed on: those documents are stored and their extraction says why no OCR ran. {@code act} words
+     * that refusal for the act refused (U2c round 3): {@link StoreAct#UPLOAD} for an upload or a channel intake (whose
+     * caller answers the channel neutrally), {@link StoreAct#MAIL_ACCEPT} for an inbound-mail accept.
      */
-    public OcrLanguagesRead ocrLanguagesBeforeStore(java.util.Collection<FileRef> files) {
+    public OcrLanguagesRead ocrLanguagesBeforeStore(java.util.Collection<FileRef> files, StoreAct act) {
         if (ocrLanguageReader == null || !"tesseract".equals(provider()) || files == null) return new OcrLanguagesRead(null);
         boolean reachesOcr = files.stream().anyMatch(f -> {
             Kind k = kind(f.fileName(), f.contentType());
@@ -104,8 +125,8 @@ public class TextExtractionService {
             String why = d.reason() == null ? "the governed OCR language list could not be read"
                     : d.reason().replaceFirst("^OCR did not run: ", "");
             throw new com.helix.common.web.ApiException(org.springframework.http.HttpStatus.BAD_GATEWAY,
-                    "OCR_LANGUAGES_UNREADABLE: " + why + "; a document that may need OCR was not stored and nothing "
-                            + "was written — upload it again once the list can be read");
+                    "OCR_LANGUAGES_UNREADABLE: " + why + "; " + (act == null ? StoreAct.UPLOAD : act).outcome
+                            + " once the list can be read");
         }
         return new OcrLanguagesRead(d);
     }
@@ -149,14 +170,20 @@ public class TextExtractionService {
      * transaction; a caller inside one passes the list it read before ({@link #ocrLanguagesBeforeStore}).
      */
     public ExtractedText extract(String fileName, String contentType, byte[] bytes) {
-        return extract(fileName, contentType, bytes, null);
+        return extractWith(fileName, contentType, bytes, null);
     }
 
     /**
-     * Extraction with the OCR language list read BEFORE the caller's transaction ({@code ocr} non-null: the list is
-     * never read here); {@code ocr} null reads it here as {@link #extract(String, String, byte[])} does.
+     * Extraction with the OCR language list read BEFORE the caller's transaction: the list is never read here. U2c
+     * round 3: a null {@code ocr} is the "not read" value, never a read in place, so no strict config read can run
+     * inside a caller's write transaction; a document that would need tesseract then runs no OCR and says why.
      */
     public ExtractedText extract(String fileName, String contentType, byte[] bytes, OcrLanguagesRead ocr) {
+        return extractWith(fileName, contentType, bytes, ocr == null ? NOT_READ : ocr);
+    }
+
+    /** {@code ocr} null reads the list here (outside a transaction only); non-null never reads it. */
+    private ExtractedText extractWith(String fileName, String contentType, byte[] bytes, OcrLanguagesRead ocr) {
         if (bytes == null || bytes.length == 0) {
             return new ExtractedText("", 0, "EMPTY", false, "No bytes to extract");
         }
@@ -232,7 +259,8 @@ public class TextExtractionService {
         if (ocr != null) {
             use = ocr.decision();
             if (use == null && ocrLanguageReader != null) {
-                // the pre-read found no document that could reach tesseract, yet one does: fail closed, no read here
+                // the pre-read found no document that could reach tesseract, yet one does (or the caller handed the
+                // "not read" value): fail closed, no read here
                 log.warn("Tesseract OCR not run: the OCR language list was not read before the document was stored");
                 return new ExtractedText("", 0, "OCR_TESSERACT", false, "OCR did not run: the governed OCR language "
                         + "list was not read before the document was stored");

@@ -385,3 +385,64 @@ gaps:
     the neutral 502);
   - a governed retire path for a pre-guard jurisdiction record (today a DBA step);
   - bank-side OCR thresholds through an `eval_harness` OCR dataset.
+
+## Round 3 — the verifier's residual items (uncommitted, for the integrator)
+
+Round 2's line numbers for U2C-6 above are superseded by these. No stack, service or suite was run.
+
+- **Item 1 (low): the OCR pre-read never hides a request's own refusal. Fixed.**
+  - **Mail accept.** `InboundMailService.java:267` `ocrLanguagesBeforeAccept(mailItemId, req, actor)` reads the mail
+    (read-only, outside the transaction) first. It skips the list read and returns the "not read" value when the mail
+    is absent, not RECEIVED, delivered by the accepter, or names no deal Helix holds. The accept then gives its own
+    404 / 409 / 403 / 400 / 404.
+    - The SoD rule and the deal resolution are ONE function each, shared by the accept and its pre-read: `:287`
+      `deliveredBy` and `:292` `acceptReference`, used at `:321` and `:328`.
+    - `deliveredBy` is `ActorIdentity.same` (trimmed, canonical, case-insensitive). Before, the accept compared with
+      `equalsIgnoreCase`. That is a strict superset for any named actor, so every accept refused before is still
+      refused. It also keeps the pre-read and the gate from disagreeing on a canonically equal name.
+    - `InboundMailController.java:109` passes the accepter.
+  - **Upload.** `OriginationController.java:204` calls `origination.get(reference)` (its own read-only transaction, closed before the pre-read and the write transaction) before the
+    pre-read, so an unknown deal is its own 404.
+  - **Wording.** `TextExtractionService.java:76` `StoreAct` is passed into `ocrLanguagesBeforeStore` (`:116`, message
+    `:128`).
+    - `UPLOAD` keeps the upload's text byte for byte. It is used by the upload and by the channel intake
+      (`OriginationService.java:523`); `ChannelIntakeService` is unchanged and still answers the channel neutrally.
+    - `MAIL_ACCEPT` (`InboundMailService.java:280`) reads "…; the mail was not accepted, an attachment that may need
+      OCR was not stored and nothing was written — accept it again once the list can be read".
+  - **Suite.** `e2e_scanned_ocr.py:376-379`: with config-service stopped, an image upload to an unknown deal is 404
+    "No application" and no tesseract process runs. Not run here. The docstring and the `run_regression.py:278`
+    description say so.
+  - **Follow-up:** a suite case for the mail accept's own refusals with the list unreadable. It needs a mail ingested
+    on the private stack, and was not written blind.
+- **Item 2 (nit): the unused `@Transactional` overloads are deleted. Fixed.**
+  - `git grep` over the whole repository (every service, helix-common, scripts, frontend, docs) found no caller of
+    `OriginationService.uploadDocumentFile` (4 args), `uploadDocumentFromIntake` (6 args) or `InboundMailService.accept`
+    (3 args). The only hits were the overloads themselves, the frontend's own `uploadDocumentFile` API client (HTTP,
+    not the Java method), handoff prose and a comment in `e2e_doc_ocr.py`. All three were deleted.
+  - Their javadoc moved onto the remaining entries: `OriginationService.java:551` and `:575`, and
+    `InboundMailService.java:314`.
+  - **Hardening beside it.** The remaining in-transaction entry `TextExtractionService.extract(…, ocr)` (`:181`) now
+    treats a null `ocr` as the "not read" value (`:70` `NOT_READ`), never as a read in place. So no strict config read
+    can run inside a write transaction even if a future caller passes null: a document that would need tesseract runs
+    no OCR, with the existing note. Only the 3-argument `extract` (`:172`, no caller, outside a transaction) reads in
+    place. The Round 2 sentence "the old signatures delegate with null, which reads in place" no longer holds.
+- **Item 3 (nit): the figure-recall token rule reads a figure after a currency point. Fixed.**
+  - `e2e_scanned_ocr.py:456` is now `NUM = re.compile(r"(?<!\d)(?<!\d[.,])\d[\d,]*(?:\.\d+)?")`.
+  - Proof, a `python3 -c` over `number_tokens`:
+    ```
+    'Rs.250.00' -> ['250.00'] | 250.00 found: True
+    '1,250.00' -> ['1,250.00'] | 250.00 found: False
+    '250.005' -> ['250.005'] | 250.00 found: False
+    'Share capital 250.00' -> ['250.00'] | 250.00 found: True
+    'Rs.1,250.00, Rs.250.00' -> ['1,250.00', '250.00'] | 250.00 found: True
+    ```
+    The old pattern gave `[]` for 'Rs.250.00'.
+- **Proposed CLAUDE.md text (Round 2):** after "reads the list before it and passes it in", optionally add: "The
+  pre-read never hides the request's own refusal: an unknown deal is 404, and a mail the accept refuses is not read
+  for."
+- **Checks run.**
+  - `nice -n 19 timeout 1800 flock …/mvn.lock mvn -B -q -o -Dmaven.compiler.release=21 -DskipTests -pl origination-service -am compile`:
+    exit 0, no ERROR lines, and `TextExtractionService$StoreAct.class` is freshly written.
+  - `py_compile` of `e2e_scanned_ocr.py` and `run_regression.py` (pycache prefixed to the scratchpad): OK.
+  - `check_http_client_timeouts.py`, `gen_http_client_inventory.py --check` and `check_migration_parity.py`: all OK.
+  - A stale `scripts/__pycache__` (git-ignored, left by an earlier round) was removed.

@@ -514,6 +514,16 @@ public class OriginationService {
     }
 
     /**
+     * U2c review fix U2C-6: the governed OCR language list for documents about to be uploaded, read BEFORE the upload's
+     * write transaction (this method is not transactional; the strict read is 502 when the list cannot be read, before
+     * anything is written). Hand the answer to {@link #uploadDocumentFile} / {@link #uploadDocumentFromIntake}.
+     */
+    public TextExtractionService.OcrLanguagesRead ocrLanguagesBeforeUpload(
+            java.util.Collection<TextExtractionService.FileRef> files) {
+        return textExtraction.ocrLanguagesBeforeStore(files, TextExtractionService.StoreAct.UPLOAD);
+    }
+
+    /**
      * REAL file upload for document capture. Unlike {@link #uploadDocument} (a filename-only
      * record kept for the seed + e2e_smoke), this accepts the actual file bytes:
      * <ol>
@@ -532,25 +542,11 @@ public class OriginationService {
      * The extracted text is later used by doc-intelligence to derive fields FROM the document; the
      * governance invariant is untouched — extraction stays a SUGGESTED, human-confirmed advisory
      * that never writes an authoritative figure.
+     *
+     * <p>U2c review fix U2C-6: {@code ocr} is the OCR language list read before this transaction ({@link
+     * #ocrLanguagesBeforeUpload}); it is never read here. A null is the "not read" value: a document that would need
+     * tesseract is stored with no OCR run and a note saying why.
      */
-    @Transactional
-    public Document uploadDocumentFile(String reference, org.springframework.web.multipart.MultipartFile file,
-                                       String declaredType, String actor) {
-        return uploadDocumentFile(reference, file, declaredType, actor, null);
-    }
-
-    /**
-     * U2c review fix U2C-6: the governed OCR language list for documents about to be uploaded, read BEFORE the upload's
-     * write transaction (this method is not transactional; the strict read is 502 when the list cannot be read, before
-     * anything is written). Hand the answer to {@link #uploadDocumentFile} / {@link #uploadDocumentFromIntake}.
-     */
-    public TextExtractionService.OcrLanguagesRead ocrLanguagesBeforeUpload(
-            java.util.Collection<TextExtractionService.FileRef> files) {
-        return textExtraction.ocrLanguagesBeforeStore(files);
-    }
-
-    /** {@link #uploadDocumentFile(String, org.springframework.web.multipart.MultipartFile, String, String)} with the
-     *  OCR language list read before this transaction ({@link #ocrLanguagesBeforeUpload}); null reads it in place. */
     @Transactional
     public Document uploadDocumentFile(String reference, org.springframework.web.multipart.MultipartFile file,
                                        String declaredType, String actor, TextExtractionService.OcrLanguagesRead ocr) {
@@ -572,16 +568,9 @@ public class OriginationService {
     /**
      * Theme I: a document a channel delivered with its intake (base64 in the envelope), in the intake's transaction.
      * {@link #uploadDocumentFile}'s body (one helper); the DMS store and {@code DOCUMENT_UPLOADED} are stamped SYSTEM
-     * under the channel's API client.
+     * under the channel's API client. U2c review fix U2C-6: {@code ocr} is the OCR language list read before the
+     * intake's write transaction ({@link #ocrLanguagesBeforeUpload}); it is never read here (a null is "not read").
      */
-    @Transactional
-    public Document uploadDocumentFromIntake(String reference, String fileName, String contentType, byte[] bytes,
-                                             String declaredType, String channelPrincipal) {
-        return uploadDocumentFromIntake(reference, fileName, contentType, bytes, declaredType, channelPrincipal, null);
-    }
-
-    /** {@link #uploadDocumentFromIntake(String, String, String, byte[], String, String)} with the OCR language list read
-     *  before the intake's write transaction ({@link #ocrLanguagesBeforeUpload}); null reads it in place. */
     @Transactional
     public Document uploadDocumentFromIntake(String reference, String fileName, String contentType, byte[] bytes,
                                              String declaredType, String channelPrincipal,

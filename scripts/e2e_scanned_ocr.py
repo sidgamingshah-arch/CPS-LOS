@@ -22,6 +22,7 @@ U2c — governed OCR languages (OCR_LANGUAGES, passed to tesseract as -l) and a 
          set INACTIVE (the remediation);
        - config-service stopped LAST: the view reads UNREADABLE, and an image upload is refused 502
          OCR_LANGUAGES_UNREADABLE before anything is written (no document, no stored file, no upload event, no process);
+         an image upload to a deal Helix does not hold is still its own 404 (the deal is looked up before the list);
          a text upload, which needs no OCR, is still stored; the application of record is byte-identical throughout.
   C. With the REAL tesseract (on PATH) and Pillow >= 10.1: synthetic statement pages drawn here (no repo font), two
      strata CLEAN and NOISY (fixed-seed noise, a 0.8 degree rotation, a JPEG round trip), uploaded through the real
@@ -372,6 +373,10 @@ def run_b(stack, stub):
           and dms_documents(stack, ref) == dms0 and upload_events(stack, ref) == ups0,
           f"{docs0} {app_documents(stack, ref)} {dms0} {dms_documents(stack, ref)} {ups0} {upload_events(stack, ref)}")
     check("...and NO tesseract process ran", len(stub.calls()) == n, str(stub.calls()[n:]))
+    # Round 3: the deal is looked up (read-only) before the list, so an unreadable list never hides a request's own 404.
+    st, d = H.upload(orig, "APP-U2C-NO-SUCH-DEAL", "scan_8.png", PNG, content_type="image/png", declared="OTHER")
+    check("...an image upload to a deal Helix does not hold is still its own 404, never the unreadable list's 502",
+          st == 404 and "No application" in json.dumps(d) and len(stub.calls()) == n, f"{st} {d}")
     st, d = H.upload(orig, ref, "note.txt", "Total assets 5,000\n", content_type="text/plain", declared="OTHER")
     check("...a text upload, which needs no OCR, is still stored (the refusal is scoped to OCR)",
           st == 200 and (d or {}).get("id") and len(stub.calls()) == n, f"{st} {str(d)[:200]}")
@@ -445,9 +450,10 @@ def norm(s):
     return " ".join((s or "").split())
 
 
-# A whole number token: never started inside a longer number (no digit, comma or point before it), and taken whole
-# (its own grouping commas and decimals), so 250.00 is not "found" in 1,250.00 or 250.005 (U2C-8).
-NUM = re.compile(r"(?<![\d.,])\d[\d,]*(?:\.\d+)?")
+# A whole number token: never started inside a longer number (no digit before it, and no digit followed by a comma or
+# point), and taken whole (its own grouping commas and decimals), so 250.00 is not "found" in 1,250.00 or 250.005
+# (U2C-8), while a figure after a currency abbreviation's point ("Rs.250.00") is still read as 250.00 (round 3).
+NUM = re.compile(r"(?<!\d)(?<!\d[.,])\d[\d,]*(?:\.\d+)?")
 
 
 def number_tokens(text):
