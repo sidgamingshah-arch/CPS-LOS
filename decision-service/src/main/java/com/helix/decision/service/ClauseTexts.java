@@ -36,11 +36,11 @@ final class ClauseTexts {
 
     /** The variables a variant may require (the Java renderer's presence tests). */
     static final Set<String> REQUIRABLE = Set.of("borrower", "currency", "amount", "tenorMonths", "grade", "rate",
-            "raroc", "jurisdiction", "facilities", "conditions");
+            "raroc", "jurisdiction", "facilities", "conditions", "charges");
 
     /** The placeholders a body may name: the closed set. */
     static final Set<String> PLACEHOLDERS = Set.of("borrower", "currency", "amount", "tenorMonths", "grade", "rate",
-            "raroc", "jurisdiction", "facilitiesTable", "conditionsList");
+            "raroc", "jurisdiction", "facilitiesTable", "conditionsList", "chargesTable");
 
     /** Placeholders whose value is a figure (wrapped {@code <bdi dir="ltr">} in a right-to-left column). */
     private static final Set<String> FIGURES = Set.of("amount", "tenorMonths", "rate", "raroc");
@@ -125,6 +125,7 @@ final class ClauseTexts {
                 case "facilitiesTable" -> v.facilitiesTable(vars, tableLabels == null ? EN_TABLE_LABELS : tableLabels,
                         rtlColumn);
                 case "conditionsList" -> v.conditionsList(vars, rtlColumn);
+                case "chargesTable" -> com.helix.decision.charges.ChargesClauseTable.render(vars, v::h);
                 default -> null;
             };
             if (raw == null) return null;
@@ -151,7 +152,9 @@ final class ClauseTexts {
     /** The Java renderer's presence test: a non-null value; a non-empty facilities / conditions list. */
     static boolean present(Map<String, Object> vars, String name) {
         Object o = vars.get(name);
-        if ("facilities".equals(name) || "conditions".equals(name)) return o instanceof List<?> l && !l.isEmpty();
+        if ("facilities".equals(name) || "conditions".equals(name) || "charges".equals(name)) {
+            return o instanceof List<?> l && !l.isEmpty();
+        }
         return o != null;
     }
 
