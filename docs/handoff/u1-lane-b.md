@@ -47,7 +47,7 @@ None, on either line. Block 350–359 is unused on every service, and those numb
 
 **Build.** `mvn -DskipTests -Dmaven.compiler.release=21 clean package` passed (exit 0) after the last code commit.
 
-**Full regression.** Fresh `HELIX_DATA_DIR=/home/user/helix-data-u1b-2`, then `bash scripts/run-all.sh`, then `python3 scripts/run_regression.py`, run alone. Result: REGRESSION_RESULT.
+**Full regression.** Fresh `HELIX_DATA_DIR`, then `bash scripts/run-all.sh`, then `python3 scripts/run_regression.py`, run alone on code `79379df2` (the last code commit). Result: **242 suites, 19,313 assertions passed, 0 failed, Overall PASS, in 84 minutes** (5,011 s). That is the cut's 241 suites plus `e2e_renewal_pack` (43); `e2e_aicam_memo` 97 / 0 and `e2e_memo_studio` 115 / 0 inside it. A first full run on another fresh directory was cut off at 183 suites, all OK, when the machine rebooted; the counts above are from a complete rerun on a new fresh directory.
 
 **Reference for the cut** (integrator's message): the full regression on `3633ce64`, run alone on a fresh `HELIX_DATA_DIR` after a clean build, was 241 suites, 19,267 assertions passed, 0 failed, Overall PASS, in 73 minutes. No `product/base` fix commit was named, so none was merged.
 
