@@ -227,7 +227,7 @@ public class ConfigValidator {
      * weights 1/2 (weight 1 at the first character), each product folded as
      * {@code p/36 + p%36}; check char = base36[(36 - sum%36) % 36].
      */
-    static boolean gstinValid(String gstin) {
+    public static boolean gstinValid(String gstin) {
         if (!gstin.matches("[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]")) {
             return false;
         }

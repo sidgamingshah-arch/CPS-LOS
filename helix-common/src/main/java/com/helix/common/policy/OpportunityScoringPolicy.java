@@ -21,7 +21,8 @@ import java.util.Map;
  *     CONDUCT_EWS:           {penalty, severeSeverities[]}  // open early-warning signals SUBTRACT
  *   },
  *   bands: {HIGH, MEDIUM},                                  // score thresholds (0..100)
- *   valueChainLeads: {enabled, approverRole}                // supplier / customer leads: off unless enabled
+ *   valueChainLeads: {enabled, approverRole,                // supplier / customer leads: off unless enabled
+ *                     sources?, gstnMinSharePct?}            // U3 lane c: BORROWER_PROFILE / SCF_PROGRAMME / GSTN
  * }
  * </pre>
  * <p>The positive weights sum to 100, so a score is out of 100 before the conduct / EWS penalty. Every score is
@@ -38,6 +39,14 @@ public final class OpportunityScoringPolicy {
     public static final String CROSS_SELL_WHITESPACE = "CROSS_SELL_WHITESPACE";
     public static final String WALLET_SHARE = "WALLET_SHARE";
     public static final String CONDUCT_EWS = "CONDUCT_EWS";
+
+    /** U3 lane c: the value-chain lead sources a policy may list ({@code valueChainLeads.sources}). */
+    public static final String BORROWER_PROFILE = "BORROWER_PROFILE";
+    public static final String SCF_PROGRAMME = "SCF_PROGRAMME";
+    public static final String GSTN = "GSTN";
+    public static final List<String> LEAD_SOURCES = List.of(BORROWER_PROFILE, SCF_PROGRAMME, GSTN);
+    /** The sources when the policy states none: today's behaviour. */
+    public static final List<String> DEFAULT_LEAD_SOURCES = List.of(BORROWER_PROFILE, SCF_PROGRAMME);
 
     /** The positive factors, in display order. */
     public static final List<String> POSITIVE_FACTORS = List.of(RENEWAL_DUE, UTILISATION_HEADROOM,
@@ -132,6 +141,32 @@ public final class OpportunityScoringPolicy {
             errors.add("valueChainLeads.enabled must be true or false (supplier / customer leads are a policy choice)");
         } else if (leads.get("approverRole") == null || String.valueOf(leads.get("approverRole")).isBlank()) {
             errors.add("valueChainLeads.approverRole must name the role that approves a lead");
+        }
+        if (leads != null && leads.containsKey("sources")) {
+            // U3 lane c: the governed sources of value-chain lead candidates; absent = BORROWER_PROFILE + SCF_PROGRAMME.
+            if (!(leads.get("sources") instanceof List<?> src) || src.isEmpty()) {
+                errors.add("valueChainLeads.sources, when stated, must list at least one of " + String.join(", ", LEAD_SOURCES));
+            } else {
+                java.util.Set<String> seen = new java.util.HashSet<>();
+                for (Object o : src) {
+                    String v = String.valueOf(o);
+                    if (!LEAD_SOURCES.contains(v)) {
+                        errors.add("valueChainLeads.sources names " + v + ", which is not a lead source (one of "
+                                + String.join(", ", LEAD_SOURCES) + ")");
+                    } else if (!seen.add(v)) {
+                        errors.add("valueChainLeads.sources lists " + v + " twice");
+                    }
+                }
+            }
+        }
+        if (leads != null && leads.containsKey("gstnMinSharePct")) {
+            Double share = number(leads.get("gstnMinSharePct"));
+            boolean gstnListed = leads.get("sources") instanceof List<?> src && src.stream().anyMatch(o -> GSTN.equals(String.valueOf(o)));
+            if (!(leads.get("gstnMinSharePct") instanceof Number) || share == null || share <= 0 || share > 100) {
+                errors.add("valueChainLeads.gstnMinSharePct must be a number above 0 and at most 100");
+            } else if (!gstnListed) {
+                errors.add("valueChainLeads.gstnMinSharePct applies only when valueChainLeads.sources lists GSTN");
+            }
         }
         return errors;
     }

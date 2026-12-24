@@ -119,6 +119,11 @@ public final class FinancialDataConnectors {
             canon.put("legalName", Fields.str(d, "legalName"));
             canon.put("status", status);
             canon.put("returns", returns);
+            // U3 lane c: the optional trading-party list (the borrower's GST customers and suppliers). Absent: the canon
+            // and the summary are exactly as before. Present, every entry is checked; one malformed entry makes the whole
+            // answer unusable, as a malformed return does.
+            List<Map<String, Object>> parties = d.containsKey("counterparties") ? tradingParties(d) : null;
+            if (parties != null) canon.put("counterparties", parties);
             // Turnover over the latest twelve GSTR-3B periods, per currency (never summed across currencies).
             List<Map<String, Object>> threeB = new ArrayList<>(returns.stream()
                     .filter(r -> "GSTR-3B".equals(r.get("returnType")) && r.get("taxableTurnover") != null).toList());
@@ -140,12 +145,68 @@ public final class FinancialDataConnectors {
                 summary.put("turnoverFrom", periods.get(periods.size() - 1));
                 summary.put("turnoverTo", periods.get(0));
             }
+            if (parties != null) {
+                Map<String, Integer> listed = new java.util.TreeMap<>();
+                Map<String, Map<String, Double>> valueBy = new java.util.TreeMap<>();
+                for (Map<String, Object> cp : parties) {
+                    String rel = String.valueOf(cp.get("relation"));
+                    listed.merge(rel, 1, Integer::sum);
+                    Fields.addMoney(valueBy.computeIfAbsent(rel, k -> Fields.sortedMoney()), (String) cp.get("currency"),
+                            ((Number) cp.get("taxableValue")).doubleValue());
+                }
+                summary.put("counterpartiesListed", listed);
+                summary.put("counterpartyValueBy", valueBy);   // per relation, per currency: never summed across currencies
+            }
             if (!"ACTIVE".equals(status)) warnings.add("GSTN states the registration's status as " + status);
             if (late > 0) warnings.add(late + " return(s) filed after the due date");
             if (notFiled > 0) warnings.add(notFiled + " return(s) not filed");
             if (periods.size() < 12) {
                 warnings.add("turnover covers " + periods.size() + " GSTR-3B period(s), not twelve — not an annual figure");
             }
+        }
+    }
+
+    /** The relations a GST trading party may hold to the borrower. */
+    public static final List<String> PARTY_RELATIONS = List.of("CUSTOMER", "SUPPLIER");
+
+    /**
+     * {@code data.counterparties}: each {@code {gstin, legalName, relation CUSTOMER | SUPPLIER, taxableValue, currency,
+     * periodFrom yyyy-MM, periodTo yyyy-MM}}, every field required — a GSTIN off the shape or failing its check digit, an
+     * unknown relation, a negative value, a value with no currency, or a period running backwards is
+     * {@link InvalidResponse}. Sorted by relation, then GSTIN; codes upper-cased, the name verbatim.
+     */
+    static List<Map<String, Object>> tradingParties(Map<String, Object> d) {
+        if (!(d.get("counterparties") instanceof List<?>)) throw new InvalidResponse("data.counterparties must be a list");
+        String where = "data.counterparties";
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (Map<String, Object> c : Fields.list(d, "counterparties", "data")) {
+            String gstin = Fields.requireStr(c, "gstin", where).toUpperCase(Locale.ROOT);
+            if (!com.helix.common.validate.ConfigValidator.gstinValid(gstin)) {
+                throw new InvalidResponse(where + ".gstin is not a valid GSTIN (shape or check digit)");
+            }
+            String name = Fields.requireStr(c, "legalName", where);
+            String rel = Fields.requireStr(c, "relation", where).toUpperCase(Locale.ROOT);
+            if (!PARTY_RELATIONS.contains(rel)) throw new InvalidResponse(where + ".relation must be CUSTOMER or SUPPLIER");
+            Double value = Fields.nonNegative(c, "taxableValue", where);
+            if (value == null) throw new InvalidResponse(where + ".taxableValue is required");
+            String ccy = Fields.currency(c, "currency", where);
+            if (ccy == null) throw new InvalidResponse(where + ".currency is required with a taxable value");
+            YearMonth from = yearMonth(Fields.requireStr(c, "periodFrom", where), where + ".periodFrom");
+            YearMonth to = yearMonth(Fields.requireStr(c, "periodTo", where), where + ".periodTo");
+            if (from.isAfter(to)) throw new InvalidResponse(where + ".periodFrom is after periodTo");
+            out.add(Fields.compact("gstin", gstin, "legalName", name, "relation", rel, "taxableValue", value,
+                    "currency", ccy, "periodFrom", from.toString(), "periodTo", to.toString()));
+        }
+        out.sort(Comparator.comparing((Map<String, Object> m) -> String.valueOf(m.get("relation")))
+                .thenComparing(m -> String.valueOf(m.get("gstin"))));
+        return out;
+    }
+
+    private static YearMonth yearMonth(String s, String where) {
+        try {
+            return YearMonth.parse(s.trim());
+        } catch (DateTimeParseException e) {
+            throw new InvalidResponse(where + " must be yyyy-MM, not '" + s + "'");
         }
     }
 

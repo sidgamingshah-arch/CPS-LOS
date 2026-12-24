@@ -75,6 +75,8 @@ public class CompanyIntelService {
     private final AuditService audit;
     private final ObjectMapper json;
     private final TransactionTemplate tx;
+    /** U3 lane c: config-service, for the INDUSTRY_OUTLOOK notes (a strict read; the section is NOT_STATED on a 502). */
+    private final com.helix.decision.client.UpstreamClient upstream;
 
     /** G1: the database lock behind the review gate on PostgreSQL (no-op on SQLite). */
     private com.helix.common.db.KeyedLock keyedLock;
@@ -88,7 +90,7 @@ public class CompanyIntelService {
                                PfMilestoneRepository milestones, DecisionMemoryService memory,
                                CompanyIntelNarrativeRepository narratives, ActorDirectory roles, PersonGate persons,
                                LlmClient llm, AiGovernanceClient governance, AuditService audit, ObjectMapper json,
-                               PlatformTransactionManager txm) {
+                               PlatformTransactionManager txm, com.helix.decision.client.UpstreamClient upstream) {
         this.reads = reads;
         this.aicam = aicam;
         this.aicamProps = aicamProps;
@@ -102,6 +104,7 @@ public class CompanyIntelService {
         this.audit = audit;
         this.json = json;
         this.tx = new TransactionTemplate(txm);
+        this.upstream = upstream;
     }
 
     private String reader(String actorHeader) {
@@ -747,6 +750,7 @@ public class CompanyIntelService {
 
         // ---- AI CAM: the sector-knowledge guide its business admin accepted, and its signed-memo peers
         out.put("aiCamGuide", aiCamGuide(sec, actor));
+        out.put("industryOutlook", industryOutlook(sec, jur));
         out.put("aiCamPeers", section(NOT_STATED, null, "AI CAM serves its peer figures from signed memos only to its own "
                 + "services (the peer-candidates route is service-only), and CPS reaches AI CAM as a named person, so "
                 + "they are not read here. The book's own peer cohort is shown instead."));
@@ -754,6 +758,75 @@ public class CompanyIntelService {
         out.put("advisory", true);
         out.put("readAt", Instant.now().toString());
         return out;
+    }
+
+    /**
+     * U3 lane c: the bank's INDUSTRY_OUTLOOK notes for the sector, quoted verbatim — the notes in force (not
+     * {@code active: false}) whose sector is exactly this one and whose scope is every jurisdiction or this one, newest
+     * source date first. A record that fails the grammar on read is listed under {@code held} with its problems, never
+     * quoted. None held: NOT_STATED with the reason; config-service unreadable: NOT_STATED with its message (the view
+     * stays 200). Nothing is summarised, ranked or scored.
+     */
+    private Map<String, Object> industryOutlook(String sec, String jur) {
+        String source = "/config/api/masters/" + com.helix.common.policy.IndustryOutlookNotes.MASTER_TYPE;
+        List<com.helix.decision.client.UpstreamClient.MasterRecordDto> recs;
+        try {
+            recs = upstream.mastersStrict(com.helix.common.policy.IndustryOutlookNotes.MASTER_TYPE);
+        } catch (ApiException e) {
+            return section(NOT_STATED, source, e.getMessage());
+        }
+        LocalDate today = com.helix.common.policy.IndustryOutlookNotes.todayUtc();
+        List<com.helix.common.policy.IndustryOutlookNotes.Note> quoted = new ArrayList<>();
+        Map<com.helix.common.policy.IndustryOutlookNotes.Note, String> scopeOf = new java.util.IdentityHashMap<>();
+        List<Map<String, Object>> held = new ArrayList<>();
+        for (var r : recs) {
+            String scope = r.jurisdiction() == null || r.jurisdiction().isBlank() ? null : r.jurisdiction().strip();
+            if (scope != null && !scope.equalsIgnoreCase(jur)) continue;
+            var parsed = com.helix.common.policy.IndustryOutlookNotes.parse(r.recordKey(), r.payload(), today);
+            if (parsed.held()) {
+                Object rs = r.payload() == null ? null : r.payload().get("sector");
+                if (rs != null && sec.equals(String.valueOf(rs).strip())) {
+                    Map<String, Object> h = new LinkedHashMap<>();
+                    h.put("noteCode", r.recordKey());
+                    h.put("scope", scope == null ? "ALL" : scope);
+                    h.put("problems", parsed.problems());
+                    held.add(h);
+                }
+                continue;
+            }
+            var n = parsed.note();
+            if (!n.active() || !sec.equals(n.sector())) continue;
+            quoted.add(n);
+            scopeOf.put(n, scope == null ? "ALL" : scope);
+        }
+        quoted.sort(java.util.Comparator.comparing(com.helix.common.policy.IndustryOutlookNotes.Note::sourceDate).reversed()
+                .thenComparing(com.helix.common.policy.IndustryOutlookNotes.Note::code));
+        Map<String, Object> s;
+        if (quoted.isEmpty()) {
+            s = section(NOT_STATED, source, "Helix holds no INDUSTRY_OUTLOOK note for " + sec + " in " + jur);
+        } else {
+            s = section(READ, source, null);
+            List<Map<String, Object>> notes = new ArrayList<>();
+            for (var n : quoted) {
+                Map<String, Object> m = new LinkedHashMap<>();
+                m.put("noteCode", n.code());
+                m.put("scope", scopeOf.get(n));
+                m.put("sector", n.sector());
+                m.put("headline", n.headline());
+                m.put("text", n.text());
+                m.put("source", n.source());
+                m.put("sourceDate", n.sourceDate().toString());
+                m.put("outlook", n.outlook());
+                m.put("reviewBy", n.reviewBy() == null ? null : n.reviewBy().toString());
+                m.put("reviewOverdue", n.reviewOverdue(today));
+                m.put("illustrative", n.illustrative());
+                m.put("modelDrafted", false);
+                notes.add(m);
+            }
+            s.put("notes", notes);
+        }
+        if (!held.isEmpty()) s.put("held", held);
+        return s;
     }
 
     private Map<String, Object> aiCamGuide(String sector, String actor) {
@@ -1021,6 +1094,19 @@ public class CompanyIntelService {
                     String overview = String.valueOf(gm.get("overview") == null ? "" : gm.get("overview"));
                     if (!overview.isBlank()) add(out, "Sector guide " + gm.get("name") + " v" + gm.get("versionNo"),
                             MemoryText.cut(overview, 1200), (String) guide.get("source"));
+                }
+            }
+            // U3 lane c: each quoted industry outlook note is one fenced, citable fact (with none in force, nothing).
+            Map<?, ?> outlook = ind.get("industryOutlook") instanceof Map<?, ?> m ? m : Map.of();
+            if (READ.equals(outlook.get("status")) && outlook.get("notes") instanceof List<?> nl) {
+                for (Object o : nl) {
+                    if (!(o instanceof Map<?, ?> nm)) continue;
+                    String text = nm.get("headline") + ". " + MemoryText.cut(String.valueOf(nm.get("text")), 1200)
+                            + (nm.get("outlook") == null ? "" : " Outlook: " + nm.get("outlook") + ".")
+                            + (Boolean.TRUE.equals(nm.get("reviewOverdue")) ? " Review overdue." : "");
+                    add(out, "Industry note " + nm.get("noteCode") + " (" + nm.get("source") + ", " + nm.get("sourceDate") + ")",
+                            text, "/config/api/masters/" + com.helix.common.policy.IndustryOutlookNotes.MASTER_TYPE + "/"
+                                    + nm.get("noteCode"));
                 }
             }
         }
