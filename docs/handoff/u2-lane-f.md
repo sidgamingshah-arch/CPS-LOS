@@ -15,16 +15,16 @@ before and after every meeting act (§4).
 | The policy master | helix-common `committee/CommitteeMeetingPolicy.java` | `COMMITTEE_MEETING_POLICY/DEFAULT`: `maxAgendaItems` (a whole number 1..100), `narrative {enabled}` (closed), `illustrative?`. Closed top keys. Any key other than `DEFAULT` is 400 naming every problem. `requireGlobal(type, key, jurisdiction)` is ready for the integrator's MasterDataService lines (§9). |
 | The gate line | config `api/MasterController.java`, after the `individualIdentity.validate(…)` anchor | `CommitteeMeetingPolicy.validate(masterType, recordKey, payload)`: submit, bulk and approval all go through `gate()`. |
 | The seeder | config `seed/CommitteeMeetingSeeder.java`, `@Order(43)` | Seeds `{maxAgendaItems: 25, narrative: {enabled: false}, illustrative: true}` once, through `seedIfAbsent`, after its own `problems()` check (the seeder validates only the record it inserts). It writes ONE type: `COMMITTEE_MEETING_POLICY`. |
-| The in-force declaration | `config/base-posture/in-force.d/u2-f.json` | `COMMITTEE_MEETING_POLICY/DEFAULT`, with its reason. |
+| The in-force declaration | `config/base-posture/in-force.d/u2-f.json` | `COMMITTEE_MEETING_POLICY/DEFAULT`, with its reason, in U1a's `helix.base-posture/1` contract (Round 2). |
 | The Masters catalogue entry | `frontend/src/pages/Masters.tsx`, after `ROLE_WORKSPACE` | "Committee meeting policy", family Workflow & RBAC. |
-| The migration | decision `V99.8.450__u2f_committee_meetings.sql`, on both lines | Five new tables (§3). |
+| The migration | decision `V99.8.450__u2f_committee_meetings.sql`, on both lines | Four new tables (§3). |
 | The policy read | decision `committee/CommitteeMeetingPolicyClient.java` (named client `decision.committee-meeting.config`) | Reads `GET /api/masters/COMMITTEE_MEETING_POLICY/DEFAULT` strictly. An outage is 502. 404 or not ACTIVE is 409 `COMMITTEE_MEETING_POLICY_NOT_STATED`. A record with a jurisdiction is 409 `_NOT_GLOBAL`. A payload the schema refuses is 409 `_INVALID`, naming the key. |
-| The meeting | decision `committee/CommitteeMeetingService.java`, `CommitteeMeetingController.java` at `/api/committee-meetings` | Open: the secretary holds WORKFLOW_ADVANCE, the chair holds COMMITTEE_VOTE, both are persons, secretary ≠ chair (403), and the agenda cap is pinned from the policy. Cancel (SCHEDULED only, with a reason). Agenda build. Item removal (SCHEDULED only, with a reason). Attendance PRESENT / APOLOGIES / ABSENT, with the attendee's roles at the time kept. Start and end (end adjourns and releases the item keys). Every write runs in one TransactionTemplate whose first statement is the lock (§9). X-Actor is required; a missing one is 400 (no default). |
-| The agenda | the same | Candidates are PENDING committee-mode decisions, oldest first. Named references narrow the list; with no names, the meeting's own label decides. Every decision considered is answered ADDED / ALREADY_ON_AGENDA / LEFT_OUT, with a reason: NOT_PENDING, SUPERSEDED (not the deal's latest decision), NOT_COMMITTEE_MODE, NO_ENGINE_GATE, NO_COMMITTEE_LABEL, OTHER_COMMITTEE, REMOVED_FROM_AGENDA, ON_ANOTHER_OPEN_MEETING, CAP_REACHED, or ROUTED_DURING_BUILD. |
-| Quorum statement | the same, `view` | Per item: the gate facts read live and fail-soft (READ / NOT_STATED with the reason). Also `eligiblePresent` and its names: PRESENT attendees whose roles at the time hold COMMITTEE_VOTE, minus the secretary, the router and the gate's excluded actor. `quorumAgainst` is the higher of the routed quorum and the gate's. `quorumStatement` is QUORUM_PRESENT / BELOW_QUORUM / NOT_STATED, for information only: it blocks and finalises no vote. |
-| Deterministic minutes | decision `committee/CommitteeMinutesRenderer.java` (rule `committee-minutes/1`) | Built from the recorded facts: attendance, items, decision status, the gate counts and entry stamp, and each vote from `DecisionService.votes` with its source. Votes are flagged, never filtered: VOTER_NOT_RECORDED_PRESENT, CAST_OUTSIDE_SESSION, CAST_TIME_NOT_STATED, GATE_ROUND_DIFFERS. Every value is HTML-escaped. The first head element is a static CSP (`default-src 'none'; style-src 'unsafe-inline'`). The sha256 is over the html, and the inputs fingerprint is over a canonical string. No model is called. |
-| Draft and confirm | the same | The secretary drafts the next version (ADJOURNED only; 409 `MINUTES_ALREADY_CONFIRMED`). The chair confirms, and only the chair: the secretary is 403, any other person is 403, a non-person is 403, and the chair must be recorded PRESENT (409 `CHAIR_NOT_PRESENT`). Only the latest DRAFT can be confirmed (409 `MINUTES_NOT_LATEST_DRAFT`). The minutes are re-rendered first: a different sha256 is 409 `MINUTES_MOVED`, checked before the transaction and again inside it. The html is then stored in the DMS (subject `CommitteeMinutes`). A document the DMS will not serve is 409 `MINUTES_NOT_STORED`: rolled back, audited outside the transaction, nothing confirmed. |
-| The print page | decision `service/PrintService.committeeMinutes`; `GET /api/committee-meetings/{id}/minutes/{v}/print` | A person only. It prints the STORED version's fragment, never a re-render (409 `MINUTES_NOT_PRINTABLE` for a document that is not a rule document). It goes through `standalone(...)`, so the nonce CSP is first and every value is escaped. Audited `COMMITTEE_MINUTES_PRINTED`. |
+| The meeting | decision `committee/CommitteeMeetingService.java`, `CommitteeMeetingController.java` at `/api/committee-meetings` | Open: the secretary holds WORKFLOW_ADVANCE, the chair holds COMMITTEE_VOTE, both are persons, secretary ≠ chair (403), and the agenda cap is pinned from the policy. Cancel (SCHEDULED only, with a reason). Agenda build. Item removal (SCHEDULED only, with a reason). Attendance PRESENT / APOLOGIES / ABSENT: the attendee is resolved to the directory's own record (a case variant is that record; a name the directory does not hold is 400 `PERSON_NOT_IN_DIRECTORY`), with the roles at the time kept. Start and end (end adjourns and releases the item keys). Secretary / chair reassignment by a third person, with a reason (Round 2, M1). Every write runs in one TransactionTemplate whose first statement is the lock (§9). X-Actor is required; a missing one is 400 (no default). |
+| The agenda | the same | Candidates are PENDING committee-mode decisions, oldest first. Named references narrow the list; with no names, the meeting's own label decides. Every decision considered is answered ADDED / ALREADY_ON_AGENDA / LEFT_OUT, with a reason: NOT_PENDING, SUPERSEDED (not the deal's latest decision), NOT_COMMITTEE_MODE, NO_ENGINE_GATE, NO_COMMITTEE_LABEL, OTHER_COMMITTEE, REMOVED_FROM_AGENDA, ON_ANOTHER_OPEN_MEETING, APPLICATION_WITHDRAWN, APPLICATION_NOT_FOUND, WORKFLOW_NOT_ACTIVE, GATE_NOT_READABLE (the last four from pre-reads taken with no transaction open, Round 2), CAP_REACHED, or CHANGED_DURING_BUILD. An empty `references` list is 400. |
+| Quorum statement | the same, `view` | Per item: the gate facts read live and fail-soft (READ / NOT_STATED with the reason). A superseded item reads `superseded: true` with the gate NOT_STATED; a withdrawn workflow is flagged WORKFLOW_WITHDRAWN; the live reads share a time budget (`gateReadBudget`). Also `eligiblePresent` and its names: PRESENT attendees whose roles at the time hold COMMITTEE_VOTE AND a role ranking at least the routed authority (`Authorities.ranksAtLeast`, Round 2), minus the secretary, the router and the gate's excluded actor; an authority off the ladder is NOT_STATED. `quorumAgainst` is the higher of the routed quorum and the gate's. `quorumStatement` is QUORUM_PRESENT / BELOW_QUORUM / NOT_STATED, for information only: it blocks and finalises no vote. |
+| Deterministic minutes | decision `committee/CommitteeMinutesRenderer.java` (rule `committee-minutes/1`) | Built from the recorded facts: attendance, role reassignments, items, decision status, the gate counts and entry stamp, and the votes of the decision's round of record (its deciding round, else the gate's current round; stated as "Round recorded"), read from the engine's gate and history with no transaction open (Round 2, F2 / M2). Every other round's vote is listed apart. Votes are flagged, never filtered: NOT_IN_RECORDED_ROUND, VOTER_NOT_RECORDED_PRESENT, CAST_OUTSIDE_SESSION; items: GATE_ROUND_DIFFERS, NO_CURRENT_ROUND, ROUND_ENTERED_AFTER_SESSION_OPENED, VOTES_IN_OTHER_ROUNDS, WORKFLOW_WITHDRAWN. An unreadable cast time is 502. Every value is HTML-escaped. The first head element is a static CSP (`default-src 'none'; style-src 'unsafe-inline'`). The sha256 is over the html, and the inputs fingerprint is over a canonical string. No model is called. |
+| Draft and confirm | the same | The secretary drafts the next version (ADJOURNED only; 409 `MINUTES_ALREADY_CONFIRMED`). The chair confirms, and only the chair: the secretary is 403, any other person is 403, a non-person is 403, and the chair must be recorded PRESENT (409 `CHAIR_NOT_PRESENT`). Only the latest DRAFT can be confirmed (409 `MINUTES_NOT_LATEST_DRAFT`). The minutes are re-rendered first: a different sha256 is 409 `MINUTES_MOVED`, checked ONCE, against that render taken before the transaction (Round 2, F3: a change landing between that render and the commit is not caught). A stored html that no longer hashes to its sha256 is 409 `MINUTES_INTEGRITY`. The html is then stored in the DMS (subject `CommitteeMinutes`). A document the DMS will not serve is 409 `MINUTES_NOT_STORED`: rolled back, audited outside the transaction, nothing confirmed. |
+| The print page | decision `service/PrintService.committeeMinutes`; `GET /api/committee-meetings/{id}/minutes/{v}/print` | A person only. It prints the STORED version's fragment under the head of the version's own rule, never a re-render (409 `MINUTES_NOT_PRINTABLE` for html that does not hash to its sha256 or is not a document of its recorded rule). It goes through `standalone(...)`, so the nonce CSP is first and every value is escaped. Audited `COMMITTEE_MINUTES_PRINTED`. |
 | The screen | `frontend/src/pages/CommitteeMeetings.tsx`; client `committeeMeetings` in `api.ts` after the `coi` block | Open a meeting. The list, filterable by status. The meeting card: Build agenda / Start / End / Draft / Cancel as GateButtons, each showing its reason before the click. The last build's answers. The agenda, with its quorum statement under a DETERMINISTIC badge. Attendance. Minutes: provenance from each version's own `modelDrafted`; Confirm is gated on the server's own rules (secretary, chair, chair present, DRAFT, latest, ADJOURNED); Print / PDF goes through `printing.openHtmlWindow`. Every confirm goes through `useAction` / `useConfirm`. No raw JSON, labels go through the shared label points, and no `ar:` text. |
 | Registration and link | `screens.ts` (after the `committee` entry), `screen-loaders.ts`, `workbenches.ts` (the last wb-pipeline tab, no label), `case-stages.ts` (`modules`), `Committee.tsx` (one NavLink, "Committee Meetings →") | Group `GROUP_ASSESS`, context `none`. |
 | Pins | `case-rules-selftest.mjs:113` 91→92 and `:119-120` modules 43→44; `workbench-selftest.mjs:79` (+`committeemeetings`), `:119` / `:121` 88→89, `:278` "the 89 tabs"; `frontend/e2e/fixtures/nav-baseline.json` (§6) | |
@@ -49,14 +49,14 @@ Oldest first, on the cut `0c88bf44`:
 ## 3. Migrations
 
 - decision `V99.8.450__u2f_committee_meetings.sql` on `db/migration/` and its twin on `db/migration-postgres/` (identical
-  version and description). Five new tables:
+  version and description). Four new tables:
   - `committee_meetings` (unique `open_key`, nullable: set while the meeting is not CANCELLED);
   - `committee_meeting_items` (unique (meeting_id, decision_id), plus a nullable unique `open_decision_key` set while
     the meeting is open);
   - `committee_meeting_attendance` (unique (meeting_id, attendee_key));
-  - `committee_minutes` (unique (meeting_id, version), with the html, sha256, inputs fingerprint and document id);
-  - `committee_meeting_narratives` (advisory default true, model_drafted default false; created for Tier 3, which
-    is cut, and unused until then).
+  - `committee_minutes` (unique (meeting_id, version), with the html, sha256, inputs fingerprint and document id).
+  - `committee_meetings.reassignments` (Round 2, M1) is the JSON list of secretary / chair hand-overs.
+  - Round 2 (F10) removed `committee_meeting_narratives` from both twins; Tier 3 adds its own table in its own pair.
 - The tables are new, so no DDL default and no proof over existing rows is needed. `check_migration_parity.py`: OK.
 - Unused and therefore lost: decision `V99.8.451`–`V99.8.459`, and the whole workflow block `V1.450`–`V1.459`. Workflow
   needed no change: the gate and its history are read through the existing doors.
@@ -131,10 +131,10 @@ restored and the suite green again: 105 passed, 0 failed, before the review's ad
 |---|---|
 | secretary ≠ chair at open (`if (ActorIdentity.same(chair, secretary))`) | A2 "a secretary naming themself chair … is 403 for segregation of duties" |
 | chair-only confirm (`if (!ActorIdentity.same(actor, pre.getChair()))`) | A5 "a confirm by a person who is not the chair is 403", A7 "a third person … is 403" |
-| MINUTES_MOVED (the check before the transaction AND the re-check inside it; reverting only the first is still caught by the second, so both were reverted) | A7 "a vote after the draft: 409 MINUTES_MOVED, nothing confirmed" |
+| MINUTES_MOVED (the check before the transaction AND the re-check inside it, both reverted; Round 2 removed the in-transaction re-check as vacuous, F3) | A7 "a vote after the draft: 409 MINUTES_MOVED, nothing confirmed" |
 | escaping (`case '<' -> "&lt;"` in the renderer) | A6 "a `<script>` / quote rationale is escaped" |
 | the absent-voter flag (`VOTER_NOT_RECORDED_PRESENT`) | A6 "the vote … by a member who sent apologies is FLAGGED, never filtered" |
-| MEETING_ALREADY_OPEN (`existsByOpenKey`) | A2 "a second meeting … is 409 MEETING_ALREADY_OPEN" and the parallel-open check (the unique index then answers 500) |
+| MEETING_ALREADY_OPEN (`existsByOpenKey`, now `findFirstByOpenKey`) | A2 "a second meeting … is 409 MEETING_ALREADY_OPEN" and the parallel-open check (the unique index then answers 500) |
 | the latest-decision filter (`SUPERSEDED`) | A4 "a re-routed deal: its earlier row SUPERSEDED" |
 | ON_ANOTHER_OPEN_MEETING (`findByOpenDecisionKey`) | A4 build (the unique `open_decision_key` index then answers 500) |
 | CAP_REACHED (`onAgenda >= cap`) | A3 "oldest first, up to the pinned cap" and "a rebuild is idempotent" |
@@ -220,7 +220,7 @@ The affected suites were re-run after the fixes (§4).
   - `AiCapability.COMMITTEE_MINUTES("committee-minutes", …)`;
   - `CommitteeNarrativeService` and `CommitteeMeetingNarrativeController` at
     `/decision/api/commentary/committee-meetings/{id}/narrative` and `…/narratives/{nid}/review`;
-  - the narrative entity (its table already exists, from V99.8.450);
+  - the narrative entity and its table, in Tier 3's own migration pair (Round 2 removed the table from V99.8.450);
   - the `AiHumanGates` gate after `AiHumanGates.java:84`;
   - the `e2e_ai_safety_boundary.py` INVENTORY line;
   - `"committeemeetings.narrative": "committee-minutes"` in `screens.ts`;
@@ -234,12 +234,13 @@ The affected suites were re-run after the fixes (§4).
   `MINUTES_ALREADY_CONFIRMED`). The follow-up relaxes that one check behind a reason, adds the SUPERSEDED status, and
   asserts the earlier document still served and the print of each version showing that version.
 - **The minutes doors' worst case (ENG-03).**
-  - **Per agenda item**, a draft or confirm makes up to three workflow reads: `DecisionService.votes` reads the gate,
-    and its history when the round needs it, and the render reads the gate. Each read is bounded at 5 s connect plus
-    30 s read (`decision.workflow`), so one item that stalls costs up to about 105 s.
-  - **At the seeded cap of 25** a fully stalled engine costs about 2,625 s, and about 10,500 s at the schema's
+  - **Per agenda item** (as of Round 2), a draft or confirm makes two workflow reads, the gate and its history, with
+    NO transaction open (M2: no longer through `DecisionService.votes`, so no connection is held across them). Each is
+    bounded at 5 s connect plus 30 s read (`decision.workflow`), so one item that stalls costs up to about 70 s.
+  - **At the seeded cap of 25** a fully stalled engine costs about 1,750 s, and about 7,000 s at the schema's
     maximum of 100. That is beyond the 120 s default route even for two stalled items, and beyond the 900 s
-    `decision-service-long` route from about nine.
+    `decision-service-long` route from about thirteen. The meeting view (`GET /{id}`) has its own 20 s budget
+    (Round 2, F6).
   - **When the gateway times out first**, a confirm can still complete server-side. The suite would then see the
     status move on a re-read; the caller gets a 504 for an act that did happen.
   - **The follow-up:** an overall deadline on the render (fail the draft or confirm 503 when it is passed), plus the
@@ -253,12 +254,17 @@ The affected suites were re-run after the fixes (§4).
 
 ## 8. Open questions for the owner
 
+Round 2 §10.2 records the defaults applied.
+
 1. Should a correction of confirmed minutes (Tier 4) need the chair alone, or the chair and a second member?
 2. Should the quorum statement ever BLOCK a confirm? As built it is information only, and the engine's own quorum
    decides.
 3. Should the agenda cap count removed items? As built it counts ON_AGENDA items only.
 
 ## 9. Proposed text for the files the integrator edits
+
+Round 2 §10.3 REPLACES the CLAUDE.md bullet, the HA-DR rows and the gateway line below. The `requireGlobal` lines
+and their A2 assertion stand as written here.
 
 **CLAUDE.md**, one bullet after "**Credit-decision routing is on the deal total, and committee-class authority is a real
 committee.**":
@@ -309,3 +315,121 @@ jurisdiction `IN-RBI` is 400 naming "one global record".
 **Gateway** (`gateway-service/src/main/resources/application.yml`, the `decision-service-long` route at `:115`, its
 `Path` at `:118`): add `/decision/api/committee-meetings/*/minutes/**` to the route's `Path` list, so the draft,
 confirm and print doors get the 900 s bound (§7).
+
+## 10. Round 2 — integration review (U2)
+
+The integration review (`review-f.json`: F1–F12, M1, M2, three open questions) was fixed on worktree `u2fx-f`.
+Nothing is committed (the integrator commits). No service was started and no suite was run against a stack: the
+suite changes below are compiled (`py_compile`) but NOT yet run, so the integrator's run is their first. Paths are
+relative to the repository root; `S` = `decision-service/src/main/java/com/helix/decision/committee/CommitteeMeetingService.java`,
+`R` = `…/committee/CommitteeMinutesRenderer.java`, `E` = `scripts/e2e_committee_meetings.py`.
+
+### 10.1 Findings
+
+| Id | Change (file:line) |
+|---|---|
+| F1 (medium) | `decision-service/.../service/Authorities.java:70` adds `ranksAtLeast(role, requiredAuthority)` (decide's rank rule as one predicate; an authority off the ladder answers false for every role). `S:1020-1040` `eligibility(...)`: an attendee counts only with a COMMITTEE_VOTE role AND a role ranking at least the item's routed authority; an authority off the ladder makes the count NOT_STATED with the reason (view `eligibilityNotStated` + `quorumStatement` NOT_STATED, `S:1168-1173`; minutes "Eligible members recorded present: NOT_STATED: …", `R:148`). Suite: `E` A5 (`:392`) — credit.head (CREDIT_HEAD, unranked) and rm.head (RM_HEAD, rank 1) PRESENT leave the item BELOW_QUORUM, then demo.user makes it QUORUM_PRESENT; a non-vacuity check that the routed authority is CREDIT_COMMITTEE; P8 (`:1054`, `:1066`) plants an item pinned to `NOT_ON_LADDER` and asserts NOT_STATED on the view and in the minutes. `DecisionService.requireAuthorityRank` is not edited (lane rule); §10.3 proposes the one-line delegation. |
+| F2 (medium) | The owner's decision ("state the round they record; never present a voided or earlier round's votes as current nor drop them silently"), by the verifier's fix (b), extended. `S:852-950` `render`: the votes are the decision's ROUND OF RECORD — the history rows of its `decidingEntryStamp` when decided by a round (none left: the item is NOT_STATED, never empty), else the gate's current round — and the minutes state which ("Round recorded", `R:165`). Every other history row of the decision cast since it was routed is listed apart under "Votes … in OTHER rounds" (`R:177`), each flagged NOT_IN_RECORDED_ROUND (`S:976`); rows cast before the decision was routed are counted, not listed (`R:185`). Item flags (`S:933-939`): GATE_ROUND_DIFFERS, NO_CURRENT_ROUND, ROUND_ENTERED_AFTER_SESSION_OPENED, VOTES_IN_OTHER_ROUNDS, WORKFLOW_WITHDRAWN. The engine gate row shows the current round's entry stamp, or "none (the approval stage is not entered now)" (`R:225`). No column was added (the round is read, not pinned): the minutes are a statement of the round of record at render time, and MINUTES_MOVED catches a round that moves between draft and confirm. Suite: `E` A12 (`:626-711`) — one deal's round voided by a send-back to CREDIT_PROPOSAL (NO_CURRENT_ROUND, "No vote was recorded in the round these minutes record.", cro's in-session vote listed under OTHER rounds with NOT_IN_RECORDED_ROUND and VOTES_IN_OTHER_ROUNDS), one decided deal re-armed by a send-back to APPROVAL (its deciding round recorded with both votes, GATE_ROUND_DIFFERS, ROUND_ENTERED_AFTER_SESSION_OPENED), non-vacuity reads of both engine gates; the chair confirms and the DMS bytes carry the flags. |
+| M2 | Same change: `render` reads the decision row by repository and then `gates.gate` + `gates.history` with NO transaction open (`S:888-891`), never `DecisionService.votes` (whose read-only transaction held the one SQLite connection across the HTTP read). `DecisionService` is not edited; §10.3 proposes removing `@Transactional` from `votes()` there. |
+| F3 | `S:748-760`: the in-transaction sha re-comparison is removed (a stored version's sha never changes, so it proved nothing) and the window is stated in a comment: MINUTES_MOVED is checked ONCE, against a render taken before the transaction; a change landing after that render is not caught. The transaction re-checks the status, the chair of record (409 MEETING_MOVED, `S:767`), the latest DRAFT and `requireIntact` (409 MINUTES_INTEGRITY: the stored html still hashes to its sha256, `S:818`). The post-commit re-render (`COMMITTEE_MINUTES_MOVED_AFTER_CONFIRM`) is a follow-up (§10.4). §1 and the mutation table are corrected. |
+| F4 | One helper `supersededReason` (`S:1004`) used by both `view` (`S:1134-1139`: `superseded: true`, gate and quorum NOT_STATED, the gate never read) and `render` (`S:881-885`). Suite: `E` A12 (`:646` view, `:695` minutes). |
+| F5 | `S:255-276` and `remoteLeftOutReason` `S:373-399`: before the build transaction, for each candidate the local checks would add (up to the room under the cap), origination's status of record (`applicationStrict`: WITHDRAWN → LEFT_OUT APPLICATION_WITHDRAWN, 404 → APPLICATION_NOT_FOUND) and the engine's gate (an `instanceStatus` other than ACTIVE → WORKFLOW_NOT_ACTIVE; a 4xx → GATE_NOT_READABLE); an outage of either is 502 for the whole build, nothing added. A candidate the pre-reads did not see, or one that moved after them, is CHANGED_DURING_BUILD (`S:300`, `S:326`). An item already on the agenda stays; the view and the minutes flag WORKFLOW_WITHDRAWN (`S:1158`, `S:939`). Suite: `E` A11 (`:588-622`), P2b (`:984-1015`). |
+| F6 | `S:94-129`, `S:1101-1193`: the view's live gate reads share one budget, `helix.decision.committee-meeting.view-gate-budget-seconds` (default 20, read by `@Value` with its default, so no application.yml is edited); past it every remaining item is NOT_STATED "gate read skipped: …time budget…" and the answer carries `gateReadBudget {seconds, skipped}`. Worst case for `GET /{id}`: 20 s plus one read in flight (5 s connect + 30 s read), inside the 120 s default route, so it stays there (the verifier's fix). The minutes doors go on `decision-service-long` (§10.3). Suite: `E` P9 (`:1088-1130`) on a stub engine answering 503 after 2 s with the budget at 1 s: the first item NOT_STATED with the engine's reason, the three after it skipped, `gateReadBudget == {seconds: 1, skipped: 3}`. |
+| F7 | `helix-common/.../rbac/ActorDirectory.java:160` adds `recordKeysNaming(actor)` (the ACTOR_ROLE keys equal under `ActorIdentity.same`; an outage follows the posture). `decision-service/.../committee/CommitteePeople.java:69-104`: `find` / `resolve` map a typed name to the directory's own record (a case variant is that record), 400 PERSON_NOT_IN_DIRECTORY for a name the directory does not hold (never stored with no roles), 400 PERSON_AMBIGUOUS for a name two records match, 503 when the directory cannot say. Used for attendance (`S:513`, the record stored as the attendee, the typed name kept in the audit detail), the chair at open (`S:160`: an unknown chair stays the brief's 403) and the reassignment's incoming person (`S:589`). Suite: `E` A2 (`:252`), A5 (`:416`, `:420`), A13, P2c (`:1017-1035`, a case-variant ACTOR_ROLE record planted in the private config store). |
+| F8 | Every state the lane documents now has a suite case, or was removed as unreachable: GATE_ROUND_DIFFERS, NO_CURRENT_ROUND, NOT_IN_RECORDED_ROUND, VOTES_IN_OTHER_ROUNDS, ROUND_ENTERED_AFTER_SESSION_OPENED (A12); the superseded item on the view and in the minutes (A12); "the votes could not be read" (4xx, P8); ROUTED_DURING_BUILD, renamed CHANGED_DURING_BUILD because it now also covers a decision that moved after the pre-reads, reached inside a TEST-ONLY build pause (`helix.decision.committee-meeting.build-test-pause-ms`, default 0, set only by P's private boot; it logs `COMMITTEE_AGENDA_BUILD_TEST_PAUSE` and the suite plants the row while it waits) (P2b `:1008`); ITEM_NOT_ON_AGENDA (A4 `:358`, and 404 for an unknown item id); MINUTES_NOT_PRINTABLE for both reasons and MINUTES_INTEGRITY (P8); the 502 abort of draft and confirm with no minutes row, no DMS row and the status unchanged (P9); APPLICATION_WITHDRAWN / WORKFLOW_NOT_ACTIVE / WORKFLOW_WITHDRAWN (A11); APPLICATION_NOT_FOUND / GATE_NOT_READABLE (P2b); PERSON_NOT_IN_DIRECTORY / PERSON_AMBIGUOUS (A5, A13, P2c); the eligible count NOT_STATED (P8); the view's budget skip (P9); every reassignment refusal (A13); the list bounds (A14). **Removed as unreachable:** CAST_TIME_NOT_STATED — the engine stamps every approval it records, so no row reaches it; an unreadable cast time is now a broken upstream answer, 502 with nothing written (`S:993`), the same abort P9 asserts. **Not reachable through any API, kept, not suite-tested:** "decided by a round the engine's history no longer holds" (`S:905-910`) — the engine's approval history is append-only, so only data loss reaches it; it states the item NOT_STATED rather than an empty vote list. A5 now asserts the F1 behaviour. |
+| F9 | `R:30-44`: HEAD is marked NEVER EDIT and kept per rule in `HEADS = Map.of(RULE, HEAD)`; a head change mints a new rule. `fragmentOf(rule, html)` (`R:203`) uses the head of the version's own rule. `CommitteeMeetingController.java:134-141`: print refuses html that does not hash to its recorded sha256 and html that is not a document of its recorded rule, each 409 MINUTES_NOT_PRINTABLE with its reason. Suite: P8. |
+| F10 | `committee_meeting_narratives` and its index are removed from `V99.8.450__u2f_committee_meetings.sql` on BOTH lines (`db/migration/` and `db/migration-postgres/`), comment updated (`:1-10`). Tier 3 adds its table in its own pair. V99.8.450 is unapplied anywhere, so editing it in place is safe; any local database that ran the earlier text must be reset (§10.5). |
+| F11 | (a) Owner default, conservative: one sitting per committee per date; only a cancellation frees the date (`S:177-186`; the refusal now names the meeting holding the date and its status). Suite: A3 `:306` (cancelled frees), A4 `:340` (ADJOURNED still holds it). (b) An empty or blank-only `references` list is 400 before any read (`S:240`; A4 `:317`). (c) `GET /api/committee-meetings?limit=&beforeId=` (`CommitteeMeetingController.java:54`, `S:1071`, `CommitteeMeetingRepository.java:11`): limit 1..500, default 200, newest first, `beforeId` pages down (A14 `:783`). |
+| F12 | Skipped: REFUTED by the verifier (delivery is idempotent on event, subject and dedupe). The optional hygiene (boot the private config-service with `helix.notify.lifecycle.enabled=false`) was not applied. |
+| M1 | `POST /api/committee-meetings/{id}/reassign {role: SECRETARY \| CHAIR, to, reason}` (`CommitteeMeetingController.java:90`, `S:555-649`, entity column `CommitteeMeeting.java:76` `reassignments`, both V99.8.450 twins). The actor is a THIRD person: never the secretary or the chair of record, never the incoming person, a person holding WORKFLOW_ADVANCE and COMMITTEE_VOTE (no new ProtectedAction, which the brief forbids). Refusals: role, `to` or `reason` missing or too long 400; a meeting not SCHEDULED / IN_SESSION / ADJOURNED 409 MEETING_STATUS; the actor making themself 403; the secretary or chair reassigning 403; `to` not in the directory 400; the incoming person already holding the role 400, holding the OTHER role 403 (secretary ≠ chair); the incoming secretary without WORKFLOW_ADVANCE or chair without COMMITTEE_VOTE 403; on an ADJOURNED meeting the incoming chair must be recorded PRESENT (409 CHAIR_NOT_PRESENT). Under the meeting lock it re-checks the outgoing holder, the other role and the status (409 MEETING_MOVED), appends `{role, from, to, by, reason, at}`, audits `COMMITTEE_MEETING_ROLE_REASSIGNED` HUMAN. The minutes render a "Role reassignments" table (`R:119`); the screen shows them (`frontend/src/pages/CommitteeMeetings.tsx:244`). Suite: A13 (`:714-781`). The API client and a screen button for the door are not added (§10.4). |
+
+Also changed: `frontend/src/pages/CommitteeMeetings.tsx:299-305` (an agenda "Flags" column from the view's `flags`, plus SUPERSEDED, with the gate's reason as its title); `config/base-posture/in-force.d/u2-f.json` (U1a's `helix.base-posture/1` contract: `contract`, `lane`, one `inForce` entry of kind `master`, type `COMMITTEE_MEETING_POLICY`, key `DEFAULT`, with its reason); `scripts/run_regression.py` (the suite's description, and its timeout raised to 1,800 s beside `e2e_auto_decision_approve`: about 21 deals and three private boots, one with a 6 s pause on each of its builds).
+
+### 10.2 Open questions: defaults applied
+
+1. **Tier 4 corrections** (chair alone, or chair and a second member?): a FOLLOW-UP — it needs the cut Tier 4 feature. Recorded default for when it is built: the secretary drafts the correction as a new version with a mandatory reason, the chair confirms it (secretary ≠ chair, as for the first confirm), the earlier confirmed version is kept and marked SUPERSEDED with its document, never overwritten; no second-member quorum.
+2. **Should the quorum statement block a confirm or a start?** Applied as built: no. It stays a statement for information; the engine's gate quorum decides. An inquorate meeting's minutes stay confirmable (recording that it was inquorate is the point).
+3. **Should the cap count removed items?** Applied as built: no, ON_AGENDA items only; removed items stay on the meeting and in the minutes with the remover and reason.
+
+### 10.3 Proposed text for the integrator (replaces §9's bullet, HA-DR rows and gateway line)
+
+**CLAUDE.md**, one bullet after "**Credit-decision routing is on the deal total, and committee-class authority is a real
+committee.**":
+
+> - **A committee meeting is a record of the committee, never a vote** (U2 f, decision `committee/`, V99.8.450).
+>   `COMMITTEE_MEETING_POLICY/DEFAULT` (one global record, helix-common `CommitteeMeetingPolicy`; the agenda cap, the
+>   narrative switch OFF) is pinned at open. A secretary holding WORKFLOW_ADVANCE opens a meeting for one routed
+>   `committeeLabel` and date, naming a chair holding COMMITTEE_VOTE (never the secretary), stored as the actor
+>   directory's own record; a committee sits once per date and only a cancellation frees it (`MEETING_ALREADY_OPEN`).
+>   The agenda takes PENDING committee-mode decisions, the latest per deal, each answered with a reason; origination's
+>   status and the engine's gate are pre-read with no transaction open (`APPLICATION_WITHDRAWN` /
+>   `WORKFLOW_NOT_ACTIVE`), and a decision that moved after them is `CHANGED_DURING_BUILD`. A person counts as eligible
+>   only with a COMMITTEE_VOTE role AND a role ranking at least the routed authority (`Authorities.ranksAtLeast`,
+>   decide's rule), against the higher of the routed and the gate's quorum, for information only. The minutes
+>   (`committee-minutes/1`; one head per rule in `HEADS`, never edited — a new head is a new rule) state the decision's
+>   round of record (its deciding round, else the gate's current round), list every other round's vote apart and
+>   flagged, and flag votes, never filter them; they read the engine with no transaction open, never through
+>   `DecisionService.votes`. The chair confirms the latest draft into the DMS after ONE re-render before the transaction
+>   (`MINUTES_MOVED`; a change after that render is not caught) and an integrity check (`MINUTES_INTEGRITY`). A
+>   secretary or chair is replaced only by a third person, with a reason, recorded in the minutes. Nothing here casts,
+>   counts, moves or drops a vote, arms a gate or changes a quorum; the figures of record, decision rows, `/votes` and
+>   the gate are byte-identical around every act (`e2e_committee_meetings`, `committee_meeting_ui`).
+
+**docs/DEPLOYMENT-HA-DR.md §4, the invariant table** (after the `commodity-trade` rows):
+
+> | one non-cancelled committee meeting per (label, date) (U2 f) | decision `CommitteeMeetingService.open` | `KeyedLock` `committee-meeting` on `open/<label lower>/<date>` as the first statement, then `findFirstByOpenKey`; backed by `ux_committee_meetings_open` (`open_key`, cleared on CANCEL only; decision V99.8.450, both lines) | `e2e_committee_meetings` A2 (two parallel opens: one 200, one 409 `MEETING_ALREADY_OPEN`), A3 (a cancellation frees the date), A4 (an ADJOURNED meeting holds it); the two-instance proof in `e2e_postgres_profile` is a follow-up |
+> | a decision on at most one open meeting's agenda, once per meeting (U2 f) | decision `CommitteeMeetingService.buildAgenda` / `removeItem` | the remote pre-reads first, with no transaction open; then `KeyedLock.lockAll` of `committee-meeting` (the meeting) and `committee-meeting-item` (each candidate decision id) as the first statement, a candidate the pre-reads did not see `CHANGED_DURING_BUILD`; backed by `ux_committee_meeting_items_decision` (meeting_id, decision_id) and `ux_committee_meeting_items_open` (`open_decision_key`, cleared on adjourn / cancel) | `e2e_committee_meetings` A3 / A4 (`ON_ANOTHER_OPEN_MEETING`, released on adjourn; idempotent rebuild), P2b (`CHANGED_DURING_BUILD`); the two-instance proof is a follow-up |
+> | one attendance row per (meeting, person) (U2 f) | decision `CommitteeMeetingService.recordAttendance` | the attendee resolved to the directory's record before the transaction; `committee-meeting` lock first; backed by `ux_committee_meeting_attendance` (meeting_id, attendee_key) | A5 (a case variant is one row) |
+> | one minutes version per (meeting, version) (U2 f) | decision `CommitteeMeetingService.draftMinutes` | the render with no transaction open; `committee-meeting` lock first, the next version read under it; backed by `ux_committee_minutes_version` | A6 |
+
+**docs/DEPLOYMENT-HA-DR.md §4, the human-gate table** (after "F4 value-chain lead decision …"):
+
+> | committee meeting cancel / agenda remove / attendance / start / end / minutes draft (U2 f; the secretary) | decision `CommitteeMeetingService` | `committee-meeting` (per meeting; an agenda removal also takes `committee-meeting-item` of its decision) |
+> | committee minutes confirm (U2 f; the chair, never the secretary, recorded PRESENT, after one re-render before the transaction) | decision `CommitteeMeetingService.confirmMinutes` | `committee-meeting` (per meeting; the status, the chair of record, the latest draft and the stored html's sha256 are re-read under the lock) |
+> | committee meeting role reassignment (U2 f; a third person holding WORKFLOW_ADVANCE and COMMITTEE_VOTE, never the secretary, the chair or the incoming person, with a reason) | decision `CommitteeMeetingService.reassign` | `committee-meeting` (per meeting; the outgoing holder, the other role and the status are re-read under the lock) |
+
+**docs/DEPLOYMENT-HA-DR.md §8** (per-instance state): none added. The view budget and the build pause are
+configuration, not state.
+
+**Gateway** (`gateway-service/src/main/resources/application.yml`, the `decision-service-long` route, its `Path` at
+`:118`): add `/decision/api/committee-meetings/*/minutes/**` (draft, confirm and print; a render makes two engine
+reads per item, each up to 35 s, with no overall deadline yet). Keep `GET /decision/api/committee-meetings/{id}` on the
+default route: its 20 s budget bounds it at about 55 s.
+
+**Configuration the integrator may want to document** (both read by `@Value` with their defaults; no shipped file sets
+them): `helix.decision.committee-meeting.view-gate-budget-seconds` (20) and the TEST-ONLY
+`helix.decision.committee-meeting.build-test-pause-ms` (0; set only by the suite's private boot).
+
+**DecisionService follow-ups** (the lane may not edit `DecisionService.java`; each is one line):
+- `requireAuthorityRank` can call `Authorities.ranksAtLeast`, so the vote door and the meeting's count share one predicate;
+- `votes()` can drop `@Transactional(readOnly = true)` (its only database read is the decision row), which removes the
+  connection held across the engine read for every caller (M2's underlying point);
+- `roundOf` and the meeting's round-of-record read implement the same rule (`S:898-924`): if `roundOf` changes, change
+  the meeting's copy with it.
+
+**MasterDataService `requireGlobal` lines** and their A2 assertion: unchanged from §9.
+
+### 10.4 Follow-ups
+
+- The post-commit re-render of confirmed minutes (audit `COMMITTEE_MINUTES_MOVED_AFTER_CONFIRM`, `movedAfterConfirm` on
+  the minutes view), F3's optional half.
+- An overall deadline on the minutes render (draft / confirm 503 when it is passed), §7.
+- A reassignment button on the screen and its `api.ts` client (the door is API-only this round).
+- Tier 3 and Tier 4 as §7, Tier 4 with §10.2's recorded default.
+- The PostgreSQL two-instance proof, §7.
+
+### 10.5 What compiled or ran
+
+- `mvn -B -q -o -Dmaven.compiler.release=21 -DskipTests clean -pl decision-service -am package` (helix-common changed,
+  hence `clean`): exit 0 on the final sources (every earlier run this round also exited 0).
+- `python3 scripts/check_migration_parity.py`: exit 0, "migration parity: OK".
+- `python3 scripts/check_http_client_timeouts.py`: exit 0.
+- `python3 scripts/gen_http_client_inventory.py --check`: exit 0, up to date (no client added).
+- `python3 -m py_compile scripts/e2e_committee_meetings.py scripts/run_regression.py`: OK.
+- `node --check frontend/e2e/committee_meeting_ui.mjs`: OK (the browser suite is unchanged; its deal routes to
+  CREDIT_COMMITTEE and it counts cro and credit.committee, both ranked, so F1 leaves it valid).
+- The base posture file against U1a's own checker (`e2e_base_posture.doc_problems`, imported read-only from the U1
+  worktree under `python3 -I`): no problems, one entry. `e2e_base_posture --live` is the integrator's.
+- NOT run: any e2e suite, the browser suite, the UI lint and the npm selftests (`frontend/node_modules` is absent here,
+  so `CommitteeMeetings.tsx`'s two additions are unlinted), mutation proofs. V99.8.450 was edited in place: a local
+  database that applied its earlier text must be reset before the suites run.

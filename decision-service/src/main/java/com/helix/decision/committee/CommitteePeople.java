@@ -4,12 +4,15 @@ import com.helix.common.actor.ActorIdentity;
 import com.helix.common.actor.PrincipalKind;
 import com.helix.common.rbac.ActorDirectory;
 import com.helix.common.rbac.ProtectedAction;
+import com.helix.common.security.AuthContext;
 import com.helix.common.web.ApiException;
 import com.helix.common.web.HumanText;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
 
+import java.util.List;
 import java.util.Locale;
+import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
 
@@ -60,6 +63,46 @@ public class CommitteePeople {
         Set<String> r = roles.rolesFor(who);
         if (r == null) throw unreadable(who);
         return new TreeSet<>(r);
+    }
+
+    /** A person as the directory holds them: its own record key and the roles under it. */
+    public record Resolved(String name, Set<String> roles) {
+    }
+
+    /**
+     * F7: resolve a name typed for a THIRD party (an attendee, an incoming secretary or chair) to the directory's own
+     * record — matched as {@code ActorIdentity.same} matches, so "CRO" is the record "cro" — and read its roles under
+     * that key ({@code rolesFor} matches the key exactly). A name the directory does not hold is 400
+     * PERSON_NOT_IN_DIRECTORY, never stored with no roles; a name two records match is 400 PERSON_AMBIGUOUS. The
+     * caller authenticated by a credential (oidc / ldap) is known by that credential. 503 when the directory cannot say.
+     */
+    public Resolved resolve(String who, String act) {
+        return find(who, act).orElseThrow(() -> ApiException.badRequest("PERSON_NOT_IN_DIRECTORY: '" + who + "' is"
+                + " not a person the actor directory holds, so their roles cannot be read for " + act + "; name a"
+                + " person by their directory name. Nothing was recorded"));
+    }
+
+    /**
+     * {@link #resolve} without the refusal of a name the directory does not hold: empty for such a name (the caller
+     * decides the refusal), 400 PERSON_AMBIGUOUS for a name two records match, 503 when the directory cannot say.
+     */
+    public Optional<Resolved> find(String who, String act) {
+        List<String> keys = roles.recordKeysNaming(who);
+        if (keys == null) throw unreadable(who);
+        if (keys.isEmpty()) {
+            AuthContext.Identity authed = AuthContext.current();
+            if (authed != null && ActorIdentity.same(authed.actor(), who)) {
+                return Optional.of(new Resolved(authed.actor(), rolesOf(authed.actor())));
+            }
+            return Optional.empty();
+        }
+        if (keys.size() > 1) {
+            throw ApiException.badRequest("PERSON_AMBIGUOUS: '" + who + "' matches " + HumanText.list(keys)
+                    + " in the actor directory, so whose roles count for " + act + " cannot be said; the directory"
+                    + " must hold one record per person. Nothing was recorded");
+        }
+        String key = keys.get(0);
+        return Optional.of(new Resolved(key, rolesOf(key)));
     }
 
     /** {@link ActorDirectory#require} (step-up first), after a null roles answer has been refused (503). */

@@ -241,6 +241,8 @@ function MeetingBody({ id, onChanged }: { id: number; onChanged: () => void }) {
                 ["Policy", `COMMITTEE_MEETING_POLICY v${m.policyVersion ?? "—"} · agenda cap ${m.maxAgendaItems}`],
                 ["Session", m.startedAt ? `${fmt.dateTime(m.startedAt)} – ${m.endedAt ? fmt.dateTime(m.endedAt) : "in session"}` : "Not started"],
                 ...(m.cancelReason ? [["Cancelled", `${m.cancelledBy}: ${m.cancelReason}`] as [string, string]] : []),
+                ...((m.reassignments ?? []).length ? [["Role reassignments", (m.reassignments as any[])
+                  .map((r: any) => `${r.role}: ${r.from} to ${r.to}, by ${r.by} (${r.reason})`).join("; ")] as [string, string]] : []),
               ]} />
               <div className="row mt-8">
                 <GateButton allowed={!notSecretary && !inStatus(["SCHEDULED", "IN_SESSION"], "")}
@@ -293,6 +295,13 @@ function MeetingBody({ id, onChanged }: { id: number; onChanged: () => void }) {
                   { key: "eligiblePresent", header: "Eligible present", align: "right" },
                   { key: "quorumStatement", header: "Quorum", render: (r: any) => r.status !== "ON_AGENDA" ? "—"
                     : <StatusChip status={r.quorumStatement} title={r.quorumStatementReason} /> },
+                  // The view's own flags (a withdrawn workflow, a superseded decision), stated beside the item, never a filter.
+                  { key: "flags", header: "Flags",
+                    value: (r: any) => [...(r.flags || []), ...(r.superseded ? ["SUPERSEDED"] : [])].join(", "),
+                    render: (r: any) => {
+                      const f: string[] = [...(r.flags || []), ...(r.superseded ? ["SUPERSEDED"] : [])];
+                      return f.length ? <>{f.map((x) => <StatusChip key={x} status={x} tone="warn" title={r.gate?.reason} />)}</> : "—";
+                    } },
                   { key: "actions", header: "", sortable: false, filterable: false, csv: false,
                     render: (r: any) => r.status === "ON_AGENDA" && isSecretary && st === "SCHEDULED"
                       ? <Button size="sm" kind="ghost" onClick={() => remove(r)} busy={busy}>Remove</Button> : null },

@@ -1,7 +1,12 @@
-[
-  {
-    "type": "COMMITTEE_MEETING_POLICY",
-    "key": "DEFAULT",
-    "reason": "Seeded ACTIVE and global by CommitteeMeetingSeeder (illustrative): every committee meeting open reads it strictly and pins its agenda cap (25); its narrative switch ships OFF, so no model is called."
-  }
-]
+{
+  "contract": "helix.base-posture/1",
+  "lane": "u2-f",
+  "inForce": [
+    {
+      "kind": "master",
+      "type": "COMMITTEE_MEETING_POLICY",
+      "key": "DEFAULT",
+      "reason": "Seeded ACTIVE and global by CommitteeMeetingSeeder (illustrative): every committee meeting open reads it strictly and pins its agenda cap (25). Its narrative switch ships OFF and nothing reads it, so no model is called. It casts, counts and moves no vote, quorum or decision."
+    }
+  ]
+}

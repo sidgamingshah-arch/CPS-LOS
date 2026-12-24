@@ -12,14 +12,29 @@ Part A runs through the gateway (HELIX_GATEWAY, default :8080) on its own deals.
 decision's own committeeLabel, its date is unique to the run, every agenda build names its own references, and
 `finally` cancels or adjourns every meeting it opened (and restores the policy it changed).
 
+Part A also reaches every state the minutes and the agenda document (U2 round 2): the eligible count by the routed
+authority's rank (F1) and a case-variant name resolved to its directory record (F7); one sitting per committee per
+date (only a cancellation frees it) and an empty references list (F11); a withdrawn application, a workflow no longer
+ACTIVE and a withdrawn workflow already on the agenda (F5); a superseded item on the view and in the minutes (F4); the
+round of record after a send-back, every vote of another round listed apart and flagged (F2: NO_CURRENT_ROUND,
+VOTES_IN_OTHER_ROUNDS, NOT_IN_RECORDED_ROUND, GATE_ROUND_DIFFERS, ROUND_ENTERED_AFTER_SESSION_OPENED); ITEM_NOT_ON_AGENDA;
+and the secretary / chair reassignment door with its refusals (M1).
+
 Part P (policy-read refusals) boots a PRIVATE config-service over a sqlite3 backup of the live config store and a
 PRIVATE decision-service over a FRESH data directory, on OS-assigned ports (its config URL on the private config,
 every other *_SERVICE_URL on the shared stack), and plants each case by SQL in the private stores only:
-COMMITTEE_MEETING_POLICY_NOT_STATED / _NOT_GLOBAL / _INVALID, NO_ENGINE_GATE, NO_COMMITTEE_LABEL, and config
+COMMITTEE_MEETING_POLICY_NOT_STATED / _NOT_GLOBAL / _INVALID, NO_ENGINE_GATE, NO_COMMITTEE_LABEL, APPLICATION_NOT_FOUND,
+GATE_NOT_READABLE, CHANGED_DURING_BUILD (a decision planted inside the build's test-only pause, which only this private
+boot sets), PERSON_AMBIGUOUS (a case-variant directory record planted in the private config store), an item whose votes cannot be read (4xx: NOT_STATED in the minutes), an item pinned to an authority off
+the ladder (its eligible count NOT_STATED on the view and in the minutes, F1), MINUTES_NOT_PRINTABLE and
+MINUTES_INTEGRITY on a hand-altered stored version, the draft and the confirm aborted 502 with nothing written when the
+workflow engine fails (a reboot of the private decision-service on a stub engine answering 503 after 2 s, whose delay
+also spends the meeting view's 1 s gate-read budget: every later item NOT_STATED "gate read skipped", F6), and config
 unreachable (502).
 """
 import datetime
 import hashlib
+import http.server
 import json
 import os
 import re
@@ -31,6 +46,7 @@ import tempfile
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -81,6 +97,23 @@ def attend(mid, who, status, actor=SEC):
 def vote(ref, actor, rationale, outcome="APPROVE", authority="CREDIT_COMMITTEE"):
     return call("POST", f"/decision/api/decisions/{ref}/decide",
                 {"outcome": outcome, "role": authority, "rationale": rationale, "conditions": []}, actor=actor)
+
+
+def item_section(html, ref):
+    """The minutes' section of one agenda item: from its heading to the next h2 heading that is not inside it."""
+    i = html.find(f": {ref} (decision #")
+    if i < 0:
+        return ""
+    start = html.rfind("<h2>Item ", 0, i)
+    nxt = [j for j in (html.find("<h2>Item ", i), html.find("<h2>Removed from the agenda", i)) if j >= 0]
+    return html[start:min(nxt) if nxt else len(html)]
+
+
+def reassign(mid, role, to, reason="e2e: the role holder is away", actor="rm.head"):
+    body = {"role": role, "to": to}
+    if reason is not None:
+        body["reason"] = reason
+    return call("POST", f"{MT}/{mid}/reassign", body, actor=actor)
 
 
 def frozen(refs):
@@ -213,6 +246,14 @@ def part_a():
     check("A2 a chair that is not a person is 403", st == 403 and "SERVICE" in msg(b), (st, b))
     st, b = open_meeting(label, chair="rm.user")
     check("A2 a chair holding no COMMITTEE_VOTE role is 403", st == 403 and "no role permitted to vote" in msg(b), (st, b))
+    st, b = open_meeting(label, chair="nobody.cm-e2e.absent")
+    check("A2 a chair the directory does not hold is 403 (holds no role), never stored",
+          st == 403 and "no role permitted to vote" in msg(b) and "no such person" in msg(b), (st, b))
+    st, mcv = open_meeting(label, chair="CRO")
+    check("A2 F7: a chair typed in another case is stored as the directory's record ('CRO' is 'cro')",
+          st == 200 and mcv.get("chair") == CHAIR, (st, mcv))
+    if st == 200:
+        call("POST", f"{MT}/{mcv['id']}/cancel", {"reason": "e2e: case-variant chair probe"}, actor=SEC)
 
     date1 = next_date()
     st, m1 = open_meeting(label, date=date1)
@@ -262,6 +303,10 @@ def part_a():
     check("A3 a cancel by someone other than the secretary is 403", st == 403, (st, b))
     st, b = call("POST", f"{MT}/{mcap['id']}/cancel", {"reason": "e2e: cap probe done"}, actor=SEC)
     check("A3 the secretary cancels a SCHEDULED meeting with a reason", st == 200 and b["status"] == "CANCELLED", (st, b))
+    st, again = open_meeting(label, date=mcap["meetingDate"])
+    check("A3 F11a: a cancellation frees the date: the committee opens again on it", st == 200, (st, again))
+    if st == 200:
+        call("POST", f"{MT}/{again['id']}/cancel", {"reason": "e2e: freed-date probe"}, actor=SEC)
 
     print("== A4. the agenda: exact membership and reasons ==")
     st, mo = open_meeting(label)
@@ -269,6 +314,11 @@ def part_a():
     must(*build(mo["id"], [d5]), "agenda of the other meeting")
     st, b = build(mid, [d1, d2, d3, d4, d5, dU, d9], actor=CHAIR)
     check("A4 an agenda build by someone other than the secretary is 403", st == 403, (st, b))
+    st, b = build(mid, [])
+    check("A4 F11b: an empty references list is 400 (never a build that built nothing)",
+          st == 400 and "references is empty" in msg(b), (st, b))
+    st, b = build(mid, ["  "])
+    check("A4 ... and a list of blanks is the same 400", st == 400 and "references is empty" in msg(b), (st, b))
     st, b = build(mid, [d1, d2, d3, d4, d5, dU, d9])
     a = answers_by_ref(b)
     check("A4 the main deal and the moved-minutes deal are ADDED",
@@ -287,6 +337,9 @@ def part_a():
     # The other meeting adjourns: it stops holding its decision.
     must(*call("POST", f"{MT}/{mo['id']}/start", actor=SEC), "start the other meeting")
     must(*call("POST", f"{MT}/{mo['id']}/end", actor=SEC), "adjourn the other meeting")
+    st, b = open_meeting(label, date=mo["meetingDate"])
+    check("A4 F11a: an ADJOURNED meeting still holds its date: 409 MEETING_ALREADY_OPEN naming it",
+          code(st, b, 409, "MEETING_ALREADY_OPEN") and "ADJOURNED" in msg(b) and "once per date" in msg(b), (st, b))
     st, b = build(mid, [d5])
     check("A4 once that meeting is ADJOURNED the decision is released and ADDED here",
           answers_by_ref(b).get(d5, [{}])[0].get("outcome") == "ADDED", b)
@@ -302,6 +355,10 @@ def part_a():
     st, b = build(mid, [d5])
     check("A4 a removed item is not added back (REMOVED_FROM_AGENDA)",
           answers_by_ref(b).get(d5, [{}])[0].get("reason") == "REMOVED_FROM_AGENDA", b)
+    st, b = call("POST", f"{MT}/{mid}/agenda/{item5['id']}/remove", {"reason": "e2e: again"}, actor=SEC)
+    check("A4 removing an item already removed is 409 ITEM_NOT_ON_AGENDA", code(st, b, 409, "ITEM_NOT_ON_AGENDA"), (st, b))
+    st, b = call("POST", f"{MT}/{mid}/agenda/999999999/remove", {"reason": "e2e: none"}, actor=SEC)
+    check("A4 removing an item the meeting does not hold is 404", st == 404, (st, b))
 
     print("== A5. attendance against the routed quorum; nothing moves ==")
     before = frozen([d1, d9])
@@ -324,23 +381,48 @@ def part_a():
           it1["eligiblePresent"] == 1 and it1["quorumStatement"] == "BELOW_QUORUM" and it1["quorumAgainst"] == 2
           and it1["gate"]["state"] == "READ", it1)
     check("A5 ... and the gate, /votes, the decision rows and the figures are byte-identical", frozen([d1, d9]) == before)
-    must(*attend(mid, MEMBER, "PRESENT"), "a second member present")
-    must(*attend(mid, "demo.user", "ABSENT"), "an absent member")
+    check("A5 non-vacuity: the item is routed to CREDIT_COMMITTEE (rank 3), the rank the eligible count is held to",
+          it1["requiredAuthority"] == "CREDIT_COMMITTEE", it1)
+    # F1: a COMMITTEE_VOTE role is not enough; the person must also rank at the routed authority or above, as decide
+    # requires. credit.head (CREDIT_HEAD, off the ladder) and rm.head (RM_HEAD, rank 1) hold COMMITTEE_VOTE roles but
+    # could cast no vote on this item, so they are never counted.
+    must(*attend(mid, MEMBER, "PRESENT"), "credit.head present")
+    must(*attend(mid, "rm.head", "PRESENT"), "rm.head present")
+    st, v = call("GET", f"{MT}/{mid}")
+    it1 = next(i for i in v["items"] if i["applicationReference"] == d1)
+    check("A5 F1: members holding a COMMITTEE_VOTE role BELOW the routed authority are not counted: still BELOW_QUORUM",
+          it1["eligiblePresent"] == 1 and it1["eligiblePresentNames"] == [CHAIR]
+          and it1["quorumStatement"] == "BELOW_QUORUM", it1)
+    must(*attend(mid, "demo.user", "PRESENT"), "a member holding CREDIT_COMMITTEE present")
+    must(*attend(mid, "analyst.user", "ABSENT"), "an absent member")
     # The secretary (credit.officer holds CREDIT_OFFICER, a COMMITTEE_VOTE role) and the router (credit.ops, the gate's
     # excludedActor) recorded PRESENT must still not count as eligible.
     must(*attend(mid, SEC, "PRESENT"), "the secretary present")
     must(*attend(mid, "credit.ops", "PRESENT"), "the router present")
     st, v = call("GET", f"{MT}/{mid}")
     it1 = next(i for i in v["items"] if i["applicationReference"] == d1)
-    check("A5 two eligible members present (the secretary and the router excluded): QUORUM_PRESENT",
+    check("A5 two eligible members present (rank-qualified; the secretary and the router excluded): QUORUM_PRESENT",
           it1["eligiblePresent"] == 2 and it1["quorumStatement"] == "QUORUM_PRESENT"
-          and sorted(it1["eligiblePresentNames"]) == sorted([CHAIR, MEMBER])
+          and sorted(it1["eligiblePresentNames"]) == sorted([CHAIR, "demo.user"])
+          and MEMBER not in it1["eligiblePresentNames"] and "rm.head" not in it1["eligiblePresentNames"]
           and SEC not in it1["eligiblePresentNames"] and "credit.ops" not in it1["eligiblePresentNames"], it1)
     check("A5 ... the router is the gate's excluded actor", it1["gate"].get("excludedActor") == "credit.ops", it1["gate"])
     check("A5 ... and still nothing moved", frozen([d1, d9]) == before)
     att = {a["attendee"]: a for a in v["attendance"]}
     check("A5 the roles at record are kept with the attendance",
           "CRO" in (att.get(CHAIR, {}).get("rolesAtRecord") or []), att)
+    # F7: a name typed in another case is the directory's record, its roles read under that key (never stored with []).
+    st, b = attend(mid, "CRO", "PRESENT")
+    rows = [a for a in (b or {}).get("attendance", []) if a["attendee"].lower() == CHAIR] if st == 200 else []
+    check("A5 F7: 'CRO' is recorded as the record 'cro' (one row, the roles at record kept, still counted)",
+          st == 200 and len(rows) == 1 and rows[0]["attendee"] == CHAIR and "CRO" in (rows[0].get("rolesAtRecord") or [])
+          and next(i for i in b["items"] if i["applicationReference"] == d1)["eligiblePresent"] == 2, (st, rows))
+    st, b = attend(mid, "nobody.cm-e2e.absent", "PRESENT")
+    check("A5 F7: a name the directory does not hold is 400 PERSON_NOT_IN_DIRECTORY, nothing recorded",
+          code(st, b, 400, "PERSON_NOT_IN_DIRECTORY"), (st, b))
+    _, v = call("GET", f"{MT}/{mid}")
+    check("A5 ... no attendance row was written for it",
+          all("nobody" not in a["attendee"] for a in v["attendance"]), v["attendance"])
     st, b = call("POST", f"{MT}/{mid}/minutes/1/confirm", actor=MEMBER)
     check("A5 a confirm by a person who is not the chair is 403", st == 403 and "chair" in msg(b), (st, b))
 
@@ -482,6 +564,10 @@ def part_a():
     check("A9 ... and the refusal is on the meeting's trail", len(ns) == 1, ns)
     check("A9 the draft and the refused confirm moved nothing of d10's", frozen([d10]) == before10)
 
+    a11_withdrawn(label)
+    a12_rounds(label)
+    a13_reassign(label)
+
     print("== A10. end to end: the figures of record ==")
     after_all = frozen(refs)
     for ref in (d2, d3, d4, d5, d6, d7, d8):
@@ -496,6 +582,216 @@ def part_a():
         check(f"A10 {ref} (voted on): rating, pricing, capital, limits, exposure and ECL byte-identical end to end",
               {k: b0.get(k) for k in keep} == {k: a0.get(k) for k in keep}, [k for k in keep if b0.get(k) != a0.get(k)])
     return label
+
+
+def a11_withdrawn(label):
+    print("== A11. F5: a withdrawn application or a workflow no longer ACTIVE is never put on an agenda ==")
+    wa, ra = deal("CmWdApp", 300_000_000)
+    wc, rc = deal("CmWdFlow", 300_000_000)
+    wb, rb = deal("CmWdOnAgenda", 300_000_000)
+    check("A11 non-vacuity: the three deals routed to the meeting's committee",
+          all(r.get("committeeMode") and r.get("committeeLabel") == label for r in (ra, rc, rb)), (ra, rc, rb))
+    st, mw = open_meeting(label)
+    must(st, mw, "open the withdrawal meeting")
+    st, b = build(mw["id"], [wb])
+    check("A11 the third deal is ADDED while its application and workflow are live",
+          answers_by_ref(b).get(wb, [{}])[0].get("outcome") == "ADDED", b)
+    st, b = call("PATCH", f"/origination/api/applications/{wa}/status", {"status": "WITHDRAWN"}, actor="rm.user")
+    check("A11 fixture: the RM of record withdraws the first application (its decision stays PENDING_APPROVAL)",
+          st == 200, (st, b))
+    must(*call("POST", f"/workflow/api/workflow/instances/{wc}/withdraw", {"note": "e2e: the workflow ends"},
+               actor="rm.user"), "withdraw the second deal's workflow as its owning RM")
+    must(*call("POST", f"/workflow/api/workflow/instances/{wb}/withdraw", {"note": "e2e: withdrawn on the agenda"},
+               actor="rm.user"), "withdraw the third deal's workflow as its owning RM")
+    _, h = call("GET", f"/decision/api/decisions/{wa}/history")
+    check("A11 non-vacuity: the withdrawn application's decision is still PENDING_APPROVAL (the local checks pass)",
+          isinstance(h, list) and h and h[0]["status"] == "PENDING_APPROVAL", h[:1] if isinstance(h, list) else h)
+    st, b = build(mw["id"], [wa, wc])
+    a = answers_by_ref(b)
+    check("A11 a WITHDRAWN application is LEFT_OUT APPLICATION_WITHDRAWN (origination's status of record)",
+          st == 200 and a.get(wa, [{}])[0].get("reason") == "APPLICATION_WITHDRAWN", b)
+    check("A11 a workflow that is no longer ACTIVE is LEFT_OUT WORKFLOW_NOT_ACTIVE (it takes no vote)",
+          a.get(wc, [{}])[0].get("reason") == "WORKFLOW_NOT_ACTIVE" and "WITHDRAWN" in a.get(wc, [{}])[0].get("detail", ""),
+          a.get(wc))
+    check("A11 ... and neither was added", b.get("added") == 0, b)
+    st, v = call("GET", f"{MT}/{mw['id']}")
+    ib = next((i for i in v["items"] if i["applicationReference"] == wb), {})
+    check("A11 an item already on the agenda stays there, stated WORKFLOW_WITHDRAWN on the view (never dropped)",
+          ib.get("status") == "ON_AGENDA" and "WORKFLOW_WITHDRAWN" in (ib.get("flags") or [])
+          and ib.get("gate", {}).get("instanceStatus") == "WITHDRAWN", ib)
+    call("POST", f"{MT}/{mw['id']}/cancel", {"reason": "e2e: withdrawal probe done"}, actor=SEC)
+
+
+def a12_rounds(label):
+    print("== A12. F2 / F4: the round the minutes record, every other round's vote listed apart, a superseded item ==")
+    st, mf = open_meeting(label)
+    must(st, mf, "open the rounds meeting")
+    fid = mf["id"]
+    must(*attend(fid, CHAIR, "PRESENT"), "the chair present (rounds)")
+    must(*call("POST", f"{MT}/{fid}/start", actor=SEC), "start the rounds session")
+    time.sleep(0.05)
+    # Routed AFTER the session opened, so the deciding round of dG is entered after the start.
+    dF, rF = deal("CmRoundVoided", 300_000_000)
+    dG, rG = deal("CmRoundDecided", 300_000_000)
+    dS, rS = deal("CmRoundSuperseded", 300_000_000)
+    check("A12 non-vacuity: the three deals routed to the meeting's committee at quorum 2",
+          all(r.get("committeeMode") and r.get("committeeLabel") == label and r.get("quorumRequired") == 2
+              for r in (rF, rG, rS)), (rF, rG, rS))
+    st, b = build(fid, [dF, dG, dS])
+    a = answers_by_ref(b)
+    check("A12 the agenda is built in session: three ADDED",
+          st == 200 and all(a.get(r, [{}])[0].get("outcome") == "ADDED" for r in (dF, dG, dS)), b)
+    rS2 = must(*call("POST", f"/decision/api/decisions/{dS}/route", actor="credit.ops"), f"re-route {dS}")
+    st, v = call("GET", f"{MT}/{fid}")
+    iS = next((i for i in v["items"] if i["applicationReference"] == dS), {})
+    check("A12 F4: the re-routed deal's item is superseded on the view: its gate and quorum NOT_STATED, never the new"
+          " route's gate shown as the item's own",
+          iS.get("superseded") is True and iS.get("gate", {}).get("state") == "NOT_STATED"
+          and "superseded" in iS.get("gate", {}).get("reason", "") and f"#{rS2['id']}" in iS["gate"]["reason"]
+          and iS.get("quorumStatement") == "NOT_STATED" and "quorumAgainst" not in iS, iS)
+    must(*vote(dF, CHAIR, "Supports; the round is voided later."), "the chair's vote on dF (one of two)")
+    must(*vote(dG, CHAIR, "Supports the facility."), "the chair's vote on dG")
+    must(*vote(dG, OTHER, "Supports on the stated terms."), "the second vote on dG")
+    _, hG = call("GET", f"/decision/api/decisions/{dG}/history")
+    check("A12 non-vacuity: dG was DECIDED by its round, dF is still PENDING_APPROVAL",
+          isinstance(hG, list) and hG[0]["status"] == "DECIDED", hG[:1] if isinstance(hG, list) else hG)
+    must(*call("POST", f"{MT}/{fid}/end", actor=SEC), "adjourn the rounds session")
+    must(*call("POST", f"/workflow/api/workflow/instances/{dF}/send-back",
+               {"toStageKey": "CREDIT_PROPOSAL", "note": "e2e: back before the approval stage"}, actor="credit.ops"),
+         "send dF back before APPROVAL (its round is voided)")
+    must(*call("POST", f"/workflow/api/workflow/instances/{dG}/send-back",
+               {"toStageKey": "APPROVAL", "note": "e2e: the decided round is re-examined"}, actor="credit.ops"),
+         "send dG back to APPROVAL (a fresh round)")
+    _, gF = call("GET", f"/workflow/api/workflow/instances/{dF}/approval-gates/APPROVAL")
+    _, gG = call("GET", f"/workflow/api/workflow/instances/{dG}/approval-gates/APPROVAL")
+    _, hist = call("GET", f"/workflow/api/workflow/instances/{dF}/approval-gates/APPROVAL/history")
+    check("A12 non-vacuity: dF's stage is no longer entered (no current round) and its engine history keeps the vote",
+          isinstance(gF, dict) and gF.get("entryStamp") is None and not gF.get("recordedApprovals")
+          and isinstance(hist, list) and len(hist) == 1, (gF, hist))
+    _, dGrow = call("GET", f"/decision/api/decisions/{dG}")
+    deciding = dGrow.get("decidingEntryStamp") if isinstance(dGrow, dict) else None
+    check("A12 non-vacuity: dG's gate is on a fresh round, not the one that decided it",
+          isinstance(gG, dict) and gG.get("entryStamp") is not None and deciding is not None
+          and gG["entryStamp"] != deciding, (gG.get("entryStamp") if isinstance(gG, dict) else gG, deciding))
+    st, mv = call("POST", f"{MT}/{fid}/minutes/draft", actor=SEC)
+    must(st, mv, "draft the rounds minutes")
+    html = mv.get("html", "")
+    sF, sG, sS = item_section(html, dF), item_section(html, dG), item_section(html, dS)
+    check("A12 F2: a pending decision whose round was voided reads NO_CURRENT_ROUND with no vote in the recorded round",
+          "NO_CURRENT_ROUND" in sF and "No vote was recorded in the round these minutes record." in sF
+          and "the current round of decision" in sF and "approval stage is not entered now" in sF, sF[-1500:])
+    m = re.search(r"<td>" + re.escape(CHAIR) + r"</td><td>[^<]*</td><td>APPROVE</td>(.*?)</tr>", sF)
+    check("A12 F2: the vote cast in session in the voided round is LISTED, never dropped, and flagged"
+          " NOT_IN_RECORDED_ROUND (the item VOTES_IN_OTHER_ROUNDS)",
+          "VOTES_IN_OTHER_ROUNDS" in sF and m is not None and "NOT_IN_RECORDED_ROUND" in m.group(1)
+          and "CAST_OUTSIDE_SESSION" not in m.group(1), m.group(0) if m else sF[-1500:])
+    _, vG = call("GET", f"/decision/api/decisions/{dG}/votes")
+    recorded_part = sG.split("in OTHER rounds")[0]
+    check("A12 F2: a decided decision records its deciding round after a send-back: GATE_ROUND_DIFFERS, its two votes"
+          " (exactly /votes) listed",
+          "GATE_ROUND_DIFFERS" in sG and "the deciding round of decision" in sG and isinstance(vG, list)
+          and len(vG) == 2 and recorded_part.count("<td>ENGINE</td>") == 2 and "in OTHER rounds" not in sG, sG[-1500:])
+    check("A12 F2: a round entered after the session opened is flagged ROUND_ENTERED_AFTER_SESSION_OPENED",
+          "ROUND_ENTERED_AFTER_SESSION_OPENED" in sG, sG[:1500])
+    check("A12 F4: the superseded item is NOT_STATED in the minutes too (the page and the record agree)",
+          "NOT_STATED: superseded" in sS and f"#{rS2['id']} is" in sS, sS)
+    before = frozen([dF, dG, dS])
+    st, b = call("POST", f"{MT}/{fid}/minutes/{mv['version']}/confirm", actor=CHAIR)
+    check("A12 the chair confirms those minutes into the DMS", st == 200 and b.get("status") == "MINUTES_CONFIRMED", (st, b))
+    doc_id = b["minutes"][-1]["documentId"] if st == 200 else None
+    raw = b""
+    if doc_id:
+        req = urllib.request.Request(f"{K.GW}/decision/api/documents/{doc_id}", headers={"X-Actor": CHAIR})
+        with urllib.request.urlopen(req, timeout=60) as r:
+            raw = r.read()
+    check("A12 the stored record carries the round flags and the other round's vote (sha256 = recorded)",
+          hashlib.sha256(raw).hexdigest() == mv["sha256"] and b"VOTES_IN_OTHER_ROUNDS" in raw
+          and b"NOT_IN_RECORDED_ROUND" in raw and b"GATE_ROUND_DIFFERS" in raw, (doc_id, len(raw)))
+    check("A12 confirming moved nothing of the three deals", frozen([dF, dG, dS]) == before)
+
+
+def a13_reassign(label):
+    print("== A13. M1: the secretary or the chair handed over by a third person, with a reason ==")
+    st, mr = open_meeting(label)
+    must(st, mr, "open the reassignment meeting")
+    rid = mr["id"]
+    st, b = reassign(rid, "SECRETARY", "demo.user", reason=None)
+    check("A13 no reason is 400", st == 400 and "reason" in msg(b), (st, b))
+    st, b = reassign(rid, "TREASURER", "demo.user")
+    check("A13 a role other than SECRETARY / CHAIR is 400", st == 400 and "SECRETARY or CHAIR" in msg(b), (st, b))
+    st, b = call("POST", f"{MT}/{rid}/reassign", {"role": "SECRETARY", "to": "demo.user", "reason": "x"}, actor=None)
+    check("A13 no X-Actor is 400", st == 400 and "X-Actor" in msg(b), (st, b))
+    st, b = reassign(rid, "SECRETARY", "demo.user", actor=SEC)
+    check("A13 the secretary of record cannot reassign the meeting's roles (403)",
+          st == 403 and "cannot reassign its roles" in msg(b), (st, b))
+    st, b = reassign(rid, "SECRETARY", "demo.user", actor=CHAIR)
+    check("A13 the chair of record cannot reassign them either (403)", st == 403 and "chair" in msg(b), (st, b))
+    st, b = reassign(rid, "SECRETARY", "demo.user", actor="demo.user")
+    check("A13 the incoming person cannot hand the role to themself (403)", st == 403 and "themself" in msg(b), (st, b))
+    st, b = reassign(rid, "SECRETARY", "demo.user", actor="rm.user")
+    check("A13 an actor without COMMITTEE_VOTE (an RM) is 403", st == 403, (st, b))
+    st, b = reassign(rid, "SECRETARY", "CRO")
+    check("A13 the chair (typed in another case) cannot also be the secretary: 403 segregation of duties",
+          st == 403 and "segregation of duties" in msg(b), (st, b))
+    st, b = reassign(rid, "SECRETARY", "compliance.officer")
+    check("A13 an incoming secretary without WORKFLOW_ADVANCE is 403", st == 403 and "holds no role" in msg(b), (st, b))
+    st, b = reassign(rid, "SECRETARY", "nobody.cm-e2e.absent")
+    check("A13 an incoming person the directory does not hold is 400 PERSON_NOT_IN_DIRECTORY",
+          code(st, b, 400, "PERSON_NOT_IN_DIRECTORY"), (st, b))
+    st, b = reassign(rid, "SECRETARY", SEC)
+    check("A13 the incoming person already holding the role is 400", st == 400 and "already" in msg(b), (st, b))
+    _, v = call("GET", f"{MT}/{rid}")
+    check("A13 ... every refusal recorded nothing", v["secretary"] == SEC and v["chair"] == CHAIR
+          and v.get("reassignments") == [], v)
+    st, b = reassign(rid, "SECRETARY", "demo.user", reason="e2e: the secretary is on leave")
+    check("A13 a third person holding both roles' actions hands the secretary over, with the reason kept",
+          st == 200 and b["secretary"] == "demo.user" and len(b.get("reassignments") or []) == 1
+          and b["reassignments"][0].get("from") == SEC and b["reassignments"][0].get("to") == "demo.user"
+          and b["reassignments"][0].get("by") == "rm.head"
+          and b["reassignments"][0].get("reason") == "e2e: the secretary is on leave", (st, b))
+    st, b = call("POST", f"{MT}/{rid}/start", actor=SEC)
+    check("A13 the former secretary can no longer act (403)", st == 403 and "secretary" in msg(b), (st, b))
+    must(*call("POST", f"{MT}/{rid}/start", actor="demo.user"), "the new secretary opens the session")
+    st, b = reassign(rid, "CHAIR", OTHER, reason="e2e: the chair was called away")
+    check("A13 the chair is handed over in session to another committee member",
+          st == 200 and b["chair"] == OTHER and len(b["reassignments"]) == 2, (st, b))
+    must(*attend(rid, OTHER, "PRESENT", actor="demo.user"), "the new chair present")
+    must(*call("POST", f"{MT}/{rid}/end", actor="demo.user"), "the new secretary adjourns")
+    st, b = reassign(rid, "CHAIR", CHAIR, reason="e2e: back")
+    check("A13 an adjourned meeting's chair goes only to a person recorded PRESENT (409 CHAIR_NOT_PRESENT)",
+          code(st, b, 409, "CHAIR_NOT_PRESENT"), (st, b))
+    st, mv = call("POST", f"{MT}/{rid}/minutes/draft", actor="demo.user")
+    html = mv.get("html", "") if st == 200 else ""
+    check("A13 the minutes record both hand-overs with who made them and why",
+          st == 200 and "Role reassignments" in html and "e2e: the secretary is on leave" in html
+          and "e2e: the chair was called away" in html and html.count("<td>rm.head</td>") == 2, (st, html[:800]))
+    st, b = call("POST", f"{MT}/{rid}/minutes/{mv.get('version', 1)}/confirm", actor=CHAIR)
+    check("A13 the former chair cannot confirm (403)", st == 403, (st, b))
+    st, b = call("POST", f"{MT}/{rid}/minutes/{mv.get('version', 1)}/confirm", actor=OTHER)
+    check("A13 the chair of record (the incoming one) confirms", st == 200 and b["status"] == "MINUTES_CONFIRMED", (st, b))
+    st, b = reassign(rid, "CHAIR", "demo.user")
+    check("A13 a minuted meeting's roles are not reassigned (409 MEETING_STATUS)", code(st, b, 409, "MEETING_STATUS"), (st, b))
+    ev = [e for e in K.audit("decision", "CommitteeMeeting", rid) if e.get("eventType") == "COMMITTEE_MEETING_ROLE_REASSIGNED"]
+    check("A13 each hand-over is audited HUMAN by the third person",
+          len(ev) == 2 and all(e.get("actorType") == "HUMAN" and e.get("actor") == "rm.head" for e in ev), ev)
+    st, mx = open_meeting(label)
+    must(st, mx, "open a meeting to cancel")
+    must(*call("POST", f"{MT}/{mx['id']}/cancel", {"reason": "e2e: cancelled"}, actor=SEC), "cancel it")
+    st, b = reassign(mx["id"], "SECRETARY", "demo.user")
+    check("A13 a cancelled meeting's roles are not reassigned (409 MEETING_STATUS)", code(st, b, 409, "MEETING_STATUS"), (st, b))
+
+    print("== A14. F11c: the list is bounded and pages by id ==")
+    st, b = call("GET", f"{MT}?limit=0")
+    check("A14 limit 0 is 400", st == 400 and "limit" in msg(b), (st, b))
+    st, b = call("GET", f"{MT}?limit=501")
+    check("A14 limit above 500 is 400", st == 400 and "limit" in msg(b), (st, b))
+    st, p1 = call("GET", f"{MT}?label={urllib.parse.quote(label)}&limit=2")
+    check("A14 a page holds at most its limit, newest first",
+          st == 200 and isinstance(p1, list) and len(p1) == 2 and p1[0]["id"] > p1[1]["id"], p1)
+    if st == 200 and isinstance(p1, list) and len(p1) == 2:
+        st, p2 = call("GET", f"{MT}?label={urllib.parse.quote(label)}&limit=2&beforeId={p1[-1]['id']}")
+        check("A14 beforeId pages on: every id below the cursor, none repeated",
+              st == 200 and isinstance(p2, list) and p2 and all(x["id"] < p1[-1]["id"] for x in p2), p2)
 
 
 # ====================================================================================================== Part P
@@ -526,9 +822,10 @@ def _pcall(base, method, path, body=None, actor=SEC):
         return 0, str(e)
 
 
-def _boot(jar, port, env, data, name):
+def _boot(jar, port, env, data, name, jvm=()):
     log = open(os.path.join(data, f"{name}.log"), "w")
-    proc = subprocess.Popen(["java", "-Xmx384m", "-jar", jar], env=env, stdout=log, stderr=subprocess.STDOUT, cwd=ROOT)
+    proc = subprocess.Popen(["java", "-Xmx384m", *jvm, "-jar", jar], env=env, stdout=log, stderr=subprocess.STDOUT,
+                            cwd=ROOT)
     for _ in range(240):
         if proc.poll() is not None:
             return proc, False
@@ -538,10 +835,70 @@ def _boot(jar, port, env, data, name):
     return proc, False
 
 
+# The TEST-ONLY build pause, set on the private decision-service's FIRST boot only (no shipped configuration sets it).
+BUILD_PAUSE_MS = 6000
+PAUSE_MARKER = "COMMITTEE_AGENDA_BUILD_TEST_PAUSE"
+
+
+def _log_count(path, token):
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            return f.read().count(token)
+    except OSError:
+        return 0
+
+
+def _plant_decision(ddb, ref, label, gate="APPROVAL", quorum=2, at=None):
+    with sqlite3.connect(ddb, timeout=30) as db:
+        db.execute("INSERT INTO credit_decisions (amount, application_reference, below_hurdle, committee_label,"
+                   " committee_mode, counterparty_name, created_at, quorum_required, raroc, rating_escalated,"
+                   " require_coi_attestation, required_authority, routed_by, status, approval_gate_stage_key)"
+                   " VALUES (300000000, ?, 0, ?, 1, 'Planted', ?, ?, 0.15, 0, 0, 'CREDIT_COMMITTEE', 'credit.ops',"
+                   " 'PENDING_APPROVAL', ?)", (ref, label, at or int(time.time() * 1000), quorum, gate))
+        return db.execute("SELECT max(id) FROM credit_decisions WHERE application_reference = ?", (ref,)).fetchone()[0]
+
+
+def _count(ddb, sql, args=()):
+    with sqlite3.connect(ddb, timeout=30) as db:
+        return db.execute(sql, args).fetchone()[0]
+
+
+# P9's workflow engine: every request is answered 503 after SLOW_ENGINE_S, on an OS-assigned loopback port. A 5xx
+# is an engine outage to the gate client (502), and its delay spends the meeting view's 1 s time budget on the first
+# item, so the items after it are NOT_STATED "gate read skipped" (F6).
+SLOW_ENGINE_S = 2.0
+VIEW_BUDGET_S = 1
+
+
+class _SlowFailingEngine(http.server.BaseHTTPRequestHandler):
+    def _answer(self):
+        time.sleep(SLOW_ENGINE_S)
+        body = b'{"message":"e2e: the workflow engine is failing"}'
+        self.send_response(503)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = _answer
+
+    def log_message(self, *args):  # noqa: D401
+        pass
+
+
+def _slow_engine():
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _SlowFailingEngine)
+    srv.daemon_threads = True
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv
+
+
 def part_p(label):
     # Two real committee deals for the quorum case: their engine gates (quorum 2) are read live from the shared workflow.
     qhi, dh = deal("CmQuorumHi", 300_000_000)
     qlo, dl = deal("CmQuorumLo", 300_000_000)
+    # A real application with no committee route: its engine has no stage 'NO_SUCH_STAGE' (GATE_NOT_READABLE).
+    gl = K.make_deal(K.make_cp("CmGateless", "rm.user"), amount=300_000_000)
     if not (dh.get("committeeMode") and dl.get("committeeMode") and dh.get("committeeLabel") == label
             and dl.get("committeeLabel") == label):
         check("P0 the quorum deals routed to the meeting's committee", False, (dh, dl))
@@ -575,7 +932,8 @@ def part_p(label):
         check("P0 a private config-service came up over a backup of the live config store", cup)
         if not cup:
             return
-        dproc, dup = _boot(djar, dport, denv, dtmp, "decision")
+        dproc, dup = _boot(djar, dport, denv, dtmp, "decision",
+                           jvm=(f"-Dhelix.decision.committee-meeting.build-test-pause-ms={BUILD_PAUSE_MS}",))
         check("P0 a private decision-service came up over a fresh data directory", dup)
         if not dup:
             return
@@ -622,6 +980,151 @@ def part_p(label):
               a.get("CM-NOGATE-1", [{}])[0].get("reason") == "NO_ENGINE_GATE", b)
         check("P2 a committee-mode row naming no committee is NO_COMMITTEE_LABEL",
               a.get("CM-NOLABEL-1", [{}])[0].get("reason") == "NO_COMMITTEE_LABEL", b)
+
+        print("== P2b. F5 / F8: the pre-reads and a decision routed inside the build ==")
+        _plant_decision(ddb, "CM-NOAPP-1", label)
+        _plant_decision(ddb, gl, label, gate="NO_SUCH_STAGE")
+        st, b = _pcall(D, "POST", f"/api/committee-meetings/{m['id']}/agenda/build", {"references": ["CM-NOAPP-1", gl]})
+        a = answers_by_ref(b)
+        check("P2b a decision whose application origination does not hold is LEFT_OUT APPLICATION_NOT_FOUND",
+              st == 200 and a.get("CM-NOAPP-1", [{}])[0].get("reason") == "APPLICATION_NOT_FOUND", (st, b))
+        check("P2b a decision whose engine gate refuses the read (4xx) is LEFT_OUT GATE_NOT_READABLE",
+              a.get(gl, [{}])[0].get("reason") == "GATE_NOT_READABLE", a.get(gl))
+        log = os.path.join(dtmp, "decision.log")
+        seen = _log_count(log, PAUSE_MARKER)
+        box = {}
+        th = threading.Thread(target=lambda: box.update(r=_pcall(
+            D, "POST", f"/api/committee-meetings/{m['id']}/agenda/build", {"references": ["CM-LATE-1"]})))
+        th.start()
+        end = time.time() + 60
+        while time.time() < end and _log_count(log, PAUSE_MARKER) <= seen:
+            time.sleep(0.05)
+        check("P2b non-vacuity: the build reached its test-only pause after its pre-reads",
+              _log_count(log, PAUSE_MARKER) > seen)
+        late_id = _plant_decision(ddb, "CM-LATE-1", label)
+        th.join(timeout=120)
+        st, b = box.get("r", (0, None))
+        late = answers_by_ref(b).get("CM-LATE-1", [{}])[0]
+        check("P2b a decision routed after the pre-reads is LEFT_OUT CHANGED_DURING_BUILD (never added unlocked or unread)",
+              st == 200 and late.get("reason") == "CHANGED_DURING_BUILD" and late.get("decisionId") == late_id
+              and b.get("added") == 0, (st, b))
+        check("P2b ... and no item row was written for it",
+              _count(ddb, "SELECT count(*) FROM committee_meeting_items WHERE decision_id = ?", (late_id,)) == 0)
+        st, b = _pcall(D, "POST", f"/api/committee-meetings/{m['id']}/agenda/build", {"references": ["CM-LATE-1"]})
+        check("P2b ... a rebuild reads it (its application is unknown to origination: APPLICATION_NOT_FOUND)",
+              answers_by_ref(b).get("CM-LATE-1", [{}])[0].get("reason") == "APPLICATION_NOT_FOUND", b)
+
+        print("== P2c. F7: a name two directory records match is refused, never guessed ==")
+        # A case-variant ACTOR_ROLE record of OTHER, planted in the PRIVATE config store only: both records are the
+        # same person under ActorIdentity.same, so whose roles count cannot be said.
+        twin = OTHER.upper()
+        with sqlite3.connect(cdb, timeout=30) as db:
+            db.execute("INSERT INTO master_records (master_type, record_key, jurisdiction, payload, status, version,"
+                       " maker, created_at) VALUES ('ACTOR_ROLE', ?, NULL, '{\"roles\":[\"ANALYST\"]}', 'ACTIVE', 1,"
+                       " 'e2e', ?)", (twin, now))
+        _pcall(D, "POST", "/api/governance/rbac/cache/invalidate", actor="config.admin")
+        att_before = _count(ddb, "SELECT count(*) FROM committee_meeting_attendance WHERE meeting_id = ?", (m["id"],))
+        st, b = _pcall(D, "PUT", f"/api/committee-meetings/{m['id']}/attendance",
+                       {"attendee": OTHER, "capacity": "Member", "status": "PRESENT"})
+        check("P2c an attendee two directory records match is 400 PERSON_AMBIGUOUS naming both, nothing recorded",
+              code(st, b, 400, "PERSON_AMBIGUOUS") and twin in msg(b) and OTHER in msg(b)
+              and _count(ddb, "SELECT count(*) FROM committee_meeting_attendance WHERE meeting_id = ?",
+                         (m["id"],)) == att_before, (st, b))
+        with sqlite3.connect(cdb, timeout=30) as db:
+            db.execute("DELETE FROM master_records WHERE master_type = 'ACTOR_ROLE' AND record_key = ?", (twin,))
+        _pcall(D, "POST", "/api/governance/rbac/cache/invalidate", actor="config.admin")
+
+        print("== P8. the minutes: an unreadable item, a hand-altered stored version ==")
+        noeng = _plant_decision(ddb, "CM-NOENGINE-1", label)
+        # F1: an item pinned to an authority off the delegated-authority ladder (routing never produces one, so it is
+        # planted): no role can be ranked against it, so its eligible count is NOT_STATED, never 0 or "everyone".
+        unranked = _plant_decision(ddb, "CM-UNRANKED-1", label)
+        with sqlite3.connect(ddb, timeout=30) as db:
+            for ref, did, auth in (("CM-NOENGINE-1", noeng, "CREDIT_COMMITTEE"), ("CM-UNRANKED-1", unranked, "NOT_ON_LADDER")):
+                db.execute("INSERT INTO committee_meeting_items (meeting_id, decision_id, application_reference,"
+                           " committee_label, required_authority, quorum_required, routed_by, approval_gate_stage_key,"
+                           " status, open_decision_key, added_by, added_at) VALUES (?, ?, ?, ?, ?, 2, 'credit.ops',"
+                           " 'APPROVAL', 'ON_AGENDA', ?, ?, ?)",
+                           (m["id"], did, ref, label, auth, str(did), SEC, int(time.time() * 1000)))
+        must(*_pcall(D, "PUT", f"/api/committee-meetings/{m['id']}/attendance",
+                     {"attendee": CHAIR, "capacity": "Chair", "status": "PRESENT"}), "the chair present (private)")
+        _, vu = _pcall(D, "GET", f"/api/committee-meetings/{m['id']}")
+        iu = {i["applicationReference"]: i for i in (vu or {}).get("items", [])} if isinstance(vu, dict) else {}
+        un = iu.get("CM-UNRANKED-1", {})
+        check("P8 F1: an item whose routed authority is off the ladder states its eligible count NOT_STATED (the chair,"
+              " a committee voter, is present and still not counted against it)",
+              "not on the delegated-authority ladder" in str(un.get("eligibilityNotStated", ""))
+              and un.get("eligiblePresent") == 0 and un.get("quorumStatement") == "NOT_STATED", un)
+        must(*_pcall(D, "POST", f"/api/committee-meetings/{m['id']}/start"), "start (private)")
+        must(*_pcall(D, "POST", f"/api/committee-meetings/{m['id']}/end"), "adjourn (private)")
+        st, v1 = _pcall(D, "POST", f"/api/committee-meetings/{m['id']}/minutes/draft")
+        must(st, v1, "draft the private minutes")
+        sec_ne = item_section(v1.get("html", ""), "CM-NOENGINE-1")
+        check("P8 an item whose votes the engine refuses to read (4xx) is NOT_STATED in the minutes with the reason",
+              "NOT_STATED: the votes could not be read" in sec_ne, sec_ne)
+        sec_un = item_section(v1.get("html", ""), "CM-UNRANKED-1")
+        check("P8 F1: the minutes state the off-ladder item's eligible members NOT_STATED with the reason",
+              "NOT_STATED: the routed authority" in sec_un and "NOT_ON_LADDER" in sec_un, sec_un)
+        html1, sha1 = v1["html"], v1["sha256"]
+        altered = html1.replace("<head>", "<head><!-- altered -->", 1)
+
+        def set_minutes(html, sha):
+            with sqlite3.connect(ddb, timeout=30) as db:
+                db.execute("UPDATE committee_minutes SET html = ?, sha256 = ? WHERE meeting_id = ? AND version = ?",
+                           (html, sha, m["id"], v1["version"]))
+
+        set_minutes(altered, hashlib.sha256(altered.encode()).hexdigest())
+        st, b = _pcall(D, "GET", f"/api/committee-meetings/{m['id']}/minutes/{v1['version']}/print", actor=CHAIR)
+        check("P8 a stored version whose head is not its rule's head is 409 MINUTES_NOT_PRINTABLE (never re-rendered)",
+              code(st, b, 409, "MINUTES_NOT_PRINTABLE") and "recorded rule" in msg(b), (st, b))
+        set_minutes(altered, sha1)
+        st, b = _pcall(D, "GET", f"/api/committee-meetings/{m['id']}/minutes/{v1['version']}/print", actor=CHAIR)
+        check("P8 a stored version that no longer hashes to its recorded sha256 is 409 MINUTES_NOT_PRINTABLE",
+              code(st, b, 409, "MINUTES_NOT_PRINTABLE") and "does not hash" in msg(b), (st, b))
+        st, b = _pcall(D, "POST", f"/api/committee-meetings/{m['id']}/minutes/{v1['version']}/confirm", actor=CHAIR)
+        check("P8 ... and is never confirmed: 409 MINUTES_INTEGRITY", code(st, b, 409, "MINUTES_INTEGRITY"), (st, b))
+        set_minutes(html1, sha1)
+
+        print("== P9. the workflow engine failing: the draft and the confirm abort 502, nothing written; the view's budget ==")
+        dproc.terminate()
+        dproc.wait(timeout=60)
+        engine = _slow_engine()
+        dport2 = _free_port()
+        denv2 = dict(denv, SERVER_PORT=str(dport2), WORKFLOW_SERVICE_URL=f"http://127.0.0.1:{engine.server_address[1]}")
+        dproc, dup = _boot(djar, dport2, denv2, dtmp, "decision-failing-workflow",
+                           jvm=(f"-Dhelix.decision.committee-meeting.view-gate-budget-seconds={VIEW_BUDGET_S}",))
+        check("P9 the private decision-service came back over the same store with a failing workflow engine", dup)
+        if not dup:
+            engine.shutdown()
+            return
+        D = f"http://127.0.0.1:{dport2}"
+        minutes_before = _count(ddb, "SELECT count(*) FROM committee_minutes WHERE meeting_id = ?", (m["id"],))
+        docs_before = _count(ddb, "SELECT count(*) FROM stored_document")
+        st, b = _pcall(D, "POST", f"/api/committee-meetings/{m['id']}/minutes/draft")
+        check("P9 a draft whose votes cannot be read (the engine answers 503) is 502", st == 502, (st, b))
+        check("P9 ... and no minutes version was written",
+              _count(ddb, "SELECT count(*) FROM committee_minutes WHERE meeting_id = ?", (m["id"],)) == minutes_before)
+        st, b = _pcall(D, "POST", f"/api/committee-meetings/{m['id']}/minutes/{v1['version']}/confirm", actor=CHAIR)
+        check("P9 the chair's confirm cannot re-read the votes: 502", st == 502, (st, b))
+        _, vv = _pcall(D, "GET", f"/api/committee-meetings/{m['id']}")
+        check("P9 ... nothing confirmed: ADJOURNED, the version DRAFT with no document, no DMS row",
+              isinstance(vv, dict) and vv.get("status") == "ADJOURNED"
+              and all(x["status"] == "DRAFT" and x["documentId"] is None for x in vv.get("minutes", []))
+              and _count(ddb, "SELECT count(*) FROM stored_document") == docs_before, vv)
+        # F6: the meeting view's live gate reads share one time budget. The first ON_AGENDA item's read spends it
+        # (the engine answers 503 after 2 s: NOT_STATED with the upstream's reason), so every item after it is
+        # NOT_STATED "gate read skipped" and the answer says how many were skipped — the page still loads.
+        vi = [i for i in (vv or {}).get("items", []) if i.get("status") == "ON_AGENDA"] if isinstance(vv, dict) else []
+        skipped = [i for i in vi if "time budget" in str(i.get("gate", {}).get("reason", ""))]
+        check("P9 non-vacuity: the meeting holds four ON_AGENDA items for the view's budget case", len(vi) == 4, vi)
+        check("P9 F6: the first item's gate read failed and is NOT_STATED with the engine's reason (not skipped)",
+              bool(vi) and vi[0].get("gate", {}).get("state") == "NOT_STATED" and vi[0] not in skipped
+              and vi[0].get("quorumStatement") == "NOT_STATED", vi[:1])
+        check("P9 F6: past the view's budget every later item is NOT_STATED 'gate read skipped', and gateReadBudget"
+              " counts them", len(vi) == 4 and skipped == vi[1:]
+              and all(i.get("quorumStatement") == "NOT_STATED" for i in skipped)
+              and vv.get("gateReadBudget") == {"seconds": VIEW_BUDGET_S, "skipped": 3}, (vv or {}).get("gateReadBudget"))
+        engine.shutdown()
 
         def plant(sql, args=()):
             with sqlite3.connect(cdb, timeout=30) as db:

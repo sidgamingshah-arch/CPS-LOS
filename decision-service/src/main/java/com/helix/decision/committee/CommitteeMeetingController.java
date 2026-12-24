@@ -49,8 +49,10 @@ public class CommitteeMeetingController {
 
     @GetMapping
     public List<Map<String, Object>> list(@RequestParam(required = false) String label,
-                                          @RequestParam(required = false) String status) {
-        return meetings.list(label, status);
+                                          @RequestParam(required = false) String status,
+                                          @RequestParam(required = false) Integer limit,
+                                          @RequestParam(required = false) Long beforeId) {
+        return meetings.list(label, status, limit, beforeId);
     }
 
     @GetMapping("/{id}")
@@ -82,6 +84,14 @@ public class CommitteeMeetingController {
                                           @RequestBody(required = false) CommitteeMeetingService.AttendanceRequest req,
                                           @RequestHeader(value = "X-Actor", required = false) String actor) {
         return meetings.recordAttendance(id, req, actor);
+    }
+
+    /** M1: hand the secretary or the chair of record to another person, with a reason. */
+    @PostMapping("/{id}/reassign")
+    public Map<String, Object> reassign(@PathVariable Long id,
+                                        @RequestBody(required = false) CommitteeMeetingService.ReassignRequest req,
+                                        @RequestHeader(value = "X-Actor", required = false) String actor) {
+        return meetings.reassign(id, req, actor);
     }
 
     @PostMapping("/{id}/start")
@@ -120,10 +130,16 @@ public class CommitteeMeetingController {
         people.requirePerson(actor, "printing committee minutes");
         CommitteeMeeting m = meetings.meeting(id);
         CommitteeMinutes v = meetings.minutesOf(id, version);
-        String fragment = CommitteeMinutesRenderer.fragmentOf(v.getHtml());
+        if (v.getHtml() == null || !CommitteeMinutesRenderer.sha256(v.getHtml()).equals(v.getSha256())) {
+            throw ApiException.conflict("MINUTES_NOT_PRINTABLE: the stored html of minutes v" + version + " of meeting #"
+                    + id + " does not hash to the sha256 recorded when it was drafted (" + v.getSha256() + ")");
+        }
+        // F9: the fragment is taken under the head of the rule recorded on the row, never today's head.
+        String fragment = CommitteeMinutesRenderer.fragmentOf(v.getRule(), v.getHtml());
         if (fragment == null) {
             throw ApiException.conflict("MINUTES_NOT_PRINTABLE: minutes v" + version + " of meeting #" + id
-                    + " is not a " + CommitteeMinutesRenderer.RULE + " document");
+                    + " is not a document of its recorded rule '" + v.getRule() + "' (its head or tail differs, or"
+                    + " the rule has no head here)");
         }
         return print.committeeMinutes(id, version, m.getCommitteeLabel(), m.getMeetingDate(), v.getStatus(),
                 v.getRule(), v.getSha256(), v.getDocumentId(), v.getConfirmedBy(), fragment, actor);

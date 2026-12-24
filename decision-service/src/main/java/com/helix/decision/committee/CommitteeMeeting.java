@@ -1,6 +1,8 @@
 package com.helix.decision.committee;
 
+import com.helix.common.util.JsonAttributeConverters;
 import jakarta.persistence.Column;
+import jakarta.persistence.Convert;
 import jakarta.persistence.Entity;
 import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
@@ -13,11 +15,14 @@ import org.hibernate.annotations.CreationTimestamp;
 import org.hibernate.annotations.UpdateTimestamp;
 
 import java.time.Instant;
+import java.util.List;
+import java.util.Map;
 
 /**
  * Week U2 (lane f): one committee meeting — a RECORD of an agenda, its attendance and its minutes, never a vote, a
  * quorum or a decision. SCHEDULED → IN_SESSION → ADJOURNED → MINUTES_CONFIRMED, or SCHEDULED → CANCELLED.
- * {@code openKey} ({@code <label trimmed, lower-cased>|<date>}) is set while the meeting is not CANCELLED; its unique
+ * {@code openKey} ({@code <label trimmed, lower-cased>|<date>}) is set while the meeting is not CANCELLED — scheduled,
+ * in session, adjourned or minuted — so a committee sits once per date and only a cancellation frees it; its unique
  * index backs the {@code committee-meeting} lock taken at open.
  */
 @Entity
@@ -61,6 +66,14 @@ public class CommitteeMeeting {
 
     private Instant startedAt;
     private Instant endedAt;
+
+    /**
+     * M1: every reassignment of the secretary or the chair, oldest first, each {@code {role, from, to, by, reason, at}}
+     * (kept on the meeting so the minutes state it; each is also audited).
+     */
+    @Convert(converter = JsonAttributeConverters.ObjectListConverter.class)
+    @Column(length = 20000)
+    private List<Map<String, Object>> reassignments;
 
     @Column(length = 120)
     private String cancelledBy;

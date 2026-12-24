@@ -7,10 +7,14 @@ import com.helix.common.dms.DocumentStoreService;
 import com.helix.common.dms.StoredDocument;
 import com.helix.common.rbac.ProtectedAction;
 import com.helix.common.web.ApiException;
+import com.helix.common.web.HumanText;
 import com.helix.decision.client.ApprovalGateClient;
+import com.helix.decision.client.UpstreamClient;
 import com.helix.decision.entity.CreditDecision;
 import com.helix.decision.repo.CreditDecisionRepository;
-import com.helix.decision.service.DecisionService;
+import com.helix.decision.service.Authorities;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -22,6 +26,8 @@ import java.time.LocalDate;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -39,12 +45,16 @@ import java.util.Set;
  *
  * <p><b>A meeting is a record, never a vote, a quorum or a decision.</b> Nothing here casts, counts, moves or drops a
  * vote, opens or arms a gate, changes {@code quorumRequired}, routes, decides or writes a figure: it reads the decision
- * rows, {@link DecisionService#votes} and {@link ApprovalGateClient#gate} only. Every person, role, policy and workflow
- * read runs BEFORE the write transaction; every write transaction takes its {@link KeyedLock} keys as its first
- * statement and re-reads what it protects.</p>
+ * rows, the engine's approval gate and history ({@link ApprovalGateClient#gate}, {@link ApprovalGateClient#history})
+ * and origination's status of record only. Every person, role, policy, origination and workflow read runs BEFORE the
+ * write transaction, and no read holds a database connection across an HTTP call (the decision rows are read in their
+ * own short repository transactions, then the engine with no transaction open); every write transaction takes its
+ * {@link KeyedLock} keys as its first statement and re-reads what it protects.</p>
  */
 @Service
 public class CommitteeMeetingService {
+
+    private static final org.slf4j.Logger LOG = org.slf4j.LoggerFactory.getLogger(CommitteeMeetingService.class);
 
     static final String MEETING_LOCK = KeyedLock.register("committee-meeting");
     static final String ITEM_LOCK = KeyedLock.register("committee-meeting-item");
@@ -56,43 +66,67 @@ public class CommitteeMeetingService {
     public static final String MINUTES_CONFIRMED = "MINUTES_CONFIRMED";
     public static final String ON_AGENDA = "ON_AGENDA";
     public static final String REMOVED = "REMOVED";
+    public static final String SECRETARY = "SECRETARY";
+    public static final String CHAIR = "CHAIR";
     public static final Set<String> ATTENDANCE = Set.of("PRESENT", "APOLOGIES", "ABSENT");
     public static final Set<String> STATUSES = Set.of(SCHEDULED, IN_SESSION, ADJOURNED, CANCELLED, MINUTES_CONFIRMED);
     public static final String SUBJECT = "CommitteeMeeting";
+    static final int LIST_DEFAULT = 200;
+    static final int LIST_MAX = 500;
+    /** A pre-read that found nothing to leave the candidate out for. */
+    private static final String[] PRE_READ_CLEAR = new String[0];
 
     private final CommitteeMeetingRepository meetings;
     private final CommitteeMeetingItemRepository items;
     private final CommitteeMeetingAttendanceRepository attendance;
     private final CommitteeMinutesRepository minutes;
     private final CreditDecisionRepository decisions;
-    private final DecisionService decisionService;
     private final ApprovalGateClient gates;
+    private final UpstreamClient upstream;
     private final CommitteeMeetingPolicyClient policies;
     private final CommitteePeople people;
     private final DocumentStoreService documents;
     private final KeyedLock locks;
     private final AuditService audit;
     private final TransactionTemplate tx;
+    /** Decide's own switch for origination's WITHDRAWN read ({@code DecisionService.refuseWithdrawnApplication}). */
+    private final boolean lifecycleSyncEnabled;
+    /** The meeting view's budget for its live gate reads; past it the remaining items are NOT_STATED (F6). */
+    private final long viewGateBudgetSeconds;
+    /**
+     * TEST-ONLY, 0 (off) unless {@code helix.decision.committee-meeting.build-test-pause-ms} is set (no shipped
+     * configuration sets it; only e2e_committee_meetings' private boot does): the agenda build sleeps this long
+     * between its pre-reads and its write transaction, so a suite can route (plant) a decision inside that window.
+     */
+    private final long buildTestPauseMs;
 
     public CommitteeMeetingService(CommitteeMeetingRepository meetings, CommitteeMeetingItemRepository items,
                                    CommitteeMeetingAttendanceRepository attendance, CommitteeMinutesRepository minutes,
-                                   CreditDecisionRepository decisions, DecisionService decisionService,
-                                   ApprovalGateClient gates, CommitteeMeetingPolicyClient policies,
-                                   CommitteePeople people, DocumentStoreService documents, KeyedLock locks,
-                                   AuditService audit, PlatformTransactionManager txm) {
+                                   CreditDecisionRepository decisions, ApprovalGateClient gates, UpstreamClient upstream,
+                                   CommitteeMeetingPolicyClient policies, CommitteePeople people,
+                                   DocumentStoreService documents, KeyedLock locks, AuditService audit,
+                                   PlatformTransactionManager txm,
+                                   @Value("${helix.decision.lifecycle-sync.enabled:true}") boolean lifecycleSyncEnabled,
+                                   @Value("${helix.decision.committee-meeting.view-gate-budget-seconds:20}")
+                                   long viewGateBudgetSeconds,
+                                   @Value("${helix.decision.committee-meeting.build-test-pause-ms:0}")
+                                   long buildTestPauseMs) {
         this.meetings = meetings;
         this.items = items;
         this.attendance = attendance;
         this.minutes = minutes;
         this.decisions = decisions;
-        this.decisionService = decisionService;
         this.gates = gates;
+        this.upstream = upstream;
         this.policies = policies;
         this.people = people;
         this.documents = documents;
         this.locks = locks;
         this.audit = audit;
         this.tx = new TransactionTemplate(txm);
+        this.lifecycleSyncEnabled = lifecycleSyncEnabled;
+        this.viewGateBudgetSeconds = viewGateBudgetSeconds > 0 ? viewGateBudgetSeconds : 20;
+        this.buildTestPauseMs = Math.max(0, buildTestPauseMs);
     }
 
     // ------------------------------------------------------------------------------------------------ open / cancel
@@ -115,12 +149,24 @@ public class CommitteeMeetingService {
         if (req.chair() == null || req.chair().isBlank()) {
             throw ApiException.badRequest("chair is required: the chair of record confirms the minutes");
         }
-        String chair = req.chair().strip();
+        String chairEntered = req.chair().strip();
+        if (ActorIdentity.same(chairEntered, secretary)) {
+            throw ApiException.forbiddenAutonomy("The secretary '" + secretary + "' cannot also chair the meeting: the"
+                    + " chair confirms the minutes the secretary drafts (segregation of duties)");
+        }
+        people.requirePerson(chairEntered, "chairing a committee meeting");
+        // F7: the chair of record is the directory's own record ("CRO" is stored as "cro"), never a spelling of it. A
+        // name the directory does not hold holds no role, so it stays the brief's 403 (never stored with no roles).
+        String chair = people.find(chairEntered, "chairing a committee meeting")
+                .map(CommitteePeople.Resolved::name)
+                .orElseThrow(() -> ApiException.forbiddenAutonomy("The chair '" + chairEntered + "' holds no role"
+                        + " permitted to vote on a committee: the actor directory holds no such person (needs one of "
+                        + people.describeAllowed(ProtectedAction.COMMITTEE_VOTE) + "). Nothing was recorded"));
+        people.requirePerson(chair, "chairing a committee meeting");
         if (ActorIdentity.same(chair, secretary)) {
             throw ApiException.forbiddenAutonomy("The secretary '" + secretary + "' cannot also chair the meeting: the"
                     + " chair confirms the minutes the secretary drafts (segregation of duties)");
         }
-        people.requirePerson(chair, "chairing a committee meeting");
         if (!people.holds(chair, ProtectedAction.COMMITTEE_VOTE)) {
             throw ApiException.forbiddenAutonomy("The chair '" + chair + "' holds no role permitted to vote on a"
                     + " committee (needs one of " + people.describeAllowed(ProtectedAction.COMMITTEE_VOTE) + ")");
@@ -129,9 +175,14 @@ public class CommitteeMeetingService {
         String openKey = label.toLowerCase(Locale.ROOT) + "|" + date;
         CommitteeMeeting saved = tx.execute(s -> {
             locks.lock(MEETING_LOCK, "open/" + label.toLowerCase(Locale.ROOT) + "/" + date);
-            if (meetings.existsByOpenKey(openKey)) {
-                throw ApiException.conflict("MEETING_ALREADY_OPEN: a meeting of '" + label + "' on " + date
-                        + " is already open (not cancelled); nothing was recorded");
+            // One sitting per committee per date (F11a, owner default): the key is held by every meeting that is not
+            // CANCELLED — scheduled, in session, adjourned or minuted — so only a cancellation frees the date.
+            Optional<CommitteeMeeting> held = meetings.findFirstByOpenKey(openKey);
+            if (held.isPresent()) {
+                throw ApiException.conflict("MEETING_ALREADY_OPEN: meeting #" + held.get().getId() + " of '"
+                        + held.get().getCommitteeLabel() + "' on " + date + " is " + held.get().getStatus()
+                        + "; a committee sits once per date and only a cancelled meeting frees it. Nothing was"
+                        + " recorded");
             }
             CommitteeMeeting m = new CommitteeMeeting();
             m.setTitle(title);
@@ -181,20 +232,50 @@ public class CommitteeMeetingService {
 
     public Map<String, Object> buildAgenda(Long id, List<String> references, String actorHeader) {
         String actor = CommitteePeople.requireActor(actorHeader, "building a committee agenda");
-        CommitteeMeeting pre = requireSecretary(id, actor, "building the agenda");
-        requireStatus(pre, Set.of(SCHEDULED, IN_SESSION), "given an agenda");
-        String label = pre.getCommitteeLabel();
         List<String> named = null;
         if (references != null) {
             LinkedHashSet<String> refs = new LinkedHashSet<>();
             for (String r : references) if (r != null && !r.isBlank()) refs.add(r.strip());
+            if (refs.isEmpty()) {
+                throw ApiException.badRequest("references is empty: name at least one application reference, or omit"
+                        + " references to build from the meeting's committee label; nothing was built");
+            }
             named = new ArrayList<>(refs);
         }
+        CommitteeMeeting pre = requireSecretary(id, actor, "building the agenda");
+        requireStatus(pre, Set.of(SCHEDULED, IN_SESSION), "given an agenda");
+        String label = pre.getCommitteeLabel();
         // The candidate keys, computed before the transaction so that its FIRST statement takes them all.
         List<CreditDecision> pendingNow = new ArrayList<>(decisions.findByStatusOrderByCreatedAtDesc("PENDING_APPROVAL"));
+        List<CreditDecision> candidatesNow = candidates(pendingNow, named, label);
         List<KeyedLock.Key> keys = new ArrayList<>();
         keys.add(new KeyedLock.Key(MEETING_LOCK, id));
-        for (CreditDecision d : candidates(pendingNow, named, label)) keys.add(new KeyedLock.Key(ITEM_LOCK, d.getId()));
+        for (CreditDecision d : candidatesNow) keys.add(new KeyedLock.Key(ITEM_LOCK, d.getId()));
+        // F5: the remote reads, with no transaction open, for every candidate the local checks would add (up to the
+        // room left under the cap): origination's status of record (a WITHDRAWN application is never put on an
+        // agenda) and the engine's gate (a workflow that is no longer ACTIVE takes no vote). An outage of either is a
+        // 502 for the whole build, nothing added; a 4xx leaves that candidate out with the upstream's reason.
+        List<CommitteeMeetingItem> mineNow = items.findByMeetingIdOrderByIdAsc(id);
+        int room = (pre.getMaxAgendaItems() == null ? 0 : pre.getMaxAgendaItems())
+                - (int) mineNow.stream().filter(i -> ON_AGENDA.equals(i.getStatus())).count();
+        Map<Long, String[]> preRead = new HashMap<>();
+        for (CreditDecision d : candidatesNow) {
+            if (leftOutReason(d, label, mineNow, id) != null) continue;   // answered inside the transaction
+            if (room <= 0) break;                                         // CAP_REACHED inside the transaction
+            String[] why = remoteLeftOutReason(d);
+            preRead.put(d.getId(), why);
+            if (why == PRE_READ_CLEAR) room--;
+        }
+        if (buildTestPauseMs > 0) {
+            // The marker a suite waits for before it plants a row the pre-read did not see (CHANGED_DURING_BUILD).
+            LOG.info("COMMITTEE_AGENDA_BUILD_TEST_PAUSE meeting #{}: pre-read done, pausing {} ms before the lock", id,
+                    buildTestPauseMs);
+            try {
+                Thread.sleep(buildTestPauseMs);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }
         final List<String> namedRefs = named;
         Map<String, Object> out = tx.execute(s -> {
             locks.lockAll(keys);
@@ -216,8 +297,9 @@ public class CommitteeMeetingService {
             for (CreditDecision d : candidates(pending, namedRefs, label)) {
                 if (!keys.contains(new KeyedLock.Key(ITEM_LOCK, d.getId()))) {
                     // Routed after the keys were taken: answered, never added unlocked; a rebuild picks it up.
-                    answers.add(answer(d.getApplicationReference(), d.getId(), "LEFT_OUT", "ROUTED_DURING_BUILD",
-                            "decision #" + d.getId() + " was routed while the agenda was being built; build again"));
+                    answers.add(answer(d.getApplicationReference(), d.getId(), "LEFT_OUT", "CHANGED_DURING_BUILD",
+                            "decision #" + d.getId() + " was routed while the agenda was being built, so it was"
+                                    + " neither locked nor read; build again"));
                     continue;
                 }
                 String[] why = leftOutReason(d, label, mine, id);
@@ -227,10 +309,23 @@ public class CommitteeMeetingService {
                             "ON_AGENDA".equals(why[0]) ? null : why[0], why[1]));
                     continue;
                 }
+                String[] remote = preRead.get(d.getId());
+                if (remote != null && remote != PRE_READ_CLEAR) {
+                    answers.add(answer(d.getApplicationReference(), d.getId(), "LEFT_OUT", remote[0], remote[1]));
+                    continue;
+                }
                 if (onAgenda >= cap) {
                     answers.add(answer(d.getApplicationReference(), d.getId(), "LEFT_OUT", "CAP_REACHED",
                             "the agenda already holds " + onAgenda + " item(s), the cap pinned at open (policy v"
                                     + m.getPolicyVersion() + ")"));
+                    continue;
+                }
+                if (remote == null) {
+                    // Its local checks changed between the pre-read and the lock (it was not read then): never
+                    // added on a status of record nobody read.
+                    answers.add(answer(d.getApplicationReference(), d.getId(), "LEFT_OUT", "CHANGED_DURING_BUILD",
+                            "decision #" + d.getId() + " changed while the agenda was being built, so its"
+                                    + " application and workflow were not read; build again"));
                     continue;
                 }
                 CommitteeMeetingItem it = new CommitteeMeetingItem();
@@ -267,6 +362,41 @@ public class CommitteeMeetingService {
             return r;
         });
         return out;
+    }
+
+    /**
+     * F5: why a candidate the local checks would add is left out by its upstreams ({code, detail}), or
+     * {@link #PRE_READ_CLEAR}. Called with no transaction open. Origination is read exactly as decide reads it
+     * ({@code DecisionService.refuseWithdrawnApplication}, under the same switch); an outage of either upstream
+     * aborts the build (502), a 404 / 4xx leaves the candidate out.
+     */
+    private String[] remoteLeftOutReason(CreditDecision d) {
+        String ref = d.getApplicationReference();
+        if (lifecycleSyncEnabled) {
+            try {
+                UpstreamClient.LoanApplicationRefDto app = upstream.applicationStrict(ref);
+                if ("WITHDRAWN".equals(app.status())) {
+                    return new String[]{"APPLICATION_WITHDRAWN", ref + " is WITHDRAWN in origination-service"
+                            + (app.statusAttributedTo() == null || app.statusAttributedTo().isBlank() ? ""
+                            : " (withdrawn by " + app.statusAttributedTo() + ")") + ", so no vote on decision #"
+                            + d.getId() + " can be decided"};
+                }
+            } catch (ApiException e) {
+                if (e.getStatus() != HttpStatus.NOT_FOUND) throw e;
+                return new String[]{"APPLICATION_NOT_FOUND", e.getMessage()};
+            }
+        }
+        try {
+            ApprovalGateClient.GateView g = gates.gate(ref, d.getApprovalGateStageKey());
+            if (g.instanceStatus() != null && !"ACTIVE".equals(g.instanceStatus())) {
+                return new String[]{"WORKFLOW_NOT_ACTIVE", "the workflow of " + ref + " is " + g.instanceStatus()
+                        + ", so no vote on decision #" + d.getId() + " can be recorded"};
+            }
+        } catch (ApiException e) {
+            if (!e.getStatus().is4xxClientError()) throw e;
+            return new String[]{"GATE_NOT_READABLE", e.getMessage()};
+        }
+        return PRE_READ_CLEAR;
     }
 
     /** The rows a build answers for: oldest first; named references narrow them, else only the meeting's label. */
@@ -378,8 +508,14 @@ public class CommitteeMeetingService {
         String capacity = req.capacity() == null || req.capacity().isBlank() ? null : req.capacity().strip();
         if (capacity != null && capacity.length() > 80) throw ApiException.badRequest("capacity is longer than 80 characters");
         people.requirePerson(who, "attending a committee meeting");
-        List<String> roleList = new ArrayList<>(people.rolesOf(who));
-        String key = CommitteePeople.key(who);
+        // F7: the attendee is the directory's own record (matched as ActorIdentity.same matches), its roles read under
+        // that key; a name the directory does not hold is refused, never stored with no roles.
+        CommitteePeople.Resolved person = people.resolve(who, "attending a committee meeting");
+        String entered = who;
+        String name = person.name();
+        people.requirePerson(name, "attending a committee meeting");
+        List<String> roleList = new ArrayList<>(person.roles());
+        String key = CommitteePeople.key(name);
         tx.executeWithoutResult(s -> {
             locks.lock(MEETING_LOCK, id);
             CommitteeMeeting m = meetings.findById(id).orElseThrow();
@@ -388,7 +524,7 @@ public class CommitteeMeetingService {
                     .orElseGet(CommitteeMeetingAttendance::new);
             a.setMeetingId(id);
             a.setAttendeeKey(key);
-            a.setAttendee(who);
+            a.setAttendee(name);
             a.setCapacity(capacity);
             a.setStatus(status);
             a.setRolesAtRecord(roleList);
@@ -396,8 +532,118 @@ public class CommitteeMeetingService {
             a.setRecordedAt(Instant.now());
             attendance.save(a);
             audit.human(actor, "COMMITTEE_ATTENDANCE_RECORDED", SUBJECT, String.valueOf(id),
-                    "Recorded %s as %s".formatted(who, status),
-                    detail("attendee", who, "status", status, "capacity", capacity, "rolesAtRecord", String.join(",", roleList)));
+                    "Recorded %s as %s".formatted(name, status),
+                    detail("attendee", name, "enteredAs", entered.equals(name) ? "" : entered, "status", status,
+                            "capacity", capacity, "rolesAtRecord", String.join(",", roleList)));
+        });
+        return view(id, false);
+    }
+
+    // ------------------------------------------------------------------------------------------------ reassignment
+
+    public record ReassignRequest(String role, String to, String reason) {
+    }
+
+    /**
+     * M1: hand the SECRETARY or the CHAIR of record to another person, with a reason, so that a meeting whose secretary
+     * or chair has left can still be adjourned, released and minuted. The actor is a THIRD named person holding both
+     * WORKFLOW_ADVANCE (the secretary's acts) and COMMITTEE_VOTE (the chair's): never the secretary or the chair of
+     * record (neither chooses the other half of the maker-checker pair) and never the incoming person. Secretary and
+     * chair stay two people; an incoming chair of an adjourned meeting must be recorded PRESENT (the only chair who can
+     * confirm its minutes). Every reassignment is kept on the meeting (and so in the minutes) and audited.
+     */
+    public Map<String, Object> reassign(Long id, ReassignRequest req, String actorHeader) {
+        String actor = CommitteePeople.requireActor(actorHeader, "reassigning a committee meeting role");
+        if (req == null || req.role() == null || req.role().isBlank()) {
+            throw ApiException.badRequest("role is required: SECRETARY or CHAIR");
+        }
+        String role = req.role().strip().toUpperCase(Locale.ROOT);
+        if (!SECRETARY.equals(role) && !CHAIR.equals(role)) {
+            throw ApiException.badRequest("role must be SECRETARY or CHAIR");
+        }
+        if (req.to() == null || req.to().isBlank()) throw ApiException.badRequest("to is required (a named person)");
+        String to = req.to().strip();
+        if (to.length() > 120) throw ApiException.badRequest("to is longer than 120 characters");
+        if (req.reason() == null || req.reason().isBlank()) {
+            throw ApiException.badRequest("reason is required to reassign a meeting role");
+        }
+        String reason = req.reason().strip();
+        if (reason.length() > 1000) throw ApiException.badRequest("reason is longer than 1000 characters");
+        CommitteeMeeting pre = meeting(id);
+        Set<String> open = Set.of(SCHEDULED, IN_SESSION, ADJOURNED);
+        requireStatus(pre, open, "given a new " + role.toLowerCase(Locale.ROOT));
+        if (ActorIdentity.same(actor, to)) {
+            throw ApiException.forbiddenAutonomy("'" + actor + "' cannot make themself the " + role.toLowerCase(Locale.ROOT)
+                    + ": a meeting role is handed over by a person other than the one receiving it");
+        }
+        if (ActorIdentity.same(actor, pre.getSecretary()) || ActorIdentity.same(actor, pre.getChair())) {
+            throw ApiException.forbiddenAutonomy("'" + actor + "' is the " + (ActorIdentity.same(actor, pre.getChair())
+                    ? "chair" : "secretary") + " of meeting #" + id + " and cannot reassign its roles: the chair"
+                    + " confirms the minutes the secretary drafts, so neither chooses the other (segregation of"
+                    + " duties); a third person holding the roles reassigns them");
+        }
+        people.requirePerson(actor, "reassigning a committee meeting role");
+        people.requireRole(actor, ProtectedAction.WORKFLOW_ADVANCE);
+        people.requireRole(actor, ProtectedAction.COMMITTEE_VOTE);
+        people.requirePerson(to, "holding a committee meeting role");
+        String incoming = people.resolve(to, "holding a committee meeting role").name();
+        people.requirePerson(incoming, "holding a committee meeting role");
+        if (ActorIdentity.same(actor, incoming)) {
+            throw ApiException.forbiddenAutonomy("'" + actor + "' cannot make themself the " + role.toLowerCase(Locale.ROOT)
+                    + ": a meeting role is handed over by a person other than the one receiving it");
+        }
+        String outgoing = SECRETARY.equals(role) ? pre.getSecretary() : pre.getChair();
+        String other = SECRETARY.equals(role) ? pre.getChair() : pre.getSecretary();
+        if (ActorIdentity.same(incoming, outgoing)) {
+            throw ApiException.badRequest("'" + incoming + "' is already the " + role.toLowerCase(Locale.ROOT)
+                    + " of meeting #" + id + "; nothing was recorded");
+        }
+        if (ActorIdentity.same(incoming, other)) {
+            throw ApiException.forbiddenAutonomy("'" + incoming + "' is the " + (SECRETARY.equals(role) ? "chair" : "secretary")
+                    + " of meeting #" + id + " and cannot also be its " + role.toLowerCase(Locale.ROOT)
+                    + ": the chair confirms the minutes the secretary drafts (segregation of duties)");
+        }
+        ProtectedAction needs = SECRETARY.equals(role) ? ProtectedAction.WORKFLOW_ADVANCE : ProtectedAction.COMMITTEE_VOTE;
+        if (!people.holds(incoming, needs)) {
+            throw ApiException.forbiddenAutonomy("'" + incoming + "' holds no role the " + role.toLowerCase(Locale.ROOT)
+                    + "'s acts need (needs one of " + people.describeAllowed(needs) + ")");
+        }
+        boolean chairOfAdjourned = CHAIR.equals(role) && ADJOURNED.equals(pre.getStatus());
+        if (chairOfAdjourned && !chairPresent(id, incoming)) {
+            throw ApiException.conflict("CHAIR_NOT_PRESENT: '" + incoming + "' is not recorded PRESENT at meeting #"
+                    + id + ", which has adjourned, so they could never confirm its minutes; nothing was recorded");
+        }
+        tx.executeWithoutResult(s -> {
+            locks.lock(MEETING_LOCK, id);
+            CommitteeMeeting m = meetings.findById(id).orElseThrow();
+            requireStatus(m, open, "given a new " + role.toLowerCase(Locale.ROOT));
+            // The status is re-checked equal below, and attendance is frozen once adjourned, so the PRESENT read above
+            // still holds here.
+            String outNow = SECRETARY.equals(role) ? m.getSecretary() : m.getChair();
+            String otherNow = SECRETARY.equals(role) ? m.getChair() : m.getSecretary();
+            if (!Objects.equals(outNow, outgoing) || !Objects.equals(otherNow, other)
+                    || !Objects.equals(m.getStatus(), pre.getStatus())) {
+                throw ApiException.conflict("MEETING_MOVED: meeting #" + id + " changed while the reassignment was"
+                        + " being checked (its secretary, chair or status); nothing was recorded");
+            }
+            if (SECRETARY.equals(role)) m.setSecretary(incoming);
+            else m.setChair(incoming);
+            List<Map<String, Object>> log = m.getReassignments() == null ? new ArrayList<>()
+                    : new ArrayList<>(m.getReassignments());
+            Map<String, Object> entry = new LinkedHashMap<>();
+            entry.put("role", role);
+            entry.put("from", outgoing);
+            entry.put("to", incoming);
+            entry.put("by", actor);
+            entry.put("reason", reason);
+            entry.put("at", Instant.now().toString());
+            log.add(entry);
+            m.setReassignments(log);
+            meetings.save(m);
+            audit.human(actor, "COMMITTEE_MEETING_ROLE_REASSIGNED", SUBJECT, String.valueOf(id),
+                    "Reassigned the %s from %s to %s: %s".formatted(role.toLowerCase(Locale.ROOT), outgoing, incoming,
+                            reason),
+                    detail("role", role, "from", outgoing, "to", incoming, "reason", reason));
         });
         return view(id, false);
     }
@@ -499,23 +745,31 @@ public class CommitteeMeetingService {
         CommitteeMinutes v = minutes.findByMeetingIdAndVersion(id, version)
                 .orElseThrow(() -> ApiException.notFound("Meeting #" + id + " has no minutes v" + version));
         requireLatestDraft(id, v);
+        requireIntact(v);
+        // MINUTES_MOVED is checked ONCE, here, against a render taken with no transaction open (the render reads the
+        // engine over HTTP, which never runs inside a write transaction on the single connection). A vote, a gate or an
+        // attendance change landing between this render and the commit below is NOT caught: the confirmed record is
+        // what was true at this render. A stored version's sha256 never changes, so re-comparing it inside the
+        // transaction would prove nothing (F3); the transaction re-checks the meeting's status, the version is still
+        // the latest DRAFT and its html still hashes to the sha256 recorded at draft.
         CommitteeMinutesRenderer.Rendered now = render(pre);
         if (!now.sha256().equals(v.getSha256())) {
             throw ApiException.conflict("MINUTES_MOVED: what minutes v" + version + " records has changed since it was"
-                    + " drafted (a vote, a decision, the gate or the attendance moved: sha256 " + v.getSha256()
-                    + " then, " + now.sha256() + " now). Draft the minutes again; nothing was confirmed");
+                    + " drafted (a vote, a decision, the gate, the attendance or a meeting role moved: sha256 "
+                    + v.getSha256() + " then, " + now.sha256() + " now). Draft the minutes again; nothing was confirmed");
         }
         try {
             tx.executeWithoutResult(s -> {
                 locks.lock(MEETING_LOCK, id);
                 CommitteeMeeting m = meetings.findById(id).orElseThrow();
                 requireStatus(m, Set.of(ADJOURNED), "confirmed (the minutes of an adjourned meeting are confirmed)");
+                if (!ActorIdentity.same(actor, m.getChair())) {
+                    throw ApiException.conflict("MEETING_MOVED: the chair of meeting #" + id + " was reassigned to '"
+                            + m.getChair() + "' during the confirm; nothing was confirmed");
+                }
                 CommitteeMinutes cur = minutes.findByMeetingIdAndVersion(id, version).orElseThrow();
                 requireLatestDraft(id, cur);
-                if (!now.sha256().equals(cur.getSha256())) {
-                    throw ApiException.conflict("MINUTES_MOVED: minutes v" + version + " changed during the confirm;"
-                            + " nothing was confirmed");
-                }
+                requireIntact(cur);
                 byte[] bytes = cur.getHtml().getBytes(StandardCharsets.UTF_8);
                 StoredDocument doc = documents.store("CommitteeMinutes", String.valueOf(id),
                         "committee-minutes-" + id + "-v" + version + ".html", "text/html", bytes, actor);
@@ -560,6 +814,16 @@ public class CommitteeMeetingService {
         }
     }
 
+    /** 409 when a stored version's html no longer hashes to the sha256 recorded at its draft. */
+    static void requireIntact(CommitteeMinutes v) {
+        String html = v.getHtml();
+        if (html == null || !CommitteeMinutesRenderer.sha256(html).equals(v.getSha256())) {
+            throw ApiException.conflict("MINUTES_INTEGRITY: the stored html of minutes v" + v.getVersion()
+                    + " does not hash to the sha256 recorded when it was drafted (" + v.getSha256() + "); it is neither"
+                    + " confirmed nor printed. Draft the minutes again");
+        }
+    }
+
     private boolean chairPresent(Long id, String chair) {
         return attendance.findByMeetingIdAndAttendeeKey(id, CommitteePeople.key(chair))
                 .map(a -> "PRESENT".equals(a.getStatus())).orElse(false);
@@ -576,17 +840,29 @@ public class CommitteeMeetingService {
     }
 
     /**
-     * Render the minutes from the reads of record. Each item reads its decision row, {@code votes(ref)} and the gate;
-     * a superseded decision or a refused read (4xx) makes the item NOT_STATED with its reason; an outage (502) aborts
-     * with nothing written.
+     * Render the minutes from the reads of record. Each item reads its decision row (a short repository read), then
+     * the engine's gate and append-only history with NO transaction open (M2: never through
+     * {@code DecisionService.votes}, whose read-only transaction holds the one SQLite connection across the engine's
+     * HTTP read). The votes are the decision's ROUND OF RECORD — {@code votes()}'s rule: its deciding round when it was
+     * decided by one, else the gate's current round — and the minutes say which (F2); every other vote of the decision
+     * is listed apart, flagged {@code NOT_IN_RECORDED_ROUND}. A superseded decision, a refused read (4xx) or a deciding
+     * round the engine no longer holds makes the item NOT_STATED with its reason; an outage (502) aborts with nothing
+     * written.
      */
     CommitteeMinutesRenderer.Rendered render(CommitteeMeeting m) {
         List<CommitteeMeetingAttendance> att = attendance.findByMeetingIdOrderByAttendeeKeyAsc(m.getId());
         Set<String> voteRoles = people.allowedRoles(ProtectedAction.COMMITTEE_VOTE);
         List<CommitteeMinutesRenderer.Attendee> attendees = new ArrayList<>();
+        Set<String> presentKeys = new LinkedHashSet<>();
         for (CommitteeMeetingAttendance a : att) {
             attendees.add(new CommitteeMinutesRenderer.Attendee(a.getAttendee(), a.getCapacity(), a.getStatus(),
                     a.getRolesAtRecord() == null ? List.of() : List.copyOf(a.getRolesAtRecord())));
+            if ("PRESENT".equals(a.getStatus())) presentKeys.add(a.getAttendeeKey());
+        }
+        List<CommitteeMinutesRenderer.Reassignment> reassigned = new ArrayList<>();
+        for (Map<String, Object> r : m.getReassignments() == null ? List.<Map<String, Object>>of() : m.getReassignments()) {
+            reassigned.add(new CommitteeMinutesRenderer.Reassignment(text(r.get("role")), text(r.get("from")),
+                    text(r.get("to")), text(r.get("by")), text(r.get("reason")), text(r.get("at"))));
         }
         Instant start = m.getStartedAt();
         Instant end = m.getEndedAt();
@@ -602,85 +878,170 @@ public class CommitteeMeetingService {
             ordinal++;
             String ref = it.getApplicationReference();
             CreditDecision latest = decisions.findFirstByApplicationReferenceOrderByCreatedAtDesc(ref).orElse(null);
-            if (latest == null || !latest.getId().equals(it.getDecisionId())) {
-                List<String> elig = eligible(att, voteRoles, m, it, null);
-                out.add(new CommitteeMinutesRenderer.Item(ordinal, ref, it.getDecisionId(), it.getRequiredAuthority(),
-                        it.getQuorumRequired(), it.getRoutedBy(), elig.size(), elig,
-                        "superseded: decision #" + it.getDecisionId() + " is no longer the latest decision of " + ref
-                                + (latest == null ? "" : " (#" + latest.getId() + " is)"),
-                        null, null, null, null, null, List.of(), List.of()));
+            String superseded = supersededReason(it, latest);
+            if (superseded != null) {
+                out.add(notStatedItem(ordinal, it, eligibility(att, voteRoles, m, it, null), superseded));
                 continue;
             }
-            List<DecisionService.CommitteeVoteView> votes;
             ApprovalGateClient.GateView gate;
+            List<ApprovalGateClient.ApprovalDto> history;
             try {
-                votes = decisionService.votes(ref);
                 gate = gates.gate(ref, it.getApprovalGateStageKey());
+                history = gates.history(ref, it.getApprovalGateStageKey());
             } catch (ApiException e) {
                 if (e.getStatus() == HttpStatus.BAD_GATEWAY || e.getStatus().is5xxServerError()) throw e;
-                List<String> elig = eligible(att, voteRoles, m, it, null);
-                out.add(new CommitteeMinutesRenderer.Item(ordinal, ref, it.getDecisionId(), it.getRequiredAuthority(),
-                        it.getQuorumRequired(), it.getRoutedBy(), elig.size(), elig,
-                        "the votes could not be read: " + e.getMessage(), null, null, null, null, null, List.of(),
-                        List.of()));
+                out.add(notStatedItem(ordinal, it, eligibility(att, voteRoles, m, it, null),
+                        "the votes could not be read: " + e.getMessage()));
                 continue;
             }
-            List<String> elig = eligible(att, voteRoles, m, it, gate.excludedActor());
-            Set<String> presentKeys = new LinkedHashSet<>();
-            for (CommitteeMeetingAttendance a : att) if ("PRESENT".equals(a.getStatus())) presentKeys.add(a.getAttendeeKey());
-            List<DecisionService.CommitteeVoteView> sorted = new ArrayList<>(votes);
-            sorted.sort(Comparator.comparing((DecisionService.CommitteeVoteView v) -> castInstant(v.castAt()),
-                            Comparator.nullsLast(Comparator.naturalOrder()))
-                    .thenComparing(v -> v.castAt() == null ? "" : v.castAt())
-                    .thenComparing(v -> v.id() == null ? Long.MAX_VALUE : v.id()));
-            List<CommitteeMinutesRenderer.Vote> vs = new ArrayList<>();
-            for (DecisionService.CommitteeVoteView v : sorted) {
-                List<String> flags = new ArrayList<>();
-                if (!presentKeys.contains(CommitteePeople.key(v.voter()))) flags.add("VOTER_NOT_RECORDED_PRESENT");
-                Instant at = castInstant(v.castAt());
-                if (at == null) flags.add("CAST_TIME_NOT_STATED");
-                else if (start == null || end == null || at.isBefore(start) || at.isAfter(end)) flags.add("CAST_OUTSIDE_SESSION");
-                vs.add(new CommitteeMinutesRenderer.Vote(v.id(), v.voter(), v.voterRole(), v.voteOutcome(), v.rationale(),
-                        v.conditions() == null ? List.of() : List.copyOf(v.conditions()), v.dissent(), v.castAt(),
-                        v.source(), v.roundEntryStamp(), flags));
+            Eligibility elig = eligibility(att, voteRoles, m, it, gate.excludedActor());
+            // The round of record: votes()'s own rule (DecisionService.roundOf), read here without a transaction.
+            Long deciding = latest.getDecidingEntryStamp();
+            List<ApprovalGateClient.ApprovalDto> recorded = new ArrayList<>();
+            Long roundStamp;
+            String roundRecorded;
+            if (deciding != null) {
+                for (ApprovalGateClient.ApprovalDto a : history) if (a.entryStamp() == deciding) recorded.add(a);
+                if (recorded.isEmpty()) {
+                    out.add(notStatedItem(ordinal, it, elig, "decision #" + latest.getId() + " was decided by the"
+                            + " round entered at " + CommitteeMinutesRenderer.stamp(deciding) + ", but the workflow"
+                            + " engine's approval history holds no approval for that round, so its votes cannot be"
+                            + " read back"));
+                    continue;
+                }
+                roundStamp = deciding;
+                roundRecorded = "the deciding round of decision #" + latest.getId() + ", entered at "
+                        + CommitteeMinutesRenderer.stamp(deciding);
+            } else {
+                recorded.addAll(gate.approvalsOrEmpty());
+                roundStamp = gate.entryStamp();
+                roundRecorded = "the current round of decision #" + latest.getId() + " (it is not decided by a round),"
+                        + " entered at " + CommitteeMinutesRenderer.stamp(roundStamp);
+            }
+            Set<Long> recordedIds = new HashSet<>();
+            for (ApprovalGateClient.ApprovalDto a : recorded) recordedIds.add(a.id());
+            Instant routedAt = latest.getCreatedAt();
+            List<ApprovalGateClient.ApprovalDto> others = new ArrayList<>();
+            int earlier = 0;
+            for (ApprovalGateClient.ApprovalDto a : history) {
+                if (recordedIds.contains(a.id())) continue;
+                Instant at = requireCastAt(ref, a);
+                if (routedAt != null && at.isBefore(routedAt)) earlier++;
+                else others.add(a);
             }
             List<String> itemFlags = new ArrayList<>();
-            if ("DECIDED".equals(latest.getStatus()) && latest.getDecidingEntryStamp() != null
-                    && gate.entryStamp() != null && !latest.getDecidingEntryStamp().equals(gate.entryStamp())) {
-                itemFlags.add("GATE_ROUND_DIFFERS");
+            if (deciding != null && !deciding.equals(gate.entryStamp())) itemFlags.add("GATE_ROUND_DIFFERS");
+            if (deciding == null && roundStamp == null) itemFlags.add("NO_CURRENT_ROUND");
+            if (roundStamp != null && start != null && roundStamp > start.toEpochMilli()) {
+                itemFlags.add("ROUND_ENTERED_AFTER_SESSION_OPENED");
             }
+            if (!others.isEmpty()) itemFlags.add("VOTES_IN_OTHER_ROUNDS");
+            if ("WITHDRAWN".equals(gate.instanceStatus())) itemFlags.add("WORKFLOW_WITHDRAWN");
             out.add(new CommitteeMinutesRenderer.Item(ordinal, ref, it.getDecisionId(), it.getRequiredAuthority(),
-                    it.getQuorumRequired(), it.getRoutedBy(), elig.size(), elig, null, latest.getStatus(),
-                    latest.getOutcome(), latest.getDecidedBy(),
+                    it.getQuorumRequired(), it.getRoutedBy(), elig.names().size(), elig.names(), elig.notStated(), null,
+                    latest.getStatus(), latest.getOutcome(), latest.getDecidedBy(),
                     latest.getDecidedAt() == null ? null : latest.getDecidedAt().toString(),
-                    new CommitteeMinutesRenderer.Gate(gate.armed(), gate.quorum(), gate.approvals(), gate.dissents(),
-                            gate.satisfied(), gate.excludedActor(), gate.entryStamp()),
-                    vs, itemFlags));
+                    new CommitteeMinutesRenderer.Gate(gate.instanceStatus(), gate.armed(), gate.quorum(),
+                            gate.approvals(), gate.dissents(), gate.satisfied(), gate.excludedActor(), gate.entryStamp()),
+                    roundRecorded, votes(ref, recorded, presentKeys, start, end, false),
+                    votes(ref, others, presentKeys, start, end, true), earlier, itemFlags));
         }
         return CommitteeMinutesRenderer.render(new CommitteeMinutesRenderer.Meeting(m.getTitle(), m.getCommitteeLabel(),
                 m.getMeetingDate(), m.getSecretary(), m.getChair(), start == null ? null : start.toString(),
                 end == null ? null : end.toString(), m.getPolicyRecordId(), m.getPolicyVersion(), m.getMaxAgendaItems(),
-                attendees, out, removed));
+                reassigned, attendees, out, removed));
+    }
+
+    private static CommitteeMinutesRenderer.Item notStatedItem(int ordinal, CommitteeMeetingItem it, Eligibility elig,
+                                                               String why) {
+        return new CommitteeMinutesRenderer.Item(ordinal, it.getApplicationReference(), it.getDecisionId(),
+                it.getRequiredAuthority(), it.getQuorumRequired(), it.getRoutedBy(), elig.names().size(), elig.names(),
+                elig.notStated(), why, null, null, null, null, null, null, List.of(), List.of(), 0, List.of());
     }
 
     /**
-     * PRESENT persons whose roles kept at record hold a COMMITTEE_VOTE role, excluding the secretary, the router and
-     * the gate's excluded actor — sorted by their normalised name.
+     * The engine's approvals as minutes rows, oldest cast first (then id), each relayed verbatim and FLAGGED, never
+     * filtered: {@code NOT_IN_RECORDED_ROUND} (another round's vote), {@code VOTER_NOT_RECORDED_PRESENT},
+     * {@code CAST_OUTSIDE_SESSION}.
      */
-    private static List<String> eligible(List<CommitteeMeetingAttendance> att, Set<String> voteRoles, CommitteeMeeting m,
-                                         CommitteeMeetingItem it, String excluded) {
+    private static List<CommitteeMinutesRenderer.Vote> votes(String ref, List<ApprovalGateClient.ApprovalDto> rows,
+                                                             Set<String> presentKeys, Instant start, Instant end,
+                                                             boolean otherRound) {
+        List<ApprovalGateClient.ApprovalDto> sorted = new ArrayList<>(rows);
+        sorted.sort(Comparator.comparing((ApprovalGateClient.ApprovalDto a) -> requireCastAt(ref, a))
+                .thenComparing(a -> a.id() == null ? Long.MAX_VALUE : a.id()));
+        List<CommitteeMinutesRenderer.Vote> out = new ArrayList<>();
+        for (ApprovalGateClient.ApprovalDto a : sorted) {
+            List<String> flags = new ArrayList<>();
+            if (otherRound) flags.add("NOT_IN_RECORDED_ROUND");
+            if (!presentKeys.contains(CommitteePeople.key(a.approver()))) flags.add("VOTER_NOT_RECORDED_PRESENT");
+            Instant at = requireCastAt(ref, a);
+            if (start == null || end == null || at.isBefore(start) || at.isAfter(end)) flags.add("CAST_OUTSIDE_SESSION");
+            out.add(new CommitteeMinutesRenderer.Vote(a.id(), a.approver(), a.approverRole(), a.outcome(), a.rationale(),
+                    a.conditions() == null ? List.of() : List.copyOf(a.conditions()), !a.approving(), a.castAt(),
+                    "ENGINE", a.entryStamp(), flags));
+        }
+        return out;
+    }
+
+    /**
+     * The instant a vote was cast. The engine stamps every approval it records, so a missing or unreadable cast time
+     * is a broken upstream answer: the minutes cannot place the vote against the session, and they are not written
+     * (502) rather than carrying a vote nobody can place (the earlier {@code CAST_TIME_NOT_STATED} flag, removed: no
+     * engine row can reach it).
+     */
+    private static Instant requireCastAt(String ref, ApprovalGateClient.ApprovalDto a) {
+        Instant at = castInstant(a.castAt());
+        if (at == null) {
+            throw new ApiException(HttpStatus.BAD_GATEWAY, "The workflow engine answered approval #" + a.id() + " of "
+                    + ref + " with no readable cast time ('" + a.castAt() + "'), so the minutes cannot place it;"
+                    + " nothing was written");
+        }
+        return at;
+    }
+
+    /** Why an item's pinned decision is no longer the one of record, or null when it still is (one rule: view and render). */
+    private static String supersededReason(CommitteeMeetingItem it, CreditDecision latest) {
+        if (latest != null && latest.getId().equals(it.getDecisionId())) return null;
+        return "superseded: decision #" + it.getDecisionId() + " is no longer the latest decision of "
+                + it.getApplicationReference() + (latest == null ? "" : " (#" + latest.getId() + " is)");
+    }
+
+    /** The eligible members recorded present, or the reason their count cannot be stated. */
+    record Eligibility(List<String> names, String notStated) {
+    }
+
+    /**
+     * F1: PRESENT persons who could cast a vote on the item — their roles kept at record include a COMMITTEE_VOTE role
+     * (the engine's gate action) AND a role ranking at least the item's routed authority ({@link
+     * Authorities#ranksAtLeast}, decide's own rank rule) — excluding the secretary, the router and the gate's excluded
+     * actor, sorted by their normalised name. An authority off the ladder makes the count NOT_STATED: no role can be
+     * ranked against it.
+     */
+    static Eligibility eligibility(List<CommitteeMeetingAttendance> att, Set<String> voteRoles, CommitteeMeeting m,
+                                   CommitteeMeetingItem it, String excluded) {
+        String required = it.getRequiredAuthority();
+        if (!Authorities.isKnown(required)) {
+            return new Eligibility(List.of(), "the routed authority '" + required + "' is not on the delegated-authority"
+                    + " ladder (" + HumanText.sorted(Authorities.known()) + "), so no member can be shown to hold it");
+        }
         List<String> out = new ArrayList<>();
         for (CommitteeMeetingAttendance a : att) {
             if (!"PRESENT".equals(a.getStatus())) continue;
             List<String> r = a.getRolesAtRecord() == null ? List.of() : a.getRolesAtRecord();
             if (r.stream().noneMatch(voteRoles::contains)) continue;
+            if (r.stream().noneMatch(x -> Authorities.ranksAtLeast(x, required))) continue;
             if (ActorIdentity.same(a.getAttendee(), m.getSecretary()) || ActorIdentity.same(a.getAttendee(), it.getRoutedBy())
                     || ActorIdentity.same(a.getAttendee(), excluded)) {
                 continue;
             }
             out.add(a.getAttendee());
         }
-        return out;
+        return new Eligibility(List.copyOf(out), null);
+    }
+
+    private static String text(Object o) {
+        return o == null ? null : String.valueOf(o);
     }
 
     private static Instant castInstant(String s) {
@@ -702,27 +1063,48 @@ public class CommitteeMeetingService {
 
     // ------------------------------------------------------------------------------------------------ reads
 
-    public List<Map<String, Object>> list(String label, String status) {
+    /**
+     * The meetings, newest first, at most {@code limit} (default {@value #LIST_DEFAULT}, at most {@value #LIST_MAX}),
+     * those with an id below {@code beforeId} when it is given (the smallest id of the page before is the next
+     * page's cursor), optionally narrowed by label and status (F11c).
+     */
+    public List<Map<String, Object>> list(String label, String status, Integer limit, Long beforeId) {
         String st = status == null || status.isBlank() ? null : status.strip().toUpperCase(Locale.ROOT);
         if (st != null && !STATUSES.contains(st)) {
             throw ApiException.badRequest("status must be one of SCHEDULED, IN_SESSION, ADJOURNED, CANCELLED,"
                     + " MINUTES_CONFIRMED");
         }
+        int n = limit == null ? LIST_DEFAULT : limit;
+        if (n < 1 || n > LIST_MAX) throw ApiException.badRequest("limit must be between 1 and " + LIST_MAX);
+        if (beforeId != null && beforeId < 1) throw ApiException.badRequest("beforeId must be a meeting id (1 or more)");
         List<Map<String, Object>> out = new ArrayList<>();
-        for (CommitteeMeeting m : meetings.findAllByOrderByIdDesc()) {
-            if (label != null && !label.isBlank() && !sameLabel(m.getCommitteeLabel(), label)) continue;
-            if (st != null && !st.equals(m.getStatus())) continue;
-            out.add(header(m));
+        long cursor = beforeId == null ? Long.MAX_VALUE : beforeId;
+        while (out.size() < n) {
+            List<CommitteeMeeting> page = meetings.findByIdLessThanOrderByIdDesc(cursor, PageRequest.of(0, n));
+            for (CommitteeMeeting m : page) {
+                cursor = m.getId();
+                if (label != null && !label.isBlank() && !sameLabel(m.getCommitteeLabel(), label)) continue;
+                if (st != null && !st.equals(m.getStatus())) continue;
+                out.add(header(m));
+                if (out.size() >= n) break;
+            }
+            if (page.size() < n) break;
         }
         return out;
     }
 
-    /** One meeting with its items (the gate read live per item, fail-soft), attendance and minutes versions. */
+    /**
+     * One meeting with its items, attendance and minutes versions. With {@code liveGate} each item still on the agenda
+     * and still the decision of record reads its gate live, fail-soft, within the view's time budget (F6): past it
+     * the remaining items are NOT_STATED and {@code gateReadBudget} says how many were skipped.
+     */
     public Map<String, Object> view(Long id, boolean liveGate) {
         CommitteeMeeting m = meetings.findById(id).orElseThrow(() -> ApiException.notFound("No committee meeting #" + id));
         Map<String, Object> out = header(m);
         List<CommitteeMeetingAttendance> att = attendance.findByMeetingIdOrderByAttendeeKeyAsc(id);
         Set<String> voteRoles = people.allowedRoles(ProtectedAction.COMMITTEE_VOTE);
+        long deadline = System.nanoTime() + viewGateBudgetSeconds * 1_000_000_000L;
+        int skipped = 0;
         List<Map<String, Object>> itemViews = new ArrayList<>();
         for (CommitteeMeetingItem it : items.findByMeetingIdOrderByIdAsc(id)) {
             Map<String, Object> v = new LinkedHashMap<>();
@@ -740,50 +1122,75 @@ public class CommitteeMeetingService {
             v.put("removedBy", it.getRemovedBy());
             v.put("removedReason", it.getRemovedReason());
             Map<String, Object> gateFacts = new LinkedHashMap<>();
+            List<String> flags = new ArrayList<>();
             String excluded = null;
             Integer gateQuorum = null;
             String notStated = null;
-            if (!liveGate) {
-                notStated = "the gate is read on the meeting's own page";
-            } else if (!ON_AGENDA.equals(it.getStatus())) {
+            if (!ON_AGENDA.equals(it.getStatus())) {
                 notStated = "the item was removed from the agenda";
             } else {
-                try {
-                    ApprovalGateClient.GateView g = gates.gate(it.getApplicationReference(), it.getApprovalGateStageKey());
-                    gateFacts.put("armed", g.armed());
-                    gateFacts.put("quorum", g.quorum());
-                    gateFacts.put("approvals", g.approvals());
-                    gateFacts.put("dissents", g.dissents());
-                    gateFacts.put("satisfied", g.satisfied());
-                    gateFacts.put("excludedActor", g.excludedActor());
-                    gateFacts.put("entryStamp", g.entryStamp());
-                    excluded = g.excludedActor();
-                    gateQuorum = g.quorum();
-                } catch (RuntimeException e) {
-                    notStated = e.getMessage();
+                // F4: the same supersession rule as the minutes: a re-routed deal's NEW gate is never shown as the
+                // item's own.
+                String superseded = supersededReason(it, decisions
+                        .findFirstByApplicationReferenceOrderByCreatedAtDesc(it.getApplicationReference()).orElse(null));
+                if (superseded != null) {
+                    notStated = superseded;
+                    v.put("superseded", true);
+                } else if (!liveGate) {
+                    notStated = "the gate is read on the meeting's own page";
+                } else if (System.nanoTime() > deadline) {
+                    skipped++;
+                    notStated = "gate read skipped: the meeting view's time budget (" + viewGateBudgetSeconds
+                            + " s) was spent on the items before it";
+                } else {
+                    try {
+                        ApprovalGateClient.GateView g = gates.gate(it.getApplicationReference(), it.getApprovalGateStageKey());
+                        gateFacts.put("instanceStatus", g.instanceStatus());
+                        gateFacts.put("armed", g.armed());
+                        gateFacts.put("quorum", g.quorum());
+                        gateFacts.put("approvals", g.approvals());
+                        gateFacts.put("dissents", g.dissents());
+                        gateFacts.put("satisfied", g.satisfied());
+                        gateFacts.put("excludedActor", g.excludedActor());
+                        gateFacts.put("entryStamp", g.entryStamp());
+                        excluded = g.excludedActor();
+                        gateQuorum = g.quorum();
+                        if ("WITHDRAWN".equals(g.instanceStatus())) flags.add("WORKFLOW_WITHDRAWN");
+                    } catch (RuntimeException e) {
+                        notStated = e.getMessage();
+                    }
                 }
             }
             gateFacts.put("state", notStated == null ? "READ" : "NOT_STATED");
             if (notStated != null) gateFacts.put("reason", notStated);
             v.put("gate", gateFacts);
-            List<String> elig = eligible(att, voteRoles, m, it, excluded);
-            v.put("eligiblePresent", elig.size());
-            v.put("eligiblePresentNames", elig);
-            if (notStated != null) {
+            v.put("flags", flags);
+            Eligibility elig = eligibility(att, voteRoles, m, it, excluded);
+            v.put("eligiblePresent", elig.names().size());
+            v.put("eligiblePresentNames", elig.names());
+            if (elig.notStated() != null) v.put("eligibilityNotStated", elig.notStated());
+            if (notStated != null || elig.notStated() != null) {
                 v.put("quorumStatement", "NOT_STATED");
-                v.put("quorumStatementReason", notStated);
+                v.put("quorumStatementReason", notStated != null ? notStated : elig.notStated());
             } else {
                 int routed = it.getQuorumRequired() == null ? 0 : it.getQuorumRequired();
                 int against = Math.max(routed, gateQuorum == null ? 0 : gateQuorum);
                 v.put("quorumAgainst", against);
-                v.put("quorumStatement", elig.size() >= against ? "QUORUM_PRESENT" : "BELOW_QUORUM");
-                v.put("quorumStatementReason", elig.size() + " eligible member(s) recorded present against the higher of"
-                        + " the routed quorum (" + routed + ") and the gate's quorum (" + gateQuorum + "); information"
-                        + " only — it blocks and finalises no vote");
+                v.put("quorumStatement", elig.names().size() >= against ? "QUORUM_PRESENT" : "BELOW_QUORUM");
+                v.put("quorumStatementReason", elig.names().size() + " eligible member(s) recorded present — holding a"
+                        + " committee-vote role and the routed authority (" + it.getRequiredAuthority() + ") or above —"
+                        + " against the higher of the routed quorum (" + routed + ") and the gate's quorum ("
+                        + gateQuorum + "); information only — it blocks and finalises no vote");
             }
             itemViews.add(v);
         }
         out.put("items", itemViews);
+        if (liveGate) {
+            Map<String, Object> budget = new LinkedHashMap<>();
+            budget.put("seconds", viewGateBudgetSeconds);
+            budget.put("skipped", skipped);
+            out.put("gateReadBudget", budget);
+        }
         List<Map<String, Object>> attViews = new ArrayList<>();
         for (CommitteeMeetingAttendance a : att) {
             Map<String, Object> v = new LinkedHashMap<>();
@@ -818,6 +1225,7 @@ public class CommitteeMeetingService {
         out.put("endedAt", m.getEndedAt());
         out.put("cancelledBy", m.getCancelledBy());
         out.put("cancelReason", m.getCancelReason());
+        out.put("reassignments", m.getReassignments() == null ? List.of() : m.getReassignments());
         out.put("createdAt", m.getCreatedAt());
         return out;
     }
