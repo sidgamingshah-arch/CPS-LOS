@@ -121,7 +121,7 @@ def test_the_defaults_are_not_authored_in_python(masters):
         assert len(text) < 20_000, (f"{path.name} is {len(text)} bytes — is a default "
                                     f"authored in it?")
     # and the seed tree is where they live
-    assert len(list((SEED / "prompts").glob("*.md"))) == 26
+    assert len(list((SEED / "prompts").glob("*.md"))) == 28
     assert (SEED / "README.md").exists()
 
 

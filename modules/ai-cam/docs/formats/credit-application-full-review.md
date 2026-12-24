@@ -313,11 +313,23 @@ Rows: `ESG Score` · `ESG Risk Category (Acceptable / High / Severe)` · `ESG As
 - Mention Transition / Climate Risk deliverables, timelines and on-going performance, if
   applicable.
 
+### 26. `p2_assessed_limits` — Assessed Limits  [platform addition, not in the bank's format]
+Added for the renewal pack. Not mandatory, not fixed format. How each proposed limit was assessed (the
+method the bank applied, the assessed limit against the limit requested, the input that drives any gap),
+from the CAD report, financial spreads and projections. Never a computed limit. In CPS embedded mode it
+is skipped at the module: CPS renders it from its facility assessment of record (`cps.assessment`).
+
+### 27. `p2_prior_conditions` — Prior Conditions and Covenant Compliance  [platform addition, not in the bank's format]
+Added for the renewal pack. Not mandatory, not fixed format. Each condition, covenant and documented
+deviation or waiver of the PRIOR sanction with its status as the source states it (met, breached,
+waived, open); one line saying so for a deal that renews nothing. In CPS embedded mode it is skipped at
+the module: CPS renders it from the prior deal's registers (`cps.prior_conditions`).
+
 ---
 
 ## PART III: REFERENCE AND SUPPORTING MATERIALS
 
-### 26. `p3_attachments` — Reference and Supporting Materials  [TABLE, fixed]
+### 28. `p3_attachments` — Reference and Supporting Materials  [TABLE, fixed]
 (GRM and RCO to ensure completeness of pack.) Columns: `Attachments` | `Comments`
 Rows (exact order, with the format's own comment text):
 | CA Face | Attached |

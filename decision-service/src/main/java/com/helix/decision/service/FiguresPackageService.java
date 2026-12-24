@@ -87,6 +87,9 @@ public class FiguresPackageService {
     /** Theme A5's extra reads (renewal source, RAROC tracking); absent in a slice without the client. */
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.helix.decision.client.MemoSourcesClient sources;
+    /** U1 lane b: the renewal pack's reads (assessment of record, prior conditions, projection validation). */
+    @org.springframework.beans.factory.annotation.Autowired
+    private RenewalPackReads renewalReads;
 
     public FiguresPackageService(UpstreamClient upstream, CovenantRepository covenants,
                                  CreditDecisionRepository decisions, ObjectMapper json,
@@ -112,6 +115,25 @@ public class FiguresPackageService {
         }
     }
 
+    static final String NOT_COPIED_NOTE =
+            "this deal is not copied from a prior proposal in CPS, so CPS holds no renewed limits for it";
+
+    /**
+     * U1 lane b: the renewal pack's three reads, each quoted verbatim or NOT_STATED with the reason. The prior deal
+     * is the renewal source {@link #extras} already read ({@code copiedFromReference}); no source is "not a renewal",
+     * a structure read that failed is that failure, never "not a renewal".
+     */
+    record RenewalPack(RenewalPackReads.Quoted assessment, RenewalPackReads.Prior prior,
+                       RenewalPackReads.Quoted projectionValidation) {
+    }
+
+    private RenewalPack renewalPack(String ref, Extras extras) {
+        String noPrior = extras.renewedFrom() != null ? null
+                : NOT_COPIED_NOTE.equals(extras.renewalNote()) ? RenewalPackReads.NOT_A_RENEWAL : extras.renewalNote();
+        return new RenewalPack(renewalReads.assessment(ref), renewalReads.priorConditions(extras.renewedFrom(), noPrior),
+                renewalReads.projectionValidation(ref));
+    }
+
     private Extras extras(String ref, JsonNode env) {
         if (sources == null) return Extras.none();
         String renewedFrom = null;
@@ -122,7 +144,7 @@ public class FiguresPackageService {
             JsonNode copied = st == null ? null : st.path("structure").get("copiedFromReference");
             renewedFrom = copied == null || copied.isNull() || copied.asText().isBlank() ? null : copied.asText();
             if (renewedFrom == null) {
-                renewalNote = "this deal is not copied from a prior proposal in CPS, so CPS holds no renewed limits for it";
+                renewalNote = NOT_COPIED_NOTE;
             } else {
                 srcEnv = sources.envelope(renewedFrom);
                 if (srcEnv == null) renewalNote = "origination holds no envelope for the renewed proposal " + renewedFrom;
@@ -203,13 +225,14 @@ public class FiguresPackageService {
                     .map(d -> (JsonNode) json.valueToTree(d)).orElse(null);
             return new Local(cov, dec);
         });
-        return build(ref, env, risk, latestSpread, local.covenants(), local.decision(), extras(ref, env));
+        Extras ex = extras(ref, env);
+        return build(ref, env, risk, latestSpread, local.covenants(), local.decision(), ex, renewalPack(ref, ex));
     }
 
     // ------------------------------------------------------------------ build
 
     private FiguresPackage build(String ref, JsonNode env, JsonNode risk, JsonNode spread, JsonNode cov,
-                                 JsonNode decision, Extras extras) {
+                                 JsonNode decision, Extras extras, RenewalPack rp) {
         String ccy = env.path("currency").asText("");
         String envEp = "/origination/api/applications/" + ref + "/envelope";
         String riskEp = "/risk/api/risk/" + ref;
@@ -438,6 +461,48 @@ public class FiguresPackageService {
                 conductRows.add(row);
             }
         }
+        // U1 lane b: the renewal pack's tables (cells copied verbatim; a prior-condition row adds the pack's status).
+        List<Map<String, Object>> assessmentFacts = new ArrayList<>();
+        List<Map<String, Object>> assessmentLines = new ArrayList<>();
+        if (rp.assessment().stated()) {
+            JsonNode a = rp.assessment().body();
+            for (String k : CaseViewService.ASSESSMENT_FACTS) {
+                Map<String, Object> row = new LinkedHashMap<>();
+                row.put("pointer", "/" + k);
+                row.put("endpoint", rp.assessment().endpoint());
+                Map<String, Object> c = new LinkedHashMap<>();
+                c.put("fact", JsonNodeFactory.instance.textNode(k));
+                c.put("value", a.has(k) ? a.get(k).deepCopy() : JsonNodeFactory.instance.nullNode());
+                row.put("cells", c);
+                assessmentFacts.add(row);
+            }
+            JsonNode lines = a.path("result").path("facilities");
+            for (int i = 0; i < lines.size(); i++) {
+                Map<String, Object> row = new LinkedHashMap<>();
+                row.put("pointer", "/result/facilities/" + i);
+                row.put("endpoint", rp.assessment().endpoint());
+                row.put("cells", cells(lines.get(i), "facilityRef", "facilityType", "method", "status",
+                        "requestedAmount", "assessedLimit", "variance", "currency"));
+                assessmentLines.add(row);
+            }
+        }
+        List<Map<String, Object>> priorConditionRows = new ArrayList<>(rp.prior().rows());
+        List<Map<String, Object>> validationLines = new ArrayList<>();
+        if (rp.projectionValidation().stated()) {
+            JsonNode lines = rp.projectionValidation().body().path("lines");
+            for (int i = 0; i < lines.size(); i++) {
+                Map<String, Object> row = new LinkedHashMap<>();
+                row.put("pointer", "/lines/" + i);
+                row.put("endpoint", rp.projectionValidation().endpoint());
+                row.put("cells", cells(lines.get(i), "line", "period", "projected", "actual", "variance",
+                        "variancePct", "tolerancePct", "withinTolerance", "status", "reason"));
+                validationLines.add(row);
+            }
+        }
+        tables.put("assessmentFacts", assessmentFacts);
+        tables.put("assessmentFacilities", assessmentLines);
+        tables.put("priorConditions", priorConditionRows);
+        tables.put("projectionValidationLines", validationLines);
         tables.put("accountConduct", conductRows);
 
         Map<String, Object> spreadInfo = new LinkedHashMap<>();
@@ -465,7 +530,12 @@ public class FiguresPackageService {
         if (extras.renewalNote() != null) notStated.put("renewal", extras.renewalNote());
         if (extras.rarocNote() != null) notStated.put("actualRaroc", extras.rarocNote());
         if (extras.conductNote() != null) notStated.put("accountConduct", extras.conductNote());
+        if (!rp.assessment().stated()) notStated.put("assessment", rp.assessment().reason());
+        if (!rp.prior().stated()) notStated.put("priorConditions", rp.prior().reason());
+        if (!rp.projectionValidation().stated()) notStated.put("projectionValidation", rp.projectionValidation().reason());
         body.put("renewedFrom", extras.renewedFrom());
+        // U1 lane b: the projection-validation read's own verdict, verbatim (null when not stated).
+        body.put("projectionValidation", rp.projectionValidation().stated() ? rp.projectionValidation().body() : null);
         body.put("notStated", notStated);
 
         JsonNode bodyNode = sorted(json.valueToTree(body));
@@ -495,12 +565,15 @@ public class FiguresPackageService {
         String figuresSha = sha256(write(sorted(figKey)));
         String text = renderText(ref, env, figures, spread, facilities, collateral, covenantRows, prior, decision, ccy)
                 + renewalText(figures, obligorExposures, renewedFacilities, rarocRows, extras, notStated, ccy)
-                + conductText(conductRows, notStated);
+                + conductText(conductRows, notStated)
+                + renewalPackText(rp, assessmentLines, priorConditionRows, validationLines, notStated);
         List<FigureSection> sections = figureSections(body, figures, facilities, collateral, covenantRows, prior,
                 spread, ccy);
         sections.addAll(themeASections(figures, obligorExposures, renewedFacilities, spreadHistory, rarocRows, extras,
                 notStated, spread, ccy, body));
         sections.add(conductSection(conductRows, extras, notStated, spread, body));
+        sections.addAll(renewalPackSections(rp, assessmentFacts, assessmentLines, priorConditionRows, validationLines,
+                notStated, spread, body));
         return new FiguresPackage(body, bodyNode, packageSha, figuresSha, text, sha256(text), sections);
     }
 
@@ -596,6 +669,138 @@ public class FiguresPackageService {
         }
         return new FigureSection(base.key(), base.title(), base.replacesModuleSection(), base.order(), base.part(),
                 base.rows(), base.table(), md.toString());
+    }
+
+    // ------------------------------------------------------------------ U1 lane b: the renewal pack
+
+    /** What AI CAM reads about the assessment of record, the prior deal's conditions and projection validation. */
+    @SuppressWarnings("unchecked")
+    private static String renewalPackText(RenewalPack rp, List<Map<String, Object>> assessmentLines,
+                                          List<Map<String, Object>> priorRows,
+                                          List<Map<String, Object>> validationLines, Map<String, Object> notStated) {
+        StringBuilder sb = new StringBuilder();
+        if (rp.assessment().stated()) {
+            JsonNode a = rp.assessment().body();
+            String accy = a.path("currency").asText("");
+            sb.append("Facility assessment of record: version ").append(a.path("versionNo").asText())
+                    .append(" under ").append(a.path("packCode").asText("")).append(" v")
+                    .append(a.path("packVersion").asText()).append(", confirmed by ")
+                    .append(a.path("confirmedBy").asText("")).append(", total assessed ")
+                    .append(a.hasNonNull("totalAssessed") ? display(a.get("totalAssessed"), "AMOUNT", accy) : "not stated")
+                    .append(" against total requested ")
+                    .append(a.hasNonNull("totalRequested") ? display(a.get("totalRequested"), "AMOUNT", accy) : "not stated")
+                    .append(".\n");
+            for (Map<String, Object> r : assessmentLines) {
+                Map<String, Object> c = (Map<String, Object>) r.get("cells");
+                JsonNode lim = (JsonNode) c.get("assessedLimit");
+                sb.append("Assessed limit ").append(cellText(c, "facilityRef")).append(" (")
+                        .append(cellText(c, "method").isBlank() ? "no method" : cellText(c, "method")).append("): ")
+                        .append(lim == null || lim.isNull() ? "not stated" : display(lim, "AMOUNT", cellText(c, "currency")))
+                        .append(" against requested ")
+                        .append(display((JsonNode) c.get("requestedAmount"), "AMOUNT", cellText(c, "currency")))
+                        .append(", status ").append(cellText(c, "status")).append(".\n");
+            }
+        } else {
+            sb.append("Facility assessment of record: not stated — ").append(notStated.get("assessment")).append(".\n");
+        }
+        if (rp.prior().stated()) {
+            sb.append("Prior deal ").append(rp.prior().priorReference()).append(": ").append(priorRows.size())
+                    .append(" condition(s), covenant(s) and CAD deviation(s) in decision-service's registers.\n");
+            for (Map<String, Object> r : priorRows) {
+                Map<String, Object> c = (Map<String, Object>) r.get("cells");
+                sb.append("Prior ").append(cellText(c, "kind")).append(' ').append(cellText(c, "reference"))
+                        .append(": ").append(cellText(c, "text")).append(" — ").append(cellText(c, "status"))
+                        .append(" (register: ").append(cellText(c, "registerStatus").isBlank() ? "not stated"
+                                : cellText(c, "registerStatus")).append(").\n");
+            }
+        } else {
+            sb.append("Prior-deal conditions: not stated — ").append(notStated.get("priorConditions")).append(".\n");
+        }
+        if (rp.projectionValidation().stated()) {
+            JsonNode v = rp.projectionValidation().body();
+            sb.append("Projection validation: ").append(v.path("status").asText("not stated"))
+                    .append(v.hasNonNull("reason") ? " — " + v.get("reason").asText() : "").append(".\n");
+            for (Map<String, Object> r : validationLines) {
+                Map<String, Object> c = (Map<String, Object>) r.get("cells");
+                sb.append("Projection line ").append(cellText(c, "line")).append(' ').append(cellText(c, "period"))
+                        .append(": projected ").append(orNotStated(c, "projected")).append(", actual ")
+                        .append(orNotStated(c, "actual")).append(", variance ").append(orNotStated(c, "variance"))
+                        .append(", status ").append(orNotStated(c, "status")).append(".\n");
+            }
+        } else {
+            sb.append("Projection validation: not stated — ").append(notStated.get("projectionValidation")).append(".\n");
+        }
+        return sb.toString();
+    }
+
+    private static String orNotStated(Map<String, Object> c, String k) {
+        String t = cellText(c, k);
+        return t.isBlank() ? "not stated" : t;
+    }
+
+    /**
+     * cps.assessment (995), cps.prior_conditions (996) and cps.projection_validation (997): CPS-only sections, each
+     * always present, each quoting its owner's read verbatim, or "Not stated" with the reason.
+     */
+    private List<FigureSection> renewalPackSections(RenewalPack rp, List<Map<String, Object>> assessmentFacts,
+                                                    List<Map<String, Object>> assessmentLines,
+                                                    List<Map<String, Object>> priorRows,
+                                                    List<Map<String, Object>> validationLines,
+                                                    Map<String, Object> notStated, JsonNode spread,
+                                                    Map<String, Object> body) {
+        String sv = spread.path("versionNo").asText();
+        List<FigureSection> out = new ArrayList<>();
+        FigureSection a = section("cps.assessment", "Facility assessment of record", null, 995, CPS_PART, List.of(),
+                assessmentFacts.isEmpty() ? null : assessmentFacts, sv,
+                "risk-service (the facility assessment of record)", body);
+        StringBuilder md = new StringBuilder(a.markdown());
+        if (!rp.assessment().stated()) {
+            md.append("_Not stated: ").append(notStated.get("assessment")).append("._\n\n");
+        } else {
+            if (!assessmentLines.isEmpty()) {
+                md.append("**Assessed limits by facility**\n\n").append(tableMarkdown(assessmentLines));
+            }
+            md.append("_The assessment is advisory to the credit decision; a facility with no method or a missing "
+                    + "input carries no assessed limit (never 0)._\n\n");
+        }
+        out.add(new FigureSection(a.key(), a.title(), a.replacesModuleSection(), a.order(), a.part(), a.rows(),
+                a.table(), md.toString()));
+
+        FigureSection pc = section("cps.prior_conditions", "Prior deal's conditions, covenants and deviations", null,
+                996, CPS_PART, List.of(), priorRows.isEmpty() ? null : priorRows, sv,
+                "decision-service (the prior deal's condition, covenant-tracking and CAD registers)", body);
+        StringBuilder md2 = new StringBuilder(pc.markdown());
+        if (!rp.prior().stated()) {
+            md2.append("_Not stated: ").append(notStated.get("priorConditions")).append("._\n\n");
+        } else {
+            md2.append("_Prior deal ").append(rp.prior().priorReference()).append(". Status reads each register's own "
+                    + "state (registerStatus): MET, BREACHED, WAIVED or OPEN; any other state is NOT_STATED._\n\n");
+            if (priorRows.isEmpty()) {
+                md2.append("_The prior deal holds no conditions precedent, covenants or CAD deviations in "
+                        + "decision-service's registers._\n\n");
+            }
+        }
+        out.add(new FigureSection(pc.key(), pc.title(), pc.replacesModuleSection(), pc.order(), pc.part(), pc.rows(),
+                pc.table(), md2.toString()));
+
+        FigureSection pv = section("cps.projection_validation", "Projection validation", null, 997, CPS_PART,
+                List.of(), validationLines.isEmpty() ? null : validationLines, sv,
+                "risk-service (projection validation)", body);
+        StringBuilder md3 = new StringBuilder(pv.markdown());
+        if (!rp.projectionValidation().stated()) {
+            md3.append("_Not stated: ").append(notStated.get("projectionValidation")).append("._\n\n");
+        } else {
+            JsonNode v = rp.projectionValidation().body();
+            md3.append("_Status ").append(v.path("status").asText("not stated"))
+                    .append(v.hasNonNull("reason") ? ": " + v.get("reason").asText() : "")
+                    .append(v.hasNonNull("currency") ? "; currency " + v.get("currency").asText() : "")
+                    .append(v.path("policy").hasNonNull("recordKey") ? "; policy " + v.path("policy").get("recordKey").asText()
+                            + " v" + v.path("policy").path("version").asText() : "")
+                    .append("._\n\n");
+        }
+        out.add(new FigureSection(pv.key(), pv.title(), pv.replacesModuleSection(), pv.order(), pv.part(), pv.rows(),
+                pv.table(), md3.toString()));
+        return out;
     }
 
     @SuppressWarnings("unchecked")

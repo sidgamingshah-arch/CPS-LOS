@@ -81,6 +81,9 @@ public class CreditProposalService {
     private final PerfectionStepRepository perfectionSteps;
     /** Read-only source of human-CONFIRMED AI commentary, woven into the proposal (never a figure). */
     private final com.helix.decision.repo.ProposalCommentaryRepository commentary;
+    /** U1 lane b: the renewal pack's reads (core-banking conduct, assessment, prior conditions, projections). */
+    @org.springframework.beans.factory.annotation.Autowired
+    private RenewalPackReads renewalReads;
 
     public CreditProposalService(CreditProposalRepository proposals, CovenantRepository covenants,
                                  CreditDecisionRepository decisions, UpstreamClient upstream,
@@ -139,6 +142,17 @@ public class CreditProposalService {
      */
     @Transactional
     public CreditProposal generate(String reference, String format, String actor, com.helix.decision.service.AiCamMemoService.AiCamWeave weave) {
+        return generate(reference, format, actor, weave, null);
+    }
+
+    /**
+     * Generate with the AI CAM weave AND the renewal pack's reads ({@link RenewalPackReads#pack}) both taken by the
+     * caller outside this transaction. A null {@code pack} reads them here, as each section renders (the older
+     * entry points).
+     */
+    @Transactional
+    public CreditProposal generate(String reference, String format, String actor,
+                                   com.helix.decision.service.AiCamMemoService.AiCamWeave weave, RenewalPackReads.Pack pack) {
         keyedLock.lock("credit-proposal", reference);   // G1: the version line of a deal's proposals
         DealEnvelopeDto env = upstream.envelope(reference);
         RiskSummaryDto rs = upstream.riskSummary(reference);
@@ -184,7 +198,7 @@ public class CreditProposalService {
         // BEFORE the Ctx is built, so the provenance section and CreditProposal.llmDrafted both see
         // the commentary that renderConfirmedCommentary folds in after the section loop.
         markCommentaryModelUse(reference, modelUse, weave);
-        Ctx ctx = new Ctx(env, rs, covs, dec, profile, modelUse);
+        Ctx ctx = new Ctx(env, rs, covs, dec, profile, modelUse, pack);
         Set<String> keys = new LinkedHashSet<>();
         for (Section s : fmt.sections()) keys.add(s.key());
         boolean inlineSublimits = !keys.contains("sublimits");
@@ -264,6 +278,13 @@ public class CreditProposalService {
 
     @Transactional
     public ProposalPreview preview(String reference, String format, String actor, com.helix.decision.service.AiCamMemoService.AiCamWeave weave) {
+        return preview(reference, format, actor, weave, null);
+    }
+
+    /** {@link #preview} with the renewal pack's reads taken by the caller outside this transaction (null: read here). */
+    @Transactional
+    public ProposalPreview preview(String reference, String format, String actor,
+                                   com.helix.decision.service.AiCamMemoService.AiCamWeave weave, RenewalPackReads.Pack pack) {
         DealEnvelopeDto env = upstream.envelope(reference);
         RiskSummaryDto rs = upstream.riskSummary(reference);
         if (rs == null || rs.rating() == null) {
@@ -296,7 +317,7 @@ public class CreditProposalService {
         // BEFORE the Ctx is built, so the provenance section and CreditProposal.llmDrafted both see
         // the commentary that renderConfirmedCommentary folds in after the section loop.
         markCommentaryModelUse(reference, modelUse, weave);
-        Ctx ctx = new Ctx(env, rs, covs, dec, profile, modelUse);
+        Ctx ctx = new Ctx(env, rs, covs, dec, profile, modelUse, pack);
         Set<String> keys = new LinkedHashSet<>();
         for (Section s : fmt.sections()) keys.add(s.key());
         boolean inlineSublimits = !keys.contains("sublimits");
@@ -633,7 +654,7 @@ public class CreditProposalService {
      *  is DESCRIPTIVE borrower master data (extended profile) — best-effort and may be null; it is
      *  never a figure source and never alters an authoritative value. */
     private record Ctx(DealEnvelopeDto env, RiskSummaryDto rs, List<Covenant> covs, CreditDecision dec,
-                       Map<String, Object> profile, ModelUse modelUse) {
+                       Map<String, Object> profile, ModelUse modelUse, RenewalPackReads.Pack pack) {
     }
 
     /**
@@ -862,6 +883,10 @@ public class CreditProposalService {
             case "conditions" -> secConditions(md, ctx);
             case "recommendation" -> secRecommendation(md, ctx);
             case "regulatory_compliance" -> secRegulatoryCompliance(md, ctx);
+            // U1 lane b (RENEWAL_CAM): quoted reads, each "Not stated" with the reason when the source holds nothing
+            case "assessment" -> secAssessment(md, ctx);
+            case "prior_condition_compliance" -> secPriorConditionCompliance(md, ctx);
+            case "projection_validation" -> secProjectionValidation(md, ctx);
             default -> { /* unknown key — skip */ }
         }
     }
@@ -1267,11 +1292,52 @@ public class CreditProposalService {
         md.h2("Account conduct (banking summary)");
         Map<String, Object> profile = ctx.profile();
         if (profile == null || profile.isEmpty()) {
-            md.muted("Account-conduct: no borrower banking data captured in the borrower master, and the core-banking "
-                    + "conduct feed is not wired into this proposal build. Attach the banking-conduct summary manually — "
-                    + "no figure is asserted here.");
+            md.muted("Account-conduct: no borrower banking data captured in the borrower master. Attach the "
+                    + "banking-conduct summary manually — no figure is asserted here.");
+        } else {
+            secAccountConductProfile(md, profile);
+        }
+        secCoreBankingConduct(md, ctx);
+    }
+
+    /**
+     * U1 lane b: the obligor's core-banking account conduct, portfolio-service's per-obligor read (the read the
+     * figures package's cps.account_conduct section makes), each account's latest delivered period quoted verbatim.
+     * A metric the core-banking system did not deliver is absent, never 0; nothing delivered, or an outage, is
+     * "Not stated" with the reason.
+     */
+    private void secCoreBankingConduct(Md md, Ctx ctx) {
+        RenewalPackReads.Conduct c = ctx.pack() != null ? ctx.pack().conduct()
+                : renewalReads.accountConduct(ctx.env().applicationReference());
+        if (c.body() == null) {
+            md.muted("Core-banking account conduct: not stated — " + c.note() + ".");
             return;
         }
+        md.line("**Core-banking account conduct** (each account's latest delivered period, quoted verbatim):");
+        md.table(new String[]{"Metric", "Account", "Period", "Value", "Unit", "Currency"});
+        for (com.fasterxml.jackson.databind.JsonNode v : c.body().path("latest")) {
+            String value = jt(v, "codeValue").isBlank() ? jt(v, "value") : jt(v, "codeValue");
+            md.row(nv(jt(v, "label")), nv(jt(v, "accountRef")), jt(v, "periodStart") + ".." + jt(v, "periodEnd"),
+                    value.isBlank() ? "Not stated" : value, nv(jt(v, "unit")), nv(jt(v, "currency")));
+        }
+        md.muted("Source: portfolio-service GET /portfolio" + com.helix.decision.client.MemoSourcesClient.CONDUCT_PATH
+                .replace("{r}", c.counterpartyRef()) + (jt(c.body(), "asOf").isBlank() ? "" : ", as of "
+                + jt(c.body(), "asOf")) + ". A metric the core-banking system did not deliver is absent, never 0; "
+                + "these values move no grade, capital figure or price.");
+    }
+
+    /** A JSON value as plain text: a number without exponent or trailing zeros, "" for null / missing. */
+    private static String jt(com.fasterxml.jackson.databind.JsonNode n, String k) {
+        com.fasterxml.jackson.databind.JsonNode v = n == null ? null : n.get(k);
+        if (v == null || v.isNull() || v.isMissingNode()) return "";
+        if (v.isNumber()) {
+            java.math.BigDecimal bd = new java.math.BigDecimal(v.asText()).stripTrailingZeros();
+            return (bd.scale() < 0 ? bd.setScale(0) : bd).toPlainString();
+        }
+        return v.isTextual() ? v.asText() : v.toString();
+    }
+
+    private void secAccountConductProfile(Md md, Map<String, Object> profile) {
         boolean any = false;
 
         Map<String, String> kv = new LinkedHashMap<>();
@@ -1392,6 +1458,114 @@ public class CreditProposalService {
                         nv(ps(r, "ratedInstrument")), nv(ps(r, "ratingDate")));
             }
         }
+    }
+
+    // ---- U1 lane b: RENEWAL_CAM sections — every value quoted from its owner's read, never recomputed ----
+
+    /** The facility assessment of record (risk-service), quoted; "Not stated" with the reason when none is confirmed. */
+    private void secAssessment(Md md, Ctx ctx) {
+        md.h2("Facility assessment of record");
+        RenewalPackReads.Quoted q = ctx.pack() != null ? ctx.pack().assessment()
+                : renewalReads.assessment(ctx.env().applicationReference());
+        if (!q.stated()) {
+            md.muted("Not stated — " + q.reason() + ".");
+            return;
+        }
+        com.fasterxml.jackson.databind.JsonNode a = q.body();
+        String ccy = jt(a, "currency");
+        Map<String, String> kv = new LinkedHashMap<>();
+        for (String k : CaseViewService.ASSESSMENT_FACTS) {
+            String v = "totalAssessed".equals(k) || "totalRequested".equals(k)
+                    ? (a.hasNonNull(k) ? FiguresPackageService.display(a.get(k), "AMOUNT", ccy) : "")
+                    : jt(a, k);
+            kv.put(k, v.isBlank() ? "Not stated" : v);
+        }
+        md.kvBlock(kv);
+        com.fasterxml.jackson.databind.JsonNode lines = a.path("result").path("facilities");
+        if (lines.size() > 0) {
+            md.table(new String[]{"Facility", "Type", "Method", "Status", "Requested", "Assessed limit", "Variance"});
+            for (com.fasterxml.jackson.databind.JsonNode l : lines) {
+                String lc = jt(l, "currency");
+                md.row(nv(jt(l, "facilityRef")), nv(jt(l, "facilityType")), nv(jt(l, "method")), nv(jt(l, "status")),
+                        money(l, "requestedAmount", lc), money(l, "assessedLimit", lc), money(l, "variance", lc));
+            }
+        }
+        md.muted("Source: risk-service GET " + q.endpoint() + ". The assessment is advisory to the credit decision; "
+                + "a facility with no method or a missing input carries no assessed limit (never 0).");
+    }
+
+    private static String money(com.fasterxml.jackson.databind.JsonNode n, String k, String ccy) {
+        return n.hasNonNull(k) ? FiguresPackageService.display(n.get(k), "AMOUNT", ccy) : "Not stated";
+    }
+
+    /** The prior deal's conditions, covenants and CAD deviations with their register status; "Not stated" otherwise. */
+    @SuppressWarnings("unchecked")
+    private void secPriorConditionCompliance(Md md, Ctx ctx) {
+        md.h2("Prior deal — condition and covenant compliance");
+        RenewalPackReads.Prior p = ctx.pack() != null ? ctx.pack().prior()
+                : renewalReads.priorConditions(ctx.env().applicationReference());
+        if (!p.stated()) {
+            md.muted("Not stated — " + p.reason() + ".");
+            return;
+        }
+        md.line("**Prior deal:** " + p.priorReference());
+        if (p.rows().isEmpty()) {
+            md.muted("The prior deal holds no conditions precedent, covenants or CAD deviations in decision-service's "
+                    + "registers.");
+            return;
+        }
+        md.table(new String[]{"Kind", "Reference", "Facility", "Text", "Status", "Register status", "Source"});
+        for (Map<String, Object> r : p.rows()) {
+            Map<String, Object> c = (Map<String, Object>) r.get("cells");
+            md.row(nv(cell(c, "kind")), nv(cell(c, "reference")), nv(cell(c, "facilityRef")), nv(cell(c, "text")),
+                    nv(cell(c, "status")), cell(c, "registerStatus").isBlank() ? "Not stated" : cell(c, "registerStatus"),
+                    r.get("endpoint") + "" + r.get("pointer"));
+        }
+        md.muted("Status reads each register's own state: MET, BREACHED, WAIVED or OPEN; any other state is NOT_STATED.");
+    }
+
+    private static String cell(Map<String, Object> c, String k) {
+        Object v = c.get(k);
+        if (v instanceof com.fasterxml.jackson.databind.JsonNode n) {
+            return n.isNull() || n.isMissingNode() ? "" : n.isTextual() ? n.asText() : n.toString();
+        }
+        return v == null ? "" : String.valueOf(v);
+    }
+
+    /** risk-service's projection validation, quoted; "Not stated" with the reason when it does not answer. */
+    private void secProjectionValidation(Md md, Ctx ctx) {
+        md.h2("Projection validation");
+        RenewalPackReads.Quoted q = ctx.pack() != null ? ctx.pack().projectionValidation()
+                : renewalReads.projectionValidation(ctx.env().applicationReference());
+        if (!q.stated()) {
+            md.muted("Not stated — " + q.reason() + ".");
+            return;
+        }
+        com.fasterxml.jackson.databind.JsonNode v = q.body();
+        Map<String, String> kv = new LinkedHashMap<>();
+        kv.put("Status", jt(v, "status").isBlank() ? "Not stated" : jt(v, "status"));
+        if (!jt(v, "reason").isBlank()) kv.put("Reason", jt(v, "reason"));
+        if (!jt(v.path("policy"), "recordKey").isBlank()) {
+            kv.put("Policy", jt(v.path("policy"), "recordKey") + " v" + jt(v.path("policy"), "version"));
+        }
+        if (!jt(v, "currency").isBlank()) kv.put("Currency", jt(v, "currency"));
+        md.kvBlock(kv);
+        com.fasterxml.jackson.databind.JsonNode lines = v.path("lines");
+        if (lines.size() > 0) {
+            md.table(new String[]{"Line", "Period", "Projected", "Actual", "Variance", "Variance %", "Tolerance %",
+                    "Within tolerance", "Status"});
+            for (com.fasterxml.jackson.databind.JsonNode l : lines) {
+                md.row(nv(jt(l, "line")), nv(jt(l, "period")), ns(jt(l, "projected")), ns(jt(l, "actual")),
+                        ns(jt(l, "variance")), ns(jt(l, "variancePct")), ns(jt(l, "tolerancePct")),
+                        ns(jt(l, "withinTolerance")), ns(jt(l, "status")));
+            }
+        }
+        md.muted("Source: risk-service GET " + q.endpoint() + ". Quoted verbatim; nothing here moves a rating, price or "
+                + "assessment.");
+    }
+
+    private static String ns(String s) {
+        return s == null || s.isBlank() ? "Not stated" : s;
     }
 
     /** Deviations & justifications — CAD waivers/deviations + any routing deviations. */
