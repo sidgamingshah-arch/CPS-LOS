@@ -272,6 +272,15 @@ def main():
           bom["cassettes"] and all(c.get("origin") and c.get("normaliser") == ver and c.get("note") for c in bom["cassettes"]),
           json.dumps(bom["cassettes"][:1])[:300])
     check("the no-learning statement is part of the AI-BOM", "No autonomous learning" in bom.get("learning", ""), "")
+    # Week U5 (lane d): the bundled retrieval embedder is listed, and its sha256 is the resource's and the Java pin's.
+    bundled = [e for e in bom.get("embedders", []) if e.get("provider") == "bundled"]
+    lex_path = os.path.join(ROOT, "decision-service/src/main/resources/retrieval/concept-lexicon-v1.json")
+    lex_sha = hashlib.sha256(open(lex_path, "rb").read()).hexdigest() if os.path.exists(lex_path) else None
+    pin_src = open(os.path.join(ROOT, "decision-service/src/main/java/com/helix/decision/retrieval/ConceptHashEmbedder.java")).read()
+    pin = re.search(r'LEXICON_SHA256\s*=\s*"([0-9a-f]{64})"', pin_src)
+    check("the bundled retrieval embedder is listed by label, its sha256 equal to the resource's and to the Java pin",
+          len(bundled) == 1 and bundled[0].get("label") and lex_sha and bundled[0].get("sha256") == lex_sha
+          and pin and pin.group(1) == lex_sha, f"{bundled} resource={lex_sha} pin={pin.group(1) if pin else None}")
 
     print("\n-- 4. the frontend SBOM --")
     fe = build_sbom.frontend_bom()

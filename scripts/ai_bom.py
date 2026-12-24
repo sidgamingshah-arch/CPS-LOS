@@ -111,6 +111,24 @@ def cassettes():
     return out
 
 
+def embedders():
+    """Week U5 (lane d): the LOCAL retrieval embedders, by label, with the bundled resource's sha256 and its pin."""
+    out = []
+    res = "decision-service/src/main/resources/retrieval/concept-lexicon-v1.json"
+    path = os.path.join(ROOT, res)
+    if os.path.isfile(path):
+        try:
+            lex = json.load(open(path, encoding="utf-8"))
+        except ValueError:
+            lex = {}
+        out.append({"provider": "bundled", "algorithm": lex.get("algorithm"), "label": lex.get("label"),
+                    "dimensions": lex.get("dimensions"), "resource": res, "sha256": sha256(path),
+                    "pinnedIn": "ConceptHashEmbedder.LEXICON_SHA256",
+                    "learning": "none: deterministic, no weights trained"})
+    out.append({"provider": "none", "default": True})
+    return out
+
+
 def aicam_templates():
     out = []
     for rel in ("modules/ai-cam/seed", "modules/ai-cam/src/cam/services/genai/prompts"):
@@ -151,6 +169,7 @@ def build():
                     "sites": prompt_sites()},
         "templates": aicam_templates(),
         "cassettes": cassettes(),
+        "embedders": embedders(),
         "learning": "No autonomous learning: no model is trained or fine-tuned by the platform; glossaries, templates "
                     "and thresholds change only through maker-checker masters.",
     }

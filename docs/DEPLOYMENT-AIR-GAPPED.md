@@ -16,6 +16,7 @@ Every path that could leave the bank, its shipped default, and what an air-gappe
 |---|---|---|---|
 | Model calls (`GovernedLlmClient`, the one LLM boundary) | `HELIX_LLM_PROVIDER=none` | `none`, or `openai` pointed at an internal OpenAI-compatible server (§2) | `LLM_BASE_URL` |
 | LLM egress allow-list | `localhost,127.0.0.1,::1` | loopback + the internal model host only | `EGRESS_LLM` |
+| Retrieval embeddings (U5) | `HELIX_RETRIEVAL_EMBEDDING_PROVIDER=none` | `none`, or `bundled` (in process, pinned resource; nothing leaves) | in process, no check needed |
 | OCR (`helix.ocr.provider`) | `none` | `none`, `tesseract` (local binary), or `http` to an internal OCR host on `HELIX_OCR_EGRESS_ALLOWED_HOSTS` | `EGRESS_OCR`, `OCR` |
 | Malware scan (`helix.dms.scan.provider`) | `builtin` (EICAR / executable check, in process) | `builtin`, `command` (local scanner), or `http` to an internal scanner on `HELIX_SCAN_EGRESS_ALLOWED_HOSTS` | `EGRESS_SCAN`, `SCAN` |
 | UDIN verification (`helix.dms.udin.provider`, U2c) | `none` (every UDIN NOT VERIFIED, no call) | `none`, or `http` to an internal verification relay on `HELIX_SCAN_EGRESS_ALLOWED_HOSTS` (it sends only `{udin, membershipNumber}`); `stub` is a test stand-in | `EGRESS_SCAN`, `UDIN` |
@@ -142,7 +143,7 @@ python3 scripts/build_sbom.py            # offline; --online allows one attempt 
 |---|---|
 | `sbom/helix-maven.cdx.json` | CycloneDX 1.5 for the whole Maven reactor (the CycloneDX Maven plugin, managed in the root pom and never bound to a phase, so an ordinary offline build does not need it) |
 | `sbom/helix-frontend.cdx.json` | CycloneDX 1.5 for the frontend, built from `frontend/package-lock.json` (every package, version, purl, integrity hash, dev or not) — no npm call |
-| `sbom/helix-ai-bom.json` | the AI-BOM (`scripts/ai_bom.py`): the one boundary and its egress default; models by **label** only (never a provider's model identifier); every governed capability and the human gate that decides its output; every prompt-building source file with the capabilities it names and its content hash (the prompt's version), the prompt-normaliser version and the standing-rules fence; AI CAM's shipped templates with their hashes; each committed cassette set's origin, provider kind, recorded-at, normaliser and note; the no-learning statement |
+| `sbom/helix-ai-bom.json` | the AI-BOM (`scripts/ai_bom.py`): the one boundary and its egress default; models by **label** only (never a provider's model identifier); every governed capability and the human gate that decides its output; every prompt-building source file with the capabilities it names and its content hash (the prompt's version), the prompt-normaliser version and the standing-rules fence; AI CAM's shipped templates with their hashes; each committed cassette set's origin, provider kind, recorded-at, normaliser and note; the local embedders, by label, with the bundled resource's sha256; the no-learning statement |
 
 Regenerate both on every release; a prompt site whose hash changed is a prompt change to review.
 
