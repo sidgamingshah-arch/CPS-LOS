@@ -40,7 +40,7 @@ The floors were origination V106.310 and counterparty V109.301, checked on both 
   - `check_pinned_supply_chain`: OK, 14 files.
   - `airgap_check`: 22 checks, 0 failed.
   - `gen_http_client_inventory.py --check`: up to date.
-  - The client grep (`git diff --name-only 3633ce64 | xargs git grep -nwI -e BDB -e UBI --`): no match.
+  - The client grep (`git diff --name-only 3633ce64 | xargs git grep -nwI -e <pattern> --`, each deny pattern of the plan §0.4): no match.
 - **`e2e_org_hierarchy`, 131 passed / 0 failed on the final build, on a fresh stack.**
   1. The seeded payloads are re-submitted and approved (the gate at submit and at approval), and every ORG_STRUCTURE refusal is checked.
   2. A tree is built through maker-checker and read back. Every ORG_UNIT refusal is checked, with its message. The approval-time gate is checked: a pending unit whose parent was retired is 400 at approval. The ACTOR_ROLE `orgUnit` checks are run, and so is the retire guard.
