@@ -66,6 +66,8 @@ public class MasterController {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.helix.config.service.ReportScheduleValidator reportSchedules;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.helix.config.service.OrgStructureValidator orgStructure;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.helix.config.service.LanguageMasterValidator language;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.helix.config.security.SecurityMasterValidator security;
@@ -153,6 +155,10 @@ public class MasterController {
         if (security != null) security.validate(masterType, recordKey, payload);
         com.helix.common.ingest.ChannelIntakePolicy.validate(masterType, recordKey, payload);
         com.helix.common.export.CbsEndpointPolicy.validate(masterType, recordKey, payload);
+        // Org hierarchy I (U1): ORG_STRUCTURE (ordered levels, BRANCH among them) and ORG_UNIT (one root, an ACTIVE parent
+        // exactly one level up, no cycle, no retiring a unit with active children), and ACTOR_ROLE's optional orgUnit.
+        com.helix.common.org.OrgStructurePolicy.validate(masterType, recordKey, payload);
+        if (orgStructure != null) orgStructure.validate(masterType, recordKey, payload);
     }
 
     @GetMapping("/{type}")

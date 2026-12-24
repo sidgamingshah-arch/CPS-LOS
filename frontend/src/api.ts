@@ -4745,6 +4745,20 @@ export const counterpartyLifecycle = {
     call<any>(`/counterparty/api/rerate-flags/${flagId}/clear`, "POST", { note }, actor),
 };
 
+// ---- Org hierarchy I (U1): org levels, org units, branch reassignment ----
+export const orgUnits = {
+  /** ORG_STRUCTURE/DEFAULT: the ordered levels ({code, label}); 404 when none is ACTIVE. */
+  structure: () => call<any>("/config/api/masters/ORG_STRUCTURE/DEFAULT", "GET"),
+  /** Every ACTIVE ORG_UNIT record (a retired unit is a record with payload.active false). */
+  units: () => call<any[]>("/config/api/masters/ORG_UNIT", "GET"),
+  /** Move a deal's branch (a person holding org-branch-reassign, with a reason). */
+  reassignApplicationBranch: (ref: string, body: { branchCode: string; reason: string }, actor: string) =>
+    call<any>(`/origination/api/applications/${encodeURIComponent(ref)}/branch`, "POST", body, actor),
+  /** Move a counterparty's home branch (a person holding org-branch-reassign, with a reason). */
+  reassignHomeBranch: (id: number, body: { branchCode: string; reason: string }, actor: string) =>
+    call<any>(`/counterparty/api/counterparties/${id}/home-branch`, "POST", body, actor),
+};
+
 // ---- Theme L: API platform ----
 export type ApiUsageEndpoint = {
   method: string; uri: string; requests: number; clientErrors: number; serverErrors: number;

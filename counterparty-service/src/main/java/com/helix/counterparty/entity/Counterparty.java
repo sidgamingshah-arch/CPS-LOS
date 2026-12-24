@@ -119,6 +119,12 @@ public class Counterparty {
     private String borrowerType;             // NTB | ETB | DUAL_OBLIGOR
 
     private String rmId;                      // default RM = creator; reassignable via workflow
+
+    /** Org hierarchy I (U1, counterparty V109.390): the home branch, an ORG_UNIT code at level BRANCH (NULL = not
+     *  stated). Left out of the JSON when NULL, so a counterparty with no home branch reads byte-identical to before. */
+    @Column(name = "home_branch_code", length = 32)
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    private String homeBranchCode;
     @Column(length = 60)
     private String createdBy;                 // maker (creator) — anchors maker≠checker on sign-off/approve
     private Long groupId;                     // tagged group, if any

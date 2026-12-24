@@ -103,6 +103,8 @@ public class CounterpartyService {
         cp.setCreatedBy(actor);   // maker — anchors the maker≠checker KYC sign-off gate
         // Owning RM: explicit if supplied, else the creating actor owns coverage by default.
         cp.setRmId(req.rmId() != null && !req.rmId().isBlank() ? req.rmId().trim() : actor);
+        // Org hierarchy I (U1): checked against ORG_UNIT by the create endpoint, outside this transaction.
+        cp.setHomeBranchCode(com.helix.common.org.OrgStructurePolicy.normaliseCode(req.homeBranchCode()));
         // Optional borrower-group tag: find-or-create the group and link it for combined exposure.
         Long groupId = resolveGroupTag(req.groupTag(), actor);
         if (groupId != null) {
