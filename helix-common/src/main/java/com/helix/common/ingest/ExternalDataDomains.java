@@ -303,6 +303,11 @@ public final class ExternalDataDomains {
             }
             if (k.equals("cpsReference")) throw bad("payload.identifiers cannot rely on cpsReference: a provider does not know it");
             if (identifiers.contains(k)) throw bad("payload.identifiers lists '" + k + "' twice");
+            // U3 lane d: a consent handle belongs to the Account Aggregator that issued it, under its consent
+            if ("consentHandle".equals(k) && !ExternalData.Domain.AA.name().equals(connector)) {
+                throw bad("payload.identifiers cannot name consentHandle: a consent handle is sent only to the "
+                        + "Account Aggregator that issued it, under its consent");
+            }
             identifiers.add(k);
         }
         // ---- path

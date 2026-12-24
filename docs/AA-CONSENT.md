@@ -83,7 +83,9 @@ counts; a refusal does not, a quota refusal included. AA is never served from re
 
 **On the wire** the subject is minimised to `{cpsReference, consentHandle, country}` and `fiRequest {consentHandle,
 fiTypes, dataRange {from, to}}` follows it. A consent handle on any other domain's fetch is 400
-`AA_CONSENT_HANDLE_NOT_FOR_DOMAIN`, nothing sent.
+`AA_CONSENT_HANDLE_NOT_FOR_DOMAIN`, nothing sent. The same rule holds in configuration: an `EXTERNAL_DATA_DOMAIN`
+record whose `landingConnector` is not `AA` may not list `consentHandle` among its identifiers (400 at submit, in a
+bulk and at approval: "a consent handle is sent only to the Account Aggregator that issued it, under its consent").
 
 ## 4. The answer check
 
@@ -136,5 +138,5 @@ and register each consent under the customer's `CONSENT_RECORD`.
 
 ## 8. Suites
 
-`e2e_aa_consent` (§A–§L, its own private stack); `e2e_connector_hub` §9 and `e2e_report_intelligence` fetch AA on a
+`e2e_aa_consent` (§A–§M, its own private stack); `e2e_connector_hub` §9 and `e2e_report_intelligence` fetch AA on a
 registered consent (`scripts/_aa_consent_fixture.py`).

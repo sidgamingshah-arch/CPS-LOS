@@ -29,6 +29,8 @@ at run time). No real Account Aggregator is reachable; every handle and customer
      the fresh payload byte for byte; the two retention rules are held.
   L. the sweep: a planted expiry and a withdrawn CONSENT_RECORD are recorded once each (SYSTEM); a second run records
      nothing; run-now is a person's act.
+  M. a consent handle is an identifier of the AA domain only: EXTERNAL_DATA_DOMAIN refuses consentHandle on the
+     built-in MCA record and on a FACTS record at submit, in a bulk and at approval (planted); the AA record keeps it.
   H. personal data: both categories declared, the DSR export carries the masked handle only, the retention dry run
      changes nothing, an eligible consent and statement read REFUSED_OBLIGATION (the Tier-1 rules).
   C'. the sweep: the clear customer handle is in no response, refusal, list, audit trail, call row, stub hit, export or
@@ -622,6 +624,41 @@ def run(stack, stub):
     res = (b or {}).get("result") or {}
     check("L a second run records nothing", s == 200 and res.get("expired") == 0 and res.get("revoked") == 0
           and st_.events_hash()[0] == ev1, f"{s} {msg(b)[:200]} {ev0} {ev1}")
+
+    # ============================================================== M
+    print("\n-- M. a consent handle is an identifier of the AA domain only --")
+    DT = "EXTERNAL_DATA_DOMAIN"
+    mca = (call(cfg, "GET", f"/api/masters/{DT}/MCA")[1] or {}).get("payload") or {}
+    facts = {"label": "Suite registry (AA lane)", "sourceSystem": "CORPORATE_REGISTRY", "owner": "COUNTERPARTY",
+             "landingConnector": "FACTS", "identifiers": ["cin", "consentHandle"],
+             "evidence": {"store": "DMS", "retain": "EXACT_BYTES", "scan": True},
+             "freshness": {"servedFromRecord": True, "maxRefreshDays": 30},
+             "facts": [{"key": "status", "path": "registry.status", "type": "TEXT", "required": True, "label": "Status"}],
+             "illustrative": True, "note": "e2e_aa_consent"}
+    cases = [("the built-in MCA record", "MCA", dict(mca, identifiers=list(mca.get("identifiers") or []) + ["consentHandle"])),
+             ("a FACTS record", f"AAX_REG_{SUF}", facts)]
+    n_rec = st_.q("config", "SELECT count(*) FROM master_records WHERE master_type = ?", (DT,))[0][0]
+    for label, key, payload in cases:
+        s, b = D3.submit_master(cfg, DT, key, payload)
+        check(f"M submit refuses consentHandle on {label} (400, naming the AA rule)",
+              s == 400 and "Account Aggregator that issued it" in msg(b), f"{s} {msg(b)[:200]}")
+        s, b = call(cfg, "POST", f"/api/masters/{DT}/bulk", [{"recordKey": key, "payload": payload}], actor="config.admin")
+        check(f"M a bulk row with consentHandle on {label} is refused (400)", s == 400, f"{s} {msg(b)[:200]}")
+    check("M nothing was stored by the refusals",
+          st_.q("config", "SELECT count(*) FROM master_records WHERE master_type = ?", (DT,))[0][0] == n_rec, "")
+    s, pend = D3.submit_master(cfg, DT, f"AAX_REG_{SUF}", dict(facts, identifiers=["cin"]))
+    pid = (pend or {}).get("id")
+    check("M the same FACTS record without consentHandle is accepted (PENDING)", s == 200 and pid is not None, f"{s} {msg(pend)[:200]}")
+    n = st_.x("config", "UPDATE master_records SET payload = ? WHERE id = ? AND status = 'PENDING_APPROVAL'",
+              (json.dumps(facts), pid))
+    s, b = D3.approve(cfg, pend)
+    check("M approval refuses a planted consentHandle (400), the record stays PENDING", n == 1 and s == 400
+          and "Account Aggregator that issued it" in msg(b)
+          and st_.q("config", "SELECT status FROM master_records WHERE id = ?", (pid,))[0][0] == "PENDING_APPROVAL",
+          f"{n} {s} {msg(b)[:200]}")
+    call(cfg, "POST", f"/api/masters/records/{pid}/reject?comment=e2e-aa-consent-probe", actor="config.checker")
+    aa = (call(cfg, "GET", f"/api/masters/{DT}/AA")[1] or {}).get("payload") or {}
+    check("M the AA record still names consentHandle (its own identifier)", "consentHandle" in (aa.get("identifiers") or []), msg(aa))
 
     # ============================================================== H
     print("\n-- H. personal data --")
