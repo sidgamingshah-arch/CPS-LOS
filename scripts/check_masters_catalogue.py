@@ -33,6 +33,7 @@ import tempfile
 
 # Types a bank authors with no shipped seed: they must still be in the catalogue so they can be found.
 AUTHORED_ONLY = {
+    "DASHBOARD_DEFINITION": "the shared dashboards (DashboardDefinitionPolicy, U5 e): none ships; a bank authors every one",
     "AICAM_SECTION_MAP": "the AI CAM section-map override (AiCamSectionMap): code defaults ship; a bank authors the override",
     "CHARGE_SCHEDULE": "the per-facility charges schedule (ChargeSchedulePolicy, U2 e): no schedule ships, so with none in "
                        "force the charges read lists no line; a bank authors every schedule",

@@ -115,7 +115,7 @@ export const WORKBENCHES: readonly Workbench[] = [
   // ---- Book & Research
   {
     key: "wb-portfolio", label: "Portfolio Analytics & MIS", rail: "Portfolio", tier: "Book & Research",
-    tabs: [T("dashboard"), T("exposures"), T("mis"), T("ratingtransitions"), T("rarocrollup"), T("tatreports"), T("reportbuilder"), T("exports"), T("portfoliodashboard")],
+    tabs: [T("dashboard"), T("exposures"), T("mis"), T("ratingtransitions"), T("rarocrollup"), T("tatreports"), T("reportbuilder"), T("exports"), T("portfoliodashboard"), T("dashboarddesigner")],
   },
   { key: "wb-knowledge", label: "Knowledge & Precedents", rail: "Knowledge", tier: "Book & Research", tabs: [T("policylibrary"), T("decisionmemory")] },
   // ---- Administration

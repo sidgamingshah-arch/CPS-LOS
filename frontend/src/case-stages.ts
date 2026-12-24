@@ -161,6 +161,7 @@ export const JOURNEY: Readonly<Record<string, JourneyPlace>> = {
   committeemeetings: "modules",
   mis: "modules", reportbuilder: "modules", ratingtransitions: "modules",
   rarocrollup: "modules", exports: "modules", tatreports: "modules", portfoliodashboard: "modules",
+  dashboarddesigner: "modules",
   rulepacks: "modules", calibrationpreview: "modules", masters: "modules", memotemplates: "modules", borrowerprofilepolicy: "modules",
   modelbuilder: "modules", formulabuilder: "modules", approvalrules: "modules", governance: "modules",
   llmconfig: "modules", llmusage: "modules", integrationhub: "modules", channelintake: "modules", apiusage: "modules", branding: "modules", dataconnectors: "modules", notifications: "modules", audit: "modules",

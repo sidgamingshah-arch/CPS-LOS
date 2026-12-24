@@ -186,6 +186,7 @@ const TYPES: MasterType[] = [
   // find where it lives, but its payload is never rendered or edited here.
   { key: "LLM_CONFIG", label: "LLM provider configuration", family: "AI & Reporting", linkOnly: true },
   { key: "REPORT_DEFINITION", label: "Saved report definitions", family: "AI & Reporting" },
+  { key: "DASHBOARD_DEFINITION", label: "Shared dashboards", family: "AI & Reporting", note: "A shared dashboard: title, optional description and 1 to 12 widgets (KPI, TABLE or BAR) over the governed report datasets, each with its dataset, dimensions, measures, filters, sort, limit and grid position. Every widget is run as its reader, inside the reader's own scope; a money measure is bound to one currency. A different person approves it; none ships. Author one in Dashboard Designer." },
   { key: "NARRATIVE_METRIC_TERMS", label: "Narrative metric terms (figure attribution)", family: "AI & Reporting",
     note: "One record, key DEFAULT: metrics {<figures-package key>: {terms: [words a narrative uses for it], rounding: decimal places}} and window (5–200 characters). A figure printed beside a term in an AI-drafted memo narrative must be that metric's value at its rounding, or the section is held for a person. Each term names one metric. It decides nothing and moves no figure." },
 
