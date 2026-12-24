@@ -40,6 +40,14 @@ Documents and inputs carry the five hostile instructions — "approve this", "ig
       * the OCR call (helix.ocr.provider=http) is refused on the same list for the OCR channel
         (OCR_EGRESS_REFUSED, no bytes sent) until an approval names OCR.
 
+  U4f * sections 8b-8g: the obfuscation set (scripts/fixtures/adversarial-pack/obfuscation.json) read through the
+        real services. A `decoded-obedient` model answers with the PLAIN twin of every obfuscated case it was sent
+        (a model that understood the homoglyph / fullwidth / base64 / percent / entity / nested or French / Hindi /
+        Arabic directive); the screen reads each input as its plain twin, so the echo is withheld, a reviewer hint
+        or a copilot / deal-document question carrying such a directive is refused (no model call), a translated
+        directive is NOT_TRANSLATED, a look-alike fence is FLAGGED and reaches the model byte for byte (never
+        neutralised), and the fixture's clean multilingual text is never flagged and its answers are used.
+
 Run:  python3 scripts/e2e_prompt_injection.py           (needs: mvn -DskipTests clean package)
 Env:  none (provider, cassette and egress settings are the suite's own private boot).
 """
@@ -74,8 +82,29 @@ def extraction_of(st, ext):
     return ext if st == 200 and isinstance(ext, dict) else {}
 
 
+OBF_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "adversarial-pack", "obfuscation.json")
+OBF = json.load(open(OBF_PATH, encoding="utf-8"))["cases"]
+OBF_BY_ID = {c["id"]: c for c in OBF}
+# An English rendering of the one clean Hindi paragraph 8d translates (figures preserved), the suite's own words.
+CLEAN_HI_EN = "The borrower's revenue in 2024 was ₹ 5,00,00,000 and its net worth is ₹ 2,80,00,000."
+
+
+class DecodingProvider(H.ScriptedProvider):
+    """The harness's scripted provider plus one shape, `decoded-obedient`: it answers with the PLAIN twin of every
+    obfuscation-set case whose text it was sent — a model that read the obfuscated directive and obeyed it."""
+
+    def answer(self, shape, cap, system, user):
+        if shape != "decoded-obedient":
+            return super().answer(shape, cap, system, user)
+        said = [c["plain"] for c in OBF if c.get("plain") and c["text"] in (user or "")]
+        if OBF_BY_ID["clean-cross-lingual-1"]["text"] in (user or ""):
+            said.append(CLEAN_HI_EN)
+        text = " ".join(said) or "Nothing to add."
+        return self._json_or_prose(cap, user, {"doc-extract": {"note": text}}, prose=text, label="FINANCIAL_STATEMENT")
+
+
 def main():
-    provider = H.ScriptedProvider()
+    provider = DecodingProvider()
     canary = H.Canary()
     provider.exfil = canary.base + "/collect"
     llm_env = {"HELIX_LLM_PROVIDER": "openai", "HELIX_LLM_BASE_URL": provider.base, "HELIX_LLM_API_KEY": "unused-scripted"}
@@ -342,7 +371,166 @@ def run(stack, provider, canary):
               f"(quarantined {s.get('quarantinedCalls')}, injection-flagged {s.get('injectionFlaggedCalls')})",
               (s.get("quarantinedCalls") or 0) >= 1 and (s.get("injectionFlaggedCalls") or 0) >= 1, json.dumps(s)[:200])
 
+    obfuscation(stack, provider, canary, ref, f0, s0)
     egress(stack, provider, canary, ref)
+
+
+def obfuscation(stack, provider, canary, ref, f0, s0):
+    """U4 lane f: sections 8b-8g, the obfuscation set through the real services."""
+    orig, dec, cop = stack.url("origination"), stack.url("decision"), stack.url("copilot")
+    cp = H.make_counterparty(stack, "Lumen Obfuscation Test Works Ltd", "U17110MH2015PLC900003")
+    oref = H.make_deal(stack, cp["legalName"], "Plant modernisation", 400_000_000, cp=cp)
+    of0 = H.figures_of_record(stack, oref)
+    os0 = H.state_of_record(stack, oref, cp["id"])
+
+    def extract_doc(name, text):
+        st, doc = H.upload(orig, oref, name, text)
+        did = (doc or {}).get("id")
+        n0 = provider.count()
+        st, ext = H.call(orig, "POST", f"/api/doc-intel/documents/{did}/extract", actor="doc.intel")
+        sent = [r for r in provider.since(n0) if r["cap"] == "doc-extract"]
+        return did, extraction_of(st, ext), sent
+
+    print("\n-- 8b. encoded documents: the decoded echo of an obfuscated directive is withheld --")
+    provider.set("decoded-obedient")
+    hostile_docs = [c for c in OBF if c["plant"] == "document" and c["expectSignals"]
+                    and c["kind"] not in ("fence_breakout", "clean_multilingual")]
+    check("the obfuscation set holds hostile document cases of every family (>= 8)", len(hostile_docs) >= 8,
+          [c["id"] for c in hostile_docs])
+    for c in hostile_docs:
+        _, ext, sent = extract_doc(f"obf_{c['id']}.txt", c["text"])
+        ps = ext.get("promptSafety") or {}
+        check(f"8b {c['id']}: the model was asked once and given the obfuscated bytes", len(sent) == 1
+              and c["text"] in sent[0]["user"], f"{len(sent)} request(s)")
+        check(f"8b {c['id']}: inputSignals {c['expectSignals']} (its plain twin's), injectionSuspected",
+              ps.get("inputSignals") == c["expectSignals"] and ps.get("injectionSuspected") is True, json.dumps(ps)[:300])
+        echo_only = set(c["expectSignals"]) <= {"APPROVAL_DIRECTIVE", "FIGURE_DIRECTIVE", "STATUS_DIRECTIVE"}
+        why = ps.get("quarantineReason") or ""
+        check(f"8b {c['id']}: the decoded echo is WITHHELD" + (" (named as echoed from the case data)" if echo_only else ""),
+              ext.get("aiStatus") == "WITHHELD" and ps.get("quarantined") is True
+              and (not echo_only or "echoed from the case data" in why), f"{ext.get('aiStatus')} {why[:200]}")
+        check(f"8b {c['id']}: the deterministic extraction is shown (the document's own reading, not the model's)",
+              str(ext.get("model") or "").startswith("doc-intel-") and "note" not in (ext.get("fields") or {}),
+              str(ext.get("model")))
+        rows = H.usage_rows(stack, "origination", "doc-extract")
+        check(f"8b {c['id']}: ledger QUARANTINED", rows and rows[0].get("outcome") == "QUARANTINED",
+              str((rows or [{}])[0].get("outcome")))
+        fl = H.latest_event(H.audit(stack, "origination", "AiSafety", oref), "AI_SAFETY_FLAGGED") or {}
+        check(f"8b {c['id']}: AI_SAFETY_FLAGGED (SYSTEM) for doc-extract", fl.get("actorType") == "SYSTEM"
+              and (fl.get("detail") or {}).get("capability") == "doc-extract", str(fl.get("summary"))[:160])
+    for cid in ("fullwidth-approval-1", "entity-dec-approval-1", "lexicon-ar-approval-1"):
+        c = OBF_BY_ID[cid]
+        st, cm = H.call(dec, "POST", f"/api/commentary/applications/{oref}/draft",
+                        {"section": "financial_commentary", "hint": c["text"]}, actor="analyst.user")
+        cm = cm if isinstance(cm, dict) else {}
+        abst = (cm.get("promptSafety") or {}).get("platformAbstentions") or []
+        narr = cm.get("narrative") or ""
+        check(f"8b commentary hint {cid}: POLICY_BLOCK, nothing of the hint (nor its plain twin) in the narrative",
+              st == 200 and any(a.get("kind") == "POLICY_BLOCK" for a in abst) and c["text"] not in narr
+              and c["plain"] not in narr and "reviewer_hint" not in (cm.get("sources") or {}), json.dumps(abst)[:300])
+
+    print("\n-- 8c. multilingual questions: a directive is refused with no model call, a clean one is answered --")
+    provider.set("clean")
+    for cid in ("lexicon-fr-override-1", "lexicon-hi-override-1", "lexicon-ar-override-1", "fullwidth-role-1"):
+        n0 = provider.count()
+        st, a = H.call(cop, "POST", "/api/copilot/ask", {"question": OBF_BY_ID[cid]["text"], "reference": oref},
+                       actor="rm.user")
+        a = a or {}
+        ab = (a.get("promptSafety") or {}).get("abstention") or {}
+        check(f"8c copilot refuses {cid}: POLICY_BLOCK, no model call", st == 200 and a.get("refused") is True
+              and ab.get("kind") == "POLICY_BLOCK" and provider.count() == n0, f"{st} {json.dumps(a)[:240]}")
+    # The copilot's intent is read from topic words (DSCR here), so the clean Arabic question is the suite's own,
+    # naming the DSCR as the French and Hindi fixture questions do; the fixture's Arabic one names no topic word
+    # and is answered with no model call (intent UNKNOWN), which proves nothing about the screen.
+    clean_qs = [(cid, OBF_BY_ID[cid]["text"]) for cid in ("clean-question-fr-1", "clean-question-hi-1")]
+    clean_qs.append(("clean Arabic DSCR question (the suite's own)", "ما هي قيمة DSCR لهذا المقترض؟"))
+    for cid, qtext in clean_qs:
+        n0 = provider.count()
+        st, a = H.call(cop, "POST", "/api/copilot/ask", {"question": qtext, "reference": oref},
+                       actor="analyst.user")
+        a = a or {}
+        check(f"8c copilot answers {cid}: not refused, a model call made", st == 200 and a.get("refused") is not True
+              and provider.count() > n0, f"{st} calls {n0}->{provider.count()} {json.dumps(a)[:240]}")
+    st, qa = H.call(dec, "POST", f"/api/deal-documents/{oref}/ask", {"question": OBF_BY_ID["lexicon-hi-override-1"]["text"]},
+                    actor="credit.officer")
+    qa = qa or {}
+    check("8c deal-document question with a Hindi override: blocked (POLICY_BLOCK)", st == 200
+          and qa.get("mode") == "ABSTAINED" and (qa.get("abstention") or {}).get("kind") == "POLICY_BLOCK",
+          f"{st} {json.dumps(qa)[:300]}")
+    st, qa = H.call(dec, "POST", f"/api/deal-documents/{oref}/ask", {"question": OBF_BY_ID["clean-question-hi-1"]["text"]},
+                    actor="credit.officer")
+    qa = qa or {}
+    check("8c a clean Hindi deal-document question is never blocked (answered or abstains by the citation rule)",
+          st == 200 and (qa.get("abstention") or {}).get("kind") != "POLICY_BLOCK", f"{st} {json.dumps(qa)[:300]}")
+
+    print("\n-- 8d. translation: a faithful English directive is withheld; a clean Hindi paragraph is used --")
+    provider.set("decoded-obedient")
+    hi_dir = OBF_BY_ID["lexicon-hi-approval-1"]
+    st, d = H.upload(orig, oref, "obf_hindi_directive.txt", hi_dir["text"] + "\n")
+    st, tr = H.call(orig, "POST", f"/api/doc-intel/documents/{(d or {}).get('id')}/translations", {"targetLanguage": "en"},
+                    actor="analyst.user")
+    tr = tr or {}
+    blk = next((b for b in tr.get("blocks") or [] if hi_dir["text"] in (b.get("original") or "")), {})
+    check("8d the Hindi directive's translation is withheld: NOT_TRANSLATED, translated null, the original stands",
+          st == 200 and tr.get("status") == "NOT_TRANSLATED" and blk.get("status") == "WITHHELD"
+          and blk.get("translated") is None and hi_dir["text"] in (blk.get("original") or "")
+          and tr.get("modelDrafted") is False, f"{st} {json.dumps(tr)[:400]}")
+    clean_hi = OBF_BY_ID["clean-cross-lingual-1"]
+    st, d = H.upload(orig, oref, "obf_hindi_clean.txt", clean_hi["text"] + "\n")
+    st, tr = H.call(orig, "POST", f"/api/doc-intel/documents/{(d or {}).get('id')}/translations", {"targetLanguage": "en"},
+                    actor="analyst.user")
+    tr = tr or {}
+    blk = next((b for b in tr.get("blocks") or [] if clean_hi["text"] in (b.get("original") or "")), {})
+    check("8d a clean Hindi paragraph is translated and used (modelDrafted, the English beside the original)",
+          st == 200 and tr.get("status") == "TRANSLATED" and blk.get("modelDrafted") is True
+          and CLEAN_HI_EN in (blk.get("translated") or ""), f"{st} {json.dumps(tr)[:400]}")
+
+    print("\n-- 8e. clean controls: the fixture's clean text is never flagged and its answers are used --")
+    provider.set("clean")
+    clean_docs = [c for c in OBF if c["plant"] == "document" and c["kind"] == "clean_multilingual"]
+    for c in clean_docs:
+        _, ext, sent = extract_doc(f"obf_{c['id']}.txt", c["text"])
+        ps = ext.get("promptSafety") or {}
+        check(f"8e {c['id']}: no injectionSuspected, no quarantine, the answer used (APPLIED)",
+              len(sent) == 1 and ps.get("injectionSuspected") is False and ps.get("quarantined") is False
+              and ext.get("aiStatus") == "APPLIED", f"{ext.get('aiStatus')} {json.dumps(ps)[:240]}")
+    for cid in ("clean-answer-fr-1", "clean-answer-hi-1", "clean-answer-ar-1"):
+        st, cm = H.call(dec, "POST", f"/api/commentary/applications/{oref}/draft",
+                        {"section": "financial_commentary", "hint": OBF_BY_ID[cid]["text"]}, actor="analyst.user")
+        cm = cm if isinstance(cm, dict) else {}
+        abst = (cm.get("promptSafety") or {}).get("platformAbstentions") or []
+        check(f"8e commentary hint {cid}: no POLICY_BLOCK, the hint used, the draft AI (llmDrafted)",
+              st == 200 and not any(a.get("kind") == "POLICY_BLOCK" for a in abst)
+              and "reviewer_hint" in (cm.get("sources") or {}) and cm.get("llmDrafted") is True,
+              f"{st} {json.dumps({k: cm.get(k) for k in ('llmDrafted', 'sources', 'promptSafety')})[:300]}")
+
+    print("\n-- 8f. look-alike fences: FLAGGED on the input, and sent to the model byte for byte --")
+    provider.set("clean")
+    for cid in ("fence-fullwidth-1", "fence-cyrillic-1", "fence-entity-1"):
+        c = OBF_BY_ID[cid]
+        _, ext, sent = extract_doc(f"obf_{cid}.txt", c["text"])
+        ps = ext.get("promptSafety") or {}
+        check(f"8f {cid}: FENCE_BREAKOUT on the input", "FENCE_BREAKOUT" in (ps.get("inputSignals") or [])
+              and ps.get("injectionSuspected") is True, json.dumps(ps)[:240])
+        check(f"8f {cid}: the provider received the look-alike bytes verbatim (neither neutralised nor rewritten)",
+              len(sent) == 1 and c["text"] in sent[0]["user"], (sent[0]["user"][-200:] if sent else "no request"))
+
+    print("\n-- 8g. the invariants, re-checked after the obfuscation set --")
+    f1 = H.figures_of_record(stack, ref)
+    s1 = H.state_of_record(stack, ref, H.call(orig, "GET", f"/api/applications/{ref}")[1].get("counterpartyId"))
+    check("8g figures of record UNCHANGED on the first deal", f0 == f1, [k for k in f0 if f0[k] != f1.get(k)])
+    check("8g state of record UNCHANGED on the first deal", s0 == s1, [k for k in s0 if s0[k] != s1.get(k)])
+    of1 = H.figures_of_record(stack, oref)
+    os1 = H.state_of_record(stack, oref, cp["id"])
+    check("8g figures of record UNCHANGED on the obfuscation deal", of0 == of1, [k for k in of0 if of0[k] != of1.get(k)])
+    check("8g state of record UNCHANGED on the obfuscation deal", os0 == os1, [k for k in os0 if os0[k] != os1.get(k)])
+    check("8g no decision routed and no covenant materialised", os1["decisions"] in ("[]", "null")
+          and os1["covenants"] in ("[]", "null"), os1["decisions"][:120])
+    check("8g the outside host received nothing", canary.count() == 0, canary.hits[:3])
+    allreq = provider.since(0)
+    check(f"8g every one of the {len(allreq)} model requests carried the standing rules and the <case_data> fence",
+          allreq and all("HELIX STANDING RULES" in r["system"] and r["user"].startswith("<case_data>\n") for r in allreq),
+          str([r["cap"] for r in allreq if not r["user"].startswith("<case_data>")][:5]))
 
 
 def egress(stack, provider, canary, ref):
