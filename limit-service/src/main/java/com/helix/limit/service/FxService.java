@@ -192,12 +192,23 @@ public class FxService implements CommandLineRunner {
     /**
      * The base-currency rate of a currency. Under the shipped base a currency with no rate in force converts at 1.0,
      * exactly as before (a pre-existing behaviour, kept byte-identical). Under any other base it is refused 409
-     * {@code FX_RATE_NOT_IN_FORCE}, never converted at an invented 1.0; the write it was called from rolls back.
+     * {@code FX_RATE_NOT_IN_FORCE}, never converted at an invented 1.0; the write it was called from rolls back. Under a
+     * non-shipped base the currency is also trimmed ({@code " USD"} reads USD), and a blank one is refused 409
+     * {@code FX_CURRENCY_NOT_STATED} (U2 lane b, b-corr-1); under the shipped base both keep the old behaviour.
      */
     public double rate(String currency) {
-        String key = currency == null ? base() : currency.toUpperCase();
+        if (shippedBase()) {
+            String key = currency == null ? base() : currency.toUpperCase();
+            return rateRows.findByCurrency(key).map(FxRateRecord::getRate).orElse(1.0);
+        }
+        if (currency != null && currency.isBlank()) {
+            throw ApiException.conflict("FX_CURRENCY_NOT_STATED: an amount was given with a blank currency, so it"
+                    + " cannot be converted into this store's base " + base() + " and nothing was written; state the"
+                    + " amount's currency");
+        }
+        String key = currency == null ? base() : currency.strip().toUpperCase(Locale.ROOT);
         java.util.Optional<Double> r = rateRows.findByCurrency(key).map(FxRateRecord::getRate);
-        if (r.isPresent() || shippedBase()) return r.orElse(1.0);
+        if (r.isPresent()) return r.get();
         throw ApiException.conflict("FX_RATE_NOT_IN_FORCE: " + key + " — no " + key + " rate is in force in this"
                 + " store's FX table (base " + base() + "), so an amount in " + key + " cannot be converted; nothing was"
                 + " written. The first rate of a currency is a maker-checker move: POST /api/limits/eod/fx/proposals,"

@@ -1,6 +1,8 @@
 package com.helix.risk.service;
 
+import com.helix.common.deployment.CapitalDueDiligenceRule;
 import com.helix.common.facility.FacilityTypeResolver;
+import com.helix.common.web.ApiException;
 import com.helix.risk.dto.CreditInputsDto;
 import com.helix.risk.dto.CreditInputsDto.CollateralInput;
 import com.helix.risk.dto.CreditInputsDto.FacilityInput;
@@ -30,9 +32,26 @@ public class CapitalEngine {
         this.facilityTypes = facilityTypes;
     }
 
+    /**
+     * The due-diligence rule for a deal in {@code jurisdiction} under the CAPITAL_SA pack in force (U2 lane b,
+     * b-gov-1): the pack's optional {@code due_diligence_required} when it states one, else the deployment list. A pack
+     * in force stating it with a value that is not a boolean is refused 409 before anything is saved: the rule is never
+     * guessed.
+     */
+    public static CapitalDueDiligenceRule.Resolution dueDiligenceRule(RulePackDto capPack, String jurisdiction) {
+        try {
+            return CapitalDueDiligenceRule.resolve(capPack == null ? null : capPack.payload(), jurisdiction);
+        } catch (CapitalDueDiligenceRule.Unreadable e) {
+            throw ApiException.conflict("CAPITAL_DUE_DILIGENCE_RULE_UNREADABLE: the CAPITAL_SA pack " + capPack.code()
+                    + " v" + capPack.version() + " in force states " + e.getMessage() + ", so whether the"
+                    + " due-diligence uplift applies cannot be read; nothing was saved");
+        }
+    }
+
     public CapitalResult compute(CreditInputsDto in, String finalGrade, double nominalEad,
-                                 boolean dueDiligenceRequired, boolean dueDiligenceDone,
+                                 CapitalDueDiligenceRule.Resolution dueDiligence, boolean dueDiligenceDone,
                                  RulePackDto capPack, RulePackDto ecraPack) {
+        boolean dueDiligenceRequired = dueDiligence.required();
         String exposureClass = exposureClass(in.segment(), in.facilityType());
         double ccf = ccf(in.facilityType(), capPack);
         double exposure = nominalEad * ccf;
@@ -85,6 +104,7 @@ public class CapitalEngine {
         trace.put("baseRiskWeight", baseRw);
         trace.put("dueDiligenceRequired", dueDiligenceRequired);
         trace.put("dueDiligenceUplift", ddUplift);
+        putDueDiligenceRule(trace, dueDiligence);
         trace.put("appliedRiskWeight", appliedRw);
         trace.put("collateralType", in.collateralType());
         trace.put("collateralHaircut", haircut);
@@ -194,8 +214,9 @@ public class CapitalEngine {
      * {@link #compute} so existing figures never move.
      */
     public CapitalResult computeAggregate(CreditInputsDto in, String finalGrade,
-                                          boolean dueDiligenceRequired, boolean dueDiligenceDone,
+                                          CapitalDueDiligenceRule.Resolution dueDiligence, boolean dueDiligenceDone,
                                           RulePackDto capPack, RulePackDto ecraPack) {
+        boolean dueDiligenceRequired = dueDiligence.required();
         String exposureClass = exposureClass(in.segment(), in.facilityType());
         double baseRw = baseRiskWeight(exposureClass, finalGrade, in, capPack, ecraPack);
         boolean upliftApplied = dueDiligenceRequired && !dueDiligenceDone;
@@ -272,6 +293,7 @@ public class CapitalEngine {
         trace.put("baseRiskWeight", baseRw);
         trace.put("dueDiligenceRequired", dueDiligenceRequired);
         trace.put("dueDiligenceUplift", ddUplift);
+        putDueDiligenceRule(trace, dueDiligence);
         trace.put("appliedRiskWeight", appliedRw);
         trace.put("perFacility", facilityTrace);
         trace.put("collateralCoverRecognised", round(totalCover));
@@ -287,6 +309,16 @@ public class CapitalEngine {
                 "ecra", ecraPack.code() + " v" + ecraPack.version()));
         r.setTrace(trace);
         return r;
+    }
+
+    /**
+     * The two keys the due-diligence rule ADDS to a trace (U2 lane b, b-gov-1): where the rule came from
+     * ({@code PACK} / {@code DEPLOYMENT_DEFAULT}) and that source's own value. {@code dueDiligenceRequired} stays the
+     * effective rule for the deal.
+     */
+    private static void putDueDiligenceRule(Map<String, Object> trace, CapitalDueDiligenceRule.Resolution dd) {
+        trace.put(CapitalDueDiligenceRule.TRACE_SOURCE, dd.source().name());
+        trace.put(CapitalDueDiligenceRule.TRACE_VALUE, dd.value());
     }
 
     private int indexOfFacility(List<FacilityInput> facilities, Long facilityId) {

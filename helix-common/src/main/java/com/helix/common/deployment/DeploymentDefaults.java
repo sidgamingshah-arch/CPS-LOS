@@ -106,9 +106,18 @@ public final class DeploymentDefaults {
         return v.currencyByCountry().get(c);
     }
 
-    /** Whether the capital engine's due-diligence uplift rule applies to this jurisdiction (exact match). */
+    /**
+     * Whether the capital engine's due-diligence uplift rule applies to this jurisdiction (exact match). The deployment
+     * FALLBACK only: a CAPITAL_SA pack in force that states {@code due_diligence_required} decides instead
+     * ({@link CapitalDueDiligenceRule#resolve}).
+     */
     public static boolean capitalDueDiligenceRequired(String jurisdiction) {
         return jurisdiction != null && current.capitalDueDiligenceJurisdictions().contains(jurisdiction);
+    }
+
+    /** The effective due-diligence list as stated ({@code IN-RBI} shipped, {@code NONE} for none), for the trace. */
+    public static String capitalDueDiligenceJurisdictionsText() {
+        return current.raw().get(KEY_CAPITAL_DUE_DILIGENCE_JURISDICTIONS);
     }
 
     /** The effective values with their shipped values and sources, in {@link #SHIPPED}'s order. No origin text. */

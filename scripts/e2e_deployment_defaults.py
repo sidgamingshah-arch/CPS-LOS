@@ -8,20 +8,30 @@ limit-service records the base its store was built in (`fx_store_base`, V2.410) 
 
 Sections:
   A. static        - every converted site's literal is gone and the file reads the holder; FxService.BASE is gone;
-                     the SHIPPED_* constants are defined only in DeploymentDefaults.
+                     the SHIPPED_* constants are defined only in DeploymentDefaults; (round 2) the due-diligence rule
+                     reads the CAPITAL_SA pack first, config validates it at draft and sign-off, the boot audit exists,
+                     and V2.410 holds fx_store_base to one row on both lines.
   B. shared stack  - (unset) every no-parameter read equals its explicit IN-RBI form; /fx states INR with the seeded
                      currencies; presentation currencies IN-RBI -> INR, AE-CBUAE -> AED, BH-CBB -> none; the RAROC
-                     case's due-diligence uplift applies on IN-RBI only; every service states SHIPPED_DEFAULT.
+                     case's due-diligence uplift applies on IN-RBI only, its trace naming DEPLOYMENT_DEFAULT / IN-RBI;
+                     every service states SHIPPED_DEFAULT and stamped no DEPLOYMENT_DEFAULTS_BOUND.
   C. invalid       - bare jar boots, each on a fresh empty data dir, refuse DEPLOYMENT_DEFAULT_INVALID naming the key
                      (env and -D spellings), a misspelt key refuses DEPLOYMENT_DEFAULT_UNKNOWN; one case on copilot.
   D. FX guard      - a bare limit-service with base AED: seeds {AED: 1.0} only, records AED / FIRST_BOOT; a currency
                      with no rate in force is refused (409 FX_RATE_NOT_IN_FORCE, nothing written) until two people put
-                     its first rate in force; an unset restart refuses FX_BASE_MISMATCH and changes no row; AED boots.
+                     its first rate in force; the created root (INR, base 44,000) and the tree view (base AED); a blank
+                     currency is 409 FX_CURRENCY_NOT_STATED (nothing written), a padded ' INR' converts; one
+                     DEPLOYMENT_DEFAULTS_BOUND per boot; an unset restart refuses FX_BASE_MISMATCH and changes no row;
+                     AED boots.
   E. rows present  - a seeded store with its record removed: an unset boot backfills INR / PRE_EXISTING through the
-                     migration; an AED boot then refuses; no row = FX_BASE_UNRECORDED; two rows = FX_BASE_RECORD_AMBIGUOUS.
-  F. private stack - every service with AE-CBUAE / AED / BH=BHD / dd AE-CBUAE: the no-parameter reads answer
-                     AE-CBUAE; a DOA-routed noting, a CRM pull (stub), the presentation currency, the dd rule on a
-                     rated two-facility deal and on the RAROC case, and the copilot's two concentration reads (stub).
+                     migration; an AED boot then refuses; no row = FX_BASE_UNRECORDED; a second row is refused by the
+                     unique index; two rows written around it = FX_BASE_RECORD_AMBIGUOUS.
+  F. private stack - every service with AE-CBUAE / AED / BH=BHD / dd AE-CBUAE: one DEPLOYMENT_DEFAULTS_BOUND per
+                     service naming the four keys; the no-parameter reads answer AE-CBUAE; a DOA-routed noting, a CRM
+                     pull (stub), the presentation currency, the dd rule on a rated two-facility deal and on the RAROC
+                     case, and the copilot's two concentration reads (stub); (round 2) a CAPITAL_SA
+                     due_diligence_required that is not a boolean is 400 at draft and 409 at sign-off, and a signed
+                     pack stating it decides over the deployment list both ways (source PACK in both traces).
   G. untouched     - the shared stack's probe deal (rating, capital, pricing, status, routing preview), its book reads
                      and the FX view, before and after the private runs: no private run leaked into the shared stack.
                      The unset deployment's byte-identity with the cut is proven by the full regression running
@@ -29,6 +39,7 @@ Sections:
 
 Needs: the shared stack (scripts/run-all.sh) and every jar built (mvn -DskipTests clean package).
 """
+import datetime
 import json
 import os
 import re
@@ -63,6 +74,14 @@ check = R.check
 call = H.call
 canon = H.canon
 
+# Round 2 (b-gov-1): the event a boot stamps when any helix.deployment.* key is SET.
+BOUND = "DEPLOYMENT_DEFAULTS_BOUND"
+ENV_KEY = {"HELIX_DEPLOYMENT_JURISDICTION": "helix.deployment.jurisdiction",
+           "HELIX_DEPLOYMENT_BASE_CURRENCY": "helix.deployment.base-currency",
+           "HELIX_DEPLOYMENT_CURRENCY_BY_JURISDICTION": "helix.deployment.currency-by-jurisdiction",
+           "HELIX_DEPLOYMENT_CURRENCY_BY_COUNTRY": "helix.deployment.currency-by-country",
+           "HELIX_DEPLOYMENT_CAPITAL_DUE_DILIGENCE_JURISDICTIONS": "helix.deployment.capital-due-diligence-jurisdictions"}
+
 # Keys that carry the read time, dropped before two reads are compared.
 TIME_KEYS = {"readAt", "asOf", "generatedAt", "computedAt", "capturedAt", "fetchedAt", "snapshotAt", "evaluatedAt"}
 
@@ -84,6 +103,20 @@ def must(st, b, label, status=200):
         print(f"  ERROR {label}: HTTP {st} {str(b)[:400]}", flush=True)
         raise SystemExit(1)
     return b
+
+
+def bound_events(base):
+    """(status, total, events) of this service's DEPLOYMENT_DEFAULTS_BOUND events (base = a service, not a gateway)."""
+    st, ev = call(base, "GET", f"/api/audit/by-type?eventType={BOUND}", actor=None)
+    if st != 200 or not isinstance(ev, dict):
+        return st, None, []
+    return st, ev.get("total"), ev.get("events") or []
+
+
+def bound_ok(events, want):
+    """Every event is the engine's, on Deployment/defaults, and its detail is exactly the SET keys with their values."""
+    return all(e.get("actorType") == "SYSTEM" and e.get("subjectType") == "Deployment"
+               and e.get("subjectId") == "defaults" and (e.get("detail") or {}) == want for e in events)
 
 
 # ---------------------------------------------------------------- bare jar boots
@@ -226,7 +259,8 @@ def section_a():
             text = f.read()
         check(f"{os.path.basename(path)}: the literal `{frag}` is gone", frag not in text)
         check(f"{os.path.basename(path)}: reads DeploymentDefaults / helix.deployment.",
-              "DeploymentDefaults" in text or "helix.deployment." in text or "FxService.base()" in text)
+              "DeploymentDefaults" in text or "helix.deployment." in text or "FxService.base()" in text
+              or "CapitalEngine.dueDiligenceRule(" in text)
     base_hits, shipped_defs = [], []
     for d, _, files in os.walk(ROOT):
         if "/target" in d or "/node_modules" in d or "/.git" in d:
@@ -249,6 +283,35 @@ def section_a():
     with open(os.path.join(ROOT, "helix-common/src/main/resources/META-INF/spring.factories")) as f:
         check("the post-processor is registered in helix-common spring.factories",
               "com.helix.common.deployment.DeploymentDefaultsEnvironmentPostProcessor" in f.read())
+
+    def src(path):
+        with open(os.path.join(ROOT, path)) as f:
+            return f.read()
+
+    # Round 2 (b-gov-1): the CAPITAL_SA pack decides; the deployment list is only the fallback.
+    rule = src("helix-common/src/main/java/com/helix/common/deployment/CapitalDueDiligenceRule.java")
+    check("CapitalDueDiligenceRule: the pack's due_diligence_required first, the deployment list only as the fallback",
+          'KEY = "due_diligence_required"' in rule and "Source.PACK" in rule
+          and "DeploymentDefaults.capitalDueDiligenceRequired(jurisdiction), Source.DEPLOYMENT_DEFAULT" in rule)
+    engine = src("risk-service/src/main/java/com/helix/risk/service/CapitalEngine.java")
+    check("CapitalEngine: both traces add dueDiligenceRuleSource / dueDiligenceRuleValue (putDueDiligenceRule twice)",
+          engine.count("putDueDiligenceRule(trace, dueDiligence);") == 2
+          and "CAPITAL_DUE_DILIGENCE_RULE_UNREADABLE" in engine)
+    cfg = src("config-service/src/main/java/com/helix/config/service/ConfigService.java")
+    check("ConfigService: CAPITAL_SA runs CapitalDueDiligenceRule.problems at draft (400) and at sign-off (409)",
+          "CapitalDueDiligenceRule.problems(payload)" in cfg
+          and "CapitalDueDiligenceRule.problems(pack.getPayload())" in cfg)
+    aud = src("helix-common/src/main/java/com/helix/common/deployment/DeploymentDefaultsAudit.java")
+    check("DeploymentDefaultsAudit stamps DEPLOYMENT_DEFAULTS_BOUND on Deployment/defaults, only when a key is SET",
+          '"DEPLOYMENT_DEFAULTS_BOUND"' in aud and '"Deployment"' in aud and '"defaults"' in aud
+          and "if (set.isEmpty()) return;" in aud)
+    # Round 2 (b-conc-1): one fx_store_base row is a database guarantee on both migration lines.
+    sq = src("limit-service/src/main/resources/db/migration/V2.410__u2b_fx_store_base.sql")
+    pg = src("limit-service/src/main/resources/db/migration-postgres/V2.410__u2b_fx_store_base.sql")
+    check("V2.410 (both lines): singleton integer default 1 not null under the unique index uq_fx_store_base_singleton",
+          "singleton integer default 1 not null" in sq.lower() and "create unique index uq_fx_store_base_singleton" in sq.lower()
+          and "singleton integer default 1 not null" in pg.lower()
+          and "uq_fx_store_base_singleton on fx_store_base (singleton nulls first)" in pg.lower())
 
 
 # ---------------------------------------------------------------- probe deal helpers
@@ -357,6 +420,10 @@ def section_b():
               t.get("dueDiligenceRequired") is required, str(t.get("dueDiligenceRequired")))
         check(f"RAROC case {jur}, dueDiligenceDone false: uplift {'above 0' if uplift else '0'}",
               ((t.get("dueDiligenceUplift") or 0) > 0) is uplift, str(t.get("dueDiligenceUplift")))
+        check(f"RAROC case {jur}: the trace names the rule's source DEPLOYMENT_DEFAULT with the shipped list IN-RBI"
+              " (round 2, b-gov-1: no shipped pack states due_diligence_required)",
+              t.get("dueDiligenceRuleSource") == "DEPLOYMENT_DEFAULT" and t.get("dueDiligenceRuleValue") == "IN-RBI",
+              f"{t.get('dueDiligenceRuleSource')} {t.get('dueDiligenceRuleValue')}")
         t2 = raroc_trace(GW, "/risk", jur, "INR", True)
         check(f"RAROC case {jur}, dueDiligenceDone true: uplift 0 (non-vacuity)",
               t2.get("dueDiligenceUplift") == 0, str(t2.get("dueDiligenceUplift")))
@@ -367,6 +434,9 @@ def section_b():
         check(f"{svc}: every key reads SHIPPED_DEFAULT with its shipped value",
               st == 200 and len(vals) == 5 and all(v["source"] == "SHIPPED_DEFAULT" and v["value"] == v["shipped"]
                                                     for v in vals), f"{st} {str(d)[:300]}")
+        st, ev = gw("GET", f"/{svc}/api/audit/by-type?eventType={BOUND}")
+        check(f"{svc}: an unset deployment stamps no {BOUND} (the shipped trail is unchanged)",
+              st == 200 and isinstance(ev, dict) and ev.get("total") == 0, f"{st} {str(ev)[:300]}")
     st, fb = gw("GET", "/limits/api/limits/eod/fx/base")
     check("/fx/base: the shared store is recorded INR, configured INR",
           st == 200 and fb.get("recordedBase") == "INR" and fb.get("configuredBase") == "INR"
@@ -436,6 +506,8 @@ def section_d():
         st, fb = call(b.base, "GET", "/api/limits/eod/fx/base", actor=None)
         check("/fx/base records AED / FIRST_BOOT", st == 200 and fb.get("recordedBase") == "AED"
               and fb.get("source") == "FIRST_BOOT" and fb.get("configuredBase") == "AED", f"{st} {fb}")
+        _, fsb = db_rows(d, "fx_store_base")
+        check("the FIRST_BOOT row is the one row, singleton 1", len(fsb) == 1 and fsb[0][4] == 1, str(fsb))
         st, dd = call(b.base, "GET", "/api/platform/deployment-defaults", actor=None)
         bc = next((v for v in (dd or {}).get("values", []) if v["key"] == "helix.deployment.base-currency"), {})
         check("deployment-defaults states base-currency AED, source SET", bc.get("value") == "AED"
@@ -461,6 +533,45 @@ def section_d():
         check("INR's first rate is approved by a second person (checker)", st == 200, f"{st} {str(a)[:300]}")
         st, r = call(b.base, "POST", "/api/limits/root", root, actor="credit.ops")
         check("once INR's rate is in force, the same root is created", st == 200, f"{st} {str(r)[:300]}")
+        r = r if isinstance(r, dict) else {}
+        # Round 2 (b-test-1): what was created. The root keeps the REQUEST currency (INR); its base amount is the
+        # sanctioned amount converted at the approved rate (1,000,000 x 0.044 = 44,000 AED); the tree view states the
+        # store's base (AED). LimitService's build-from-deal root (root.setCurrency(FxService.base())) is not reached
+        # here: it needs a decided deal, and the static FxService.BASE check is its guard (handoff, round 2).
+        check("the created root keeps the request currency INR, sanctioned 1,000,000",
+              r.get("currency") == "INR" and abs(float(r.get("sanctionedAmount") or 0) - 1_000_000) < 0.01,
+              f"{r.get('currency')} {r.get('sanctionedAmount')}")
+        check("the created root's base amount is 44,000 (1,000,000 x the approved 0.044)",
+              abs(float(r.get("baseAmount") or 0) - 44_000) < 0.01, str(r.get("baseAmount")))
+        st, tv = call(b.base, "GET", f"/api/limits/view?cif=DD-ROOT-{SFX}", actor=None)
+        tv = tv if isinstance(tv, dict) else {}
+        node = next((n for n in tv.get("nodes") or [] if n.get("reference") == r.get("reference")), {})
+        check("the tree view states base AED, total sanctioned base 44,000, the node INR with base 44,000",
+              st == 200 and tv.get("baseCurrency") == "AED" and abs(float(tv.get("totalSanctionedBase") or 0) - 44_000) < 0.01
+              and node.get("currency") == "INR" and abs(float(node.get("baseAmount") or 0) - 44_000) < 0.01,
+              f"{st} {tv.get('baseCurrency')} {tv.get('totalSanctionedBase')} {node}")
+        # Round 2 (b-corr-1): under a non-shipped base a blank currency is refused with its own sentence (nothing
+        # written), and a padded one is trimmed (' INR' converts at INR's 0.044, never refused as unrated).
+        u_before = db_rows(d, "utilisations")
+        st, u = call(b.base, "POST", "/api/limits/utilise",
+                     {"cif": f"DD-ROOT-{SFX}", "actions": [{"lineId": r.get("reference"), "action": "UTILISE",
+                                                             "amount": 100, "currency": ""}]},
+                     actor="product.processor")
+        check("a UTILISE with a blank currency on the AED store is 409 FX_CURRENCY_NOT_STATED, naming base AED",
+              st == 409 and "FX_CURRENCY_NOT_STATED" in json.dumps(u) and "AED" in json.dumps(u),
+              f"{st} {str(u)[:300]}")
+        check("the refused UTILISE wrote no utilisation row", canon(db_rows(d, "utilisations")) == canon(u_before))
+        st, v = call(b.base, "POST", f"/api/limits/validate?cif=DD-ROOT-{SFX}&line={r.get('reference')}"
+                     f"&amount=500000&currency={urllib.parse.quote(' INR')}", actor="product.processor")
+        avail = next((c for c in (v or {}).get("checks") or [] if c.get("name") == "line_available"), {}) \
+            if isinstance(v, dict) else {}
+        check("a validation with the padded currency ' INR' converts at 0.044 (500,000 INR needs 22,000 base)",
+              st == 200 and "need 22000" in str(avail.get("detail")), f"{st} {str(v)[:300]}")
+        # Round 2 (b-gov-1): a boot with a SET key stamps ONE DEPLOYMENT_DEFAULTS_BOUND naming exactly that key.
+        st, total, events = bound_events(b.base)
+        check(f"the AED boot stamped one {BOUND} naming only helix.deployment.base-currency=AED",
+              st == 200 and total == 1 and bound_ok(events, {"helix.deployment.base-currency": "AED"}),
+              f"{st} {total} {str(events)[:300]}")
         b.stop()
 
         before = {t: db_rows(d, t) for t in ("fx_rates", "fx_store_base", "limit_nodes")}
@@ -476,6 +587,10 @@ def section_d():
 
         b2 = Bare(LIMIT_JAR, d, aed, label="aed2")
         check("restarted with AED: boots healthy", b2.wait_up(), b2.log()[-600:])
+        st, total, events = bound_events(b2.base)
+        check(f"each boot stamps its own {BOUND}: two after the AED restart, the refused unset boot none",
+              st == 200 and total == 2 and bound_ok(events, {"helix.deployment.base-currency": "AED"}),
+              f"{st} {total} {str(events)[:300]}")
         b2.stop()
     finally:
         shutil.rmtree(d, ignore_errors=True)
@@ -496,9 +611,11 @@ def section_e():
         b = Bare(LIMIT_JAR, d, {}, label="backfill")
         check("an unset boot over the pre-V2.410 store comes up", b.wait_up(), b.log()[-600:])
         b.stop()
-        _, rec = db_rows(d, "fx_store_base")
-        check("the migration backfilled INR / PRE_EXISTING with no time",
-              len(rec) == 1 and rec[0][1] == "INR" and rec[0][2] == "PRE_EXISTING" and rec[0][3] is None, str(rec))
+        cols, rec = db_rows(d, "fx_store_base")
+        check("the migration backfilled INR / PRE_EXISTING with no time, singleton 1",
+              cols == ["id", "base_currency", "base_source", "recorded_at", "singleton"]
+              and len(rec) == 1 and rec[0][1] == "INR" and rec[0][2] == "PRE_EXISTING" and rec[0][3] is None
+              and rec[0][4] == 1, f"{cols} {rec}")
         check("the six seeded rates are byte-identical", canon(db_rows(d, "fx_rates")) == canon(seed_rates))
         a = Bare(LIMIT_JAR, d, {"HELIX_DEPLOYMENT_BASE_CURRENCY": "AED"}, label="aed-over-inr")
         nonzero, has_code, log = refused(a, "FX_BASE_MISMATCH")
@@ -509,12 +626,23 @@ def section_e():
         nonzero, has_code, log = refused(u, "FX_BASE_UNRECORDED")
         check("rows present and no record: refuses FX_BASE_UNRECORDED", nonzero and has_code, log[-600:])
         u.stop()
-        db_exec(d, "INSERT INTO fx_store_base (base_currency, base_source, recorded_at) VALUES ('INR', 'PRE_EXISTING', NULL)",
-                "INSERT INTO fx_store_base (base_currency, base_source, recorded_at) VALUES ('AED', 'FIRST_BOOT', NULL)")
+        db_exec(d, "INSERT INTO fx_store_base (base_currency, base_source, recorded_at) VALUES ('INR', 'PRE_EXISTING', NULL)")
+        # Round 2 (b-conc-1): a second row is refused by the database itself (singleton = 1 under a unique index) ...
+        try:
+            db_exec(d, "INSERT INTO fx_store_base (base_currency, base_source, recorded_at) VALUES ('AED', 'FIRST_BOOT', NULL)")
+            second_refused = False
+        except sqlite3.IntegrityError:
+            second_refused = True
+        check("a second fx_store_base row is refused by the unique index uq_fx_store_base_singleton", second_refused,
+              str(db_rows(d, "fx_store_base")))
+        # ... so the guard's own refusal is reached only through a row written AROUND the index (singleton = 2).
+        db_exec(d, "INSERT INTO fx_store_base (base_currency, base_source, recorded_at, singleton) "
+                   "VALUES ('AED', 'FIRST_BOOT', NULL, 2)")
         before = db_rows(d, "fx_store_base")
         m = Bare(LIMIT_JAR, d, {}, label="ambiguous")
         nonzero, has_code, log = refused(m, "FX_BASE_RECORD_AMBIGUOUS")
-        check("two records: refuses FX_BASE_RECORD_AMBIGUOUS", nonzero and has_code, log[-600:])
+        check("two records (one written around the index): the guard still refuses FX_BASE_RECORD_AMBIGUOUS",
+              nonzero and has_code, log[-600:])
         m.stop()
         check("the ambiguous refusal wrote nothing", canon(db_rows(d, "fx_store_base")) == canon(before))
     finally:
@@ -590,6 +718,12 @@ def section_f():
                   and vals.get("helix.deployment.jurisdiction", {}).get("source") == "SET"
                   and vals.get("helix.deployment.base-currency", {}).get("value") == "AED",
                   f"{st} {str(d)[:300]}")
+        # -- round 2 (b-gov-1): each service's boot put its SET keys on its own trail, once
+        want_bound = {ENV_KEY[k]: v for k, v in PRIVATE.items()}
+        for s in ["config"] + services:
+            st, total, events = bound_events(u(s))
+            check(f"private {s}: one {BOUND} at boot naming exactly the four SET keys with their values",
+                  st == 200 and total == 1 and bound_ok(events, want_bound), f"{st} {total} {str(events)[:300]}")
         st, fb = call(u("limit"), "GET", "/api/limits/eod/fx/base", actor=None)
         check("private limit: store recorded AED / FIRST_BOOT", fb.get("recordedBase") == "AED"
               and fb.get("source") == "FIRST_BOOT", str(fb))
@@ -677,6 +811,9 @@ def section_f():
             check(f"after the override (spread unconfirmed) {jur}: uplift {'applied' if jur == 'AE-CBUAE' else 'not applied'}",
                   ((t2.get("dueDiligenceUplift") or 0) > 0) is (jur == "AE-CBUAE")
                   and t2.get("method") == "PER_FACILITY_AGGREGATE", f"{t2.get('dueDiligenceUplift')} {t2.get('method')}")
+            check(f"capital {jur}: no pack states the rule, so the trace names DEPLOYMENT_DEFAULT with the set list AE-CBUAE",
+                  t2.get("dueDiligenceRuleSource") == "DEPLOYMENT_DEFAULT" and t2.get("dueDiligenceRuleValue") == "AE-CBUAE",
+                  f"{t2.get('dueDiligenceRuleSource')} {t2.get('dueDiligenceRuleValue')}")
             st, pr2 = call(u("risk"), "POST", f"/api/risk/{ref}/pricing", actor="rm.user")
             pr2 = must(st, pr2, f"pricing {jur}")
             prwa = sorted(round(x.get("rwa", -1), 2) for x in ((pr2.get("detail") or {}).get("perFacility") or []))
@@ -699,10 +836,88 @@ def section_f():
               single and all(qs.get("jurisdiction") == ["AE-CBUAE"] for qs in single), str(conc))
         check("copilot's concentration answer asked for concentration/multi?jurisdiction=AE-CBUAE",
               multi and all(qs.get("jurisdiction") == ["AE-CBUAE"] for qs in multi), str(conc))
+        section_f_pack(stack, deals)
     finally:
         stack.stop()
         crm.stop()
         port_stub.stop()
+
+
+def section_f_pack(stack, deals):
+    """Round 2 (b-gov-1): the regime decides. A CAPITAL_SA pack's optional due_diligence_required is refused at draft
+    (400) and sign-off (409) unless it is a boolean; once a dual-signed pack in force states it, risk reads it (PACK) over
+    the deployment list, both ways: IN-RBI (not in the private list AE-CBUAE) required by its pack, AE-CBUAE (in the
+    list) not required by its pack."""
+    print("\n-- F (round 2). The CAPITAL_SA pack states due_diligence_required: the pack decides --", flush=True)
+    u = stack.url
+    today = datetime.date.today().isoformat()
+
+    def active_cap(jur):
+        st, p = call(u("config"), "GET", f"/api/rulepacks?jurisdiction={jur}&type=CAPITAL_SA", actor=None)
+        return p if st == 200 and isinstance(p, dict) else {}
+
+    def history_ids(jur):
+        st, h = call(u("config"), "GET", f"/api/rulepacks/history?jurisdiction={jur}&type=CAPITAL_SA", actor=None)
+        return sorted(p.get("id") for p in h) if st == 200 and isinstance(h, list) else None
+
+    def draft_cap(jur, value, label):
+        base = active_cap(jur)
+        payload = json.loads(json.dumps(base.get("payload") or {}))
+        payload["due_diligence_required"] = value
+        st, b = call(u("config"), "POST", "/api/rulepacks",
+                     {"jurisdiction": jur, "type": "CAPITAL_SA", "code": base.get("code"), "payload": payload,
+                      "effectiveFrom": today, "rationale": f"e2e_deployment_defaults: {label}"}, actor="config.admin")
+        return base, st, b
+
+    def sign_cap(pack):
+        st, b = call(u("config"), "POST", f"/api/rulepacks/{pack['id']}/signoff?control=policy", actor="policy.betty")
+        if st != 200:
+            return st, b
+        return call(u("config"), "POST", f"/api/rulepacks/{pack['id']}/signoff?control=model-risk",
+                    actor="modelrisk.carol")
+
+    def capital_trace(ref):
+        st, cap = call(u("risk"), "POST", f"/api/risk/{ref}/capital", actor="credit.ops")
+        return st, (cap.get("trace") or {}) if isinstance(cap, dict) else {}
+
+    ids = history_ids("IN-RBI")
+    base, st, b = draft_cap("IN-RBI", "yes", "a non-boolean due_diligence_required")
+    check("a CAPITAL_SA draft whose due_diligence_required is 'yes' is 400, naming the key; nothing drafted",
+          st == 400 and "due_diligence_required" in json.dumps(b) and history_ids("IN-RBI") == ids,
+          f"{st} {str(b)[:300]}")
+    base, st, probe = draft_cap("IN-RBI", True, "sign-off probe")
+    probe = must(st, probe, "CAPITAL_SA sign-off probe draft")
+    bad = json.loads(json.dumps(probe.get("payload") or {}))
+    bad["due_diligence_required"] = "yes"
+    with sqlite3.connect(os.path.join(stack.data_dir, "config.db"), timeout=30) as db:
+        # Test-only: a stored draft the draft gate would never have let in, to prove the sign-off re-runs the check.
+        db.execute("UPDATE rule_packs SET payload = ? WHERE id = ?", (json.dumps(bad), probe["id"]))
+    st, b = sign_cap(probe)
+    check("a draft whose stored due_diligence_required was made 'yes' is refused at sign-off (409), nothing activated",
+          st == 409 and "due_diligence_required" in json.dumps(b) and active_cap("IN-RBI").get("id") == base.get("id"),
+          f"{st} {str(b)[:300]}")
+
+    for jur, value in (("IN-RBI", True), ("AE-CBUAE", False)):
+        base, st, d = draft_cap(jur, value, f"the regime states due diligence {'required' if value else 'not required'}")
+        d = must(st, d, f"CAPITAL_SA {jur} draft")
+        st, b = sign_cap(d)
+        check(f"CAPITAL_SA {jur} stating due_diligence_required {value} activates on the dual sign-off",
+              st == 200 and isinstance(b, dict) and b.get("active") and active_cap(jur).get("id") == d.get("id"),
+              f"{st} {str(b)[:300]}")
+        st, t = capital_trace(deals[jur])
+        check(f"capital {jur} (spread unconfirmed): the pack decides — source PACK, value {value}, required {value}"
+              f" (the private deployment list says {jur == 'AE-CBUAE'})",
+              st == 200 and t.get("dueDiligenceRuleSource") == "PACK" and t.get("dueDiligenceRuleValue") is value
+              and t.get("dueDiligenceRequired") is value,
+              f"{st} {t.get('dueDiligenceRuleSource')} {t.get('dueDiligenceRuleValue')} {t.get('dueDiligenceRequired')}")
+        check(f"capital {jur}: uplift {'applied' if value else '0'} under the pack's rule",
+              ((t.get("dueDiligenceUplift") or 0) > 0) is value, str(t.get("dueDiligenceUplift")))
+        rt = raroc_trace(u("risk"), "", jur, "AED", False)
+        check(f"private RAROC case {jur} under the pack: capitalTrace source PACK, required {value}, uplift"
+              f" {'applied' if value else '0'}",
+              rt.get("dueDiligenceRuleSource") == "PACK" and rt.get("dueDiligenceRuleValue") is value
+              and rt.get("dueDiligenceRequired") is value and ((rt.get("dueDiligenceUplift") or 0) > 0) is value,
+              f"{rt.get('dueDiligenceRuleSource')} {rt.get('dueDiligenceRequired')} {rt.get('dueDiligenceUplift')}")
 
 
 # ---------------------------------------------------------------- G. byte-identical
@@ -736,6 +951,11 @@ def main():
     ref, _ = new_deal(lambda m, p, body, actor: gw(m, p, body, actor=actor), "IN-RBI", "IN", "INR", "shared")
     st, cap = gw("POST", f"/risk/api/risk/{ref}/capital", actor="credit.ops")
     must(st, cap, "shared capital")
+    t0c = cap.get("trace") or {}
+    check("the shared probe deal's capital trace names the rule's source DEPLOYMENT_DEFAULT (IN-RBI), required true",
+          t0c.get("dueDiligenceRuleSource") == "DEPLOYMENT_DEFAULT" and t0c.get("dueDiligenceRuleValue") == "IN-RBI"
+          and t0c.get("dueDiligenceRequired") is True,
+          f"{t0c.get('dueDiligenceRuleSource')} {t0c.get('dueDiligenceRuleValue')} {t0c.get('dueDiligenceRequired')}")
     st, pr = gw("POST", f"/risk/api/risk/{ref}/pricing", actor="rm.user")
     must(st, pr, "shared pricing")
     before = shared_snapshot(ref)

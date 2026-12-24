@@ -136,3 +136,173 @@ A two-lens review (backend and tests) ran, and each lens had an adversarial veri
 > | FX store base record / check at boot (U2 lane b; `fx_store_base`) | limit `FxStoreBaseGuard` | the table lock `fx-table` (`all`), first statement of the guard's transaction: two instances booting an empty store record one FIRST_BOOT base, the second checks its own against it; a second row refuses `FX_BASE_RECORD_AMBIGUOUS` |
 
 **`requireGlobal`**: none (lane b adds no master).
+
+## 10. Round 2 — integration review (U2)
+
+The integration review of this lane (nine findings, one medium) was fixed in the `u2fx-b` worktree, uncommitted, under
+the owner's decisions. Line numbers are in the round-2 tree.
+
+### Per finding
+
+- **b-gov-1 (medium): the due-diligence rule belongs to the regime's pack.** The deployment list stays the SHIPPED
+  fallback, and the pack decides when it states the rule.
+  - `helix-common/.../deployment/CapitalDueDiligenceRule.java` (new): `KEY` `due_diligence_required`, `problems`
+    (:61), `resolve` (:76), `Source` PACK / DEPLOYMENT_DEFAULT, trace keys `dueDiligenceRuleSource` /
+    `dueDiligenceRuleValue`.
+  - `config-service/.../ConfigService.java:290` runs `problems` at draft (400) and `:742` at sign-off (409, in
+    `signoffRefusals`, beside the Islamic capital schema).
+  - `risk-service/.../CapitalEngine.java:41` `dueDiligenceRule(capPack, jurisdiction)` is the one reader. A pack in force
+    stating a non-boolean is 409 `CAPITAL_DUE_DILIGENCE_RULE_UNREADABLE`, never guessed. `compute` / `computeAggregate`
+    take the resolution, and `putDueDiligenceRule` (:319) ADDS the two keys to both traces (:107, :296). No existing
+    key changes, and `dueDiligenceRequired` still states the effective rule.
+  - Callers: `RiskService.java:1052` (single + aggregate), `:1174` (per-facility pricing) and
+    `RarocCaseService.java:263`. A RAROC case's `capitalTrace` is the engine's trace, so it carries the keys too.
+  - `DeploymentDefaults.java:111` now says the list is the fallback; `:119` adds `capitalDueDiligenceJurisdictionsText()`
+    (the trace value under DEPLOYMENT_DEFAULT).
+  - `helix-common/.../deployment/DeploymentDefaultsAudit.java` (new): a CommandLineRunner (lowest precedence, after
+    `StartupSerialiser`). When any key is SET, it stamps ONE `audit.engine("DEPLOYMENT_DEFAULTS_BOUND", "Deployment",
+    "defaults", …)` per boot of each service, whose detail names every SET key and value. With nothing set it writes
+    nothing. A failed write fails the boot.
+  - Documented in `docs/DEPLOYMENT-DEFAULTS.md`: the table row and the new section "The due-diligence rule: the regime's
+    pack first, the deployment list as fallback" (the trail event is under "Every service of one deployment carries
+    the same values").
+  - Suite `scripts/e2e_deployment_defaults.py` (all of its round-2 additions are listed under "Suite" below).
+- **b-ops-1: docs only.** `docs/DEPLOYMENT-DEFAULTS.md` "Pre-flight, before the first traffic":
+  - compare `GET /<svc>/api/platform/deployment-defaults` across the nine services and every instance;
+  - check `GET /limits/api/limits/eod/fx/base` (`recordedBase` = `configuredBase` = the intended base);
+  - check the reporting currency separately (Q2).
+  - No compose change. The HA-DR §8 row is proposed below.
+- **b-conc-1: one row by a database guarantee.** V2.410 is amended on BOTH lines; it is not applied anywhere yet.
+  - `limit-service/src/main/resources/db/migration/V2.410__u2b_fx_store_base.sql:11-12`: `singleton integer default
+    1 not null` plus `CREATE UNIQUE INDEX uq_fx_store_base_singleton on fx_store_base (singleton)`, before the backfill.
+  - `db/migration-postgres/V2.410__u2b_fx_store_base.sql:15,18`: the same column, with the index column `NULLS FIRST`.
+  - The column is `integer` on both lines rather than the review's `bigint`, to match the mapped Java `int`, as
+    `cbs_deliveries.attempts` already does.
+  - `FxStoreBase.java:48` maps it (always 1). The guard and its `KeyedLock` are kept, and so is
+    `FX_BASE_RECORD_AMBIGUOUS` for a store found with two rows.
+  - Documented in the FX section of `DEPLOYMENT-DEFAULTS.md`.
+- **b-corr-1: blank and padded currencies.** `limit-service/.../FxService.java:199-216`. Only under a non-shipped
+  base, a blank currency is refused 409 `FX_CURRENCY_NOT_STATED` (one sentence, naming the base, nothing written), and a
+  currency is trimmed before the lookup (`strip().toUpperCase(Locale.ROOT)`). The shipped INR branch is byte-identical.
+  Documented in the FX section, with two section D cases.
+- **b-ops-2: the Kubernetes service-link hazard, docs only.** `DEPLOYMENT-DEFAULTS.md` "Validation at boot": do not
+  name a Service `helix-deployment-*`, or set `enableServiceLinks: false`. There is no code exclusion, for the
+  verifier's reason that it would let a real misspelling with that suffix through.
+- **b-test-1: section D asserts what was created**, as the verifier corrected it:
+  - the root keeps the REQUEST currency INR, with sanctioned 1,000,000 and `baseAmount` 44,000;
+  - `GET /api/limits/view?cif=DD-ROOT-<sfx>` states `baseCurrency` AED, `totalSanctionedBase` 44,000, and the node INR
+    with base 44,000.
+  - The build-from-deal root (`LimitService` `root.setCurrency(FxService.base())`) is NOT exercised under a non-shipped
+    base. It is guarded only by section A's static check that `FxService.BASE` is gone (follow-up below).
+- **b-test-2: skipped.** The verifier REFUTED it: every refusal is in the post-processor, and each "refuses" check is
+  paired with a log check.
+- **b-doc-1:** `DEPLOYMENT-DEFAULTS.md` "Every service of one deployment carries the same values" now says:
+  - each service's `environment:` in `docker-compose.yml` (nine places; there is no shared block), each ECS task
+    definition and every instance;
+  - an unset value is passed through with no value, never `${…:-}` (which refuses as blank);
+  - it points to the pre-flight.
+  - If the integrator adds an `x-deployment-defaults` anchor, that paragraph should name it.
+- **b-doc-2:** `portfolio-service/.../client/RarocSourceClient.java:354-356` now reads "The base is limit-service's
+  `FxService.base()` (`helix.deployment.base-currency`, INR as shipped, fixed per store)".
+
+### Suite (`scripts/e2e_deployment_defaults.py`)
+
+- **A, static:**
+  - the rule, engine, config gates, audit runner and both V2.410 lines (:293-314);
+  - the reads-holder check also accepts `CapitalEngine.dueDiligenceRule(`.
+- **B, shipped stack:**
+  - the RAROC trace states DEPLOYMENT_DEFAULT / `IN-RBI` (:423);
+  - each of the nine services has no `DEPLOYMENT_DEFAULTS_BOUND` (:438).
+- **D, the AED limit store:**
+  - the FIRST_BOOT row is the one row with singleton 1 (:510);
+  - the root, base amount and tree view (:541-552);
+  - a blank-currency UTILISE is 409 `FX_CURRENCY_NOT_STATED` naming AED, with no utilisation row (:560-563);
+  - a validate with `' INR'` converts at 0.044 (:568);
+  - one bound event naming only `base-currency=AED` after the first boot, and two after the AED restart (:572, :591).
+- **E, the backfill and the guard:**
+  - the backfilled row's columns include `singleton` = 1 (:615);
+  - a second row is refused by the unique index (`sqlite3.IntegrityError`, :636);
+  - the guard's `FX_BASE_RECORD_AMBIGUOUS` is reached through a row planted with singleton 2 (:644).
+- **F, the private stack with every key set:**
+  - every service states one bound event naming exactly the four SET keys (:725);
+  - capital names DEPLOYMENT_DEFAULT / `AE-CBUAE` (:814);
+  - `section_f_pack` (:846) covers the pack itself:
+    - a draft stating `'yes'` is 400, and nothing is drafted;
+    - a stored draft planted `'yes'` is 409 at sign-off, and nothing is activated;
+    - dual-signed packs stating `true` on IN-RBI (off the private list) and `false` on AE-CBUAE (on it) decide both
+      ways. The capital and RAROC traces read PACK, and the uplift is applied or 0.
+- **G0, the shared probe deal:** its capital trace states DEPLOYMENT_DEFAULT / `IN-RBI`, required (:955).
+- `scripts/run_regression.py:280`: the description mentions the round-2 coverage. The timeout is unchanged.
+
+### Open questions: the defaults applied
+
+All three use the review's recommended default, which is conservative and needs no new feature. No code changed for
+any of them.
+
+- **Q1:** the INR 1.0 fallback is kept, byte-identical. Follow-ups: a WARN line when the INR fallback is hit, and a
+  separate change that refuses it under INR, with its own regression.
+- **Q2:** the reporting currency stays independent. The pre-flight lists it as its own check.
+- **Q3:** there is no boot-time jurisdiction check, so boots stay network-free. Follow-up: a read-only warning check.
+
+### Proposed text for the integrator
+
+**CLAUDE.md**: the §9 bullet, with two changes.
+
+1. Replace the five-keys sentence's tail so that it reads:
+
+   > … `capital-due-diligence-jurisdictions` (the FALLBACK only: a CAPITAL_SA pack in force stating the optional
+   > boolean `due_diligence_required` decides, validated at draft 400 / sign-off 409, read by
+   > `CapitalEngine.dueDiligenceRule`; the capital trace and a RAROC case's `capitalTrace` add
+   > `dueDiligenceRuleSource` PACK / DEPLOYMENT_DEFAULT and `dueDiligenceRuleValue`; a non-boolean in force is 409
+   > `CAPITAL_DUE_DILIGENCE_RULE_UNREADABLE`) …
+
+2. After "Every service of a deployment carries the same values (`GET /<svc>/api/platform/deployment-defaults`)", add:
+
+   > ; when any key is SET, each boot of each service stamps ONE `DEPLOYMENT_DEFAULTS_BOUND` (engine, subject
+   > `Deployment/defaults`) naming every SET key and value — nothing is written when none is set. `fx_store_base` holds
+   > one row by its `singleton` unique index too; under a non-shipped base a blank currency is 409
+   > `FX_CURRENCY_NOT_STATED`, and a padded one is trimmed.
+
+Keep the review's note that the planned `helix.deployment.profile` / `HELIX_DEPLOYMENT_PROFILE` (P0-2c) must be added
+to `DeploymentDefaults` before any launcher exports it. Otherwise every service refuses `DEPLOYMENT_DEFAULT_UNKNOWN`.
+
+**`docs/DEPLOYMENT-HA-DR.md`**:
+
+- **§4:** the §9 row, with its last clause amended:
+
+  > … the second checks its own against it; the `singleton` unique index refuses a second row at the insert, and a
+  > store found with two rows refuses `FX_BASE_RECORD_AMBIGUOUS` |
+
+- **§8:** one row (the owner decision; the verifier noted that §8 lists mutable state, so word it as boot state):
+
+  > | `DeploymentDefaults` (helix-common `deployment/`) | per-JVM boot state, bound once by the environment post-processor and immutable after | no cache, no invalidation: every instance of every service must carry identical `HELIX_DEPLOYMENT_*` values; checked by the pre-flight read of `GET /<svc>/api/platform/deployment-defaults` on each instance (`docs/DEPLOYMENT-DEFAULTS.md`) |
+
+### Compiled and checked here (no stack started, no suite run)
+
+- `cd /home/user/CPS-LOS-u2fx-b && nice -n 10 timeout 1800 flock …/mvn.lock mvn -B -q -o -Dmaven.compiler.release=21
+  -DskipTests -pl helix-common,config-service,risk-service,limit-service,portfolio-service -am clean package`: PASS
+  (rc 0). The new `DeploymentDefaultsAudit` and `CapitalDueDiligenceRule` were confirmed by javap inside the embedded
+  helix-common of the limit, risk, config and portfolio jars.
+- `python3 scripts/check_migration_parity.py`: PASS (limit: sqlite tip V2.410, postgres baseline V2.85).
+- `python3 scripts/check_http_client_timeouts.py`: PASS.
+- `python3 scripts/gen_http_client_inventory.py --check`: PASS (up to date).
+- `python3 -m py_compile scripts/e2e_deployment_defaults.py scripts/run_regression.py`: PASS.
+
+### For the integrator
+
+- `mvn -DskipTests clean package`: helix-common changed, with two new classes.
+- **A fresh `HELIX_DATA_DIR`** for every stack that applied the round-1 V2.410. Its checksum changed, and
+  `validate-on-migrate` refuses an old store.
+- **Run:**
+  - `e2e_deployment_defaults`;
+  - `e2e_fx_persistence`, `e2e_postgres_profile` (the PostgreSQL twin of V2.410) and `e2e_limit_ledger_partition`;
+  - the capital and RAROC suites (`e2e_raroc_standalone`, `e2e_capital_facilities`, `e2e_islamic_capital`): the traces
+    gain two keys;
+  - the full regression.
+- **Follow-ups (not done):**
+  - labels for `dueDiligenceRuleSource` / `dueDiligenceRuleValue` in `frontend/src/pages/engine-trace.tsx` KEYS. They
+    render today through `humanizeKey` / `ValueView`;
+  - a section F case building a limit tree from an AED deal;
+  - the Q1 WARN line and later refusal;
+  - the Q3 read-only check;
+  - the `x-deployment-defaults` compose anchor (pass-through form).

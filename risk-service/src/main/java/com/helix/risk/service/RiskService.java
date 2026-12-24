@@ -1047,7 +1047,10 @@ public class RiskService {
         RulePackDto capPack = config.activePack(in.jurisdiction(), "CAPITAL_SA");
         RulePackDto ecraPack = config.activePack(in.jurisdiction(), "ECRA_MAPPING");
 
-        boolean ddRequired = com.helix.common.deployment.DeploymentDefaults.capitalDueDiligenceRequired(in.jurisdiction());
+        // U2 lane b (b-gov-1): the CAPITAL_SA pack in force decides when it states due_diligence_required, else the
+        // deployment list (shipped IN-RBI); the trace names the source.
+        com.helix.common.deployment.CapitalDueDiligenceRule.Resolution ddRule =
+                CapitalEngine.dueDiligenceRule(capPack, in.jurisdiction());
         boolean ddDone = in.spreadConfirmed();   // DD evidence captured in-platform (proxy)
 
         // Multi-facility deals (2+ proposed facilities) capitalise PER FACILITY and aggregate — each
@@ -1056,8 +1059,8 @@ public class RiskService {
         // to the historical figure so existing seeds and e2e never move.
         List<CreditInputsDto.FacilityInput> facs = in.facilities();
         CapitalResult result = (facs != null && facs.size() >= 2)
-                ? capitalEngine.computeAggregate(in, rating.getFinalGrade(), ddRequired, ddDone, capPack, ecraPack)
-                : capitalEngine.compute(in, rating.getFinalGrade(), rating.getEad(), ddRequired, ddDone, capPack, ecraPack);
+                ? capitalEngine.computeAggregate(in, rating.getFinalGrade(), ddRule, ddDone, capPack, ecraPack)
+                : capitalEngine.compute(in, rating.getFinalGrade(), rating.getEad(), ddRule, ddDone, capPack, ecraPack);
         if (islamicCapital != null) islamicCapital.apply(reference, in, capPack, result);   // Theme T5
         CapitalResult saved = capitalResults.save(result);
 
@@ -1168,7 +1171,7 @@ public class RiskService {
         }
         RulePackDto capPack = config.activePack(in.jurisdiction(), "CAPITAL_SA");
         RulePackDto ecraPack = config.activePack(in.jurisdiction(), "ECRA_MAPPING");
-        boolean ddRequired = com.helix.common.deployment.DeploymentDefaults.capitalDueDiligenceRequired(in.jurisdiction());
+        boolean ddRequired = CapitalEngine.dueDiligenceRule(capPack, in.jurisdiction()).required();
         boolean ddDone = in.spreadConfirmed();
         List<CapitalEngine.FacilityCapital> caps =
                 capitalEngine.perFacilityBreakdown(in, rating.getFinalGrade(), ddRequired, ddDone, capPack, ecraPack);
