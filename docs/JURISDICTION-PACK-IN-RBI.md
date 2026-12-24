@@ -28,8 +28,10 @@ except the unsigned `rbi_doa_matrix_v2`, which is 2 — and `scope`).
   `seeded`, `status`, `proposed`, `source`, `reason`). A leaf is a scalar, or a list of scalars taken as one value.
 - **`PACK`** — every other code, at pack level: BANK_SUPPLIED for the bank's own models, authorities, prices and
   processes (RATING_PD_MAP, SCORECARD, LGD_MAP, GROUP_GRADE, DOA_MATRIX ×2, PRICING, WORKFLOW_DEFINITION ×2,
-  ASSESSMENT_METHOD, AUTO_DECISION_POLICY); NOT_STATED for NPA_STAGING, whose cuts are reviewed on the PROVISIONING
-  keys they mirror.
+  ASSESSMENT_METHOD, AUTO_DECISION_POLICY); NOT_STATED for NPA_STAGING: its DPD and SMA cuts (and the restructure
+  hold and classification floor) mirror the PROVISIONING keys in `FLAT_PROVISIONING_KEYS` and are reviewed there;
+  `irac.lossMinDpd`, `irac.lossGrades`, `eclStaging.stage2Grades`, `stage3Grades` and `lifetimePdHorizonYears`, and
+  `restructure.stageFloor` and `daysPerMonth` have no PROVISIONING twin and are not reviewed.
 
 **The status vocabulary is closed.**
 
@@ -63,19 +65,25 @@ PROVISIONING: moving a cut is an NPA_STAGING act with its Staging Impact Preview
 | PV-16 | `crilc_exposure_threshold` | ₹5 crore | SOURCED_CONFIRMED | the same, ¶8.5 (₹5 crore and above) |
 | PV-13 – PV-15 | SMA-0 / 1 / 2 cuts | 30 / 60 / 90 days | SOURCED_CONFIRMED, **held for NPA_STAGING** | the same, ¶8.1 |
 
-The circular's base for the large-exposure limits is the **eligible capital base** (Tier 1 capital as per the last
-audited balance sheet). The pack reads its limits against its BANK_SUPPLIED `capital_base`, so a bank that takes the
-revision states its eligible capital base there. The Board's additional 5 percent in exceptional cases is not
-expressed by the pack.
+The circular's base for the large-exposure limits is the **eligible capital base**, as the circular's paragraph 5.3
+defines it (Tier 1 capital as per the last audited balance sheet; paragraph 5.3 is not among the recorded quotes, and
+`--verify-sources` checks its defining sentence on the same page). The pack reads its limits against its
+BANK_SUPPLIED `capital_base`, which the seeder's own javadoc describes as the bank's capital funds. **The 0.20
+revision is correct only when `capital_base` holds the eligible capital base** (Tier 1, not Tier 1 plus Tier 2), and
+the same figure is read by every limit the pack states against it. The circular's figures are ceilings ("must not be
+higher than"), not required settings. The Board's additional 5 percent in exceptional cases is not expressed by the
+pack.
 
 ### What is NOT_STATED
 
 - Retrieved, but conditional (the pack holds one value where the source states several): the standard-asset rate
   (by sector), the sub-standard rate (an unsecured addition), the single doubtful rate (by age band), the NPA cut
-  (whether the engine's comparison reads "more than 90 days"), the UBO threshold (by entity type, KYC Master
-  Direction) and the re-KYC intervals (by customer risk category, not CDD tier).
+  (whether the engine's comparison reads "more than 90 days"), the doubtful classification and the two doubtful
+  age-band cuts (PV-10, PV-21, PV-22: the IRAC Master Circular states them as a period in a category, ¶4.1.2 and
+  ¶5.3.2, where the pack holds a DPD count), the UBO threshold (by entity type, KYC Master Direction) and the re-KYC
+  intervals (by customer risk category, not CDD tier).
 - Not retrieved in this review: CAPITAL_SA and ECRA_MAPPING (cut, Tier 3), the sector / geography / unsecured caps,
-  the SICR keys, the remaining DPD cuts, the restructure keys and the drawing-power margins.
+  the SICR keys, the restructure keys and the drawing-power margins.
 
 Counts per status are in the lane's handoff, `docs/handoff/u2-lane-d.md` §1.
 
@@ -99,6 +107,13 @@ neither). The gate is the two signers: nothing drafted here applies until both h
 
 1. Apply `config/jurisdiction-packs/IN-RBI/identity-domains/manifest.json`: a maker run, then a *different*
    `master-checker`, alternating until `--check` exits 0 (each later record waits on the approval of the one before).
+   **Every payload in the shipped manifest is `illustrative: true`, so `--stage production` refuses all of it**
+   (`e2e_pan_ckyc_domains` asserts the refusal names every master step): the shipped file as-is is for `uat` or
+   evaluation only. For production the bank copies the manifest into its client overlay
+   (`client/<name>/overlay/manifest.json`), replaces the stub providers with its licensed provider (`approved`,
+   licence, coverage, host), confirms the identifier shapes and the fact paths with that provider's contract, sets
+   `illustrative: false` on each payload, and then applies it under `--stage production`. Nothing in the shipped
+   manifest is approved or active.
 2. Enter the licensed provider: an `EXTERNAL_DATA_PROVIDER` record with `approved: true`, its licence reference,
    coverage and exact host, approved by a second person; put the host on the DATA egress channel; point the routing
    record at it.
