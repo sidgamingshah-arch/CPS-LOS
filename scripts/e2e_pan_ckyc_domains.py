@@ -150,8 +150,10 @@ def payload_of(typ, key):
 
 
 def pending():
-    return H.canon(sorted((r.get("masterType"), r.get("recordKey"), r.get("id"))
-                          for r in masters("/queue/pending") or []))
+    q = masters("/queue/pending")
+    if not isinstance(q, list):
+        raise RuntimeError("the pending queue could not be read")
+    return H.canon(sorted((r.get("masterType"), r.get("recordKey"), r.get("id")) for r in q))
 
 
 def run_tool(*args, receipt=None, manifest=MANIFEST):
@@ -202,6 +204,9 @@ def run(stack, stub, m, doms):
     state = {}
     try:
         D3.seed_actor(Ctx.cfg, "ai.domains.agent", "Domains agent (regression)", ["AI_AGENT", "CREDIT_ADMIN"])
+        ar = masters("/ACTOR_ROLE/ai.domains.agent") or {}
+        check("the AI_AGENT holder is an ACTIVE ACTOR_ROLE record (so its refusals are the autonomy rule)",
+              ar.get("status") == "ACTIVE" and "AI_AGENT" in (ar.get("payload") or {}).get("roles", []), str(ar)[:200])
         cp_in = D3.make_cp(stack, "Pan Ckyc India Steel Pvt Ltd")
         cp_ae = make_ae_cp("Pan Ckyc Gulf Alloys LLC")
         before = snapshot([cp_in, cp_ae])
@@ -231,7 +236,8 @@ def run(stack, stub, m, doms):
 
         print("\n-- the apply: maker and a different checker, alternating --")
         rc, out = run_tool("--role", "maker", "--actor", "ai.domains.agent", receipt=rec)
-        check("an AI_AGENT actor is refused before any write", rc != 0 and pending() == q0, out[-200:])
+        check("an AI_AGENT actor is refused as an AI_AGENT principal before any write",
+              rc != 0 and "is a AI_AGENT principal" in out and pending() == q0, out[-200:])
         rc, out = run_tool("--role", "maker", "--actor", "config.admin", receipt=rec)
         check("maker run 1 submits the two domains and waits on their approval",
               rc == 0 and pending() != q0 and payload_of("EXTERNAL_DATA_DOMAIN", "PAN_VERIFY") is None, out[-300:])
@@ -287,15 +293,25 @@ def run(stack, stub, m, doms):
         check("the IN-RBI party's panel lists both domains NOT_STATED (never empty-clean)",
               all(hub.domain_of(pin, d).get("state") == "NOT_STATED" for d in DOMAINS),
               json.dumps([hub.domain_of(pin, d) for d in DOMAINS])[:400])
-        check("the AE-CBUAE party's panel lists neither",
-              not ({d.get("domain") for d in pae.get("domains") or []} & set(DOMAINS)),
+        check("the AE-CBUAE party's panel lists neither (and it is a real panel: it lists the D3 domains)",
+              "MCA" in {d.get("domain") for d in pae.get("domains") or []}
+              and not ({d.get("domain") for d in pae.get("domains") or []} & set(DOMAINS)),
               str([d.get("domain") for d in pae.get("domains") or []]))
 
         print("\n-- Tier 2(a): the positive landing case (a suite-only provider) --")
-        hub.put_provider(SUITE_PROV, "PAN_VERIFY", "pana", coverage="PAN holders (test)")
         state["provider"] = True
-        hub.route("PAN_VERIFY", [SUITE_PROV])
+        hub.put_provider(SUITE_PROV, "PAN_VERIFY", "pana", coverage="PAN holders (test)", approved=False)
         state["routing"] = True
+        hub.route("PAN_VERIFY", [SUITE_PROV])
+        s, b = hub.fetch(cp_in["id"], "PAN_VERIFY")
+        check("counterfactual: an UNAPPROVED provider that points at the stub is 409 NOT_APPROVED and the stub "
+              "receives nothing", s == 409 and "EXTERNAL_DATA_PROVIDER_NOT_APPROVED" in msg(b) and not stub.hits("pana"),
+              f"{s} {msg(b)[:200]}")
+        hub.put_provider(SUITE_PROV, "PAN_VERIFY", "pana", coverage="PAN holders (test)")
+        s, b = hub.fetch(cp_ae["id"], "PAN_VERIFY")
+        check("counterfactual: with an APPROVED, reachable provider the AE-CBUAE party is still 409 OUT_OF_SCOPE and "
+              "the stub receives nothing", s == 409 and "OUT_OF_SCOPE" in msg(b) and not stub.hits("pana"),
+              f"{s} {msg(b)[:200]}")
         s, b = hub.fetch(cp_in["id"], "PAN_VERIFY")
         r1 = (b or {}).get("record") or {}
         summ = r1.get("summary") or {}
@@ -323,12 +339,18 @@ def run(stack, stub, m, doms):
               json.dumps({k: r2.get(k) for k in ("subjectSource", "subjectMasked", "subjectIdentifierType")}))
         check("...and so does its call-log row (REQUEST, masked)",
               call2.get("subjectSource") == "REQUEST" and call2.get("subjectMasked") == masked, json.dumps(call2)[:300])
-        reads = [json.dumps(b), json.dumps(hub.calls(counterpartyRef=cp_in["reference"])), json.dumps(hub.panel(cp_in["id"])),
-                 json.dumps(H.call(Ctx.cp, "GET", f"{XD}/records/{r2.get('id')}")[1]),
-                 json.dumps(H.call(Ctx.cp, "GET", f"/api/audit/subject?type=Counterparty&id={H.q(cp_in['reference'])}",
-                                   actor="config.admin")[1])]
+        st_r, rec_r = H.call(Ctx.cp, "GET", f"{XD}/records/{r2.get('id')}", actor="analyst.user")
+        st_a, aud = H.call(Ctx.cp, "GET", f"/api/audit/subject?type=Counterparty&id={H.q(cp_in['reference'])}",
+                           actor="config.admin")
+        calls_now, panel_now = hub.calls(counterpartyRef=cp_in["reference"]), hub.panel(cp_in["id"])
+        check("the leak reads are real: the record read is 200 and masked, the call log holds the masked row, the "
+              "panel lists PAN_VERIFY, the audit-subject read is 200 and non-empty",
+              st_r == 200 and (rec_r or {}).get("subjectMasked") == masked
+              and any(c.get("subjectMasked") == masked for c in calls_now)
+              and hub.domain_of(panel_now, "PAN_VERIFY") and st_a == 200 and aud, f"{st_r} {st_a}")
+        reads = [json.dumps(b), json.dumps(calls_now), json.dumps(panel_now), json.dumps(rec_r), json.dumps(aud)]
         check("the clear entered PAN appears in no record, call, panel or audit-subject read",
-              all(other not in t for t in reads) and len(reads[-1]) > 2, "")
+              all(other not in t for t in reads), "")
 
         print("\n-- unchanged (taken before the identity policy is touched) --")
         after = snapshot([cp_in, cp_ae])
@@ -385,9 +407,23 @@ def tier3b(stack, stub, cp, work, state):
     check("the online ID&V goes PENDING_REVIEW through PAN_VERIFY, naming the suite provider",
           st == 200 and c.get("status") == "PENDING_REVIEW" and c.get("domain") == "PAN_VERIFY"
           and c.get("providerCode") == SUITE_PROV and len(stub.hits("pana")) == n + 1, f"{st} {json.dumps(c)[:300]}")
-    sent = json.dumps((stub.hits("pana") or [{}])[-1].get("body") or {})
-    check("...the stub received the PAN and no date of birth or name", pan in sent and dob not in sent
-          and "Pan Holder" not in sent, sent[:300])
+    body = (stub.hits("pana") or [{}])[-1].get("body") or {}
+    sent = json.dumps(body)
+    y, mo, d = dob.split("-")
+    dob_forms = {dob, f"{d}/{mo}/{y}", f"{d}-{mo}-{y}", f"{y}{mo}{d}", f"{d}{mo}{y}", f"{y}/{mo}/{d}"}
+
+    def keys(o):
+        if isinstance(o, dict):
+            for k, v in o.items():
+                yield str(k).lower()
+                yield from keys(v)
+        elif isinstance(o, list):
+            for v in o:
+                yield from keys(v)
+    bad_keys = [k for k in keys(body) if any(w in k for w in ("birth", "dob", "fullname", "aadhaar"))]
+    check("...the stub received the PAN and no date of birth (any format), name or birth / Aadhaar key",
+          pan in sent and not any(f in sent for f in dob_forms) and "pan holder" not in sent.lower()
+          and not bad_keys, sent[:300] + str(bad_keys))
     if not (c or {}).get("id"):
         return
     st, b = H.call(cpu, "POST", f"/api/individuals/{ref}/idv/{c['id']}/verify", {"reason": "PAN seen"},

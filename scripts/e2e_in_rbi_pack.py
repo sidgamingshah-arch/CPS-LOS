@@ -569,10 +569,16 @@ def run_live(stack, review, manifest):
                 if r.get("recordKey") == "ai.overlay.agent"]
         for r in pend:
             H.call(stack.url("config"), "POST", f"/api/masters/records/{r['id']}/approve", actor="config.checker")
-        for who in ("system", "ai.overlay.agent"):
+        st_ar, ar = H.call(stack.url("config"), "GET", "/api/masters/ACTOR_ROLE/ai.overlay.agent", actor="config.admin")
+        check("L4 the AI_AGENT holder is an ACTIVE ACTOR_ROLE record (so its refusal is the autonomy rule)",
+              st_ar == 200 and (ar or {}).get("status") == "ACTIVE"
+              and "AI_AGENT" in ((ar or {}).get("payload") or {}).get("roles", []), f"{st_ar} {str(ar)[:200]}")
+        for who, kind in (("system", "SERVICE"), ("ai.overlay.agent", "AI_AGENT")):
             rc, out = tool("--role", "maker", "--actor", who, "--receipt", prec, manifest=pm, gw=gw)
-            check(f"L4 the actor '{who}' is refused before any write, nothing drafted",
-                  rc != 0 and H.canon(live.history("IN-RBI", "EXPOSURE_LIMITS")) == H.canon(line0), out[-200:])
+            check(f"L4 the actor '{who}' is refused by the {kind} rule (the tool's or the server's) before any write, "
+                  "nothing drafted",
+                  rc != 0 and (f"is a {kind} principal" in out or (kind == "AI_AGENT" and "holds the AI_AGENT role" in out))
+                  and H.canon(live.history("IN-RBI", "EXPOSURE_LIMITS")) == H.canon(line0), out[-200:])
         rc, out = tool("--role", "maker", "--actor", "config.admin", "--receipt", prec, manifest=pm, gw=gw)
         check("L4 the maker run exits 0", rc == 0, out[-300:])
         line1 = live.history("IN-RBI", "EXPOSURE_LIMITS")
