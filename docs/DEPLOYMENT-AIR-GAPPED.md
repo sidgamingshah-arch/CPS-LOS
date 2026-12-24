@@ -107,6 +107,8 @@ per call). Then **replicas** = concurrency ÷ sequences one replica serves withi
 The deterministic paths need no GPU: a deployment can start with `provider none`, enable capabilities one at a time
 under the AI governance switch, and size from the ledger's real numbers.
 
+How to measure these figures on the bank's own server, and the table to fill in, is in `docs/SIZING-AI.md`.
+
 ## 4. Offline build: packages and images
 
 Build once on a connected build host, carry the artefacts across the boundary, build or load offline inside.
