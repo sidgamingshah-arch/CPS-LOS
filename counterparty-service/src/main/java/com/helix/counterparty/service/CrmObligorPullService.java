@@ -187,7 +187,7 @@ public class CrmObligorPullService {
             throw ApiException.badRequest(
                     "CRM borrower crmId=" + raw.crmId() + " has no legalName/accountName — cannot create prospect");
         }
-        String jurisdiction = notBlank(raw.jurisdiction()) ? raw.jurisdiction() : "IN-RBI";
+        String jurisdiction = notBlank(raw.jurisdiction()) ? raw.jurisdiction() : com.helix.common.deployment.DeploymentDefaults.jurisdiction();
         String segment = notBlank(raw.segment()) ? raw.segment() : "CORPORATE";
         return new CreateProspectRequest(
                 legalName,

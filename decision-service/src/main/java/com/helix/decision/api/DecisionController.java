@@ -159,7 +159,7 @@ public class DecisionController {
      * escalation matrix, and the three lines of defence — all config-as-data from the DOA_MATRIX pack.
      */
     @GetMapping("/doa/ladder")
-    public Map<String, Object> doaLadder(@RequestParam(defaultValue = "IN-RBI") String jurisdiction) {
+    public Map<String, Object> doaLadder(@RequestParam(defaultValue = "${helix.deployment.jurisdiction}") String jurisdiction) {
         return decisions.doaLadder(jurisdiction);
     }
 

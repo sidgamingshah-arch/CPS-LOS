@@ -123,6 +123,9 @@ public class MasterController {
         // DOCUMENT_VALIDITY_RULE decides when a valuation report is stale, an insurance policy expired or a sanction
         // letter lapsed (E1 gap report): a basis, its day count and the labels its date is read beside are required.
         if (validityRules != null) validityRules.validate(masterType, recordKey, payload);
+        // U2 lane e: CHARGE_SCHEDULE (flat / % of the facility amount / slab, min / max, tax code, a segment / facility
+        // type `when`) and TAX_RATE (a rate in [0, 1)); closed keys, money always with its currency.
+        com.helix.common.charges.ChargeSchedulePolicy.validate(masterType, recordKey, payload);
         // OPPORTUNITY_SCORING weighs the RM book's next-best-action factors (F4): known factors only, positive weights
         // summing to 100, thresholds in range, a conduct / EWS penalty with its severities, ordered bands, a plain
         // true / false value-chain lead switch.
@@ -140,6 +143,8 @@ public class MasterController {
         // RETENTION_RULE (never acting before its own legal obligation ends), LEGAL_HOLD, PII_MASKING_POLICY and the
         // TRANSLATION_GLOSSARY language pairs.
         if (dataProtection != null) dataProtection.validate(masterType, recordKey, payload);
+        // U2c: OCR_LANGUAGES (one DEFAULT record, one to five codes from the closed ISO 639-1 -> tesseract table).
+        com.helix.common.lang.OcrLanguages.validate(masterType, recordKey, payload);
         // Theme J: APPLICANT_CHANNEL_PREFERENCE (EMAIL / SMS with an address for each) and SLA_NOTICE_POLICY (the
         // about-to-breach share of slaHours, strictly between 0 and 1, and the reminder cadence / cap).
         if (notificationGovernance != null) notificationGovernance.validate(masterType, recordKey, payload);
@@ -153,6 +158,8 @@ public class MasterController {
         if (decisioning != null) decisioning.validate(masterType, recordKey, payload);
         // Theme P: INDIVIDUAL_IDENTITY_POLICY (ID types, document kinds, validity, online checks against their domains).
         if (individualIdentity != null) individualIdentity.validate(masterType, recordKey, payload);
+        // Week U2 (lane f): COMMITTEE_MEETING_POLICY (the agenda cap 1..100 and the advisory narrative switch; closed keys).
+        com.helix.common.committee.CommitteeMeetingPolicy.validate(masterType, recordKey, payload);
         // Theme M: REPORT_SCHEDULE (an ACTIVE REPORT_DEFINITION, a DAILY / WEEKLY / MONTHLY cadence, recipient ROLES only).
         if (reportSchedules != null) reportSchedules.validate(masterType, recordKey, payload);
         // U1a: JURISDICTION_AVAILABILITY (a jurisdiction profile's key, exactly {onboarding: boolean}; global, MasterDataService).
@@ -250,6 +257,9 @@ public class MasterController {
         MasterRecord record = masters.get(id);
         if (PENDING_APPROVAL.equals(record.getStatus())
                 && (actor == null || !actor.equalsIgnoreCase(record.getMaker()))) {
+            // U2 lane e: a CHARGE_SCHEDULE / TAX_RATE record failing its schema NOW is 409 at approval (400 at submit).
+            com.helix.common.charges.ChargeSchedulePolicy.validateAtApproval(record.getMasterType(),
+                    record.getRecordKey(), record.getPayload());
             gate(record.getMasterType(), record.getRecordKey(), record.getPayload());
         }
         return masters.approve(id, actor, comment);

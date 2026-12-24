@@ -116,6 +116,16 @@ public class GeneratedDocument {
     private String languageNote;
 
     /**
+     * U2 lane e: the fingerprint of the charges a document naming the {@code charges_schedule} clause was generated on
+     * ({@code ChargesService.documentFingerprint}); its confirm refuses 409 {@code CHARGES_MOVED} when the charges now
+     * differ. NULL on every document that does not weave the charges (every one before decision V99.8.441), so its JSON
+     * gains no key.
+     */
+    @Column(name = "charges_fingerprint", length = 64)
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    private String chargesFingerprint;
+
+    /**
      * Whether any clause body in this document was authored by a MODEL on the run that produced it.
      *
      * <p>Derived, not stored: {@code DocGenService.addClause} stamps {@code llmDrafted=true} on a

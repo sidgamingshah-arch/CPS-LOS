@@ -33,7 +33,8 @@ Shipped: `en` (default) and `ar` (rtl, ARABIC). The `ar` namespaces are seeded f
 `config-service/src/main/resources/i18n/ui-translation-ar.json`:
 - week 3: `shell`, `common`, `onboarding`, `pipeline`;
 - week 4: `workspace` (My Workspace and the Deal Workspace), `case` (the case frame) and `docgen` (Document
-  Generation).
+  Generation);
+- U2: `committee` (Committee Meetings).
 
 The `_AR` applicant templates: approved, conditionally approved and declined (week 3); withdrawn, disbursed, closed and
 settled (week 4). Also seeded: `customerTexts.ar` on the eight seeded decline reasons, and the clause texts (section 5).
@@ -170,9 +171,10 @@ both `LANGUAGE` records together. A save of either record alone is still refused
 
 ## 7. Not yet
 - Arabic-Indic digits, the Hijri calendar, an Arabic legal-name field.
-- Screens beyond the shell, onboarding, the Deal Pipeline, My Workspace, the Deal Workspace, the case frame and
-  Document Generation show English until a new namespace holds their texts. A text holding a live count (for example
-  "Accepted (3)") cannot be translated whole: the screen would have to pass the label and the count separately.
+- Screens beyond the shell, onboarding, the Deal Pipeline, My Workspace, the Deal Workspace, the case frame,
+  Document Generation and Committee Meetings show English until a new namespace holds their texts. A text holding a
+  live count (for example "Accepted (3)") cannot be translated whole: the screen would have to pass the label and the
+  count separately.
 - On those screens too, a text written outside a `term()` label point (JSX text, a Card / Notice title, a button, a
   placeholder) stays English even when a namespace holds it. `node frontend/scripts/i18n-unreached-texts.mjs` lists
   them per screen and component from the source; the week-4 list is in `docs/handoff/w4-lane-c.md` §11.

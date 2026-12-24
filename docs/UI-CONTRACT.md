@@ -402,9 +402,10 @@ byte for byte.
   the click, from the document's own `texts`. `GovFlow lane="det"` is unchanged: the second language is template text,
   never AI. An English-only document renders as before.
 - 10A.11 **Catalogue namespaces (week 4).** A screen's texts reach Arabic only through a NEW `UI_TRANSLATION`
-  namespace (week 4: `ar:workspace`, `ar:case`, `ar:docgen`). It holds only texts that reach a `term()` label point
-  and no text another namespace holds. Each namespace is a pinned group in `scripts/i18n-pinned-labels.json`
-  (`npm run i18n:selftest` reads the groups from the file's keys). Badges and status chips stay English.
+  namespace (week 4: `ar:workspace`, `ar:case`, `ar:docgen`; U2: `ar:committee`). It holds only texts that reach a
+  `term()` label point and no text another namespace holds. Each namespace is a pinned group in
+  `scripts/i18n-pinned-labels.json` (`npm run i18n:selftest` reads the groups from the file's keys). Badges and status
+  chips stay English.
 
 ---
 

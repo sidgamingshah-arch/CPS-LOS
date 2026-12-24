@@ -128,7 +128,7 @@ public class PortfolioController {
     }
 
     @GetMapping("/concentration")
-    public ConcentrationView concentration(@RequestParam(defaultValue = "IN-RBI") String jurisdiction) {
+    public ConcentrationView concentration(@RequestParam(defaultValue = "${helix.deployment.jurisdiction}") String jurisdiction) {
         return portfolio.concentration(jurisdiction);
     }
 
@@ -139,7 +139,7 @@ public class PortfolioController {
      */
     @GetMapping("/concentration/multi")
     public com.helix.portfolio.dto.Dtos.MultiDimConcentrationView concentrationMulti(
-            @RequestParam(defaultValue = "IN-RBI") String jurisdiction,
+            @RequestParam(defaultValue = "${helix.deployment.jurisdiction}") String jurisdiction,
             @RequestParam(defaultValue = "false") boolean global) {
         return multiDim.concentration(jurisdiction, global);
     }
@@ -151,7 +151,7 @@ public class PortfolioController {
      */
     @PostMapping("/concentration/stress")
     public com.helix.portfolio.dto.Dtos.ConcentrationStressView concentrationStress(
-            @RequestParam(defaultValue = "IN-RBI") String jurisdiction,
+            @RequestParam(defaultValue = "${helix.deployment.jurisdiction}") String jurisdiction,
             @RequestParam(defaultValue = "false") boolean global,
             @org.springframework.web.bind.annotation.RequestBody com.helix.portfolio.dto.Dtos.StressRequest req) {
         return multiDim.stress(jurisdiction, req.shockedSector(), req.pdMultiplier(),

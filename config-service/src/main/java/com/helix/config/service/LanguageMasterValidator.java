@@ -65,10 +65,10 @@ public class LanguageMasterValidator {
     public static final int MAX_CLAUSE_TEXT = 4000;
     /** The variables a DOC_CLAUSE_TEXT variant may require (decision-service's presence tests). */
     public static final Set<String> CLAUSE_REQUIRABLE = Set.of("borrower", "currency", "amount", "tenorMonths",
-            "grade", "rate", "raroc", "jurisdiction", "facilities", "conditions");
+            "grade", "rate", "raroc", "jurisdiction", "facilities", "conditions", "charges");
     /** The placeholders a DOC_CLAUSE_TEXT body may name: the closed set decision-service renders. */
     public static final Set<String> CLAUSE_PLACEHOLDERS = Set.of("borrower", "currency", "amount", "tenorMonths",
-            "grade", "rate", "raroc", "jurisdiction", "facilitiesTable", "conditionsList");
+            "grade", "rate", "raroc", "jurisdiction", "facilitiesTable", "conditionsList", "chargesTable");
     private static final Set<String> CLAUSE_KEYS = Set.of("language", "clauseKey", "title", "variants", "labels",
             "illustrative", "active");
     private static final Set<String> TABLE_LABELS = Set.of("facility", "type", "amount", "tenor", "rate");
@@ -339,6 +339,7 @@ public class LanguageMasterValidator {
         if (key == null || !key.strip().equals(lang + ":" + clause)) {
             throw bad(t, key, "the record key must be <language>:<clauseKey> (" + lang + ":" + clause + ")");
         }
+        chargesClauseRule(key, lang, clause, p);
         flag(t, key, p, "illustrative");
         flag(t, key, p, "active");
         boolean retiring = Boolean.FALSE.equals(p.get("active"));
@@ -398,6 +399,36 @@ public class LanguageMasterValidator {
                 throw bad(t, key, "the shipped text of '" + clause + "' cannot be retired while an active"
                         + " DOC_TEMPLATE_MASTER names it (" + String.join(", ", naming) + ") — every English document"
                         + " of that template would lose the clause");
+            }
+        }
+    }
+
+    /** U2 lane e: the charges clause key, English only. */
+    public static final String CHARGES_CLAUSE = "charges_schedule";
+
+    /**
+     * U2 lane e: {@code {{chargesTable}}} and {@code requires: [charges]} belong to the record {@code en:charges_schedule}
+     * alone (the charges table has English headers only), and no {@code <lang>:charges_schedule} other than the shipped
+     * language's is accepted — so a DOCUMENT_LANGUAGE cannot activate over a template naming the clause.
+     */
+    private static void chargesClauseRule(String key, String lang, String clause, Map<String, Object> p) {
+        String t = DOC_CLAUSE_TEXT;
+        boolean shipped = com.helix.common.lang.ShippedLanguage.is(lang);
+        if (CHARGES_CLAUSE.equals(clause) && !shipped) {
+            throw bad(t, key, "the charges_schedule clause is English only: no '" + lang + ":charges_schedule' text is"
+                    + " accepted (its table has English headers, and a column never mixes languages)");
+        }
+        if (CHARGES_CLAUSE.equals(clause)) return;
+        if (p.get("variants") instanceof List<?> variants) {
+            for (Object o : variants) {
+                if (!(o instanceof Map<?, ?> v)) continue;
+                if (v.get("requires") instanceof List<?> req && req.stream().anyMatch(r -> "charges".equals(String.valueOf(r)))) {
+                    throw bad(t, key, "requires 'charges' is accepted only in the record en:charges_schedule");
+                }
+                if (v.get("body") instanceof String b && VAR.matcher(b).results()
+                        .anyMatch(m -> "chargesTable".equals(m.group(1)))) {
+                    throw bad(t, key, "{{chargesTable}} is accepted only in the record en:charges_schedule");
+                }
             }
         }
     }

@@ -286,6 +286,11 @@ public class ConfigService {
                 throw ApiException.badRequest("CAPITAL_SA draft refused — %d islamic problem(s): %s".formatted(
                         problems.size(), String.join("; ", problems)));
             }
+            // U2 lane b (b-gov-1): the optional due_diligence_required boolean; absent = the deployment default.
+            List<String> dd = com.helix.common.deployment.CapitalDueDiligenceRule.problems(payload);
+            if (!dd.isEmpty()) {
+                throw ApiException.badRequest("CAPITAL_SA draft refused — " + String.join("; ", dd));
+            }
         }
         return doCreateDraft(jurisdiction, type, code, payload, effectiveFrom, author, rationale, extra, null);
     }
@@ -733,6 +738,10 @@ public class ConfigService {
             if (!problems.isEmpty()) {
                 out.add(new Refusal(409, "CAPITAL_SA sign-off refused — %d islamic problem(s): %s"
                         .formatted(problems.size(), String.join("; ", problems))));
+            }
+            List<String> dd = com.helix.common.deployment.CapitalDueDiligenceRule.problems(pack.getPayload());
+            if (!dd.isEmpty()) {
+                out.add(new Refusal(409, "CAPITAL_SA sign-off refused — " + String.join("; ", dd)));
             }
         }
         boolean activating = c == Control.POLICY ? pack.getModelRiskSignedOffBy() != null

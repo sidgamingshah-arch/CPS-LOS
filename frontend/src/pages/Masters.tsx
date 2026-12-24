@@ -73,6 +73,8 @@ const TYPES: MasterType[] = [
   { key: "PROPOSAL_FORMAT", label: "Proposal formats (CAM)", family: "Documents, CAD & CAM" },
   { key: "ANNEXURE_TYPE", label: "CAM annexure types", family: "Documents, CAD & CAM" },
   { key: "NOTING_TYPE", label: "Noting types", family: "Documents, CAD & CAM" },
+  { key: "OCR_LANGUAGES", label: "OCR languages (tesseract)", family: "Documents, CAD & CAM",
+    note: "One global record, key DEFAULT (a record for a jurisdiction is refused): languages, one to five ISO 639-1 codes from the closed list en, hi, mr, ne, bn, pa, gu, or, ta, te, kn, ml, ar, ur, fr, passed to tesseract in that order (en hi becomes eng+hin). Applied only when the OCR provider is tesseract. A record that is not valid is refused; active: false (as shipped) leaves tesseract on its own default language. While the list cannot be read, an image or PDF upload is refused and nothing is stored. Each listed language needs its traineddata on the OCR host." },
 
   { key: "MODEL_DEFINITION", label: "Scoring models (definitions)", family: "Rating & Scoring models" },
   { key: "AUTOSCORING_MAP", label: "Auto-scoring answer map (parameters ↔ module)", family: "Rating & Scoring models" },
@@ -95,6 +97,8 @@ const TYPES: MasterType[] = [
   { key: "FTP_CURVE", label: "FTP curves", family: "Pricing & Funding" },
   { key: "FX_RATE", label: "FX rates", family: "Pricing & Funding" },
   { key: "SYNDICATION_FEE_MASTER", label: "Syndication fees", family: "Pricing & Funding" },
+  { key: "CHARGE_SCHEDULE", label: "Charges schedule (per facility)", family: "Pricing & Funding" },
+  { key: "TAX_RATE", label: "Tax rates (on charges)", family: "Pricing & Funding" },
   { key: "RAROC_BENCHMARK", label: "RAROC · benchmarks", family: "Pricing & Funding" },
   { key: "RAROC_FTP", label: "RAROC · FTP", family: "Pricing & Funding" },
   { key: "RAROC_CCF", label: "RAROC · CCF", family: "Pricing & Funding" },
@@ -112,6 +116,8 @@ const TYPES: MasterType[] = [
   { key: "ACTION_ROLE", label: "Action → role catalogue", family: "Workflow & RBAC" },
   { key: "ASSIGNMENT_POOL", label: "Assignment pools (work queues)", family: "Workflow & RBAC" },
   { key: "ROLE_WORKSPACE", label: "Role → workspace scope", family: "Workflow & RBAC" },
+  { key: "COMMITTEE_MEETING_POLICY", label: "Committee meeting policy", family: "Workflow & RBAC",
+    note: "One global record, key DEFAULT (a record for a jurisdiction is refused): the agenda cap a meeting pins when it opens, and the switch for the advisory minutes narrative (off as shipped). The quorum of each item stays the delegated-authority route's." },
   // P0-2b: no write path calls FieldAccessService.enforce and no screen reads fieldAccess.get, so this
   // master is configuration only — said here, where it is configured, not on every user's landing.
   { key: "FIELD_ACCESS", label: "Field access by role", family: "Workflow & RBAC",

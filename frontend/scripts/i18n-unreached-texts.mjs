@@ -2,9 +2,10 @@
 /**
  * Theme O (week 4, brief O8): the visible English texts a screen writes that reach NO term() label point, so they stay
  * English under any other language even when a UI_TRANSLATION namespace holds them. Read from the syntax tree of each
- * screen file; prints the markdown list kept in docs/handoff/w4-lane-c.md. A report, never a gate.
+ * screen file; prints the markdown list kept in docs/handoff/w4-lane-c.md §11 (week 4) and docs/handoff/u2-lane-f.md
+ * §13 (ar:committee). A report, never a gate.
  *
- *   node scripts/i18n-unreached-texts.mjs [file.tsx ...]     (default: the week-4 namespaces' screens)
+ *   node scripts/i18n-unreached-texts.mjs [file.tsx ...]     (default: the screens of the week-4 and later namespaces)
  *
  * Label points (ui.tsx / nomenclature.ts): Stat `label`, Field `label` / `hint`, PolicyField (through Field),
  * EntityPicker `label`, Fold `label`, PageHeader `title`, a Tabs entry's `label`, a KeyValue item's key, a DataTable
@@ -27,6 +28,7 @@ const SCREENS = [
   ["workspace", "Deal Workspace", "src/pages/DealWorkspace.tsx"],
   ["case", "the case frame", "src/case-frame.tsx"],
   ["docgen", "Document Generation", "src/pages/DocGen.tsx"],
+  ["committee", "Committee Meetings", "src/pages/CommitteeMeetings.tsx"],
   [null, "Master Data › LANGUAGE (the default-language switch panel)", "src/pages/language-default-switch.tsx"],
 ];
 

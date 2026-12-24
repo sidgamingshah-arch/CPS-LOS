@@ -188,6 +188,21 @@ public class ChannelIntakeService {
         ChannelIntake prior = tx.execute(s -> intakes.findByChannelAndExternalRef(channel, p.ref()).orElse(null));
         if (prior != null) return replay(prior, sha, principal, policy);
 
+        // U2c review fix U2C-6: the governed OCR language list is read BEFORE anything is written (here and on the
+        // counterparty side), never inside the write transaction below; an outage refuses the delivery neutrally.
+        com.helix.origination.service.TextExtractionService.OcrLanguagesRead ocr;
+        try {
+            List<com.helix.origination.service.TextExtractionService.FileRef> files = new ArrayList<>();
+            for (IntakeDocument d : p.intake().documents() == null ? List.<IntakeDocument>of() : p.intake().documents()) {
+                files.add(new com.helix.origination.service.TextExtractionService.FileRef(d.fileName().strip(),
+                        d.contentType()));
+            }
+            ocr = origination.ocrLanguagesBeforeUpload(files);
+        } catch (ApiException e) {
+            throw new ApiException(HttpStatus.BAD_GATEWAY, "The application could not be received just now; nothing"
+                    + " was applied — deliver it again later");
+        }
+
         ChannelCounterpartyClient.Resolution cp;
         try {
             // The door links nothing outside the policy's jurisdictions (review fix a-channelsecurity-3): a match it
@@ -216,7 +231,7 @@ public class ChannelIntakeService {
         }
         Written w;
         try {
-            w = tx.execute(s -> write(channel, principal, p, sha, guardKey, cp, policy));
+            w = tx.execute(s -> write(channel, principal, p, sha, guardKey, cp, policy, ocr));
         } catch (DataIntegrityViolationException e) {
             // A delivery that got past the transaction's lock is stopped by the index.
             throw ApiException.conflict("INTAKE_ALREADY_RECEIVED: this application reference was received by a"
@@ -237,7 +252,8 @@ public class ChannelIntakeService {
     }
 
     private Written write(String channel, String principal, Parsed p, String sha, String guardKey,
-                          ChannelCounterpartyClient.Resolution cp, ChannelIntakePolicy policy) {
+                          ChannelCounterpartyClient.Resolution cp, ChannelIntakePolicy policy,
+                          com.helix.origination.service.TextExtractionService.OcrLanguagesRead ocr) {
         // First statement: the guard key's KeyedLock (pg_advisory_xact_lock on PostgreSQL; SQLite's single writer). A
         // concurrent delivery of this ref waits here for the first to commit, then reads its row and replays it.
         guard.priorIngestion(SourceSystem.APPLICATION_INTAKE, guardKey);
@@ -255,7 +271,7 @@ public class ChannelIntakeService {
         int i = 0;
         for (IntakeDocument d : in.documents() == null ? List.<IntakeDocument>of() : in.documents()) {
             Document doc = origination.uploadDocumentFromIntake(app.getReference(), d.fileName().strip(),
-                    d.contentType(), p.bytes().get(i++), d.declaredType(), principal);
+                    d.contentType(), p.bytes().get(i++), d.declaredType(), principal, ocr);
             boolean refused = refusalOf(doc.getStoredDocId()) != null;
             Map<String, Object> m = new LinkedHashMap<>();
             m.put("documentId", doc.getId());

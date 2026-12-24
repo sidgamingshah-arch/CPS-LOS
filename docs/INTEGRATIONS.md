@@ -795,6 +795,54 @@ differ, no_ownership, future_ownership, wrong_amount, wrong_owner, partial_owner
 duplicate, fine, slow, delay, redirect, eicar, eicar_order and down. Nothing in it is a real broker's
 data. Suite: `e2e_commodity_murabaha`.
 
+### 2h. A UDIN verification relay → document integrity (U2c)
+
+A chartered accountant's certificate carries a UDIN (18 characters: the two-digit year, the six-digit membership
+number, ten more). The document integrity check (helix-common `CertificateCheck`, run on every stored document in the
+store's transaction) reads a UDIN only beside its label, settles a membership mismatch and a future year locally, and
+asks the configured verifier about the rest. `helix.dms.udin.provider=http` (helix-common `HttpCertificateVerifier`)
+asks an internal RELAY; a bank's own `CertificateVerifier` bean, when present, is used instead.
+
+**The two keys.**
+1. **The provider configuration:** `helix.dms.udin.provider=http` (`HELIX_DMS_UDIN_PROVIDER`), the relay's URL
+   `helix.dms.udin.http-url` (`HELIX_DMS_UDIN_HTTP_URL`; empty = every UDIN NOT VERIFIED, no call) and the per-document
+   budget `helix.dms.udin.timeout-ms` (`HELIX_DMS_UDIN_TIMEOUT_MS`, 5000).
+2. **The relay's exact host on the SCAN egress channel** (`HELIX_SCAN_EGRESS_ALLOWED_HOSTS`, loopback by default, or an
+   approved `LLM_EGRESS_ALLOWLIST` record naming `SCAN`; a DATA approval never opens it). It is checked before any byte
+   leaves, ONCE per document (before its first lookup); a refusal makes every UDIN of the document NOT VERIFIED with no
+   call and is audited once, `UDIN_EGRESS_REFUSED` (engine, subject `AiSafety/<host>`, `bytesSent 0`).
+
+**The wire.**
+
+```
+POST <helix.dms.udin.http-url>
+Content-Type: application/json
+
+{"udin": "25123456ABCDE00001", "membershipNumber": "123456"}
+```
+
+Nothing else is sent: never the document's bytes, text, file name or subject, and no credential header (how an
+internal relay authenticates its caller is an open question, U2c handoff §8). Only an HTTP 200 whose body (at most
+4 KB) is `{"status": "VERIFIED"}` or `{"status": "NOT_FOUND"}` settles the UDIN (`UDIN_VERIFIED` INFO /
+`UDIN_NOT_FOUND` WARN). Anything else is `UDIN_NOT_VERIFIED` with one of the verifier's own sentences: another status
+(another 2xx, a 3xx — redirects are never followed — 4xx, 5xx), a malformed, oversize or unknown answer, an object
+followed by more text, an object naming a key twice (`{"status":"NOT_FOUND","status":"VERIFIED"}` is never read
+last-wins: "the UDIN verifier's answer named a key twice"), a timeout. The relay's own error text is never quoted. The client is `common.udin-verifier` (JDK transport, no proxy, connect at most
+2 s); the deadline covers the headers AND the body.
+
+**The budget.** At most five UDINs are read per document, and their lookups share ONE budget equal to the resolved read
+timeout, taken when the document's check starts: the egress check's own time is spent from it, and each request's
+deadline is what is left when it is built. A UDIN left when it is spent is NOT VERIFIED ("the per-document verification
+time was spent") with no call. A bank's own bean is not budgeted by Helix.
+
+**Evidence.** Each finding names `verifierProvider` HTTP and `verifierHost` (the host only, never the path or query);
+`GET /<svc>/api/documents/integrity/providers` states the provider and the host. A document quarantined NOT_SCANNED
+(fail closed) is still checked, so its UDINs reach the relay (U2c handoff §7). A signature-matched document is not.
+
+**The stub.** `scripts/udin_stub.py` (an OS-assigned port) speaks the contract with modes verified, not_found, error500,
+nocontent, unknown, malformed, trailing (an object followed by more text), duplicate (an object naming `status` twice),
+oversize, redirect, slow and slowbody. It is not the ICAI service. Suite: `e2e_udin_verification`.
+
 ### Outbound read: Power BI (and any BI tool) → governed report datasets (`portfolio-service`, Theme M)
 
 A BI tool reads the same governed datasets the Ad-hoc Reports screen runs over, as JSON, through a read-only
