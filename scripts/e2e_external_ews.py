@@ -161,11 +161,35 @@ def fetch(cp, domain, code, force=False):
     return must(*call("POST", f"{HUB_PATH}/{cp['id']}/{domain}/fetch", body, actor="analyst.user"), f"fetch {domain} {code}")
 
 
+def cp_master(cp_id):
+    _, c = call("GET", f"/counterparty/api/counterparties/{cp_id}")
+    return canon(c)
+
+
+def oracle(cp_ref):
+    """The enabled triggers' value and band, recomputed here from the hub's facts (bands >=1 amber / >=3 red)."""
+    out = {}
+    for key, domain, field in ((NEWS_KEY, "NEWS", "adverse"), (LIT_KEY, "LITIGATION", "pendingAsRespondent")):
+        rec = hub_record(cp_ref, domain)
+        v = (rec.get("summary") or {}).get(field, 0) if rec.get("resultStatus") == "FOUND" else 0
+        out[key] = (v, "red" if v >= 3 else "amber" if v >= 1 else None)
+    return out
+
+
+def latest_scan_event(ref):
+    evs = [e for e in K.audit("portfolio", "Application", ref) if e.get("eventType") == "EWS_SCAN"]
+    evs.sort(key=lambda e: e.get("id") or 0)
+    return (evs[-1].get("detail") or {}) if evs else {}
+
+
 def news_sample(today):
     """Three adverse items: two dated (2 and 40 days old) and one undated."""
     def s(domain, subject, mode):
         if domain != "news":
             return REAL_SAMPLE(domain, subject, mode)
+        if "ExtEwsZ" in (subject.get("legalName") or ""):
+            return {"items": [{"headline": "New plant opens", "publisher": "Sample Wire", "category": "BUSINESS",
+                               "publishedOn": (today - dt.timedelta(days=3)).isoformat(), "sentiment": 0.5}]}
         return {"items": [{"headline": "Plant closure reported", "publisher": "Sample Daily", "category": "ADVERSE",
                            "publishedOn": (today - dt.timedelta(days=2)).isoformat(), "sentiment": -0.7},
                           {"headline": "Lender dispute aired", "publisher": "Sample Daily", "category": "ADVERSE",
@@ -227,6 +251,12 @@ def body(_provider):
         check(f"...nothing stored for {key}", master("EWS_TRIGGER", key) is None, "")
     st, b = submit("EWS_TRIGGER", "EXTERNAL_T14", {**base, "lookbackDays": 0})
     check("lookbackDays 0 is refused 400", st == 400 and "lookbackDays" in canon(b), f"{st} {canon(b)[:200]}")
+    st, b = call("POST", "/config/api/masters/EWS_TRIGGER/bulk",
+                 [{"recordKey": "EXTERNAL_T15", "jurisdiction": None, "payload": {**base, "externalDomain": "CIBIL"}}],
+                 actor=MAKER)
+    check("the bulk path refuses the same way (400 EWS_EXTERNAL_DOMAIN_UNSUPPORTED), nothing stored",
+          st == 400 and "EWS_EXTERNAL_DOMAIN_UNSUPPORTED" in canon(b) and master("EWS_TRIGGER", "EXTERNAL_T15") is None,
+          f"{st} {canon(b)[:200]}")
 
     print("\n-- C. disabled (as shipped): a landed record changes nothing --")
     stub = XS.Stub()
@@ -239,7 +269,9 @@ def body(_provider):
         cp, ref = booked("A")
         cp_e, ref_e = booked("E")      # never fetched: NOT_STATED
         cp_n, ref_n = booked("N")      # NO_RECORD
-        before = {r: state(r) for r in (ref, ref_e, ref_n)}
+        cp_z, ref_z = booked("Z")      # a record with no adverse item
+        before = {r: state(r) for r in (ref, ref_e, ref_n, ref_z)}
+        masters_before = {c["id"]: cp_master(c["id"]) for c in (cp, cp_e, cp_n, cp_z)}
         fetch(cp, "NEWS", news)
         fetch(cp, "LITIGATION", lit)
         rec_news, rec_lit = hub_record(cp["reference"], "NEWS"), hub_record(cp["reference"], "LITIGATION")
@@ -278,6 +310,15 @@ def body(_provider):
         check("...every internal signal is unchanged", internal(r1["signals"]) == base_internal,
               f"{internal(r1['signals'])} vs {base_internal}")
         check("...the plain scan raises the same signals as the run", content(scan(ref)) == content(r1["signals"]), "")
+        want = oracle(cp["reference"])
+        check("the run's checks equal an independent oracle over the facts read from the hub",
+              {k: (c1[k].get("value"), c1[k].get("band")) for k in (NEWS_KEY, LIT_KEY)} == want, f"{canon(c1)} vs {want}")
+        check("...amber signals score 0.6", all(x.get("score") == 0.6 for x in n1 + l1), canon(n1 + l1))
+        ev = latest_scan_event(ref)
+        check("the EWS_SCAN trail's externalSignals equal the raised external signals",
+              sorted((x.get("trigger"), x.get("band")) for x in (ev.get("externalSignals") or []))
+              == sorted((NEWS_KEY, "amber") if x["signalType"] == NEWS_KEY else (LIT_KEY, "amber") for x in n1 + l1)
+              and len(ev.get("externalSignals") or []) == 2, canon(ev))
 
         XS.sample = news_sample(today)
         stub.set(provs["NEWS"][1], version=2)
@@ -288,6 +329,33 @@ def body(_provider):
               and checks(r2)[NEWS_KEY].get("band") == "red" and checks(r2)[NEWS_KEY].get("value") == 3, canon(n2))
         check("...no provider headline reaches the rationale", all(h not in (n2[0].get("rationale") if n2 else "")
                                                                    for h in ("Plant closure", "Auditor")), canon(n2))
+        check("...a red signal scores 0.8", n2 and n2[0].get("score") == 0.8, canon(n2))
+        sw = must(*call("POST", f"{PF}/monitoring/sweep/{ref}", actor="portfolio.manager"), "monitoring sweep")
+        check("a HIGH external signal opens no collections case (only SEVERE escalates)",
+              sw.get("escalated") is False and sw.get("collectionsCaseId") is None, canon(sw))
+        _, rows = call("GET", f"{PF}/exposures/{ref}/ews")
+        row = next((x for x in rows or [] if x.get("signalType") == NEWS_KEY), None)
+        st, dsp = call("POST", f"{PF}/ews/{(row or {}).get('id')}/disposition", {"status": "REVIEWED"}, actor="portfolio.manager")
+        check("...and is dispositioned like any signal (REVIEWED)", row is not None and st == 200
+              and (dsp or {}).get("status") == "REVIEWED", f"{st} {canon(dsp)[:200]}")
+
+        trigger(LIT_KEY, enabled=True, thresholds={"amber": ">=1"})
+        stub.set(provs["LITIGATION"][1], mode="adverse", version=2)
+        fetch(cp, "LITIGATION", lit, force=True)
+        ra = run(ref)
+        la = ext(ra["signals"], LIT_KEY)
+        check("an amber-only trigger never yields HIGH: two suits as respondent raise MEDIUM",
+              checks(ra).get(LIT_KEY, {}).get("value") == 2 and [x["severity"] for x in la] == ["MEDIUM"], canon(la))
+        trigger(LIT_KEY, enabled=True)
+
+        stub.set(provs["NEWS"][1], version=4)   # a new provider reference: the fixtures share a subject key
+        fz = fetch(cp_z, "NEWS", news)
+        check("fixture: the no-adverse news record LANDS", fz.get("outcome") == "LANDED", canon(fz)[:400])
+        rz = run(ref_z)
+        cz = checks(rz).get(NEWS_KEY, {})
+        check("a record with no adverse item: EVALUATED value 0, no band, no signal",
+              cz.get("state") == "EVALUATED" and cz.get("value") == 0 and cz.get("band") is None
+              and not ext(rz["signals"], NEWS_KEY), canon(cz))
 
         print("\n-- E. NOT_STATED and NO_RECORD raise nothing --")
         re_ = run(ref_e)
@@ -318,13 +386,15 @@ def body(_provider):
         cf1 = checks(run(ref)).get(NEWS_KEY, {})
         check("lookbackDays 1: only the undated item counts (1)", cf1.get("value") == 1, canon(cf1))
 
-        print("\n-- G. the hub unavailable: NOT_EVALUATED, the scan still answers --")
-        outage_case(ref, base_internal)
+        print("\n-- G. a private portfolio-service: no request while off, STALE, subject, outages --")
+        private_case(cp, ref)
 
         print("\n-- H. nothing of record moved --")
-        for r in (ref, ref_e, ref_n):
+        for r in (ref, ref_e, ref_n, ref_z):
             check(f"{r}: rating, pricing, capital, decisions, limits, status and the booked exposure are byte-identical",
                   state(r) == before[r], "")
+        for c in (cp, cp_e, cp_n, cp_z):
+            check(f"{c['reference']}: the counterparty master is byte-identical", cp_master(c["id"]) == masters_before[c["id"]], "")
     finally:
         XS.sample = REAL_SAMPLE
         restore()
@@ -336,43 +406,97 @@ def body(_provider):
         stub.stop()
 
 
-def fault_proxy(upstream):
-    """Forwards to counterparty-service; the hub's facts read answers 503."""
-    class P(BaseHTTPRequestHandler):
-        def log_message(self, *a):
-            pass
+class Proxy:
+    """A programmable forwarding proxy. `rules(path, method)` may answer a fault (status, body) before forwarding;
+    `rewrite(path, body)` may change a 200 JSON answer. Counts every request whose path starts with `count_prefix`."""
 
-        def _do(self):
-            if self.path.startswith("/api/external-data/facts"):
-                out = json.dumps({"message": "external data hub unavailable (test fault)"}).encode()
-                self.send_response(503)
-                self.send_header("Content-Type", "application/json")
+    def __init__(self, upstream, count_prefix=None):
+        self.mode = "pass"
+        self.count = 0
+        outer = self
+
+        class P(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def _send(self, st, out, ct="application/json"):
+                self.send_response(st)
+                self.send_header("Content-Type", ct)
                 self.send_header("Content-Length", str(len(out)))
                 self.end_headers()
                 self.wfile.write(out)
-                return
-            n = int(self.headers.get("Content-Length") or 0)
-            data = self.rfile.read(n) if n else None
-            req = urllib.request.Request(upstream + self.path, data=data, method=self.command)
-            for k, v in self.headers.items():
-                if k.lower() not in ("host", "content-length", "connection", "accept-encoding"):
-                    req.add_header(k, v)
-            try:
-                with urllib.request.urlopen(req, timeout=60) as r:
-                    st, out, ct = r.status, r.read(), r.headers.get("Content-Type", "application/json")
-            except urllib.error.HTTPError as e:
-                st, out, ct = e.code, e.read(), e.headers.get("Content-Type", "application/json")
-            self.send_response(st)
-            self.send_header("Content-Type", ct)
-            self.send_header("Content-Length", str(len(out)))
-            self.end_headers()
-            self.wfile.write(out)
 
-        do_GET = do_POST = do_PUT = do_DELETE = _do
+            def _do(self):
+                path = self.path.split("?")[0]
+                if count_prefix and path.startswith(count_prefix):
+                    outer.count += 1
+                fault = outer.fault(path, self.command)
+                if fault:
+                    return self._send(fault[0], json.dumps(fault[1]).encode())
+                n = int(self.headers.get("Content-Length") or 0)
+                data = self.rfile.read(n) if n else None
+                req = urllib.request.Request(upstream + self.path, data=data, method=self.command)
+                for k, v in self.headers.items():
+                    if k.lower() not in ("host", "content-length", "connection", "accept-encoding"):
+                        req.add_header(k, v)
+                try:
+                    with urllib.request.urlopen(req, timeout=60) as r:
+                        st, out, ct = r.status, r.read(), r.headers.get("Content-Type", "application/json")
+                except urllib.error.HTTPError as e:
+                    st, out, ct = e.code, e.read(), e.headers.get("Content-Type", "application/json")
+                if st == 200:
+                    out = outer.rewrite(path, self.path, out)
+                self._send(st, out, ct)
 
-    srv = ThreadingHTTPServer(("127.0.0.1", 0), P)
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
-    return srv
+            do_GET = do_POST = do_PUT = do_DELETE = _do
+
+        self.srv = ThreadingHTTPServer(("127.0.0.1", 0), P)
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+        self.port = self.srv.server_address[1]
+
+    def fault(self, path, method):
+        return None
+
+    def rewrite(self, path, full, out):
+        return out
+
+    def stop(self):
+        self.srv.shutdown()
+
+
+HUB_FAULT = "external data hub unavailable (test fault)"
+CFG_FAULT = "config-service unavailable (test fault)"
+
+
+class HubProxy(Proxy):
+    """In front of counterparty-service: `stale` rewrites every facts record's freshness to STALE, `subject` adds a
+    request-entered identifier label to the NEWS record, `down` answers the facts path 503."""
+
+    def fault(self, path, method):
+        if self.mode == "down" and path == "/api/external-data/facts":
+            return 503, {"status": 503, "message": HUB_FAULT}
+        return None
+
+    def rewrite(self, path, full, out):
+        if path != "/api/external-data/facts" or self.mode not in ("stale", "subject"):
+            return out
+        b = json.loads(out)
+        rec = b.get("record")
+        if isinstance(rec, dict):
+            if self.mode == "stale":
+                rec["freshness"] = {**(rec.get("freshness") or {}), "status": "STALE"}
+            elif "domain=NEWS" in full:
+                rec["subjectIdentifierLabel"] = "registration number entered with the request (masked)"
+        return json.dumps(b).encode()
+
+
+class ConfigProxy(Proxy):
+    """In front of config-service: `down` answers GET /api/masters/EWS_TRIGGER 503, every other path passes."""
+
+    def fault(self, path, method):
+        if self.mode == "down" and method == "GET" and path == "/api/masters/EWS_TRIGGER":
+            return 503, {"status": 503, "message": CFG_FAULT}
+        return None
 
 
 def private_call(port, method, path, body=None, actor="portfolio.manager"):
@@ -387,56 +511,116 @@ def private_call(port, method, path, body=None, actor="portfolio.manager"):
         return e.code, {"raw": e.read().decode()[:300]}
 
 
-def outage_case(ref, base_internal):
+def private_case(cp, ref):
     jar = os.path.join(ROOT, "portfolio-service", "target", "portfolio-service.jar")
     if K.GW != "http://localhost:8080" or not os.path.exists(jar):
-        print("  NOTE  the outage case boots a private portfolio-service beside the shared stack; skipped here")
+        print("  NOTE  the private cases boot a portfolio-service beside the shared stack; skipped here")
         return
     import _ai_safety_harness as H
-    proxy = fault_proxy("http://127.0.0.1:8082")
+    hub = HubProxy("http://127.0.0.1:8082", count_prefix="/api/external-data/facts")
+    cfg = ConfigProxy("http://127.0.0.1:8081")
     port, dead = H.free_port(), H.free_port()
-    shared = {"config": 8081, "counterparty": None, "origination": 8083, "risk": 8084, "decision": 8085,
+    shared = {"config": None, "counterparty": None, "origination": 8083, "risk": 8084, "decision": 8085,
               "portfolio": None, "copilot": 8087, "limit": 8088, "workflow": 8089}
     env = {k: v for k, v in os.environ.items() if not k.endswith("_SERVICE_URL") and k not in ("SERVER_PORT", "HELIX_DATA_DIR")}
     for name, var in H.URL_ENV.items():
         if name == "counterparty":
-            env[var] = f"http://127.0.0.1:{proxy.server_address[1]}"
+            env[var] = f"http://127.0.0.1:{hub.port}"
+        elif name == "config":
+            env[var] = f"http://127.0.0.1:{cfg.port}"
         elif name == "portfolio":
             env[var] = f"http://127.0.0.1:{port}"
         elif shared.get(name):
             env[var] = f"http://127.0.0.1:{shared[name]}"
         else:
             env[var] = f"http://127.0.0.1:{dead}"
-    data_dir = tempfile.mkdtemp(prefix="ext-ews-outage-")
+    data_dir = tempfile.mkdtemp(prefix="ext-ews-private-")
     env.update(SERVER_PORT=str(port), HELIX_DATA_DIR=data_dir, HELIX_LLM_CONFIG=os.path.join(ROOT, "config", "llm.yml"))
     proc = subprocess.Popen(["java", "-jar", jar, "--helix.notify.sweep-enabled=false"], env=env,
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    def prun():
+        st, r = private_call(port, "POST", f"/api/portfolio/exposures/{ref}/ews/run")
+        check("...the private scan answers 200", st == 200, f"{st} {canon(r)[:300]}")
+        return r if st == 200 else {"signals": []}
+
+    def last_event():
+        st, arr = private_call(port, "GET", f"/api/audit/subject?type=Application&id={q(ref)}")
+        evs = sorted([e for e in (arr if isinstance(arr, list) else []) if e.get("eventType") == "EWS_SCAN"],
+                     key=lambda e: e.get("id") or 0)
+        return (evs[-1].get("detail") or {}) if evs else {}
+
     try:
         up = H.wait_health(port, 180)
-        check("a private portfolio-service came up (its counterparty-service is the fault proxy)", up)
+        check("a private portfolio-service came up (its counterparty and config URLs are proxies)", up)
         if not up:
             return
         st, b = private_call(port, "POST", f"/api/portfolio/exposures/{ref}/register", {"daysPastDue": 0}, actor="credit.ops")
         check("the deal is booked on the private portfolio-service", st == 200, f"{st} {b}")
-        st, r = private_call(port, "POST", f"/api/portfolio/exposures/{ref}/ews/run")
-        check("the scan still answers 200 with the hub down", st == 200, f"{st} {canon(r)[:300]}")
-        if st != 200:
-            return
-        c = checks(r)
-        check("every external trigger is NOT_EVALUATED HUB_UNAVAILABLE with the reason",
-              all(c.get(k, {}).get("state") == "NOT_EVALUATED" and c[k].get("reasonCode") == "HUB_UNAVAILABLE"
-                  and c[k].get("reason") for k in (NEWS_KEY, LIT_KEY)), canon(c))
-        check("...no external signal is raised (an outage is never a clean read, nor a breach)", not ext(r["signals"]),
-              canon(r["signals"])[:300])
-        check("...the internal signals are the shared stack's", internal(r["signals"]) == base_internal,
-              f"{internal(r['signals'])} vs {base_internal}")
+        for key in (NEWS_KEY, LIT_KEY):
+            govern("EWS_TRIGGER", key, ORIGINAL[key])
+
+        hub.count = 0
+        r0 = prun()
+        check("as shipped (both triggers off): no externalDataChecks key, and NO facts request reaches the hub",
+              "externalDataChecks" not in r0 and hub.count == 0, f"{hub.count} {canon(list(r0.keys()))}")
+        check("...the EWS_SCAN detail carries neither new key",
+              not ({"externalSignals", "externalNotEvaluated"} & set(last_event())), canon(last_event()))
+        healthy_internal = internal(r0["signals"])
+
+        cfg.mode = "down"
+        r1 = prun()
+        c1 = r1.get("externalDataChecks") or []
+        check("EWS_TRIGGER unreadable (every external trigger off): ONE EWS_TRIGGERS_UNREADABLE check with the reason",
+              len(c1) == 1 and c1[0].get("reasonCode") == "EWS_TRIGGERS_UNREADABLE" and c1[0].get("state") == "NOT_EVALUATED"
+              and CFG_FAULT in (c1[0].get("reason") or ""), canon(c1))
+        check("...the other rules run on their lenient fallbacks, signals as in the healthy run",
+              internal(r1["signals"]) == healthy_internal, f"{internal(r1['signals'])} vs {healthy_internal}")
+        check("...the trail carries externalNotEvaluated", any(x.get("trigger") == "EWS_TRIGGER"
+                                                             for x in last_event().get("externalNotEvaluated") or []),
+              canon(last_event()))
+        cfg.mode = "pass"
+
+        trigger(NEWS_KEY, enabled=True)
+        trigger(LIT_KEY, enabled=True, thresholds={"amber": ">=5"})
+        hub.mode = "stale"
+        r2 = prun()
+        c2 = checks(r2)
+        n2 = ext(r2["signals"], NEWS_KEY)
+        check("STALE and breaching (3 adverse items): the signal stands, STALE in its rationale",
+              len(n2) == 1 and "STALE" in (n2[0].get("rationale") or "") and c2.get(NEWS_KEY, {}).get("state") == "EVALUATED",
+              canon(n2))
+        check("STALE and clean (2 suits vs amber >=5): NOT_EVALUATED RECORD_STALE, no signal",
+              c2.get(LIT_KEY, {}).get("reasonCode") == "RECORD_STALE" and not ext(r2["signals"], LIT_KEY), canon(c2.get(LIT_KEY)))
+
+        hub.mode = "subject"
+        r3 = prun()
+        c3 = checks(r3).get(NEWS_KEY, {})
+        check("a record landed on a request-entered identifier: NOT_EVALUATED SUBJECT_NOT_COUNTERPARTY, no signal",
+              c3.get("reasonCode") == "SUBJECT_NOT_COUNTERPARTY" and not ext(r3["signals"], NEWS_KEY), canon(c3))
+
+        hub.mode = "down"
+        hub.count = 0
+        r4 = prun()
+        c4 = checks(r4)
+        check("the hub down: every enabled trigger NOT_EVALUATED HUB_UNAVAILABLE with the upstream's own message",
+              all(c4.get(k, {}).get("reasonCode") == "HUB_UNAVAILABLE" and HUB_FAULT in (c4[k].get("reason") or "")
+                  for k in (NEWS_KEY, LIT_KEY)), canon(c4))
+        check("...ONE facts request reached the hub for the scan (the first outage short-circuits the rest)",
+              hub.count == 1, str(hub.count))
+        check("...no external signal; the other rules' signals as in the healthy run",
+              not ext(r4["signals"]) and internal(r4["signals"]) == healthy_internal, canon(r4["signals"])[:300])
+        check("...the trail carries externalNotEvaluated for both",
+              {x.get("trigger") for x in last_event().get("externalNotEvaluated") or []} == {NEWS_KEY, LIT_KEY},
+              canon(last_event()))
     finally:
         proc.send_signal(signal.SIGTERM)
         try:
             proc.wait(timeout=30)
         except Exception:  # noqa: BLE001
             proc.kill()
-        proxy.shutdown()
+        hub.stop()
+        cfg.stop()
         shutil.rmtree(data_dir, ignore_errors=True)
 
 
