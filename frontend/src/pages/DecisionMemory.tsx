@@ -29,8 +29,9 @@ const label = (s?: string | null) => (s ? String(s).replace(/_/g, " ").toLowerCa
 function ScopeNotice({ scope }: { scope?: any }) {
   if (!scope) return null;
   return (
-    <Notice kind={scope.level === "BANK_WIDE" ? "info" : "warn"} title={scope.level === "BANK_WIDE" ? "Scope · bank-wide" : "Scope · your book only"}>
+    <Notice kind={scope.level === "BANK_WIDE" ? "info" : "warn"} title={scope.level === "BANK_WIDE" ? "Scope · bank-wide" : scope.level === "OWN_UNIT" ? "Scope · your unit" : "Scope · your book only"}>
       {scope.statement}
+      {scope.unitNote ? <> {scope.unitNote}</> : null}
     </Notice>
   );
 }

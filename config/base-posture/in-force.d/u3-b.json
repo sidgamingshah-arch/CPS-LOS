@@ -1,0 +1,18 @@
+{
+  "contract": "helix.base-posture/1",
+  "lane": "u3-b",
+  "inForce": [
+    {
+      "kind": "master",
+      "type": "ACTION_ROLE",
+      "key": "report-dataset-own-unit",
+      "reason": "The own-unit read scope's action; shipped with no role (nobody holds it) until a bank grants it through ACTION_ROLE maker-checker. Read-only; it moves no figure."
+    },
+    {
+      "kind": "master",
+      "type": "ACTION_ROLE",
+      "key": "decision-memory-own-unit",
+      "reason": "The own-unit read scope's action; shipped with no role (nobody holds it) until a bank grants it through ACTION_ROLE maker-checker. Read-only; it moves no figure."
+    }
+  ]
+}

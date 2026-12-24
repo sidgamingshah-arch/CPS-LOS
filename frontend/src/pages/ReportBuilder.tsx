@@ -321,7 +321,7 @@ export default function ReportBuilder() {
   const resultNotes: string[] = useMemo(() => {
     if (!result) return [];
     const out: string[] = [];
-    if (result.scope) out.push(`Scope: ${result.scope === "OWN_BOOK" ? "your own book" : result.scope === "BANKWIDE" ? "bank-wide" : result.scope}.`);
+    if (result.scope) out.push(`Scope: ${result.scope === "OWN_BOOK" ? "your own book" : result.scope === "BANKWIDE" ? "bank-wide" : result.scope === "OWN_UNIT" ? "your unit (the deals booked in it and below it)" : result.scope}.`);
     for (const [k, v] of Object.entries(result.currencies ?? {})) {
       const label = result.columns.find((c) => c.key === k)?.label ?? k;
       out.push(v === "PER_ROW" ? `${label}: each row in its own currency (the currency is a dimension).`
