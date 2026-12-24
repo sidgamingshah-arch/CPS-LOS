@@ -220,8 +220,15 @@ def run(_provider=None):
     print(f"  classes: {json.dumps(counts, sort_keys=True)}")
     check("every in-force seed (IN_FORCE and JURISDICTION_SCOPED) is declared with a reason", not undeclared,
           undeclared[:40])
+    # A seeded, dual-signed pack that a later act re-signed (the regression's pricing suites sign the seeded
+    # rbi_pricing_v1 again) is no longer signed by the seeder, so the seeded-mode classifier reads it as off. Its
+    # declaration still names a seed that shipped signed: it is not stale. Only a declaration naming no seed row, or
+    # a seed row that is unsigned, is stale.
+    resigned = {(p["jurisdiction"], p["type"], p["code"]) for p in packs
+                if not p["inForce"] and p["policySigner"] and p["modelRiskSigner"]}
     stale = [f"{d['_file']}: {d['kind']} {d['type']}/{d.get('key') or d.get('code')}" for d in decls
-             if d["_matched"] == 0]
+             if d["_matched"] == 0
+             and not (d["kind"] == "pack" and (d["jurisdiction"], d["type"], d["code"]) in resigned)]
     check("every declaration matches an in-force seed (none stale)", not stale, stale[:40])
 
     # ---- the posture checks below read every ACTIVE record under --live, the seeded versions otherwise
