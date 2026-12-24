@@ -44,6 +44,8 @@ Oldest first, on the cut `0c88bf44`:
 - `7a0f7d7` U2 lane f: CommitteeMeetingPolicy.requireGlobal for the integrator's MasterDataService lines
 - `5da7d2d` U2 lane f: review fixes — chair-present gate reason, provenance from the version's flag, session notice, portable screenshot, MINUTES_NOT_STORED wording; suite books exposure / ECL, exercises the secretary / router exclusion and the higher-of-two quorum, names each person-gate refusal, wider end-to-end snapshot
 - `cf98586` U2-f: committee meetings suite: the application status moves by design when a vote reaches quorum, so it leaves the byte-identical list
+- `e61fbad` U2 lane f: handoff
+- `5b33216` U2 lane f: minutes reads run side by side within a 90 s budget
 - This handoff, the last commit on the branch.
 
 ## 3. Migrations
@@ -66,7 +68,8 @@ Oldest first, on the cut `0c88bf44`:
 **Build.** `mvn -o -DskipTests -Dmaven.compiler.release=21 clean package` (the diff touches helix-common): OK.
 
 **Suites on the shared stack**, a fresh `./data`, `scripts/run-all.sh` on this branch's jars:
-- `scripts/e2e_committee_meetings.py`: 116 passed, 0 failed (final jars, after the review fixes); `e2e_committee_ladder`: 16 passed, 0 failed.
+- `scripts/e2e_committee_meetings.py`: 125 passed, 0 failed (final jars, after the review fixes and the faster
+  minutes reads, Part S included); `e2e_committee_ladder`: 16 passed, 0 failed.
 - `frontend/e2e/committee_meeting_ui.mjs`: 24 passed, 0 failed (final jars).
 
 **Full regression** (`scripts/run_regression.py`, alone on the stack): 242 suites in 4,300 s; 19,380 assertions passed, 1 failed. The one failure was this lane's own new end-to-end snapshot check (A10), which listed the application status among the byte-identical facts; the status moves by design when a vote reaches quorum, so it left the list (commit `cf98586`). The suite was then rerun alone on the final jars: 116 passed, 0 failed. Every other suite passed, `e2e_channel_intake_safeguards` included. The review fixes also strengthened A8 (the print refusal of a SERVICE principal names why).
@@ -123,6 +126,11 @@ Oldest first, on the cut `0c88bf44`:
     (a stored `maxAgendaItems: 0`). The refused opens recorded nothing.
   - With config-service stopped, after one successful act, the policy read is 502.
   - Every case the brief names is reached; none is skipped.
+- **Part S, the minutes' speed** (owner decision, §6). A third private decision-service, read budget 6 s, reads the
+  workflow through a loopback proxy that holds every answer for a set time. Four real committee deals are planted as
+  agenda items. With every read held 2 s, the draft answers 200 in about 2 s, where one-after-the-other reads take at
+  least 16 s; the proxy sees exactly one read per undecided item (no second read of the same gate). With every read
+  held 10 s, the draft is 503 `MINUTES_READS_TIMED_OUT` at about 6 s, and no minutes version was written.
 
 **Mutation proofs** (each guard reverted in the code, decision-service rebuilt and restarted, the suite run, then
 restored and the suite green again: 105 passed, 0 failed, before the review's additions):
@@ -139,6 +147,7 @@ restored and the suite green again: 105 passed, 0 failed, before the review's ad
 | ON_ANOTHER_OPEN_MEETING (`findByOpenDecisionKey`) | A4 build (the unique `open_decision_key` index then answers 500) |
 | CAP_REACHED (`onAgenda >= cap`) | A3 "oldest first, up to the pinned cap" and "a rebuild is idempotent" |
 | NOT_GLOBAL (`r.jurisdiction() != null`) | P4 "only a jurisdiction-scoped ACTIVE copy: 409 …_NOT_GLOBAL" |
+| reads side by side (the Part S service booted with `read-parallelism: 1`, i.e. one read at a time) | S1 "answers 200 … under half of the 16 s" (it ran out the 6 s budget instead: 503), and S2's "nothing written" (no v1 to keep) |
 
 The other refusals (NOT_STATED, INVALID, NO_ENGINE_GATE, NO_COMMITTEE_LABEL, NOT_PENDING, NOT_COMMITTEE_MODE,
 OTHER_COMMITTEE, CHAIR_NOT_PRESENT, MINUTES_NOT_LATEST_DRAFT, MINUTES_NOT_STORED, MINUTES_ALREADY_CONFIRMED, 502) are
@@ -214,6 +223,16 @@ The affected suites were re-run after the fixes (§4).
   - config-service seeds one new master record.
   Nothing else changes for an existing screen, door or figure.
 
+- **The minutes are built faster** (owner decision, 2026-12-24, after the first handoff named the slow case). Each
+  agenda item's workflow reads run side by side on a pool of 8 (`helix.decision.committee-minutes.read-parallelism`),
+  outside any transaction, and an undecided item reads its gate once, not twice: its votes come from that same answer,
+  by the rule `DecisionService.votes` uses (the deciding round from the engine's history when the decision states its
+  stamp, else the current round). The whole render has one read budget,
+  `helix.decision.committee-minutes.read-budget-seconds`, 90 s by default: past it the draft or confirm is 503
+  `MINUTES_READS_TIMED_OUT` and nothing is written, so a person always gets an answer inside the gateway's 120 s
+  default route. A refusal (4xx) still makes only its item NOT_STATED; an outage (5xx) still aborts the whole render.
+  Both settings are `@Value` defaults; no `application.yml` was edited.
+
 ## 7. What was cut, and what must follow
 
 - **Tier 3, the advisory narrative (cut).** Not built:
@@ -233,17 +252,13 @@ The affected suites were re-run after the fixes (§4).
   the earlier version SUPERSEDED with its document kept. Today `draftMinutes` refuses a confirmed meeting (409
   `MINUTES_ALREADY_CONFIRMED`). The follow-up relaxes that one check behind a reason, adds the SUPERSEDED status, and
   asserts the earlier document still served and the print of each version showing that version.
-- **The minutes doors' worst case (ENG-03).**
-  - **Per agenda item**, a draft or confirm makes up to three workflow reads: `DecisionService.votes` reads the gate,
-    and its history when the round needs it, and the render reads the gate. Each read is bounded at 5 s connect plus
-    30 s read (`decision.workflow`), so one item that stalls costs up to about 105 s.
-  - **At the seeded cap of 25** a fully stalled engine costs about 2,625 s, and about 10,500 s at the schema's
-    maximum of 100. That is beyond the 120 s default route even for two stalled items, and beyond the 900 s
-    `decision-service-long` route from about nine.
-  - **When the gateway times out first**, a confirm can still complete server-side. The suite would then see the
-    status move on a re-read; the caller gets a 504 for an act that did happen.
-  - **The follow-up:** an overall deadline on the render (fail the draft or confirm 503 when it is passed), plus the
-    route change in §9.
+- **The minutes doors' worst case (ENG-03): addressed** (§6). Before the change an item could make three workflow
+  reads one after the other, each bounded at 5 s connect plus 30 s read. An engine that stops answering was already
+  refused at the first item (a read timeout is a 502, which aborts the render), so the slow case was an engine that
+  answers slowly but within each bound: up to about 2,250 s at the cap of 25. Now the reads run side by side and the
+  render gives up at 90 s with a 503, nothing written. What remains: a confirm whose reads finish inside the budget
+  still stores its document after them, so the 120 s route leaves about 30 s for the DMS write; the integrator may
+  still put the minutes doors on `decision-service-long` (§9), now optional.
 - **The DMS orphan (helix-common).** `DocumentStoreService.store` writes the blob before its row, so a rolled-back
   store (here: MINUTES_NOT_STORED) leaves an untracked blob. The same holds for every caller that refuses after
   `notServedBecause`. The fix belongs in helix-common (delete the blob on rollback), not this lane.
@@ -307,5 +322,7 @@ With these lines in, add one assertion to `e2e_committee_meetings` A2: a COMMITT
 jurisdiction `IN-RBI` is 400 naming "one global record".
 
 **Gateway** (`gateway-service/src/main/resources/application.yml`, the `decision-service-long` route at `:115`, its
-`Path` at `:118`): add `/decision/api/committee-meetings/*/minutes/**` to the route's `Path` list, so the draft,
-confirm and print doors get the 900 s bound (§7).
+`Path` at `:118`): optional now that the minutes reads stop at 90 s (§6). If wanted, add
+`/decision/api/committee-meetings/*/minutes/**` to the route's `Path` list for extra headroom on the confirm's
+document write. The two read settings (§6) may also be written into decision-service's `application.yml`, with their
+defaults, so a deployment can see them.
