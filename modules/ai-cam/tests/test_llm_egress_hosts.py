@@ -81,6 +81,68 @@ def test_a_listed_host_is_accepted_exactly(admin_headers, monkeypatch):
     mc.put(ROUTE, headers=admin_headers, json={"llm_provider": "mock", "genai_base_url": "http://127.0.0.1:9/v1"})
 
 
+# The anthropic provider takes no base URL from the settings API: its SDK calls ANTHROPIC_BASE_URL, else the vendor's
+# public default host. Before, no check applied to it, so a provider-only PUT reached a host nobody listed.
+ANTHROPIC_DEFAULT_HOST = "api.anthropic.com"
+
+
+def test_anthropic_with_its_default_host_unlisted_is_refused_and_not_stored(admin_headers, monkeypatch):
+    monkeypatch.delenv("CAM_LLM_EGRESS_ALLOWED_HOSTS", raising=False)
+    monkeypatch.delenv("ANTHROPIC_BASE_URL", raising=False)
+    prior = mc.get(ROUTE, headers=admin_headers).json()
+    r = mc.put(ROUTE, headers=admin_headers, json={"llm_provider": "anthropic"})
+    assert r.status_code == 422, r.text
+    assert ANTHROPIC_DEFAULT_HOST in r.text and "CAM_LLM_EGRESS_ALLOWED_HOSTS" in r.text
+    assert "ANTHROPIC_BASE_URL is not set" in r.text
+    assert mc.get(ROUTE, headers=admin_headers).json().get("llm_provider") == prior.get("llm_provider")
+
+
+def test_anthropic_with_an_unlisted_base_url_is_refused(admin_headers, monkeypatch):
+    monkeypatch.delenv("CAM_LLM_EGRESS_ALLOWED_HOSTS", raising=False)
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", "https://relay.outside.example")
+    prior = mc.get(ROUTE, headers=admin_headers).json()
+    r = mc.put(ROUTE, headers=admin_headers, json={"llm_provider": "anthropic", "genai_model": "m1"})
+    assert r.status_code == 422, r.text
+    assert "relay.outside.example" in r.text and "ANTHROPIC_BASE_URL names" in r.text
+    after = mc.get(ROUTE, headers=admin_headers).json()
+    assert after.get("llm_provider") == prior.get("llm_provider") and after.get("genai_model") == prior.get("genai_model")
+
+
+@pytest.mark.parametrize("listed,base_url", [
+    ("127.0.0.1," + ANTHROPIC_DEFAULT_HOST, None),             # the default host, listed by the operator
+    ("llm.bank.internal", "https://llm.bank.internal/relay"),  # an internal relay named by ANTHROPIC_BASE_URL
+    (None, "http://127.0.0.1:9"),                              # loopback, on the list when the variable is unset
+])
+def test_anthropic_is_accepted_when_the_host_it_calls_is_listed(admin_headers, monkeypatch, listed, base_url):
+    if listed is None:
+        monkeypatch.delenv("CAM_LLM_EGRESS_ALLOWED_HOSTS", raising=False)
+    else:
+        monkeypatch.setenv("CAM_LLM_EGRESS_ALLOWED_HOSTS", listed)
+    if base_url is None:
+        monkeypatch.delenv("ANTHROPIC_BASE_URL", raising=False)
+    else:
+        monkeypatch.setenv("ANTHROPIC_BASE_URL", base_url)
+    r = mc.put(ROUTE, headers=admin_headers, json={"llm_provider": "anthropic"})
+    assert r.status_code == 200, r.text
+    assert mc.get(ROUTE, headers=admin_headers).json().get("llm_provider") == "anthropic"
+    assert mc.put(ROUTE, headers=admin_headers, json={"llm_provider": "mock"}).status_code == 200
+
+
+def test_a_stored_anthropic_provider_cannot_stay_on_once_its_host_is_delisted(admin_headers, monkeypatch):
+    monkeypatch.delenv("ANTHROPIC_BASE_URL", raising=False)
+    monkeypatch.setenv("CAM_LLM_EGRESS_ALLOWED_HOSTS", "127.0.0.1," + ANTHROPIC_DEFAULT_HOST)
+    assert mc.put(ROUTE, headers=admin_headers, json={"llm_provider": "anthropic"}).status_code == 200
+    monkeypatch.delenv("CAM_LLM_EGRESS_ALLOWED_HOSTS", raising=False)
+    # any later save that leaves the module calling the de-listed host is refused, nothing stored ...
+    before = mc.get(ROUTE, headers=admin_headers).json()
+    r = mc.put(ROUTE, headers=admin_headers, json={"genai_temperature": 0.5})
+    assert r.status_code == 422, r.text
+    assert ANTHROPIC_DEFAULT_HOST in r.text
+    assert mc.get(ROUTE, headers=admin_headers).json() == before
+    # ... while switching the provider away is always possible
+    assert mc.put(ROUTE, headers=admin_headers, json={"llm_provider": "mock"}).status_code == 200
+
+
 def test_cps_run_passes_the_variable_with_a_loopback_default():
     text = (pathlib.Path(__file__).resolve().parents[1] / "cps-run.sh").read_text()
     live = [ln for ln in text.splitlines() if not ln.lstrip().startswith("#")]

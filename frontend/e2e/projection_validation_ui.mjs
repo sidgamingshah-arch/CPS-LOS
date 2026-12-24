@@ -3,11 +3,15 @@
  * against the running stack (API proof in scripts/e2e_projection_validation.py).
  *   1. Fixture through the gateway: a prior deal P (confirmed spread FY2025, a structure, a confirmed projection) and a
  *      renewal N copied from P with a confirmed spread FY2026.
- *   2. With the policy as shipped (not in force): the card shows NOT EVALUATED with the read's reason naming
- *      PROJECTION_VALIDATION_POLICY, the DETERMINISTIC · READ-ONLY badge, no AI badge and no line table.
+ *   2. With the policy as shipped (not in force): the card shows NOT EVALUATED, and its notice is the read's own
+ *      reason (which names PROJECTION_VALIDATION_POLICY), the DETERMINISTIC · READ-ONLY badge, no AI badge and no
+ *      line table.
  *   3. With a probe policy version in force (maker-checker, restored in finally): EVALUATED, one row per line and
- *      year with its status chip, "Not stated" where the read states no figure, the policy record and the basis.
- *   4. No raw JSON on the card; the screen keeps one PageHeader; the card's only request is a GET of the read.
+ *      year with its status chip, "Not stated" where the read states no figure, the policy record and the basis
+ *      (the prior projection's and the spread of record's version numbers as the read states them), and the sub
+ *      naming which columns are amounts and which are fractions.
+ *   4. No raw JSON on the card; the screen keeps one PageHeader; the card reads with a GET, and the page sends no
+ *      non-GET request at all while it reloads (sign-in, session and preference calls are named and excepted).
  * Usage: node e2e/projection_validation_ui.mjs [screenshot dir]   (Vite on :5173, gateway on :8080)
  */
 import { chromePath, loadPlaywright, login } from "./e2e_common.mjs";
@@ -77,6 +81,18 @@ const shot = async (page, name, sel) => {
   catch (e) { console.log(`  NOTE  screenshot ${name} not taken (${String(e?.message ?? e).split("\n")[0]})`); }
 };
 const CARD = ".card:has-text('Projection validation (renewals)')";
+const norm = (t) => String(t ?? "").replace(/\s+/g, " ").trim();
+/** The card's KeyValue rows as {label: value text}: a label's own value, never the label standing in for it. */
+const kvOf = (page) => page.locator(CARD).first().locator(".kv").first().evaluate((kv) => Object.fromEntries(
+  [...kv.querySelectorAll(":scope > .k")].map((k) => [k.textContent.replace(/\s+/g, " ").trim(),
+    (k.nextElementSibling?.textContent ?? "").replace(/\s+/g, " ").trim()])));
+/** "version <n>" as a whole number (version 1 is not version 10). */
+const versionRe = (n) => new RegExp(`version ${n}(?!\\d)`);
+/** Requests that are not the page writing anything: the sign-in / session acts and the person's own preference. */
+const NOT_A_WRITE = [
+  { re: /\/auth\/(login|token|logout|step-up)$/, why: "sign-in / session" },
+  { re: /\/config\/api\/preferences\/me$/, why: "the person's own preference" },
+];
 const openCard = async () => {
   const context = await browser.newContext({ viewport: { width: 1440, height: 1100 } });
   const page = await context.newPage();
@@ -99,8 +115,14 @@ try {
   {
     const { context, page } = await openCard();
     const card = await page.locator(CARD).first().innerText();
-    ok("not in force: the card shows NOT EVALUATED and the read's reason naming the master",
-      /NOT EVALUATED/.test(card) && card.includes(TYPE), card.slice(0, 500));
+    const api0 = await api("GET", `/risk/api/risk/${N}/projection-validation`);
+    ok("not in force: the read is NOT_EVALUATED and its reason names the master",
+      api0.status === "NOT_EVALUATED" && String(api0.reason ?? "").includes(TYPE), `${api0.status} ${api0.reason}`);
+    const noticeLoc = page.locator(`${CARD} .notice .notice-body`);
+    const notice = (await noticeLoc.count()) ? norm(await noticeLoc.first().textContent()) : null;
+    ok("the card shows NOT EVALUATED, and its notice is the read's own reason (naming the master)",
+      /NOT EVALUATED/.test(card) && notice !== null && notice === norm(api0.reason) && notice.includes(TYPE),
+      `notice: ${notice} | read: ${api0.reason}`);
     ok("the DETERMINISTIC · READ-ONLY badge, and no AI badge on the card", /DETERMINISTIC · READ-ONLY/.test(card)
       && !/AI · |AI-DRAFTED|AI ADVISORY/.test(card), card.slice(0, 300));
     ok("no line table while nothing is evaluated", (await page.locator(`${CARD} table`).count()) === 0);
@@ -117,10 +139,20 @@ try {
     basis: "PRIOR_CONFIRMED_PROJECTION_VS_SPREAD_OF_RECORD", illustrative: false, active: true });
   {
     const { context, page } = await openCard();
-    const seen = [];
-    page.on("request", (r) => { if (r.url().includes("/projection-validation")) seen.push(r.method()); });
+    // Every request the page sends from here on (sign-in is already done): the card's read, and any write at all.
+    const reads = [], writes = [], excepted = [];
+    context.on("request", (r) => {
+      const m = r.method(), u = r.url();
+      let path; try { path = new URL(u).pathname; } catch { path = u; }
+      if (path.endsWith(`/risk/api/risk/${N}/projection-validation`)) reads.push(m);
+      if (m === "GET" || m === "HEAD" || m === "OPTIONS") return;
+      const named = NOT_A_WRITE.find((x) => x.re.test(path));
+      (named ? excepted : writes).push(`${m} ${path}${named ? ` (${named.why})` : ""}`);
+    });
     await page.reload({ waitUntil: "domcontentloaded" });
     await page.waitForSelector(`${CARD} tbody tr`, { timeout: 30000 });
+    // Let anything the card or the screen sends on mount reach the recorder before it is read.
+    await page.waitForLoadState("networkidle", { timeout: 10000 }).catch(() => {});
     const card = await page.locator(CARD).first().innerText();
     const api_ = await api("GET", `/risk/api/risk/${N}/projection-validation`);
     ok("in force: the card shows EVALUATED (as the read says)", api_.status === "EVALUATED" && /\bEVALUATED\b/.test(card)
@@ -130,11 +162,31 @@ try {
     ok("REVENUE 2026 is WITHIN TOLERANCE on screen", /REVENUE[\s\S]*2026[\s\S]*WITHIN TOLERANCE/.test(card), card.slice(0, 800));
     ok("a figure the read does not state reads Not stated (CFO's spread line is not on the spread)",
       api_.lines.some((l) => l.line === "CFO" && l.actual === null) && /Not stated/.test(card), card.slice(0, 800));
-    ok("the policy and the basis are shown (DEFAULT v<n>, the prior projection and the spread version)",
-      new RegExp(`DEFAULT v${api_.policy.version}`).test(card) && card.includes(P) && /Spread of record/.test(card), card.slice(0, 600));
+    const kv = await kvOf(page);
+    const pb = api_.basis?.projection ?? {}, ab = api_.basis?.actual ?? {};
+    ok("the policy row is the record the read ran under (DEFAULT v<n>)",
+      api_.policy?.version != null && new RegExp(`DEFAULT v${api_.policy.version}(?!\\d)`).test(kv["Policy"] ?? ""),
+      `${kv["Policy"]} | read v${api_.policy?.version}`);
+    ok("the prior projection row is the read's projection reference and version number",
+      pb.versionNo != null && pb.reference === P && (kv["Prior projection"] ?? "").includes(pb.reference)
+      && versionRe(pb.versionNo).test(kv["Prior projection"] ?? ""),
+      `${kv["Prior projection"]} | read ${pb.reference} v${pb.versionNo}`);
+    ok("the spread of record row is the read's spread reference and version number (not Not stated)",
+      ab.spreadVersionNo != null && ab.reference === N && (kv["Spread of record"] ?? "").includes(ab.reference)
+      && versionRe(ab.spreadVersionNo).test(kv["Spread of record"] ?? ""),
+      `${kv["Spread of record"]} | read ${ab.reference} v${ab.spreadVersionNo}`);
+    ok("the currency row is the read's currency", api_.currency != null && kv["Currency"] === api_.currency,
+      `${kv["Currency"]} | read ${api_.currency}`);
+    const sub = norm(await page.locator(`${CARD} .sub`).first().textContent());
+    ok("the sub calls Projected, Actual and Variance amounts in the currency shown, and only Variance ÷ |projected| and Tolerance fractions",
+      sub.includes("Projected, Actual and Variance are amounts in the currency shown")
+      && sub.includes("Variance ÷ |projected| and Tolerance are fractions of the projected figure")
+      && !/Variance and tolerance are fractions/i.test(sub), sub);
     ok("no raw JSON on the card", !/[{[]\s*"[\w]+"\s*:/.test(card), card.slice(0, 300));
-    ok("the card's only request is a GET of the read (it writes nothing; the API suite counts the audit trail)",
-      seen.length >= 1 && seen.every((m) => m === "GET"), seen.join(","));
+    ok("the card reads the projection validation with a GET, and only a GET",
+      reads.length >= 1 && reads.every((m) => m === "GET"), reads.join(","));
+    ok(`the page sends no non-GET request while the card loads (it writes nothing; the API suite counts the audit trail)${excepted.length ? `; excepted: ${excepted.join(", ")}` : ""}`,
+      writes.length === 0, writes.join(", "));
     await shot(page, "02-evaluated", CARD);
     await context.close();
   }

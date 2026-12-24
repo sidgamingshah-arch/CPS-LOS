@@ -109,6 +109,11 @@ def main():
         ({"CAM_CONNECTOR_NEWS_URL": "https://news.vendor.example/feed"}, set(), "MODULE_AICAM"),
         ({"CAM_RETRIEVAL_HTTPS_PROXY": "http://proxy.bank:3128"}, set(), "MODULE_AICAM"),
         ({"CAM_LLM_PROVIDER": "openai"}, set(), "MODULE_AICAM"),
+        # U1 integration: the anthropic provider calls ANTHROPIC_BASE_URL, else the public default host — never
+        # CAM_GENAI_BASE_URL, so a loopback CAM_GENAI_BASE_URL beside it (which the old rule passed) is no answer
+        ({"CAM_LLM_PROVIDER": "anthropic"}, set(), "MODULE_AICAM"),
+        ({"CAM_LLM_PROVIDER": "anthropic", "CAM_GENAI_BASE_URL": "http://127.0.0.1:9/v1"}, set(), "MODULE_AICAM"),
+        ({"CAM_LLM_PROVIDER": "anthropic", "ANTHROPIC_BASE_URL": "https://relay.vendor.example"}, set(), "MODULE_AICAM"),
         ({"CAM_LLM_EGRESS_ALLOWED_HOSTS": "localhost,api.vendor.example"}, set(), "MODULE_AICAM"),
         ({"AUTOSCORING_LLM": "anthropic"}, set(), "MODULE_AUTOSCORING"),
         ({"OTEL_EXPORTER_OTLP_ENDPOINT": "http://collector:4317"}, set(), "TELEMETRY_ENV"),
@@ -126,6 +131,10 @@ def main():
     check("a local model on a declared internal host that IS on the LLM allow-list passes (Helix and AI CAM)",
           status(rep, "LLM_BASE_URL") == "PASS" and status(rep, "EGRESS_LLM") == "PASS" and status(rep, "MODULE_AICAM") == "PASS"
           and not rep.failed(), str([(r["check"], r["status"], r["detail"]) for r in rep.rows if r["status"] != "PASS"]))
+    rep = AC.run({"CAM_LLM_PROVIDER": "anthropic", "ANTHROPIC_BASE_URL": "https://llm.bank.internal/relay"},
+                 {"llm.bank.internal"})
+    check("AI CAM's anthropic provider pointed (ANTHROPIC_BASE_URL) at a declared internal host passes",
+          status(rep, "MODULE_AICAM") == "PASS", str([(r["check"], r["status"], r["detail"]) for r in rep.rows if r["status"] != "PASS"]))
     rep = AC.run({"CAM_LLM_EGRESS_ALLOWED_HOSTS": "localhost,llm.bank.internal"}, {"llm.bank.internal"})
     check("AI CAM's model-host list naming only loopback and a declared internal host passes",
           status(rep, "MODULE_AICAM") == "PASS", str([(r["check"], r["status"], r["detail"]) for r in rep.rows if r["status"] != "PASS"]))

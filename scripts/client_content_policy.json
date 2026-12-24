@@ -16,7 +16,7 @@
     "note": "Exact legal names and e-mail / web domains, added by the owner (Q3). Each is matched case-sensitively as a whole phrase. Never a short word: 'Union Bank' is a fixture name at scripts/e2e_icr_country_review.py:268, e2e_syndication.py:76 and e2e_syndication_im.py:203."
   },
   "excludeLines": [
-    "data:[A-Za-z0-9.+-]+/[A-Za-z0-9.+-]+;base64,",
+    "data:[A-Za-z0-9.+-]+/[A-Za-z0-9.+-]+;base64,[A-Za-z0-9+/=]*",
     "[A-Za-z0-9+/]{200,}",
     "\"integrity\": \"sha(256|384|512)-[A-Za-z0-9+/=]+\""
   ],

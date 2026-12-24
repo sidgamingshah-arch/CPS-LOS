@@ -1,7 +1,7 @@
 {
  "bomFormat": "Helix-AI-BOM",
  "specVersion": "1",
- "generatedAt": "2026-12-23T21:05:20+00:00",
+ "generatedAt": "2026-12-24T01:23:50+00:00",
  "generatedFrom": "the repository's own configuration (scripts/ai_bom.py); no model identifier is recorded",
  "boundary": {
   "client": "helix-common GovernedLlmClient (the one LLM boundary: fence, egress allow-list, answer screen, ledger)",
@@ -254,7 +254,7 @@
     "capabilities": [
      "company-intel"
     ],
-    "sha256": "47f809a99807ec94be8bc55dbe27e206cb47c45c9fc7582b07a4405c716d660e",
+    "sha256": "e20e9b4db17ed23bbae2b63f3668dc6bed451dd92052be725ca53de683497e5c",
     "fencesDocuments": true
    },
    {
@@ -271,7 +271,7 @@
     "capabilities": [
      "proposal-draft"
     ],
-    "sha256": "87c3930a4796cf837ea030a44295b39cd49a47c1708306c15298998180774805",
+    "sha256": "a168744298ea586d552aafd191dc198cce7af808ecac40c8d85bb2b9ad662a2f",
     "fencesDocuments": false
    },
    {
@@ -374,7 +374,7 @@
      "doc-classify",
      "spreading-extract"
     ],
-    "sha256": "946744f44c43af20c3cdf641eb3a9346eab372bcd32e5b0623ecb05587f50fe6",
+    "sha256": "8c12a43e7481aae1c0064ca88c54833b669cebd5838688353da7e0cb656edcb7",
     "fencesDocuments": false
    },
    {
@@ -390,7 +390,7 @@
     "capabilities": [
      "ews-narrative"
     ],
-    "sha256": "bed972fdaef6fd9391f98f6b5a4bc185fd098321be4120ee1d94e437a89db8bd",
+    "sha256": "e3b752d1afdd2f8cf47cdfbfcc97fc3a717fa25e9fa29dcb5433684921d9be50",
     "fencesDocuments": false
    },
    {

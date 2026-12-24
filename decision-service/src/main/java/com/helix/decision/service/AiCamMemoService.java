@@ -447,6 +447,20 @@ public class AiCamMemoService {
         String basis;
         String stated = req == null || req.requestType() == null ? "" : req.requestType().strip();
         String copiedFrom = structure == null ? null : text(structure.path("structure").get("copiedFromReference"));
+        // U1 integration: a copy is a renewal only of THIS counterparty's deal (lane b's rule,
+        // RenewalPackReads.renewalOf). The figures package assembled for this request already applied it, so its result
+        // is reused, never read twice: renewedFrom names the prior deal only for a same-counterparty copy, and
+        // notStated.renewal says why not otherwise. A refused source (another counterparty's deal, or one whose
+        // counterparty cannot be compared) is no renewal: the request type is derived as for a deal with no prior.
+        String renewedFrom = pkg.body().get("renewedFrom") instanceof String rf && !rf.isBlank() ? rf.strip() : null;
+        String refusedCopy = null;
+        if (copiedFrom != null && !copiedFrom.isBlank() && renewedFrom == null) {
+            Object why = pkg.body().get("notStated") instanceof Map<?, ?> ns ? ns.get("renewal") : null;
+            refusedCopy = "its structure is copied from " + copiedFrom
+                    + ", which CPS does not state as the deal it renews ("
+                    + (why == null ? RenewalPackReads.NOT_STATABLE : why) + ")";
+            d.put("renewalSource", refusedCopy);
+        }
         if (!stated.isEmpty()) {
             if (!codes.isEmpty() && !codes.contains(stated)) {
                 throw ApiException.badRequest("requestType '" + stated + "' is not one of AI CAM's request types: "
@@ -455,28 +469,28 @@ public class AiCamMemoService {
             requestType = stated;
             basis = "STATED";
             d.put("requestType", stated + ": stated by " + actor);
-        } else if (copiedFrom != null && !copiedFrom.isBlank()) {
+        } else if (sources != null && renewedFrom != null) {
             Double mine = number(pkg.body(), "deal.totalProposedAmount");
             Double theirs = null;
             String myCcy = String.valueOf(pkg.body().get("currency"));
             String theirCcy = null;
             try {
-                JsonNode src = sources.envelope(copiedFrom);
+                JsonNode src = sources.envelope(renewedFrom);
                 if (src != null && src.hasNonNull("totalProposedAmount")) theirs = src.get("totalProposedAmount").asDouble();
                 theirCcy = src == null ? null : text(src.get("currency"));
             } catch (ApiException e) {
-                warnings.add("the renewed proposal " + copiedFrom + " could not be read (" + e.getMessage() + ")");
+                warnings.add("the renewed proposal " + renewedFrom + " could not be read (" + e.getMessage() + ")");
             }
             if (mine != null && theirs != null && myCcy.equals(theirCcy)) {
                 boolean enhanced = mine > theirs;
                 requestType = enhanced ? "renewal_with_enhancement" : "renewal";
                 basis = enhanced ? "DERIVED_RENEWAL_ENHANCED" : "DERIVED_RENEWAL";
-                d.put("requestType", requestType + ": this deal is copied from " + copiedFrom + " and proposes "
+                d.put("requestType", requestType + ": this deal is copied from " + renewedFrom + " and proposes "
                         + myCcy + " " + plainNumber(mine) + (enhanced ? " against " : " within ") + theirCcy + " "
                         + plainNumber(theirs) + " there");
             } else {
                 basis = "NOT_DERIVABLE";
-                d.put("requestType", "not known: this deal renews " + copiedFrom + " but the two totals cannot be "
+                d.put("requestType", "not known: this deal renews " + renewedFrom + " but the two totals cannot be "
                         + "compared (" + (theirs == null || mine == null ? "a total is not stated" : "currencies differ")
                         + "), so CPS cannot say whether it is a renewal or a renewal with enhancement; state it "
                         + "when requesting the memo");
@@ -484,12 +498,13 @@ public class AiCamMemoService {
         } else if ("ntb".equals(relationship)) {
             requestType = "ntb";
             basis = "DERIVED_NEW_RELATIONSHIP";
-            d.put("requestType", "ntb: a new relationship (" + d.get("relationship") + ")");
+            d.put("requestType", "ntb: a new relationship (" + d.get("relationship") + ")"
+                    + (refusedCopy == null ? "" : "; " + refusedCopy));
         } else {
             basis = "NOT_DERIVABLE";
             d.put("requestType", "not known: CPS holds nothing that says whether this is a full review, an annual "
                     + "review, an enhancement, a concession or an ad-hoc request; it is sent empty — state it when "
-                    + "requesting the memo");
+                    + "requesting the memo" + (refusedCopy == null ? "" : " (" + refusedCopy + ")"));
         }
         if (requestType != null && !codes.isEmpty() && !codes.contains(requestType)) {
             warnings.add("request type " + requestType + " is not in AI CAM's published request types; sent empty");

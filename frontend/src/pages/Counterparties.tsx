@@ -730,7 +730,8 @@ function CreateForm({ onClose, onDone }: {
         <PolicyField policy={pol} name="legalForm" label="Legal form" hint="Constitution — drives KYB documentation">
           <CodeSelect domain="LEGAL_FORM" value={f.legalForm} onChange={(v) => setF({ ...f, legalForm: v })} placeholder="— choose —" />
         </PolicyField>
-        <PolicyField policy={pol} name="jurisdiction" label="Jurisdiction" required hint="Onboarding is RBI (India) only."
+        <PolicyField policy={pol} name="jurisdiction" label="Jurisdiction" required
+          hint="Only the jurisdictions open for onboarding are listed (Master Data → Jurisdiction availability)."
           error={jur.error ? `Jurisdictions unavailable — ${jur.error}` : null}>
           <Select value={f.jurisdiction} onChange={(v) => setF({ ...f, jurisdiction: v })}
             options={jur.options} placeholder={jur.loading ? "Loading…" : "— choose —"} ariaLabel="Jurisdiction" />

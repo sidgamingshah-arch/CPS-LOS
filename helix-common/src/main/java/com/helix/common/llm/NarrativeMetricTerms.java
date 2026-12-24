@@ -63,6 +63,20 @@ public final class NarrativeMetricTerms {
         }
     }
 
+    /**
+     * The record is ONE global term list (U1 integration, owner decision): the reader takes only {@code DEFAULT} with no
+     * jurisdiction, so a record submitted or approved for a jurisdiction would never be read. 400 at submit (bulk
+     * reaches submit) and at approval, called from config-service {@code MasterDataService}, since the payload gate sees
+     * no jurisdiction. A no-op for any other type and for a blank jurisdiction.
+     */
+    public static void requireGlobal(String masterType, String recordKey, String jurisdiction) {
+        if (masterType == null || jurisdiction == null || jurisdiction.isBlank()) return;
+        if (!TYPE.equalsIgnoreCase(masterType)) return;
+        throw ApiException.badRequest(TYPE + " '" + recordKey + "': the narrative metric terms are one global record, "
+                + "so a record for jurisdiction '" + jurisdiction.strip() + "' would never be read; submit it with no "
+                + "jurisdiction");
+    }
+
     /** The plain-language problems with a record (empty = usable). */
     public static List<String> problems(String recordKey, Map<String, Object> payload) {
         List<String> out = new ArrayList<>();

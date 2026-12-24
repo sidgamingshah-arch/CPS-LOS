@@ -592,6 +592,19 @@ try:
           b1 and po["pkg"].get("renewedFrom") is None and po["pkg"]["tables"]["renewedFacilities"] == []
           and ns_o.get("renewal") == b1 and f"This deal renews proposal {prior}" not in po["text"],
           (po["pkg"].get("renewedFrom"), ns_o.get("renewal")))
+    # U1 integration: the AI CAM memo's request type (renewal / renewal with enhancement) is derived from the package's
+    # renewedFrom, never from the raw copy-from reference. Both deals' structures name the prior deal as their copy
+    # source; only the same-counterparty renewal's package names it as renewedFrom, so another counterparty's copy is
+    # derived as a deal with no prior (its memo's derivation states the copy and this reason as renewalSource).
+    st_r, ren_st = call("GET", f"/origination/api/applications/{renewal}/structure")
+    check("  ... the memo's request type reads the package's renewedFrom, not the copy: both structures copy the prior "
+          "deal, but only the renewal's package names it (another counterparty's copy is never a renewal)",
+          st_r == 200 and (ren_st or {}).get("structure", {}).get("copiedFromReference") == prior
+          and (other_st or {}).get("structure", {}).get("copiedFromReference") == prior
+          and pk["pkg"].get("renewedFrom") == prior and po["pkg"].get("renewedFrom") is None
+          and (ns_o.get("renewal") or "").startswith(NOT_THIS_COUNTERPARTY),
+          (st_r, (ren_st or {}).get("structure", {}).get("copiedFromReference"), pk["pkg"].get("renewedFrom"),
+           po["pkg"].get("renewedFrom"), ns_o.get("renewal")))
     st, pv_other = call("GET", f"/risk/api/risk/{other}/projection-validation")
     check("  ... the same rule as lane c's read, in the same words: risk answers NOT_EVALUATED 'not a renewal of this "
           "counterparty' naming the same deals and counterparties",

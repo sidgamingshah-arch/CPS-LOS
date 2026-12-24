@@ -566,6 +566,35 @@ def _refuse_unlisted_llm_host(field: str, url: str) -> None:
             f"({LLM_EGRESS_HOSTS_ENV}); an operator adds the exact host there first")
 
 
+# The anthropic provider takes no base URL from these settings: its SDK calls the host in ANTHROPIC_BASE_URL when the
+# deployment sets one, else the vendor's public default. That is the host the provider would call, so it is held to
+# the same list (U1 integration): with nothing listed but loopback, switching to it is refused.
+ANTHROPIC_BASE_URL_ENV = "ANTHROPIC_BASE_URL"
+ANTHROPIC_DEFAULT_BASE_URL = "https://api.anthropic.com"
+
+
+def anthropic_base_url() -> str:
+    return (os.environ.get(ANTHROPIC_BASE_URL_ENV) or "").strip() or ANTHROPIC_DEFAULT_BASE_URL
+
+
+def _refuse_unlisted_anthropic_host() -> None:
+    named = (os.environ.get(ANTHROPIC_BASE_URL_ENV) or "").strip()
+    try:
+        host = (urlsplit(anthropic_base_url()).hostname or "").lower()
+    except ValueError:
+        host = ""
+    if not host:
+        raise ApiError.validation(
+            f"{ANTHROPIC_BASE_URL_ENV} names no host, so llm_provider 'anthropic' cannot be held to the model "
+            f"egress list ({LLM_EGRESS_HOSTS_ENV})")
+    if host not in llm_egress_allowed_hosts():
+        where = (f"the host {ANTHROPIC_BASE_URL_ENV} names" if named
+                 else f"its public default host, as {ANTHROPIC_BASE_URL_ENV} is not set")
+        raise ApiError.validation(
+            f"llm_provider 'anthropic' would call {host} ({where}), which is not on the model egress list "
+            f"({LLM_EGRESS_HOSTS_ENV}); an operator adds the exact host there first")
+
+
 @app.put("/api/masters/llm-config")
 def put_llm_config(body: LlmConfigPatch,
                    principal: Principal = Depends(require("masters:settings"))):
@@ -626,6 +655,8 @@ def put_llm_config(body: LlmConfigPatch,
         # egress list existed cannot be switched on by a later update that names only the provider.
         if merged.get("llm_provider") == "openai":
             _refuse_unlisted_llm_host("genai_base_url", base_url)
+        if merged.get("llm_provider") == "anthropic":
+            _refuse_unlisted_anthropic_host()
         if merged.get("genai_embed_provider") == "openai":
             _refuse_unlisted_llm_host("genai_embed_base_url", embed_base)
         if uses_azure:

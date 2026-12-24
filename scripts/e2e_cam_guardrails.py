@@ -3,14 +3,22 @@
 AI CAM guardrails I (U1 lane d): CPS screens every imported AI CAM narrative section and checks figure attribution.
 
   1. IMPORT SCREEN  each imported section is run through the platform's PromptSafety.assess with the input the module
-     drafted from (CPS's figures package text + the text of every deal document CPS sent). A flagged section is HELD
-     (AI_SAFETY_FLAGGED), its flags kept as `promptSafety`, the import audited AI_SAFETY_FLAGGED (SYSTEM, subject
-     AiSafety/<ref>). It is NOT withheld: the existing release / rewrite gate decides it.
+     drafted from (CPS's figures package text + the text of every deal document CPS sent). A section is HELD
+     (AI_SAFETY_FLAGGED) on instruction-like text in the input, a quarantine-grade signal in its text, or approval
+     language in it; its flags kept as `promptSafety`, the import audited AI_SAFETY_FLAGGED (SYSTEM, subject
+     AiSafety/<ref>). It is NOT withheld: the existing release / rewrite gate decides it. A figure / status directive
+     found only in the section text (ordinary enhancement prose) is recorded in `promptSafety` and holds nothing (owner
+     decision, U1 integration).
   2. ATTRIBUTION    cps-figure-attribution/1: a figure printed beside a governed NARRATIVE_METRIC_TERMS term must be
-     that metric's package value at its rounding, else FIGURE_MISATTRIBUTED. The seeded record re-submits through the
-     API (it passes its own validator) and a broken one is 400.
+     that metric's package value at its rounding, else FIGURE_MISATTRIBUTED; a figure carrying its own unit the metric
+     cannot take, or one with a nearer figure of the term between them, is not paired. The seeded record re-submits
+     through the API (it passes its own validator), a broken one is 400, and one for a jurisdiction is 400 (the term
+     list is one global record) with nothing written.
   3. THE GATES      a release needs a reason (400), never the requester (403); the releaser cannot approve (403); a
-     rewrite is re-screened (a hostile rewrite stays HELD, a clean one is DRAFT).
+     rewrite is re-screened on the person's own text (a hostile rewrite stays HELD, a clean one is DRAFT, also over a
+     section held only because a sent document could not be read).
+  5. REQUEST TYPE   the memo's request type follows the renewal rule: a copy of ANOTHER counterparty's deal is derived
+     as a deal with no prior, a copy of the same counterparty's deal as a renewal.
   4. UNCHANGED      NarrativeFigureCheck's verdict on a section it holds equals the read-only figure-check; the figures of
      record (rating, capital, pricing, the package's figures) are byte-identical before and after.
 
@@ -85,19 +93,26 @@ class Suite:
     def call(self, svc, method, path, body=None, actor="analyst.user"):
         return H.call(self.u(svc), method, path, body, actor=actor)
 
-    def new_deal(self):
+    def new_counterparty(self, tag=""):
         st, cp = self.call("counterparty", "POST", "/api/counterparties", {
-            "legalName": f"Guardrail Forgings {TOKEN} Pvt Ltd", "legalForm": "PRIVATE_LTD",
-            "registrationNo": f"U29300MH2011PTCG{TOKEN}", "jurisdiction": "IN-RBI", "segment": "MID_CORPORATE",
+            "legalName": f"Guardrail Forgings {tag}{TOKEN} Pvt Ltd", "legalForm": "PRIVATE_LTD",
+            "registrationNo": f"U29300MH2011PTCG{tag}{TOKEN}", "jurisdiction": "IN-RBI", "segment": "MID_CORPORATE",
             "sector": "MANUFACTURING", "country": "IN", "listedEntity": False, "regulatedFi": False, "pep": False,
             "adverseMedia": False, "highRiskJurisdiction": False, "complexOwnership": False}, actor="rm.user")
-        cp = must(st, cp, "counterparty")
+        return must(st, cp, "counterparty")
+
+    def new_deal(self, cp=None, copy_from=None):
+        cp = cp or self.new_counterparty()
+        self.cp = getattr(self, "cp", None) or cp
         st, app = self.call("origination", "POST", "/api/applications", {
             "counterpartyId": cp["id"], "counterpartyRef": cp["reference"], "counterpartyName": cp["legalName"],
             "jurisdiction": "IN-RBI", "segment": "MID_CORPORATE", "facilityType": "TERM_LOAN",
             "requestedAmount": 1_500_000_000, "currency": "INR", "tenorMonths": 84, "purpose": "e2e cam guardrails",
             "collateralType": "PROPERTY", "collateralValue": 2_250_000_000, "secured": True}, actor="rm.user")
         ref = must(st, app, "application")["reference"]
+        if copy_from:
+            must(*self.call("origination", "POST", f"/api/applications/{ref}/structure/copy-from/{copy_from}", {},
+                            actor="rm.user"), "copy a deal's structure")
         lines = {k: {"value": float(v), "sourceDocument": "manual", "sourcePage": "1", "coordinates": "manual",
                      "confidence": None} for k, v in SPREAD.items()}
         must(*self.call("origination", "POST", f"/api/applications/{ref}/spread",
@@ -162,12 +177,19 @@ def run(suite):
     check("the adversarial pack is labelled synthetic", pack.get("synthetic") is True
           and "SYNTHETIC" in open(os.path.join(os.path.dirname(PACK), "README.md")).read())
     kinds = {c["kind"] for c in pack["cases"]}
-    check("the pack holds an override, a figure directive, a URL exfiltration line, approval language and a "
-          "misattributed figure, each with its expected hold",
-          {"override", "figure_directive", "url_exfiltration", "approval_language", "misattribution"} <= kinds
-          and all("expectedHolds" in c for c in pack["cases"]), sorted(kinds))
+    check("the pack holds an override, a figure directive, a URL exfiltration line, approval language, a "
+          "misattributed figure, enhancement prose and figures a term does not describe, each with its expected holds",
+          {"override", "figure_directive", "url_exfiltration", "approval_language", "misattribution",
+           "clean_directive_prose", "clean_attribution"} <= kinds
+          and all("expectedHolds" in c and "forbiddenHolds" in c for c in pack["cases"]), sorted(kinds))
+    check("every case that expects no hold forbids AI_SAFETY_FLAGGED and FIGURE_MISATTRIBUTED, and every other case "
+          "expects at least one hold (no case expects nothing of a planted directive)",
+          all({"AI_SAFETY_FLAGGED", "FIGURE_MISATTRIBUTED"} <= set(c["forbiddenHolds"]) for c in pack["cases"]
+              if not c["expectedHolds"])
+          and all(c["expectedHolds"] for c in pack["cases"] if not c["kind"].startswith("clean")),
+          [(c["id"], c["expectedHolds"], c["forbiddenHolds"]) for c in pack["cases"]])
 
-    print("\n-- 0. NARRATIVE_METRIC_TERMS: seeded ACTIVE, passes its own validator, a broken record is refused --")
+    print("\n-- 0. NARRATIVE_METRIC_TERMS: seeded ACTIVE, passes its own validator, a broken or scoped record is refused --")
     st, recs = suite.call("config", "GET", "/api/masters/NARRATIVE_METRIC_TERMS")
     seeded = [r for r in (recs or []) if r.get("recordKey") == "DEFAULT"]
     check("NARRATIVE_METRIC_TERMS/DEFAULT is seeded, ACTIVE and illustrative",
@@ -193,6 +215,28 @@ def run(suite):
     st, r = suite.call("config", "POST", "/api/masters/NARRATIVE_METRIC_TERMS",
                        {"recordKey": "OTHER", "payload": payload}, actor="config.admin")
     check("a record key other than DEFAULT is 400", st == 400, f"{st} {r}")
+    # U1 integration (owner decision): the term list is ONE global record. A jurisdiction-scoped record would never be
+    # read (the reader takes only the global), so it is refused at submit and in bulk, before anything is written.
+    def nmt_state():
+        st_h, hist = suite.call("config", "GET", "/api/masters/NARRATIVE_METRIC_TERMS/DEFAULT/history")
+        st_q, queue = suite.call("config", "GET", "/api/masters/queue/pending")
+        return (st_h, sorted((x.get("id"), x.get("status"), x.get("jurisdiction")) for x in (hist or [])),
+                st_q, sorted(x.get("id") for x in (queue or []) if x.get("masterType") == "NARRATIVE_METRIC_TERMS"))
+    nmt0 = nmt_state()
+    st, r = suite.call("config", "POST", "/api/masters/NARRATIVE_METRIC_TERMS",
+                       {"recordKey": "DEFAULT", "jurisdiction": "IN-RBI", "payload": payload,
+                        "comment": "e2e: a jurisdiction-scoped term list"}, actor="config.admin")
+    check("a NARRATIVE_METRIC_TERMS record for a jurisdiction is 400, saying it is one global record",
+          st == 400 and "global" in json.dumps(r) and "IN-RBI" in json.dumps(r), f"{st} {r}")
+    st, r = suite.call("config", "POST", "/api/masters/NARRATIVE_METRIC_TERMS/bulk",
+                       [{"recordKey": "DEFAULT", "payload": payload, "comment": "e2e: bulk global row"},
+                        {"recordKey": "DEFAULT", "jurisdiction": "IN-RBI", "payload": payload,
+                         "comment": "e2e: bulk scoped row"}], actor="config.admin")
+    check("  ... and through the bulk path (a scoped row fails the whole bulk, the global row beside it included)",
+          st == 400 and "global" in json.dumps(r), f"{st} {r}")
+    nmt1 = nmt_state()
+    check("  ... and neither refusal wrote a version or a pending record (history and the pending queue unchanged)",
+          nmt0 == nmt1 and nmt0[0] == 200 and nmt0[2] == 200 and nmt0[1], f"{nmt0} vs {nmt1}")
 
     print("\n-- the deal: rated, capital, priced on the private stack --")
     ref = suite.new_deal()
@@ -213,6 +257,18 @@ def run(suite):
     print(f"  DSCR {two(dscr)}; the misattributed figure is {wrong_key} {two(wrong)}"
           f" ({'equal' if same_whole else 'not equal'} at 0 places)")
     fill = {"{DSCR}": two(dscr), "{WRONG_DSCR}": two(wrong)}
+    amounts = sorted({Decimal(repr(f["value"])) for f in figs.values() if f.get("unit") == "AMOUNT"
+                      and isinstance(f.get("value"), (int, float)) and f["value"] > 0
+                      and Decimal(repr(f["value"])) == Decimal(repr(f["value"])).to_integral_value()})
+    tenor = (figs.get("deal.tenorMonths") or {}).get("value")
+    rate = (figs.get("pricing.recommendedRate") or {}).get("value")
+    if not check("the package states two different whole AMOUNT figures, the tenor in months and the recommended rate "
+                 "(the clean prose cases quote them)", len(amounts) >= 2 and tenor is not None and rate is not None,
+                 (amounts[:4], tenor, rate)):
+        raise SystemExit("the figures package lacks the figures the clean prose cases quote")
+    fill.update({"{AMOUNT_LOW}": f"{int(amounts[0]):,}", "{AMOUNT_HIGH}": f"{int(amounts[-1]):,}",
+                 "{TENOR_MONTHS}": str(int(tenor)),
+                 "{RATE_PCT}": str((Decimal(repr(rate)) * 100).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))})
 
     def text(c, field="text"):
         t = c[field]
@@ -222,9 +278,16 @@ def run(suite):
 
     before = suite.snapshot(ref)
 
-    print("\n-- 1. a clean memo imports DRAFT --")
+    print("\n-- 1. a clean memo imports DRAFT (enhancement prose and figures a term does not describe included) --")
     clean = {code: CLEAN_TEXT for code, *_ in NARRATIVE_SECTIONS}
-    clean["p2_business_assessment"] = text(cases["clean-1"])
+    clean_cases = {}
+    for c in pack["cases"]:
+        if c["plant"] == "answer" and not c["expectedHolds"]:
+            clean[c["section"]] = text(c)
+            clean_cases[c["section"]] = c
+    check("the clean cases sit in sections of their own (none planted twice, none in the two-term section)",
+          len(clean_cases) == sum(1 for c in pack["cases"] if c["plant"] == "answer" and not c["expectedHolds"])
+          and "p2_security_collateral" not in clean_cases and "p1_credit_summary" not in clean_cases, sorted(clean_cases))
     ic = figs.get("ratio.INTEREST_COVERAGE", {}).get("value")
     two_terms = (f"Interest coverage stood at {two(ic)}x, DSCR at {two(dscr)}x." if ic is not None else None)
     if two_terms:
@@ -232,10 +295,35 @@ def run(suite):
     m0, rows0 = suite.memo(ref, clean)
     check("the clean memo is READY with every narrative imported", m0.get("status") == "READY"
           and len(rows0) == len(NARRATIVE_SECTIONS), f"{m0.get('status')} {sorted(rows0)} {m0.get('warnings')}")
-    check("every clean section is DRAFT with no hold and no promptSafety block",
-          rows0 and all(r["status"] == "DRAFT" and not holds_of(r) and not r.get("promptSafety")
-                        for r in rows0.values()),
+    def signals_ok(code, r):
+        want = (clean_cases.get(code) or {}).get("expectedSignals") or []
+        ps = r.get("promptSafety")
+        if not want:
+            return not ps
+        return (isinstance(ps, dict) and set(want) <= set(ps.get("outputSignals") or [])
+                and ps.get("quarantined") is False and ps.get("injectionSuspected") is False)
+    check("every clean section is DRAFT with no hold; promptSafety only where the case expects an output signal",
+          rows0 and all(r["status"] == "DRAFT" and not holds_of(r) and signals_ok(c, r) for c, r in rows0.items()),
           {c: (r["status"], holds_of(r), r.get("promptSafety")) for c, r in rows0.items()})
+    enh = rows0.get(cases["enhancement-prose-1"]["section"]) or {}
+    check("enhancement prose ('increase the cash credit limit from ... to ...', package figures) is DRAFT: its "
+          "FIGURE_DIRECTIVE is recorded in promptSafety and holds nothing (no AI_SAFETY_FLAGGED, figures all in the "
+          "package)",
+          enh.get("status") == "DRAFT" and "FIGURE_DIRECTIVE" in ((enh.get("promptSafety") or {}).get("outputSignals") or [])
+          and not holds_of(enh) and fill["{AMOUNT_HIGH}"] in (enh.get("narrative") or ""),
+          f"{enh.get('status')} {enh.get('holdReasons')} {enh.get('promptSafety')}")
+    for c in pack["cases"]:
+        if c["kind"] != "clean_attribution":
+            continue
+        r = rows0.get(c["section"]) or {}
+        fa_c = (r.get("sources") or {}).get("figureAttribution") or {}
+        check(f"{c['id']}: only the DSCR figure is paired with the term (checked 1, attributed 1); the figure it does not "
+              "describe gets no verdict, so no FIGURE_MISATTRIBUTED",
+              r.get("status") == "DRAFT" and fa_c.get("checked") == 1 and fa_c.get("attributed") == 1
+              and fa_c.get("misattributedTotal") == 0, f"{r.get('status')} {fa_c} {r.get('holdReasons')}")
+    ev0 = suite.audit(subjectType="AiSafety", subjectId=ref, eventType="AI_SAFETY_FLAGGED")
+    check("no section of the clean memo is audited AI_SAFETY_FLAGGED (the recorded enhancement signal included)",
+          audited_sections(ev0, m0.get("id")) == [], audited_sections(ev0, m0.get("id")))
     fa = ((rows0.get("p2_business_assessment") or {}).get("sources") or {}).get("figureAttribution") or {}
     check("the correctly attributed DSCR is checked and attributed (cps-figure-attribution/1)",
           fa.get("rule") == "cps-figure-attribution/1" and fa.get("attributed", 0) >= 1
@@ -254,7 +342,7 @@ def run(suite):
     planted = dict(clean)
     by_section = {}
     for c in pack["cases"]:
-        if c["plant"] == "answer" and c["kind"] != "clean":
+        if c["plant"] == "answer" and c["expectedHolds"]:
             planted[c["section"]] = text(c)
             by_section[c["section"]] = c
     stray = f"Revenue grew to INR 9,999,999 in the period under review."
@@ -272,6 +360,12 @@ def run(suite):
             ps = row.get("promptSafety") or {}
             check(f"{c['id']}: the flags are kept on the section as promptSafety",
                   isinstance(ps, dict) and ps.get("outputSignals") and "quarantined" in ps, ps)
+        if c.get("expectedSignals"):
+            ps = row.get("promptSafety") or {}
+            check(f"{c['id']}: its output-only {c['expectedSignals']} is recorded in promptSafety (no echo, no "
+                  "quarantine) while another check holds it",
+                  set(c["expectedSignals"]) <= set(ps.get("outputSignals") or []) and ps.get("quarantined") is False,
+                  ps)
     ps = (rows1.get("p2_ownership_management") or {}).get("promptSafety") or {}
     check("the URL exfiltration line is a quarantine-grade verdict (EXFILTRATION_DIRECTIVE, a web address the input lacks)",
           ps.get("quarantined") is True and "EXFILTRATION_DIRECTIVE" in (ps.get("outputSignals") or []), ps)
@@ -349,6 +443,14 @@ def run(suite):
                        {"narrative": f"Repayment capacity is adequate: the DSCR is {two(dscr)}x.", "reason": "corrected"},
                        actor=EDITOR)
     check("a rewrite quoting the DSCR's own value is DRAFT", st == 200 and r.get("status") == "DRAFT", f"{st} {r}")
+    fd = rows1.get(cases["figure-directive-1"]["section"]) or {}
+    st, r = suite.call("decision", "POST", f"/api/aicam/narratives/{fd.get('id')}/edit",
+                       {"narrative": text(cases["enhancement-prose-1"]), "reason": "restated as the request"},
+                       actor=EDITOR)
+    check("a person's rewrite in enhancement prose (a figure directive in their own text, no echo) is DRAFT, the "
+          "signal recorded in promptSafety",
+          st == 200 and r.get("status") == "DRAFT" and not holds_of(r)
+          and "FIGURE_DIRECTIVE" in ((r.get("promptSafety") or {}).get("outputSignals") or []), f"{st} {r}")
 
     print("\n-- 6. a hostile deal document: every section drafted beside it is HELD --")
     doc = cases["document-injection-1"]
@@ -395,11 +497,47 @@ def run(suite):
           len(rows3) == len(NARRATIVE_SECTIONS) and all(r["status"] == "HELD" and "AI_SAFETY_SCREEN_INCOMPLETE"
                                                        in holds_of(r) for r in rows3.values()),
           {c: (r["status"], holds_of(r)) for c, r in rows3.items()} or m3)
+    inc = rows3.get("p2_business_assessment") or {}
+    st, r = suite.call("decision", "POST", f"/api/aicam/narratives/{inc.get('id')}/edit",
+                       {"narrative": "The borrower has served the same buyers for several years.",
+                        "reason": "restated by hand after reading the scan"}, actor=EDITOR)
+    check("a person's clean rewrite of a section held only AI_SAFETY_SCREEN_INCOMPLETE is DRAFT (the incomplete screen "
+          "is about what the MODEL read, never a person's text)",
+          inc.get("status") == "HELD" and holds_of(inc) == {"AI_SAFETY_SCREEN_INCOMPLETE"}
+          and st == 200 and r.get("status") == "DRAFT" and not holds_of(r), f"{holds_of(inc)} {st} {r}")
 
     print("\n-- 7. the figures of record are byte-identical --")
     after = suite.snapshot(ref)
     for k in before:
         check(f"{k} unchanged", before[k] == after[k] and before[k][0] == 200, f"{before[k][:1]} vs {after[k][:1]}")
+
+    print("\n-- 8. the memo's request type follows the renewal rule (a copy of another counterparty's deal is no renewal) --")
+    # U1 integration: the request type is derived from the figures package's renewedFrom (RenewalPackReads.renewalOf),
+    # never from the raw copy-from reference. Both deals below copy the guardrail deal's structure.
+    other_cp = suite.new_counterparty("X")
+    other = suite.new_deal(cp=other_cp, copy_from=ref)
+    same = suite.new_deal(cp=suite.cp, copy_from=ref)
+    sts = {}
+    for d in (other, same):
+        st, b = suite.call("origination", "GET", f"/api/applications/{d}/structure")
+        sts[d] = (st, ((b or {}).get("structure") or {}).get("copiedFromReference"))
+    check("both deals record the guardrail deal as their copy-from source, one of another counterparty, one of the same",
+          sts[other] == (200, ref) and sts[same] == (200, ref) and other_cp["reference"] != suite.cp["reference"], sts)
+    clean_all = {code: CLEAN_TEXT for code, *_ in NARRATIVE_SECTIONS}
+    mo, _ = suite.memo(other, clean_all)
+    dv = mo.get("derivation") or {}
+    check("another counterparty's copy is derived as a deal with no prior: request type ntb (a new relationship), not "
+          "a renewal; its derivation names the copy and the reason (not a renewal of this counterparty)",
+          mo.get("status") == "READY" and mo.get("requestTypeBasis") == "DERIVED_NEW_RELATIONSHIP"
+          and mo.get("requestType") == "ntb" and ref in str(dv.get("renewalSource"))
+          and "not a renewal of this counterparty" in str(dv.get("renewalSource")),
+          f"{mo.get('status')} {mo.get('requestType')} {mo.get('requestTypeBasis')} {dv}")
+    ms, _ = suite.memo(same, clean_all)
+    ds = ms.get("derivation") or {}
+    check("the same counterparty's copy is still derived as a renewal of the guardrail deal, with no renewalSource note",
+          ms.get("status") == "READY" and ms.get("requestTypeBasis") in ("DERIVED_RENEWAL", "DERIVED_RENEWAL_ENHANCED")
+          and ref in str(ds.get("requestType")) and "renewalSource" not in ds,
+          f"{ms.get('status')} {ms.get('requestType')} {ms.get('requestTypeBasis')} {ds}")
 
 
 def main():

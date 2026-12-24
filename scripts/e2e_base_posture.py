@@ -8,7 +8,10 @@ wrote, wherever it now sits in the record's history:
   * a rule pack: a row whose createdBy is `seed` (RulePackSeeder); it was IN FORCE at seed when it carries the seed
     signers' two signatures (`seed.policy.officer` and `seed.model.risk`), and unsigned otherwise. A signature a person
     added later does not make the SEEDED version in force.
-With --live it audits the current ACTIVE state instead (the integrator runs it first on the merged, untouched stack).
+With --live it audits the current ACTIVE state instead (the integrator runs it first on the merged, untouched stack):
+the posture checks read every ACTIVE master record (the declarations, each seeded record's ACTIVE version), and every
+rule_packs row is read whoever drafted it. An ACTIVE pack a person drafted is in force and needs its declaration like a
+seeded one, and the BH-CBB check reads every BH-CBB row; the "16 seeded rule packs" count stays on the seeder's rows.
 
 Classes (the first that applies):
   ILLUSTRATIVE         not in force, and marked illustrative (payload illustrative:true, or a pack code naming it);
@@ -34,6 +37,10 @@ Assertions besides the declarations:
 
 The seeded records are enumerated from config-service's SQLite store ($HELIX_DATA_DIR/config.db, read-only); a store
 that cannot be read is a FAIL. Switches and records are cross-read through the gateway.
+
+--selftest (no stack): builds a scratch config.db and proves the pack loading, the declaration matching and the BH-CBB
+check in both modes (a person-drafted ACTIVE BH-CBB pack FAILS under --live), and that the declaration format
+config/base-posture/README.md documents is the one this suite accepts.
 """
 import glob
 import json
@@ -96,18 +103,25 @@ def load_masters(db):
     return out
 
 
-def load_packs(db):
+def load_packs(db, live=None):
+    """The rule_packs rows this audit classifies. Seeded mode: the rows the seeder wrote (createdBy `seed`), in force
+    when they carry the seed signers' two signatures. --live: EVERY row, whoever drafted it, in force when ACTIVE, so a
+    pack a bank's people drafted and activated needs its declaration and is read by the BH-CBB check. `seeded` marks
+    the seeder's rows (the "16 seeded rule packs" count and the re-signed exemption read only those)."""
+    live = LIVE if live is None else live
     rows = db.execute("select id, jurisdiction, type, code, version, active, created_by, policy_signed_off_by, "
-                      "model_risk_signed_off_by, payload from rule_packs").fetchall()
+                      "model_risk_signed_off_by, payload from rule_packs order by id").fetchall()
     out = []
     for i, j, t, c, v, a, cb, ps, ms, p in rows:
-        if cb != SEED_PACK:
+        seeded = cb == SEED_PACK
+        if not seeded and not live:
             continue
-        if LIVE:
+        if live:
             in_force = bool(a)
         else:
             in_force = (ps, ms) == SEED_SIGNERS
         out.append({"id": i, "jurisdiction": j, "type": t, "code": c, "version": v, "active": bool(a),
+                    "createdBy": cb, "seeded": seeded,
                     "policySigner": ps, "modelRiskSigner": ms, "inForce": in_force,
                     "payload": json.loads(p) if p else {}})
     return out
@@ -126,11 +140,40 @@ def pack_class(p):
     return "JURISDICTION_SCOPED"
 
 
-def load_declarations():
+def entry_ok(d):
+    """One inForce entry of helix.base-posture/1 (the format config/base-posture/README.md documents)."""
+    ok = isinstance(d, dict) and d.get("kind") in ("master", "pack") and d.get("type") \
+        and isinstance(d.get("reason"), str) and d["reason"].strip()
+    if ok and d.get("kind") == "master":
+        ok = ok and d.get("key")
+    if ok and d.get("kind") == "pack":
+        ok = ok and d.get("jurisdiction") and d.get("code")
+    if ok and "*" in (str(d.get("key")), str(d.get("type")), str(d.get("jurisdiction")), str(d.get("code"))):
+        ok = False
+    return bool(ok)
+
+
+def doc_problems(doc, name):
+    """The document-level and entry-level problems of one declaration file, and its well-formed entries."""
+    if not isinstance(doc, dict) or doc.get("contract") != "helix.base-posture/1" \
+            or not isinstance(doc.get("inForce"), list):
+        return [f"{name}: not a helix.base-posture/1 document with an inForce list"], []
+    problems, good = [], []
+    for i, d in enumerate(doc["inForce"]):
+        if not entry_ok(d):
+            problems.append(f"{name}: inForce[{i}] needs kind (master | pack), type, a reason and a key "
+                            f"(master) or a jurisdiction and code (pack); no wildcard")
+            continue
+        good.append(dict(d, _file=name, _matched=0))
+    return problems, good
+
+
+def load_declarations(decl_dir=None):
+    decl_dir = decl_dir or DECL_DIR
     decls, problems = [], []
-    files = sorted(glob.glob(os.path.join(DECL_DIR, "*.json")))
+    files = sorted(glob.glob(os.path.join(decl_dir, "*.json")))
     if not files:
-        problems.append(f"no declaration file under {DECL_DIR}")
+        problems.append(f"no declaration file under {decl_dir}")
     for f in files:
         name = os.path.relpath(f, ROOT)
         try:
@@ -138,23 +181,9 @@ def load_declarations():
         except ValueError as e:
             problems.append(f"{name}: does not parse ({e})")
             continue
-        if doc.get("contract") != "helix.base-posture/1" or not isinstance(doc.get("inForce"), list):
-            problems.append(f"{name}: not a helix.base-posture/1 document with an inForce list")
-            continue
-        for i, d in enumerate(doc["inForce"]):
-            ok = isinstance(d, dict) and d.get("kind") in ("master", "pack") and d.get("type") \
-                and isinstance(d.get("reason"), str) and d["reason"].strip()
-            if d.get("kind") == "master":
-                ok = ok and d.get("key")
-            if d.get("kind") == "pack":
-                ok = ok and d.get("jurisdiction") and d.get("code")
-            if ok and "*" in (str(d.get("key")), str(d.get("type")), str(d.get("jurisdiction")), str(d.get("code"))):
-                ok = False
-            if not ok:
-                problems.append(f"{name}: inForce[{i}] needs kind (master | pack), type, a reason and a key "
-                                f"(master) or a jurisdiction and code (pack); no wildcard")
-                continue
-            decls.append(dict(d, _file=name, _matched=0))
+        p, good = doc_problems(doc, name)
+        problems += p
+        decls += good
     return decls, problems
 
 
@@ -165,6 +194,47 @@ def match(decl, kind, type_, key=None, jur=None, code=None):
     if kind == "master":
         return decl["key"] == key and (decl.get("jurisdiction") or None) == (jur or None)
     return decl["jurisdiction"] == jur and decl["code"] == code
+
+
+def classify_packs(packs, decls, counts, undeclared):
+    """Count each pack's class; an in-force pack no declaration names goes on `undeclared`."""
+    for p in packs:
+        cls = pack_class(p)
+        counts[cls] = counts.get(cls, 0) + 1
+        if cls in ("IN_FORCE", "JURISDICTION_SCOPED"):
+            hit = [d for d in decls if match(d, "pack", p["type"], jur=p["jurisdiction"], code=p["code"])]
+            for d in hit:
+                d["_matched"] += 1
+            if not hit:
+                undeclared.append(f"pack {p['jurisdiction']}/{p['type']} {p['code']} v{p['version']}"
+                                  + ("" if p["seeded"] else f" (drafted by {p['createdBy']}, not the seeder)"))
+
+
+def stale_declarations(decls, packs):
+    """Declarations that matched nothing. A seeded, dual-signed pack that a later act re-signed (the regression's
+    pricing suites sign the seeded rbi_pricing_v1 again) is no longer signed by the seeder, so the seeded-mode
+    classifier reads it as off. Its declaration still names a seed that shipped signed: it is not stale. Only a
+    declaration naming no seed row, or a seed row that is unsigned, is stale. A row a person drafted never excuses one."""
+    resigned = {(p["jurisdiction"], p["type"], p["code"]) for p in packs
+                if p["seeded"] and not p["inForce"] and p["policySigner"] and p["modelRiskSigner"]}
+    return [f"{d['_file']}: {d['kind']} {d['type']}/{d.get('key') or d.get('code')}" for d in decls
+            if d["_matched"] == 0
+            and not (d["kind"] == "pack" and (d["jurisdiction"], d["type"], d["code"]) in resigned)]
+
+
+def bh_cbb_findings(packs, live=None):
+    """(every BH-CBB row read, the seeder's BH-CBB rows, the rows that are signed or active). Under --live every row
+    counts, whoever drafted it; seeded mode reads the seeded rows as seeded."""
+    live = LIVE if live is None else live
+    bh = [p for p in packs if p["jurisdiction"] == "BH-CBB"]
+    seeded = [p for p in bh if p["seeded"]]
+    if live:
+        bad = [f"{p['code']} v{p['version']}" + ("" if p["seeded"] else f" (drafted by {p['createdBy']})")
+               for p in bh if p["active"] or p["policySigner"] or p["modelRiskSigner"]]
+    else:
+        bad = [f"{p['code']} v{p['version']}" for p in bh if p["inForce"] or p["policySigner"] in SEED_SIGNERS
+               or p["modelRiskSigner"] in SEED_SIGNERS]
+    return bh, seeded, bad
 
 
 def api_record(type_, key):
@@ -191,8 +261,9 @@ def run(_provider=None):
         return
     masters = load_masters(db)
     packs = load_packs(db)
-    check("seeded master records and rule packs were found", len(masters) > 100 and len(packs) > 10,
-          (len(masters), len(packs)))
+    seeded_packs = sum(1 for p in packs if p["seeded"])
+    check("seeded master records and rule packs were found", len(masters) > 100 and seeded_packs > 10,
+          (len(masters), seeded_packs, len(packs)))
 
     # ---- classification and declarations
     print("\n== classification and in-force declarations ==")
@@ -208,27 +279,11 @@ def run(_provider=None):
                 d["_matched"] += 1
             if not hit:
                 undeclared.append(f"master {t}/{k}" + (f" ({j})" if j else ""))
-    for p in packs:
-        cls = pack_class(p)
-        counts[cls] = counts.get(cls, 0) + 1
-        if cls in ("IN_FORCE", "JURISDICTION_SCOPED"):
-            hit = [d for d in decls if match(d, "pack", p["type"], jur=p["jurisdiction"], code=p["code"])]
-            for d in hit:
-                d["_matched"] += 1
-            if not hit:
-                undeclared.append(f"pack {p['jurisdiction']}/{p['type']} {p['code']} v{p['version']}")
+    classify_packs(packs, decls, counts, undeclared)
     print(f"  classes: {json.dumps(counts, sort_keys=True)}")
-    check("every in-force seed (IN_FORCE and JURISDICTION_SCOPED) is declared with a reason", not undeclared,
-          undeclared[:40])
-    # A seeded, dual-signed pack that a later act re-signed (the regression's pricing suites sign the seeded
-    # rbi_pricing_v1 again) is no longer signed by the seeder, so the seeded-mode classifier reads it as off. Its
-    # declaration still names a seed that shipped signed: it is not stale. Only a declaration naming no seed row, or
-    # a seed row that is unsigned, is stale.
-    resigned = {(p["jurisdiction"], p["type"], p["code"]) for p in packs
-                if not p["inForce"] and p["policySigner"] and p["modelRiskSigner"]}
-    stale = [f"{d['_file']}: {d['kind']} {d['type']}/{d.get('key') or d.get('code')}" for d in decls
-             if d["_matched"] == 0
-             and not (d["kind"] == "pack" and (d["jurisdiction"], d["type"], d["code"]) in resigned)]
+    check("every in-force seed" + (" and every ACTIVE pack a person drafted" if LIVE else "")
+          + " (IN_FORCE and JURISDICTION_SCOPED) is declared with a reason", not undeclared, undeclared[:40])
+    stale = stale_declarations(decls, packs)
     check("every declaration matches an in-force seed (none stale)", not stale, stale[:40])
 
     # ---- the posture checks below read every ACTIVE record under --live, the seeded versions otherwise
@@ -267,14 +322,10 @@ def run(_provider=None):
 
     # ---- BH-CBB
     print("\n== BH-CBB ships unsigned, inactive and hidden from onboarding ==")
-    bh = [p for p in packs if p["jurisdiction"] == "BH-CBB"]
-    if LIVE:
-        bad = [f"{p['code']} v{p['version']}" for p in bh if p["active"] or p["policySigner"] or p["modelRiskSigner"]]
-    else:
-        bad = [f"{p['code']} v{p['version']}" for p in bh if p["inForce"] or p["policySigner"] in SEED_SIGNERS
-               or p["modelRiskSigner"] in SEED_SIGNERS]
-    check("BH-CBB has its 16 seeded rule packs", len(bh) == 16, len(bh))
-    check("every BH-CBB rule pack is unsigned and inactive" + ("" if LIVE else " (as seeded)"), bh and not bad, bad)
+    bh, bh_seeded, bad = bh_cbb_findings(packs)
+    check("BH-CBB has its 16 seeded rule packs", len(bh_seeded) == 16, len(bh_seeded))
+    check("every BH-CBB rule pack is unsigned and inactive"
+          + (f" (all {len(bh)} rows, whoever drafted them)" if LIVE else " (as seeded)"), bh and not bad, bad)
     for code in ("AE-CBUAE", "BH-CBB"):
         rec = api_record("JURISDICTION_AVAILABILITY", code)
         check(f"JURISDICTION_AVAILABILITY hides {code} (read from its record)",
@@ -350,5 +401,141 @@ def run(_provider=None):
     check(f"no seeded payload matches a deny pattern ({len(deny)} pattern(s))", deny and not hits, hits[:20])
 
 
+# ---------------------------------------------------------------- --selftest (no stack)
+
+README = os.path.join(ROOT, "config", "base-posture", "README.md")
+
+
+def selftest():
+    """Offline: a scratch config.db (rule_packs only) and in-memory declarations. Each case names what it proves."""
+    import tempfile
+    results = {"pass": 0, "fail": 0}
+
+    def ok(name, cond, detail=""):
+        results["pass" if cond else "fail"] += 1
+        print(f"  {'PASS' if cond else 'FAIL'}  {name}" + ("" if cond else f"  {str(detail)[:400]}"), flush=True)
+
+    people = ("policy.officer", "model.risk.officer")
+    rows = [(i + 1, "BH-CBB", f"T{i:02d}", f"bh_cbb_t{i:02d}_illustrative_v1", 1, 0, SEED_PACK, None, None, "{}")
+            for i in range(16)]
+    rows += [
+        (17, "IN-RBI", "PRICING", "rbi_pricing_v1", 1, 1, SEED_PACK, *SEED_SIGNERS, "{}"),
+        # seeded and dual-signed, re-signed later by people (lane a c3587fa): its declaration is not stale
+        (18, "IN-RBI", "CAPITAL_SA", "rbi_capital_v1", 1, 1, SEED_PACK, *people, "{}"),
+        # a seeded line superseded by a person-drafted v2 that is ACTIVE
+        (19, "IN-RBI", "RATING_PD_MAP", "rbi_pd_v1", 1, 0, SEED_PACK, *SEED_SIGNERS, "{}"),
+        (20, "IN-RBI", "RATING_PD_MAP", "rbi_pd_v1", 2, 1, "policy.officer", *people, "{}"),
+        # a person-drafted, signed, INACTIVE row: never excuses a declaration naming it
+        (21, "IN-RBI", "LGD", "person_lgd_v1", 1, 0, "policy.officer", *people, "{}"),
+        # THE CASE: a BH-CBB v2 a bank's people drafted, signed and activated
+        (22, "BH-CBB", "T03", "bh_cbb_t03_illustrative_v1", 2, 1, "policy.officer", *people, "{}"),
+    ]
+    tmp = tempfile.mkdtemp(prefix="base-posture-selftest-")
+    import atexit, shutil
+    atexit.register(shutil.rmtree, tmp, True)  # the scratch store goes, whatever the outcome
+    path = os.path.join(tmp, "config.db")
+    con = sqlite3.connect(path)
+    con.execute("create table rule_packs (id integer primary key, jurisdiction text, type text, code text, "
+                "version integer, active integer, created_by text, policy_signed_off_by text, "
+                "model_risk_signed_off_by text, payload text)")
+    con.executemany("insert into rule_packs values (?,?,?,?,?,?,?,?,?,?)", rows)
+    con.commit()
+
+    def decls_of(entries):
+        problems, good = doc_problems({"contract": "helix.base-posture/1", "lane": "selftest", "inForce": entries},
+                                      "selftest.json")
+        assert not problems, problems
+        return good
+
+    declared = [
+        {"kind": "pack", "jurisdiction": "IN-RBI", "type": "PRICING", "code": "rbi_pricing_v1", "reason": "r"},
+        {"kind": "pack", "jurisdiction": "IN-RBI", "type": "CAPITAL_SA", "code": "rbi_capital_v1", "reason": "r"},
+        {"kind": "pack", "jurisdiction": "IN-RBI", "type": "RATING_PD_MAP", "code": "rbi_pd_v1", "reason": "r"},
+    ]
+
+    def audit(db, live, extra=()):
+        packs = load_packs(db, live=live)
+        decls = decls_of(declared + list(extra))
+        counts, undeclared = {}, []
+        classify_packs(packs, decls, counts, undeclared)
+        bh, bh_seeded, bad = bh_cbb_findings(packs, live=live)
+        return packs, undeclared, stale_declarations(decls, packs), bh, bh_seeded, bad
+
+    print("\n== seeded mode: unchanged ==")
+    packs, undeclared, stale, bh, bh_seeded, bad = audit(con, False)
+    ok("seeded mode reads only the seeder's rows (19 of 22)", len(packs) == 19 and all(p["seeded"] for p in packs),
+       len(packs))
+    ok("seeded mode: BH-CBB has its 16 seeded rule packs", len(bh_seeded) == 16 and len(bh) == 16, (len(bh_seeded), len(bh)))
+    ok("seeded mode: every BH-CBB rule pack is unsigned and inactive (as seeded)", bh and not bad, bad)
+    ok("seeded mode: every in-force seed is declared", not undeclared, undeclared)
+    ok("seeded mode: a seeded pack re-signed by people keeps its declaration (not stale, c3587fa)", not stale, stale)
+
+    print("\n== --live: every row, whoever drafted it ==")
+    packs, undeclared, stale, bh, bh_seeded, bad = audit(con, True)
+    ok("--live reads every rule_packs row (22), the person-drafted ones included", len(packs) == 22, len(packs))
+    ok("--live: the '16 seeded rule packs' count stays on the seeder's rows", len(bh_seeded) == 16 and len(bh) == 17,
+       (len(bh_seeded), len(bh)))
+    ok("--live: a person-drafted ACTIVE BH-CBB pack FAILS 'every BH-CBB rule pack is unsigned and inactive'",
+       any("v2 (drafted by policy.officer)" in b for b in bad), bad)
+    ok("--live: that pack is in force and undeclared, so the declaration check FAILS",
+       any(u.startswith("pack BH-CBB/T03 ") and "drafted by policy.officer" in u for u in undeclared), undeclared)
+    ok("--live: a person-drafted ACTIVE v2 of a declared line is matched by the line's declaration",
+       not any("rbi_pd_v1" in u for u in undeclared) and not stale, (undeclared, stale))
+    con.execute("delete from rule_packs where id = 22")
+    con.commit()
+    packs, undeclared, stale, bh, bh_seeded, bad = audit(con, True)
+    ok("--live control: without that row the BH-CBB check and the declarations pass", bh and not bad and not undeclared
+       and not stale, (bad, undeclared, stale))
+
+    print("\n== stale declarations ==")
+    for live in (False, True):
+        tag = "--live" if live else "seeded mode"
+        _p, _u, stale, *_ = audit(con, live, extra=[
+            {"kind": "pack", "jurisdiction": "IN-RBI", "type": "PRICING", "code": "no_such_pack_v1", "reason": "r"},
+            {"kind": "pack", "jurisdiction": "IN-RBI", "type": "LGD", "code": "person_lgd_v1", "reason": "r"}])
+        ok(f"{tag}: a declaration naming no pack is stale", any("no_such_pack_v1" in x for x in stale), stale)
+        ok(f"{tag}: a signed, inactive row a person drafted never excuses its declaration",
+           any("person_lgd_v1" in x for x in stale), stale)
+    con.close()
+
+    print("\n== the declaration format (config/base-posture/README.md) ==")
+    try:
+        text = open(README, encoding="utf-8").read()
+    except OSError as e:
+        text = ""
+        ok("the README is readable", False, e)
+    blocks = re.findall(r"```json\n(.*?)```", text, re.S)
+    ok("the README carries one JSON example", len(blocks) == 1, len(blocks))
+    for b in blocks:
+        try:
+            doc = json.loads(b)
+        except ValueError as e:
+            ok("the README's example parses", False, e)
+            continue
+        problems, good = doc_problems(doc, "README.md")
+        ok("the README's example is a well-formed helix.base-posture/1 document (this suite accepts it)",
+           not problems and good and len(good) == len(doc["inForce"]), problems)
+        ok("the README's example has a lane and both kinds",
+           bool(doc.get("lane")) and {d["kind"] for d in good} == {"master", "pack"}, doc.get("lane"))
+    refused = {
+        "a wildcard key": {"kind": "master", "type": "JURISDICTION_AVAILABILITY", "key": "*", "reason": "r"},
+        "a wildcard type": {"kind": "pack", "jurisdiction": "IN-RBI", "type": "*", "code": "c", "reason": "r"},
+        "a wildcard jurisdiction": {"kind": "master", "type": "CP_MASTER", "key": "K", "jurisdiction": "*", "reason": "r"},
+        "a pack with no code": {"kind": "pack", "jurisdiction": "IN-RBI", "type": "PRICING", "reason": "r"},
+        "a master with no key": {"kind": "master", "type": "CP_MASTER", "reason": "r"},
+        "a blank reason": {"kind": "master", "type": "CP_MASTER", "key": "K", "reason": "  "},
+        "an unknown kind": {"kind": "record", "type": "CP_MASTER", "key": "K", "reason": "r"},
+    }
+    for label, entry in refused.items():
+        ok(f"an entry with {label} is refused", not entry_ok(entry), entry)
+    ok("a document with another contract is refused",
+       bool(doc_problems({"contract": "helix.base-posture/2", "inForce": []}, "x.json")[0]))
+
+    print(f"\n== e2e_base_posture --selftest: {results['pass']} passed, {results['fail']} failed ==", flush=True)
+    return 1 if results["fail"] else 0
+
+
 if __name__ == "__main__":
+    if "--selftest" in sys.argv:
+        sys.exit(selftest())
     H.main_with("e2e_base_posture", run)

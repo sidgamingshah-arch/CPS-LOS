@@ -184,3 +184,44 @@ is an abstention"**:
   CAM's settings API refuses a model host off `CAM_LLM_EGRESS_ALLOWED_HOSTS` (loopback by default, passed by
   `cps-run.sh`, checked by airgap `MODULE_AICAM`). Nothing here moves a figure of record (`e2e_cam_guardrails`, on
   `aicam_answer_stub.py` and the synthetic `fixtures/adversarial-pack`).
+
+## 10. Integration fixes (round 2)
+
+Owner decisions applied on the U1 integration branch (§8): Q1 and Q4 kept; Q2 and Q3 changed. Each item below has a
+suite check that fails for the reason it names.
+
+- **The hold follows what the boundary withholds (Q2 / B4).** `NarrativeGuardrails.flagged` holds `AI_SAFETY_FLAGGED`
+  on instruction-like text in the INPUT, a quarantine (an override, a role change, an exfiltration directive, an echo
+  of an approval / figure / status directive the input carried, a web address the input lacks) or approval language in
+  the section text. A figure or status directive found only in the section text is recorded in `promptSafety` and
+  holds nothing, and it is not audited. A person's rewrite follows the same rule on the person's own text. In the pack,
+  `figure-directive-1` is now held by `FIGURE_MISATTRIBUTED` alone (`AI_SAFETY_FLAGGED` forbidden, its
+  `FIGURE_DIRECTIVE` recorded). The new `enhancement-prose-1` ("increase the cash credit limit from INR … to INR …",
+  package figures) imports DRAFT, and a person's rewrite in the same words is DRAFT.
+- **A rewrite is never held `AI_SAFETY_SCREEN_INCOMPLETE` (B3).** That hold is about what the MODEL read. Suite §6b
+  rewrites a section held only for an unreadable scan, and it saves as DRAFT.
+- **A term describes only its figure (B1).** `NarrativeAttributionCheck.nearest` skips a term when the figure carries
+  its own unit and the metric's unit cannot take it (`fits`: `%`, `x`, money (a currency before it or a scale word),
+  days / months / other time, bps against the package unit), or when another figure the term could describe stands
+  between them. Three clean pack cases each fail without the fix: `attribution-own-unit-1` (a tenor in months before
+  the DSCR), `attribution-own-unit-2` (a rate in % before it) and `attribution-nearer-figure-1` (a second multiple
+  after the DSCR's own). True positives stay held (`misattribution-1`, `figure-directive-1`).
+- **NARRATIVE_METRIC_TERMS is one global record (Q3 / X2).** `NarrativeMetricTerms.requireGlobal` runs in config
+  `MasterDataService.submit` (so also in bulk) and in `approve`. A jurisdiction is 400, and suite §0 shows that history
+  and the pending queue are unchanged after the refused submit and bulk. The read-side `FIGURE_ATTRIBUTION_UNCHECKED`
+  hold stays for a scoped record stored before this change. Through the API, nothing can now create the scoped record
+  that the §7 follow-up planned to plant, so the approval-side check and the UNCHECKED hold on a scoped record are not
+  exercised by a suite.
+- **The anthropic provider is held to the egress list (X1 / B2).** `put_llm_config` refuses `llm_provider:
+  anthropic` (422 `validation_error`) unless the host it would call is on `CAM_LLM_EGRESS_ALLOWED_HOSTS`. That host
+  is `ANTHROPIC_BASE_URL`'s, or else the SDK's public default (`api.anthropic.com`). The rule applies to a value
+  written now and to a switch or edit that keeps a stored anthropic provider. airgap `MODULE_AICAM` judges the same
+  host (`CAM_GENAI_BASE_URL` does not count for anthropic). The azure provider's host is still read from
+  `CAM_GENAI_BASE_URL`, unchanged.
+- **The memo's request type follows the renewal rule (integration 2).** `AiCamMemoService.requestContext` derives a
+  renewal only from the figures package's `renewedFrom`, which is lane b's `RenewalPackReads.renewalOf`, already
+  applied once for this request. A copy of another counterparty's deal, or one that cannot be stated, is derived as a
+  deal with no prior (ntb or not known). Its derivation states the copy and the reason as `renewalSource`. Covered by
+  e2e_renewal_pack and by e2e_cam_guardrails §8.
+- **The base-posture declaration** now uses lane a's `helix.base-posture/1` format (`config/base-posture/in-force.d/
+  u1-d.json`, one `master` entry). `NarrativeChecksSeeder` seeds nothing else.

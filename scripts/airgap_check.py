@@ -286,6 +286,8 @@ def check_dms_credentials(env, internal, rep):
 
 # AI CAM's settings-API egress list (U1 lane d): cps-run.sh passes CAM_LLM_EGRESS_ALLOWED_HOSTS with this default.
 CAM_RUN_SH = os.path.join(ROOT, "modules", "ai-cam", "cps-run.sh")
+# The host AI CAM's anthropic provider calls when ANTHROPIC_BASE_URL is not set (the vendor SDK's public default).
+CAM_ANTHROPIC_DEFAULT_HOST = "api.anthropic.com"
 CAM_EGRESS_DEFAULT = re.compile(r'^[ \t]*export[ \t]+CAM_LLM_EGRESS_ALLOWED_HOSTS="\$\{CAM_LLM_EGRESS_ALLOWED_HOSTS:-([^}"]*)\}"', re.M)
 
 
@@ -324,7 +326,16 @@ def check_modules(env, internal, rep):
     problems = []
     problems += cam_egress_problems(env, internal)
     cam = (env.get("CAM_LLM_PROVIDER") or "mock").strip().lower()
-    if cam not in ("mock", "none"):
+    if cam == "anthropic":
+        # The anthropic provider never reads CAM_GENAI_BASE_URL: its SDK calls ANTHROPIC_BASE_URL, else the vendor's
+        # public default host, so that is the host judged (U1 integration).
+        named = (env.get("ANTHROPIC_BASE_URL") or "").strip()
+        h = host_of(named) if named else CAM_ANTHROPIC_DEFAULT_HOST
+        if not h or not (is_loopback(h) or h in internal):
+            problems.append(f"CAM_LLM_PROVIDER=anthropic calls {h or 'no host'} ("
+                            + ("ANTHROPIC_BASE_URL" if named else "the public default; ANTHROPIC_BASE_URL is not set")
+                            + ")")
+    elif cam not in ("mock", "none"):
         h = host_of(env.get("CAM_GENAI_BASE_URL"))
         if not h or not (is_loopback(h) or h in internal):
             problems.append(f"CAM_LLM_PROVIDER={cam} with CAM_GENAI_BASE_URL host {h or 'unset'}")

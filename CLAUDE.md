@@ -510,6 +510,35 @@ aggregations, the CAP workflow, and emits the canonical outbound feeds to ERM / 
   NOT_CONFIGURED) and `safety_flags` count them apart from answers. `provider: none` is unchanged (nothing screened,
   nothing flagged). A suite that boots private services pins ALL twelve `*_SERVICE_URL`s (`_ai_safety_harness.Stack`),
   or its services fall through to the shared stack's localhost:808x defaults.
+- **An imported AI CAM narrative is screened and attributed; a hold is a person's to decide** (U1 lane d, decision
+  `NarrativeGuardrails` / `NarrativeAttributionCheck`).
+  - **Screen.** Each imported section runs `PromptSafety.assess` against the figures package text plus the sent
+    documents' corpus (fenced with `PromptFence.document`, read outside the write transaction).
+  - **What holds `AI_SAFETY_FLAGGED`** (audited SYSTEM, subject `AiSafety/<ref>`, `promptSafety` kept, nothing
+    withheld): instruction-like text in the INPUT, which holds every section of that memo; a quarantine (an override, a
+    role change, an exfiltration directive, an echo of an approval / figure / status directive the input carried, a web
+    address the input lacks); approval language in the section.
+  - **What does not hold.** A figure or status directive found only in the section (ordinary enhancement prose) is
+    recorded in `promptSafety` and holds nothing; the figure checks below still judge its figures. A sent document the
+    screen could not read holds `AI_SAFETY_SCREEN_INCOMPLETE`.
+  - **Attribution.** `cps-figure-attribution/1` reads the governed `NARRATIVE_METRIC_TERMS/DEFAULT` (helix-common
+    `NarrativeMetricTerms`, one validator in `gate()`, seeded ACTIVE and illustrative). It is ONE global record: a
+    jurisdiction is 400 at submit, bulk and approval (`NarrativeMetricTerms.requireGlobal` in `MasterDataService`). A
+    figure is paired with the nearest term only when its own unit fits the metric's (`%`, `x`, money, days / months,
+    bps) and no figure the term could describe stands between them; a paired figure must be that metric's package
+    value or covenant threshold at the record's rounding, else `FIGURE_MISATTRIBUTED`. An unreadable, invalid or
+    jurisdiction-only record (stored before the global rule) is `FIGURE_ATTRIBUTION_UNCHECKED`, never a skip.
+    `NarrativeFigureCheck` stays byte-identical.
+  - **Rewrites.** A person's rewrite of a held section is judged by the same rule on the person's own text; an
+    input-side flag or `AI_SAFETY_SCREEN_INCOMPLETE` never holds a rewrite.
+  - **Request type.** The memo's request type is a renewal only through the figures package's `renewedFrom`
+    (`RenewalPackReads.renewalOf`). A copy of another counterparty's deal is derived as a deal with no prior, the copy
+    named in `derivation.renewalSource`.
+  - **Module egress.** AI CAM's settings API refuses a model host off `CAM_LLM_EGRESS_ALLOWED_HOSTS` (loopback by
+    default, passed by `cps-run.sh`), including `llm_provider: anthropic` unless the host it calls (`ANTHROPIC_BASE_URL`,
+    else the SDK's public default) is listed (422 `validation_error`). Airgap `MODULE_AICAM` judges the same hosts.
+  - Nothing here moves a figure of record (`e2e_cam_guardrails`, on `aicam_answer_stub.py` and the synthetic
+    `fixtures/adversarial-pack`).
 - **AI telemetry is the ledger and the gates, priced by provider + model LABEL, and a rate without a denominator is
   Not stated** (Theme C4). The ONE ledger (`llm_usage`) carries per row `model_call`, `model_label`, `abstention_kind`
   and `confidence` (all nullable; a pre-C4 row states none). An abstention a capability decides WITHOUT a model call is
@@ -661,6 +690,45 @@ aggregations, the CAP workflow, and emits the canonical outbound feeds to ERM / 
   build must not need it); the AI-BOM lists model LABELS only and a hash per prompt site — regenerate `sbom/` when a
   prompt or a dependency changes. Each bundled font is a CycloneDX `file` component in `sbom/helix-frontend.cdx.json`
   (`build_sbom.py`); regenerate when a font changes.
+- **Base names no client; an overlay is applied, never coded** (U1, `docs/OVERLAYS.md`).
+  - **The content guard.** `scripts/check_client_content.py` reads every deny pattern, exclusion and allow row from
+    `scripts/client_content_policy.json`; the script names no client. It matches each line with its excludeLines spans
+    blanked (a `data:` URI with its base64 body, a 200-character base64 run, a lockfile integrity hash): a token inside
+    a span is skipped, a token beside one on the same line is a hit. CI runs it hard (no `--report`). In base mode a
+    top-level `client/` directory fails it. A client branch keeps everything in `client/<name>/`, and
+    `check_overlay_thin.py` (`--no-renames`) fails any other difference from base. A client's
+    `client/<name>/regression.json` suites run before the rekyc suites, which stay last (`run_regression.py`, exit 2
+    otherwise).
+  - **The overlay tool.** `scripts/apply_overlay.py` applies a `helix.overlay/1` manifest through the governed public
+    APIs only: masters, master patches, packs, pack patches, sign-offs, preview-acks, FX and the default language. It
+    never uses a SERVICE door, `auto-decision/control` or a `_test` switch. `module-setting` is NOT_PROVED (exit 2).
+  - **Roles.** Each person runs only their `--role`, with their own bearer under ENFORCED (`--actor` only under
+    PERMISSIVE). The tool checks HUMAN, the authority and maker ≠ checker before any write; the server still enforces
+    every rule.
+  - **`after` and `stages`.** An `after` step WAITS until its named steps are in force. A step outside the run's
+    `stages` is SKIPPED_BY_STAGE.
+  - **Stale check.** A `pack-patch` re-reads its line before the POST against the receipt's base / latest / head, and
+    reads `basedOnVersion` back. A pending master-patch record that the live record has moved past is refused STALE.
+  - **Production.** It refuses an `illustrative:true` payload and a seeded illustrative base.
+  - **Two homes.** Generic overlays go under `config/overlays/<name>/`; a client's goes in
+    `client/<name>/overlay/manifest.json` on its branch only.
+  - **`JURISDICTION_AVAILABILITY/<profile>` `{onboarding: boolean}`** is global only: `requireGlobal` runs in
+    `MasterDataService` submit and approve, and a jurisdiction is 400. The key is an existing profile, written exactly.
+    An absent record means the jurisdiction is offered. AE-CBUAE and BH-CBB ship `false`. It hides a jurisdiction when
+    onboarding a NEW counterparty and blocks nothing at the API. An IP note, like a deal, is booked under its
+    counterparty's own jurisdiction, shown read-only and never picked from the onboarding list (the server does not yet
+    compare an IP note's jurisdiction with its counterparty's).
+  - **Reason texts.** An edited DECLINE_REASON may keep or correct a `customerTexts` language that the live record
+    already carries, even once that LANGUAGE is retired. A new key, or a new record, needs an ACTIVE language.
+  - **Base posture.** `e2e_base_posture` (read-only; `--live` on a merged stack; `--selftest` offline) fails any
+    in-force seed not declared, exactly and with a reason, in `config/base-posture/in-force.d/*.json` (format:
+    `config/base-posture/README.md`; one entry per seed, no wildcard; a pack entry names jurisdiction + type + code and
+    covers every version of that line). Those files declare base seeds only. Under `--live` every `rule_packs` row
+    counts whoever drafted it: an ACTIVE person-drafted new line is reported undeclared (a finding for that
+    deployment, never an entry in base), and the BH-CBB unsigned / inactive check reads every BH-CBB row. A seeded,
+    dual-signed pack re-signed later keeps its declaration. A NEW seed that ships in force adds its entry.
+  - **Suites:** `e2e_overlay_applier`, `e2e_jurisdiction_availability`, `e2e_reason_text_languages`,
+    `e2e_base_posture`.
 - **Personal data is declared by its owner, acted on only on a second person's approval, and the trail is never in
   scope** (G3, helix-common `privacy/`, counterparty `/api/privacy`). A service declares its categories in code
   (`PersonalDataCatalog`: table, export / anonymise columns, retention clock, eligibility, subject link) — never from a

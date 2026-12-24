@@ -24,7 +24,7 @@ anything.
 | The card | `frontend/src/pages/ProjectionValidationCard.tsx`, mounted in `Projections.tsx` | A read-only card on the Base tab, outside that tab's own early returns: StatusChip, DETERMINISTIC · READ-ONLY badge, the reason, policy / basis / currency, and a DataTable of lines with figures through `ValueView` ("Not stated" for null). GET only. |
 | The api client | `frontend/src/api.ts` after `// ---- end [unit 3b-risk] ----` | `riskProjectionValidation(ref)` and its types. |
 | The catalogue | `frontend/src/pages/Masters.tsx` after `PROJECTION_SCENARIO_SET` | "Projection validation policy (renewals)", family Rating & Scoring models. |
-| Browser suite | `frontend/e2e/projection_validation_ui.mjs` | 11 checks. |
+| Browser suite | `frontend/e2e/projection_validation_ui.mjs` | 11 checks (17 after the integration fixes, round 2). |
 
 **What `ProjectionYear.year` denotes, from the code.** It is an INDEX from 1 to the horizon, counted from the deal's
 base year, not a calendar year. The base year is the ordinal-0 spread period that the projection engine reads through
@@ -198,3 +198,37 @@ After the bullet "**The rating OF RECORD is a governed lane, resolved at read ti
   - **Figures.** `variance = actual − projected` and `variancePct = variance / |projected|` (HALF_UP to `scale`). A projected 0 is NOT_STATED; another currency is NOT_COMPARABLE with null figures, never converted.
   - **Overall.** EVALUATED once `minimumPeriods` periods have an evaluated line.
   - **Consumers.** Nothing reads it into a rating, price, capital figure, assessment, routing or status (`e2e_projection_validation`, `frontend/e2e/projection_validation_ui.mjs`).
+
+## Integration fixes (round 2)
+
+Two low findings from the integration review, both on the card and its browser suite. No backend change, no new
+migration, nothing the read returns has moved.
+
+- **The card's units (F3).** The card's sub-text said "Variance and tolerance are fractions of the projected figure".
+  The column headed "Variance (actual − projected)" is an amount in the read's currency (`variance = actual −
+  projected`); only `variancePct` and `tolerancePct` are fractions. The sub now reads: "Projected, Actual and Variance
+  are amounts in the currency shown; Variance ÷ |projected| and Tolerance are fractions of the projected figure (0.10 =
+  ten per cent); nothing is converted between currencies." (`frontend/src/pages/ProjectionValidationCard.tsx`). No
+  catalogue or pinned label held the old sentence.
+- **Three browser checks that could not fail (F5)** in `frontend/e2e/projection_validation_ui.mjs`, which now has 17
+  checks (it had 11):
+  - **Writes.** The "writes nothing" check recorded only requests to `/projection-validation`, a GET-only path. It now
+    records every request from the browser context during the reload and requires that no non-GET request is sent.
+    Sign-in, session (`/auth/login|token|logout|step-up`) and preference (`/config/api/preferences/me`) calls are
+    named in the check text and excepted. A separate check still requires that the card read the validation with a
+    GET.
+  - **The reason.** The not-in-force reason was met by the Policy row, which always prints the master's name. The
+    check now reads the read's reason from the API (NOT_EVALUATED, naming `PROJECTION_VALIDATION_POLICY`). It requires
+    the card's notice body (`.notice .notice-body`) to equal that reason.
+  - **The basis.** The basis was met by the "Spread of record" label alone. The KeyValue rows are now read by label,
+    and each value must carry the read's own data:
+    - Policy: `DEFAULT v<n>`.
+    - Prior projection: P's reference and `version <versionNo>`.
+    - Spread of record: N's reference and `version <spreadVersionNo>`.
+    - Currency: the read's currency.
+
+    A value that reads Not stated fails.
+  - **The sub.** A new check requires the reworded sub, and refuses the old sentence.
+- Run: `node --check` on the suite, `npx tsc --noEmit -p .`, `node scripts/ui-contract-lint.mjs --strict
+  src/pages/ProjectionValidationCard.tsx` (0 violations), and `npm run i18n:selftest` (402 passed). The browser suite
+  needs the stack and was not run here. The integrator runs it.

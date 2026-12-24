@@ -53,7 +53,7 @@ jobs:
       - name: No client label in the tree (policy scripts/client_content_policy.json)
         env:
           REF: ${{ github.base_ref || github.ref_name }}
-        run: python3 scripts/check_client_content.py --ref "$REF" --report
+        run: python3 scripts/check_client_content.py --ref "$REF"
       - name: Thin-overlay guard self-test
         run: python3 scripts/check_overlay_thin.py --selftest
       - name: A client branch adds data under client/<name>/ only (R2)

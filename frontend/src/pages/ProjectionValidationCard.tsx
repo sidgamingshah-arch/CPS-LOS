@@ -57,7 +57,7 @@ export function ProjectionValidationCard({ dealRef }: { dealRef: string }) {
   const basis = v.basis;
   return (
     <Card title="Projection validation (renewals)"
-      sub="The prior deal's confirmed projection against this deal's spread of record, under the governed policy. Variance and tolerance are fractions of the projected figure (0.10 = ten per cent); nothing is converted between currencies."
+      sub="The prior deal's confirmed projection against this deal's spread of record, under the governed policy. Projected, Actual and Variance are amounts in the currency shown; Variance ÷ |projected| and Tolerance are fractions of the projected figure (0.10 = ten per cent); nothing is converted between currencies."
       right={head}>
       <Notice kind={v.status === "EVALUATED" ? "ok" : "info"}>{v.reason}</Notice>
       <div className="mt-8">

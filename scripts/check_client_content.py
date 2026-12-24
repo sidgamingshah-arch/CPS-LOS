@@ -9,7 +9,10 @@ Rules
   (b) a tracked text file fails when its content or its path matches a deny pattern,
       or an ownerSupplied legal name / domain (case-sensitive, whole phrase), outside
       the allowlist. Content is matched through `git grep -nwI` (binary files are
-      skipped); a line matching an excludeLines pattern is skipped.
+      skipped). The spans an excludeLines pattern matches (a data: URI with its
+      base64 body, a long base64 run, a lockfile integrity hash) are blanked before
+      the line is matched again: a token inside such a span is skipped, a token
+      beside it on the same line is still a hit.
   Client mode (--ref client/<name>): client/<name>/ is skipped, any other
   client/<other>/ fails, and the rest of the tree is held to rule (b).
 
@@ -138,6 +141,21 @@ def _grep(root: str, flag: str, pattern: str) -> list[tuple[str, int, str]]:
     return out
 
 
+def mask_excluded(text: str, excl: list[re.Pattern]) -> str:
+    """The line with every excludeLines span blanked, so a token INSIDE an encoded span (a data: URI, a long base64
+    run, a lockfile integrity hash) is skipped while the plain text BESIDE it is still matched. Spans are found on the
+    original line (one pattern never sees another's mask); each character of a span becomes '_' when it is a word
+    character and a space otherwise, so a deny token next to a span keeps the word boundary it had."""
+    spans = [(m.start(), m.end()) for e in excl for m in e.finditer(text) if m.end() > m.start()]
+    if not spans:
+        return text
+    out = list(text)
+    for s, e in spans:
+        for i in range(s, e):
+            out[i] = "_" if (out[i].isalnum() or out[i] == "_") else " "
+    return "".join(out)
+
+
 def scan(root: str, pol: dict, client: str | None) -> list[str]:
     allow = [glob_to_regex(a["path"]) for a in pol.get("allow", [])]
     excl = [re.compile(p) for p in pol.get("excludeLines", [])]
@@ -180,9 +198,7 @@ def scan(root: str, pol: dict, client: str | None) -> list[str]:
     seen = set()
     for flag, pat, why, rx in rules:
         for path, n, text in _grep(root, flag, pat):
-            if not in_scope(path) or not rx.search(text):
-                continue
-            if any(e.search(text) for e in excl):
+            if not in_scope(path) or not rx.search(mask_excluded(text, excl)):
                 continue
             key = (path, n, why)
             if key in seen:
@@ -254,6 +270,9 @@ def selftest(policy_path: str) -> int:
         w("web/uri.html", f'<img src="data:image/png;base64,iVBOR+{tok}+AAAA">\n')       # 3 skip
         w("web/rec.html", f'<script id="r" type="application/octet-stream">{b64}</script>\n')  # 4 skip
         w("web/lock.json", f'  "integrity": "sha512-abc+{tok}/xyz==",\n')                # 5 skip
+        w("web/uri_beside.html", f'<img src="data:image/png;base64,iVBORw0KGgo="> made for {tok}\n')  # 3a hit
+        w("web/rec_beside.txt", ("Q" * 200) + f" {tok} \n")                              # 4a hit
+        w("web/lock_beside.json", f'  "integrity": "sha512-abc+xyz==", "by": "{tok}",\n')  # 5a hit
         w("docs/prose.md", f"This was written for {tok} only.\n")                       # 6 hit
         w("svc/db/migration/V9__pinned.sql", f"-- {tok}\n")                              # 7 allowed
         w("svc/db/migration/V10__new.sql", f"-- {tok}\n")                                # 8 hit
@@ -287,6 +306,9 @@ def selftest(policy_path: str) -> int:
         expect(not has("web/uri.html"), "3 a data: URI line is skipped")
         expect(not has("web/rec.html"), "4 a 200-character base64 run is skipped")
         expect(not has("web/lock.json"), "5 a lockfile integrity hash is skipped")
+        expect(has("web/uri_beside.html:1:"), "3a a token in plain text after a short data: URI is a hit")
+        expect(has("web/rec_beside.txt:1:"), "4a a token after a 200-character base64 run on the same line is a hit")
+        expect(has("web/lock_beside.json:1:"), "5a a token beside a lockfile integrity hash is a hit")
         expect(has("docs/prose.md:1:"), "6 a prose line is a hit")
         expect(not has("svc/db/migration/V9__pinned.sql"), "7 a pinned migration is allowed")
         expect(has("svc/db/migration/V10__new.sql:1:"), "8 an unpinned migration is a hit")
