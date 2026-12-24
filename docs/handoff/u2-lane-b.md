@@ -305,4 +305,49 @@ to `DeploymentDefaults` before any launcher exports it. Otherwise every service 
   - a section F case building a limit tree from an AED deal;
   - the Q1 WARN line and later refusal;
   - the Q3 read-only check;
-  - the `x-deployment-defaults` compose anchor (pass-through form).
+  - the `x-deployment-defaults` compose anchor (pass-through form);
+  - (round 3) the Rule Packs screen's "Due diligence required" (`frontend/src/pages/RulePacks.tsx:249`) shows
+    `JurisdictionProfile.dueDiligenceRequired` (`config-service/.../entity/JurisdictionProfile.java:50`): the profile's
+    DECLARATION, not the rule in force, which is the CAPITAL_SA pack's `due_diligence_required` when the pack states it,
+    else the deployment list (`CapitalEngine.dueDiligenceRule`). A later change should label the row as the profile's
+    declaration, or show the effective rule with its source (PACK / DEPLOYMENT_DEFAULT) as the capital trace does.
+
+## 11. Round 3 — residual items from the round-2 verifier
+
+Fixed in the `u2fx-b` worktree, uncommitted, over the round-2 commit `cd482a52`. Line numbers are in the round-3 tree.
+
+- **Item 1 (nit): the stored currency under a non-shipped base. Fixed.**
+  - `limit-service/.../FxService.java:225` adds the package-visible `normaliseCurrency(String)` (`strip()` +
+    `toUpperCase(Locale.ROOT)`; `null` stays `null`). `rate()` uses it (`:209`), so the lookup and the stored value are
+    one rule.
+  - The four write sites store `FxService.shippedBase() ? <as sent> : FxService.normaliseCurrency(<as sent>)`:
+    `UtilisationService.java:279` (applyOne) and `:304` (reject), `LimitService.java:207` (createRoot) and `:284`
+    (addChild). Under the shipped INR base the stored value is the request's spelling, byte-identical.
+  - `LimitService.java:218`: the `LIMIT_ROOT_CREATED` audit text names the stored currency (`saved.getCurrency()`),
+    which equals `req.currency()` under the shipped base.
+  - Not touched: build-from-deal's sub-limit (`LimitService.java:646`, the facility currency from origination) and the
+    root it builds (`FxService.base()`); neither was in the item.
+  - Suite, section D (`scripts/e2e_deployment_defaults.py:570-586`): a UTILISE of 100 in `' INR'` on the AED store is
+    confirmed, and the ledger read (`GET /api/limits/{cif}/ledger`) states its row's currency `INR`, status CONFIRMED,
+    base 4.4 (100 × 0.044). The section D docstring says so.
+  - `docs/DEPLOYMENT-DEFAULTS.md:133-137` says the normalised form is stored, and the shipped base stores as sent.
+- **Item 2 (nit): the `CAPITAL_DUE_DILIGENCE_RULE_UNREADABLE` refusal is one sentence. Fixed.**
+  `risk-service/.../CapitalEngine.java:44-53` now reads: "CAPITAL_DUE_DILIGENCE_RULE_UNREADABLE: the CAPITAL_SA pack
+  `<code>` v`<version>` in force does not state due_diligence_required as true or false (it is `'<value>'`), so whether
+  the due-diligence uplift applies cannot be read; nothing was saved". The code, the status (409) and when it is raised
+  are unchanged. No suite asserts the old wording; section A's static check still finds the code.
+- **Item 3 (nit): the Rule Packs flag. Recorded as a follow-up** in §10 "For the integrator" (it asks for no code
+  change in this round): the screen shows the profile's declaration, not the rule in force.
+
+### Compiled and checked here (no stack started, no suite run)
+
+- `cd /home/user/CPS-LOS-u2fx-b && nice -n 19 timeout 1800 flock …/mvn.lock mvn -B -q -o -Dmaven.compiler.release=21
+  -DskipTests -pl limit-service,risk-service -am compile`: PASS (rc 0).
+- `PYTHONPYCACHEPREFIX=… python3 -m py_compile scripts/e2e_deployment_defaults.py`: PASS.
+- `python3 scripts/check_migration_parity.py`: PASS. `python3 scripts/check_http_client_timeouts.py`: PASS.
+  `python3 scripts/gen_http_client_inventory.py --check`: PASS (up to date).
+
+### For the integrator
+
+- helix-common did not change in this round; `limit-service` and `risk-service` did. No migration changed.
+- Run `e2e_deployment_defaults` (section D gains two checks) and `e2e_fx_persistence`, then the full regression.

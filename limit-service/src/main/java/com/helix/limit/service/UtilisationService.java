@@ -273,7 +273,10 @@ public class UtilisationService {
         u.setCif(n.getCif());
         u.setAction(action);
         u.setAmount(Money.of(a.amount()));
-        u.setCurrency(a.currency() == null ? n.getCurrency() : a.currency());
+        String stated = a.currency() == null ? n.getCurrency() : a.currency();
+        // U2 lane b, round 3: under a non-shipped base the row records the currency as rate() keyed it (" INR" is INR);
+        // under the shipped base the stated spelling, unchanged.
+        u.setCurrency(FxService.shippedBase() ? stated : FxService.normaliseCurrency(stated));
         u.setBaseAmount(Money.of(amtBase));
         u.setProductProcessor(pp);
         u.setTransactionRef(a.transactionRef());
@@ -295,7 +298,10 @@ public class UtilisationService {
         u.setCif(n.getCif());
         u.setAction(a.action().toUpperCase());
         u.setAmount(Money.of(a.amount()));
-        u.setCurrency(a.currency() == null ? n.getCurrency() : a.currency());
+        String stated = a.currency() == null ? n.getCurrency() : a.currency();
+        // U2 lane b, round 3: under a non-shipped base the row records the currency as rate() keyed it (" INR" is INR);
+        // under the shipped base the stated spelling, unchanged.
+        u.setCurrency(FxService.shippedBase() ? stated : FxService.normaliseCurrency(stated));
         u.setBaseAmount(Money.of(amtBase));
         u.setProductProcessor(pp);
         u.setTransactionRef(a.transactionRef());

@@ -42,9 +42,14 @@ public class CapitalEngine {
         try {
             return CapitalDueDiligenceRule.resolve(capPack == null ? null : capPack.payload(), jurisdiction);
         } catch (CapitalDueDiligenceRule.Unreadable e) {
+            // Round 3: one sentence naming the pack, the version and the value it states (resolve throws only for a
+            // payload that states the key, so capPack and its payload are present here).
+            Object v = capPack.payload().get(CapitalDueDiligenceRule.KEY);
+            String stated = v == null ? "it is null" : v instanceof String str ? "it is '" + str + "'" : "it is " + v;
             throw ApiException.conflict("CAPITAL_DUE_DILIGENCE_RULE_UNREADABLE: the CAPITAL_SA pack " + capPack.code()
-                    + " v" + capPack.version() + " in force states " + e.getMessage() + ", so whether the"
-                    + " due-diligence uplift applies cannot be read; nothing was saved");
+                    + " v" + capPack.version() + " in force does not state " + CapitalDueDiligenceRule.KEY
+                    + " as true or false (" + stated + "), so whether the due-diligence uplift applies cannot be read;"
+                    + " nothing was saved");
         }
     }
 

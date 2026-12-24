@@ -130,10 +130,11 @@ existing maker-checker proposal (`POST /api/limits/eod/fx/proposals`, approved b
 
 **No invented rate under a non-shipped base.** A currency with no rate in force is refused 409
 `FX_RATE_NOT_IN_FORCE: <ccy>` (the write rolls back; a converting read such as the Validation API is refused the same
-way), never converted at 1.0. Under a non-shipped base a currency is also trimmed before the lookup (`" INR"` reads
-`INR`), and a blank one is refused 409 `FX_CURRENCY_NOT_STATED`, naming the base, with nothing written. Under the
-shipped `INR` base the old behaviour is kept byte-identical: an unlisted, blank or padded currency converts at 1.0. That
-is a pre-existing behaviour, listed as an open question in `docs/handoff/u2-lane-b.md`.
+way), never converted at 1.0. Under a non-shipped base a currency is also trimmed and upper-cased before the lookup
+(`" INR"` reads `INR`) and is stored in that form on a root or sub-limit created through the limit API (create root,
+add child) or a utilisation row it was given for (a tree built from a deal keeps origination's facility currency); a blank one is refused 409 `FX_CURRENCY_NOT_STATED`, naming the base, with nothing written. Under the shipped `INR`
+base the old behaviour is kept byte-identical: an unlisted, blank or padded currency converts at 1.0 and is stored as
+sent. That is a pre-existing behaviour, listed as an open question in `docs/handoff/u2-lane-b.md`.
 
 ## Sites not converted, by decision
 

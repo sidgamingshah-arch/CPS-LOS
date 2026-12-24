@@ -20,9 +20,9 @@ Sections:
   D. FX guard      - a bare limit-service with base AED: seeds {AED: 1.0} only, records AED / FIRST_BOOT; a currency
                      with no rate in force is refused (409 FX_RATE_NOT_IN_FORCE, nothing written) until two people put
                      its first rate in force; the created root (INR, base 44,000) and the tree view (base AED); a blank
-                     currency is 409 FX_CURRENCY_NOT_STATED (nothing written), a padded ' INR' converts; one
-                     DEPLOYMENT_DEFAULTS_BOUND per boot; an unset restart refuses FX_BASE_MISMATCH and changes no row;
-                     AED boots.
+                     currency is 409 FX_CURRENCY_NOT_STATED (nothing written), a padded ' INR' converts and (round
+                     3) a UTILISE in it is stored INR; one DEPLOYMENT_DEFAULTS_BOUND per boot; an unset restart
+                     refuses FX_BASE_MISMATCH and changes no row; AED boots.
   E. rows present  - a seeded store with its record removed: an unset boot backfills INR / PRE_EXISTING through the
                      migration; an AED boot then refuses; no row = FX_BASE_UNRECORDED; a second row is refused by the
                      unique index; two rows written around it = FX_BASE_RECORD_AMBIGUOUS.
@@ -567,6 +567,23 @@ def section_d():
             if isinstance(v, dict) else {}
         check("a validation with the padded currency ' INR' converts at 0.044 (500,000 INR needs 22,000 base)",
               st == 200 and "need 22000" in str(avail.get("detail")), f"{st} {str(v)[:300]}")
+        # Round 3: under a non-shipped base the padded currency is STORED as the FX table keys it ('INR'), never as
+        # sent (' INR'), read back through the ledger read (GET /api/limits/{cif}/ledger).
+        pad_txn = f"DD-PAD-{SFX}"
+        st, u = call(b.base, "POST", "/api/limits/utilise",
+                     {"cif": f"DD-ROOT-{SFX}", "actions": [{"lineId": r.get("reference"), "action": "UTILISE",
+                                                             "amount": 100, "currency": " INR",
+                                                             "transactionRef": pad_txn}]},
+                     actor="product.processor")
+        res = (((u or {}).get("results") or [{}])[0] or {}) if isinstance(u, dict) else {}
+        check("a UTILISE of 100 with the padded currency ' INR' on the AED store is confirmed",
+              st == 200 and res.get("success") is True, f"{st} {str(u)[:300]}")
+        st, led = call(b.base, "GET", f"/api/limits/DD-ROOT-{SFX}/ledger", actor=None)
+        row = next((x for x in led if isinstance(x, dict) and x.get("transactionRef") == pad_txn), {}) \
+            if isinstance(led, list) else {}
+        check("the ledger states that UTILISE's currency as 'INR' (stored normalised), base 4.4 (100 x 0.044)",
+              st == 200 and row.get("currency") == "INR" and row.get("status") == "CONFIRMED"
+              and abs(float(row.get("baseAmount") or 0) - 4.4) < 0.01, f"{st} {row or str(led)[:300]}")
         # Round 2 (b-gov-1): a boot with a SET key stamps ONE DEPLOYMENT_DEFAULTS_BOUND naming exactly that key.
         st, total, events = bound_events(b.base)
         check(f"the AED boot stamped one {BOUND} naming only helix.deployment.base-currency=AED",

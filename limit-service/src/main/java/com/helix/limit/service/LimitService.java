@@ -202,7 +202,9 @@ public class LimitService {
         n.setRevolving(false);
         n.setRevolvingSource(RevolvingSource.NOT_A_LINE);
         n.setSanctionedAmount(Money.of(req.sanctionedAmount()));
-        n.setCurrency(req.currency());
+        // U2 lane b, round 3: under a non-shipped base the node records the currency as FxService.rate() keys it
+        // (" INR" is INR); under the shipped base the request's spelling, unchanged.
+        n.setCurrency(FxService.shippedBase() ? req.currency() : FxService.normaliseCurrency(req.currency()));
         n.setBaseAmount(Money.of(fx.toBase(req.sanctionedAmount(), req.currency())));
         n.setTenorMonths(req.tenorMonths());
         n.setSegment(req.segment());
@@ -213,7 +215,7 @@ public class LimitService {
         saved.setRootId(saved.getId());
         saved = nodes.save(saved);
         audit.human(actor, "LIMIT_ROOT_CREATED", "Limit", saved.getReference(),
-                "Created obligor limit %s %.0f %s".formatted(req.code(), req.sanctionedAmount(), req.currency()),
+                "Created obligor limit %s %.0f %s".formatted(req.code(), req.sanctionedAmount(), saved.getCurrency()),
                 Map.of("cif", req.cif(), "sanctioned", req.sanctionedAmount()));
         return saved;
     }
@@ -278,7 +280,8 @@ public class LimitService {
             n.setRevolvingSource(rev.source());
         }
         n.setSanctionedAmount(Money.of(req.sanctionedAmount()));
-        n.setCurrency(req.currency());
+        // U2 lane b, round 3: as createRoot, the currency childBase was converted at under a non-shipped base.
+        n.setCurrency(FxService.shippedBase() ? req.currency() : FxService.normaliseCurrency(req.currency()));
         n.setBaseAmount(Money.of(childBase));
         n.setTenorMonths(req.tenorMonths() == null ? parent.getTenorMonths() : req.tenorMonths());
         n.setSeniority(req.seniority());
@@ -290,7 +293,7 @@ public class LimitService {
         LimitNode saved = nodes.save(n);
         audit.human(actor, "LIMIT_CHILD_ADDED", "Limit", saved.getReference(),
                 "Added L%d %s %.0f %s under %s".formatted(level, req.code(), req.sanctionedAmount(),
-                        req.currency(), parent.getReference()),
+                        saved.getCurrency(), parent.getReference()),
                 Map.of("parent", parent.getReference(), "code", req.code()));
         return saved;
     }

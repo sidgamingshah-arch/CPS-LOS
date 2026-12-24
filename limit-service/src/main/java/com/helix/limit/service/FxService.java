@@ -206,13 +206,24 @@ public class FxService implements CommandLineRunner {
                     + " cannot be converted into this store's base " + base() + " and nothing was written; state the"
                     + " amount's currency");
         }
-        String key = currency == null ? base() : currency.strip().toUpperCase(Locale.ROOT);
+        String key = currency == null ? base() : normaliseCurrency(currency);
         java.util.Optional<Double> r = rateRows.findByCurrency(key).map(FxRateRecord::getRate);
         if (r.isPresent()) return r.get();
         throw ApiException.conflict("FX_RATE_NOT_IN_FORCE: " + key + " — no " + key + " rate is in force in this"
                 + " store's FX table (base " + base() + "), so an amount in " + key + " cannot be converted; nothing was"
                 + " written. The first rate of a currency is a maker-checker move: POST /api/limits/eod/fx/proposals,"
                 + " approved by a second authorised person");
+    }
+
+    /**
+     * A stated currency in the form the FX table keys it by: stripped and upper-cased ({@code " inr"} is {@code INR});
+     * {@code null} stays {@code null}. Used under a non-shipped base only, by {@link #rate} and by the sites that store
+     * the currency an amount was given in (UtilisationService applyOne / reject, LimitService createRoot / addChild),
+     * so the stored currency is the one the amount was converted at (U2 lane b, round 3). Under the shipped base those
+     * sites store the request's spelling unchanged, as before.
+     */
+    static String normaliseCurrency(String currency) {
+        return currency == null ? null : currency.strip().toUpperCase(Locale.ROOT);
     }
 
     public double toBase(double amount, String currency) {
