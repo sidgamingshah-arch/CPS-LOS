@@ -1,0 +1,670 @@
+#!/usr/bin/env python3
+"""
+Week U5 (lane e): the dashboard designer — governed dashboards of widgets over the report datasets, every widget run
+as its READER.
+
+Part A drives the shared stack through the gateway (HELIX_GATEWAY, default http://localhost:8080):
+  0. identities: an author (PORTFOLIO_OPS: report-define, bank-wide), a checker, a second RM, an analyst (no
+     report-run, no scope), a declared SERVICE principal holding RM, a personal-dashboard owner (RM) and a seeded
+     identity whose key differs from the owner's only in letter case;
+  1. fixtures: an INR 40,000,000 deal of rm.user (rated, decided), an INR 25,000,000 deal of the second RM and an AED
+     3,000,000 application on the first counterparty; the figures of record, the exposures list and the ECL histories;
+  2. the gate (DASHBOARD_DEFINITION through config's master gate): every structural rule 400 at submit and in bulk,
+     never queued; maker = checker 403; a different person approves;
+  3. the lint door (structure + references): unknown dataset / field, a measure on a dimension-only field, SUM on a
+     string, GT on a string, NOT_IN on a number, a sort by a non-column, an unbound money measure, a BAR over the
+     currency field, a TABLE over money with no binding — each 400 at lint, preview and personal save, nothing stored;
+  4. read as the reader, over READERS (extend when U3 lane b lands: append its unit reader): each widget's result
+     equals /reports/run by THAT reader with the widget's definition; the KPI is 65,000,000 INR bank-wide and
+     25,000,000 INR for the second RM; REPORT_EXECUTED names the reader;
+  5. never widens: an unscoped dataset answers only a bank-wide reader (NOT_STATED, nothing run, for an RM); the
+     analyst is 403 on every read; no X-Actor is 400; a declared SERVICE principal is 403 for its kind; the Power BI
+     reader is 403 for its kind on a read and READ_ONLY_PRINCIPAL on every write;
+  6. one currency: the PER_ROW table states INR and AED apart;
+  7. the version pin: an old version is 409 DASHBOARD_DEFINITION_MOVED;
+  8. personal dashboards: the owner's alone (404 for anyone else), a case variant of the owner is the same person,
+     EXISTS / MOVED / LIMIT, two concurrent creates of one key give one row, delete audited HUMAN;
+  9. nothing of record moves.
+Part B boots a private stack (config, counterparty, origination, decision, workflow, portfolio, gateway; provider
+none):
+ 10. held at read: a stored structural fault and a renamed field (planted in the private config.db), a record on a
+     jurisdiction, two ACTIVE lines of one key and a SERVICE-authored record are each 409 with their code and HELD in
+     the list, with nothing run; a pending record broken after submit is refused at approval;
+ 11. outages: origination down (the bank-wide author's PIPELINE widget NOT_STATED, a TASKS_SLA widget STATED; the RM's
+     every widget NOT_STATED and the list 502), config down (the shared section NOT_STATED, GET 502), and the RBAC
+     cache dropped with config down (every read refused).
+With HELIX_DASHBOARD_UI=1 the browser suite runs too (stack-free, then --stack against Vite on :5173).
+"""
+import json
+import os
+import sqlite3
+import sys
+import threading
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import _knowledge_harness as H  # noqa: E402
+from _knowledge_harness import call, check, must, msg, q, SUF  # noqa: E402
+
+AUTHOR = f"dash.author.{SUF}"
+CHECKER = f"dash.checker.{SUF}"
+RM2 = f"dash.rm2.{SUF}"
+ANALYST = f"dash.analyst.{SUF}"
+SVC = f"dash.svc.{SUF}"
+OWNER = f"dash.owner.{SUF}"
+OWNER_CASE = f"Dash.Owner.{SUF}"
+BI = "powerbi.reader"
+DT = "DASHBOARD_DEFINITION"
+BASE = "/portfolio/api/dashboards"
+
+
+def canon(o):
+    return json.dumps(o, sort_keys=True, separators=(",", ":"), default=str)
+
+
+def seed_identities():
+    H.seed_actor(AUTHOR, "Dashboard author", ["PORTFOLIO_OPS"])
+    H.seed_actor(CHECKER, "Dashboard checker", ["PORTFOLIO_OPS"])
+    H.seed_actor(RM2, "Second RM", ["RM"])
+    H.seed_actor(ANALYST, "Analyst (no report-run)", ["ANALYST"])
+    H.seed_actor(OWNER, "Personal dashboard owner", ["RM"])
+    H.seed_actor(OWNER_CASE, "The owner, another letter case", ["RM"])
+    rec = must(*call("POST", "/config/api/masters/ACTOR_ROLE", {
+        "recordKey": SVC, "jurisdiction": None,
+        "payload": {"displayName": "A service holding RM", "roles": ["RM"], "principalKind": "SERVICE"}},
+        actor="config.admin"), f"submit ACTOR_ROLE {SVC}")
+    must(*call("POST", f"/config/api/masters/records/{rec['id']}/approve", actor="config.checker"), "approve svc")
+    H.invalidate_rbac()
+
+
+# ------------------------------------------------------------------ payload builders
+
+def pos(row, col, width=4, height=1):
+    return {"row": row, "col": col, "width": width, "height": height}
+
+
+def kpi(wid, dataset, field, agg, alias, filters=None, p=None, title=None):
+    return {"id": wid, "kind": "KPI", "title": title or wid, "dataset": dataset,
+            "measures": [{"field": field, "agg": agg, "as": alias}], "filters": filters or [],
+            "position": p or pos(0, 0)}
+
+
+def table(wid, dataset, dims, measures, filters=None, p=None, limit=None, sort=None):
+    w = {"id": wid, "kind": "TABLE", "title": wid, "dataset": dataset, "dimensions": dims, "measures": measures,
+         "filters": filters or [], "position": p or pos(0, 0)}
+    if limit is not None:
+        w["limit"] = limit
+    if sort:
+        w["sort"] = sort
+    return w
+
+
+def bar(wid, dataset, dim, measure, filters=None, p=None):
+    return {"id": wid, "kind": "BAR", "title": wid, "dataset": dataset, "dimensions": [dim], "measures": [measure],
+            "filters": filters or [], "position": p or pos(0, 0)}
+
+
+def dash(title, widgets):
+    return {"title": title, "widgets": widgets}
+
+
+def report_def(dash_title, w):
+    """The widget's definition as an independent reader would write it for /reports/run."""
+    limit = {"TABLE": w.get("limit", 50), "BAR": w.get("limit", 30)}.get(w["kind"])
+    d = {"title": f"{dash_title} · {w['title']}", "dataset": w["dataset"], "dimensions": w.get("dimensions") or [],
+         "measures": w["measures"], "filters": w.get("filters") or [], "sort": w.get("sort") or []}
+    if limit is not None:
+        d["limit"] = limit
+    return d
+
+
+COMPARE = ("datasetKey", "columns", "rows", "totals", "scannedRows", "returnedRows", "currencies", "warnings",
+           "sources", "scope")
+
+
+def same_result(a, b, keys=COMPARE):
+    return all(canon((a or {}).get(k)) == canon((b or {}).get(k)) for k in keys)
+
+
+def submit(key, payload, actor=None, jurisdiction=None):
+    return call("POST", f"/config/api/masters/{DT}", {"recordKey": key, "jurisdiction": jurisdiction,
+                                                      "payload": payload}, actor=actor or AUTHOR)
+
+
+def approve(rec_id, actor=None):
+    return call("POST", f"/config/api/masters/records/{rec_id}/approve", actor=actor or CHECKER)
+
+
+def publish(key, payload, maker=None, checker=None, jurisdiction=None):
+    rec = must(*submit(key, payload, actor=maker, jurisdiction=jurisdiction), f"submit {DT}/{key}")
+    return must(*approve(rec["id"], actor=checker), f"approve {DT}/{key}")
+
+
+def pending_ids():
+    _, p = call("GET", "/config/api/masters/queue/pending", actor="config.admin")
+    return sorted(r.get("id") for r in (p or []) if isinstance(r, dict) and r.get("masterType") == DT)
+
+
+def dash_records():
+    _, r = call("GET", f"/config/api/masters/{DT}", actor="config.admin")
+    return canon(sorted(((x.get("recordKey"), x.get("jurisdiction"), x.get("version"), x.get("status"))
+                         for x in (r or []) if isinstance(x, dict)), key=str))
+
+
+def widget_run(key, wid, actor, version=None):
+    v = f"?version={version}" if version is not None else ""
+    return call("GET", f"{BASE}/shared/{q(key)}/widgets/{q(wid)}{v}", actor=actor)
+
+
+def executed(dataset):
+    """REPORT_EXECUTED events over a dataset (the engine's audit), as (title, actor, scope)."""
+    _, arr = call("GET", f"/portfolio/api/audit/subject?type=Report&id={q(dataset)}", actor="config.admin")
+    out = []
+    for e in arr if isinstance(arr, list) else []:
+        if e.get("eventType") == "REPORT_EXECUTED":
+            d = e.get("detail") or {}
+            out.append((d.get("title"), d.get("actor"), d.get("scope"), e.get("id")))
+    return out
+
+
+# ------------------------------------------------------------------ Part A
+
+def part_a():
+    print("== 0. identities ==")
+    seed_identities()
+    st, pk = call("GET", f"/portfolio/api/governance/rbac/principal?actor={q(SVC)}", actor="cro")
+    check("the RM-holding service identity is declared SERVICE", st == 200 and "SERVICE" in canon(pk), pk)
+
+    print("== 1. fixtures ==")
+    cp1 = H.make_cp("DashOne", "rm.user")
+    cp2 = H.make_cp("DashTwo", RM2)
+    ref1 = H.make_deal(cp1, amount=40_000_000, rated=True)
+    ref2 = H.make_deal(cp2, amount=25_000_000, rated=False, rm=RM2)
+    app_aed = must(*call("POST", "/origination/api/applications", {
+        "counterpartyId": cp1["id"], "counterpartyRef": cp1["reference"], "counterpartyName": cp1["legalName"],
+        "jurisdiction": "IN-RBI", "segment": "MID_CORPORATE", "facilityType": "TERM_LOAN",
+        "requestedAmount": 3_000_000, "currency": "AED", "tenorMonths": 36, "purpose": "Capex",
+        "collateralType": "PROPERTY", "collateralValue": 2_000_000, "secured": True}, actor="rm.user"), "AED application")
+    ref_aed = app_aed["reference"]
+    H.route_and_decide(ref1, "APPROVE", "Dashboard suite approval")
+    must(*call("POST", f"/portfolio/api/portfolio/exposures/{q(ref1)}/register", {"daysPastDue": 0},
+               actor="credit.ops"), f"book {ref1}")
+    must(*call("POST", f"/portfolio/api/portfolio/exposures/{q(ref1)}/ecl", actor="credit.ops"), f"ecl {ref1}")
+    refs = (ref1, ref2, ref_aed)
+    before = {r: H.figures_of_record(r) for r in refs}
+    _, exp_before = call("GET", "/portfolio/api/portfolio/exposures", actor="cro")
+    booked = [e.get("applicationReference") or e.get("reference") for e in (exp_before or [])
+              if isinstance(e, dict) and (e.get("applicationReference") or e.get("reference")) in refs]
+    ecl_before = {r: canon(call("GET", f"/portfolio/api/portfolio/exposures/{q(r)}/ecl/history", actor="cro")[1])
+                  for r in booked}
+    check("1 the decided deal's exposure is booked with an ECL run (so §9 never compares two empty reads)",
+          booked == [ref1] and ecl_before[ref1] not in ("[]", "null"), (booked, ecl_before))
+
+    flt = {"field": "applicationReference", "op": "IN", "value": list(refs)}
+    inr = {"field": "currency", "op": "EQ", "value": "INR"}
+    title = f"Pipeline dashboard {SUF}"
+    w_kpi = kpi("pipeline-inr", "PIPELINE", "requestedAmount", "SUM", "amount", [inr, flt], pos(0, 0))
+    w_bar = bar("by-status", "PIPELINE", "status", {"field": "*", "agg": "COUNT", "as": "n"}, [flt], pos(0, 4))
+    w_tab = table("by-currency", "PIPELINE", ["currency"], [{"field": "requestedAmount", "agg": "SUM", "as": "amount"}],
+                  [flt], pos(0, 8))
+    w_dec = table("decisions", "DECISIONS", ["outcome"], [{"field": "*", "agg": "COUNT", "as": "n"}], [flt],
+                  pos(1, 0, 6))
+    w_exp = kpi("book-count", "EXPOSURE_BOOK", "*", "COUNT", "n", [], pos(1, 6, 6))
+    good = dash(title, [w_kpi, w_bar, w_tab, w_dec, w_exp])
+    key = f"dash-{SUF}"
+
+    print("== 2. the gate ==")
+    big_desc = "x" * 400
+
+    def widgets_n(n):
+        return [kpi(f"w{i}", "PIPELINE", "*", "COUNT", "n", [], pos(i, 0)) for i in range(n)]
+
+    two = {"field": "requestedAmount", "agg": "SUM", "as": "a"}, {"field": "tenorMonths", "agg": "SUM", "as": "b"}
+    bads = [
+        ("an unknown top-level key", dict(good, colour="red"), "'colour' is not a field here"),
+        ("an unknown widget key", dash(title, [dict(w_kpi, colour="red")]), "'colour' is not a field here"),
+        ("an unknown measure key", dash(title, [dict(w_kpi, measures=[{"field": "requestedAmount", "agg": "SUM",
+                                                                       "as": "a", "x": 1}])]), "'x' is not a field"),
+        ("an unknown filter key", dash(title, [dict(w_kpi, filters=[dict(inr, y=1)])]), "'y' is not a field"),
+        ("an unknown position key", dash(title, [dict(w_kpi, position=dict(pos(0, 0), z=1))]), "'z' is not a field"),
+        ("13 widgets", dash(title, widgets_n(13)), "1 to 12 widgets"),
+        ("0 widgets", dash(title, []), "1 to 12 widgets"),
+        ("a duplicate widget id", dash(title, [w_kpi, dict(w_bar, id="pipeline-inr")]), "is used twice"),
+        ("a KPI with a dimension", dash(title, [dict(w_kpi, dimensions=["status"])]), "a KPI has no dimensions"),
+        ("a BAR with two measures", dash(title, [dict(w_bar, measures=list(two))]), "a BAR has exactly one measure"),
+        ("a TABLE with 7 measures", dash(title, [dict(w_tab, measures=[{"field": "*", "agg": "COUNT", "as": f"m{i}"}
+                                                                       for i in range(7)])]), "1 to 6 measures"),
+        ("agg MEDIAN", dash(title, [dict(w_kpi, measures=[{"field": "requestedAmount", "agg": "MEDIAN",
+                                                           "as": "a"}])]), "agg must be one of"),
+        ("op LIKE", dash(title, [dict(w_kpi, filters=[{"field": "status", "op": "LIKE", "value": "A"}])]),
+         "op must be one of"),
+        ("BETWEEN with one value", dash(title, [dict(w_kpi, filters=[{"field": "tenorMonths", "op": "BETWEEN",
+                                                                      "value": [1]}])]), "BETWEEN takes exactly two"),
+        ("IN with a map", dash(title, [dict(w_kpi, filters=[{"field": "status", "op": "IN",
+                                                              "value": {"a": 1}}])]), "takes a list of 1 to 100"),
+        ("a title with '<'", dash("Pipe <b>", [w_kpi]), "no '<' or '>'"),
+        ("two overlapping positions", dash(title, [w_kpi, dict(w_bar, position=pos(0, 2))]), "overlaps"),
+        ("col + width = 13", dash(title, [dict(w_kpi, position=pos(0, 9, 4))]), "past the grid's 12 columns"),
+        ("a payload over 15000 characters", dict(dash(title, [dict(kpi(f"w{i}", "PIPELINE", "*", "COUNT", "n",
+                                                                   [{"field": "status", "op": "IN",
+                                                                     "value": ["S" * 110] * 100}], pos(i, 0)))
+                                                              for i in range(2)]), description=big_desc),
+         "at most 15000 are stored"),
+        ("a LINE widget (not built in this release)", dash(title, [dict(w_bar, kind="LINE")]), "not built in this release"),
+    ]
+    q0 = pending_ids()
+    for label, payload, rule in bads:
+        st, b = submit(key, payload)
+        check(f"2 submit refuses {label}: 400 DASHBOARD_DEFINITION_INVALID naming the rule",
+              st == 400 and "DASHBOARD_DEFINITION_INVALID" in msg(b) and rule in msg(b), f"{st} {msg(b)[:300]}")
+        st, b = call("POST", f"/config/api/masters/{DT}/bulk", [{"recordKey": key, "jurisdiction": None,
+                                                                 "payload": payload}], actor=AUTHOR)
+        check(f"2 bulk refuses {label}: 400", st == 400 and rule in msg(b), f"{st} {msg(b)[:200]}")
+    st, b = submit("Bad_Key", good)
+    check("2 a bad record key is 400", st == 400 and "record key" in msg(b), f"{st} {msg(b)[:200]}")
+    check("2 nothing refused reached the maker-checker queue", pending_ids() == q0, (q0, pending_ids()))
+    rec = must(*submit(key, good), "submit the good dashboard")
+    st, b = approve(rec["id"], actor=AUTHOR)
+    check("2 the maker cannot approve their own dashboard (403)", st == 403, f"{st} {msg(b)[:200]}")
+    rec = must(*approve(rec["id"]), "approve the good dashboard")
+    check("2 a different person approves it: ACTIVE", rec.get("status") == "ACTIVE", rec)
+    v1 = rec.get("version")
+
+    print("== 3. the lint door ==")
+    lint_bads = [
+        ("an unknown dataset", dict(w_kpi, dataset="NO_SUCH_DATASET"), "not in the catalogue"),
+        ("an unknown field", dict(w_kpi, measures=[{"field": "nope", "agg": "SUM", "as": "a"}]), "not a field of"),
+        ("a measure on a dimension-only field", dict(w_kpi, measures=[{"field": "status", "agg": "COUNT", "as": "a"}]),
+         "cannot be a measure"),
+        ("GT on a STRING field", dict(w_kpi, filters=[inr, {"field": "status", "op": "GT", "value": "A"}]),
+         "is not allowed on the STRING field"),
+        ("NOT_IN on a NUMBER field", dict(w_kpi, filters=[inr, {"field": "requestedAmount", "op": "NOT_IN",
+                                                                 "value": [1]}]), "is not allowed on the NUMBER field"),
+        ("a sort by a non-column", dict(w_tab, sort=[{"by": "nope", "dir": "ASC"}]), "by must name a dimension"),
+        ("a KPI SUM of money with no currency filter", dict(w_kpi, filters=[flt]), "DASHBOARD_WIDGET_CURRENCY_UNBOUND"),
+        ("a BAR with currency as its dimension", bar("bc", "PIPELINE", "currency", {"field": "requestedAmount",
+                                                                                   "agg": "SUM", "as": "a"}, [inr]),
+         "DASHBOARD_WIDGET_CURRENCY_UNBOUND"),
+        ("a TABLE over money with neither binding", table("tm", "PIPELINE", ["status"],
+                                                          [{"field": "requestedAmount", "agg": "SUM", "as": "a"}]),
+         "DASHBOARD_WIDGET_CURRENCY_UNBOUND"),
+    ]
+    # SUM on a STRING: a STRING field that is a measure exists nowhere, so the engine's own type rule is reached through
+    # a dimension-only field above; the AVG of a STRING dimension is refused as not a measure too.
+    lint_bads.append(("SUM on a STRING", dict(w_kpi, measures=[{"field": "counterpartyName", "agg": "SUM",
+                                                                "as": "a"}]), "cannot be a measure"))
+    _, mine_before = call("GET", f"{BASE}/personal", actor=AUTHOR)
+    for label, w, rule in lint_bads:
+        st, b = call("POST", f"{BASE}/definitions/validate", {"recordKey": "lint", "payload": dash(title, [w])},
+                     actor=AUTHOR)
+        check(f"3 lint refuses {label}: 400 naming it", st == 400 and rule in msg(b), f"{st} {msg(b)[:300]}")
+        st, b = call("POST", f"{BASE}/widgets/preview", {"widget": w}, actor=AUTHOR)
+        check(f"3 preview refuses {label}: 400", st == 400 and rule in msg(b), f"{st} {msg(b)[:200]}")
+        st, b = call("PUT", f"{BASE}/personal/lint-probe", {"definition": dash(title, [w])}, actor=AUTHOR)
+        check(f"3 personal save refuses {label}: 400", st == 400 and rule in msg(b), f"{st} {msg(b)[:200]}")
+    _, mine_after = call("GET", f"{BASE}/personal", actor=AUTHOR)
+    check("3 nothing was stored by a refused save", canon(mine_before) == canon(mine_after), mine_after)
+    st, b = call("POST", f"{BASE}/definitions/validate", {"recordKey": key, "payload": good}, actor=AUTHOR)
+    check("3 a valid definition is 200 {valid, widgets}", st == 200 and b.get("valid") is True and b.get("widgets") == 5,
+          b)
+    st, b = call("POST", f"{BASE}/definitions/validate", {"payload": good}, actor=None)
+    check("3 lint with no X-Actor is 400", st == 400, b)
+    st, b = call("POST", f"{BASE}/definitions/validate", {"payload": good}, actor=RM2)
+    check("3 lint by an RM (no report-define) is 403", st == 403, f"{st} {msg(b)[:200]}")
+    st, b = call("POST", f"{BASE}/definitions/validate", {"payload": good}, actor=SVC)
+    check("3 lint by a declared SERVICE principal is 403 for its kind", st == 403 and "SERVICE" in msg(b),
+          f"{st} {msg(b)[:200]}")
+
+    print("== 4. read as the reader (extend when U3 lane b lands: append its unit reader to READERS) ==")
+    READERS = [(AUTHOR, "BANKWIDE"), (RM2, "OWN_BOOK")]
+    records_before = dash_records()
+    for reader, kind in READERS:
+        st, lst = call("GET", BASE, actor=reader)
+        items = {i.get("key"): i for i in ((lst or {}).get("shared") or {}).get("items") or []}
+        check(f"4 {reader}: the list states the scope {kind} and the shared dashboard ACTIVE at v{v1}",
+              st == 200 and lst.get("scope") == kind and (items.get(key) or {}).get("state") == "ACTIVE"
+              and (items.get(key) or {}).get("version") == v1, str(lst)[:300])
+        st, g = call("GET", f"{BASE}/shared/{q(key)}", actor=reader)
+        check(f"4 {reader}: GET shared states readAs and scope", st == 200 and g.get("readAs") == reader
+              and g.get("scope") == kind and len(g.get("widgets") or []) == 5, str(g)[:300])
+        for w in (w_kpi, w_bar, w_tab, w_dec):
+            st, run = widget_run(key, w["id"], reader, v1)
+            st2, direct = call("POST", "/portfolio/api/reports/run", report_def(title, w), actor=reader)
+            check(f"4 {reader} {w['id']}: the widget equals /reports/run by the same reader (columns, rows, totals, "
+                  f"currencies, warnings, scope)",
+                  st == 200 and st2 == 200 and run.get("state") == "STATED" and run.get("readAs") == reader
+                  and run.get("scope") == kind and same_result(run.get("result"), direct),
+                  f"{st} {st2} {canon(run)[:300]} || {canon(direct)[:300]}")
+    rows_of = {}
+    for reader, _ in READERS:
+        st, run = widget_run(key, "by-currency", reader, v1)
+        rows_of[reader] = (run.get("result") or {}).get("rows") if st == 200 else None
+    _, kpi_a = widget_run(key, "pipeline-inr", AUTHOR, v1)
+    _, kpi_r = widget_run(key, "pipeline-inr", RM2, v1)
+    va = ((kpi_a.get("result") or {}).get("rows") or [[None]])[0][0]
+    vr = ((kpi_r.get("result") or {}).get("rows") or [[None]])[0][0]
+    check("4 the KPI is 65,000,000 INR bank-wide (40m + 25m; the AED application filtered out)",
+          va == 65_000_000 and (kpi_a.get("result") or {}).get("currencies", {}).get("amount") == "INR", kpi_a)
+    check("4 the KPI is 25,000,000 INR for the second RM (their own book only)",
+          vr == 25_000_000 and (kpi_r.get("result") or {}).get("currencies", {}).get("amount") == "INR", kpi_r)
+    _, pipe_r = call("POST", "/portfolio/api/reports/run", {"dataset": "PIPELINE", "dimensions": ["applicationReference"],
+                                                            "measures": [{"field": "*", "agg": "COUNT", "as": "n"}],
+                                                            "filters": [flt]}, actor=RM2)
+    seen_r = sorted(r[0] for r in (pipe_r or {}).get("rows") or [])
+    check("4 the second RM's rows hold ref2 and neither ref1 nor the AED application", seen_r == [ref2], seen_r)
+    ev = executed("PIPELINE")
+    mine = [e for e in ev if str(e[0] or "").startswith(title)]
+    check("4 REPORT_EXECUTED names the reader for every widget run (the second RM's runs name them, scope OWN_BOOK)",
+          any(e[1] == RM2 and e[2] == "OWN_BOOK" for e in mine) and any(e[1] == AUTHOR and e[2] == "BANKWIDE"
+                                                                         for e in mine), mine[-6:])
+    check("4 no widget run is audited as anyone but a reader", all(e[1] in (AUTHOR, RM2) for e in mine),
+          {e[1] for e in mine})
+
+    print("== 5. never widens ==")
+    ev_exp0 = executed("EXPOSURE_BOOK")
+    st, run = widget_run(key, "book-count", AUTHOR, v1)
+    st2, direct = call("POST", "/portfolio/api/reports/run", report_def(title, w_exp), actor=AUTHOR)
+    check("5 the unscoped EXPOSURE_BOOK widget is STATED for the bank-wide author, equal to /reports/run but for scope",
+          st == 200 and run.get("state") == "STATED" and run.get("scope") == "BANKWIDE"
+          and same_result(run.get("result"), direct, keys=[k for k in COMPARE if k != "scope"])
+          and (run.get("result") or {}).get("scope") == "BANKWIDE" and direct.get("scope") is None,
+          f"{canon(run)[:300]} || {canon(direct)[:200]}")
+    ev_exp1 = executed("EXPOSURE_BOOK")
+    st, run = widget_run(key, "book-count", RM2, v1)
+    check("5 for the second RM it is NOT_STATED naming report-dataset-bankwide, with no result",
+          st == 200 and run.get("state") == "NOT_STATED" and "report-dataset-bankwide" in str(run.get("reason"))
+          and "result" not in run and run.get("scope") == "OWN_BOOK", run)
+    ev_exp2 = executed("EXPOSURE_BOOK")
+    check("5 nothing was run for the second RM over EXPOSURE_BOOK (no REPORT_EXECUTED names them)",
+          len(ev_exp2) == len(ev_exp1) and not any(e[1] == RM2 for e in ev_exp2) and len(ev_exp1) > len(ev_exp0),
+          (len(ev_exp0), len(ev_exp1), len(ev_exp2)))
+    reads = [("GET", BASE, None), ("GET", f"{BASE}/shared/{q(key)}", None),
+             ("GET", f"{BASE}/shared/{q(key)}/widgets/pipeline-inr", None), ("GET", f"{BASE}/personal", None),
+             ("POST", f"{BASE}/widgets/preview", {"widget": w_kpi})]
+    ev_p0 = executed("PIPELINE")
+    for m, p, body in reads:
+        st, b = call(m, p, body, actor=ANALYST)
+        check(f"5 the analyst (no report-run) is 403 on {m} {p.replace(BASE, '…')}", st == 403, f"{st} {msg(b)[:160]}")
+        st, b = call(m, p, body, actor=None)
+        check(f"5 no X-Actor is 400 on {m} {p.replace(BASE, '…')}", st == 400, f"{st} {msg(b)[:160]}")
+        st, b = call(m, p, body, actor=SVC)
+        check(f"5 the declared SERVICE principal holding RM is 403 for its kind on {m} {p.replace(BASE, '…')}",
+              st == 403 and "SERVICE" in msg(b), f"{st} {msg(b)[:160]}")
+    st, b = call("GET", BASE, actor=BI)
+    check("5 the Power BI reader (declared SERVICE) is 403 for its kind on a GET", st == 403 and "SERVICE" in msg(b),
+          f"{st} {msg(b)[:160]}")
+    for m, p, body in [("PUT", f"{BASE}/personal/bi", {"definition": good}), ("DELETE", f"{BASE}/personal/bi?version=1",
+                                                                              None),
+                       ("POST", f"{BASE}/widgets/preview", {"widget": w_kpi}),
+                       ("POST", f"{BASE}/definitions/validate", {"payload": good})]:
+        st, b = call(m, p, body, actor=BI)
+        check(f"5 the Power BI reader is 403 READ_ONLY_PRINCIPAL on {m} {p.replace(BASE, '…')}",
+              st == 403 and "READ_ONLY_PRINCIPAL" in msg(b), f"{st} {msg(b)[:160]}")
+    ev_p1 = executed("PIPELINE")
+    check("5 no REPORT_EXECUTED names the analyst or a refused principal",
+          not any(e[1] in (ANALYST, SVC, BI) for e in ev_p1) and len(ev_p1) == len(ev_p0), len(ev_p1) - len(ev_p0))
+
+    print("== 6. one currency ==")
+    _, run = widget_run(key, "by-currency", AUTHOR, v1)
+    res = run.get("result") or {}
+    check("6 the PER_ROW table states INR 65,000,000 and AED 3,000,000 in separate cells for the author",
+          sorted(map(tuple, res.get("rows") or [])) == [("AED", 3_000_000), ("INR", 65_000_000)]
+          and (res.get("currencies") or {}).get("amount") == "PER_ROW", res)
+    check("6 ...and INR 25,000,000 alone for the second RM", rows_of.get(RM2) == [["INR", 25_000_000]], rows_of)
+    st, b = call("POST", f"{BASE}/widgets/preview", {"widget": dict(w_kpi, id="aed", filters=[
+        {"field": "currency", "op": "EQ", "value": "AED"}, flt])}, actor=AUTHOR)
+    r6 = (b or {}).get("result") or {}
+    check("6 a KPI bound to AED states 3,000,000 AED alone (the INR deals never added in)",
+          st == 200 and (r6.get("rows") or [[None]])[0][0] == 3_000_000
+          and (r6.get("currencies") or {}).get("amount") == "AED", b)
+
+    print("== 7. the version pin ==")
+    check("7 every read, preview and widget run left the DASHBOARD_DEFINITION records unchanged",
+          dash_records() == records_before, (records_before, dash_records()))
+    rec2 = publish(key, dict(good, title=title + " v2"))
+    v2 = rec2.get("version")
+    st, b = widget_run(key, "pipeline-inr", AUTHOR, v1)
+    check("7 a widget run at the old version is 409 DASHBOARD_DEFINITION_MOVED",
+          v2 != v1 and st == 409 and "DASHBOARD_DEFINITION_MOVED" in msg(b), f"{v1} {v2} {st} {msg(b)[:200]}")
+    st, b = widget_run(key, "pipeline-inr", AUTHOR, v2)
+    check("7 the current version is 200", st == 200 and b.get("dashboardVersion") == v2, b)
+    _, lst = call("GET", BASE, actor=AUTHOR)
+    _, g = call("GET", f"{BASE}/shared/{q(key)}", actor=AUTHOR)
+    item = {i.get("key"): i for i in lst["shared"]["items"]}.get(key) or {}
+    check("7 the list and GET state the new version", item.get("version") == v2 and g.get("version") == v2
+          and g.get("title") == title + " v2", (item, g.get("version")))
+
+    print("== 8. personal dashboards ==")
+    mine_def = dash(f"Mine {SUF}", [kpi("mine-inr", "PIPELINE", "requestedAmount", "SUM", "amount", [inr, flt])])
+    st, b = call("PUT", f"{BASE}/personal/mine-1", {"definition": mine_def}, actor=OWNER)
+    check("8 create a personal dashboard (v1)", st == 200 and b.get("version") == 1, b)
+    st, b = call("GET", f"{BASE}/personal/mine-1", actor=OWNER)
+    check("8 the owner reads it", st == 200 and b.get("source") == "PERSONAL" and b.get("readAs") == OWNER, b)
+    st, b = call("GET", f"{BASE}/personal/mine-1", actor=RM2)
+    check("8 anyone else reads 404, never 403", st == 404, f"{st} {msg(b)[:160]}")
+    st, b = call("GET", f"{BASE}/personal", actor=RM2)
+    check("8 the second RM's list does not show it", st == 200 and all(i.get("key") != "mine-1" for i in b), b)
+    st, b = call("GET", f"{BASE}/personal", actor=OWNER_CASE)
+    check("8 the owner's case variant is the same person (ActorIdentity.same): it reads the owner's list",
+          st == 200 and [i.get("key") for i in b] == ["mine-1"], b)
+    st, b = call("PUT", f"{BASE}/personal/mine-1", {"definition": mine_def}, actor=OWNER_CASE)
+    check("8 the case variant's create of the owner's key is 409 PERSONAL_DASHBOARD_EXISTS",
+          st == 409 and "PERSONAL_DASHBOARD_EXISTS" in msg(b), f"{st} {msg(b)[:160]}")
+    st, b = call("PUT", f"{BASE}/personal/mine-1", {"definition": mine_def, "baseVersion": 7}, actor=OWNER)
+    check("8 a stale baseVersion is 409 PERSONAL_DASHBOARD_MOVED", st == 409 and "PERSONAL_DASHBOARD_MOVED" in msg(b),
+          f"{st} {msg(b)[:160]}")
+    st, b = call("PUT", f"{BASE}/personal/mine-1", {"definition": mine_def, "baseVersion": 1}, actor=OWNER)
+    check("8 a current baseVersion updates it (v2)", st == 200 and b.get("version") == 2, b)
+    st, run = call("GET", f"{BASE}/personal/mine-1/widgets/mine-inr?version=2", actor=OWNER)
+    _, direct = call("POST", "/portfolio/api/reports/run", report_def(f"Mine {SUF}", mine_def["widgets"][0]),
+                     actor=OWNER)
+    check("8 a personal widget run equals /reports/run as the owner", st == 200 and run.get("readAs") == OWNER
+          and same_result(run.get("result"), direct), f"{canon(run)[:200]} || {canon(direct)[:200]}")
+    st, b = call("GET", f"{BASE}/personal/mine-1/widgets/mine-inr?version=1", actor=OWNER)
+    check("8 a personal widget run at an old version is 409 DASHBOARD_DEFINITION_MOVED",
+          st == 409 and "DASHBOARD_DEFINITION_MOVED" in msg(b), f"{st} {msg(b)[:160]}")
+    st, b = call("PUT", f"{BASE}/personal/svc-1", {"definition": mine_def}, actor=SVC)
+    check("8 the declared SERVICE principal's PUT is 403", st == 403, f"{st} {msg(b)[:160]}")
+    for i in range(2, 21):
+        must(*call("PUT", f"{BASE}/personal/probe-{i}", {"definition": mine_def}, actor=OWNER), f"probe {i}")
+    st, b = call("PUT", f"{BASE}/personal/probe-21", {"definition": mine_def}, actor=OWNER)
+    check("8 the 21st create is 409 PERSONAL_DASHBOARD_LIMIT", st == 409 and "PERSONAL_DASHBOARD_LIMIT" in msg(b),
+          f"{st} {msg(b)[:160]}")
+    for i in range(2, 21):
+        call("DELETE", f"{BASE}/personal/probe-{i}?version=1", actor=OWNER)
+    _, b = call("GET", f"{BASE}/personal", actor=OWNER)
+    check("8 the probes are deleted again", [i.get("key") for i in b] == ["mine-1"], b)
+    results = []
+
+    def racer():
+        results.append(call("PUT", f"{BASE}/personal/race-1", {"definition": mine_def}, actor=OWNER)[0])
+
+    ts = [threading.Thread(target=racer) for _ in range(2)]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join()
+    _, b = call("GET", f"{BASE}/personal", actor=OWNER)
+    check("8 two concurrent creates of one key: one 200, one 409, never a 500, one row",
+          sorted(results) == [200, 409] and [i.get("key") for i in b].count("race-1") == 1, (results, b))
+    st, b = call("DELETE", f"{BASE}/personal/mine-1?version=2", actor=RM2)
+    check("8 a delete by another person is 404", st == 404, f"{st} {msg(b)[:160]}")
+    st, b = call("DELETE", f"{BASE}/personal/mine-1?version=1", actor=OWNER)
+    check("8 a delete at a stale version is 409", st == 409, f"{st} {msg(b)[:160]}")
+    st, b = call("DELETE", f"{BASE}/personal/mine-1?version=2", actor=OWNER)
+    trail = H.audit("portfolio", "PersonalDashboard", f"{OWNER}/mine-1")
+    dels = [e for e in trail if e.get("eventType") == "PERSONAL_DASHBOARD_DELETED"]
+    check("8 the owner's delete is 200, audited PERSONAL_DASHBOARD_DELETED (HUMAN) with the sha256, never the "
+          "definition", st == 200 and len(dels) == 1 and dels[0].get("actorType") == "HUMAN"
+          and (dels[0].get("detail") or {}).get("definitionSha256") and "widgets" not in canon(dels[0].get("detail")),
+          dels)
+    call("DELETE", f"{BASE}/personal/race-1?version=1", actor=OWNER)
+
+    print("== 9. nothing of record moves ==")
+    for r in refs:
+        after = H.figures_of_record(r)
+        check(f"9 {r}: rating, pricing, capital, status, decisions, covenants, proposals and limits byte-identical",
+              after == before[r], {k: (before[r][k], after[k]) for k in after if after[k] != before[r].get(k)})
+    _, exp_after = call("GET", "/portfolio/api/portfolio/exposures", actor="cro")
+    pick = lambda lst: canon([e for e in (lst or []) if isinstance(e, dict)  # noqa: E731
+                              and (e.get("applicationReference") or e.get("reference")) in refs])
+    check("9 the suite's exposures are byte-identical", pick(exp_before) == pick(exp_after))
+    for r in booked:
+        check(f"9 {r}: the ECL history is byte-identical",
+              canon(call("GET", f"/portfolio/api/portfolio/exposures/{q(r)}/ecl/history", actor="cro")[1])
+              == ecl_before[r])
+    _, recs = call("GET", f"/config/api/masters/{DT}", actor="config.admin")
+    check("9 only the two approved DASHBOARD_DEFINITION versions of this suite exist (reads wrote none)",
+          sum(1 for x in recs or [] if x.get("recordKey") == key) == 1, recs)
+
+
+# ------------------------------------------------------------------ Part B (private stack)
+
+def part_b():
+    import _ai_safety_harness as S
+    print("== B. private stack ==")
+    stack = S.Stack(["counterparty", "origination", "decision", "workflow", "portfolio", "gateway"],
+                    {"HELIX_LLM_PROVIDER": "none"}, "dash")
+    try:
+        stack.start()
+        H.set_gateway(stack.url("gateway"))
+        seed_identities()
+        cp1 = H.make_cp("DashBOne", "rm.user")
+        cp2 = H.make_cp("DashBTwo", RM2)
+        r1 = H.make_deal(cp1, amount=10_000_000, rated=False)
+        r2 = H.make_deal(cp2, amount=7_000_000, rated=False, rm=RM2)
+        flt = {"field": "applicationReference", "op": "IN", "value": [r1, r2]}
+        inr = {"field": "currency", "op": "EQ", "value": "INR"}
+        w_p = kpi("pipe", "PIPELINE", "requestedAmount", "SUM", "amount", [inr, flt], pos(0, 0))
+        w_t = kpi("tasks", "TASKS_SLA", "*", "COUNT", "n", [], pos(0, 4))
+        good = dash("Private dashboard", [w_p, w_t])
+        cdb = os.path.join(stack.data_dir, "config.db")
+
+        def plant(rec_id, payload):
+            con = sqlite3.connect(cdb, timeout=30)
+            try:
+                con.execute("update master_records set payload = ? where id = ?", (json.dumps(payload), rec_id))
+                con.commit()
+            finally:
+                con.close()
+
+        def status_of(rec_id):
+            con = sqlite3.connect(cdb, timeout=30)
+            try:
+                row = con.execute("select status from master_records where id = ?", (rec_id,)).fetchone()
+                return row[0] if row else None
+            finally:
+                con.close()
+
+        print("== 10. held at read ==")
+        ok = publish("ok-dash", good)
+        check("10 a sound record is drawn (control)", widget_run("ok-dash", "pipe", AUTHOR)[1].get("state") == "STATED")
+        bad1 = publish("struct-fault", good)
+        plant(bad1["id"], dict(good, widgets=[dict(w_p, kind="PIE")]))
+        bad2 = publish("ref-fault", good)
+        plant(bad2["id"], dash("Private dashboard", [dict(w_p, measures=[{"field": "requestedAmt", "agg": "SUM",
+                                                                          "as": "amount"}]), w_t]))
+        publish("not-global", good, jurisdiction="IN-RBI")
+        publish("two-lines", good)
+        publish("two-lines", good, jurisdiction="IN-RBI")
+        publish("svc-made", good, maker=SVC)
+        held = {"struct-fault": "DASHBOARD_DEFINITION_INVALID", "ref-fault": "DASHBOARD_DEFINITION_INVALID",
+                "not-global": "DASHBOARD_NOT_GLOBAL", "two-lines": "DASHBOARD_RECORD_AMBIGUOUS",
+                "svc-made": "DASHBOARD_NOT_PERSON_APPROVED"}
+        ev0 = len(executed("PIPELINE")) + len(executed("TASKS_SLA"))
+        _, lst = call("GET", BASE, actor=AUTHOR)
+        items = {i.get("key"): i for i in ((lst or {}).get("shared") or {}).get("items") or []}
+        for k, code in held.items():
+            st, b = call("GET", f"{BASE}/shared/{k}", actor=AUTHOR)
+            check(f"10 {k}: GET is 409 {code}", st == 409 and code in msg(b), f"{st} {msg(b)[:200]}")
+            for wid in ("pipe", "tasks"):
+                st, b = widget_run(k, wid, AUTHOR)
+                check(f"10 {k}: the widget {wid} is 409 {code}", st == 409 and code in msg(b), f"{st} {msg(b)[:160]}")
+            check(f"10 {k}: the list shows it HELD with its reason",
+                  (items.get(k) or {}).get("state") == "HELD" and code in str((items.get(k) or {}).get("reason")),
+                  items.get(k))
+        check("10 ok-dash is ACTIVE in the same list", (items.get("ok-dash") or {}).get("state") == "ACTIVE", items)
+        ev1 = len(executed("PIPELINE")) + len(executed("TASKS_SLA"))
+        check("10 no REPORT_EXECUTED was written for a held record", ev1 == ev0, (ev0, ev1))
+        late = must(*submit("late-broken", good), "submit late-broken")
+        plant(late["id"], dict(good, widgets=[dict(w_p, kind="PIE")]))
+        st, b = approve(late["id"])
+        check("10 a pending record broken after submit is refused 400 at approval and stays PENDING_APPROVAL",
+              st == 400 and "DASHBOARD_DEFINITION_INVALID" in msg(b) and status_of(late["id"]) == "PENDING_APPROVAL",
+              f"{st} {msg(b)[:200]} {status_of(late['id'])}")
+
+        print("== 11. outages ==")
+
+        def stop(svc):
+            for name, p in stack.procs:
+                if name == svc and p.poll() is None:
+                    p.terminate()
+                    p.wait(timeout=30)
+
+        def restart(svc):
+            stack._spawn(svc)
+            return S.wait_health(stack.ports[svc])
+
+        stop("origination")
+        st, b = widget_run("ok-dash", "pipe", AUTHOR)
+        check("11 origination down: the bank-wide author's PIPELINE widget is NOT_STATED with the upstream's reason, "
+              "never rows or 0", st == 200 and b.get("state") == "NOT_STATED" and "PIPELINE" in str(b.get("reason"))
+              and "result" not in b, b)
+        st, b = widget_run("ok-dash", "tasks", AUTHOR)
+        check("11 ...and the TASKS_SLA widget on the same dashboard is still STATED",
+              st == 200 and b.get("state") == "STATED", b)
+        for wid in ("pipe", "tasks"):
+            st, b = widget_run("ok-dash", wid, RM2)
+            check(f"11 ...for the RM, the {wid} widget is NOT_STATED naming the own-book scope's read, nothing read",
+                  st == 200 and b.get("state") == "NOT_STATED" and "Own-book scope" in str(b.get("reason"))
+                  and "result" not in b, b)
+        st, b = call("GET", BASE, actor=RM2)
+        check("11 ...and the RM's list is 502 (never served without a scope)", st == 502, f"{st} {msg(b)[:160]}")
+        check("11 origination restarts healthy", restart("origination"))
+        st, b = widget_run("ok-dash", "pipe", RM2)
+        check("11 ...and the RM's widget is STATED again", st == 200 and b.get("state") == "STATED", b)
+
+        stop("config")
+        st, b = call("GET", BASE, actor=AUTHOR)
+        check("11 config down: the list's shared section is NOT_STATED with its reason",
+              st == 200 and b["shared"]["state"] == "NOT_STATED" and "DASHBOARD_REGISTRY_UNAVAILABLE"
+              in str(b["shared"].get("reason")), str(b)[:300])
+        st, b = call("GET", f"{BASE}/shared/ok-dash", actor=AUTHOR)
+        check("11 ...and GET shared is 502 DASHBOARD_REGISTRY_UNAVAILABLE",
+              st == 502 and "DASHBOARD_REGISTRY_UNAVAILABLE" in msg(b), f"{st} {msg(b)[:160]}")
+        call("POST", "/portfolio/api/governance/rbac/cache/invalidate", actor="config.admin")
+        for m, p in [("GET", BASE), ("GET", f"{BASE}/personal"), ("GET", f"{BASE}/shared/ok-dash/widgets/pipe")]:
+            st, b = call(m, p, actor=AUTHOR)
+            check(f"11 ...with the RBAC cache dropped every dashboard read is refused (fail closed): {p}",
+                  st == 403, f"{st} {msg(b)[:160]}")
+    finally:
+        stack.stop()
+
+
+def browser_suite():
+    import subprocess
+    fe = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "frontend")
+    for args, label in ((["node", "e2e/dashboard_designer_ui.mjs"], "stack-free"),
+                        (["node", "e2e/dashboard_designer_ui.mjs", "--stack"], "live")):
+        r = subprocess.run(args, cwd=fe, capture_output=True, text=True, timeout=600)
+        tail = (r.stdout or "").strip().splitlines()[-1:] or [r.stderr[-300:]]
+        check(f"browser suite ({label})", r.returncode == 0, tail)
+
+
+def run(_provider):
+    t0 = time.time()
+    part_a()
+    if os.environ.get("HELIX_DASHBOARD_UI") == "1":
+        print("== 12. browser suite ==")
+        browser_suite()
+    if os.environ.get("HELIX_DASHBOARD_SKIP_PRIVATE") != "1":
+        gw = H.GW
+        try:
+            part_b()
+        finally:
+            H.set_gateway(gw)
+    print(f"   (measured {time.time() - t0:.0f} s)")
+
+
+if __name__ == "__main__":
+    H.main_with("e2e_dashboard_designer", run)
