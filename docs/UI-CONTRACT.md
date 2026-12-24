@@ -302,6 +302,7 @@ Three pages crash on a failed fetch (Cad:104-106, Perfection:114-116, Execution:
   - Materiality, thresholds and hurdles are server policy. Never compute override materiality client-side; when the server answers 400 "requires a reason", reopen the dialog with the reason required. A "material miss" flag needs the threshold from the pack / API; without it show actual vs projected and no flag — never a UI constant.
   - Aggregates are quoted verbatim, with `fmt.money` only when the API states the currency. A mixed-currency set gets `Notice warn` "Mixed-currency total — not quoted; see holdings below" and per-row currencies — never a browser re-sum (Collateral 360, CPT `exposureByCurrency` as KeyValue per currency).
   - A check computed in the browser never looks like a server status: label it as such ("RECONCILES · CHECKED IN BROWSER" / "LEVELS DISAGREE · DO NOT QUOTE") and never wear `Unchanged` or OF RECORD.
+- 8.7 **Charts** (U5 lane e): a chart's values are the API's, in the API's order; a null value reads "Not stated" and draws no mark; a chart never draws a value its mark cannot show (a negative value is never a bar — the widget is shown as its table); one unit per scale, stated once; only `Progress` / `Sparkline`, never a chart library.
 
 ---
 

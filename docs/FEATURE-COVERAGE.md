@@ -183,6 +183,7 @@ migrations to EMPTY tables and so cannot see either failure shape: `scripts/e2e_
 | Customer-360 dashboard (borrower profile · limits & utilisation · triggers/breaches · financials · ratios · covenants · RAROC · provisioning · industry outlook) | ✅ (`GET /mis/customer360/{ref}` + React page) |
 | Portfolio-360 dashboard (exposure count · total EAD/RWA · by internal rating · by segment · by jurisdiction · by status · by vintage year · open signals) | ✅ (`GET /mis/portfolio360`) |
 | MIS reports (composition, RAROC variance, pipeline ageing, ECL by stage, watchlist) | ✅ |
+| Dashboard Designer (U5 e) — KPI / TABLE / BAR widgets over the governed report datasets; shared dashboards as maker-checker `DASHBOARD_DEFINITION` records, personal dashboards per owner; every widget run as its reader, in one currency | ✅ (`/api/dashboards/**`, Dashboard Designer screen; `docs/DASHBOARD-DESIGNER.md`) |
 | Corrective Action Plan (CAP) — raise · respond · close (SoD) · escalate · auto-overdue sweep | ✅ (`/api/cap/actions`, `/api/cap/sweep`) |
 | RAG/ML borrower scoring, statistical thresholds, macro directional impact, AI commentary | ✅ (`/api/risk/{ref}/rag` statistical Red/Amber/Green with transparent per-factor contributions + thresholds; `/api/risk/{ref}/macro-impact` directional PD/notch projection from rate/GDP/FX/sector/commodity shifts. Both **advisory & non-binding** — the deterministic rating is provably unchanged; audited as AI events. React **Risk Lab** page) |
 | ECL/IRAC provisioning, concentration vs limits, stress testing | ✅ |

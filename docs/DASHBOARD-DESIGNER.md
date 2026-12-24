@@ -1,0 +1,143 @@
+# Dashboard Designer (U5 lane e)
+
+A dashboard is a set of KPI, TABLE and BAR widgets over the governed report datasets (Theme M). Every widget is
+read **as its reader**: the server resolves the signed-in person's report scope and runs the widget's definition
+through the same `ReportEngine` that `POST /portfolio/api/reports/run` uses, for that person. A dashboard never
+widens what a person may read, never adds two currencies, and never writes a figure of record.
+
+Two kinds of dashboard:
+
+- **Shared**: a `DASHBOARD_DEFINITION` master record (config-service, maker-checker on Master Data). None ships; a
+  bank authors every one.
+- **Personal**: the reader's own, stored in portfolio-service (`personal_dashboards`), seen by nobody else.
+
+Screen: **Dashboard Designer** (`dashboarddesigner`, Reports & Operations), for the holders of `report-run`.
+
+## The payload
+
+```
+{ "title": "…", "description": "…", "active": true,
+  "widgets": [
+    { "id": "pipeline-inr", "kind": "KPI" | "TABLE" | "BAR", "title": "…", "dataset": "PIPELINE",
+      "dimensions": ["status"], "measures": [{ "field": "requestedAmount", "agg": "SUM", "as": "amount" }],
+      "filters": [{ "field": "currency", "op": "EQ", "value": "INR" }],
+      "sort": [{ "by": "amount", "dir": "DESC" }], "limit": 30,
+      "position": { "row": 0, "col": 0, "width": 4, "height": 1 } } ] }
+```
+
+Structural rules (helix-common `DashboardDefinitionPolicy`, run by config's `MasterController.gate()` at submit,
+bulk and approval, and again by portfolio on every read):
+
+- Closed keys at every level. The record key is `[a-z0-9][a-z0-9-]{0,59}`; a widget id is `[a-z0-9][a-z0-9-]{0,39}`.
+- The title is 1–120 characters with no `<` or `>`. The description is at most 500. `active` is a boolean.
+- A dashboard holds 1–12 widgets, with unique ids.
+- The grid has 12 columns and 24 rows. `col + width ≤ 12`, the height is at most 6, and no two positions overlap.
+- The canonical payload is at most 15,000 characters.
+- Widget shapes:
+  - KPI: no dimensions, one measure, no sort, no limit.
+  - TABLE: 0–4 dimensions, 1–6 measures, limit 1–200 (default 50).
+  - BAR: one dimension, one measure, limit 1–30 (default 30).
+- The aggregations and operators are the engine's. At most 20 filters. BETWEEN takes two scalars; IN / NOT_IN take
+  1–100 scalars; every other operator takes one scalar.
+- A sort names a dimension or a measure alias.
+- `LINE` is refused ("not built in this release").
+
+Reference rules (portfolio `DashboardReferences`, against the live dataset catalogue, at the lint door, preview,
+personal save and every read):
+
+- The dataset is in the catalogue.
+- Each dimension is a dimension field, and each measure field is a measure.
+- SUM / AVG / MIN / MAX need a number field.
+- Each filter's operator is allowed for its field's type.
+
+## The one-currency binding
+
+A widget with a money measure (any aggregation but COUNT over a field that states a currency field) must be bound
+to one currency, or it is refused `DASHBOARD_WIDGET_CURRENCY_UNBOUND`:
+
+- **KPI and BAR**: a filter on the currency field, op `EQ`, value `[A-Z]{3}`. A BAR may not use the currency field
+  as its dimension.
+- **TABLE**: that filter, or the currency field as a dimension (`PER_ROW`: each row in its own currency).
+
+Where the engine still cannot settle a currency (`MIXED` / `NOT_STATED`), the cell is null and the screen reads
+**Not stated**.
+
+## Runs as the reader
+
+For each widget, in this order:
+
+1. The person gate: no X-Actor is 400; no directory is 403; a principal kind other than HUMAN is 403 (a declared
+   SERVICE, AI agent or the Power BI reader); without `report-run` is 403. The lint door requires `report-define`.
+2. The reader's scope (`report-dataset-bankwide` or `report-dataset-own-book`). A refusal is 403. An outage (the
+   own-book read) makes the widget `NOT_STATED` with the reason, and the list answers 502.
+3. An unscoped dataset (for example `EXPOSURE_BOOK`) is answered only to a bank-wide reader. For anyone else the
+   widget is `NOT_STATED` ("read bank-wide only"), and nothing runs.
+4. `ReportEngine.run(definition, reader, context)`. Its `REPORT_EXECUTED` audit names the reader. An owner outage, or
+   a dataset past the engine's row cap, makes the widget `NOT_STATED`, never zero rows.
+
+Each widget is its own request, so one slow or failed owner affects only its own card.
+
+## Endpoints (portfolio-service, gateway `/portfolio`)
+
+| Method · path | Who | Answer |
+|---|---|---|
+| `GET /api/dashboards` | report-run | `readAs`, `scope`, `shared {state READ / NOT_STATED, reason, items}`, `personal` items |
+| `GET /api/dashboards/shared/{key}` | report-run | the definition, `source SHARED`, `readAs`, `scope` (null + `scopeReason` on an outage) |
+| `GET /api/dashboards/shared/{key}/widgets/{id}?version=` | report-run | one widget run: `state STATED / NOT_STATED`, `reason`, `result`, `definition` |
+| `POST /api/dashboards/widgets/preview {widget}` | report-run | one widget run, unsaved |
+| `POST /api/dashboards/definitions/validate {recordKey?, payload}` | report-define | `{valid, widgets}`, or 400 naming every problem |
+| `GET /api/dashboards/personal` | report-run | the reader's own items |
+| `GET /api/dashboards/personal/{key}` | the owner | the definition, `source PERSONAL` |
+| `GET /api/dashboards/personal/{key}/widgets/{id}?version=` | the owner | one widget run |
+| `PUT /api/dashboards/personal/{key} {title?, definition, baseVersion?}` | the owner | the saved item |
+| `DELETE /api/dashboards/personal/{key}?version=` | the owner | `{key, deleted}` |
+
+Personal dashboards belong to their owner. The owner is compared by `ActorIdentity.same`, so a different letter
+case is the same person. Anyone else reads 404, never 403. Writes are locked under
+`KeyedLock("personal-dashboard", ownerKey)` as the first statement, backed by a unique index. The cap is 20 per
+owner (`helix.dashboards.personal.max-per-owner`). Every save and delete is audited HUMAN
+(`PERSONAL_DASHBOARD_SAVED` / `_DELETED`), with the version and the definition's sha256, never the definition.
+
+## Refusal codes
+
+| Code | Status | When |
+|---|---|---|
+| `DASHBOARD_DEFINITION_INVALID` | 400 at submit / bulk / approval / lint / preview / save; 409 at read | a structural or reference rule fails |
+| `DASHBOARD_WIDGET_CURRENCY_UNBOUND` | 400 (as above) | a money measure has no one-currency binding |
+| `DASHBOARD_RECORD_AMBIGUOUS` | 409 | more than one ACTIVE line of one key |
+| `DASHBOARD_NOT_GLOBAL` | 409 | the record names a jurisdiction (a dashboard is one global record) |
+| `DASHBOARD_NOT_PERSON_APPROVED` | 409 | the maker or checker is blank, the same person, or not a HUMAN principal |
+| `DASHBOARD_REGISTRY_UNAVAILABLE` | 502 (the list's shared section NOT_STATED) | config-service cannot be read |
+| `DASHBOARD_DEFINITION_MOVED` | 409 | a widget run names a version that is no longer current (shared or personal) |
+| `PERSONAL_DASHBOARD_EXISTS` | 409 | a create (no baseVersion) of a key the owner already holds |
+| `PERSONAL_DASHBOARD_MOVED` | 409 | a save or delete at a stale version |
+| `PERSONAL_DASHBOARD_LIMIT` | 409 | the owner already holds the cap |
+| `READ_ONLY_PRINCIPAL` | 403 | the Power BI reader on any write |
+
+A held shared record shows as HELD in the list, with its reason. Reading it is a 409, and none of its widgets run.
+
+## The screen
+
+- **Dashboards tab**: pick a shared or personal dashboard. Each widget is a card stating "Read as <reader> · scope
+  <kind>" and its sources. The widgets are grouped by stored row, in column order.
+  - KPI: tiles.
+  - BAR: `Progress` bars scaled to the largest stated value. A null bar is "Not stated" and draws nothing. A
+    negative value shows the widget as its table.
+  - TABLE: a full DataTable with CSV, Excel and Print.
+  - NOT_STATED: one warning with its reason.
+  - A held dashboard is one refusal and no widget.
+  - "Make a personal copy" opens a shared dashboard in Design under a new key.
+- **Design tab**: build widgets with preview. A money measure asks for its currency. The other actions:
+  - **Save to my dashboards** and **Delete** act on your own dashboard.
+  - **Check for sharing** runs the lint door.
+  - **Propose as shared** submits a `DASHBOARD_DEFINITION` for approval by a different person.
+
+## Not built
+
+- `LINE` widgets (Tier 2): refused by the policy.
+- Width and height are validated and stored but not drawn. A 12-column grid needs a foundation primitive.
+- Dashboard schedules and audiences (who a shared dashboard is offered to). Every holder of `report-run` sees every
+  shared dashboard; what each widget shows is narrowed by their own scope.
+
+Suites: `scripts/e2e_dashboard_designer.py` (API, shared stack plus a private stack) and
+`frontend/e2e/dashboard_designer_ui.mjs` (stack-free and `--stack`).

@@ -500,6 +500,21 @@ def part_a():
           dels)
     call("DELETE", f"{BASE}/personal/race-1?version=1", actor=OWNER)
 
+    print("== 8b. a personal copy of a shared dashboard (Tier 3) ==")
+    shared_before = dash_records()
+    _, sv = call("GET", f"{BASE}/shared/{q(key)}", actor=OWNER)
+    copy_def = {"title": sv.get("title"), "widgets": sv.get("widgets")}
+    st, b = call("PUT", f"{BASE}/personal/{q(key)}-copy", {"definition": copy_def}, actor=OWNER)
+    check("8b the owner saves the server's shared payload under a new key as their own (v1)",
+          st == 200 and b.get("version") == 1, f"{st} {msg(b)[:200]}")
+    st, run = call("GET", f"{BASE}/personal/{q(key)}-copy/widgets/pipeline-inr?version=1", actor=OWNER)
+    _, direct = call("POST", "/portfolio/api/reports/run", report_def(sv.get("title"), w_kpi), actor=OWNER)
+    check("8b the copy's widget runs as its owner, equal to /reports/run by the owner",
+          st == 200 and run.get("readAs") == OWNER and run.get("scope") == "OWN_BOOK"
+          and same_result(run.get("result"), direct), f"{canon(run)[:200]} || {canon(direct)[:200]}")
+    check("8b the shared record is unchanged by the copy", dash_records() == shared_before)
+    call("DELETE", f"{BASE}/personal/{q(key)}-copy?version=1", actor=OWNER)
+
     print("== 9. nothing of record moves ==")
     for r in refs:
         after = H.figures_of_record(r)
