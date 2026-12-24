@@ -1548,6 +1548,34 @@ export const coi = {
   ) => call<any>("/decision/api/coi", "POST", body, actor),
 };
 
+// ---- committee meetings (U2 f): agenda, attendance against quorum, session, deterministic minutes ----
+const cm = (id: number) => `/decision/api/committee-meetings/${id}`;
+export const committeeMeetings = {
+  list: (label?: string, status?: string) => {
+    const q = new URLSearchParams();
+    if (label) q.set("label", label);
+    if (status) q.set("status", status);
+    const qs = q.toString();
+    return call<any[]>(`/decision/api/committee-meetings${qs ? `?${qs}` : ""}`, "GET");
+  },
+  get: (id: number) => call<any>(cm(id), "GET"),
+  open: (body: { committeeLabel: string; meetingDate: string; title?: string; chair: string }, actor: string) =>
+    call<any>("/decision/api/committee-meetings", "POST", body, actor),
+  cancel: (id: number, reason: string, actor: string) => call<any>(`${cm(id)}/cancel`, "POST", { reason }, actor),
+  buildAgenda: (id: number, references: string[] | undefined, actor: string) =>
+    call<any>(`${cm(id)}/agenda/build`, "POST", references && references.length ? { references } : {}, actor),
+  removeItem: (id: number, itemId: number, reason: string, actor: string) =>
+    call<any>(`${cm(id)}/agenda/${itemId}/remove`, "POST", { reason }, actor),
+  attendance: (id: number, body: { attendee: string; capacity?: string; status: string }, actor: string) =>
+    call<any>(`${cm(id)}/attendance`, "PUT", body, actor),
+  start: (id: number, actor: string) => call<any>(`${cm(id)}/start`, "POST", {}, actor),
+  end: (id: number, actor: string) => call<any>(`${cm(id)}/end`, "POST", {}, actor),
+  draftMinutes: (id: number, actor: string) => call<any>(`${cm(id)}/minutes/draft`, "POST", {}, actor),
+  confirmMinutes: (id: number, version: number, actor: string) =>
+    call<any>(`${cm(id)}/minutes/${version}/confirm`, "POST", {}, actor),
+  minutesPrintHtml: (id: number, version: number, actor: string) => fetchText(`${cm(id)}/minutes/${version}/print`, actor),
+};
+
 // ---- CAM annexures (master-driven authoring artifacts attached to a deal/proposal) ----
 export const annexures = {
   list: (q?: { subjectRef?: string; status?: string; type?: string }) => {

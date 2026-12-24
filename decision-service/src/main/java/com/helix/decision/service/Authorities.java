@@ -61,6 +61,16 @@ public final class Authorities {
         return rank(authority) >= 0;
     }
 
+    /**
+     * Decide's own rank rule as one predicate: {@code role} ranks at least {@code requiredAuthority}, and the required
+     * authority is on the ladder. An unknown required authority answers false for every role (never "anyone"), which is
+     * what {@code DecisionService.requireAuthorityRank} refuses with UNKNOWN_AUTHORITY before it ranks. The committee
+     * meeting's eligible-member count (week U2, lane f) reads this, so the count and the vote door cannot disagree.
+     */
+    public static boolean ranksAtLeast(String role, String requiredAuthority) {
+        return isKnown(requiredAuthority) && rank(role) >= rank(requiredAuthority);
+    }
+
     /** The authorities of the rank table (for naming them in a refusal). */
     public static Set<String> known() {
         return RANK.keySet();

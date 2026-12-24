@@ -73,6 +73,7 @@ export const WORKBENCHES: readonly Workbench[] = [
       // An indicative automated-decision quote, with no case (H.7).
       T("autodecisionquote", "Quick decision"),
       T("workspace", "Deal file"), T("workflowtracker", "Workflow & SLA"),
+      T("committeemeetings"),
     ],
   },
   // ---- Entity Hub

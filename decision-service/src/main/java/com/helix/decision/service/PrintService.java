@@ -305,6 +305,35 @@ public class PrintService {
                 body.toString()));
     }
 
+    /**
+     * Week U2 (lane f): the print page of one committee minutes version. Its body is the version's STORED body
+     * fragment, already escaped when it was rendered (rule {@code committee-minutes/1}) and passed as {@link #standalone}'s
+     * body as a generated document's html is — never escaped twice, never re-rendered. Every value this page adds itself
+     * goes through {@link #attr}. Audited {@code COMMITTEE_MINUTES_PRINTED}. A view, never the record (the footer
+     * carries the render time).
+     */
+    public ResponseEntity<String> committeeMinutes(Long meetingId, int version, String committeeLabel, String meetingDate,
+                                                   String status, String rule, String sha256, Long documentId,
+                                                   String confirmedBy, String storedFragment, String actor) {
+        String gov = chip("det", "DETERMINISTIC &middot; COMMITTEE MINUTES &middot; NO MODEL CALL")
+                + ("CONFIRMED".equals(status) ? chip("human", "CONFIRMED BY THE CHAIR") : chip("det", "DRAFT"));
+        StringBuilder meta = new StringBuilder();
+        metaRow(meta, "Meeting", "#" + meetingId + " · " + committeeLabel + " · " + meetingDate);
+        metaRow(meta, "Minutes", "v" + version + " · " + status + " · " + rule);
+        metaRow(meta, "sha256", sha256);
+        if (documentId != null) metaRow(meta, "DMS document", "#" + documentId);
+        if (confirmedBy != null) metaRow(meta, "Confirmed by", confirmedBy);
+        meta.append("<div class=\"note\">These minutes record the meeting from the votes the workflow engine recorded."
+                + " They cast, count and move no vote, and decide nothing. The record is the stored version; this page"
+                + " is a view of it.</div>");
+        audit.human(actor, "COMMITTEE_MINUTES_PRINTED", "CommitteeMeeting", String.valueOf(meetingId),
+                "Rendered committee minutes v%d of meeting #%d to print/PDF view".formatted(version, meetingId),
+                Map.of("rendering", true, "version", version, "sha256", String.valueOf(sha256)));
+        return htmlResponse(standalone("Committee minutes " + committeeLabel + " " + meetingDate, gov,
+                meta.toString(), "ENGINE VOTES &rarr; DETERMINISTIC MINUTES &rarr; THE CHAIR CONFIRMS &rarr; DMS",
+                storedFragment));
+    }
+
     /** Escapes a value for text or an attribute (quotes too). */
     private String attr(String s) {
         return escape(s).replace("\"", "&quot;").replace("'", "&#39;");
