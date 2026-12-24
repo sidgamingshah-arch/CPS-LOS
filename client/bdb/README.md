@@ -9,8 +9,11 @@ lives here, as **data and documents only**. No file outside `client/bdb/` differ
 |---|---|
 | `OPEN-QUESTIONS.md` | The Bahrain-specific questions, eleven of them, each quoted verbatim from `aa72df5f` with its `path:line`. |
 | `docs/` | Verbatim copies, at the same relative path, of every base document the relabel rewrote beyond a label or whose label marked it as a BDB record (listed below, with sha256). |
-| `overlay/` *(coming)* | A `helix.overlay/1` manifest: the ordered, governed steps that turn the standard product into the BDB configuration, and copies of the content it applies. `scripts/apply_overlay.py` on base runs it; it arrives with UBI week U1 lane a. |
-| `scripts/` *(coming)* | `e2e_bdb_overlay_posture.py`: it applies the overlay to a private stack and proves the result. |
+| `overlay/` | `manifest.json`, a `helix.overlay/1` manifest: the ordered, governed steps that turn the standard product into the BDB configuration (`scripts/apply_overlay.py` on base runs it). `content/` holds byte-for-byte copies of the base content it applies (listed below, with sha256). `inputs.schema.json` describes every `$input` key the manifest reads; the inputs file itself is the bank's and is never committed. |
+| `suites/` | `e2e_bdb_overlay.py`: it applies the overlay to a private ENFORCED stack and proves the result. |
+| `regression.json` | The client suite entry `scripts/run_regression.py` picks up (`e2e_bdb_overlay`). |
+| `perf-targets.json` | This bank's response-time classes, for `scripts/perf_load_suite.py --targets client/bdb/perf-targets.json` (a reference measurement, never regression). |
+| `handoff/` | The authoring briefs and handoffs of the work done on this branch. |
 
 The Bahrain jurisdiction pack itself (BH-CBB, BHD, Islamic finance, Arabic) is **product**, not client content. It ships
 on base as illustrative, unsigned and inactive (`docs/JURISDICTION-PACK-BH-CBB.md`). This overlay supplies the bank's own
@@ -47,6 +50,16 @@ stays on base. The files below are kept here exactly as they stood, so this bran
 
 Each copy was written with `git show aa72df5f:<source> > <copy>` and checked with `cmp`.
 
+## Overlay content copies (source at `d307592d`)
+
+The content the manifest applies is copied here, so a later rewrite of the base file never reaches the overlay (rule 4):
+
+| Source | Copy | sha256 (first 16) |
+|---|---|---|
+| `config/jurisdiction-packs/BH-CBB/islamic-finance.json` | `overlay/content/islamic-finance.json` | `18abf11610b47706` |
+
+The copy was written with `git show d307592d:<source> > <copy>` and checked with `cmp`.
+
 ## Rules
 
 1. **Base flows forward only.** After every merged base PR (and at least weekly), run `git merge --no-ff product/base`
@@ -56,8 +69,8 @@ Each copy was written with `git show aa72df5f:<source> > <copy>` and checked wit
    `client/bdb/` as data, or take it to base as a generic change. A client edit to a base file is never kept.
 3. **No migration, no seeder, no code.** Flyway refuses a migration numbered below one already applied, so a client-only
    migration would break every later base migration on BDB deployments. A seeder or a code path here would be a code
-   branch. Every BDB value goes through a governed act: a master record, a rule-pack draft with its two signatures, or a
-   jurisdiction profile switch.
+   branch. Every BDB value goes through a governed act: a master record, a rule-pack draft with its two signatures, an
+   FX proposal and its approval, or the default-language switch.
 4. **Copies, not references.** A file base deletes later is deleted here by the next merge. So the overlay keeps
    copies of any base content it applies.
 5. **Secrets and people stay outside git.** The apply-time inputs (signers, hosts, rates) live in a file the bank
