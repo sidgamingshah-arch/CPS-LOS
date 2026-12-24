@@ -267,6 +267,27 @@ public class InboundMailService {
      */
     @Transactional
     public MailAcceptResult accept(Long mailItemId, AcceptMailRequest req, String actor) {
+        return accept(mailItemId, req, actor, null);
+    }
+
+    /**
+     * U2c review fix U2C-6: the governed OCR language list for the attachments an accept would promote, read BEFORE the
+     * accept's write transaction (this method is not transactional: the attachment names are one read-only query, and
+     * the strict config read is 502 when the list cannot be read, before anything is written).
+     */
+    public TextExtractionService.OcrLanguagesRead ocrLanguagesBeforeAccept(Long mailItemId, AcceptMailRequest req) {
+        boolean promote = req == null || req.promoteAttachments() == null || req.promoteAttachments();
+        if (!promote || mailItemId == null) return new TextExtractionService.OcrLanguagesRead(null);
+        List<TextExtractionService.FileRef> files = attachments.findByMailItemIdOrderByOrdinalAsc(mailItemId).stream()
+                .map(a -> new TextExtractionService.FileRef(a.getFilename(), a.getContentType())).toList();
+        return textExtraction.ocrLanguagesBeforeStore(files);
+    }
+
+    /** {@link #accept(Long, AcceptMailRequest, String)} with the OCR language list read before this transaction
+     *  ({@link #ocrLanguagesBeforeAccept}); null reads it in place. */
+    @Transactional
+    public MailAcceptResult accept(Long mailItemId, AcceptMailRequest req, String actor,
+                                   TextExtractionService.OcrLanguagesRead ocr) {
         InboundMailItem item = mails.findById(mailItemId)
                 .orElseThrow(() -> ApiException.notFound("No inbound mail: " + mailItemId));
         if (!"RECEIVED".equals(item.getStatus())) {
@@ -327,7 +348,7 @@ public class InboundMailService {
                 String quarantined = documentStore.notServedBecause(stored.getId());
                 TextExtractionService.ExtractedText extracted = quarantined != null
                         ? new TextExtractionService.ExtractedText("", 0, "QUARANTINED", false, quarantined)
-                        : textExtraction.extract(att.getFilename(), att.getContentType(), bytes);
+                        : textExtraction.extract(att.getFilename(), att.getContentType(), bytes, ocr);
                 DocumentClassifier.Classification c =
                         classifier.classify(att.getFilename(), declaredKind, extracted.text());
 

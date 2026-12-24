@@ -74,7 +74,7 @@ const TYPES: MasterType[] = [
   { key: "ANNEXURE_TYPE", label: "CAM annexure types", family: "Documents, CAD & CAM" },
   { key: "NOTING_TYPE", label: "Noting types", family: "Documents, CAD & CAM" },
   { key: "OCR_LANGUAGES", label: "OCR languages (tesseract)", family: "Documents, CAD & CAM",
-    note: "One global record, key DEFAULT: languages, one to five ISO 639-1 codes from the closed list en, hi, mr, ne, bn, pa, gu, or, ta, te, kn, ml, ar, ur, fr, passed to tesseract in that order (en hi becomes eng+hin). Applied only when the OCR provider is tesseract. A record scoped to a jurisdiction, or one that is not valid, stops OCR and says why; active: false (as shipped) leaves tesseract on its own default language. Each listed language needs its traineddata on the OCR host." },
+    note: "One global record, key DEFAULT (a record for a jurisdiction is refused): languages, one to five ISO 639-1 codes from the closed list en, hi, mr, ne, bn, pa, gu, or, ta, te, kn, ml, ar, ur, fr, passed to tesseract in that order (en hi becomes eng+hin). Applied only when the OCR provider is tesseract. A record that is not valid is refused; active: false (as shipped) leaves tesseract on its own default language. While the list cannot be read, an image or PDF upload is refused and nothing is stored. Each listed language needs its traineddata on the OCR host." },
 
   { key: "MODEL_DEFINITION", label: "Scoring models (definitions)", family: "Rating & Scoring models" },
   { key: "AUTOSCORING_MAP", label: "Auto-scoring answer map (parameters ↔ module)", family: "Rating & Scoring models" },

@@ -11,6 +11,7 @@ member's record, and answers the relay's wire contract only so the http verifier
                         unknown     200 {"status":"MAYBE"}
                         malformed   200 a body that is not JSON
                         trailing    200 {"status":"VERIFIED"} followed by more text (malformed)
+                        duplicate   200 {"status":"NOT_FOUND","status":"VERIFIED"}  (a key named twice: unusable)
                         oversize    200 {"status":"VERIFIED", "pad": <6 KB>}  (over the 4 KB cap)
                         redirect    302 Location: /landing                    (never to be followed)
                         slow        sleeps `delay` s (default 6) BEFORE the headers, then verified
@@ -115,6 +116,8 @@ class Stub:
                     return self._send(200, b"<html>not json</html>", ctype="text/html")
                 if mode == "trailing":
                     return self._send(200, b'{"status":"VERIFIED"} <html>after the object</html>')
+                if mode == "duplicate":
+                    return self._send(200, b'{"status":"NOT_FOUND","status":"VERIFIED"}')
                 if mode == "oversize":
                     return self._send(200, json.dumps({"status": "VERIFIED", "pad": "x" * 6000}).encode())
                 if mode == "redirect":

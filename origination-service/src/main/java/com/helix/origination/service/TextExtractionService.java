@@ -54,6 +54,62 @@ public class TextExtractionService {
         }
     }
 
+    /** A document about to be stored, as far as the OCR pre-read needs it: its name and declared content type. */
+    public record FileRef(String fileName, String contentType) {
+    }
+
+    /**
+     * U2c review fix U2C-6: the governed OCR language list as read BEFORE the caller's write transaction. {@code
+     * decision} is null when no tesseract run can follow for the documents asked about (another provider, a type that
+     * never reaches OCR, no reader); an extraction handed this never reads the list itself.
+     */
+    public record OcrLanguagesRead(com.helix.common.lang.OcrLanguages.Decision decision) {
+    }
+
+    /** The routing of a document by name / type: ONE function, used by {@link #extract} and by the pre-read alike. */
+    private enum Kind { PDF, TEXT, IMAGE, OTHER }
+
+    private static Kind kind(String fileName, String contentType) {
+        String name = fileName == null ? "" : fileName.toLowerCase(Locale.ROOT);
+        String ct = contentType == null ? "" : contentType.toLowerCase(Locale.ROOT);
+        if (ct.contains("pdf") || name.endsWith(".pdf")) return Kind.PDF;
+        if (ct.startsWith("text/") || ct.contains("csv") || ct.contains("plain")
+                || name.endsWith(".txt") || name.endsWith(".csv")) return Kind.TEXT;
+        if (ct.startsWith("image/") || name.endsWith(".png") || name.endsWith(".jpg")
+                || name.endsWith(".jpeg") || name.endsWith(".tif") || name.endsWith(".tiff")) return Kind.IMAGE;
+        return Kind.OTHER;
+    }
+
+    private String provider() {
+        return ocrProvider == null ? "none" : ocrProvider.trim().toLowerCase(Locale.ROOT);
+    }
+
+    /**
+     * U2c review fix U2C-6: reads {@code OCR_LANGUAGES} ONCE for documents about to be stored, and is called BEFORE the
+     * caller's write transaction, so the strict config read never runs while the store holds the service's (single
+     * SQLite) connection. Read only on a tesseract deployment and only when one of the documents can reach tesseract
+     * (an image, or a PDF that may be a scan). Strict: a list that cannot be read is 502 {@code
+     * OCR_LANGUAGES_UNREADABLE}, before anything is written. A list that is read but cannot be trusted (AMBIGUOUS,
+     * INVALID) is handed on: those documents are stored and their extraction says why no OCR ran.
+     */
+    public OcrLanguagesRead ocrLanguagesBeforeStore(java.util.Collection<FileRef> files) {
+        if (ocrLanguageReader == null || !"tesseract".equals(provider()) || files == null) return new OcrLanguagesRead(null);
+        boolean reachesOcr = files.stream().anyMatch(f -> {
+            Kind k = kind(f.fileName(), f.contentType());
+            return k == Kind.PDF || k == Kind.IMAGE;
+        });
+        if (!reachesOcr) return new OcrLanguagesRead(null);
+        com.helix.common.lang.OcrLanguages.Decision d = ocrLanguageReader.read();
+        if (d.state() == com.helix.common.lang.OcrLanguages.State.UNREADABLE) {
+            String why = d.reason() == null ? "the governed OCR language list could not be read"
+                    : d.reason().replaceFirst("^OCR did not run: ", "");
+            throw new com.helix.common.web.ApiException(org.springframework.http.HttpStatus.BAD_GATEWAY,
+                    "OCR_LANGUAGES_UNREADABLE: " + why + "; a document that may need OCR was not stored and nothing "
+                            + "was written — upload it again once the list can be read");
+        }
+        return new OcrLanguagesRead(d);
+    }
+
     /** OCR provider selected at deploy time: {@code none} (default) | {@code tesseract} | {@code http}. */
     @Value("${helix.ocr.provider:none}")
     private String ocrProvider;
@@ -88,21 +144,29 @@ public class TextExtractionService {
         this.audit = audit;
     }
 
+    /**
+     * Extraction that reads the OCR language list itself, when a tesseract run needs it. Call it only OUTSIDE a write
+     * transaction; a caller inside one passes the list it read before ({@link #ocrLanguagesBeforeStore}).
+     */
     public ExtractedText extract(String fileName, String contentType, byte[] bytes) {
+        return extract(fileName, contentType, bytes, null);
+    }
+
+    /**
+     * Extraction with the OCR language list read BEFORE the caller's transaction ({@code ocr} non-null: the list is
+     * never read here); {@code ocr} null reads it here as {@link #extract(String, String, byte[])} does.
+     */
+    public ExtractedText extract(String fileName, String contentType, byte[] bytes, OcrLanguagesRead ocr) {
         if (bytes == null || bytes.length == 0) {
             return new ExtractedText("", 0, "EMPTY", false, "No bytes to extract");
         }
-        String name = fileName == null ? "" : fileName.toLowerCase(Locale.ROOT);
-        String ct = contentType == null ? "" : contentType.toLowerCase(Locale.ROOT);
-
-        boolean isPdf = ct.contains("pdf") || name.endsWith(".pdf");
-        boolean isText = ct.startsWith("text/") || ct.contains("csv") || ct.contains("plain")
-                || name.endsWith(".txt") || name.endsWith(".csv");
-        boolean isImage = ct.startsWith("image/") || name.endsWith(".png") || name.endsWith(".jpg")
-                || name.endsWith(".jpeg") || name.endsWith(".tif") || name.endsWith(".tiff");
+        Kind kind = kind(fileName, contentType);
+        boolean isPdf = kind == Kind.PDF;
+        boolean isText = kind == Kind.TEXT;
+        boolean isImage = kind == Kind.IMAGE;
 
         if (isPdf) {
-            return extractPdf(fileName, contentType, bytes);
+            return extractPdf(fileName, contentType, bytes, ocr);
         }
         if (isText) {
             String text = cap(new String(bytes, StandardCharsets.UTF_8));
@@ -110,7 +174,7 @@ public class TextExtractionService {
                     text.isBlank() ? "Decoded as UTF-8 text but the content was empty" : null);
         }
         if (isImage) {
-            return runOcr(bytes, "Image document (" + (contentType == null ? "?" : contentType) + ")");
+            return runOcr(bytes, "Image document (" + (contentType == null ? "?" : contentType) + ")", ocr);
         }
         // Unknown type: best-effort UTF-8 decode so a mislabelled text file still yields text; if the
         // bytes are clearly binary we return a graceful note rather than garbage.
@@ -123,7 +187,7 @@ public class TextExtractionService {
                         + "); no embedded text read.");
     }
 
-    private ExtractedText extractPdf(String fileName, String contentType, byte[] bytes) {
+    private ExtractedText extractPdf(String fileName, String contentType, byte[] bytes, OcrLanguagesRead ocr) {
         // The shared PDF text path (helix-common DocumentText): the same PDFBox strip the document integrity
         // checks and the policy library read a document with.
         com.helix.common.dms.DocumentText.Pdf pdf = com.helix.common.dms.DocumentText.pdf(bytes);
@@ -135,19 +199,19 @@ public class TextExtractionService {
             return new ExtractedText(cap(pdf.text()), pdf.pageCount(), "PDFBOX", false, null);
         }
         // Blank strip => scanned / image-only PDF: fall through to the OCR provider.
-        ExtractedText ocr = runOcr(bytes, "Scanned/image PDF (no embedded text)");
-        return new ExtractedText(ocr.text(), pdf.pageCount(), ocr.method(), ocr.ocrUsed(), ocr.note(), ocr.ocrLanguages());
+        ExtractedText scan = runOcr(bytes, "Scanned/image PDF (no embedded text)", ocr);
+        return new ExtractedText(scan.text(), pdf.pageCount(), scan.method(), scan.ocrUsed(), scan.note(), scan.ocrLanguages());
     }
 
     /**
      * Config-gated OCR. Fail-soft always: any missing config / process error / exception returns
      * empty text plus a note and logs a warning — it never throws.
      */
-    private ExtractedText runOcr(byte[] bytes, String context) {
-        String provider = ocrProvider == null ? "none" : ocrProvider.trim().toLowerCase(Locale.ROOT);
+    private ExtractedText runOcr(byte[] bytes, String context, OcrLanguagesRead ocr) {
+        String provider = provider();
         switch (provider) {
             case "tesseract" -> {
-                return runTesseract(bytes);
+                return runTesseract(bytes, ocr);
             }
             case "http" -> {
                 return runHttpOcr(bytes);
@@ -160,10 +224,22 @@ public class TextExtractionService {
         }
     }
 
-    private ExtractedText runTesseract(byte[] bytes) {
-        // U2c: the governed language list, read before any temp file is written. A record that cannot be trusted
-        // (unreadable, jurisdiction-scoped or more than one, invalid) runs no OCR and says why.
-        com.helix.common.lang.OcrLanguages.Decision use = ocrLanguageReader == null ? null : ocrLanguageReader.read();
+    private ExtractedText runTesseract(byte[] bytes, OcrLanguagesRead ocr) {
+        // U2c: the governed language list, decided before any temp file is written. A record that cannot be trusted
+        // (unreadable, jurisdiction-scoped or more than one, invalid) runs no OCR and says why. Review fix U2C-6: a
+        // caller inside a write transaction hands the list it read BEFORE that transaction; it is never read here then.
+        com.helix.common.lang.OcrLanguages.Decision use;
+        if (ocr != null) {
+            use = ocr.decision();
+            if (use == null && ocrLanguageReader != null) {
+                // the pre-read found no document that could reach tesseract, yet one does: fail closed, no read here
+                log.warn("Tesseract OCR not run: the OCR language list was not read before the document was stored");
+                return new ExtractedText("", 0, "OCR_TESSERACT", false, "OCR did not run: the governed OCR language "
+                        + "list was not read before the document was stored");
+            }
+        } else {
+            use = ocrLanguageReader == null ? null : ocrLanguageReader.read();
+        }
         if (use != null && !use.runsOcr()) {
             log.warn("Tesseract OCR not run: {}", use.reason());
             return new ExtractedText("", 0, "OCR_TESSERACT", false, use.reason());

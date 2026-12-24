@@ -7,7 +7,6 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
-import java.time.Duration;
 import java.time.Year;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -31,9 +30,12 @@ import java.util.regex.Pattern;
  *       or "ICAI") but carries no UDIN is a finding: certificates issued without one are not accepted by lenders.</li>
  *   <li>With no provider every UDIN is NOT VERIFIED — said so, never implied verified.</li>
  *   <li>U2c: {@code helix.dms.udin.provider=http} asks an internal verification relay
- *       ({@link HttpCertificateVerifier}) whose host must be on the SCAN egress channel. Its lookups for one document
- *       share ONE time budget (the resolved read timeout): the check runs inside the store's transaction, so a slow
- *       relay can hold it for at most that long; a UDIN left when the budget is spent is NOT VERIFIED with no call.</li>
+ *       ({@link HttpCertificateVerifier}) whose host must be on the SCAN egress channel, checked ONCE per document
+ *       before its first lookup (one {@code UDIN_EGRESS_REFUSED} per document; every UDIN NOT VERIFIED with no call on
+ *       a refusal). Its lookups for one document share ONE time budget (the resolved read timeout), taken when the
+ *       check starts, so the egress check's own time is spent from it: the check runs inside the store's transaction,
+ *       so a slow relay can hold it for at most that long; a UDIN left when the budget is spent is NOT VERIFIED with no
+ *       call.</li>
  * </ul>
  * <p>Provider order: a bank's own {@link CertificateVerifier} bean, then {@code http}, then {@code stub}, then none.</p>
  */
@@ -117,9 +119,12 @@ public class CertificateCheck {
             return out;
         }
         int thisYear = Year.now().getValue() % 100;
-        // U2c: one time budget for every relay lookup of this document (decision 6), taken when the check starts.
+        // U2c: one time budget for every relay lookup of this document (decision 6), taken when the check starts; the
+        // relay's gate (the SCAN egress check) is opened once, at the first UDIN the relay is asked about, and its time
+        // is spent from that budget (review fixes U2C-3 / U2C-9).
         HttpCertificateVerifier relay = verifier instanceof HttpCertificateVerifier h ? h : null;
         long deadlineNanos = relay == null ? 0L : System.nanoTime() + relay.budget().toNanos();
+        HttpCertificateVerifier.Gate gate = null;
         for (String u : udins) {
             String yy = u.substring(0, 2);
             String member = u.substring(2, 8);
@@ -148,8 +153,8 @@ public class CertificateCheck {
             }
             CertificateVerifier.Verification v;
             try {
-                v = relay == null ? verifier.verify(u, member)
-                        : relay.verify(u, member, Duration.ofNanos(deadlineNanos - System.nanoTime()));
+                if (relay != null && gate == null) gate = relay.open();
+                v = relay == null ? verifier.verify(u, member) : relay.verify(u, member, gate, deadlineNanos);
             } catch (Exception e) {
                 v = new CertificateVerifier.Verification(CertificateVerifier.Outcome.NOT_VERIFIED, verifier.provider(),
                         verifier.label(), "The verification provider failed: " + e.getMessage());

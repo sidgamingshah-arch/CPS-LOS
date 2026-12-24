@@ -73,11 +73,11 @@ public final class OcrLanguages {
 
     // ------------------------------------------------------------------ the payload gate
 
-    /** The master gate's one line: a no-op for any other master type, 400 naming every problem for this one. */
     /**
-     * 400 for an OCR_LANGUAGES record carrying a jurisdiction: one list serves every jurisdiction. Not called this week
-     * (MasterDataService's global-only sites are another lane's); the reader refuses such a record as AMBIGUOUS. The
-     * integrator adds the call beside the other {@code requireGlobal} lines at submit and approval.
+     * 400 for an OCR_LANGUAGES record carrying a jurisdiction: one list serves every jurisdiction. Called by
+     * config-service's {@code MasterDataService} at submit (the bulk path included, which submits each row) and at
+     * approval, beside {@code CbsEndpointPolicy.requireGlobal} (U2c review fix U2C-1), so no deployment can hold such a
+     * record. The reader still refuses one as AMBIGUOUS (a record written before the guard, or past the engine).
      */
     public static void requireGlobal(String masterType, String recordKey, String jurisdiction) {
         if (masterType == null || !MASTER_TYPE.equalsIgnoreCase(masterType)) return;
@@ -87,6 +87,7 @@ public final class OcrLanguages {
                 + "beside the global one — submit it with no jurisdiction.");
     }
 
+    /** The master gate's one line: a no-op for any other master type, 400 naming every problem for this one. */
     public static void validate(String masterType, String recordKey, Map<String, Object> payload) {
         if (masterType == null || !MASTER_TYPE.equalsIgnoreCase(masterType.strip())) return;
         List<String> p = problems(recordKey, payload);

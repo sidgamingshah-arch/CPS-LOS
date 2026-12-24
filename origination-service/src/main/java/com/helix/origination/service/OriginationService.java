@@ -536,6 +536,24 @@ public class OriginationService {
     @Transactional
     public Document uploadDocumentFile(String reference, org.springframework.web.multipart.MultipartFile file,
                                        String declaredType, String actor) {
+        return uploadDocumentFile(reference, file, declaredType, actor, null);
+    }
+
+    /**
+     * U2c review fix U2C-6: the governed OCR language list for documents about to be uploaded, read BEFORE the upload's
+     * write transaction (this method is not transactional; the strict read is 502 when the list cannot be read, before
+     * anything is written). Hand the answer to {@link #uploadDocumentFile} / {@link #uploadDocumentFromIntake}.
+     */
+    public TextExtractionService.OcrLanguagesRead ocrLanguagesBeforeUpload(
+            java.util.Collection<TextExtractionService.FileRef> files) {
+        return textExtraction.ocrLanguagesBeforeStore(files);
+    }
+
+    /** {@link #uploadDocumentFile(String, org.springframework.web.multipart.MultipartFile, String, String)} with the
+     *  OCR language list read before this transaction ({@link #ocrLanguagesBeforeUpload}); null reads it in place. */
+    @Transactional
+    public Document uploadDocumentFile(String reference, org.springframework.web.multipart.MultipartFile file,
+                                       String declaredType, String actor, TextExtractionService.OcrLanguagesRead ocr) {
         get(reference);
         if (file == null || file.isEmpty()) {
             throw ApiException.badRequest("file part is required");
@@ -548,7 +566,7 @@ public class OriginationService {
         }
         String fileName = file.getOriginalFilename() == null || file.getOriginalFilename().isBlank()
                 ? "upload.bin" : file.getOriginalFilename();
-        return uploadDocumentBytes(reference, fileName, file.getContentType(), bytes, declaredType, actor, false);
+        return uploadDocumentBytes(reference, fileName, file.getContentType(), bytes, declaredType, actor, false, ocr);
     }
 
     /**
@@ -559,13 +577,23 @@ public class OriginationService {
     @Transactional
     public Document uploadDocumentFromIntake(String reference, String fileName, String contentType, byte[] bytes,
                                              String declaredType, String channelPrincipal) {
+        return uploadDocumentFromIntake(reference, fileName, contentType, bytes, declaredType, channelPrincipal, null);
+    }
+
+    /** {@link #uploadDocumentFromIntake(String, String, String, byte[], String, String)} with the OCR language list read
+     *  before the intake's write transaction ({@link #ocrLanguagesBeforeUpload}); null reads it in place. */
+    @Transactional
+    public Document uploadDocumentFromIntake(String reference, String fileName, String contentType, byte[] bytes,
+                                             String declaredType, String channelPrincipal,
+                                             TextExtractionService.OcrLanguagesRead ocr) {
         if (bytes == null || bytes.length == 0) throw ApiException.badRequest("a document's content is empty");
         return uploadDocumentBytes(reference, fileName == null || fileName.isBlank() ? "upload.bin" : fileName,
-                contentType, bytes, declaredType, channelPrincipal, true);
+                contentType, bytes, declaredType, channelPrincipal, true, ocr);
     }
 
     private Document uploadDocumentBytes(String reference, String fileName, String contentType, byte[] bytes,
-                                         String declaredType, String actor, boolean fromIntake) {
+                                         String declaredType, String actor, boolean fromIntake,
+                                         TextExtractionService.OcrLanguagesRead ocr) {
         LoanApplication app = get(reference);
 
         // 1) Store the raw bytes in the governed DMS (sha256 + backend + opaque key). This is
@@ -581,7 +609,7 @@ public class OriginationService {
         String quarantined = documentStore.notServedBecause(stored.getId());
         TextExtractionService.ExtractedText extracted = quarantined != null
                 ? new TextExtractionService.ExtractedText("", 0, "QUARANTINED", false, quarantined)
-                : textExtraction.extract(fileName, contentType, bytes);
+                : textExtraction.extract(fileName, contentType, bytes, ocr);
 
         // 3) Classify from BOTH the filename AND the extracted content.
         DocumentClassifier.Classification c = classifier.classify(fileName, declaredType, extracted.text());

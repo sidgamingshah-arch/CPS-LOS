@@ -15,16 +15,19 @@ OS-assigned port): a contract stub, not the ICAI service.
 What is asserted:
   1. The provider read states HTTP and the host, never the path. VERIFIED and NOT_FOUND map to their findings; the
      request body is exactly {udin, membershipNumber} (no document byte, name or subject, no credential header); the
-     evidence names verifierHost only.
+     evidence names verifierHost only. The findings are advisory: neither document is QUARANTINED or REJECTED and no
+     UDIN finding is blocking.
   2. Every other answer is NOT VERIFIED with a fixed sentence: 500 (whose body is never quoted), 204, an unknown
-     status, malformed, oversize (over 4 KB), a redirect (never followed: its target is never hit), slow headers and a
-     stalled body (both bounded).
+     status, malformed, an object followed by more text, an object naming a key twice (never read last-wins), oversize
+     (over 4 KB), a redirect (never followed: its target is never hit), slow headers and a stalled body (both
+     bounded); a NOT VERIFIED document is not quarantined either.
   3. The budget is per document: five UDINs of one membership number in slow or slow-body mode make ONE call; the
      other four are NOT VERIFIED ("the per-document verification time was spent"), and the upload takes at most one
      budget more than a fast one.
   4. Local checks never call: a membership mismatch, a future year, a CA certificate with no UDIN, an EICAR document.
-  5. counterparty: the relay's host is refused before any byte (UDIN_EGRESS_REFUSED audited, SYSTEM, bytesSent 0); a
-     DATA approval does not open it; a SCAN approval (maker-checker) does.
+  5. counterparty: the relay's host is refused before any byte (UDIN_EGRESS_REFUSED audited, SYSTEM, bytesSent 0) —
+     ONCE per document: a five-UDIN certificate writes one refusal and five NOT VERIFIED findings; a DATA approval does
+     not open it; a SCAN approval (maker-checker) does.
   6. The stored bytes (sha256) and the application of record are byte-identical.
 
 Run:  python3 scripts/e2e_udin_verification.py        (needs: mvn -DskipTests clean package)
@@ -57,6 +60,12 @@ def cert(udins, membership="123456"):
 
 def integrity(base, sid):
     return H.call(base, "GET", f"/api/documents/{sid}/integrity")[1] or {}
+
+
+def advisory_only(rep):
+    """The UDIN findings changed nothing: the document is neither quarantined nor rejected, no UDIN finding blocks."""
+    return (rep.get("status") not in (None, "QUARANTINED", "REJECTED")
+            and all(f.get("blocking") is False for f in udin_findings(rep)))
 
 
 def udin_findings(rep):
@@ -124,6 +133,8 @@ def run(stack, stub):
     check("...JSON, with no credential header and nothing of the document (name, subject, text)",
           hd.get("content-type") == "application/json" and "authorization" not in hd and "cookie" not in hd
           and "networth_certificate" not in json.dumps(hits) and "Relay Test" not in json.dumps(hits), str(hd))
+    check("...advisory: the document is not quarantined or rejected, the finding is not blocking", advisory_only(rep),
+          f"{rep.get('status')} {json.dumps(f)[:200]}")
     _, ver = H.call(orig, "GET", f"/api/documents/{sid}/verify")
     check("...the stored bytes are intact (sha256 of what was uploaded)", (ver or {}).get("intact") is True
           and (ver or {}).get("sha256Expected") == hashlib.sha256(content).hexdigest(), str(ver))
@@ -132,10 +143,13 @@ def run(stack, stub):
     fast = min(fast, warm)  # a warm baseline: the first upload of a cold JVM is slower
     check("NOT_FOUND: a UDIN_NOT_FOUND (WARN) finding", [x.get("code") for x in udin_findings(rep)] == ["UDIN_NOT_FOUND"],
           json.dumps(udin_findings(rep))[:300])
+    check("...advisory: a NOT_FOUND certificate is not quarantined or rejected, the finding is not blocking",
+          advisory_only(rep), f"{rep.get('status')} {json.dumps(udin_findings(rep))[:200]}")
 
     print("\n-- 2. every other answer is NOT VERIFIED, with the verifier's own sentence --")
     cases = [("error500", "answered HTTP 500"), ("nocontent", "answered HTTP 204"),
              ("unknown", "named neither VERIFIED nor NOT_FOUND"), ("malformed", "was not a JSON object"), ("trailing", "was not a JSON object"),
+             ("duplicate", "named a key twice"),
              ("oversize", "larger than 4 KB"), ("redirect", "answered HTTP 302"),
              ("slow", "did not answer in time"), ("slowbody", "did not answer in time")]
     for mode, sentence in cases:
@@ -144,8 +158,12 @@ def run(stack, stub):
         st, sid, rep, elapsed = upload_cert(orig, ref, f"cert_{mode}.txt", cert([UDIN]))
         f = udin_findings(rep)
         detail = ((f[0].get("evidence") or {}).get("verifierDetail") or "") if f else ""
-        check(f"{mode}: UDIN_NOT_VERIFIED — {sentence}", st == 200 and [x.get("code") for x in f] == ["UDIN_NOT_VERIFIED"]
-              and sentence in detail, f"{st} {json.dumps(f)[:300]}")
+        check(f"{mode}: UDIN_NOT_VERIFIED — {sentence}; the document is not quarantined or rejected",
+              st == 200 and [x.get("code") for x in f] == ["UDIN_NOT_VERIFIED"] and sentence in detail
+              and advisory_only(rep), f"{st} {rep.get('status')} {json.dumps(f)[:300]}")
+        if mode == "duplicate":
+            check("...a key named twice is never read last-wins: no UDIN_VERIFIED although the last value is VERIFIED",
+                  "UDIN_VERIFIED" not in json.dumps(f), json.dumps(f)[:200])
         if mode == "error500":
             check("...the relay's error body (a path, a token) is never quoted", "internal" not in json.dumps(rep)
                   and "token" not in json.dumps(rep), detail)
@@ -199,11 +217,15 @@ def run(stack, stub):
     check("counterparty: the UDIN provider is HTTP at host localhost",
           ((cprov or {}).get("certificateVerification") or {}).get("host") == "localhost", str(cprov))
 
-    def cp_store(name):
+    def cp_store(name, udins=(UDIN,)):
         st, d = H.call(cpty, "POST", "/api/documents", {
             "subjectType": "Counterparty", "subjectRef": cp.get("reference"), "filename": name, "contentType": "text/plain",
-            "contentBase64": base64.b64encode(cert([UDIN])).decode()}, actor="rm.user")
+            "contentBase64": base64.b64encode(cert(list(udins))).decode()}, actor="rm.user")
         return st, integrity(cpty, (d or {}).get("id"))
+
+    def refusals():
+        return [e for e in H.audit(stack, "counterparty", "AiSafety", "localhost")
+                if e.get("eventType") == "UDIN_EGRESS_REFUSED"]
 
     st, rep = cp_store("kyc_networth_certificate.txt")
     f = udin_findings(rep)
@@ -217,6 +239,16 @@ def run(stack, stub):
     check("...UDIN_EGRESS_REFUSED is audited on the host (SYSTEM, channel SCAN, bytesSent 0)",
           ev and ev[0].get("actorType") == "SYSTEM" and det.get("channel") == "SCAN" and det.get("bytesSent") == 0,
           str(ev)[:300])
+    before = len(refusals())
+    st, rep = cp_store("kyc_five_udin_certificate.txt", udins=[f"25123456ABCDE0000{i}" for i in range(1, 6)])
+    f = udin_findings(rep)
+    check("a five-UDIN certificate off the SCAN list: five NOT VERIFIED findings, each 'not on the SCAN egress "
+          "allow-list', nothing reached the relay",
+          st == 200 and len(f) == 5 and all(x.get("code") == "UDIN_NOT_VERIFIED" and "not on the SCAN egress allow-list"
+                                            in ((x.get("evidence") or {}).get("verifierDetail") or "") for x in f)
+          and stub.hits() == [], f"{st} {json.dumps(f)[:300]}")
+    check("...and ONE UDIN_EGRESS_REFUSED for the document (the egress check runs once per document, not per UDIN)",
+          len(refusals()) == before + 1, f"{before} -> {len(refusals())}")
     st, rec = H.call(cfg, "POST", "/api/masters/LLM_EGRESS_ALLOWLIST", {"recordKey": "localhost", "payload": {
         "host": "localhost", "channels": ["DATA"], "purpose": "UDIN relay contract stub (test): DATA only"}},
         actor="config.admin")

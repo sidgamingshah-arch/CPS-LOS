@@ -1,5 +1,7 @@
 package com.helix.common.dms.integrity;
 
+import com.fasterxml.jackson.core.JsonParseException;
+import com.fasterxml.jackson.core.StreamReadFeature;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -32,14 +34,16 @@ import java.util.function.Consumer;
  * <ul>
  *   <li>The relay's host must be on the governed egress allow-list's SCAN channel ({@link LlmEgressPolicy}: boot
  *       {@code helix.llm.egress.scan-allowed-hosts}, loopback by default, or an approved {@code LLM_EGRESS_ALLOWLIST}
- *       record naming SCAN), checked BEFORE any byte leaves; a refusal is NOT_VERIFIED and reported to the caller's
- *       {@code onRefused} (audited {@code UDIN_EGRESS_REFUSED}).</li>
+ *       record naming SCAN), checked BEFORE any byte leaves and ONCE per document ({@link #open}, the document's
+ *       {@link Gate}); a refusal is NOT_VERIFIED for every UDIN of the document and reported to the caller's
+ *       {@code onRefused} once (audited {@code UDIN_EGRESS_REFUSED}).</li>
  *   <li>The JDK transport with no proxy and redirects never followed; each request's deadline (headers AND body,
- *       {@link HelixRestClients#send}) is the document's REMAINING budget, never more than the resolved read timeout;
- *       the body is read through a capped subscriber that keeps at most 4 KB + 1 byte and then cancels.</li>
+ *       {@link HelixRestClients#send}) is what is LEFT of the document's budget when the request is built — after the
+ *       egress check, whose own time is spent — never more than the resolved read timeout; the body is read through a
+ *       capped subscriber that keeps at most 4 KB + 1 byte and then cancels.</li>
  *   <li>Anything else — another status (another 2xx, a 3xx never followed, 4xx, 5xx), a malformed, oversize or
- *       unknown answer, a timeout — is NOT_VERIFIED with one of this class's own fixed sentences, never an exception's
- *       message (which can carry the URL's path or query).</li>
+ *       unknown answer, an object naming a key twice (never read last-wins), a timeout — is NOT_VERIFIED with one of
+ *       this class's own fixed sentences, never an exception's message (which can carry the URL's path or query).</li>
  * </ul>
  * One instance serves concurrent uploads: it keeps no per-document state.
  */
@@ -53,6 +57,7 @@ public class HttpCertificateVerifier implements CertificateVerifier {
     static final String UNREACHABLE = "the UDIN verifier could not be reached";
     static final String OVERSIZE = "the UDIN verifier's answer was larger than 4 KB";
     static final String MALFORMED = "the UDIN verifier's answer was not a JSON object";
+    static final String DUPLICATE = "the UDIN verifier's answer named a key twice";
     static final String UNKNOWN = "the UDIN verifier's answer named neither VERIFIED nor NOT_FOUND";
 
     private static final ObjectMapper JSON = new ObjectMapper();
@@ -107,18 +112,42 @@ public class HttpCertificateVerifier implements CertificateVerifier {
         return readTimeout;
     }
 
-    @Override
-    public Verification verify(String udin, String membershipNumber) {
-        return verify(udin, membershipNumber, readTimeout);
+    /**
+     * A document's gate: the endpoint is configured and its host is on the SCAN egress channel. Only {@link #open} makes
+     * one, and a lookup needs one, so no request can be built without the check.
+     */
+    public static final class Gate {
+        private final HttpCertificateVerifier owner;
+        private final String refusal;
+
+        private Gate(HttpCertificateVerifier owner, String refusal) {
+            this.owner = owner;
+            this.refusal = refusal;
+        }
+
+        /** True when lookups may be sent; otherwise {@link #refusal} says why none is. */
+        public boolean isOpen() {
+            return refusal == null;
+        }
+
+        public String refusal() {
+            return refusal;
+        }
     }
 
-    /** One lookup within {@code remaining} of the document's budget. Never throws. */
-    public Verification verify(String udin, String membershipNumber, Duration remaining) {
-        if (url.isEmpty()) return notVerified(NO_URL);
-        // under one whole millisecond is spent: the send waits in whole milliseconds, so a sub-millisecond remainder
-        // would dispatch a call that can only time out
-        if (remaining == null || remaining.toMillis() < 1) return notVerified(BUDGET_SPENT);
-        LlmEgressPolicy.Decision d = egress == null ? null : egress.check(LlmEgressPolicy.Channel.SCAN, url);
+    /**
+     * Opens one document's gate (U2c review fixes U2C-3 / U2C-9): the SCAN egress check, ONCE per document, before its
+     * first lookup. A refusal is reported to {@code onRefused} once (one {@code UDIN_EGRESS_REFUSED} per document), and
+     * every lookup through the refused gate is NOT_VERIFIED with no call. Never throws.
+     */
+    public Gate open() {
+        if (url.isEmpty()) return new Gate(this, NO_URL);
+        LlmEgressPolicy.Decision d;
+        try {
+            d = egress == null ? null : egress.check(LlmEgressPolicy.Channel.SCAN, url);
+        } catch (Exception e) {
+            d = null; // a check that could not be made refuses
+        }
         if (d == null || !d.allowed()) {
             if (d != null && onRefused != null) {
                 try {
@@ -127,13 +156,34 @@ public class HttpCertificateVerifier implements CertificateVerifier {
                     // the refusal stands whether or not it could be audited
                 }
             }
-            return notVerified(EGRESS_REFUSED);
+            return new Gate(this, EGRESS_REFUSED);
         }
+        return new Gate(this, null);
+    }
+
+    /** One lookup on its own: its own gate and a full budget, the budget taken BEFORE the egress check. */
+    @Override
+    public Verification verify(String udin, String membershipNumber) {
+        long deadlineNanos = System.nanoTime() + readTimeout.toNanos();
+        return verify(udin, membershipNumber, open(), deadlineNanos);
+    }
+
+    /**
+     * One lookup through the document's {@code gate}, by the document's deadline ({@link System#nanoTime} units). The
+     * time left is read here, after the gate's egress check, so whatever that check took is spent; under one whole
+     * millisecond left is spent (the send waits in whole milliseconds, so a sub-millisecond remainder would dispatch a
+     * call that can only time out). Never throws.
+     */
+    public Verification verify(String udin, String membershipNumber, Gate gate, long deadlineNanos) {
+        if (gate == null || gate.owner != this) return notVerified(EGRESS_REFUSED);
+        if (!gate.isOpen()) return notVerified(gate.refusal());
+        long leftMs = (deadlineNanos - System.nanoTime()) / 1_000_000L;
+        if (leftMs < 1) return notVerified(BUDGET_SPENT);
         try {
             Map<String, Object> body = new LinkedHashMap<>();
             body.put("udin", udin);
             body.put("membershipNumber", membershipNumber);
-            Duration t = Duration.ofMillis(Math.min(remaining.toMillis(), readTimeout.toMillis()));
+            Duration t = Duration.ofMillis(Math.min(leftMs, readTimeout.toMillis()));
             HttpRequest req = HttpRequest.newBuilder(URI.create(url)).timeout(t)
                     .header("Content-Type", "application/json")
                     .POST(HttpRequest.BodyPublishers.ofByteArray(JSON.writeValueAsBytes(body))).build();
@@ -143,11 +193,18 @@ public class HttpCertificateVerifier implements CertificateVerifier {
             if (answer.length > MAX_ANSWER_BYTES) return notVerified(OVERSIZE);
             JsonNode n;
             try {
-                // one JSON value and nothing after it: an object followed by more text is malformed
-                n = JSON.readerFor(JsonNode.class).with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+                // One JSON value and nothing after it (an object followed by more text is malformed), and no key named
+                // twice at any depth: {"status":"NOT_FOUND","status":"VERIFIED"} is unusable, never read last-wins.
+                n = JSON.readerFor(JsonNode.class)
+                        .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS, DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY)
+                        .with(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
                         .readValue(new String(answer, StandardCharsets.UTF_8));
+            } catch (JsonParseException e) {
+                String m = e.getOriginalMessage();
+                return notVerified(m != null && m.startsWith("Duplicate field") ? DUPLICATE : MALFORMED);
             } catch (Exception e) {
-                return notVerified(MALFORMED);
+                String m = e.getMessage();
+                return notVerified(m != null && m.startsWith("Duplicate field") ? DUPLICATE : MALFORMED);
             }
             if (n == null || !n.isObject()) return notVerified(MALFORMED);
             String status = n.path("status").isTextual() ? n.path("status").asText() : "";

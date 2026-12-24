@@ -15,15 +15,27 @@ U2c — governed OCR languages (OCR_LANGUAGES, passed to tesseract as -l) and a 
        - GET /api/doc-intel/ocr states the provider, state, codes, argument, version and reason;
        - the stub's "Failed loading language" exit gives the existing no-output note (and keeps the provenance);
        - a scanned (image-only) PDF goes to tesseract as its own bytes (the input starts %PDF) — today's path;
-       - a jurisdiction-scoped record reads AMBIGUOUS and no process runs; config-service stopped LAST reads
-         UNREADABLE and no process runs; the application of record is byte-identical throughout.
+       - OCR_LANGUAGES is one global list: a record for a jurisdiction is 400 at submit, at bulk (the whole bulk, nothing
+         written) and at approval (a pending row given a jurisdiction underneath the API), and the governed list is
+         unchanged (still GOVERNED tam, the stub called once more); a jurisdiction record held from before the guard
+         (planted ACTIVE in the private config's database) reads AMBIGUOUS naming it and no process runs, until it is
+         set INACTIVE (the remediation);
+       - config-service stopped LAST: the view reads UNREADABLE, and an image upload is refused 502
+         OCR_LANGUAGES_UNREADABLE before anything is written (no document, no stored file, no upload event, no process);
+         a text upload, which needs no OCR, is still stored; the application of record is byte-identical throughout.
   C. With the REAL tesseract (on PATH) and Pillow >= 10.1: synthetic statement pages drawn here (no repo font), two
      strata CLEAN and NOISY (fixed-seed noise, a 0.8 degree rotation, a JPEG round trip), uploaded through the real
-     upload on a private config + origination. CER, WER and figure recall, each with numerator and denominator, pooled
-     and per stratum; every figure found or missing. Thresholds are EVAL_ACCEPTANCE records ocr_cer / ocr_wer (at
-     most) and ocr_figure_recall (at least) on that config: none ships, so each is NOT_ASSESSED; the suite authors one
-     trivially met record (ocr_cer <= 1, maker-checker), expects PASS, then retires it (a REPORT version). Without
-     tesseract or Pillow part C is NOT RUN with the reason — neither a pass nor a fail.
+     upload on a private config + origination. CER, WER and figure recall (a figure counts only as a whole number
+     token of the OCR text, never inside a longer number), each with numerator and denominator, pooled and per stratum;
+     every figure found or missing. Each metric is assessed with the evaluation harness's own rules
+     (eval_harness.stratum_verdict / metric_verdict: pooled AND per stratum, a stratum below minStratumSize pages
+     INSUFFICIENT and the metric INCONCLUSIVE, no record NOT_ASSESSED, REPORT reported) against EVAL_ACCEPTANCE records
+     ocr_cer / ocr_wer (at most) and ocr_figure_recall (at least) on that private config: none ships, so each is
+     NOT_ASSESSED. The threshold comparison path is proven with a probe record (ocr_cer <= 1, maker-checker): PASS, then
+     INCONCLUSIVE with minStratumSize 4 (three pages a stratum), PASS again with perStratum false, then retired (a REPORT
+     version). A bank's own ocr_* records are not read here (the stack is private). The application of record is
+     byte-identical after the uploads. Without tesseract or Pillow part C is NOT RUN with the reason — neither a pass
+     nor a fail.
 
 Run:  python3 scripts/e2e_scanned_ocr.py        (needs: mvn -DskipTests clean package)
 """
@@ -33,6 +45,7 @@ import json
 import os
 import re
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -41,6 +54,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _ai_safety_harness as H  # noqa: E402
 import e2e_indic_documents as IND  # noqa: E402  (the stack-free self-check runner)
+import eval_harness as EH  # noqa: E402  (Theme C5's verdict rules, reused for part C — never a second copy)
 
 R = H.Results()
 check = R.check
@@ -117,6 +131,58 @@ def last_upload_detail(stack, ref):
             d = e.get("detail")
             return json.loads(d) if isinstance(d, str) else (d or {})
     return {}
+
+
+def history(stack):
+    """Every OCR_LANGUAGES/DEFAULT row, whatever its status or jurisdiction (the version line's own read)."""
+    _, h = H.call(stack.url("config"), "GET", "/api/masters/OCR_LANGUAGES/DEFAULT/history")
+    return h if isinstance(h, list) else []
+
+
+def plant(stack, sql, args):
+    """One write to the private config's database, underneath the API (a record the engine would not accept)."""
+    conn = sqlite3.connect(f"file:{os.path.join(stack.data_dir, 'config.db')}?mode=rw", uri=True, timeout=30)
+    try:
+        n = conn.execute(sql, args).rowcount
+        conn.commit()
+        return n
+    finally:
+        conn.close()
+
+
+def plant_active_jurisdiction(stack, jurisdiction):
+    """An ACTIVE OCR_LANGUAGES record for a jurisdiction, copied from the ACTIVE global row: what a deployment held
+    from before the U2C-1 guard. Returns its id, or None when nothing was planted."""
+    conn = sqlite3.connect(f"file:{os.path.join(stack.data_dir, 'config.db')}?mode=rw", uri=True, timeout=30)
+    try:
+        src = conn.execute("SELECT id, version FROM master_records WHERE master_type = 'OCR_LANGUAGES' AND record_key ="
+                           " 'DEFAULT' AND status = 'ACTIVE' AND jurisdiction IS NULL").fetchall()
+        if len(src) != 1:
+            return None
+        cur = conn.execute(
+            "INSERT INTO master_records (checker, checker_at, comment, created_at, jurisdiction, maker, maker_at,"
+            " master_type, payload, record_key, status, updated_at, version) SELECT checker, checker_at,"
+            " 'planted by e2e_scanned_ocr: a record held from before the guard', created_at, ?, maker, maker_at,"
+            " master_type, ?, record_key, 'ACTIVE', updated_at, 1 FROM master_records WHERE id = ?",
+            (jurisdiction, json.dumps({"languages": ["en"], "active": True}), src[0][0]))
+        conn.commit()
+        return cur.lastrowid if cur.rowcount == 1 else None
+    finally:
+        conn.close()
+
+
+def app_documents(stack, ref):
+    st, docs = H.call(stack.url("origination"), "GET", f"/api/applications/{ref}/documents")
+    return sorted(str(x.get("id")) for x in docs) if st == 200 and isinstance(docs, list) else None
+
+
+def dms_documents(stack, ref):
+    st, docs = H.call(stack.url("origination"), "GET", f"/api/documents?subjectType=Application&subjectRef={H.q(ref)}")
+    return sorted(str(x.get("id")) for x in docs) if st == 200 and isinstance(docs, list) else None
+
+
+def upload_events(stack, ref):
+    return sum(1 for e in H.audit(stack, "origination", "Application", ref) if e.get("eventType") == "DOCUMENT_UPLOADED")
 
 
 def app_of_record(stack, ref):
@@ -227,19 +293,63 @@ def run_b(stack, stub):
     check("...its provenance is kept through the scanned-PDF path", (det.get("ocrLanguages") or "").startswith("tam@v"),
           str(det))
 
-    st, b = activate(stack, {"languages": ["en"], "active": True}, jurisdiction="IN-RBI")
-    check("a jurisdiction-scoped OCR_LANGUAGES record is accepted by the engine (the reader refuses it)",
-          st == 200 and (b or {}).get("status") == "ACTIVE", f"{st} {b}")
+    # U2C-1 / U2C-2: OCR_LANGUAGES is one global list. A jurisdiction is refused at submit, at bulk and at approval
+    # (OcrLanguages.requireGlobal beside CbsEndpointPolicy.requireGlobal), so the API can no longer make the AMBIGUOUS
+    # state; a record held from before the guard still reads AMBIGUOUS, which is shown on a row planted underneath.
+    hist0 = history(stack)
+    st, b = submit(stack, {"languages": ["en"], "active": True}, jurisdiction="IN-RBI")
+    check("a jurisdiction-scoped OCR_LANGUAGES record is refused 400 at submit, saying the list is the same in every "
+          "jurisdiction", st == 400 and "same in every jurisdiction" in json.dumps(b), f"{st} {b}")
+    st, b = H.call(cfg, "POST", "/api/masters/OCR_LANGUAGES/bulk", [
+        {"recordKey": "DEFAULT", "payload": {"languages": ["en"], "active": True}},
+        {"recordKey": "DEFAULT", "jurisdiction": "IN-RBI", "payload": {"languages": ["en"], "active": True}}],
+        actor="config.admin")
+    check("...and at bulk: the whole bulk is refused 400 (its global row included)",
+          st == 400 and "same in every jurisdiction" in json.dumps(b), f"{st} {b}")
+    check("...nothing was written by either (the record's history is unchanged)", history(stack) == hist0,
+          f"{len(hist0)} -> {len(history(stack))}")
+
+    st, pend = submit(stack, {"languages": ["en"], "active": True})
+    pid = (pend or {}).get("id")
+    planted = st == 200 and pid and plant(stack, "UPDATE master_records SET jurisdiction = 'IN-RBI' WHERE id = ?"
+                                          " AND status = 'PENDING_APPROVAL'", (pid,)) == 1
+    check("non-vacuity: a global PENDING record is given a jurisdiction underneath the API", planted, f"{st} {pend}")
+    st, b = H.approve_master(stack, pid)
+    row = next((r for r in history(stack) if r.get("id") == pid), {})
+    check("...its approval is refused 400 (the guard runs again at approval); the row stays PENDING_APPROVAL",
+          st == 400 and "same in every jurisdiction" in json.dumps(b) and row.get("status") == "PENDING_APPROVAL",
+          f"{st} {b} {row.get('status')}")
+    H.call(cfg, "POST", f"/api/masters/records/{pid}/reject", actor="config.checker")
+
+    n = len(stub.calls())
+    st, v = ocr_view(stack)
+    ol = (v or {}).get("ocrLanguages") or {}
+    check("...the governed list is unchanged: GOVERNED, codes [ta], argument tam",
+          ol.get("state") == "GOVERNED" and ol.get("codes") == ["ta"] and ol.get("argument") == "tam", str(v))
+    st, d = H.upload(orig, ref, "scan_5.png", PNG, content_type="image/png", declared="OTHER")
+    calls = stub.calls()
+    check("...and an upload calls tesseract once more, with -l tam", st == 200 and len(calls) == n + 1
+          and calls[-1]["args"][2:] == ["-l", "tam"], f"{st} {calls[n:]}")
+
+    # A record written before the guard (or past the engine): planted ACTIVE in the private config's own database.
+    jid = plant_active_jurisdiction(stack, "IN-RBI")
+    check("non-vacuity: a jurisdiction-scoped ACTIVE record is planted beside the global one (as held before the "
+          "guard)", jid is not None, str(jid))
     st, v = ocr_view(stack)
     ol = (v or {}).get("ocrLanguages") or {}
     check("...GET /api/doc-intel/ocr reads AMBIGUOUS, naming the jurisdiction", ol.get("state") == "AMBIGUOUS"
           and "IN-RBI" in (ol.get("reason") or ""), str(v))
     n = len(stub.calls())
-    st, d = H.upload(orig, ref, "scan_5.png", PNG, content_type="image/png", declared="OTHER")
+    st, d = H.upload(orig, ref, "scan_6.png", PNG, content_type="image/png", declared="OTHER")
     det = last_upload_detail(stack, ref)
     check("...an upload runs NO tesseract process", st == 200 and len(stub.calls()) == n, f"{st} {stub.calls()[n:]}")
     check("...the audit says why (ocrUsed false, the reason as the note, no ocrLanguages)", det.get("ocrUsed") is False
           and "IN-RBI" in (det.get("extractionNote") or "") and "ocrLanguages" not in det, str(det))
+    gone = jid is not None and plant(stack, "UPDATE master_records SET status = 'INACTIVE' WHERE id = ?", (jid,)) == 1
+    st, v = ocr_view(stack)
+    ol = (v or {}).get("ocrLanguages") or {}
+    check("...the remediation (that record set INACTIVE) restores the global list: GOVERNED tam",
+          gone and ol.get("state") == "GOVERNED" and ol.get("argument") == "tam", str(v))
     check("the application of record is byte-identical", app_of_record(stack, ref) == app0, "")
 
     cfg_proc = next(p for s, p in stack.procs if s == "config")
@@ -249,14 +359,23 @@ def run_b(stack, stub):
     ol = (v or {}).get("ocrLanguages") or {}
     check("config-service stopped: GET /api/doc-intel/ocr reads UNREADABLE with the reason", st == 200
           and ol.get("state") == "UNREADABLE" and ol.get("reason"), f"{st} {v}")
+    # U2C-6: the list is read BEFORE the upload's transaction; an unreadable list refuses an image / PDF upload with
+    # nothing written, never a stored document whose OCR silently did not run.
     n = len(stub.calls())
-    st, d = H.upload(orig, ref, "scan_6.png", PNG, content_type="image/png", declared="OTHER")
-    det = last_upload_detail(stack, ref) if st == 200 else {}
-    check("...an upload is stored, runs NO tesseract process and says why (the read's failure as the note)",
-          st == 200 and len(stub.calls()) == n and det.get("ocrUsed") is False
-          and "could not be read" in (det.get("extractionNote") or "") and "ocrLanguages" not in det, f"{st} {det or d}")
+    docs0, dms0 = app_documents(stack, ref), dms_documents(stack, ref)
+    ups0 = upload_events(stack, ref)
+    st, d = H.upload(orig, ref, "scan_7.png", PNG, content_type="image/png", declared="OTHER")
+    check("...an image upload is refused 502 OCR_LANGUAGES_UNREADABLE, saying nothing was stored",
+          st == 502 and "OCR_LANGUAGES_UNREADABLE" in json.dumps(d) and "not stored" in json.dumps(d), f"{st} {d}")
+    check("...nothing was written: no document on the application, no stored file, no DOCUMENT_UPLOADED",
+          docs0 is not None and app_documents(stack, ref) == docs0 and dms0 is not None
+          and dms_documents(stack, ref) == dms0 and upload_events(stack, ref) == ups0,
+          f"{docs0} {app_documents(stack, ref)} {dms0} {dms_documents(stack, ref)} {ups0} {upload_events(stack, ref)}")
+    check("...and NO tesseract process ran", len(stub.calls()) == n, str(stub.calls()[n:]))
+    st, d = H.upload(orig, ref, "note.txt", "Total assets 5,000\n", content_type="text/plain", declared="OTHER")
+    check("...a text upload, which needs no OCR, is still stored (the refusal is scoped to OCR)",
+          st == 200 and (d or {}).get("id") and len(stub.calls()) == n, f"{st} {str(d)[:200]}")
     check("...the application of record is byte-identical", app_of_record(stack, ref) == app0, "")
-
 
 # ---------------------------------------------------------------- part C: the accuracy measurement
 
@@ -326,14 +445,31 @@ def norm(s):
     return " ".join((s or "").split())
 
 
+# A whole number token: never started inside a longer number (no digit, comma or point before it), and taken whole
+# (its own grouping commas and decimals), so 250.00 is not "found" in 1,250.00 or 250.005 (U2C-8).
+NUM = re.compile(r"(?<![\d.,])\d[\d,]*(?:\.\d+)?")
+
+
+def number_tokens(text):
+    return [t.rstrip(",") for t in NUM.findall(text or "")]
+
+
 def measure(ref_lines, hyp):
     ref = norm("\n".join(ref_lines))
     h = norm(hyp)
     figs = [f for line in ref_lines for f in FIG.findall(line)]
-    found = [f for f in figs if f in h]
+    left = {}
+    for t in number_tokens(h):
+        left[t] = left.get(t, 0) + 1
+    marks = []
+    for f in figs:  # each occurrence of a figure is matched against one token of the OCR text's own figure list
+        ok = left.get(f, 0) > 0
+        if ok:
+            left[f] -= 1
+        marks.append((f, ok))
     return {"cer": (lev(ref, h), len(ref)), "wer": (lev(ref.split(), h.split()), len(ref.split())),
-            "figure_recall": (len(found), len(figs)),
-            "figures": [(f, f in h) for f in figs]}
+            "figure_recall": (sum(1 for _, ok in marks if ok), len(figs)),
+            "figures": marks}
 
 
 def thresholds(stack):
@@ -343,15 +479,6 @@ def thresholds(stack):
         out[m] = (rec or {}).get("payload") if st == 200 and rec else None
     return out
 
-
-def verdict(ratio, rec):
-    if rec is None:
-        return "NOT_ASSESSED"
-    cmp, th = rec.get("comparator"), rec.get("threshold")
-    if cmp == "REPORT" or th is None:
-        return "REPORTED"
-    ok = {"<=": ratio <= th, "<": ratio < th, ">=": ratio >= th, ">": ratio > th, "==": ratio == th}.get(cmp)
-    return "PASS" if ok else "FAIL"
 
 
 def part_c():
@@ -381,6 +508,7 @@ def run_c(stack):
     orig, cfg = stack.url("origination"), stack.url("config")
     cp = H.make_counterparty(stack, "Akshar Paper Mills Ltd", "U21000GJ2014PLC900004")
     ref = H.make_deal(stack, "Akshar Paper Mills Ltd", "Working capital", 20_000_000, cp=cp, rated=False)
+    app0 = app_of_record(stack, ref)
     results = {"CLEAN": [], "NOISY": []}
     for stratum in ("CLEAN", "NOISY"):
         for i, lines in enumerate(STATEMENT, 1):
@@ -407,58 +535,101 @@ def run_c(stack):
           st == 200 and "Tesseract returned no output" in (pdet.get("extractionNote") or "")
           and not ((d or {}).get("extractedText") or "").strip(), f"{st} {pdet}")
 
+    check("the application of record is byte-identical after part C's uploads", app_of_record(stack, ref) == app0, "")
+
     def pooled(rows, metric):
         n = sum(r[metric][0] for r in rows)
         d = sum(r[metric][1] for r in rows)
         return n, d
 
     def report(th):
+        """Each metric pooled AND per stratum under the evaluation harness's own rules (Theme C5): a stratum's size
+        is its page count (an item of this measurement is a page)."""
         out = {}
         for metric, key in (("cer", "ocr_cer"), ("wer", "ocr_wer"), ("figure_recall", "ocr_figure_recall")):
-            row = {}
-            for label, rows in (("POOLED", results["CLEAN"] + results["NOISY"]), ("CLEAN", results["CLEAN"]),
-                                ("NOISY", results["NOISY"])):
+            rec = th.get(key)
+            strata = []
+            for label in ("CLEAN", "NOISY"):
+                rows = results[label]
                 n, d = pooled(rows, metric)
-                ratio = n / d if d else None
-                row[label] = (n, d, ratio, verdict(ratio, th.get(key)) if ratio is not None else "NOT_STATED")
-            out[key] = row
+                ratio = round(n / d, 6) if d else None
+                size = len(rows) if d else 0
+                strata.append({"dimension": "stratum", "value": label, "numerator": n, "denominator": d,
+                               "metricValue": ratio, "size": size, "verdict": EH.stratum_verdict(rec, ratio, size)})
+            n, d = pooled(results["CLEAN"] + results["NOISY"], metric)
+            value = round(n / d, 6) if d else None
+            verdict, why = EH.metric_verdict(rec, value, d, strata)
+            out[key] = {"numerator": n, "denominator": d, "value": value, "verdict": verdict, "why": why,
+                        "strata": {x["value"]: x for x in strata}}
         return out
+
+    def show(rep):
+        for key, m in rep.items():
+            print(f"  {key:<18} POOLED  {m['numerator']}/{m['denominator']} = {m['value']}  {m['verdict']}"
+                  + (f" ({m['why']})" if m["why"] else ""))
+            for label, x in m["strata"].items():
+                print(f"  {'':<18} {label:<7} {x['numerator']}/{x['denominator']} = {x['metricValue']} "
+                      f"({x['size']} pages)  {x['verdict']}")
+
+    def probe(payload, label):
+        st, rec = H.call(cfg, "POST", "/api/masters/EVAL_ACCEPTANCE", {"recordKey": "ocr_cer", "payload": {
+            "metric": "ocr_cer", "unit": "RATIO", "label": label, **payload}}, actor="config.admin")
+        st2, b = H.approve_master(stack, (rec or {}).get("id"))
+        ok = st == 200 and st2 == 200 and (b or {}).get("status") == "ACTIVE"
+        rep = report(thresholds(stack))
+        print(f"  probe {payload}:")
+        show({"ocr_cer": rep["ocr_cer"]})
+        return ok, rep, f"{st} {rec} {st2} {b}"
+
+    def others_not_assessed(rep):
+        return all(rep[k]["verdict"] == "NOT_ASSESSED" and all(x["verdict"] == "NOT_ASSESSED"
+                                                                for x in rep[k]["strata"].values())
+                   for k in ("ocr_wer", "ocr_figure_recall"))
 
     th = thresholds(stack)
     check("no OCR accuracy threshold ships (EVAL_ACCEPTANCE ocr_cer / ocr_wer / ocr_figure_recall absent)",
           all(v is None for v in th.values()), str(th))
     rep = report(th)
-    for key, row in rep.items():
-        for label, (n, d, ratio, v) in row.items():
-            print(f"  {key:<18} {label:<7} {n}/{d} = {ratio:.4f}  {v}" if ratio is not None else f"  {key} {label} {n}/{d}")
+    show(rep)
     for stratum in ("CLEAN", "NOISY"):
         figs = [x for r in results[stratum] for x in r["figures"]]
         print(f"  figures {stratum}: " + ", ".join(f"{f} {'found' if ok else 'MISSING'}" for f, ok in figs))
-    check("each metric is stated with numerator and denominator, pooled and per stratum",
-          all(row[s][1] > 0 for row in rep.values() for s in ("POOLED", "CLEAN", "NOISY")), str(rep))
-    check("...and each is NOT_ASSESSED (no threshold is governed)",
-          all(row[s][3] == "NOT_ASSESSED" for row in rep.values() for s in row), str(rep))
+    check("each metric is stated with numerator and denominator, pooled and per stratum (three pages a stratum)",
+          all(m["denominator"] > 0 and all(x["denominator"] > 0 and x["size"] == len(STATEMENT)
+                                           for x in m["strata"].values()) for m in rep.values()), str(rep))
+    check("...and each is NOT_ASSESSED, pooled and per stratum (no threshold is governed)",
+          all(m["verdict"] == "NOT_ASSESSED" and all(x["verdict"] == "NOT_ASSESSED" for x in m["strata"].values())
+              for m in rep.values()), str(rep))
     check("the CLEAN stratum reads its figures (recall > 0): the measurement reads the real OCR text",
-          rep["ocr_figure_recall"]["CLEAN"][0] > 0, str(rep["ocr_figure_recall"]))
+          rep["ocr_figure_recall"]["strata"]["CLEAN"]["numerator"] > 0, str(rep["ocr_figure_recall"]))
 
-    st, rec = H.call(cfg, "POST", "/api/masters/EVAL_ACCEPTANCE", {"recordKey": "ocr_cer", "payload": {
-        "metric": "ocr_cer", "comparator": "<=", "threshold": 1, "unit": "RATIO",
-        "label": "OCR character error rate (suite probe, trivially met)", "illustrative": True}}, actor="config.admin")
-    st2, b = H.approve_master(stack, (rec or {}).get("id"))
-    check("a trivially met ocr_cer <= 1 record is authored on the private config (maker-checker)",
-          st == 200 and st2 == 200 and (b or {}).get("status") == "ACTIVE", f"{st} {rec} {st2} {b}")
-    rep = report(thresholds(stack))
-    check("...ocr_cer then reads PASS pooled and per stratum; the others stay NOT_ASSESSED",
-          all(rep["ocr_cer"][s][3] == "PASS" for s in rep["ocr_cer"])
-          and all(rep[k][s][3] == "NOT_ASSESSED" for k in ("ocr_wer", "ocr_figure_recall") for s in rep[k]), str(rep))
-    st, rec = H.call(cfg, "POST", "/api/masters/EVAL_ACCEPTANCE", {"recordKey": "ocr_cer", "payload": {
-        "metric": "ocr_cer", "comparator": "REPORT", "unit": "RATIO",
-        "label": "OCR character error rate (suite probe, retired)"}}, actor="config.admin")
-    st2, b = H.approve_master(stack, (rec or {}).get("id"))
-    rep = report(thresholds(stack))
-    check("...retired (a REPORT version): ocr_cer is reported, with no pass / fail", st2 == 200
-          and all(rep["ocr_cer"][s][3] == "REPORTED" for s in rep["ocr_cer"]), f"{st} {st2} {rep['ocr_cer']}")
+    ok, rep, why = probe({"comparator": "<=", "threshold": 1, "illustrative": True},
+                         "OCR character error rate (suite probe, trivially met)")
+    check("a trivially met ocr_cer <= 1 record is authored on the private config (maker-checker)", ok, why)
+    cer = rep["ocr_cer"]
+    check("...ocr_cer then reads PASS, pooled and in each stratum; the others stay NOT_ASSESSED",
+          cer["verdict"] == "PASS" and all(x["verdict"] == "PASS" for x in cer["strata"].values())
+          and others_not_assessed(rep), str(rep))
 
+    ok, rep, why = probe({"comparator": "<=", "threshold": 1, "minStratumSize": len(STATEMENT) + 1},
+                         "OCR character error rate (suite probe, thin strata)")
+    cer = rep["ocr_cer"]
+    check(f"...a version with minStratumSize {len(STATEMENT) + 1} (each stratum has {len(STATEMENT)} pages): each "
+          "stratum INSUFFICIENT and the metric INCONCLUSIVE although the pooled value passes, never PASS",
+          ok and cer["verdict"] == "INCONCLUSIVE" and all(x["verdict"] == "INSUFFICIENT" for x in cer["strata"].values())
+          and "below the minimum stratum size" in (cer["why"] or ""), f"{why} {cer}")
+
+    ok, rep, why = probe({"comparator": "<=", "threshold": 1, "minStratumSize": len(STATEMENT) + 1,
+                          "perStratum": False}, "OCR character error rate (suite probe, pooled only)")
+    cer = rep["ocr_cer"]
+    check("...the same with perStratum false: the threshold is pooled only, so the metric reads PASS",
+          ok and cer["verdict"] == "PASS", f"{why} {cer}")
+
+    ok, rep, why = probe({"comparator": "REPORT"}, "OCR character error rate (suite probe, retired)")
+    cer = rep["ocr_cer"]
+    check("...retired (a REPORT version): ocr_cer is reported, pooled and per stratum, with no pass / fail",
+          ok and cer["verdict"] == "REPORTED" and all(x["verdict"] == "REPORTED" for x in cer["strata"].values()),
+          f"{why} {cer}")
 
 def main():
     print("== e2e_scanned_ocr: U2c — governed tesseract languages and the scanned-document measurement ==")

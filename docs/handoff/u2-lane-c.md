@@ -184,6 +184,8 @@ scanned PDF under `tesseract` still ends with "Tesseract returned no output".
 
 ## 9. Proposed text for the integrator
 
+*Superseded in part by Round 2 below: the `requireGlobal` lines are wired, the `e2e_scanned_ocr` block is rewritten (not one check flipped), and the CLAUDE.md bullet is revised.*
+
 **CLAUDE.md**, one bullet after "**Every stored document is scanned and checked; only a quarantine changes anything**":
 
 > **OCR languages are governed, and a UDIN leaves only to an approved relay** (U2c). Tesseract gets `-l` only from an ACTIVE `OCR_LANGUAGES/DEFAULT` (helix-common `OcrLanguages`, a closed code table). The argument is built from the table's values, never the payload. An unreadable, invalid or jurisdiction-scoped record runs no OCR and says why; with no active record, the command is today's. The Indic glossary pairs ship inactive in `IndicGlossarySeeds`, never in `defaults()`. `helix.dms.udin.provider=http` posts only `{udin, membershipNumber}`, and only to a host on the SCAN channel (`UDIN_EGRESS_REFUSED`), within one time budget per document. Redirects are never followed, and an unclear answer is NOT_VERIFIED. Suites: `e2e_indic_documents`, `e2e_scanned_ocr`, `e2e_udin_verification`.
@@ -202,3 +204,184 @@ branch, unit-checked by `OcrLanguagesSelfCheck` "requireGlobal: 400 for a jurisd
 
 **`docs/DEPLOYMENT-HA-DR.md`**: no row. The lane adds no lock, no scheduled job and no per-instance cache (the
 `OCR_LANGUAGES` read is uncached, one strict read per OCR run).
+
+## Round 2 — integration review (U2)
+
+Review `review-c.json`: ten findings (U2C-1 medium, U2C-2..6 low, U2C-7..10 nit), all CONFIRMED, none missed. The
+owner's decisions were applied as given. Everything is uncommitted on `u2fx-c` (the integrator commits). Line numbers
+are at this worktree's state.
+
+### Findings
+
+- **U2C-1 (medium): a jurisdiction-scoped `OCR_LANGUAGES` record is refused at submit, bulk and approval.**
+  `MasterDataService.java:98` (submit; bulk submits each row through it, in one transaction) and `:166` (approve) call
+  `com.helix.common.lang.OcrLanguages.requireGlobal(...)` right after the `CbsEndpointPolicy.requireGlobal` line, as
+  that wiring does. `OcrLanguages.java:76-88`: the javadoc says where it is called; it had been attached to
+  `validate()`'s doc, which was moved back to `:90`. `decide()` is unchanged: the optional "ignore an `active:false`
+  jurisdiction record" would relax a refusal, so it was not applied. Remediation for a record held from before the
+  guard is below.
+- **U2C-2: the part-B block is rewritten, not one check flipped** (`e2e_scanned_ocr.py:296-353`, helpers `:136-186`).
+  - 400 at submit; 400 at bulk (a global row plus a jurisdiction row, the whole bulk refused, the record's history
+    unchanged).
+  - 400 at approval: a PENDING global record is given a jurisdiction in the private config's database, and the row
+    stays PENDING_APPROVAL.
+  - The governed list is unchanged (GOVERNED, `[ta]`, `tam`), and the next upload calls the stub once more with
+    `-l tam`.
+  - A record planted ACTIVE, as held before the guard, reads AMBIGUOUS naming `IN-RBI`: no process runs, and the audit
+    note says why.
+  - Setting it INACTIVE (the remediation) restores GOVERNED `tam`.
+- **U2C-3: the request deadline is what is left after the egress check.** `HttpCertificateVerifier.java:143` `open()`
+  runs the SCAN egress check once per document. `:177` `verify(udin, member, gate, deadlineNanos)` reads the time left
+  AFTER it: under 1 ms is BUDGET_SPENT, and the timeout is `min(left, readTimeout)`.
+  - `CertificateCheck.java:127` / `:156` takes the document's deadline first and opens the gate at the first UDIN that
+    passed the local checks. A document whose UDINs all fail locally makes no egress read.
+  - The single-lookup `verify(udin, member)` (`:166`) takes its deadline before `open()`.
+  - The old `verify(udin, member, Duration)` is gone. Nothing outside these two classes used it.
+- **U2C-4: a duplicate key is unusable** (`HttpCertificateVerifier.java:195-209`). The answer is parsed with
+  `StreamReadFeature.STRICT_DUPLICATE_DETECTION` + `FAIL_ON_READING_DUP_TREE_KEY` + `FAIL_ON_TRAILING_TOKENS`. A key
+  named twice at any depth is NOT VERIFIED, "the UDIN verifier's answer named a key twice" (`:60`), never last-wins.
+  - Stub mode `duplicate` (`udin_stub.py:14`, `:119`) sends `{"status":"NOT_FOUND","status":"VERIFIED"}`.
+  - Suite: `e2e_udin_verification.py:152` plus the check that no `UDIN_VERIFIED` comes back.
+  - A scratch test against Jackson 2.21 confirmed that a duplicate and a nested duplicate both raise "Duplicate field".
+- **U2C-5: part C uses the harness's own C5 rules.**
+  - `eval_harness.py:403` `stratum_verdict` and `:416` `metric_verdict` are pure helpers lifted out of `score()`, which
+    now calls them (`:470-471`).
+  - They are behaviour-identical: `score()` returns the same output as the HEAD copy on 3000 random inputs, and
+    `scorer_checks()` passes 15/0 before and after.
+  - `e2e_scanned_ocr.py:545` `report()` assesses each metric pooled AND per stratum:
+    - a stratum's size is its page count;
+    - a thin stratum is INSUFFICIENT and the metric INCONCLUSIVE;
+    - `perStratum` is honoured;
+    - with no record the metric is NOT_ASSESSED, and a REPORT record is REPORTED.
+  - The probe now proves four paths: PASS, then INCONCLUSIVE (`minStratumSize` 4, three pages a stratum), then PASS
+    with `perStratum` false, then REPORTED (`:574-630`).
+  - The application of record is byte-identical after part C's uploads (`:538`). The docstring says the comparison
+    path is proven with a probe record.
+  - **Not done:** reading a bank's own `ocr_*` records on the bank's stack. That needs an OCR dataset in
+    `helix.eval.dataset/1`, driven by `eval_harness.py`, and is recorded as a follow-up.
+- **U2C-6: the strict list read is outside every upload transaction; strictness is kept.**
+  - **The pre-read.** `TextExtractionService.java:58` `FileRef`, `:66` `OcrLanguagesRead`, `:72` `kind()` (ONE routing
+    for `extract` and the pre-read), and `:95` `ocrLanguagesBeforeStore`.
+    - It reads only on a tesseract deployment, and only when an image or PDF is among the documents.
+    - UNREADABLE is 502 `OCR_LANGUAGES_UNREADABLE`, before anything is written.
+    - AMBIGUOUS / INVALID are handed on: the document is stored with no OCR and a note.
+  - **The extraction.** `runTesseract` (`:227`) never reads the list when handed a pre-read. If it is handed one with no
+    decision, it fails closed with no read.
+  - **The callers.** Each reads BEFORE its transaction:
+    - `OriginationController.java:203-206` (upload);
+    - `ChannelIntakeService.java:191-204`, after the replay check and before the counterparty call and the write;
+    - `InboundMailController.java:106-108` with `InboundMailService.java:278` `ocrLanguagesBeforeAccept` and `:289`
+      `accept(…, ocr)`.
+
+    `OriginationService.java:547` `ocrLanguagesBeforeUpload` is not transactional. `:555` and `:586` are the entries
+    that take the pre-read; the old signatures delegate with null, which reads in place.
+  - **Changed output.** On a tesseract deployment with the list unreadable, these are refused 502 with nothing written:
+    an image or PDF upload, a channel delivery carrying one (the channel sees the neutral "could not be received just
+    now; nothing was applied"), and a mail accept promoting one.
+    - Before, the document was stored with no OCR and a note.
+    - A text-layer PDF is refused too, because whether a PDF is a scan is known only after the store and its
+      quarantine check.
+    - Provider `none` / `http` and text documents are unchanged and read nothing.
+  - **Flag at merge:** `InboundMailService` is on the brief's no-edit list. It was edited minimally (one overload, one
+    pre-read, one argument) because the owner's decision covers every upload transaction and the mail accept is one.
+  - **Suite.** `e2e_scanned_ocr.py:355-378` asserts the 502 and that nothing was written (the application's documents,
+    the DMS list, the `DOCUMENT_UPLOADED` count, no stub call), and that a text upload is still stored.
+- **U2C-7: the two descriptions state only what is asserted** (`run_regression.py:278-279`, same hunk position).
+  - `e2e_scanned_ocr`: "invalid" moved to part A, and the jurisdiction, unreadable and C5 wording matches the suite.
+  - `e2e_udin_verification`: "provider none / stub unchanged" removed. It now asserts "not quarantined or rejected, no
+    blocking UDIN finding" for VERIFIED (`:136`), NOT_FOUND (`:146`) and every NOT VERIFIED case (`:161`).
+- **U2C-8: figure recall matches whole number tokens** (`e2e_scanned_ocr.py:450-473`). A token never starts inside a
+  longer number and is taken whole, and each reference occurrence consumes one token of the OCR text (a multiset).
+  Checked stack-free: 250.00 is not found in 1,250.00 or 250.005, 2,550.80 is not found in 12,550.80, and a trailing
+  comma or full stop is not part of the figure.
+- **U2C-9: one `UDIN_EGRESS_REFUSED` per document.** `open()` reports a refusal once; every UDIN through a refused gate
+  is NOT VERIFIED with no call and no second event. Suite `e2e_udin_verification.py:243-251`: a five-UDIN certificate
+  off the SCAN list gives five NOT VERIFIED, no stub hit, and exactly one new refusal.
+- **U2C-10: the §2h docs match** (`INTEGRATIONS.md:843`). The stub modes include `trailing` and `duplicate`. `:812`
+  states egress once per document, `:829` the duplicate key, and `:834` the budget (the egress check spent from it).
+  The `Masters.tsx:76-77` note now says a jurisdiction record is refused and that an unreadable list refuses an image
+  or PDF upload.
+
+### Open questions: defaults applied
+
+- **Q1 (relay authentication):** kept as built. Helix sends no credential and holds no relay secret. If one is ever
+  needed, it is a network secret on the exact SCAN host only. No code change.
+- **Q2 (a `NOT_SCANNED` document's UDINs):** a follow-up. The recommended default (no remote lookup for a quarantined
+  document) needs a `DocumentIntegrityService` change (a no-edit file) and a new flag through `certificates.check`.
+  Today's behaviour stands and is documented in §2h.
+- **Q3 (global list):** kept global, with `requireGlobal` wired (U2C-1).
+
+### Remediation for a jurisdiction record held from before the guard
+
+The reader keeps refusing it as AMBIGUOUS (no OCR, the reason on every extraction). A governed change cannot retire
+it, because approval on that line is now 400, so a DBA sets it INACTIVE:
+`UPDATE master_records SET status = 'INACTIVE' WHERE master_type = 'OCR_LANGUAGES' AND jurisdiction IS NOT NULL AND status = 'ACTIVE';`
+On PostgreSQL this runs in the config schema. Part B shows the effect.
+
+### Proposed text for the integrator (do not take §9's bullet)
+
+**CLAUDE.md**, one bullet after "**Every stored document is scanned and checked; only a quarantine changes anything**":
+
+> **OCR languages are governed, and a UDIN leaves only to an approved relay** (U2c). Tesseract gets `-l` only from an ACTIVE `OCR_LANGUAGES/DEFAULT` (helix-common `OcrLanguages`, a closed code table); the argument is built from the table's values, never the payload. The record is global: a jurisdiction is 400 at submit, bulk and approval (`OcrLanguages.requireGlobal`, beside `CbsEndpointPolicy.requireGlobal`), and one held from before the guard reads AMBIGUOUS. The list is read strictly BEFORE the write transaction, by `TextExtractionService.ocrLanguagesBeforeStore`. It is read only on a tesseract deployment and only when an image or PDF is among the documents: the upload, a channel intake, a mail accept. An unreadable list is 502 `OCR_LANGUAGES_UNREADABLE` with nothing written. An invalid or ambiguous record stores the document with no OCR and says why; with no active record the command is today's. A NEW path that stores and extracts a document inside a transaction reads the list before it and passes it in. The Indic glossary pairs ship inactive in `IndicGlossarySeeds`, never in `defaults()`. `helix.dms.udin.provider=http` posts only `{udin, membershipNumber}`, and only to a host on the SCAN channel, checked once per document (one `UDIN_EGRESS_REFUSED`), within one time budget per document that the egress check is spent from. Redirects are never followed, and an unclear answer (a key named twice, trailing text) is NOT_VERIFIED. A document quarantined NOT_SCANNED still sends its UDINs (follow-up). `GET /origination/api/doc-intel/ocr` states the provider and the decision, never the command path. Suites: `e2e_indic_documents`, `e2e_scanned_ocr`, `e2e_udin_verification`.
+
+**CLAUDE.md**, C5 bullet ("**Evaluation thresholds are governed configuration …**"), one sentence at its end:
+
+> A measurement outside the harness (`e2e_scanned_ocr` part C) assesses through `eval_harness.stratum_verdict` / `metric_verdict`, never a second copy of the rules.
+
+**`docs/DEPLOYMENT-HA-DR.md`**: no new row (no lock, scheduled job or per-instance cache). One sentence for §4's known
+gaps:
+
+> The `OCR_LANGUAGES` read runs before the upload's write transaction (U2c, U2C-6). The UDIN relay's SCAN egress decision is still read inside the document store's integrity check, once per document, as the http malware scanner's already is.
+
+### What was compiled and run (no stack, no service started)
+
+- `cd /home/user/CPS-LOS-u2fx-c && nice -n 10 timeout 1800 flock …/mvn.lock mvn -B -q -o -Dmaven.compiler.release=21 -DskipTests -pl config-service,origination-service,counterparty-service -am clean package`:
+  exit 0, run after the Java changes and again at the end.
+  - `javap` on the helix-common embedded in `config-service.jar` shows `HttpCertificateVerifier.open()`,
+    `verify(String, String, Gate, long)` and `OcrLanguages.requireGlobal`.
+- `java -cp <origination-service.jar BOOT-INF/lib/*> scripts/ocr/OcrLanguagesSelfCheck.java ocr`: 54 passed, 0 failed.
+  The `glossary` mode: 106 passed, 0 failed.
+- `e2e_eval_harness.scorer_checks()`, stack-free: 15 passed, 0 failed, before and after the refactor. A scratch
+  comparison of old and new `score()` over 3000 random inputs found them identical.
+- `python3 scripts/check_migration_parity.py`: OK. No migration was added.
+- `python3 scripts/check_http_client_timeouts.py`: OK.
+- `python3 scripts/gen_http_client_inventory.py --check`: up to date.
+- `python3 scripts/airgap_check.py`: 23 checks, 0 failed.
+- `node frontend/scripts/ui-contract-lint.mjs --strict src/pages/Masters.tsx`: 0 violations. It ran with the main
+  checkout's `node_modules` on `NODE_PATH`; nothing was installed.
+- `python3 -m py_compile` on `e2e_scanned_ocr.py`, `e2e_udin_verification.py`, `udin_stub.py`, `eval_harness.py` and
+  `run_regression.py`: OK.
+- The new figure tokeniser was spot-checked stack-free (U2C-8 examples above).
+- **Not run (the rules):** `e2e_scanned_ocr` parts B / C, `e2e_udin_verification`, and every other suite against a
+  stack.
+
+### For the integrator
+
+- `mvn -DskipTests clean package`, because helix-common changed (`OcrLanguages`, `HttpCertificateVerifier`,
+  `CertificateCheck`). Then the javap check.
+- **Suites to run on the merged jars:**
+  - `e2e_scanned_ocr` (both private stacks; part C needs tesseract plus Pillow ≥ 10.1, and is NOT RUN otherwise);
+  - `e2e_udin_verification` and `e2e_indic_documents`;
+  - `e2e_eval_harness` (the `eval_harness.py` refactor);
+  - `e2e_document_integrity`;
+  - `e2e_channel_intake` and `e2e_channel_intake_safeguards` (the intake pre-read);
+  - `e2e_collateral_inbound` (mail accept);
+  - `e2e_cross_lingual` and `e2e_prompt_injection` (OCR `http`: the pre-read must read nothing there);
+  - the master suites that submit and approve records (`requireGlobal` in submit and approve).
+- **Shared files to merge:**
+  - `MasterDataService.java` (U1 a's sites, beside the CBS line);
+  - `OriginationService.java`, `OriginationController.java` and `ChannelIntakeService.java` (near U1 f's create-path
+    and intake edits);
+  - `InboundMailService.java` / `InboundMailController.java` (no-edit list; see U2C-6);
+  - `eval_harness.py` (pure refactor; re-run the equivalence if another lane changed `score()`);
+  - `run_regression.py` (the lane's one hunk).
+- **Behaviour change to carry in the PR text:** on a tesseract deployment, an unreadable OCR list now refuses image and
+  PDF uploads, intake and mail accepts with 502 and nothing written (U2C-6).
+- **Follow-ups:**
+  - item 5 (scanned-PDF page rendering);
+  - Q2 (a NOT_SCANNED document's UDINs);
+  - the mail path's extraction still records no `ocrLanguages` and no note for AMBIGUOUS / INVALID;
+  - a channel intake refused for the OCR list has no server-side log line (the class has no logger; the channel sees
+    the neutral 502);
+  - a governed retire path for a pre-guard jurisdiction record (today a DBA step);
+  - bank-side OCR thresholds through an `eval_harness` OCR dataset.

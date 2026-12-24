@@ -103,7 +103,9 @@ public class InboundMailController {
     public MailAcceptResult accept(@PathVariable Long mailItemId,
                                    @RequestBody(required = false) AcceptMailRequest req,
                                    @RequestHeader(value = "X-Actor", required = false) String actor) {
-        return mail.accept(mailItemId, req, namedActor(actor, "accepting an inbound mail"));
+        String accepter = namedActor(actor, "accepting an inbound mail");
+        // U2c review fix U2C-6: the OCR language list is read before the accept's write transaction, and handed in.
+        return mail.accept(mailItemId, req, accepter, mail.ocrLanguagesBeforeAccept(mailItemId, req));
     }
 
     /** HUMAN GATE: reject the mail. It stays on file — an arrival is evidence something arrived. */
