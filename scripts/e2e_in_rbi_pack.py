@@ -90,6 +90,7 @@ SCALES = {1, 1e5, 1e7, 12}
 # which --verify-sources checks on the same retrieved page (paragraph 5.3 is not among the recorded quotes).
 DEFINITION_IDS = {"EL-01", "EL-02", "CL-06", "CL-08"}
 DEFINITION_PHRASE = "The eligible capital base for this purpose is the effective amount of Tier 1 capital"
+DEFINITION_TAIL = "as per the last audited balance sheet. However, the infusion of capital under Tier I after the published balance sheet date may also be taken into account"
 CAPITAL_BASE_IDS = {"EL-05", "CL-01"}
 CONDITION = "correct only when capital_base holds the eligible capital base"
 # D-04: the NPA_STAGING keys (NpaStagingSchema.shipped) that mirror a FLAT_PROVISIONING_KEYS key.
@@ -187,8 +188,13 @@ def want_scale(entry):
         return 1e7
     if "lakh" in fl:
         return 1e5
-    if entry.get("unit") == "MONTHS" and re.search(r"\byears?\b", fl):
+    years, months, days = (re.search(rf"\b{w}s?\b", fl) for w in ("year", "month", "day"))
+    if entry.get("unit") == "MONTHS" and years:
         return 12
+    if entry.get("unit") == "DAYS" and (years or months):
+        return None  # a period printed in years / months held in DAYS has no exact scale: never sourced
+    if entry.get("unit") == "MONTHS" and days:
+        return None
     return 1
 
 
@@ -399,7 +405,7 @@ def static_checks(review, manifest, manifest_path=MANIFEST, chk=check):
                 qbad.append(f"{e['id']}: the quote does not contain its figure (or exceeds 600 characters)")
             elif s.get("quoteScale") not in SCALES:
                 qbad.append(f"{e['id']}: quoteScale {s.get('quoteScale')}")
-            elif float(s.get("quoteScale")) != want_scale(e):
+            elif want_scale(e) is None or float(s.get("quoteScale")) != want_scale(e):
                 qbad.append(f"{e['id']}: quoteScale {s.get('quoteScale')} does not match the printed unit of "
                             f"{fig!r} for a {e.get('unit')} value (want {want_scale(e)})")
             else:
@@ -423,9 +429,16 @@ def static_checks(review, manifest, manifest_path=MANIFEST, chk=check):
     ent = {e["id"]: e for pk in review.get("packs") or [] for e in pk.get("entries") or []}
     if any(str(ent.get(i, {}).get("status", "")).startswith("SOURCED_") for i in ("EL-01", "CL-06")):
         cb = {i: (ent.get(i) or {}).get("reason") or "" for i in CAPITAL_BASE_IDS}
-        c("D-01 the capital_base reasons (EL-05, CL-01) name the eligible capital base, never capital funds, while the "
-          "single-name limit is sourced against it",
-          all("eligible capital base" in r and "capital funds" not in r.lower() for r in cb.values()), json.dumps(cb))
+        c("D-01 the capital_base reasons (EL-05, CL-01) name the eligible capital base as Tier 1, never capital funds "
+          "nor Tier 1 plus Tier 2, while the single-name limit is sourced against it",
+          all("eligible capital base" in r and "capital funds" not in r.lower() and "(Tier 1 capital" in r
+              and r.lower().count("tier 2") == r.lower().count("not tier 1 plus tier 2") for r in cb.values()),
+          json.dumps(cb))
+        if manifest is not None:
+            nr = [st.get("id") for st in manifest.get("steps") or []
+                  if st.get("type") in ("EXPOSURE_LIMITS", "CONCENTRATION_LIMITS")
+                  and CONDITION not in (st.get("rationale") or "")]
+            c("D-01 every large-exposure manifest rationale states the capital_base condition", not nr, str(nr))
         cond = {i: CONDITION in ((ent.get(i) or {}).get("reason") or "") for i in DEFINITION_IDS}
         c("D-01 every sourced large-exposure limit (EL-01, EL-02, CL-06, CL-08) states it is correct only when "
           "capital_base holds the eligible capital base", all(cond.values()), json.dumps(cond))
@@ -548,6 +561,24 @@ def mutation_fixtures(review, manifest):
         e.update(status="SOURCED_CHANGE", proposed=360)
         e["source"]["quoteScale"] = 12
         run("(c) PV-13 'Up to 30 days' (DAYS) at scale 12, proposed 360", rv, manifest, MANIFEST, "the quote rule")
+        # (d) years printed on a DAYS entry (no exact scale).
+        rv = copy.deepcopy(review)
+        e = _entry(rv, "PV-13")
+        e.update(status="SOURCED_CHANGE", proposed=1)
+        e["source"].update(quote="an account overdue for one year", quoteFigure="one year", quoteScale=1)
+        run("(d) PV-13 (DAYS) quoting 'one year' at scale 1, proposed 1", rv, manifest, MANIFEST, "the quote rule")
+        # D-01: the manifest rationale without its condition.
+        mf = copy.deepcopy(manifest)
+        for st in mf["steps"]:
+            st["rationale"] = st["rationale"].replace(CONDITION, "right")
+        mp = os.path.join(work, "d01", "manifest.json")
+        os.makedirs(os.path.dirname(mp))
+        json.dump(mf, open(mp, "w"))
+        run("D-01 the manifest rationales without the condition", review, mf, mp, "D-01 every large-exposure manifest")
+        # D-01: EL-05 as Tier 1 plus Tier 2.
+        rv = copy.deepcopy(review)
+        _entry(rv, "EL-05")["reason"] = "the bank's eligible capital base (Tier 1 capital plus Tier 2), a figure about the bank"
+        run("D-01 EL-05 reading Tier 1 plus Tier 2", rv, manifest, MANIFEST, "D-01 the capital_base reasons")
         # D-01: the old EL-05 reason.
         rv = copy.deepcopy(review)
         _entry(rv, "EL-05")["reason"] = ("a figure about the bank itself (its capital funds / its total credit exposure "
@@ -948,8 +979,8 @@ def verify_sources(review):
                 continue
             check(f"{e['id']}: the quote is on {url} today", s["quote"] in txt, s["quote"][:80])
             if e["id"] in DEFINITION_IDS:
-                check(f"{e['id']}: the definition its reason cites (paragraph 5.3) is on the same page",
-                      DEFINITION_PHRASE in txt, DEFINITION_PHRASE)
+                check(f"{e['id']}: the definition its reason cites (paragraph 5.3, both halves) is on the same page",
+                      DEFINITION_PHRASE in txt and DEFINITION_TAIL in txt, DEFINITION_PHRASE)
             if sha != s["sha256"]:
                 print(f"  NOTE  {e['id']}: the page's bytes changed since {s['retrievedOn']} (its navigation lists are "
                       f"dated); the quote is what is checked")

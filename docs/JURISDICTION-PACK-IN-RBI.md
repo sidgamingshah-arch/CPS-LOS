@@ -66,7 +66,8 @@ PROVISIONING: moving a cut is an NPA_STAGING act with its Staging Impact Preview
 | PV-13 – PV-15 | SMA-0 / 1 / 2 cuts | 30 / 60 / 90 days | SOURCED_CONFIRMED, **held for NPA_STAGING** | the same, ¶8.1 |
 
 The circular's base for the large-exposure limits is the **eligible capital base**, as the circular's paragraph 5.3
-defines it (Tier 1 capital as per the last audited balance sheet; paragraph 5.3 is not among the recorded quotes, and
+defines it (Tier 1 capital as per the last audited balance sheet, plus Tier 1 infused after that date on the conditions the
+paragraph sets; paragraph 5.3 is not among the recorded quotes, and
 `--verify-sources` checks its defining sentence on the same page). The pack reads its limits against its
 BANK_SUPPLIED `capital_base`, which the seeder's own javadoc describes as the bank's capital funds. **The 0.20
 revision is correct only when `capital_base` holds the eligible capital base** (Tier 1, not Tier 1 plus Tier 2), and

@@ -441,8 +441,10 @@ def tier3b(stack, stub, cp, work, state):
     st, b = H.call(cpu, "POST", f"/api/individuals/{ref}/idv/{c['id']}/verify", {"reason": "PAN seen"},
                    actor="compliance.officer")
     check("a second person verifies it", st == 200 and (b or {}).get("status") == "VERIFIED", f"{st} {msg(b)}")
-    v1 = H.call(cpu, "POST", f"/api/individuals/{ref}/idv/{c['id']}/verify", {"reason": "PAN seen"},
-                actor="analyst.user")[1]
+    st_v1, v1 = H.call(cpu, "POST", f"/api/individuals/{ref}/idv/{c['id']}/verify", {"reason": "PAN seen"},
+                       actor="analyst.user")
+    check("...a further verify of the decided check (by its requester) is refused, and nothing changes",
+          400 <= st_v1 < 500, f"{st_v1} {msg(v1)}")
     st_p, pers = H.call(cpu, "GET", f"/api/individuals/{ref}", actor="analyst.user")
     st_c, calls = H.call(cpu, "GET", f"{XD}/calls?counterpartyRef={H.q(cp['reference'])}", actor="analyst.user")
     st_a, aud = H.call(cpu, "GET", f"/api/audit/subject?type=Individual&id={H.q(ref)}", actor="config.admin")
