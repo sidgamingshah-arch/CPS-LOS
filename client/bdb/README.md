@@ -13,6 +13,7 @@ lives here, as **data and documents only**. No file outside `client/bdb/` differ
 | `suites/` | `e2e_bdb_overlay.py`: it applies the overlay to a private ENFORCED stack and proves the result. |
 | `regression.json` | The client suite entry `scripts/run_regression.py` picks up (`e2e_bdb_overlay`). |
 | `perf-targets.json` | This bank's response-time classes, for `scripts/perf_load_suite.py --targets client/bdb/perf-targets.json` (a reference measurement, never regression). |
+| `deploy/` | `bdb.properties`: the reporting and jurisdiction currencies (BRANCH-PLAN §5.5), loaded with `SPRING_CONFIG_ADDITIONAL_LOCATION`; no secrets. |
 | `handoff/` | The authoring briefs and handoffs of the work done on this branch. |
 
 The Bahrain jurisdiction pack itself (BH-CBB, BHD, Islamic finance, Arabic) is **product**, not client content. It ships
