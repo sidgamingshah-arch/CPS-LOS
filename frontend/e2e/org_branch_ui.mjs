@@ -72,7 +72,9 @@ const field = (label) => `${DLG} label.field:has(> span.lbl:text-matches("^${lit
 async function choose(page, label, want) {
   const sel = page.locator(`${field(label)} select`).first();
   await sel.waitFor({ timeout: 15000 });
-  await page.waitForFunction((el) => el && el.options.length > 1, await sel.elementHandle(), { timeout: 15000 });
+  // At least one real option (a value): a field with a lone option (e.g. U1a's shipped onboarding jurisdictions, IN-RBI
+  // only) renders it auto-selected with no "— choose —" placeholder, so "more than one option" would never hold.
+  await page.waitForFunction((el) => el && [...el.options].some((o) => o.value), await sel.elementHandle(), { timeout: 15000 });
   const vals = await sel.evaluate((el) => [...el.options].map((o) => o.value).filter(Boolean));
   await sel.selectOption(vals.includes(want) ? want : vals[0]);
 }
