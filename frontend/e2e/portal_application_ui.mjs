@@ -8,6 +8,7 @@
  *      request carries Authorization or X-Actor.
  *   O. The page closed: the refusal's sentence, no form, no code shown.
  *   F. The form's lists and caps; an oversize file and one file too many are refused on the page and never sent.
+ *   E. An edit while the check question is read discards that question; the edited body goes under a new code.
  *   C. The check question appears; the answer goes in X-Captcha-Token; the body's keys are exactly the door's; the
  *      code is 43 base64url characters; a refusal is its sentence (no code); a retry resends the SAME code and body.
  *   M. (Tier 2) From an INFORMATION_REQUIRED status view, a missing document is sent with the code in the body.
@@ -37,10 +38,11 @@ const BODY_KEYS = ["application", "customer", "documents", "token"];
 const B64URL43 = /^[A-Za-z0-9_-]{43}$/;
 
 function gatewayFor(state) {
-  return (req) => {
+  return async (req) => {
     if (req.path === "/config/api/security/mode") return { json: { mode: "none", oidc: false, ldap: false, secured: false } };
     if (req.path === `${P}/form`) return state.closed ? { status: 409, json: { status: 409, message: CLOSED } } : { json: FORM };
     if (req.path === `${P}/captcha` && req.method === "POST") {
+      if (state.slowCaptcha) await new Promise((r) => setTimeout(r, 800));
       state.challenges = (state.challenges ?? 0) + 1;
       return { json: { provider: "builtin", required: true, challengeId: `ch-${state.challenges}`, question: "What is 2 + 3?" } };
     }
@@ -120,6 +122,11 @@ try {
     R.check("the form states the required documents and the cap",
       text.toLowerCase().includes("required: financial statement, kyc id") && text.includes("At most 2 files"),
       text.slice(0, 600));
+    const opts = async (label) => page.locator(`select[aria-label="${label}"] option`).allInnerTexts();
+    R.check("the form's lists are what the selects offer (jurisdiction, segment, facility type)",
+      JSON.stringify(await opts("Jurisdiction")) === JSON.stringify(["IN-RBI"])
+      && JSON.stringify(await opts("Segment")) === JSON.stringify(["Choose…", "SME", "Mid corporate"])
+      && (await opts("Facility type")).length === 3, JSON.stringify([await opts("Jurisdiction"), await opts("Segment"), await opts("Facility type")]));
     // caps
     const big = { name: "big.pdf", mimeType: "application/pdf", buffer: Buffer.alloc(4096, 65) };
     await page.setInputFiles('input[aria-label="Documents"]', [big]);
@@ -167,20 +174,24 @@ try {
     const t4 = await page.locator("[data-portal-application]").innerText();
     R.check("INFORMATION_REQUIRED lists the document types", t4.includes("Still needed") && t4.includes("KYC ID"), t4.slice(0, 600));
     R.check("the URL and hash never hold the code", !page.url().includes(code) && page.url().endsWith("#/portal/apply"), page.url());
+    await page.getByRole("tab", { name: "Check an application" }).click();
+    await page.getByRole("tab", { name: "Apply" }).click();
+    R.check("switching tabs and back keeps the receipt and its code (shown until the applicant says it is kept)",
+      (await page.locator("[data-tracking-code]").inputValue()) === code);
     await page.getByRole("button", { name: "I have kept it" }).click();
     R.check("after 'I have kept it' the code is no longer on the page",
       !(await page.content()).includes(code));
     // status
     st.knownCode = code;
     await page.getByRole("tab", { name: "Check an application" }).click();
-    await page.getByLabel("Tracking code").fill(code);
+    await page.getByLabel("Tracking code", { exact: true }).fill(code);
     await page.getByRole("button", { name: "Check" }).click();
-    await page.waitForSelector("[data-applicant-view]", { timeout: 10000 });
+    await page.waitForSelector("[data-check-mode] [data-applicant-view]", { timeout: 10000 });
     const sreq = portalReqs(log).filter((r) => r.path === `${P}/status`).pop();
     R.check("status sends the code in the BODY, never the URL",
       JSON.parse(sreq.body).token === code && !sreq.path.includes(code) && !(sreq.query ?? "").includes(code));
     R.check("…and shows INFORMATION_REQUIRED with the type still needed",
-      (await page.locator("[data-applicant-view]").innerText()).includes("KYC ID"));
+      (await page.locator("[data-check-mode] [data-applicant-view]").innerText()).includes("KYC ID"));
     // Tier 2: the missing document, sent later from the status view
     await page.waitForSelector("[data-more-documents]", { timeout: 10000 });
     await page.setInputFiles('input[aria-label="Missing documents"]', [f("kyc.txt")]);
@@ -197,8 +208,11 @@ try {
       mreq && mb.token === code && JSON.stringify(Object.keys(mb).sort()) === '["documents","token"]'
       && mb.documents.length === 1 && mb.documents[0].declaredType === "KYC_ID" && !mreq.path.includes(code), mreq?.body?.slice(0, 200));
     R.check("…and the view is the server's answer (RECEIVED, the panel gone)",
-      (await page.locator("[data-applicant-view]").innerText()).includes("Received"));
-    await page.getByLabel("Tracking code").fill("not-a-known-code");
+      (await page.locator('[data-check-mode] [data-applicant-view] > .row').first().innerText()).includes("Received")
+      && !(await page.locator('[data-check-mode] [data-applicant-view]').last().innerText()).includes("Still needed")
+      && (await page.locator('[data-check-mode] [data-applicant-view] li').count()) === 2
+      && (await page.locator("[data-more-documents]").count()) === 0);
+    await page.getByLabel("Tracking code", { exact: true }).fill("not-a-known-code");
     await page.getByRole("button", { name: "Check" }).click();
     await page.waitForFunction(() => document.body.innerText.includes("No application is held for that tracking code"), null, { timeout: 10000 });
     R.check("an unknown code is its sentence, no code prefix",
@@ -211,6 +225,33 @@ try {
     await context.close();
   }
 
+  R.section("E. an edit while a send is in flight is never sent stale");
+  {
+    const st = { slowCaptcha: true };
+    const { context, page, log, errors } = await open(st, { seedBearer: false });
+    await page.waitForSelector('input[aria-label="Documents"]', { timeout: 15000 });
+    await page.getByLabel("Legal name").fill("Before Edit Ltd");
+    await page.getByRole("button", { name: "Continue" }).click();
+    await page.waitForTimeout(150);
+    await page.getByLabel("Legal name").fill("After Edit Ltd");      // while the check question is being read
+    await page.waitForTimeout(1500);
+    R.check("the question read for the old code is discarded (no answer field)",
+      (await page.locator('input[aria-label="Check answer"]').count()) === 0);
+    st.slowCaptcha = false;
+    await page.getByRole("button", { name: "Continue" }).click();
+    await page.waitForSelector('input[aria-label="Check answer"]', { timeout: 10000 });
+    await page.fill('input[aria-label="Check answer"]', "5");
+    await page.getByRole("button", { name: "Send application" }).click();
+    await page.waitForSelector("[data-tracking-code]", { timeout: 10000 });
+    const caps = portalReqs(log).filter((r) => r.path === `${P}/captcha`).map((r) => JSON.parse(r.body).token);
+    const sub = JSON.parse(portalReqs(log).filter((r) => r.path === P).pop().body);
+    R.check("the edited body is the one sent, under a NEW code (the question for it, not the old one)",
+      sub.customer.legalName === "After Edit Ltd" && caps.length === 2 && caps[0] !== caps[1] && sub.token === caps[1],
+      JSON.stringify({ caps, name: sub.customer.legalName }));
+    R.check("no page error", errors.length === 0, errors.join(" | "));
+    await context.close();
+  }
+
   R.section("C2. the check-question header");
   {
     const st = {};
@@ -218,6 +259,8 @@ try {
     const captured = [];
     page.on("request", (r) => { if (r.url().startsWith(GATEWAY_ORIGIN + P) && r.method() === "POST") captured.push(r); });
     await page.waitForSelector('input[aria-label="Documents"]', { timeout: 15000 });
+    R.check("with no session at all, the page still opens without a sign-in", (await page.locator('button:has-text("Sign in")').count()) === 0
+      && (await page.locator("[data-portal-application-shell]").count()) === 1);
     await page.getByLabel("Legal name").fill("Header Check Ltd");
     await page.getByRole("button", { name: "Continue" }).click();
     await page.waitForSelector('input[aria-label="Check answer"]', { timeout: 10000 });

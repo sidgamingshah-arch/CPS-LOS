@@ -11,7 +11,7 @@
  * The page shows statuses only (the server's applicant view); a refusal is its own sentence. A closed page shows the
  * refusal and no form. The server's caps stand; the page checks them first so an oversize file is never sent.
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   portalApplication, type PortalApplicationForm, type PortalApplicationView, type PortalCaptcha,
 } from "../api";
@@ -59,20 +59,30 @@ export default function PortalApplication() {
   const [mode, setMode] = useState<Mode>("apply");
   const [form, setForm] = useState<PortalApplicationForm | null>(null);
   const [closed, setClosed] = useState<string | null>(null);
+  const [readSeq, setReadSeq] = useState(0);
   useEffect(() => {
+    setClosed(null);
     portalApplication.form().then(setForm).catch((e: any) =>
       setClosed(sentence(e, "Applications through this page are not open")));
-  }, []);
+  }, [readSeq]);
   return (
     <div className="stack" data-portal-application>
       <PageHeader lanes={[]} title="Apply for business credit"
         purpose="Send your company's application and its documents to the bank, then check its progress with your tracking code." />
       <Tabs tabs={[{ key: "apply", label: "Apply" }, { key: "check", label: "Check an application" }]}
         active={mode} onChange={(k) => setMode(k as Mode)} />
-      {mode === "apply" && (closed
-        ? <Card><RefusalNotice message={closed} /></Card>
-        : form ? <ApplyForm form={form} /> : <Card><p className="muted">Opening the application form…</p></Card>)}
-      {mode === "check" && <CheckApplication form={form} />}
+      {/* Both modes stay mounted, so a receipt (and the code shown once) survives a switch to the other tab. */}
+      <div hidden={mode !== "apply"}>
+        {closed
+          ? <Card>
+              <RefusalNotice message={closed} />
+              <div className="row mt-8"><Button kind="ghost" size="sm" onClick={() => setReadSeq((n) => n + 1)}>Try again</Button></div>
+            </Card>
+          : form ? <ApplyForm form={form} /> : <Card><p className="muted">Opening the application form…</p></Card>}
+      </div>
+      <div hidden={mode !== "check"} data-check-mode>
+        <CheckApplication form={form} />
+      </div>
     </div>
   );
 }
@@ -91,11 +101,15 @@ function ApplyForm({ form }: { form: PortalApplicationForm }) {
   // The code and the frozen body it was first sent with: a retry resends both; an edit drops them.
   const pending = useRef<{ code: string; body: Record<string, unknown> } | null>(null);
 
+  // Every edit moves the generation: work started before it (an encoding, a check-question read) is discarded.
+  const gen = useRef(0);
   const edit = (k: keyof Draft, v: string | boolean) => {
+    gen.current++;
     pending.current = null; setCaptcha(null); setAnswer(""); clearRefusal();
     setD((x) => ({ ...x, [k]: v }));
   };
   const pickFiles = (fs: File[]) => {
+    gen.current++;
     pending.current = null; setCaptcha(null); setAnswer(""); clearRefusal();
     if (fs.length > form.maxDocuments) {
       setFileError(`At most ${form.maxDocuments} documents can be sent with one application.`);
@@ -109,11 +123,6 @@ function ApplyForm({ form }: { form: PortalApplicationForm }) {
     setFileError(null);
     setFiles(fs);
   };
-
-  const ask = useCallback(async (code: string) => {
-    setAnswer("");
-    setCaptcha(await portalApplication.captcha(code));
-  }, []);
 
   const buildBody = async (code: string) => {
     const txt = (s: string) => (s.trim() ? s.trim() : undefined);
@@ -146,12 +155,18 @@ function ApplyForm({ form }: { form: PortalApplicationForm }) {
   const send = () => run(async () => {
     setRefusal(null);
     try {
+      const g = gen.current;
       if (!pending.current) {
         const code = drawTrackingCode();
-        pending.current = { code, body: await buildBody(code) };
+        const body = await buildBody(code);
+        if (g !== gen.current) return null;            // edited while encoding: nothing is frozen
+        pending.current = { code, body };
       }
       if (!captcha?.challengeId) {
-        await ask(pending.current.code);
+        const c = await portalApplication.captcha(pending.current.code);
+        if (g !== gen.current) return null;            // edited while asking: the question was for the old code
+        setAnswer("");
+        setCaptcha(c);
         return null;
       }
       const { code, body } = pending.current;
@@ -224,7 +239,7 @@ function ApplyForm({ form }: { form: PortalApplicationForm }) {
             <Select value={types[f.name] ?? ""} placeholder="Choose…" autoSingle={false}
               ariaLabel={`Document type of ${f.name}`}
               options={form.requiredDocuments.map((t) => ({ code: t, label: humanizeKey(t) }))}
-              onChange={(v) => { pending.current = null; setCaptcha(null); setTypes((t) => ({ ...t, [f.name]: v })); }} />
+              onChange={(v) => { gen.current++; pending.current = null; setCaptcha(null); setTypes((t) => ({ ...t, [f.name]: v })); }} />
           </Field>
         ))}
       </Card>

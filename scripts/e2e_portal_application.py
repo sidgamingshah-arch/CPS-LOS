@@ -428,6 +428,7 @@ def first_party_refusals(tok_on, when):
 # ================================================================== Part B
 
 def part_b(priv, fixture, before):
+    obligor_snap = {}
     def gw(method, path, b=None, headers=None):
         return http(priv.gw, method, path, b, headers)
 
@@ -552,6 +553,20 @@ def part_b(priv, fixture, before):
           if e.get("eventType") == "CHANNEL_INTAKE_ACCEPTED"]
     check("CHANNEL_INTAKE_ACCEPTED is SYSTEM under the portal's principal (never the forged X-Actor)",
           len(ev) == 1 and ev[0].get("actorType") == "SYSTEM" and ev[0].get("actor") == FIRST_PARTY, ev)
+
+    # A4 on a REAL first-party ref: even the portal's own principal, named directly on the service, reads the
+    # unknown-ref words — a first-party receipt is read only in-process by the page.
+    ext4 = row.get("externalRef")
+    st, r_fp = po("GET", f"/api/intake/{PORTAL}/{ext4}", actor=FIRST_PARTY)
+    st2, r_un = po("GET", f"/api/intake/{PORTAL}/PA-{'0' * 32}", actor=FIRST_PARTY)
+    check("A4: a real PORTAL receipt read as the portal's own principal is the unknown-ref 404 (the same words)",
+          st == 404 and st2 == 404 and CI.no_ts(r_fp) == CI.no_ts(r_un) and app4 not in json.dumps(r_fp),
+          f"{st} {r_fp} | {st2} {r_un}")
+    # The ONLINE client is refused by the policy's own admission before the first-party guard is reached, so this
+    # case shows only that a vendor principal reads nothing either (it does not single out the guard).
+    st, r_on = po("GET", f"/api/intake/{PORTAL}/{ext4}", actor=f"apiclient.{CI.ONLINE_ID}")
+    check("A4: the same real PORTAL ref read as a vendor's client is refused and shows nothing of the application",
+          st in (403, 404) and app4 not in json.dumps(r_on), f"{st} {r_on}")
 
     st, pz = po("GET", "/api/channel-intake/portal-posture", actor=REVIEWER)
     check("B15: on the private origination (builtin check question) the posture reads OPEN with no reason",
@@ -683,6 +698,8 @@ def part_b(priv, fixture, before):
     [t.join() for t in ts]
     oks = [r for r in out if r and r[0] == 200]
     caps = [r for r in out if r and r[0] == 409 and msg(r[1]).startswith("PORTAL_DOCUMENT_CAP: ")]
+    # On SQLite the single writer serialises this as well, so this case cannot by itself prove the KeyedLock; the
+    # lock's two-instance proof belongs to e2e_postgres_profile (handoff §7).
     check("eight parallel uploads stay within the cap: four accepted, four 409 PORTAL_DOCUMENT_CAP, five held",
           len(oks) == 4 and len(caps) == 4 and held(app14) == 5, f"{[r[0] if r else None for r in out]} held={held(app14)}")
     st, b = more(tok14, [doc("kyc_9.txt", "KYC_ID", CI.EICAR)])
@@ -704,6 +721,7 @@ def part_b(priv, fixture, before):
     o2a = obligor(f"Twin Dyes A {RUN} Ltd", reg2, pan2)
     o2b = obligor(f"Twin Dyes B {RUN} Ltd", reg2, pan2)
     snap = {o["reference"]: json.dumps(CI.cp_by_ref(o["reference"]), sort_keys=True) for o in (o1, o2a, o2b)}
+    obligor_snap.update(snap)
     st, v10 = submit(body(token(), f"Real Dyes {RUN} Ltd", registrationNo=reg1, pan=pan1))
     row10 = register_row((v10 or {}).get("applicationRef")) or {}
     w10 = " | ".join(row10.get("warnings") or [])
@@ -755,6 +773,8 @@ def part_b(priv, fixture, before):
 
     print("== B13. figures of record ==")
     check("the fixture deal's figures are byte-identical across Parts A and B", figures(fixture) == before)
+    check("the B10 obligors are byte-identical after B11's linking delivery and B12's adoption",
+          {r: json.dumps(CI.cp_by_ref(r), sort_keys=True) for r in obligor_snap} == obligor_snap)
     st, rk = call("GET", f"/risk/api/risk/{app4}", actor=RM)
     check("the portal application has no rating and no price (risk states none)",
           st in (200, 404) and (st == 404 or not ((rk or {}).get("rating") or (rk or {}).get("pricing"))),

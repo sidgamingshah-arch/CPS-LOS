@@ -423,8 +423,9 @@ public class ChannelIntakeService {
 
     /**
      * U3a Tier 2: the applicant sends a missing document later. The governed OCR language list is read BEFORE the
-     * transaction (U2C-6); the transaction's first statement is {@code KeyedLock(PORTAL_DOCS_LOCK, externalRef)}, so
-     * parallel sends are serialised and the cap holds. Accepted only while the application is still at INTAKE and
+     * transaction (U2C-6); the transaction's first statement takes {@code PORTAL_DOCS_LOCK/externalRef} and
+     * {@code DOC_TYPE_LOCK/applicationRef} together ({@code lockAll}), so parallel sends are serialised, the cap holds,
+     * and a bank person's type correction of the same row neither overwrites an append nor is overwritten by one. Accepted only while the application is still at INTAKE and
      * reads INFORMATION_REQUIRED; each declared type must be one still required; held plus new stay within
      * {@code maxDocuments}. Each document is stored through the intake's own E1 path and appended to the row with
      * {@code receivedLater: true}. Every refusal writes nothing.
@@ -476,10 +477,17 @@ public class ChannelIntakeService {
             throw new ApiException(HttpStatus.BAD_GATEWAY, "The documents could not be received just now; nothing"
                     + " was applied — send them again later");
         }
+        // The application ref is fixed once the row exists. It is read first, outside the write, so that the write can
+        // take BOTH keys as its first statement: this applicant's later-documents key and the bank's type-correction
+        // key on the application (correctDocumentType rewrites the same documents column under DOC_TYPE_LOCK).
+        String appRef = tx.execute(s -> intakes.findByChannelAndExternalRef(ChannelIntakePolicy.PORTAL, externalRef)
+                .map(ChannelIntake::getApplicationRef).orElse(null));
+        if (appRef == null) throw ApiException.notFound(NOT_FOUND);
         ChannelIntake saved = tx.execute(s -> {
-            keyedLock.lock(PORTAL_DOCS_LOCK, externalRef);          // first statement
+            keyedLock.lockAll(List.of(new com.helix.common.db.KeyedLock.Key(PORTAL_DOCS_LOCK, externalRef),
+                    new com.helix.common.db.KeyedLock.Key(DOC_TYPE_LOCK, appRef)));   // first statement
             ChannelIntake row = intakes.findByChannelAndExternalRef(ChannelIntakePolicy.PORTAL, externalRef).orElse(null);
-            if (row == null) throw ApiException.notFound(NOT_FOUND);
+            if (row == null || !appRef.equals(row.getApplicationRef())) throw ApiException.notFound(NOT_FOUND);
             LoanApplication app = applications.findByReference(row.getApplicationRef()).orElse(null);
             Map<String, Object> view = channelView(row, app, policy);
             if (app == null || !Enums.ApplicationStatus.INTAKE.name().equals(app.getStatus())
