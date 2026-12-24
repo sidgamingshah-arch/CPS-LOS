@@ -1,0 +1,752 @@
+package com.helix.common.dms.integrity;
+
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
+
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.time.LocalDateTime;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
+import java.time.format.ResolverStyle;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HexFormat;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.zip.CRC32;
+
+/**
+ * Tamper INDICATORS in a JPEG's or a PNG's own bytes (E1), beside {@link PdfForensics}. It walks the file's
+ * structure — JPEG markers and segments, PNG chunks and their CRCs — and reads the metadata the file carries (EXIF,
+ * XMP, the Photoshop resource block, the MPF index, PNG text / time / eXIf chunks):
+ * <ul>
+ *   <li><b>editor software</b>: an image-editing tool named as the software that last wrote the file (INFO);</li>
+ *   <li><b>dates</b>: a modification date far after, or before, the capture date (WARN);</li>
+ *   <li><b>data after the image end</b> that the file itself does not declare — an MPF index, an XMP container
+ *       directory, a motion-photo offset or padding account for it (WARN);</li>
+ *   <li><b>PNG structure</b>: a chunk whose stored CRC is not the CRC of its bytes, chunk-order anomalies (WARN);</li>
+ *   <li><b>declared vs detected type</b>: the declared type or extension names another format (INFO).</li>
+ * </ul>
+ *
+ * <p>Deterministic and byte-level: no model, no pixel decoding (no {@code ImageIO}), no new dependency. Every
+ * result is a non-blocking finding with its evidence for a person to look at — never a verdict. A structure the walk
+ * cannot follow is ONE INFO {@code IMG_STRUCTURE_UNREADABLE} (coverage INCOMPLETE) and nothing else from the walk:
+ * malformed is never clean, and never "tampered". It never throws.</p>
+ *
+ * <p>Privacy: GPS, artist, copyright, owner, serial, unique id, user comment, XP author / comment, the XMP creator /
+ * author position and the PNG author / comment / description are stated only as present ({@code gpsPresent},
+ * {@code personalFieldsPresent}); their values are never read into a finding or the summary. XMP is scanned as
+ * bounded text, never parsed as XML, so no entity or external resource is ever resolved.</p>
+ */
+public final class ImageForensics {
+
+    public enum Format { JPEG, PNG }
+
+    /** At most this many JPEG segments / PNG chunks are walked: a real image has tens; more is not followed. */
+    static final int MAX_SEGMENTS = 4096;
+    /** At most this many entries are read per TIFF directory (a real EXIF IFD has well under a hundred). */
+    static final int MAX_IFD_ENTRIES = 512;
+    /** An XMP packet is scanned up to this many characters (a real packet is a few kilobytes). */
+    static final int MAX_XMP_CHARS = 262_144;
+    /** A compressed PNG text is inflated up to this many bytes per chunk (a decompression bomb stops here). */
+    static final int MAX_INFLATE_PER_CHUNK = 65_536;
+    /** ...and this many bytes per file, across every compressed text chunk. */
+    static final int MAX_INFLATE_PER_FILE = 262_144;
+    /** Every string in evidence or summary is control-character-stripped and cut to this length. */
+    static final int MAX_STRING = 160;
+    /** Every list in evidence or summary is cut to this many items, with "…and N more". */
+    static final int MAX_LIST = 12;
+    /**
+     * The serialised {@code {coverage, summary}} stays under this many characters: the report's declared
+     * 2000-character {@code checks} column holds the malware, tamper, certificate and validity entries together, and
+     * neither migration line enforces the declared length, so the analyser enforces its own share.
+     */
+    static final int TAMPER_BUDGET = 1400;
+    /**
+     * A modification date earlier than the capture date by more than this is reported (JPEG): the same 60-second
+     * allowance {@link PdfForensics} gives its own before-creation rule ({@code modified.isBefore(created.minusSeconds(60))}).
+     */
+    static final Duration BEFORE_ALLOWANCE = Duration.ofSeconds(60);
+    /** Trailing bytes that are all 00 / FF and at most this long are padding, not data. */
+    static final int PADDING_MAX = 4096;
+
+    /** Image-editing tools rather than the device that captured the image. Lower case; matched as substrings. */
+    static final List<String> IMAGE_EDITORS = List.of("adobe photoshop", "photoshop", "gimp", "paint.net",
+            "pixelmator", "affinity photo", "photopea", "snapseed", "picsart", "lightroom", "canva", "fotor", "pixlr",
+            "luminar", "photoscape", "corel paintshop");
+
+    private static final byte[] PNG_SIGNATURE = {(byte) 0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n'};
+    private static final DateTimeFormatter EXIF_DATE =
+            DateTimeFormatter.ofPattern("uuuu:MM:dd HH:mm:ss").withResolverStyle(ResolverStyle.STRICT);
+    private static final ObjectMapper JSON = new ObjectMapper();
+
+    private ImageForensics() {
+    }
+
+    /** What the analysis saw — the same shape as {@link PdfForensics.Report}. */
+    public record Report(List<IntegrityFindingDraft> findings, Map<String, Object> summary, String coverage) {
+    }
+
+    /** The format by the bytes' magic only: JPEG {@code FF D8 FF}, PNG the full 8-byte signature; else null. */
+    public static Format detect(byte[] b) {
+        if (b == null) return null;
+        if (b.length >= 3 && (b[0] & 0xFF) == 0xFF && (b[1] & 0xFF) == 0xD8 && (b[2] & 0xFF) == 0xFF) return Format.JPEG;
+        if (b.length >= 8) {
+            for (int i = 0; i < 8; i++) if (b[i] != PNG_SIGNATURE[i]) return null;
+            return Format.PNG;
+        }
+        return null;
+    }
+
+    /** A structure the walk could not follow: where it stopped, and why. */
+    private static final class Unreadable extends RuntimeException {
+        final int at;
+
+        Unreadable(String reason, int at) {
+            super(reason, null, false, false);
+            this.at = at;
+        }
+    }
+
+    /** The facts a walk collected, common to both formats. */
+    private static final class Facts {
+        final Format format;
+        final int size;
+        Integer width;
+        Integer height;
+        int readTo;
+        int trailing;
+        String software;
+        String creatorTool;
+        String captureDate;
+        String modifyDate;
+        String dateSource;
+        boolean gps;
+        final Set<String> personal = new LinkedHashSet<>();
+        final List<String> notInspected = new ArrayList<>();
+        final List<String> historyAgents = new ArrayList<>();
+        final Map<String, Object> perFormat = new LinkedHashMap<>();
+        final List<IntegrityFindingDraft> findings = new ArrayList<>();
+        boolean photoshopResources;
+
+        Facts(Format format, int size) {
+            this.format = format;
+            this.size = size;
+        }
+    }
+
+    /** Analyse an image. Never throws; a non-image (by its bytes) is NOT_APPLICABLE. */
+    public static Report analyse(byte[] bytes, String filename, String contentType) {
+        Format format = detect(bytes);
+        if (format == null) return new Report(List.of(), new LinkedHashMap<>(), "NOT_APPLICABLE");
+        Facts f = new Facts(format, bytes.length);
+        List<IntegrityFindingDraft> out = new ArrayList<>();
+        String coverage;
+        try {
+            if (format == Format.JPEG) jpeg(bytes, f);
+            else png(bytes, f);
+            out.addAll(f.findings);
+            coverage = f.notInspected.isEmpty() ? "FULL" : "PARTIAL";
+        } catch (RuntimeException e) {
+            int at = e instanceof Unreadable u ? u.at : f.readTo;
+            Map<String, Object> ev = new LinkedHashMap<>();
+            ev.put("format", format.name());
+            ev.put("readToByte", at);
+            ev.put("sizeBytes", bytes.length);
+            ev.put("reason", clean(e instanceof Unreadable ? e.getMessage()
+                    : "the walk stopped (" + e.getClass().getSimpleName() + ")"));
+            out.clear();
+            out.add(IntegrityFindingDraft.of("CHECK", "IMG_STRUCTURE_UNREADABLE", "INFO",
+                    "The image's structure could not be read to its end; the tamper checks are incomplete", ev));
+            f.readTo = at;
+            coverage = "INCOMPLETE";
+        }
+        IntegrityFindingDraft mismatch = typeMismatch(format, filename, contentType);
+        if (mismatch != null) out.add(mismatch);
+        Map<String, Object> summary = summary(f, !"INCOMPLETE".equals(coverage));
+        fitBudget(coverage, summary, f.perFormat.keySet());
+        return new Report(out, summary, coverage);
+    }
+
+    // ------------------------------------------------------------------ JPEG
+
+    private static void jpeg(byte[] b, Facts f) {
+        int n = b.length;
+        int pos = 2;
+        int segments = 0;
+        Map<String, Object> segs = new LinkedHashMap<>();
+        segs.put("SOI", 1);
+        ImageMetadataReader.Tiff exif = null;
+        ImageMetadataReader.Xmp xmp = null;
+        List<long[]> mpf = null;
+        boolean sof = false;
+        boolean adobe = false;
+        int eoi;
+        while (true) {
+            f.readTo = pos;
+            if (pos >= n) throw new Unreadable("the file ends before the end-of-image marker", pos);
+            if ((b[pos] & 0xFF) != 0xFF) throw new Unreadable("a byte that is not a marker where a marker was expected", pos);
+            while (pos < n && (b[pos] & 0xFF) == 0xFF) pos++;
+            if (pos >= n) throw new Unreadable("the file ends inside a marker", pos);
+            int m = b[pos] & 0xFF;
+            pos++;
+            if (++segments > MAX_SEGMENTS) throw new Unreadable("more than " + MAX_SEGMENTS + " segments", pos);
+            String name = markerName(m);
+            if (m == 0xD9) {
+                count(segs, name);
+                eoi = pos;
+                break;
+            }
+            if ((m >= 0xD0 && m <= 0xD7) || m == 0x01) {
+                count(segs, name);
+                continue;
+            }
+            if (m == 0x00 || m == 0xD8) throw new Unreadable("an unexpected marker " + name, pos - 1);
+            if (pos + 2 > n) throw new Unreadable("the file ends inside a segment length", pos);
+            int len = ((b[pos] & 0xFF) << 8) | (b[pos + 1] & 0xFF);
+            if (len < 2 || pos + len > n) throw new Unreadable("a segment's length runs past the file (" + name + ")", pos);
+            count(segs, name);
+            int ds = pos + 2, de = pos + len;
+            if (m == 0xE1 && startsWith(b, ds, de, "Exif\0\0")) {
+                if (exif == null) exif = ImageMetadataReader.readTiff(b, ds + 6, de);
+            } else if (m == 0xE1 && startsWith(b, ds, de, "http://ns.adobe.com/xap/1.0/\0")) {
+                if (xmp == null) xmp = ImageMetadataReader.scanXmp(b, ds + 29, de - ds - 29);
+            } else if (m == 0xE2 && startsWith(b, ds, de, "MPF\0")) {
+                if (mpf == null) {
+                    mpf = ImageMetadataReader.readMpf(b, ds + 4, de);
+                    if (mpf == null) f.notInspected.add("MPF");
+                }
+            } else if (m == 0xED && startsWith(b, ds, de, "Photoshop 3.0\0")) {
+                f.photoshopResources = true;
+            } else if (m == 0xEE && startsWith(b, ds, de, "Adobe")) {
+                adobe = true;
+            } else if (isSof(m) && !sof && de - ds >= 6) {
+                sof = true;
+                f.height = ((b[ds + 1] & 0xFF) << 8) | (b[ds + 2] & 0xFF);
+                f.width = ((b[ds + 3] & 0xFF) << 8) | (b[ds + 4] & 0xFF);
+                f.perFormat.put("progressive", m == 0xC2 || m == 0xC6 || m == 0xCA || m == 0xCE);
+                f.perFormat.put("components", b[ds + 5] & 0xFF);
+            }
+            pos = de;
+            if (m == 0xDA) {
+                int i = pos;
+                boolean found = false;
+                while (i + 1 < n) {
+                    if ((b[i] & 0xFF) == 0xFF) {
+                        int nx = b[i + 1] & 0xFF;
+                        if (nx == 0x00 || (nx >= 0xD0 && nx <= 0xD7)) {
+                            i += 2;
+                            continue;
+                        }
+                        if (nx == 0xFF) {
+                            i++;
+                            continue;
+                        }
+                        found = true;
+                        break;
+                    }
+                    i++;
+                }
+                if (!found) throw new Unreadable("the scan data runs to the end of the file with no end-of-image marker", pos);
+                pos = i;
+            }
+        }
+        f.readTo = eoi;
+        f.trailing = n - eoi;
+
+        if (exif != null) {
+            f.software = exif.software;
+            f.gps = exif.gps;
+            f.personal.addAll(exif.personal);
+            if (exif.notInspected != null) f.notInspected.add("EXIF");
+        }
+        if (xmp != null) {
+            f.creatorTool = xmp.creatorTool;
+            f.historyAgents.addAll(xmp.historyAgents);
+            f.personal.addAll(xmp.personal);
+            if (xmp.notInspected != null) f.notInspected.add("XMP");
+        }
+        // dates: EXIF's pair first, XMP's when EXIF has none
+        if (exif != null && exif.dateTime != null && exif.dateTimeOriginal != null) {
+            f.captureDate = exif.dateTimeOriginal;
+            f.modifyDate = exif.dateTime;
+            f.dateSource = "EXIF";
+        } else if (xmp != null && xmp.createDate != null && xmp.modifyDate != null) {
+            f.captureDate = xmp.createDate;
+            f.modifyDate = xmp.modifyDate;
+            f.dateSource = "XMP";
+        } else if (exif != null) {
+            f.captureDate = exif.dateTimeOriginal;
+            f.modifyDate = exif.dateTime;
+        }
+        dates(f, false);
+        editor(f);
+
+        // data after the first image's end: accounted from the JPEG's own declarations, never from the name
+        String declaredBy = null;
+        if (f.trailing > 0) {
+            if (mpf != null && mpfCovers(b, mpf, eoi)) declaredBy = "MPF";
+            else if (xmp != null && xmp.containerDirectory && !xmp.containerLengths.isEmpty()
+                    && xmp.containerLengths.stream().mapToLong(Long::longValue).sum() == f.trailing) declaredBy = "XMP_CONTAINER";
+            else if (xmp != null && xmp.microVideoOffset != null && xmp.microVideoOffset == f.trailing) declaredBy = "MOTION_PHOTO";
+            else if (padding(b, eoi, true)) declaredBy = "PADDING";
+            if (declaredBy == null) f.findings.add(dataAfterEnd(b, eoi, f.trailing));
+        }
+        f.perFormat.put("segments", capMap(segs));
+        f.perFormat.put("exifPresent", exif != null);
+        f.perFormat.put("xmpPresent", xmp != null);
+        f.perFormat.put("photoshopResources", f.photoshopResources);
+        f.perFormat.put("adobeApp14", adobe);
+        f.perFormat.put("mpfImages", mpf == null ? 0 : mpf.size());
+        f.perFormat.put("trailerDeclaredBy", declaredBy);
+    }
+
+    private static boolean isSof(int m) {
+        return (m >= 0xC0 && m <= 0xC3) || (m >= 0xC5 && m <= 0xC7) || (m >= 0xC9 && m <= 0xCB) || (m >= 0xCD && m <= 0xCF);
+    }
+
+    /** The MPF index's other images cover the bytes after the first image's end exactly, each starting with SOI. */
+    private static boolean mpfCovers(byte[] b, List<long[]> images, int eoi) {
+        if (images.size() < 2) return false;
+        List<long[]> rest = new ArrayList<>(images.subList(1, images.size()));
+        rest.sort(Comparator.comparingLong(x -> x[0]));
+        long at = eoi;
+        for (long[] img : rest) {
+            if (img[0] != at || img[1] <= 0 || img[0] + 2 > b.length) return false;
+            if ((b[(int) img[0]] & 0xFF) != 0xFF || (b[(int) img[0] + 1] & 0xFF) != 0xD8) return false;
+            at += img[1];
+        }
+        return at == b.length;
+    }
+
+    private static String markerName(int m) {
+        if (m >= 0xE0 && m <= 0xEF) return "APP" + (m - 0xE0);
+        if (m >= 0xD0 && m <= 0xD7) return "RST";
+        if (isSof(m)) return "SOF" + (m - 0xC0);
+        return switch (m) {
+            case 0xD8 -> "SOI";
+            case 0xD9 -> "EOI";
+            case 0xDA -> "SOS";
+            case 0xDB -> "DQT";
+            case 0xC4 -> "DHT";
+            case 0xCC -> "DAC";
+            case 0xDD -> "DRI";
+            case 0xDC -> "DNL";
+            case 0xFE -> "COM";
+            case 0x01 -> "TEM";
+            default -> "0x" + Integer.toHexString(m).toUpperCase(Locale.ROOT);
+        };
+    }
+
+    // ------------------------------------------------------------------ PNG
+
+    private record Chunk(String type, int offset, int length, long storedCrc, long computedCrc) {
+    }
+
+    private static void png(byte[] b, Facts f) {
+        int n = b.length;
+        int pos = 8;
+        List<Chunk> chunks = new ArrayList<>();
+        while (true) {
+            f.readTo = pos;
+            if (pos + 8 > n) throw new Unreadable("the file ends before the IEND chunk", pos);
+            long len = ImageMetadataReader.u32(b, pos, false);
+            if (len > 0x7FFF_FFFFL) throw new Unreadable("a chunk length above 2^31-1", pos);
+            for (int i = 4; i < 8; i++) {
+                int c = b[pos + i] & 0xFF;
+                if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z'))) throw new Unreadable("a chunk type that is not four letters", pos + 4);
+            }
+            String type = new String(b, pos + 4, 4, StandardCharsets.US_ASCII);
+            if (pos + 12 + len > n) throw new Unreadable("a chunk's length runs past the file (" + type + ")", pos);
+            if (chunks.isEmpty() && (!"IHDR".equals(type) || len != 13)) throw new Unreadable("the first chunk is not a 13-byte IHDR", pos);
+            if (chunks.size() >= MAX_SEGMENTS) throw new Unreadable("more than " + MAX_SEGMENTS + " chunks", pos);
+            CRC32 crc = new CRC32();
+            crc.update(b, pos + 4, 4 + (int) len);
+            long stored = ImageMetadataReader.u32(b, pos + 8 + (int) len, false);
+            chunks.add(new Chunk(type, pos, (int) len, stored, crc.getValue()));
+            pos += 12 + (int) len;
+            if ("IEND".equals(type)) break;
+        }
+        f.readTo = pos;
+        f.trailing = n - pos;
+
+        Chunk ihdr = chunks.get(0);
+        int d = ihdr.offset() + 8;
+        f.width = (int) ImageMetadataReader.u32(b, d, false);
+        f.height = (int) ImageMetadataReader.u32(b, d + 4, false);
+        f.perFormat.put("colourType", b[d + 9] & 0xFF);
+        f.perFormat.put("bitDepth", b[d + 8] & 0xFF);
+
+        // CRCs
+        List<Map<String, Object>> bad = new ArrayList<>();
+        int badCount = 0;
+        for (int i = 0; i < chunks.size(); i++) {
+            Chunk c = chunks.get(i);
+            if (c.storedCrc() != c.computedCrc()) {
+                badCount++;
+                if (bad.size() < MAX_LIST) {
+                    Map<String, Object> e = new LinkedHashMap<>();
+                    e.put("chunk", c.type());
+                    e.put("index", i);
+                    e.put("offset", c.offset());
+                    e.put("storedCrc", String.format("%08x", c.storedCrc()));
+                    e.put("computedCrc", String.format("%08x", c.computedCrc()));
+                    bad.add(e);
+                }
+            }
+        }
+        if (badCount > 0) {
+            Map<String, Object> ev = new LinkedHashMap<>();
+            Map<String, Object> firstBad = bad.get(0);
+            ev.put("chunk", firstBad.get("chunk"));
+            ev.put("index", firstBad.get("index"));
+            ev.put("offset", firstBad.get("offset"));
+            ev.put("storedCrc", firstBad.get("storedCrc"));
+            ev.put("computedCrc", firstBad.get("computedCrc"));
+            ev.put("mismatches", badCount);
+            ev.put("chunks", bad);
+            f.findings.add(IntegrityFindingDraft.of("TAMPER", "IMG_CHUNK_CRC_MISMATCH", "WARN",
+                    "A PNG chunk's stored checksum is not the checksum of its bytes (" + firstBad.get("chunk")
+                            + "): the bytes were changed after the image was encoded", ev));
+        }
+
+        // chunk order
+        List<String> anomalies = new ArrayList<>();
+        int ihdrs = 0;
+        boolean seenIdat = false, idatClosed = false;
+        Set<String> critical = Set.of("IHDR", "PLTE", "IDAT", "IEND");
+        for (Chunk c : chunks) {
+            String t = c.type();
+            if ("IHDR".equals(t) && ++ihdrs == 2) anomalies.add("DUPLICATE_IHDR");
+            if ("IDAT".equals(t)) {
+                if (idatClosed && !anomalies.contains("IDAT_NOT_CONSECUTIVE")) anomalies.add("IDAT_NOT_CONSECUTIVE");
+                seenIdat = true;
+            } else if (seenIdat) {
+                idatClosed = true;
+            }
+            if ("PLTE".equals(t) && seenIdat && !anomalies.contains("PLTE_AFTER_IDAT")) anomalies.add("PLTE_AFTER_IDAT");
+            if (Character.isUpperCase(t.charAt(0)) && !critical.contains(t)) {
+                String a = "UNKNOWN_CRITICAL_CHUNK:" + t;
+                if (!anomalies.contains(a)) anomalies.add(a);
+            }
+        }
+        if (!anomalies.isEmpty()) {
+            Map<String, Object> ev = new LinkedHashMap<>();
+            ev.put("anomalies", capList(anomalies));
+            List<String> order = new ArrayList<>();
+            for (int i = 0; i < Math.min(24, chunks.size()); i++) order.add(chunks.get(i).type());
+            ev.put("chunkOrder", order);
+            f.findings.add(IntegrityFindingDraft.of("TAMPER", "IMG_STRUCTURE_ANOMALY", "WARN",
+                    "The PNG's chunks are not in the order an encoder writes them (" + String.join(", ", capList(anomalies).stream().map(String::valueOf).toList())
+                            + ")", ev));
+        }
+
+        // text, time and eXIf
+        int[] budget = {MAX_INFLATE_PER_FILE};
+        boolean truncated = false;
+        List<String> keywords = new ArrayList<>();
+        ImageMetadataReader.Xmp xmp = null;
+        ImageMetadataReader.Tiff exif = null;
+        String time = null;
+        for (Chunk c : chunks) {
+            int cd = c.offset() + 8;
+            switch (c.type()) {
+                case "tEXt", "zTXt", "iTXt" -> {
+                    ImageMetadataReader.PngText t = ImageMetadataReader.readText(c.type(), b, cd, c.length(), budget);
+                    if (t.truncated()) truncated = true;
+                    if (t.unreadable()) {
+                        if (!f.notInspected.contains(c.type())) f.notInspected.add(c.type());
+                        continue;
+                    }
+                    String k = t.keyword();
+                    if (k == null) continue;
+                    if (ImageMetadataReader.PERSONAL_PNG_KEYWORDS.contains(k.toLowerCase(Locale.ROOT))) {
+                        f.personal.add(k);
+                    } else {
+                        if (!keywords.contains(k)) keywords.add(k);
+                        if ("software".equalsIgnoreCase(k) && f.software == null) f.software = t.text();
+                        if (t.raw() != null && xmp == null) xmp = ImageMetadataReader.scanXmp(t.raw(), 0, t.raw().length);
+                    }
+                }
+                case "tIME" -> {
+                    if (c.length() == 7 && time == null) {
+                        int y = ((b[cd] & 0xFF) << 8) | (b[cd + 1] & 0xFF);
+                        time = String.format("%04d-%02d-%02dT%02d:%02d:%02dZ", y, b[cd + 2] & 0xFF, b[cd + 3] & 0xFF,
+                                b[cd + 4] & 0xFF, b[cd + 5] & 0xFF, b[cd + 6] & 0xFF);
+                    }
+                }
+                case "eXIf" -> {
+                    if (exif == null) exif = ImageMetadataReader.readTiff(b, cd, cd + c.length());
+                }
+                default -> { }
+            }
+        }
+        if (truncated) {
+            f.notInspected.add("TEXT_CHUNK");
+            f.perFormat.put("textChunkTruncated", true);
+        }
+        if (exif != null) {
+            if (f.software == null) f.software = exif.software;
+            f.gps = exif.gps;
+            f.personal.addAll(exif.personal);
+            if (exif.notInspected != null) f.notInspected.add("EXIF");
+        }
+        if (xmp != null) {
+            f.creatorTool = xmp.creatorTool;
+            f.historyAgents.addAll(xmp.historyAgents);
+            f.personal.addAll(xmp.personal);
+            if (xmp.notInspected != null) f.notInspected.add("XMP");
+        }
+        String capture = exif == null ? null : exif.dateTimeOriginal;
+        if (capture != null && time != null) {
+            f.captureDate = capture;
+            f.modifyDate = time;
+            f.dateSource = "EXIF_TIME";
+        } else if (xmp != null && xmp.createDate != null && xmp.modifyDate != null) {
+            f.captureDate = xmp.createDate;
+            f.modifyDate = xmp.modifyDate;
+            f.dateSource = "XMP";
+        } else {
+            f.captureDate = capture;
+            f.modifyDate = time;
+        }
+        dates(f, true);
+        editor(f);
+
+        String declaredBy = null;
+        if (f.trailing > 0) {
+            if (padding(b, pos, false)) declaredBy = "PADDING";
+            else f.findings.add(dataAfterEnd(b, pos, f.trailing));
+        }
+        Map<String, Object> counts = new LinkedHashMap<>();
+        for (Chunk c : chunks) count(counts, c.type());
+        f.perFormat.put("chunks", capMap(counts));
+        f.perFormat.put("textKeywords", capList(keywords));
+        if (declaredBy != null) f.perFormat.put("trailerDeclaredBy", declaredBy);
+    }
+
+    // ------------------------------------------------------------------ shared rules
+
+    /**
+     * The date rules. JPEG (both dates are local times of the same unknown zone): later than capture by more than
+     * {@link PdfForensics#MODIFIED_TOLERANCE}, or earlier by more than {@link #BEFORE_ALLOWANCE}. PNG ({@code tIME} is
+     * UTC, the capture is local; the clocks differ by up to 14 hours of zone): the tolerance both ways.
+     */
+    private static void dates(Facts f, boolean png) {
+        if (f.dateSource == null) return;
+        LocalDateTime capture = parseDate(f.captureDate);
+        LocalDateTime modify = parseDate(f.modifyDate);
+        if (capture == null || modify == null) return;
+        Duration diff = Duration.between(capture, modify);
+        double hours = Math.round(diff.toSeconds() / 360.0) / 10.0;
+        Duration before = png ? PdfForensics.MODIFIED_TOLERANCE : BEFORE_ALLOWANCE;
+        if (diff.compareTo(PdfForensics.MODIFIED_TOLERANCE) > 0) {
+            Map<String, Object> ev = new LinkedHashMap<>();
+            ev.put("captureDate", f.captureDate);
+            ev.put("modifyDate", f.modifyDate);
+            ev.put("differenceHours", hours);
+            ev.put("toleranceHours", PdfForensics.MODIFIED_TOLERANCE.toHours());
+            ev.put("source", f.dateSource);
+            long days = diff.toDays();
+            f.findings.add(IntegrityFindingDraft.of("TAMPER", "IMG_MODIFIED_AFTER_CAPTURE", "WARN",
+                    "The image was modified " + (days >= 1 ? days + " day(s)" : "more than a day") + " after it was captured",
+                    ev));
+        } else if (modify.isBefore(capture.minus(before))) {
+            Map<String, Object> ev = new LinkedHashMap<>();
+            ev.put("captureDate", f.captureDate);
+            ev.put("modifyDate", f.modifyDate);
+            ev.put("differenceHours", hours);
+            if (png) ev.put("toleranceHours", before.toHours());
+            else ev.put("allowanceSeconds", before.toSeconds());
+            ev.put("source", f.dateSource);
+            f.findings.add(IntegrityFindingDraft.of("TAMPER", "IMG_MODIFIED_BEFORE_CAPTURE", "WARN",
+                    "The image's modification date is earlier than its capture date — one of them was set by hand or by a tool",
+                    ev));
+        }
+    }
+
+    /** An EXIF date ({@code yyyy:MM:dd HH:mm:ss}) or an ISO-8601 one (XMP, PNG tIME); null when it is neither. */
+    static LocalDateTime parseDate(String s) {
+        if (s == null || s.isBlank()) return null;
+        String t = s.trim();
+        try {
+            return LocalDateTime.parse(t, EXIF_DATE);
+        } catch (DateTimeParseException ignored) {
+            // not the EXIF form
+        }
+        try {
+            return OffsetDateTime.parse(t).withOffsetSameInstant(ZoneOffset.UTC).toLocalDateTime();
+        } catch (DateTimeParseException ignored) {
+            // no offset
+        }
+        try {
+            return LocalDateTime.parse(t);
+        } catch (DateTimeParseException ignored) {
+            return null;
+        }
+    }
+
+    /** The editor rule: the software / creator tool / a history agent names a listed tool, or a Photoshop block. */
+    private static void editor(Facts f) {
+        List<String> said = new ArrayList<>();
+        if (f.software != null) said.add(f.software.toLowerCase(Locale.ROOT));
+        if (f.creatorTool != null) said.add(f.creatorTool.toLowerCase(Locale.ROOT));
+        for (String a : f.historyAgents) if (a != null) said.add(a.toLowerCase(Locale.ROOT));
+        String matched = null;
+        for (String e : IMAGE_EDITORS) {
+            if (said.stream().anyMatch(s -> s.contains(e))) {
+                matched = e;
+                break;
+            }
+        }
+        if (matched == null && f.photoshopResources) matched = "photoshop";
+        if (matched == null) return;
+        Map<String, Object> ev = new LinkedHashMap<>();
+        ev.put("software", f.software);
+        ev.put("creatorTool", f.creatorTool);
+        ev.put("historyAgents", capList(f.historyAgents));
+        ev.put("photoshopResources", f.photoshopResources);
+        f.findings.add(IntegrityFindingDraft.of("TAMPER", "IMG_EDITOR_SOFTWARE", "INFO",
+                "The image was last written by an image editing tool (" + matched + "), not by the device that captured it",
+                ev));
+    }
+
+    /** Trailing bytes that are all 00 (or, for a JPEG, all FF) and at most {@link #PADDING_MAX} long. */
+    private static boolean padding(byte[] b, int from, boolean allowFf) {
+        int len = b.length - from;
+        if (len <= 0 || len > PADDING_MAX) return false;
+        int v = b[from] & 0xFF;
+        if (v != 0x00 && !(allowFf && v == 0xFF)) return false;
+        for (int i = from; i < b.length; i++) if ((b[i] & 0xFF) != v) return false;
+        return true;
+    }
+
+    /** Data after the end: the length and the first 8 bytes as hex — never the trailing content itself. */
+    private static IntegrityFindingDraft dataAfterEnd(byte[] b, int from, int trailing) {
+        Map<String, Object> ev = new LinkedHashMap<>();
+        ev.put("trailingBytes", trailing);
+        ev.put("startsWithHex", HexFormat.of().formatHex(b, from, Math.min(b.length, from + 8)));
+        ev.put("startsWithSoi", trailing >= 2 && (b[from] & 0xFF) == 0xFF && (b[from + 1] & 0xFF) == 0xD8);
+        ev.put("declaredBy", null);
+        return IntegrityFindingDraft.of("TAMPER", "IMG_DATA_AFTER_END", "WARN",
+                "There are " + trailing + " bytes after the image's end that the file does not declare", ev);
+    }
+
+    /** The declared content type or extension names a different format from the bytes. A generic one does not. */
+    static IntegrityFindingDraft typeMismatch(Format detected, String filename, String contentType) {
+        String ct = contentType == null ? "" : contentType.toLowerCase(Locale.ROOT).split(";", 2)[0].trim();
+        String name = filename == null ? "" : filename.toLowerCase(Locale.ROOT).trim();
+        int dot = name.lastIndexOf('.');
+        String ext = dot < 0 ? "" : name.substring(dot + 1);
+        boolean mismatch;
+        if (detected == Format.JPEG) {
+            mismatch = ct.equals("image/png") || ct.equals("application/pdf") || ext.equals("png") || ext.equals("pdf");
+        } else {
+            mismatch = ct.equals("image/jpeg") || ct.equals("image/jpg") || ct.equals("image/pjpeg") || ct.equals("application/pdf")
+                    || ext.equals("jpg") || ext.equals("jpeg") || ext.equals("jpe") || ext.equals("pdf");
+        }
+        if (!mismatch) return null;
+        Map<String, Object> ev = new LinkedHashMap<>();
+        ev.put("detected", detected.name());
+        ev.put("declaredContentType", contentType == null ? null : clean(contentType));
+        ev.put("extension", ext.isEmpty() ? null : clean(ext));
+        return IntegrityFindingDraft.of("CHECK", "IMG_TYPE_MISMATCH", "INFO",
+                "The file is declared as another format, but its bytes are a " + detected.name()
+                        + " image; it was checked as what its bytes are", ev);
+    }
+
+    // ------------------------------------------------------------------ summary and caps
+
+    private static Map<String, Object> summary(Facts f, boolean walked) {
+        Map<String, Object> s = new LinkedHashMap<>();
+        s.put("format", f.format.name());
+        s.put("sizeBytes", f.size);
+        if (f.width != null) s.put("width", f.width);
+        if (f.height != null) s.put("height", f.height);
+        s.put("readToByte", f.readTo);
+        if (walked) s.put("trailingBytes", f.trailing);
+        if (f.software != null) s.put("software", f.software);
+        if (f.creatorTool != null) s.put("creatorTool", f.creatorTool);
+        if (f.captureDate != null) s.put("captureDate", f.captureDate);
+        if (f.modifyDate != null) s.put("modifyDate", f.modifyDate);
+        s.put("gpsPresent", f.gps);
+        s.put("personalFieldsPresent", capList(new ArrayList<>(f.personal)));
+        if (!f.notInspected.isEmpty()) s.put("notInspected", capList(f.notInspected));
+        if (walked) s.putAll(f.perFormat);
+        return s;
+    }
+
+    /** Drop the per-format keys, last first, until {@code {coverage, summary}} fits {@link #TAMPER_BUDGET}. */
+    private static void fitBudget(String coverage, Map<String, Object> summary, Set<String> perFormat) {
+        List<String> droppable = new ArrayList<>(perFormat);
+        // then the optional common keys, least useful first
+        droppable.addAll(0, List.of("modifyDate", "captureDate", "creatorTool", "software", "notInspected", "personalFieldsPresent"));
+        boolean truncated = false;
+        while (size(coverage, summary, truncated) >= TAMPER_BUDGET && !droppable.isEmpty()) {
+            String k = droppable.remove(droppable.size() - 1);
+            if (summary.remove(k) != null) truncated = true;
+        }
+        if (truncated) summary.put("summaryTruncated", true);
+    }
+
+    private static int size(String coverage, Map<String, Object> summary, boolean truncated) {
+        Map<String, Object> t = new LinkedHashMap<>();
+        t.put("coverage", coverage);
+        t.put("summary", summary);
+        try {
+            return JSON.writeValueAsString(t).length() + (truncated ? 0 : 25);
+        } catch (JsonProcessingException e) {
+            return Integer.MAX_VALUE;
+        }
+    }
+
+    /** Strip control characters and cut to {@link #MAX_STRING}. */
+    static String clean(String s) {
+        if (s == null) return null;
+        StringBuilder out = new StringBuilder(Math.min(s.length(), MAX_STRING));
+        for (int i = 0; i < s.length() && out.length() < MAX_STRING; i++) {
+            char c = s.charAt(i);
+            if (c < 0x20 || (c >= 0x7F && c <= 0x9F)) continue;
+            out.append(c);
+        }
+        return out.toString().trim();
+    }
+
+    static List<Object> capList(List<?> in) {
+        List<Object> out = new ArrayList<>();
+        for (int i = 0; i < in.size() && i < MAX_LIST; i++) {
+            Object v = in.get(i);
+            out.add(v instanceof String s ? clean(s) : v);
+        }
+        if (in.size() > MAX_LIST) out.add("…and " + (in.size() - MAX_LIST) + " more");
+        return out;
+    }
+
+    private static Map<String, Object> capMap(Map<String, Object> in) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        int i = 0;
+        for (Map.Entry<String, Object> e : in.entrySet()) {
+            if (i++ >= MAX_LIST) break;
+            out.put(clean(e.getKey()), e.getValue());
+        }
+        if (in.size() > MAX_LIST) out.put("…", "and " + (in.size() - MAX_LIST) + " more");
+        return out;
+    }
+
+    private static void count(Map<String, Object> m, String k) {
+        m.merge(k, 1, (a, b) -> (Integer) a + (Integer) b);
+    }
+
+    private static boolean startsWith(byte[] b, int from, int to, String prefix) {
+        if (to - from < prefix.length()) return false;
+        for (int i = 0; i < prefix.length(); i++) if ((b[from + i] & 0xFF) != prefix.charAt(i)) return false;
+        return true;
+    }
+}

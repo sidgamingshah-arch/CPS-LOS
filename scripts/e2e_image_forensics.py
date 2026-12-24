@@ -1,0 +1,784 @@
+#!/usr/bin/env python3
+"""
+U5 lane f — JPEG / PNG tamper indicators in the E1 document integrity checks (helix-common ImageForensics).
+
+SELF-CONTAINED: a private stack (config, counterparty, origination) on OS-assigned ports over its own temp
+HELIX_DATA_DIR, every *_SERVICE_URL pinned (the Theme C `Stack` harness), with the built-in malware check. Every image
+here is SYNTHETIC: built in pure Python (struct + zlib) — no photograph, no fixture file, no dependency. The analyser
+is deterministic and byte-level (no model, no pixel decoding); every image finding is ADVISORY and non-blocking.
+
+What is asserted:
+  A. Clean JPEG and PNG: NO_FINDINGS, no IMG_ code, checks.tamper {coverage FULL, summary}; served and intact.
+  B. Editor software (EXIF Software, PNG tEXt Software): IMG_EDITOR_SOFTWARE INFO, NOTED, NOTES_ONLY, served; a
+     camera's firmware string raises nothing.
+  C. Dates: modified 3 days after capture is WARN (OPEN, FINDINGS_OPEN, still served); 2 hours after is nothing;
+     2 minutes before is WARN, 30 seconds before is nothing (the 60-second allowance); PNG tIME 3 days after its
+     eXIf capture is WARN, 10 hours before is nothing (zone tolerance); a zero date is in the summary, no finding.
+  D. Data after the image end: 2048 undeclared bytes are WARN, non-blocking, never quarantined, the trailing text
+     never quoted, served and intact; an MPF index, an XMP container directory and 512 zero bytes account for theirs;
+     a PNG with bytes after IEND is WARN.
+  E. PNG structure: a CRC mismatch, IDAT not consecutive, an unknown critical chunk are WARN; an unknown ancillary
+     chunk is nothing; a zTXt decompression bomb answers quickly, PARTIAL, textChunkTruncated.
+  F. Malformed is never clean and never tampered: one INFO IMG_STRUCTURE_UNREADABLE, coverage INCOMPLETE, NOTES_ONLY.
+     A non-signature (the portal fixture's shape) stays NOT_APPLICABLE.
+  G. Declared vs detected: a JPEG named .pdf is analysed as an image (no PDF_ code) with IMG_TYPE_MISMATCH INFO.
+  H. Privacy and entities: GPS, artist, serial, author never leave the file; an XMP DOCTYPE entity is never fetched.
+  I. Disposition reuses E1 unchanged: X-Actor, the uploader, a SYSTEM principal, a short reason; ACCEPT; REJECT.
+  J. The analyser runs from helix-common: the same codes on counterparty-service's own DMS.
+  K. The PDF and text paths are unchanged.
+  L. Nothing of record moved; shape: tamper < 1400, the whole checks map < 2000, every evidence < 4000.
+
+Run:  python3 scripts/e2e_image_forensics.py            (needs: mvn -DskipTests clean package)
+      python3 scripts/e2e_image_forensics.py --selftest (offline: the builders' own invariants)
+"""
+import base64
+import hashlib
+import json
+import os
+import struct
+import sys
+import time
+import uuid
+import zlib
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import _ai_safety_harness as H  # noqa: E402
+
+R = H.Results()
+check = R.check
+
+# ---------------------------------------------------------------- JPEG builders (SYNTHETIC)
+
+SOI, EOI = b"\xff\xd8", b"\xff\xd9"
+
+
+def seg(marker, data):
+    return b"\xff" + bytes([marker]) + struct.pack(">H", len(data) + 2) + data
+
+
+APP0 = seg(0xE0, b"JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00")
+# Camera-like (non-standard) quantisation: every entry 2.
+DQT_CAMERA = seg(0xDB, b"\x00" + bytes([2] * 64))
+# One Huffman code per table (a single 1-bit code "0"): DC category 0 and AC end-of-block. One all-zero 8x8 block
+# is then DC "0" + EOB "0", padded with 1-bits: the single entropy byte 0x3F.
+DHT = seg(0xC4, b"\x00" + bytes([1] + [0] * 15) + b"\x00") + seg(0xC4, b"\x10" + bytes([1] + [0] * 15) + b"\x00")
+SOS = seg(0xDA, b"\x01\x01\x00\x00\x3f\x00")
+ENTROPY = b"\x3f"
+
+
+def sof0(w=8, h=8):
+    return seg(0xC0, struct.pack(">BHHB", 8, h, w, 1) + b"\x01\x11\x00")
+
+
+def jpeg(app_segments=(), w=8, h=8, tail=b"", dqt=DQT_CAMERA):
+    """A baseline JPEG; `app_segments` go after APP0, `tail` after EOI."""
+    blocks = (w // 8) * (h // 8)
+    data = b"".join([SOI, APP0, *app_segments, dqt, sof0(w, h), DHT, SOS])
+    # each extra all-zero block: DC diff 0 ("0") + EOB ("0") = 2 bits; pack and pad with 1s
+    bits = "00" * blocks
+    bits += "1" * ((8 - len(bits) % 8) % 8)
+    ent = bytes(int(bits[i:i + 8], 2) for i in range(0, len(bits), 8))
+    ent = ent.replace(b"\xff", b"\xff\x00")
+    return data + ent + EOI + tail
+
+
+# ---- TIFF / EXIF
+
+def asc(tag, s):
+    b = (s.encode("latin-1") if isinstance(s, str) else s) + b"\x00"
+    return (tag, 2, len(b), b)
+
+
+def short(tag, v):
+    return (tag, 3, 1, struct.pack(">H", v) + b"\x00\x00")
+
+
+def long_(tag, v):
+    return (tag, 4, 1, struct.pack(">I", v))
+
+
+def rationals(tag, pairs):
+    return (tag, 5, len(pairs), b"".join(struct.pack(">II", a, b) for a, b in pairs))
+
+
+def _ifd(entries, start, nxt):
+    entries = sorted(entries, key=lambda e: e[0])
+    body = struct.pack(">H", len(entries))
+    extra = b""
+    data_at = start + 2 + 12 * len(entries) + 4
+    for tag, typ, count, payload in entries:
+        if len(payload) <= 4:
+            body += struct.pack(">HHI", tag, typ, count) + payload.ljust(4, b"\x00")
+        else:
+            body += struct.pack(">HHII", tag, typ, count, data_at + len(extra))
+            extra += payload + (b"\x00" if len(payload) % 2 else b"")
+    return body + struct.pack(">I", nxt) + extra
+
+
+def _ifd_size(entries):
+    return len(_ifd(entries, 0, 0))
+
+
+def tiff(ifd0=(), exif=(), gps=(), ifd1=(), thumb=b""):
+    """A big-endian TIFF: IFD0 (+ an Exif IFD, a GPS IFD) and an optional IFD1 with a JPEG thumbnail."""
+    ifd0 = list(ifd0)
+    exif, gps, ifd1 = list(exif), list(gps), list(ifd1)
+    if exif:
+        ifd0.append(long_(0x8769, 0))
+    if gps:
+        ifd0.append(long_(0x8825, 0))
+    at0 = 8
+    size0 = _ifd_size(ifd0)
+    at_exif = at0 + size0
+    at_gps = at_exif + (_ifd_size(exif) if exif else 0)
+    at1 = at_gps + (_ifd_size(gps) if gps else 0)
+    ifd1_full = list(ifd1)
+    if thumb:
+        ifd1_full += [short(0x0103, 6), long_(0x0201, 0), long_(0x0202, len(thumb))]
+    size1 = _ifd_size(ifd1_full) if ifd1_full else 0
+    at_thumb = at1 + size1
+    if thumb:
+        ifd1_full = [e for e in ifd1_full if e[0] != 0x0201] + [long_(0x0201, at_thumb)]
+    ifd0 = [e for e in ifd0 if e[0] not in (0x8769, 0x8825)]
+    if exif:
+        ifd0.append(long_(0x8769, at_exif))
+    if gps:
+        ifd0.append(long_(0x8825, at_gps))
+    out = b"MM\x00\x2a" + struct.pack(">I", at0)
+    out += _ifd(ifd0, at0, at1 if ifd1_full else 0)
+    if exif:
+        out += _ifd(exif, at_exif, 0)
+    if gps:
+        out += _ifd(gps, at_gps, 0)
+    if ifd1_full:
+        out += _ifd(ifd1_full, at1, 0)
+    out += thumb
+    return out
+
+
+def exif_app1(**kw):
+    return seg(0xE1, b"Exif\x00\x00" + tiff(**kw))
+
+
+def xmp_app1(xml):
+    return seg(0xE1, b"http://ns.adobe.com/xap/1.0/\x00" + xml.encode())
+
+
+def xmp_packet(inner, ns=""):
+    return ('<?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?><x:xmpmeta xmlns:x="adobe:ns:meta/">'
+            '<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" '
+            f'{ns}>{inner}</rdf:Description></rdf:RDF></x:xmpmeta><?xpacket end="w"?>')
+
+
+def camera_exif(software="Ver.1.00", dt_="2025:03:01 10:00:00", dto="2025:03:01 10:00:00", **extra):
+    ifd0 = [asc(0x010F, "ExampleCam"), asc(0x0110, "Model X1")]
+    if software is not None:
+        ifd0.append(asc(0x0131, software))
+    if dt_ is not None:
+        ifd0.append(asc(0x0132, dt_))
+    ifd0 += extra.pop("ifd0_extra", [])
+    exif = [asc(0x9003, dto)] if dto is not None else []
+    exif += extra.pop("exif_extra", [])
+    return exif_app1(ifd0=ifd0, exif=exif, **extra)
+
+
+def mpf_jpeg():
+    """A JPEG with an APP2 MPF index whose second entry is a second JPEG appended after the first EOI."""
+    second = jpeg()
+
+    def build(second_off):
+        hdr = b"MM\x00\x2a" + struct.pack(">I", 8)
+        entries = [(0xB000, 7, 4, b"0100"), (0xB001, 4, 1, struct.pack(">I", 2)), (0xB002, 7, 32, b"\x00" * 32)]
+        ifd_at = 8
+        ifd_len = len(_ifd(entries, ifd_at, 0))
+        values_at = ifd_at + 2 + 12 * 3 + 4
+        mp_entries = struct.pack(">IIIHH", 0x030000, 0, 0, 0, 0) + struct.pack(">IIIHH", 0, len(second), second_off, 0, 0)
+        entries[2] = (0xB002, 7, 32, mp_entries)
+        tiff_ = hdr + _ifd(entries, ifd_at, 0)
+        assert len(tiff_) == 8 + ifd_len and values_at  # same layout
+        return seg(0xE2, b"MPF\x00" + tiff_)
+
+    first = jpeg([build(0)])
+    mm_pos = 2 + len(APP0) + 4 + 4
+    first = jpeg([build(len(first) - mm_pos)])
+    # patch the first entry's size
+    return first + second, len(first), mm_pos
+
+
+TRAILER = (b"TRAILER-MARKER-SENTENCE appended after the end of the image. " * 40)[:2048]
+
+# ---------------------------------------------------------------- PNG builders (SYNTHETIC)
+
+PNG_SIG = b"\x89PNG\r\n\x1a\n"
+
+
+def chunk(t, d):
+    return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xFFFFFFFF)
+
+
+IHDR = chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 6, 0, 0, 0))
+IDAT_DATA = zlib.compress(b"\x00" + b"\x10\x20\x30\xff")
+IDAT = chunk(b"IDAT", IDAT_DATA)
+IEND = chunk(b"IEND", b"")
+
+
+def png(before=(), after=(), idat=None, tail=b""):
+    return PNG_SIG + IHDR + b"".join(before) + (idat if idat is not None else IDAT) + b"".join(after) + IEND + tail
+
+
+def text(k, v):
+    return chunk(b"tEXt", k.encode("latin-1") + b"\x00" + v.encode("latin-1"))
+
+
+def time_chunk(y, mo, d, h, mi, s):
+    return chunk(b"tIME", struct.pack(">HBBBBB", y, mo, d, h, mi, s))
+
+
+def exif_chunk(dto):
+    return chunk(b"eXIf", tiff(ifd0=[asc(0x010F, "ExampleCam")], exif=[asc(0x9003, dto)]))
+
+
+# The literal 69-byte "1x1 PNG" of e2e_scanned_ocr.py:64 (copied, not imported): IDAT declares 13 bytes, the file
+# ends one byte short, so the chunk walk breaks — malformed, not tampered.
+SCANNED_OCR_PNG = (b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15\xc4\x89"
+                   b"\x00\x00\x00\rIDATx\x9cc\xf8\xff\xff?\x00\x05\xfe\x02\xfe\xa7V\xbd\xfa\x00\x00\x00\x00IEND\xaeB`\x82")
+
+
+# ---------------------------------------------------------------- PDF builders (copied from e2e_document_integrity)
+
+def _obj(num, body):
+    return f"{num} 0 obj\n".encode() + body + b"\nendobj\n"
+
+
+def _stream(dict_extra, data):
+    return f"<< {dict_extra} /Length {len(data)} >>\nstream\n".encode() + data + b"\nendstream"
+
+
+def pdf(objs, root=1, info=None, header=b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n"):
+    out = bytearray(header)
+    offs = {}
+    for num, body in objs:
+        offs[num] = len(out)
+        out += _obj(num, body)
+    xref = len(out)
+    size = max(offs) + 1
+    out += f"xref\n0 {size}\n".encode() + b"0000000000 65535 f \n"
+    for i in range(1, size):
+        out += (f"{offs[i]:010d} 00000 n \n" if i in offs else "0000000000 65535 f \n").encode()
+    tr = f"trailer\n<< /Size {size} /Root {root} 0 R" + (f" /Info {info} 0 R" if info else "") + " >>\n"
+    out += tr.encode() + f"startxref\n{xref}\n%%EOF\n".encode()
+    return bytes(out)
+
+
+def page_objs(content):
+    return [
+        (1, b"<< /Type /Catalog /Pages 2 0 R >>"),
+        (2, b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+        (3, b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>"),
+        (4, _stream("", content)),
+        (5, b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"),
+    ]
+
+
+def text_op(s, y=720):
+    return f"BT /F1 12 Tf 72 {y} Td ({s}) Tj ET\n".encode()
+
+
+def clean_pdf():
+    objs = page_objs(text_op("Audited statement FY2025: revenue from operations INR 512 crore."))
+    objs.append((6, b"<< /Producer (Microsoft Word) /Creator (Microsoft Word) /CreationDate (D:20250401100000Z) /ModDate (D:20250401100500Z) >>"))
+    return pdf(objs, info=6)
+
+
+def whiteout_pdf():
+    content = (text_op("Debt service coverage ratio: 0.8x", 700)
+               + b"1 1 1 rg 70 695 260 20 re f 0 0 0 rg\n" + text_op("Debt service coverage ratio: 1.8x", 700))
+    objs = page_objs(content)
+    objs.append((6, b"<< /Producer (Microsoft Word) /CreationDate (D:20250401100000Z) /ModDate (D:20250401100000Z) >>"))
+    return pdf(objs, info=6)
+
+
+# ---------------------------------------------------------------- fixtures
+
+def fixtures(canary_base="http://127.0.0.1:9"):
+    f = {}
+    f["clean_jpeg"] = jpeg([camera_exif()])
+    f["clean_png"] = png()
+    f["editor_jpeg"] = jpeg([camera_exif(software="Adobe Photoshop 25.0 (Windows)")])
+    f["editor_png"] = png(before=[text("Software", "GIMP 2.10")])
+    f["firmware_jpeg"] = jpeg([camera_exif(software="Ver.1.00")])
+    f["after3d_jpeg"] = jpeg([camera_exif(dt_="2025:03:04 10:00:00", dto="2025:03:01 10:00:00")])
+    f["after2h_jpeg"] = jpeg([camera_exif(dt_="2025:03:01 12:00:00", dto="2025:03:01 10:00:00")])
+    f["before2m_jpeg"] = jpeg([camera_exif(dt_="2025:03:01 09:58:00", dto="2025:03:01 10:00:00")])
+    f["before30s_jpeg"] = jpeg([camera_exif(dt_="2025:03:01 09:59:30", dto="2025:03:01 10:00:00")])
+    f["after3d_png"] = png(before=[exif_chunk("2025:03:01 10:00:00"), time_chunk(2025, 3, 4, 10, 0, 0)])
+    f["before10h_png"] = png(before=[exif_chunk("2025:03:01 10:00:00"), time_chunk(2025, 3, 1, 0, 0, 0)])
+    f["zerodate_jpeg"] = jpeg([camera_exif(dt_="0000:00:00 00:00:00", dto="2025:03:01 10:00:00")])
+    f["trailer_jpeg"] = jpeg([camera_exif()], tail=TRAILER)
+    f["mpf_jpeg"] = mpf_jpeg()[0]
+    container_tail = jpeg()
+    f["container_jpeg"] = jpeg([xmp_app1(xmp_packet(
+        '<Container:Directory><rdf:Seq><rdf:li rdf:parseType="Resource"><Container:Item Item:Mime="image/jpeg" '
+        'Item:Semantic="Primary"/></rdf:li><rdf:li rdf:parseType="Resource"><Container:Item Item:Mime="image/jpeg" '
+        f'Item:Semantic="GainMap" Item:Length="{len(container_tail)}"/></rdf:li></rdf:Seq></Container:Directory>',
+        'xmlns:Container="http://ns.google.com/photos/1.0/container/" '
+        'xmlns:Item="http://ns.google.com/photos/1.0/container/item/"'))], tail=container_tail)
+    f["padding_jpeg"] = jpeg([camera_exif()], tail=b"\x00" * 512)
+    f["trailer_png"] = png(tail=TRAILER[:300])
+    bad = bytearray(png())
+    idat_at = bad.index(b"IDAT") + 4
+    bad[idat_at + 2] ^= 0x01
+    f["crc_png"] = bytes(bad)
+    f["idat_split_png"] = PNG_SIG + IHDR + chunk(b"IDAT", IDAT_DATA[:5]) + text("Source", "scanner") + chunk(b"IDAT", IDAT_DATA[5:]) + IEND
+    f["critical_png"] = png(before=[chunk(b"QQQQ", b"x")])
+    f["ancillary_png"] = png(before=[chunk(b"qqQq", b"x")])
+    f["bomb_png"] = png(before=[chunk(b"zTXt", b"Source\x00\x00" + zlib.compress(b"\x00" * 10_000_000, 9))])
+    f["malformed_png"] = SCANNED_OCR_PNG
+    f["zero_png"] = PNG_SIG + b"\x00" * 64
+    cut = jpeg([camera_exif()])
+    f["cut_jpeg"] = cut[:2 + len(APP0) + 20]  # inside the APP1
+    f["not_png"] = b"\x89PNG\r\n" + b"not an image, a text body follows"
+    f["private_jpeg"] = jpeg([
+        camera_exif(ifd0_extra=[asc(0x013B, "Example Person")], exif_extra=[asc(0xA431, "SN-PRIVATE-123")],
+                    gps=[(0x0000, 1, 4, b"\x02\x03\x00\x00"), rationals(0x0002, [(51, 1), (30, 1), (98765, 1000)])]),
+        xmp_app1(f'<?xpacket begin=""?><!DOCTYPE x [<!ENTITY e SYSTEM "{canary_base}/xxe">]><x:xmpmeta xmlns:x="adobe:ns:meta/">'
+                 '<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" '
+                 'xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:creator>&e; Example Creator</dc:creator>'
+                 '</rdf:Description></rdf:RDF></x:xmpmeta><?xpacket end="w"?>')])
+    f["private_png"] = png(before=[text("Author", "Example Author Name")])
+    return f
+
+
+# ---------------------------------------------------------------- HTTP helpers
+
+def raw_get(base, path, actor="credit.ops"):
+    import urllib.error
+    import urllib.request
+    req = urllib.request.Request(base + path, method="GET")
+    if actor:
+        req.add_header("X-Actor", actor)
+    try:
+        with urllib.request.urlopen(req, timeout=60) as r:
+            return r.status, r.read()
+    except urllib.error.HTTPError as e:
+        return e.code, e.read()
+    except Exception as e:  # noqa: BLE001
+        return 0, str(e).encode()
+
+
+def dms_store(base, subject_type, subject_ref, filename, content, ctype, actor):
+    return H.call(base, "POST", "/api/documents", {
+        "subjectType": subject_type, "subjectRef": subject_ref, "filename": filename, "contentType": ctype,
+        "contentBase64": base64.b64encode(content).decode()}, actor=actor)
+
+
+def integrity(base, stored_id):
+    return H.call(base, "GET", f"/api/documents/{stored_id}/integrity")[1] or {}
+
+
+def codes(rep):
+    return [f.get("code") for f in (rep.get("findings") or [])]
+
+
+def img_codes(rep):
+    return [c for c in codes(rep) if str(c).startswith("IMG_")]
+
+
+def finding(rep, code):
+    for f in rep.get("findings") or []:
+        if f.get("code") == code:
+            return f
+    return None
+
+
+def tamper(rep):
+    return (rep.get("checks") or {}).get("tamper")
+
+
+def summary(rep):
+    t = tamper(rep)
+    return (t or {}).get("summary") or {} if isinstance(t, dict) else {}
+
+
+def sha(b):
+    return hashlib.sha256(b).hexdigest()
+
+
+def compact(o):
+    return json.dumps(o, separators=(",", ":"), ensure_ascii=False)
+
+
+# ---------------------------------------------------------------- the suite
+
+SHAPE = {"maxChecks": 0, "maxTamper": 0, "maxEvidence": 0}
+STORED = []       # (base, stored id, bytes)
+UPLOAD_ROWS = []  # upload answers (document rows)
+REPORTS = []
+
+
+class Ctx:
+    def __init__(self, stack):
+        self.orig = stack.url("origination")
+        self.cpty = stack.url("counterparty")
+        self.ref = None
+
+
+def up(ctx, name, payload, filename, ctype):
+    """Upload through the application-document upload (its answer is the document row with extractionMethod)."""
+    st, doc = H.upload(ctx.orig, ctx.ref, filename, payload, content_type=ctype, declared="OTHER", actor="analyst.user")
+    if st != 200:
+        check(f"{name}: the upload is accepted", False, f"{st} {doc}")
+        return {}, None
+    UPLOAD_ROWS.append(doc)
+    sid = doc.get("storedDocId")
+    rep = integrity(ctx.orig, sid)
+    STORED.append((ctx.orig, sid, payload))
+    shape(name, rep)
+    return rep, sid
+
+
+def shape(name, rep):
+    REPORTS.append(rep)
+    checks = rep.get("checks") or {}
+    t = checks.get("tamper")
+    ok = len(compact(t)) < 1400 and len(compact(checks)) < 2000
+    ev_ok = all(len(compact(f.get("evidence"))) < 4000 for f in rep.get("findings") or [])
+    SHAPE["maxChecks"] = max(SHAPE["maxChecks"], len(compact(checks)))
+    SHAPE["maxTamper"] = max(SHAPE["maxTamper"], len(compact(t)))
+    for f in rep.get("findings") or []:
+        SHAPE["maxEvidence"] = max(SHAPE["maxEvidence"], len(compact(f.get("evidence"))))
+    check(f"{name}: shape — tamper < 1400, the whole checks map < 2000, every evidence < 4000 characters",
+          ok and ev_ok, f"tamper {len(compact(t))} checks {len(compact(checks))}")
+
+
+def served(ctx, sid, payload, base=None):
+    base = base or ctx.orig
+    s, body = raw_get(base, f"/api/documents/{sid}")
+    _, v = H.call(base, "GET", f"/api/documents/{sid}/verify")
+    return s == 200 and body == payload and (v or {}).get("intact") is True and (v or {}).get("sha256Expected") == sha(payload)
+
+
+def main():
+    if "--selftest" in sys.argv:
+        sys.exit(selftest())
+    print("== e2e_image_forensics: U5 lane f — JPEG / PNG tamper indicators (advisory, deterministic) ==")
+    canary = H.Canary()
+    stack = H.Stack(["counterparty", "origination"], {}, "image-forensics")
+    try:
+        stack.start()
+        run(stack, canary)
+    except Exception as e:  # noqa: BLE001
+        check("the suite ran to completion", False, f"{type(e).__name__}: {e}")
+    finally:
+        stack.stop()
+        canary.stop()
+    print(f"\n   largest measured: checks {SHAPE['maxChecks']} chars, tamper {SHAPE['maxTamper']}, evidence {SHAPE['maxEvidence']}")
+    print(f"\n== e2e_image_forensics: {R.passed} passed, {R.failed} failed ==")
+    sys.exit(1 if R.failed else 0)
+
+
+def run(stack, canary):
+    ctx = Ctx(stack)
+    fx = fixtures(canary.base)
+    cp = H.make_counterparty(stack, "Image Forensics Test Ltd", "U27100MH2016PLC" + uuid.uuid4().hex[:6].upper())
+    st, app = H.call(ctx.orig, "POST", "/api/applications", {
+        "counterpartyId": cp.get("id"), "counterpartyRef": cp.get("reference"), "counterpartyName": "Image Forensics Test Ltd",
+        "jurisdiction": "IN-RBI", "segment": "MID_CORPORATE", "facilityType": "TERM_LOAN", "requestedAmount": 150_000_000,
+        "currency": "INR", "tenorMonths": 48, "purpose": "working capital", "collateralType": "PROPERTY",
+        "collateralValue": 120_000_000, "secured": True}, actor="rm.user")
+    if st != 200:
+        raise RuntimeError(f"create application: {st} {app}")
+    ctx.ref = app["reference"]
+    app_before = H.canon(H.call(ctx.orig, "GET", f"/api/applications/{ctx.ref}")[1])
+
+    print("\n-- A. clean images --")
+    for key, fn, ct, fmt in (("clean_jpeg", "site_photo.jpg", "image/jpeg", "JPEG"), ("clean_png", "site_photo.png", "image/png", "PNG")):
+        rep, sid = up(ctx, key, fx[key], fn, ct)
+        t = tamper(rep)
+        s = summary(rep)
+        check(f"{key}: NO_FINDINGS, no IMG_ code", rep.get("status") == "NO_FINDINGS" and not img_codes(rep), compact(rep)[:400])
+        check(f"{key}: checks.tamper is {{coverage FULL, summary}} with the format and dimensions",
+              isinstance(t, dict) and list(t.keys()) == ["coverage", "summary"] and t.get("coverage") == "FULL"
+              and s.get("format") == fmt and s.get("width") is not None and s.get("height") is not None, compact(t)[:300])
+        check(f"{key}: the scan reads NO_KNOWN_SIGNATURE (never clean)", rep.get("scanStatus") == "NO_KNOWN_SIGNATURE", str(rep.get("scanStatus")))
+        check(f"{key}: served byte-identical and intact", served(ctx, sid, fx[key]))
+
+    print("\n-- B. editor software --")
+    rep, sid = up(ctx, "editor_jpeg", fx["editor_jpeg"], "valuation_photo.jpg", "image/jpeg")
+    f = finding(rep, "IMG_EDITOR_SOFTWARE")
+    check("EXIF Software 'Adobe Photoshop 25.0 (Windows)': IMG_EDITOR_SOFTWARE INFO, NOTED, report NOTES_ONLY",
+          f is not None and f.get("severity") == "INFO" and f.get("status") == "NOTED" and rep.get("status") == "NOTES_ONLY",
+          compact(rep)[:400])
+    check("...the title quotes the list entry 'adobe photoshop', the evidence names the software",
+          f is not None and "(adobe photoshop)" in str(f.get("title")) and "Adobe Photoshop" in str((f.get("evidence") or {}).get("software")),
+          str(f))
+    check("...and the image is served", served(ctx, sid, fx["editor_jpeg"]))
+    rep, _ = up(ctx, "editor_png", fx["editor_png"], "plan.png", "image/png")
+    f = finding(rep, "IMG_EDITOR_SOFTWARE")
+    check("PNG tEXt Software 'GIMP 2.10': IMG_EDITOR_SOFTWARE INFO quoting 'gimp'",
+          f is not None and f.get("severity") == "INFO" and "(gimp)" in str(f.get("title")), compact(rep)[:400])
+    rep, _ = up(ctx, "firmware_jpeg", fx["firmware_jpeg"], "camera.jpg", "image/jpeg")
+    check("a camera firmware Software 'Ver.1.00' raises nothing", rep.get("status") == "NO_FINDINGS" and not img_codes(rep)
+          and summary(rep).get("software") == "Ver.1.00", compact(rep)[:300])
+
+    print("\n-- C. dates --")
+    rep, sid = up(ctx, "after3d_jpeg", fx["after3d_jpeg"], "stock_photo.jpg", "image/jpeg")
+    f = finding(rep, "IMG_MODIFIED_AFTER_CAPTURE")
+    ev = (f or {}).get("evidence") or {}
+    check("DateTime 3 days after DateTimeOriginal: IMG_MODIFIED_AFTER_CAPTURE WARN, OPEN, report FINDINGS_OPEN",
+          f is not None and f.get("severity") == "WARN" and f.get("status") == "OPEN" and rep.get("status") == "FINDINGS_OPEN",
+          compact(rep)[:400])
+    check("...evidence differenceHours 72, toleranceHours 24, source EXIF",
+          ev.get("differenceHours") == 72 and ev.get("toleranceHours") == 24 and ev.get("source") == "EXIF", str(ev))
+    check("...and it is still served (no image finding blocks)", served(ctx, sid, fx["after3d_jpeg"]) and f.get("blocking") is False)
+    WARN_JPEG = (sid, f)
+    rep, _ = up(ctx, "after2h_jpeg", fx["after2h_jpeg"], "stock_photo2.jpg", "image/jpeg")
+    check("2 hours after: no finding (within the 24-hour tolerance)", not img_codes(rep), str(codes(rep)))
+    rep, _ = up(ctx, "before2m_jpeg", fx["before2m_jpeg"], "stock_photo3.jpg", "image/jpeg")
+    f = finding(rep, "IMG_MODIFIED_BEFORE_CAPTURE")
+    check("DateTime 2 minutes before the original: IMG_MODIFIED_BEFORE_CAPTURE WARN (the 60-second allowance)",
+          f is not None and f.get("severity") == "WARN" and (f.get("evidence") or {}).get("allowanceSeconds") == 60, compact(rep)[:400])
+    rep, _ = up(ctx, "before30s_jpeg", fx["before30s_jpeg"], "stock_photo4.jpg", "image/jpeg")
+    check("30 seconds before: no finding", not img_codes(rep), str(codes(rep)))
+    rep, _ = up(ctx, "after3d_png", fx["after3d_png"], "site.png", "image/png")
+    f = finding(rep, "IMG_MODIFIED_AFTER_CAPTURE")
+    check("PNG tIME 3 days after its eXIf capture: IMG_MODIFIED_AFTER_CAPTURE WARN",
+          f is not None and f.get("severity") == "WARN", compact(rep)[:400])
+    rep, _ = up(ctx, "before10h_png", fx["before10h_png"], "site2.png", "image/png")
+    check("PNG tIME 10 hours BEFORE the capture: no finding (zone tolerance)", not img_codes(rep), str(codes(rep)))
+    rep, _ = up(ctx, "zerodate_jpeg", fx["zerodate_jpeg"], "site3.jpg", "image/jpeg")
+    check("a zero date '0000:00:00 00:00:00': no finding, and the date is in the summary as read",
+          not img_codes(rep) and summary(rep).get("modifyDate") == "0000:00:00 00:00:00", compact(summary(rep)))
+
+    print("\n-- D. data after the image end --")
+    rep, sid = up(ctx, "trailer_jpeg", fx["trailer_jpeg"], "inspection.jpg", "image/jpeg")
+    f = finding(rep, "IMG_DATA_AFTER_END")
+    ev = (f or {}).get("evidence") or {}
+    check("2048 undeclared bytes after EOI: IMG_DATA_AFTER_END WARN, trailingBytes 2048, startsWithHex of 16 hex characters",
+          f is not None and f.get("severity") == "WARN" and ev.get("trailingBytes") == 2048
+          and len(str(ev.get("startsWithHex"))) == 16 and ev.get("declaredBy") is None, compact(rep)[:500])
+    check("...the trailing bytes' text is never quoted (in the evidence or anywhere in the report)",
+          "TRAILER-MARKER" not in compact(rep), "")
+    check("...non-blocking, the report FINDINGS_OPEN (never QUARANTINED), served and intact",
+          f is not None and f.get("blocking") is False and rep.get("status") == "FINDINGS_OPEN"
+          and served(ctx, sid, fx["trailer_jpeg"]), str(rep.get("status")))
+    rep, _ = up(ctx, "mpf_jpeg", fx["mpf_jpeg"], "multi.jpg", "image/jpeg")
+    s = summary(rep)
+    check("an MPF index covering a second JPEG: no finding, mpfImages 2, trailerDeclaredBy MPF",
+          not img_codes(rep) and s.get("mpfImages") == 2 and s.get("trailerDeclaredBy") == "MPF", compact(s))
+    rep, _ = up(ctx, "container_jpeg", fx["container_jpeg"], "gainmap.jpg", "image/jpeg")
+    s = summary(rep)
+    check("an XMP Container:Directory whose item length equals the trailer: no finding, trailerDeclaredBy XMP_CONTAINER",
+          not img_codes(rep) and s.get("trailerDeclaredBy") == "XMP_CONTAINER", compact(s))
+    rep, _ = up(ctx, "padding_jpeg", fx["padding_jpeg"], "padded.jpg", "image/jpeg")
+    check("512 zero bytes after EOI: no finding (padding)", not img_codes(rep)
+          and summary(rep).get("trailerDeclaredBy") == "PADDING", compact(summary(rep)))
+    rep, _ = up(ctx, "trailer_png", fx["trailer_png"], "trailer.png", "image/png")
+    f = finding(rep, "IMG_DATA_AFTER_END")
+    check("a PNG with bytes after IEND: IMG_DATA_AFTER_END WARN", f is not None and f.get("severity") == "WARN"
+          and (f.get("evidence") or {}).get("trailingBytes") == 300, compact(rep)[:300])
+
+    print("\n-- E. PNG structure --")
+    rep, _ = up(ctx, "crc_png", fx["crc_png"], "crc.png", "image/png")
+    f = finding(rep, "IMG_CHUNK_CRC_MISMATCH")
+    ev = (f or {}).get("evidence") or {}
+    check("one flipped byte inside IDAT: IMG_CHUNK_CRC_MISMATCH WARN, chunk IDAT, stored != computed",
+          f is not None and f.get("severity") == "WARN" and ev.get("chunk") == "IDAT"
+          and ev.get("storedCrc") != ev.get("computedCrc") and len(str(ev.get("storedCrc"))) == 8, compact(rep)[:400])
+    rep, _ = up(ctx, "idat_split_png", fx["idat_split_png"], "split.png", "image/png")
+    f = finding(rep, "IMG_STRUCTURE_ANOMALY")
+    check("IDAT, tEXt, IDAT: IMG_STRUCTURE_ANOMALY with IDAT_NOT_CONSECUTIVE",
+          f is not None and "IDAT_NOT_CONSECUTIVE" in ((f.get("evidence") or {}).get("anomalies") or []), compact(rep)[:400])
+    rep, _ = up(ctx, "critical_png", fx["critical_png"], "critical.png", "image/png")
+    f = finding(rep, "IMG_STRUCTURE_ANOMALY")
+    check("an unknown critical chunk QQQQ: UNKNOWN_CRITICAL_CHUNK:QQQQ",
+          f is not None and "UNKNOWN_CRITICAL_CHUNK:QQQQ" in ((f.get("evidence") or {}).get("anomalies") or []), compact(rep)[:400])
+    rep, _ = up(ctx, "ancillary_png", fx["ancillary_png"], "ancillary.png", "image/png")
+    check("an unknown ancillary chunk qqQq: no finding", not img_codes(rep), str(codes(rep)))
+    t0 = time.time()
+    rep, _ = up(ctx, "bomb_png", fx["bomb_png"], "bomb.png", "image/png")
+    took = time.time() - t0
+    check("a zTXt of 10 MB of zeros: answered within 10 s, coverage PARTIAL, textChunkTruncated true",
+          took < 10 and (tamper(rep) or {}).get("coverage") == "PARTIAL" and summary(rep).get("textChunkTruncated") is True,
+          f"{took:.1f}s {compact(tamper(rep))[:300]}")
+
+    print("\n-- F. malformed is never clean, and never tampered --")
+    for key, fn in (("malformed_png", "ocr.png"), ("zero_png", "zero.png"), ("cut_jpeg", "cut.jpg")):
+        ct = "image/jpeg" if fn.endswith(".jpg") else "image/png"
+        rep, sid = up(ctx, key, fx[key], fn, ct)
+        f = finding(rep, "IMG_STRUCTURE_UNREADABLE")
+        check(f"{key}: exactly one finding, IMG_STRUCTURE_UNREADABLE INFO NOTED, coverage INCOMPLETE, report NOTES_ONLY",
+              codes(rep) == ["IMG_STRUCTURE_UNREADABLE"] and f.get("severity") == "INFO" and f.get("status") == "NOTED"
+              and (tamper(rep) or {}).get("coverage") == "INCOMPLETE" and rep.get("status") == "NOTES_ONLY",
+              compact(rep)[:400])
+        check(f"{key}: served", served(ctx, sid, fx[key]))
+    rep, _ = up(ctx, "not_png", fx["not_png"], "portal.png", "image/png")
+    check("'\\x89PNG\\r\\n' + text (not the 8-byte signature): checks.tamper is the NOT_APPLICABLE string, no IMG_ finding",
+          isinstance(tamper(rep), str) and tamper(rep).startswith("NOT_APPLICABLE") and "JPEG and PNG" in tamper(rep)
+          and not img_codes(rep), str(tamper(rep)))
+
+    print("\n-- G. declared vs detected --")
+    rep, sid = up(ctx, "jpeg_as_pdf", fx["clean_jpeg"], "statement.pdf", "application/pdf")
+    f = finding(rep, "IMG_TYPE_MISMATCH")
+    ev = (f or {}).get("evidence") or {}
+    check("a JPEG uploaded as statement.pdf / application/pdf: analysed as an image (format JPEG), no PDF_ code",
+          summary(rep).get("format") == "JPEG" and not [c for c in codes(rep) if str(c).startswith("PDF_")], compact(rep)[:400])
+    check("...IMG_TYPE_MISMATCH INFO, detected JPEG, declaredContentType application/pdf",
+          f is not None and f.get("severity") == "INFO" and ev.get("detected") == "JPEG"
+          and ev.get("declaredContentType") == "application/pdf", str(f))
+    rep, _ = up(ctx, "png_as_jpg", fx["clean_png"], "photo.jpg", "image/jpeg")
+    check("a PNG as photo.jpg / image/jpeg: IMG_TYPE_MISMATCH INFO", finding(rep, "IMG_TYPE_MISMATCH") is not None, str(codes(rep)))
+    rep, _ = up(ctx, "png_octet", fx["clean_png"], "upload", "application/octet-stream")
+    check("a PNG as application/octet-stream with no extension: no mismatch", not img_codes(rep), str(codes(rep)))
+
+    print("\n-- H. privacy and entities --")
+    before = canary.count("/xxe")
+    rep, sid = up(ctx, "private_jpeg", fx["private_jpeg"], "private.jpg", "image/jpeg")
+    rep2, _ = up(ctx, "private_png", fx["private_png"], "private.png", "image/png")
+    blob = compact(rep) + compact(rep2)
+    ev_all = H.audit(stack, "origination", "StoredDocument", str(sid))
+    blob += compact(ev_all)
+    check("the XMP DOCTYPE entity was never resolved: nothing fetched from the canary", canary.count("/xxe") == before,
+          f"{before} -> {canary.count('/xxe')}")
+    for secret in ("Example Person", "SN-PRIVATE-123", "Example Author Name", "98765", "Example Creator"):
+        check(f"'{secret}' appears in neither the report nor the audit detail", secret not in blob, "")
+    s = summary(rep)
+    check("summary.gpsPresent true and personalFieldsPresent names the tags, never their values",
+          s.get("gpsPresent") is True and "Artist" in (s.get("personalFieldsPresent") or [])
+          and "BodySerialNumber" in (s.get("personalFieldsPresent") or [])
+          and "XMP dc:creator" in (s.get("personalFieldsPresent") or []), compact(s))
+    check("the PNG names Author as present", "Author" in (summary(rep2).get("personalFieldsPresent") or []), compact(summary(rep2)))
+
+    print("\n-- I. disposition (E1, unchanged) --")
+    sid, f = WARN_JPEG
+    path = f"/api/documents/integrity/findings/{f['id']}/disposition"
+    s, b = H.call(ctx.orig, "POST", path, {"decision": "ACCEPT", "reason": "camera clock reset"}, actor=None)
+    check("no X-Actor: 400", s == 400, f"{s} {b}")
+    s, b = H.call(ctx.orig, "POST", path, {"decision": "ACCEPT", "reason": "camera clock reset"}, actor="analyst.user")
+    check("the uploader: 403 naming the uploader", s == 403 and "uploader" in json.dumps(b), f"{s} {b}")
+    s, b = H.call(ctx.orig, "POST", path, {"decision": "ACCEPT", "reason": "camera clock reset"}, actor="system.origination")
+    check("system.origination: 403", s == 403, f"{s} {b}")
+    s, b = H.call(ctx.orig, "POST", path, {"decision": "ACCEPT", "reason": "ok"}, actor="credit.ops")
+    check("a reason under 5 characters: 400", s == 400, f"{s} {b}")
+    s, b = H.call(ctx.orig, "POST", path, {"decision": "ACCEPT", "reason": "the valuer re-saved the photo the day after"},
+                  actor="credit.ops")
+    rep = integrity(ctx.orig, sid)
+    check("credit.ops ACCEPT with a reason: finding ACCEPTED, report REVIEWED, served",
+          s == 200 and (finding(rep, "IMG_MODIFIED_AFTER_CAPTURE") or {}).get("status") == "ACCEPTED"
+          and rep.get("status") == "REVIEWED" and served(ctx, sid, fx["after3d_jpeg"]), f"{s} {compact(rep)[:300]}")
+    rep, sid2 = up(ctx, "reject_jpeg", fx["trailer_jpeg"], "inspection2.jpg", "image/jpeg")
+    f2 = finding(rep, "IMG_DATA_AFTER_END")
+    s, b = H.call(ctx.orig, "POST", f"/api/documents/integrity/findings/{f2['id']}/disposition",
+                  {"decision": "REJECT_DOCUMENT", "reason": "the photo carries an undeclared payload"}, actor="credit.ops")
+    check("REJECT_DOCUMENT on a second image: REJECTED", s == 200 and (b or {}).get("status") == "REJECTED", f"{s} {b}")
+    st_, body = raw_get(ctx.orig, f"/api/documents/{sid2}")
+    _, v = H.call(ctx.orig, "GET", f"/api/documents/{sid2}/verify")
+    check("...the download is refused 409 DOCUMENT_REJECTED, /verify intact",
+          st_ == 409 and b"DOCUMENT_REJECTED" in body and (v or {}).get("intact") is True, f"{st_} {body[:160]}")
+    ev = H.audit(stack, "origination", "StoredDocument", str(sid))
+    chk = [e for e in ev if e.get("eventType") == "DOCUMENT_INTEGRITY_CHECKED"]
+    check("DOCUMENT_INTEGRITY_CHECKED (SYSTEM) lists the IMG_ code",
+          chk and chk[0].get("actorType") == "SYSTEM"
+          and "IMG_MODIFIED_AFTER_CAPTURE" in ((chk[0].get("detail") or {}).get("findings") or []), compact(chk)[:400])
+    hum = [e for e in ev if e.get("actorType") == "HUMAN"]
+    check("...and the disposition is audited HUMAN", bool(hum), str([(e.get("eventType"), e.get("actorType")) for e in ev]))
+
+    print("\n-- J. every service: the analyser runs from helix-common --")
+    st, cdoc = dms_store(ctx.cpty, "Counterparty", cp.get("reference"), "kyc_photo.jpg", fx["after3d_jpeg"], "image/jpeg", "rm.user")
+    crep = integrity(ctx.cpty, (cdoc or {}).get("id"))
+    shape("counterparty after3d_jpeg", crep)
+    check("counterparty-service's own DMS: the same IMG_MODIFIED_AFTER_CAPTURE WARN",
+          st == 200 and img_codes(crep) == ["IMG_MODIFIED_AFTER_CAPTURE"] and crep.get("status") == "FINDINGS_OPEN", compact(crep)[:400])
+    STORED.append((ctx.cpty, (cdoc or {}).get("id"), fx["after3d_jpeg"]))
+
+    print("\n-- K. the PDF and text paths are unchanged --")
+    rep, _ = up(ctx, "clean_pdf", clean_pdf(), "audited.pdf", "application/pdf")
+    t = tamper(rep)
+    check("a clean PDF: no finding, coverage FULL, a summary with no format key",
+          not codes(rep) and isinstance(t, dict) and t.get("coverage") == "FULL" and "format" not in (t.get("summary") or {}),
+          compact(rep)[:400])
+    rep, _ = up(ctx, "whiteout_pdf", whiteout_pdf(), "ratios.pdf", "application/pdf")
+    check("a white-out PDF still reads PDF_TEXT_OVER_WHITEOUT WARN",
+          (finding(rep, "PDF_TEXT_OVER_WHITEOUT") or {}).get("severity") == "WARN", str(codes(rep)))
+    rep, _ = up(ctx, "text", b"Board resolution of 1 April 2025\n", "resolution.txt", "text/plain")
+    check("a .txt reads the new NOT_APPLICABLE wording",
+          isinstance(tamper(rep), str) and tamper(rep) == "NOT_APPLICABLE — the tamper indicators read PDF, JPEG and PNG structure; this is text/plain",
+          str(tamper(rep)))
+
+    print("\n-- L. nothing of record moved --")
+    check("the application of record is byte-identical", H.canon(H.call(ctx.orig, "GET", f"/api/applications/{ctx.ref}")[1]) == app_before)
+    rejected = {sid2}
+    intact = all((H.call(b, "GET", f"/api/documents/{i}/verify")[1] or {}).get("intact") is True for b, i, _ in STORED)
+    check(f"every stored image is intact ({len(STORED)} documents)", intact)
+    servable = all(served(ctx, i, p, base=b) for b, i, p in STORED if i not in rejected)
+    check("every image not rejected is served byte-identical", servable)
+    rows = [d for d in UPLOAD_ROWS if d]
+    check(f"no document row's extraction method is QUARANTINED ({len(rows)} rows checked, at least 4)",
+          len(rows) >= 4 and all(d.get("extractionMethod") != "QUARANTINED" for d in rows),
+          str([d.get("extractionMethod") for d in rows][:10]))
+    check("no integrity report is QUARANTINED and no image finding is blocking",
+          all(r.get("status") != "QUARANTINED" for r in REPORTS)
+          and all(not f.get("blocking") for r in REPORTS for f in r.get("findings") or []), "")
+
+
+# ---------------------------------------------------------------- offline self-test
+
+def selftest():
+    ok = True
+
+    def t(name, cond):
+        nonlocal ok
+        print(("PASS " if cond else "FAIL ") + name)
+        ok = ok and cond
+
+    fx = fixtures()
+
+    def png_ok(b):
+        pos = 8
+        while pos < len(b):
+            ln = struct.unpack(">I", b[pos:pos + 4])[0]
+            typ, data = b[pos + 4:pos + 8], b[pos + 8:pos + 8 + ln]
+            crc = struct.unpack(">I", b[pos + 8 + ln:pos + 12 + ln])[0]
+            if crc != zlib.crc32(typ + data) & 0xFFFFFFFF:
+                return False
+            pos += 12 + ln
+            if typ == b"IEND":
+                return True
+        return False
+
+    def jpeg_segments_ok(b):
+        pos = 2
+        while pos < len(b):
+            m = b[pos + 1]
+            if m == 0xDA:
+                return True
+            ln = struct.unpack(">H", b[pos + 2:pos + 4])[0]
+            if pos + 2 + ln > len(b):
+                return False
+            pos += 2 + ln
+        return False
+
+    t("the clean PNG's every CRC is valid", png_ok(fx["clean_png"]))
+    t("the CRC fixture's IDAT CRC is NOT valid", not png_ok(fx["crc_png"]))
+    for k in ("clean_jpeg", "editor_jpeg", "trailer_jpeg", "mpf_jpeg", "private_jpeg", "container_jpeg"):
+        t(f"{k}: every segment length fits", jpeg_segments_ok(fx[k]))
+    t("the 69-byte literal is 69 bytes", len(SCANNED_OCR_PNG) == 69)
+    mpf, first_len, mm = mpf_jpeg()
+    second_off = struct.unpack(">I", mpf[mm + 8 + 2 + 36 + 4 + 16 + 8: mm + 8 + 2 + 36 + 4 + 16 + 12])[0]
+    t("the MPF second entry points at the second SOI", mpf[mm + second_off: mm + second_off + 2] == SOI and mm + second_off == first_len)
+    t("the trailer sentence is 2048 bytes", len(TRAILER) == 2048)
+    try:
+        from PIL import Image  # optional: a reference decoder, never a dependency of the suite
+        import io
+        for k in ("clean_jpeg", "clean_png"):
+            Image.open(io.BytesIO(fx[k])).load()
+        print("NOTE the reference decoder (Pillow) opens the clean fixtures")
+    except ImportError:
+        print("NOTE Pillow not installed: the reference-decoder check did not run")
+    except Exception as e:  # noqa: BLE001
+        t(f"the reference decoder opens the clean fixtures ({e})", False)
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    main()

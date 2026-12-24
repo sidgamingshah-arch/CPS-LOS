@@ -38,8 +38,10 @@ import java.util.stream.Collectors;
  *   <li><b>Malware scan</b> ({@link MalwareScanService}): the built-in signature check always, the configured
  *       scanner after it. INFECTED quarantines the document (never served); NOT_SCANNED is never "clean" and, under
  *       {@code helix.dms.scan.fail-closed} (default), quarantines it too until a person accepts the risk.</li>
- *   <li><b>Tamper indicators</b> ({@link PdfForensics}, PDFs): incremental updates, text added by an update or
- *       typed over a white-out, page images behind text layers, metadata mismatches, active content.</li>
+ *   <li><b>Tamper indicators</b> ({@link PdfForensics}, PDFs; {@link ImageForensics}, JPEG / PNG): incremental updates, text added by an update or
+ *       typed over a white-out, page images behind text layers, metadata mismatches, active content; for an image,
+ *       editor software, capture / modification dates, data after the image end the file does not declare, PNG CRC
+ *       and chunk-order anomalies and a declared type that names another format (chosen by the bytes' magic).</li>
  *   <li><b>CA-certificate verification</b> ({@link CertificateCheck}): the UDIN, and the provider's answer — NOT
  *       VERIFIED when there is no provider.</li>
  *   <li><b>Validity / expiry</b> ({@link ValidityCheck}, the governed {@code DOCUMENT_VALIDITY_RULE} master).</li>
@@ -143,8 +145,16 @@ public class DocumentIntegrityService {
             checks.put("validity", "NOT_RUN — the document is quarantined");
         } else {
             try {
-                boolean pdf = DocumentText.isPdf(doc.getFilename(), doc.getContentType(), content);
-                if (pdf) {
+                // U5 lane f: the bytes' magic decides first — a JPEG / PNG is read as an image whatever it is declared
+                ImageForensics.Format img = ImageForensics.detect(content);
+                if (img != null) {
+                    ImageForensics.Report f = ImageForensics.analyse(content, doc.getFilename(), doc.getContentType());
+                    drafts.addAll(f.findings());
+                    Map<String, Object> t = new LinkedHashMap<>();
+                    t.put("coverage", f.coverage());
+                    t.put("summary", f.summary());
+                    checks.put("tamper", t);
+                } else if (DocumentText.isPdf(doc.getFilename(), doc.getContentType(), content)) {
                     PdfForensics.Report f = PdfForensics.analyse(content);
                     drafts.addAll(f.findings());
                     Map<String, Object> t = new LinkedHashMap<>();
@@ -152,8 +162,8 @@ public class DocumentIntegrityService {
                     t.put("summary", f.summary());
                     checks.put("tamper", t);
                 } else {
-                    checks.put("tamper", "NOT_APPLICABLE — the tamper indicators read PDF structure; this is "
-                            + (doc.getContentType() == null ? "not a PDF" : doc.getContentType()));
+                    checks.put("tamper", "NOT_APPLICABLE — the tamper indicators read PDF, JPEG and PNG structure; this is "
+                            + (doc.getContentType() == null ? "not a PDF or a JPEG / PNG image" : doc.getContentType()));
                 }
                 DocumentText.Pages pages = DocumentText.pages(doc.getFilename(), doc.getContentType(), content, TEXT_CAP);
                 textMethod = pages.method();
