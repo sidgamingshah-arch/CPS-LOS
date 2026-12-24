@@ -666,7 +666,7 @@
           "status": "NOT_STATED",
           "proposed": null,
           "source": null,
-          "reason": "No RBI source was retrieved for this value in this review; it stays as seeded until one is.",
+          "reason": "Retrieved (RBI/2025-26/13 paragraph 4.1.2, the Master Circular quoted for PV-08 and PV-13..20): the circular states the doubtful classification as a period in the substandard category, where the pack holds a DPD count; conditional, not reviewed here. A staging cut: held for NPA_STAGING.",
           "heldFor": "NPA_STAGING"
         },
         {
@@ -877,7 +877,7 @@
           "status": "NOT_STATED",
           "proposed": null,
           "source": null,
-          "reason": "No RBI source was retrieved for this value in this review; it stays as seeded until one is.",
+          "reason": "Retrieved (RBI/2025-26/13 paragraph 5.3.2, the Master Circular quoted for PV-17..19): the circular states the doubtful age bands as a period in the doubtful category, where the pack holds a DPD count; conditional, not reviewed here. A staging cut: held for NPA_STAGING.",
           "heldFor": "NPA_STAGING"
         },
         {
@@ -888,7 +888,7 @@
           "status": "NOT_STATED",
           "proposed": null,
           "source": null,
-          "reason": "No RBI source was retrieved for this value in this review; it stays as seeded until one is.",
+          "reason": "Retrieved (RBI/2025-26/13 paragraph 5.3.2, the Master Circular quoted for PV-17..19): the circular states the doubtful age bands as a period in the doubtful category, where the pack holds a DPD count; conditional, not reviewed here. A staging cut: held for NPA_STAGING.",
           "heldFor": "NPA_STAGING"
         },
         {
@@ -961,7 +961,7 @@
       "seededVersion": 1,
       "scope": "PACK",
       "status": "NOT_STATED",
-      "reason": "Its cuts mirror the PROVISIONING keys in NpaStagingSchema.FLAT_PROVISIONING_KEYS and are reviewed there (the PROVISIONING entries carrying heldFor NPA_STAGING)."
+      "reason": "Its DPD and SMA cuts (and the restructure hold and classification floor) mirror the PROVISIONING keys in NpaStagingSchema.FLAT_PROVISIONING_KEYS and are reviewed there (the PROVISIONING entries carrying heldFor NPA_STAGING). eclStaging.stage2Grades, eclStaging.stage3Grades and eclStaging.lifetimePdHorizonYears, irac.lossMinDpd and irac.lossGrades, and restructure.stageFloor and restructure.daysPerMonth have no PROVISIONING twin and are not reviewed."
     },
     {
       "type": "DOA_MATRIX",
@@ -1099,7 +1099,7 @@
             "quoteFigure": "20 percent",
             "quoteScale": 1
           },
-          "reason": "The circular states 20 percent for a single counterparty; the seeded v1 holds 0.15. The circular's base is the eligible capital base (Tier 1 capital as per the last audited balance sheet); the pack reads the limit against its BANK_SUPPLIED capital_base, so the bank states its eligible capital base there. The Board's additional 5 percent in exceptional cases is not expressed by the pack."
+          "reason": "The circular states 20 percent for a single counterparty; the seeded v1 holds 0.15. The circular's figure is a ceiling (\"must not be higher than\"), not a required setting; a bank may hold a lower limit. Its base is the eligible capital base, as the circular's paragraph 5.3 defines it (Tier 1 capital as per the last audited balance sheet; paragraph 5.3 is not among the recorded quotes, and --verify-sources checks its defining sentence on the same page); the pack reads the limit against its BANK_SUPPLIED capital_base. The revision is correct only when capital_base holds the eligible capital base (EL-05 / CL-01); the same capital_base is read by every limit the pack states against it. The Board's additional 5 percent in exceptional cases is not expressed by the pack."
         },
         {
           "id": "EL-02",
@@ -1121,7 +1121,7 @@
             "quoteFigure": "25 percent",
             "quoteScale": 1
           },
-          "reason": "The circular states 25 percent for a group of connected counterparties, the seeded value. The circular's base is the eligible capital base (Tier 1 capital as per the last audited balance sheet); the pack reads the limit against its BANK_SUPPLIED capital_base, so the bank states its eligible capital base there."
+          "reason": "The circular states 25 percent for a group of connected counterparties, the seeded value. The circular's figure is a ceiling (\"must not be higher than\"), not a required setting; a bank may hold a lower limit. Its base is the eligible capital base, as the circular's paragraph 5.3 defines it (Tier 1 capital as per the last audited balance sheet; paragraph 5.3 is not among the recorded quotes, and --verify-sources checks its defining sentence on the same page); the pack reads the limit against its BANK_SUPPLIED capital_base. The revision is correct only when capital_base holds the eligible capital base (EL-05 / CL-01); the same capital_base is read by every limit the pack states against it."
         },
         {
           "id": "EL-03",
@@ -1151,7 +1151,7 @@
           "status": "BANK_SUPPLIED",
           "proposed": null,
           "source": null,
-          "reason": "a figure about the bank itself (its capital funds / its total credit exposure as at its last reporting date), which no circular states"
+          "reason": "the bank's eligible capital base for the Large Exposures Framework limits (Tier 1 capital, as EL-01 cites the circular's paragraph 5.3), a figure about the bank which no circular states; not Tier 1 plus Tier 2. RulePackSeeder's javadoc describes the seeded figure otherwise; the bank states its own figure here"
         },
         {
           "id": "EL-06",
@@ -1249,7 +1249,7 @@
           "status": "BANK_SUPPLIED",
           "proposed": null,
           "source": null,
-          "reason": "a figure about the bank itself (its capital funds), which no circular states"
+          "reason": "the bank's eligible capital base for the Large Exposures Framework limits (Tier 1 capital, as EL-01 cites the circular's paragraph 5.3), a figure about the bank which no circular states; not Tier 1 plus Tier 2. RulePackSeeder's javadoc describes the seeded figure otherwise; the bank states its own figure here"
         },
         {
           "id": "CL-02",
@@ -1311,7 +1311,7 @@
             "quoteFigure": "20 percent",
             "quoteScale": 1
           },
-          "reason": "The twin of EL-01 (RulePackSeeder keeps the two views equal): the circular states 20 percent; the seeded v1 holds 0.15. The circular's base is the eligible capital base (Tier 1 capital as per the last audited balance sheet); the pack reads the limit against its BANK_SUPPLIED capital_base, so the bank states its eligible capital base there. The Board's additional 5 percent in exceptional cases is not expressed by the pack."
+          "reason": "The twin of EL-01 (RulePackSeeder keeps the two views equal): the circular states 20 percent; the seeded v1 holds 0.15. The circular's figure is a ceiling (\"must not be higher than\"), not a required setting; a bank may hold a lower limit. Its base is the eligible capital base, as the circular's paragraph 5.3 defines it (Tier 1 capital as per the last audited balance sheet; paragraph 5.3 is not among the recorded quotes, and --verify-sources checks its defining sentence on the same page); the pack reads the limit against its BANK_SUPPLIED capital_base. The revision is correct only when capital_base holds the eligible capital base (EL-05 / CL-01); the same capital_base is read by every limit the pack states against it. The Board's additional 5 percent in exceptional cases is not expressed by the pack."
         },
         {
           "id": "CL-07",
@@ -1343,7 +1343,7 @@
             "quoteFigure": "25 percent",
             "quoteScale": 1
           },
-          "reason": "The twin of EL-02: the circular states 25 percent, the seeded value."
+          "reason": "The twin of EL-02: the circular states 25 percent, the seeded value. The circular's figure is a ceiling (\"must not be higher than\"), not a required setting; a bank may hold a lower limit. Its base is the eligible capital base, as the circular's paragraph 5.3 defines it (Tier 1 capital as per the last audited balance sheet; paragraph 5.3 is not among the recorded quotes, and --verify-sources checks its defining sentence on the same page). The revision is correct only when capital_base holds the eligible capital base (EL-05 / CL-01); the same capital_base is read by every limit the pack states against it."
         },
         {
           "id": "CL-09",

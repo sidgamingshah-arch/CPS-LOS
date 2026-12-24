@@ -227,6 +227,12 @@ def run(stack, stub, m, doms):
               "panNumber" in (pan_mask.get("fields") or []), json.dumps(pan_mask))
         rc, out = run_tool("--check")
         check("--check exits 3 before the apply", rc == 3, out[-200:])
+        rc, out = run_tool("--plan", "--stage", "production")
+        ill = [st["id"] for st in steps_of(m, "master")]
+        check("--plan --stage production is refused, naming every illustrative master step (the shipped file is for "
+              "uat / evaluation; a bank copies it into its client overlay)",
+              rc != 0 and "production refuses" in out and all(f"step {i}:" in out for i in ill)
+              and "illustrative:true" in out, out[-400:])
         s, b = hub.fetch(cp_in["id"], "PAN_VERIFY")
         check("a PAN_VERIFY fetch before the apply is 400 EXTERNAL_DATA_DOMAIN_UNKNOWN and nothing is sent",
               s == 400 and "EXTERNAL_DATA_DOMAIN_UNKNOWN" in msg(b) and not stub.hits(), f"{s} {msg(b)[:200]}")
@@ -281,7 +287,8 @@ def run(stack, stub, m, doms):
         check("an undeclared identifier is 400 EXTERNAL_DATA_IDENTIFIER_UNKNOWN",
               s == 400 and "EXTERNAL_DATA_IDENTIFIER_UNKNOWN" in msg(b), f"{s} {msg(b)[:200]}")
         s, b = hub.fetch(cp_in["id"], "PAN_VERIFY", actor="ai.domains.agent")
-        check("an AI agent is 403", s == 403, f"{s} {msg(b)[:200]}")
+        check("an AI agent is 403 by the autonomy rule (it resolves as an AI_AGENT principal), not the role check",
+              s == 403 and "resolves as a AI_AGENT principal" in msg(b), f"{s} {msg(b)[:200]}")
         s, b = hub.fetch(cp_in["id"], "PAN_VERIFY", actor=None)
         check("no X-Actor is 400", s == 400, f"{s} {msg(b)[:200]}")
         for d in DOMAINS:
@@ -407,6 +414,8 @@ def tier3b(stack, stub, cp, work, state):
     check("the online ID&V goes PENDING_REVIEW through PAN_VERIFY, naming the suite provider",
           st == 200 and c.get("status") == "PENDING_REVIEW" and c.get("domain") == "PAN_VERIFY"
           and c.get("providerCode") == SUITE_PROV and len(stub.hits("pana")) == n + 1, f"{st} {json.dumps(c)[:300]}")
+    check("...the check is masked on its row (never the clear PAN)",
+          pan not in json.dumps(c) and "*" in str((c or {}).get("subjectMasked")), str((c or {}).get("subjectMasked")))
     body = (stub.hits("pana") or [{}])[-1].get("body") or {}
     sent = json.dumps(body)
     y, mo, d = dob.split("-")
@@ -432,6 +441,30 @@ def tier3b(stack, stub, cp, work, state):
     st, b = H.call(cpu, "POST", f"/api/individuals/{ref}/idv/{c['id']}/verify", {"reason": "PAN seen"},
                    actor="compliance.officer")
     check("a second person verifies it", st == 200 and (b or {}).get("status") == "VERIFIED", f"{st} {msg(b)}")
+    v1 = H.call(cpu, "POST", f"/api/individuals/{ref}/idv/{c['id']}/verify", {"reason": "PAN seen"},
+                actor="analyst.user")[1]
+    st_p, pers = H.call(cpu, "GET", f"/api/individuals/{ref}", actor="analyst.user")
+    st_c, calls = H.call(cpu, "GET", f"{XD}/calls?counterpartyRef={H.q(cp['reference'])}", actor="analyst.user")
+    st_a, aud = H.call(cpu, "GET", f"/api/audit/subject?type=Individual&id={H.q(ref)}", actor="config.admin")
+    row = next((x for x in (calls or []) if isinstance(x, dict) and x.get("callUid") == c.get("callUid")), {})
+    check("the leak reads are real: the person read 200, the call log holds this check's PAN_VERIFY row masked, the "
+          "Individual trail 200 and non-empty",
+          st_p == 200 and st_c == 200 and row.get("domain") == "PAN_VERIFY" and "*" in str(row.get("subjectMasked"))
+          and st_a == 200 and bool(aud), f"{st_p} {st_c} {json.dumps(row)[:200]} {st_a} {len(aud or [])}")
+    texts = [json.dumps(person), json.dumps(c), json.dumps(v1), json.dumps(b), json.dumps(pers), json.dumps(calls),
+             json.dumps(aud)]
+    leaked = [i for i, t in enumerate(texts) if pan in t]
+    check("the clear PAN appears in none of: the registration, the check, both verify answers, the person read, the "
+          "call log, the Individual trail", not leaked, str(leaked))
+
+    def without_dob(o):  # a person holding individual-maintain is shown the date of birth (mayReadDateOfBirth)
+        return {k: v for k, v in o.items() if k != "dateOfBirth"} if isinstance(o, dict) else o
+    dob_texts = [json.dumps(without_dob(person)), json.dumps(c), json.dumps(v1), json.dumps(b),
+                 json.dumps(without_dob(pers)), json.dumps(calls), json.dumps(aud)]
+    leaked = [(i, f) for i, t in enumerate(dob_texts) for f in sorted(dob_forms) if f in t]
+    check("the date of birth (any format) appears nowhere but the person view's own dateOfBirth field, shown to an "
+          "individual-maintain holder: not in the check, either verify answer, the call log or the Individual trail",
+          not leaked and (pers or {}).get("dateOfBirth") == dob, str(leaked))
 
 
 def govern(typ, key, payload):
