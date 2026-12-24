@@ -48,6 +48,15 @@ public class OcrLanguagesSelfCheck {
         return c;
     }
 
+    static boolean throwsGlobal(String type, String jurisdiction) {
+        try {
+            OcrLanguages.requireGlobal(type, "DEFAULT", jurisdiction);
+            return false;
+        } catch (com.helix.common.web.ApiException e) {
+            return true;
+        }
+    }
+
     static boolean refused(String key, Map<String, Object> p) {
         return !OcrLanguages.problems(key, p).isEmpty();
     }
@@ -144,6 +153,11 @@ public class OcrLanguagesSelfCheck {
         check("the shipped seed is en only, active:false, illustrative:true",
                 List.of("en").equals(OcrLanguages.seed().get("languages")) && Boolean.FALSE.equals(OcrLanguages.seed().get("active"))
                         && Boolean.TRUE.equals(OcrLanguages.seed().get("illustrative")), OcrLanguages.seed());
+        check("the key is exact: 'DEFAULT ' and 'default' are refused (each would be a second version line)",
+                refused("DEFAULT ", good) && refused(" DEFAULT", good) && refused("default", good), null);
+        check("requireGlobal: 400 for a jurisdiction, nothing for a global record or another type",
+                throwsGlobal("OCR_LANGUAGES", "IN-RBI") && !throwsGlobal("OCR_LANGUAGES", null)
+                        && !throwsGlobal("OCR_LANGUAGES", " ") && !throwsGlobal("CBS_ENDPOINT", "IN-RBI"), null);
         check("validate() is a no-op for another master type", !throws400("TRANSLATION_GLOSSARY", "x", payload("junk")), null);
         check("validate() answers 400 for a bad OCR_LANGUAGES record", throws400("OCR_LANGUAGES", "DEFAULT", payload(null)), null);
         check("validate() passes a good one", !throws400("OCR_LANGUAGES", "DEFAULT", good), null);

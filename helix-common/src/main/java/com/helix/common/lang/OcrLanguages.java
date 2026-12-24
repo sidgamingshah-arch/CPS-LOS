@@ -74,6 +74,19 @@ public final class OcrLanguages {
     // ------------------------------------------------------------------ the payload gate
 
     /** The master gate's one line: a no-op for any other master type, 400 naming every problem for this one. */
+    /**
+     * 400 for an OCR_LANGUAGES record carrying a jurisdiction: one list serves every jurisdiction. Not called this week
+     * (MasterDataService's global-only sites are another lane's); the reader refuses such a record as AMBIGUOUS. The
+     * integrator adds the call beside the other {@code requireGlobal} lines at submit and approval.
+     */
+    public static void requireGlobal(String masterType, String recordKey, String jurisdiction) {
+        if (masterType == null || !MASTER_TYPE.equalsIgnoreCase(masterType)) return;
+        if (jurisdiction == null || jurisdiction.isBlank()) return;
+        throw ApiException.badRequest(MASTER_TYPE + " '" + recordKey + "': the OCR language list is the same in every "
+                + "jurisdiction, so a record for jurisdiction '" + jurisdiction.strip() + "' would open a second line "
+                + "beside the global one — submit it with no jurisdiction.");
+    }
+
     public static void validate(String masterType, String recordKey, Map<String, Object> payload) {
         if (masterType == null || !MASTER_TYPE.equalsIgnoreCase(masterType.strip())) return;
         List<String> p = problems(recordKey, payload);
@@ -84,7 +97,7 @@ public final class OcrLanguages {
     /** The plain-language problems with a record (empty = usable). An inactive payload is checked too. */
     public static List<String> problems(String recordKey, Map<String, Object> payload) {
         List<String> out = new ArrayList<>();
-        if (recordKey == null || !RECORD_KEY.equals(recordKey.strip())) {
+        if (recordKey == null || !RECORD_KEY.equals(recordKey)) { // exact: "DEFAULT " would be a second version line
             out.add("the record key must be " + RECORD_KEY + " (one OCR language list for every jurisdiction)");
         }
         if (payload == null) {

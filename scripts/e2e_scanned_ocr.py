@@ -10,7 +10,7 @@ U2c — governed OCR languages (OCR_LANGUAGES, passed to tesseract as -l) and a 
      stub copied to a temp dir, scripts/ocr/tesseract_stub.py):
        - with the shipped (inactive) record the argv is exactly today's: <input> <outbase>, no -l;
        - the seeded payload re-submitted passes the gate (PENDING_APPROVAL) and is rejected: the store is unchanged;
-       - activation by maker-checker gives `-l eng+hin` (before any -c), then `tam`; bad payloads are 400;
+       - activation by maker-checker gives `-l eng+hin` as two arguments, then `tam`; bad payloads are 400;
        - the upload's DOCUMENT_UPLOADED audit carries ocrLanguages (eng+hin@v<n>) only when -l was passed;
        - GET /api/doc-intel/ocr states the provider, state, codes, argument, version and reason;
        - the stub's "Failed loading language" exit gives the existing no-output note (and keeps the provenance);
@@ -251,13 +251,10 @@ def run_b(stack, stub):
           and ol.get("state") == "UNREADABLE" and ol.get("reason"), f"{st} {v}")
     n = len(stub.calls())
     st, d = H.upload(orig, ref, "scan_6.png", PNG, content_type="image/png", declared="OTHER")
-    if st == 200:
-        det = last_upload_detail(stack, ref)
-        check("...an upload runs NO tesseract process and says why", len(stub.calls()) == n and det.get("ocrUsed") is False
-              and "could not be read" in (det.get("extractionNote") or ""), str(det))
-    else:
-        check("...the upload is refused with config-service down (fail closed), and no tesseract process ran",
-              len(stub.calls()) == n, f"{st} {d}")
+    det = last_upload_detail(stack, ref) if st == 200 else {}
+    check("...an upload is stored, runs NO tesseract process and says why (the read's failure as the note)",
+          st == 200 and len(stub.calls()) == n and det.get("ocrUsed") is False
+          and "could not be read" in (det.get("extractionNote") or "") and "ocrLanguages" not in det, f"{st} {det or d}")
     check("...the application of record is byte-identical", app_of_record(stack, ref) == app0, "")
 
 

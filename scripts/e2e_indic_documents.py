@@ -202,7 +202,8 @@ def run(stack, provider):
     sent = [r["user"] for r in provider.since(n0) if r["cap"] == "doc-translation"]
     check("...no required rendering reaches the prompt", sent and not any("Glossary (required renderings)" in u
                                                                           or "term loan" in u for u in sent), str(len(sent)))
-    current = (glossary(stack).get("ta-en") or {}).get("payload") or {}
+    g_before = glossary(stack)
+    current = (g_before.get("ta-en") or {}).get("payload") or {}
     st, pend = H.call(cfg, "POST", "/api/masters/TRANSLATION_GLOSSARY",
                       {"recordKey": "ta-en", "payload": dict(current, active=True)}, actor="config.admin")
     check("ta-en activation submitted (PENDING_APPROVAL)", st == 200 and (pend or {}).get("status") == "PENDING_APPROVAL",
@@ -236,6 +237,10 @@ def run(stack, provider):
     g_after = glossary(stack)
     check("...the restored payload is byte-identical to the seed",
           H.canon((g_after.get("ta-en") or {}).get("payload")) == H.canon(current), "")
+    others = sorted(k for k in g_before if k != "ta-en")
+    check(f"...every other pair ({len(others)}) is byte-identical across the activation and restore (no learning)",
+          len(others) >= 15 and all(H.canon(g_before[k]) == H.canon(g_after.get(k)) for k in others),
+          str([k for k in others if H.canon(g_before[k]) != H.canon(g_after.get(k))]))
     time.sleep(5.5)
     n2 = provider.count()
     st, tr = H.call(orig, "POST", f"/api/doc-intel/documents/{docs['ta']}/translations", {"targetLanguage": "en"},

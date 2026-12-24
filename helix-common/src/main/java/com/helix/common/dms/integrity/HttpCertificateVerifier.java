@@ -1,5 +1,6 @@
 package com.helix.common.dms.integrity;
 
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.helix.common.http.HelixRestClients;
@@ -114,7 +115,9 @@ public class HttpCertificateVerifier implements CertificateVerifier {
     /** One lookup within {@code remaining} of the document's budget. Never throws. */
     public Verification verify(String udin, String membershipNumber, Duration remaining) {
         if (url.isEmpty()) return notVerified(NO_URL);
-        if (remaining == null || remaining.isZero() || remaining.isNegative()) return notVerified(BUDGET_SPENT);
+        // under one whole millisecond is spent: the send waits in whole milliseconds, so a sub-millisecond remainder
+        // would dispatch a call that can only time out
+        if (remaining == null || remaining.toMillis() < 1) return notVerified(BUDGET_SPENT);
         LlmEgressPolicy.Decision d = egress == null ? null : egress.check(LlmEgressPolicy.Channel.SCAN, url);
         if (d == null || !d.allowed()) {
             if (d != null && onRefused != null) {
@@ -130,7 +133,7 @@ public class HttpCertificateVerifier implements CertificateVerifier {
             Map<String, Object> body = new LinkedHashMap<>();
             body.put("udin", udin);
             body.put("membershipNumber", membershipNumber);
-            Duration t = remaining.compareTo(readTimeout) < 0 ? remaining : readTimeout;
+            Duration t = Duration.ofMillis(Math.min(remaining.toMillis(), readTimeout.toMillis()));
             HttpRequest req = HttpRequest.newBuilder(URI.create(url)).timeout(t)
                     .header("Content-Type", "application/json")
                     .POST(HttpRequest.BodyPublishers.ofByteArray(JSON.writeValueAsBytes(body))).build();
@@ -140,7 +143,9 @@ public class HttpCertificateVerifier implements CertificateVerifier {
             if (answer.length > MAX_ANSWER_BYTES) return notVerified(OVERSIZE);
             JsonNode n;
             try {
-                n = JSON.readTree(new String(answer, StandardCharsets.UTF_8));
+                // one JSON value and nothing after it: an object followed by more text is malformed
+                n = JSON.readerFor(JsonNode.class).with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+                        .readValue(new String(answer, StandardCharsets.UTF_8));
             } catch (Exception e) {
                 return notVerified(MALFORMED);
             }

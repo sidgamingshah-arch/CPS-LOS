@@ -44,6 +44,7 @@ R = H.Results()
 check = R.check
 
 BUDGET_MS = 1500
+STALL_S = 8  # well beyond fast + budget + slack, so a bound met is a bound kept
 UDIN = "25123456ABCDE00001"
 EICAR = rb"X5O!P%@AP[4\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*"
 
@@ -127,18 +128,19 @@ def run(stack, stub):
     check("...the stored bytes are intact (sha256 of what was uploaded)", (ver or {}).get("intact") is True
           and (ver or {}).get("sha256Expected") == hashlib.sha256(content).hexdigest(), str(ver))
     stub.set("not_found")
-    st, sid, rep, _ = upload_cert(orig, ref, "turnover_certificate.txt", cert([UDIN]))
+    st, sid, rep, warm = upload_cert(orig, ref, "turnover_certificate.txt", cert([UDIN]))
+    fast = min(fast, warm)  # a warm baseline: the first upload of a cold JVM is slower
     check("NOT_FOUND: a UDIN_NOT_FOUND (WARN) finding", [x.get("code") for x in udin_findings(rep)] == ["UDIN_NOT_FOUND"],
           json.dumps(udin_findings(rep))[:300])
 
     print("\n-- 2. every other answer is NOT VERIFIED, with the verifier's own sentence --")
     cases = [("error500", "answered HTTP 500"), ("nocontent", "answered HTTP 204"),
-             ("unknown", "named neither VERIFIED nor NOT_FOUND"), ("malformed", "was not a JSON object"),
+             ("unknown", "named neither VERIFIED nor NOT_FOUND"), ("malformed", "was not a JSON object"), ("trailing", "was not a JSON object"),
              ("oversize", "larger than 4 KB"), ("redirect", "answered HTTP 302"),
              ("slow", "did not answer in time"), ("slowbody", "did not answer in time")]
     for mode, sentence in cases:
         stub.reset()
-        stub.set(mode, delay=4)
+        stub.set(mode, delay=STALL_S)
         st, sid, rep, elapsed = upload_cert(orig, ref, f"cert_{mode}.txt", cert([UDIN]))
         f = udin_findings(rep)
         detail = ((f[0].get("evidence") or {}).get("verifierDetail") or "") if f else ""
@@ -151,13 +153,13 @@ def run(stack, stub):
             check("...the redirect target was never requested", stub.hits("/landing") == [], str(stub.hits()))
         if mode in ("slow", "slowbody"):
             check(f"...bounded: the upload took {elapsed:.1f} s, at most one budget ({BUDGET_MS} ms) beyond a fast one",
-                  elapsed <= fast + BUDGET_MS / 1000 + 1.5, f"{elapsed:.2f} s vs {fast:.2f} s")
+                  elapsed <= fast + BUDGET_MS / 1000 + 1.5 < STALL_S, f"{elapsed:.2f} s vs {fast:.2f} s")
 
     print("\n-- 3. one budget per document --")
     five = [f"25123456ABCDE0000{i}" for i in range(1, 6)]
     for mode in ("slow", "slowbody"):
         stub.reset()
-        stub.set(mode, delay=4)
+        stub.set(mode, delay=STALL_S)
         st, sid, rep, elapsed = upload_cert(orig, ref, f"five_udins_{mode}.txt", cert(five))
         f = udin_findings(rep)
         spent = [x for x in f if "per-document verification time was spent"
@@ -167,7 +169,7 @@ def run(stack, stub):
         check(f"...ONE call reached the relay; the other four say the budget was spent, with no call",
               len(stub.hits("/verify")) == 1 and len(spent) == 4, f"{len(stub.hits('/verify'))} calls, {len(spent)} spent")
         check(f"...the upload took {elapsed:.1f} s: at most one budget beyond a fast one",
-              elapsed <= fast + BUDGET_MS / 1000 + 1.5, f"{elapsed:.2f} s vs {fast:.2f} s")
+              elapsed <= fast + BUDGET_MS / 1000 + 1.5 < STALL_S, f"{elapsed:.2f} s vs {fast:.2f} s")
 
     print("\n-- 4. the local checks never call --")
     stub.reset()
@@ -184,8 +186,11 @@ def run(stack, stub):
           [x.get("code") for x in udin_findings(rep)] == ["CA_CERTIFICATE_WITHOUT_UDIN"] and stub.hits() == [],
           json.dumps(udin_findings(rep))[:200])
     st, sid, rep, _ = upload_cert(orig, ref, "eicar_certificate.txt", cert([UDIN]) + EICAR + b"\n")
-    check("an EICAR (signature-matched) document carrying a UDIN: no UDIN finding, no call",
-          udin_findings(rep) == [] and stub.hits() == [], json.dumps(rep)[:300])
+    matched = [x for x in rep.get("findings") or [] if x.get("code") == "MALWARE_SIGNATURE_MATCHED"]
+    check("an EICAR (signature-matched) document carrying a UDIN: stored, checked, INFECTED / QUARANTINED",
+          st == 200 and sid and rep.get("scanStatus") == "INFECTED" and rep.get("status") == "QUARANTINED" and matched,
+          f"{st} {json.dumps(rep)[:300]}")
+    check("...and no UDIN finding, no call", udin_findings(rep) == [] and stub.hits() == [], json.dumps(rep)[:300])
 
     print("\n-- 5. counterparty: the relay's host must be on the SCAN channel --")
     stub.reset()
