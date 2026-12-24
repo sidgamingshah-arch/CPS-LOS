@@ -12,6 +12,8 @@ Fails (exit 1, one `file:line: reason` per offence) when:
   * a Dockerfile `COPY --from=<image>` or `RUN --mount=...,from=<image>` names an external image (not an
     earlier stage, not a stage index) without a digest;
   * a composite action under .github/actions/**/action.y*ml has an unpinned `uses:`.
+  * a file of the Kubernetes chart (deploy/k8s/) names an image other than through the `helix.image` include in a
+    template, has a values `images` entry that is not a digest, or holds a `<name>@sha256:` that is not a full digest.
 
 Files scanned: every `Dockerfile`, `Dockerfile.*` and `*.Dockerfile`, and every
 `docker-compose*.y*ml` / `compose*.y*ml`, anywhere under the repository root (node_modules, .git,
@@ -149,6 +151,49 @@ def is_compose(name: str) -> bool:
     return re.fullmatch(r"(docker-)?compose[\w.-]*\.ya?ml", name) is not None
 
 
+def is_chart_file(path: Path, root: Path) -> bool:
+    """Any file of the Kubernetes reference chart (deploy/k8s/, U5 lane b)."""
+    try:
+        return path.relative_to(root).parts[:2] == ("deploy", "k8s")
+    except ValueError:
+        return False
+
+
+CHART_IMAGE = '{{ include "helix.image" (dict "name" $name "Values" $.Values) | quote }}'
+SHA_REF = re.compile(r"(?<=[A-Za-z0-9_./:-])@sha256:[0-9A-Za-z]*")  # a reference: a name directly before it
+
+
+def check_chart(rel: Path, text: str) -> list[str]:
+    """A chart template names an image only through the digest-enforcing `helix.image` include; a values file's
+    `images` are digests; any literal `@sha256:` reference is a full digest."""
+    import json
+    out = []
+    lines = text.splitlines()
+    if rel.parts[-2:-1] == ("templates",):
+        for n, line in enumerate(lines, 1):
+            if line.lstrip().startswith("#"):
+                continue
+            m = IMAGE_LINE.match(line)
+            if m and m.group("v") != CHART_IMAGE:
+                out.append(f"{rel}:{n}: chart image {m.group('v')!r} is not exactly {CHART_IMAGE}")
+    if re.fullmatch(r"values.*\.(json|yaml)", rel.name):
+        try:
+            images = (json.loads(text) or {}).get("images") or {}
+        except (ValueError, AttributeError):
+            images = None
+            out.append(f"{rel}:1: chart values are not strict JSON, so their images cannot be checked")
+        if isinstance(images, dict):
+            for k, v in images.items():
+                if not (isinstance(v, str) and DIGEST.search(v)):
+                    n = next((i for i, ln in enumerate(lines, 1) if f'"{k}"' in ln), 1)
+                    out.append(f"{rel}:{n}: chart values image {k} {v!r} is not pinned by @sha256:<64 hex>")
+    for n, line in enumerate(lines, 1):
+        for m in SHA_REF.finditer(line):
+            if not re.fullmatch(r"@sha256:[0-9a-f]{64}", m.group(0)):
+                out.append(f"{rel}:{n}: {m.group(0)!r} is not a full @sha256:<64 hex> digest")
+    return out
+
+
 def scan(root: Path) -> tuple[list[str], int]:
     problems, files = [], 0
     wf = root / ".github" / "workflows"
@@ -172,6 +217,9 @@ def scan(root: Path) -> tuple[list[str], int]:
             elif is_compose(name):
                 files += 1
                 problems += check_compose(p.relative_to(root), p.read_text(encoding="utf-8"))
+            elif is_chart_file(p, root):
+                files += 1
+                problems += check_chart(p.relative_to(root), p.read_text(encoding="utf-8"))
     return problems, files
 
 
@@ -243,6 +291,19 @@ BAD_COMPOSES = {
     "quoted key": 'services:\n  a:\n    "image": postgres:16\n',
 }
 
+GOOD_CHART_TEMPLATE = """
+      containers:
+        - name: {{ $name }}
+          image: {{ include "helix.image" (dict "name" $name "Values" $.Values) | quote }}
+          # image: nginx:latest   (a comment, ignored)
+"""
+BAD_CHART = {
+    "tag image": ("templates/deployment.yaml", "          image: nginx:1.28\n"),
+    "latest image": ("templates/deployment.yaml", "          image: nginx:latest\n"),
+    "values tag": ("values.yaml", '{"images": {"frontend": "nginx:1.28-alpine"}}\n'),
+    "short digest": ("values.yaml", '{"images": {"frontend": "nginx@sha256:abc"}}\n'),
+}
+
 
 def selftest() -> int:
     fails = 0
@@ -264,6 +325,12 @@ def selftest() -> int:
     expect("good compose passes", check_compose(p, GOOD_COMPOSE), False)
     for k, v in BAD_COMPOSES.items():
         expect(f"compose, {k}", check_compose(p, v), True)
+    expect("good chart template passes", check_chart(Path("deploy/k8s/helix/templates/deployment.yaml"),
+                                                      GOOD_CHART_TEMPLATE), False)
+    expect("good chart values pass", check_chart(Path("deploy/k8s/helix/values.yaml"),
+                                                 '{"images": {"frontend": "nginx@' + DG + '"}}\n'), False)
+    for k, (f, v) in BAD_CHART.items():
+        expect(f"chart, {k}", check_chart(Path("deploy/k8s/helix") / f, v), True)
 
     # The tree walk itself: file discovery, file:line in the report, a clean tree exiting clean.
     with tempfile.TemporaryDirectory() as d:
@@ -290,6 +357,13 @@ def selftest() -> int:
         got = {pr.split(": ", 1)[0] for pr in probs}
         ok = got == want
         print(f"  {'PASS' if ok else 'FAIL'}  report names file:line ({sorted(got)})")
+        fails += 0 if ok else 1
+        (r / "deploy" / "k8s" / "helix").mkdir(parents=True)
+        (r / "deploy" / "k8s" / "helix" / "values.yaml").write_text(BAD_CHART["values tag"][1])
+        probs, n = scan(r)
+        got = {pr.split(": ", 1)[0] for pr in probs} - want
+        ok = got == {f"{Path('deploy/k8s/helix/values.yaml')}:1"}
+        print(f"  {'PASS' if ok else 'FAIL'}  chart, the tree walk reads deploy/k8s ({sorted(got)})")
         fails += 0 if ok else 1
 
     print(f"selftest: {'OK' if not fails else f'{fails} FAILED'}")
