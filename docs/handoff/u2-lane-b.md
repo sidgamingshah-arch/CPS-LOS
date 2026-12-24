@@ -38,7 +38,7 @@ No `product/base` fix commit was named by the integrator, and none was merged.
 ## 4. Verification
 
 - **The lane suite:** `e2e_deployment_defaults` **158 passed, 0 failed (146 s)** on the final code, on a fresh stack after a clean build. That is under `run_suite`'s 900 s budget.
-- **Full regression** (fresh `HELIX_DATA_DIR`, after `mvn -DskipTests clean package`, `run-all.sh`, `run_regression.py` alone): REGRESSION_RESULT
+- **Full regression** (fresh `HELIX_DATA_DIR`, after `mvn -DskipTests clean package`, `run-all.sh`, `run_regression.py` alone): **242 suites, 19,425 assertions passed, 0 failed** (4,413 s, 2026-12-24, source `df2f6f21deef`; report `regression-reports/20261224T003046.md`). Against the reference 241 / 19,267 this is exactly one more suite and 158 more assertions — `e2e_deployment_defaults`'s own 158; every reference suite passed unchanged, `e2e_channel_intake_safeguards` and `e2e_postgres_profile` included, no rerun needed.
 - **Static guards**, all pass on the final code:
   - `check_migration_parity.py` OK
   - `check_http_client_timeouts.py` OK
