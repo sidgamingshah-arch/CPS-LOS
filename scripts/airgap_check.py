@@ -395,13 +395,80 @@ def check_modules(env, internal, rep):
             "; ".join(problems))
     # Auto-scoring
     problems = []
-    if (env.get("AUTOSCORING_LLM") or "fixture").strip().lower() not in ("fixture", "none"):
+    problems += autoscoring_egress_problems(env, internal)
+    as_llm = (env.get("AUTOSCORING_LLM") or "fixture").strip().lower()
+    if as_llm == "openai-compatible":
+        # U5c: the module's own OpenAI-compatible adapter, allowed only to an internal host on its egress list.
+        h = host_of(env.get("AUTOSCORING_LLM_BASE_URL"))
+        if not h:
+            problems.append("AUTOSCORING_LLM=openai-compatible with no AUTOSCORING_LLM_BASE_URL")
+        elif not (is_loopback(h) or h in internal):
+            problems.append(f"AUTOSCORING_LLM=openai-compatible calls {h}, neither loopback nor a declared internal host")
+        elif h not in autoscoring_effective_hosts(env):
+            problems.append(f"AUTOSCORING_LLM=openai-compatible calls {h}, which is not on "
+                            "AUTOSCORING_LLM_EGRESS_ALLOWED_HOSTS (the module would refuse it)")
+    elif as_llm not in ("fixture", "none"):
         problems.append(f"AUTOSCORING_LLM={env.get('AUTOSCORING_LLM')} calls a model vendor directly")
     if (env.get("AUTOSCORING_SEARCH") or "none").strip().lower() not in ("none", "fixtures"):
         problems.append(f"AUTOSCORING_SEARCH={env.get('AUTOSCORING_SEARCH')}")
+    on_adapter = as_llm == "openai-compatible" and not problems
     rep.add("MODULE_AUTOSCORING", "FAIL" if problems else "PASS",
-            "Auto-scoring's outbound calls are " + ("ON" if problems else "off (fixture model, no research search)"),
+            "Auto-scoring's outbound calls are " + ("ON" if problems else (
+                "an internal OpenAI-compatible model on its egress list only (no research search)" if on_adapter
+                else "off (fixture model, no research search)")),
             "; ".join(problems))
+
+
+# Auto-scoring's model-host list (U5c): cps-run.sh passes AUTOSCORING_LLM_EGRESS_ALLOWED_HOSTS with this default,
+# and the module's OpenAI-compatible adapter refuses any host not on it (exact match, at start-up and per call).
+AUTOSCORING_RUN_SH = os.path.join(ROOT, "modules", "autoscoring", "cps-run.sh")
+AUTOSCORING_EGRESS_DEFAULT = re.compile(
+    r'^[ \t]*export[ \t]+AUTOSCORING_LLM_EGRESS_ALLOWED_HOSTS="\$\{AUTOSCORING_LLM_EGRESS_ALLOWED_HOSTS:-([^}"]*)\}"', re.M)
+AUTOSCORING_MODULE_DEFAULT = ["localhost", "127.0.0.1", "::1"]
+
+
+def _autoscoring_launcher_default():
+    """(present, hosts or None): whether the launcher is in the tree, and the default it passes (None = none found)."""
+    try:
+        with open(AUTOSCORING_RUN_SH, encoding="utf-8") as f:
+            m = AUTOSCORING_EGRESS_DEFAULT.search(f.read())
+        present = True
+    except FileNotFoundError:
+        m, present = None, False
+    except OSError:
+        m, present = None, True
+    if not m:
+        return present, None
+    return present, [h.strip().strip("[]").lower() for h in m.group(1).split(",") if h.strip()]
+
+
+def autoscoring_effective_hosts(env):
+    """The hosts the module would allow: the deployment's list, else the launcher's default, else the module's own."""
+    raw = env.get("AUTOSCORING_LLM_EGRESS_ALLOWED_HOSTS")
+    if raw is not None and raw.strip():
+        return [x.strip().strip("[]").lower() for x in raw.split(",") if x.strip()]
+    present, listed = _autoscoring_launcher_default()
+    return listed if listed else AUTOSCORING_MODULE_DEFAULT
+
+
+def autoscoring_egress_problems(env, internal):
+    """The launcher's default is present and loopback only, and a list set in the deployment names only loopback or a
+    declared internal host (AI CAM's rule, cam_egress_problems)."""
+    out = []
+    present, listed = _autoscoring_launcher_default()
+    if present and listed is None:
+        out.append("cps-run.sh does not pass AUTOSCORING_LLM_EGRESS_ALLOWED_HOSTS with a default")
+    elif listed is not None:
+        bad = [h for h in listed if not is_loopback(h)]
+        if not listed or bad:
+            out.append("cps-run.sh's default AUTOSCORING_LLM_EGRESS_ALLOWED_HOSTS is not loopback only ("
+                       + (", ".join(bad) or "empty") + ")")
+    raw = env.get("AUTOSCORING_LLM_EGRESS_ALLOWED_HOSTS")
+    if raw is not None:
+        for h in [x.strip().strip("[]").lower() for x in raw.split(",") if x.strip()]:
+            if not (is_loopback(h) or h in internal):
+                out.append(f"AUTOSCORING_LLM_EGRESS_ALLOWED_HOSTS lists {h}, neither loopback nor a declared internal host")
+    return out
 
 
 def check_telemetry(env, rep):

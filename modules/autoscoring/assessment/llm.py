@@ -349,6 +349,12 @@ class AnthropicClient(LLMClient):
                 "x-api-key": self.api_key,
                 "anthropic-version": self.API_VERSION}
 
+    def _open(self, request):
+        """One HTTP exchange. A hook so a subclass can choose the transport
+        (OpenAICompatibleClient: no proxy, no redirect); this default is the
+        plain urlopen every existing client has always used."""
+        return urllib.request.urlopen(request, timeout=self.timeout)
+
     def _post(self, body):
         """(raw, error). Retries a transient status; never retries a 4xx that
         will fail identically next time."""
@@ -359,8 +365,7 @@ class AnthropicClient(LLMClient):
                 self.ENDPOINT, data=payload, headers=self._headers(),
                 method="POST")
             try:
-                with urllib.request.urlopen(request,
-                                            timeout=self.timeout) as resp:
+                with self._open(request) as resp:
                     return resp.read().decode("utf-8"), ""
             except urllib.error.HTTPError as exc:
                 # READ THE BODY. Without it a 400 reports as "HTTP Error 400:
@@ -433,13 +438,30 @@ class OpenRouterClient(AnthropicClient):
         return {"content-type": "application/json",
                 "authorization": "Bearer %s" % self.api_key}
 
-    def complete_json(self, system, user, schema, prompt_hash, template_version):
+    def _wire_model(self):
+        """The `model` the request body names. A hook: OpenAICompatibleClient
+        sends the server's model name here and keeps its label everywhere else."""
+        return self.model_id
+
+    def _missing_credentials(self):
+        """The error text when a call cannot be made for want of a key, else None."""
         if not self.api_key:
+            return "OPENROUTER_API_KEY is not set"
+        return None
+
+    def _no_tool_call_error(self):
+        return ("%s returned no tool call and no JSON content. That model "
+                "probably does not support tool calling on OpenRouter -- "
+                "pick one that does." % self.model_id)
+
+    def complete_json(self, system, user, schema, prompt_hash, template_version):
+        missing = self._missing_credentials()
+        if missing:
             return LLMResponse(None, "", self.model_id, template_version,
                                prompt_hash,
-                               error="OPENROUTER_API_KEY is not set")
+                               error=missing)
         body = {
-            "model": self.model_id,
+            "model": self._wire_model(),
             "max_tokens": self.max_tokens,
             "messages": [{"role": "system", "content": system},
                          {"role": "user", "content": user}],
@@ -529,9 +551,175 @@ class OpenRouterClient(AnthropicClient):
                 pass
         return LLMResponse(
             None, raw, self.model_id, template_version, prompt_hash,
-            error="%s returned no tool call and no JSON content. That model "
-                  "probably does not support tool calling on OpenRouter -- "
-                  "pick one that does." % self.model_id)
+            error=self._no_tool_call_error())
+
+
+#: The hosts an OpenAICompatibleClient may call when no list is configured.
+LOOPBACK_HOSTS = ("localhost", "127.0.0.1", "::1")
+_LABEL_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
+EGRESS_LIST_NAME = "AUTOSCORING_LLM_EGRESS_ALLOWED_HOSTS"
+
+
+def _bare_host(host):
+    h = (host or "").strip().lower()
+    if h.startswith("[") and h.endswith("]"):
+        h = h[1:-1]
+    return h
+
+
+def parse_allowed_hosts(csv):
+    """A comma-separated host list; blank means loopback only."""
+    hosts = tuple(_bare_host(h) for h in (csv or "").split(",") if h.strip())
+    return hosts or LOOPBACK_HOSTS
+
+
+def host_allowed(host, allowed):
+    """An EXACT, case-insensitive match (IPv6 with or without brackets). Never
+    a suffix and never a wildcard: 127.0.0.1.evil.example is not 127.0.0.1."""
+    h = _bare_host(host)
+    return bool(h) and h in {_bare_host(a) for a in (allowed or ())}
+
+
+class _RefuseRedirect(urllib.request.HTTPRedirectHandler):
+    """Every 3xx is an error, never followed. Raised as an HTTPError so the
+    retry loop reports 'HTTP 3xx: redirect refused' and stops (no 3xx is a
+    retry status); a URLError would be retried as a transport fault."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise urllib.error.HTTPError(req.full_url, code, "redirect refused",
+                                     headers, None)
+
+
+class OpenAICompatibleClient(OpenRouterClient):
+    """Call B (and Call A, coherence) spoken to an OpenAI-compatible chat
+    endpoint the bank runs: a local model server on an approved host.
+
+    OFF as shipped (cps-run.sh defaults to the fixture). What differs from
+    OpenRouterClient, and nothing else:
+
+    * The endpoint is the configured base URL + /chat/completions (the base
+      URL carries /v1, the Helix convention), and only a host on
+      AUTOSCORING_LLM_EGRESS_ALLOWED_HOSTS (loopback by default; exact match)
+      is ever called -- checked at construction and again before every call.
+      http is refused for a non-loopback host; https may name a CA bundle.
+    * No proxy is used and no redirect is followed.
+    * The LABEL is this client's model_id: every LLMResponse, error text,
+      usage counter, /api/health and CPS's run snapshot carry it. The server's
+      model NAME goes only into the request body, and the label may not equal
+      it.
+    * No key is required; a bearer is sent only when one is set.
+    """
+
+    #: What the module's llm_call rows record for this client (assess follows
+    #: any wrapper to the innermost client before reading it).
+    LLM_CALL_PROVIDER = "openai-compatible"
+    calls_a_model = True
+
+    def __init__(self, base_url, model, label, api_key=None,
+                 allowed_hosts=LOOPBACK_HOSTS, ca_bundle=None,
+                 max_tokens=16000, timeout=60):
+        import ssl
+        base_url = (base_url or "").strip()
+        model = (model or "").strip()
+        label = (label or "").strip()
+        if not base_url:
+            raise ValueError("The OpenAI-compatible client needs a base URL "
+                             "(AUTOSCORING_LLM_BASE_URL).")
+        if not model:
+            raise ValueError("The OpenAI-compatible client needs the server's "
+                             "model name (AUTOSCORING_LLM_MODEL).")
+        if not label:
+            raise ValueError("The OpenAI-compatible client needs a label "
+                             "(AUTOSCORING_LLM_MODEL_LABEL).")
+        if not _LABEL_RE.match(label):
+            raise ValueError("The label must be lower case letters, digits, "
+                             "dot, underscore or hyphen, at most 64 characters.")
+        if label.lower() == model.lower():
+            raise ValueError("The label may not be the model name: the label "
+                             "is what every record carries instead of it.")
+        self.allowed_hosts = tuple(allowed_hosts or LOOPBACK_HOSTS)
+        self.ENDPOINT = base_url.rstrip("/") + "/chat/completions"
+        problem = self._egress_problem(self.ENDPOINT)
+        if problem:
+            raise ValueError(problem)
+        self._ssl = None
+        if ca_bundle:
+            if not (os.path.isfile(ca_bundle) and os.access(ca_bundle, os.R_OK)):
+                raise ValueError("The CA bundle (AUTOSCORING_LLM_CA_BUNDLE) "
+                                 "cannot be read.")
+            try:
+                self._ssl = ssl.create_default_context(cafile=ca_bundle)
+            except (ssl.SSLError, OSError):
+                raise ValueError("The CA bundle (AUTOSCORING_LLM_CA_BUNDLE) "
+                                 "is not a readable certificate file.")
+        self.api_key = api_key or ""
+        self.model_id = label
+        self._wire_name = model
+        self.max_tokens = max_tokens
+        self.timeout = timeout
+        self.usage = {"calls": 0, "input_tokens": 0, "output_tokens": 0,
+                      "retries": 0, "refusals": 0}
+        self._usage_lock = threading.Lock()
+
+    def __repr__(self):
+        return "OpenAICompatibleClient(label=%r)" % self.model_id
+
+    def _egress_problem(self, url):
+        import urllib.parse
+        try:
+            u = urllib.parse.urlsplit(url)
+            host = u.hostname or ""
+        except ValueError:
+            return "The base URL is not a URL."
+        if u.scheme not in ("http", "https"):
+            return "The base URL must be http or https."
+        if u.username is not None or u.password is not None or "@" in u.netloc:
+            return "The base URL may not carry a user name or password."
+        if u.query or u.fragment or "?" in url or "#" in url:
+            return "The base URL may not carry a query or a fragment."
+        if not host:
+            return "The base URL names no host."
+        if u.scheme == "http" and _bare_host(host) not in LOOPBACK_HOSTS:
+            return ("Plain http is allowed only to a loopback host; use https "
+                    "for %s." % _bare_host(host))
+        if not host_allowed(host, self.allowed_hosts):
+            return "%s is not on %s" % (_bare_host(host), EGRESS_LIST_NAME)
+        return None
+
+    def _wire_model(self):
+        return self._wire_name
+
+    def _missing_credentials(self):
+        return None
+
+    def _headers(self):
+        h = {"content-type": "application/json"}
+        if self.api_key:
+            h["authorization"] = "Bearer %s" % self.api_key
+        return h
+
+    def _no_tool_call_error(self):
+        return ("%s returned no tool call and no JSON content. The model "
+                "behind it must support tool calling." % self.model_id)
+
+    def _open(self, request):
+        handlers = [urllib.request.ProxyHandler({}), _RefuseRedirect()]
+        if self._ssl is not None:
+            handlers.append(urllib.request.HTTPSHandler(context=self._ssl))
+        return urllib.request.build_opener(*handlers).open(
+            request, timeout=self.timeout)
+
+    def complete_json(self, system, user, schema, prompt_hash, template_version):
+        problem = self._egress_problem(self.ENDPOINT)
+        if problem:
+            return LLMResponse(None, "", self.model_id, template_version,
+                               prompt_hash, error="EGRESS_REFUSED: " + problem)
+        resp = super().complete_json(system, user, schema, prompt_hash,
+                                     template_version)
+        if resp.error and self._wire_name and self._wire_name in resp.error:
+            # A server's own error body may echo the name it was sent.
+            resp.error = resp.error.replace(self._wire_name, "<the configured model>")
+        return resp
 
 
 def _parameter_code_from(user_prompt: str) -> str:

@@ -85,6 +85,10 @@ def model_labels():
     m = re.search(r"model-label:\s*\$\{HELIX_LLM_MODEL_LABEL:([^}]*)\}", llm)
     labels.append({"source": "config/llm.yml helix.llm.model-label", "label": (m.group(1).strip() if m else "") or None,
                    "boundBy": "HELIX_LLM_MODEL_LABEL", "note": "the deployment's label for the model it serves; empty = unlabelled"})
+    labels.append({"source": "modules/autoscoring (AUTOSCORING_LLM=openai-compatible)", "label": None,
+                   "boundBy": "AUTOSCORING_LLM_MODEL_LABEL",
+                   "note": "the deployment's label for the internal model the Auto-scoring module's adapter calls; "
+                           "OFF as shipped (fixture), so no label is shipped"})
     return labels
 
 

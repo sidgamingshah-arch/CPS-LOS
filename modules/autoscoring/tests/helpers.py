@@ -220,3 +220,59 @@ def _parse_set_cookie(header_values):
 def urllib_unquote(value):
     import urllib.parse
     return urllib.parse.unquote(value)
+
+
+# ── the ONE scripted tool-reply wrapper (U5 lane c) ──────────────────────────
+# The module's own GroundedScriptedClient, built exactly as the fixture wiring
+# builds it (api/__main__.py), answering an OpenAI-compatible chat request in
+# the tool-call shape. tests/test_openai_compatible.py serves it from a local
+# stub, and scripts/perf_llm_responder.py's `autoscoring` profile imports it
+# from here (lazily, in its own process). Nothing in the module imports from
+# scripts/.
+
+def openai_tool_call_body(arguments, finish_reason="tool_calls"):
+    """An OpenAI chat-completions reply carrying `arguments` as the JSON STRING
+    of a submit_assessment tool call."""
+    return {"choices": [{
+        "index": 0, "finish_reason": finish_reason,
+        "message": {"role": "assistant", "content": None, "tool_calls": [{
+            "id": "call_1", "type": "function",
+            "function": {"name": "submit_assessment",
+                         "arguments": _json.dumps(arguments)}}]}}]}
+
+
+NO_SCRIPTED_ANSWER = "The scripted fixture holds no answer for this request."
+
+
+def scripted_tool_reply_factory():
+    """reply(request_body) -> a reply body, from GroundedScriptedClient over the
+    request's system and user messages and tools[0].function.parameters. A code
+    the fixture cannot answer gets prose with no tool call, so the client
+    reports its usual "no tool call" error."""
+    import threading
+    import acme_case
+    from assessment import GroundedScriptedClient
+    client = GroundedScriptedClient(acme_case.MODEL_RESPONSES,
+                                    model_id="scripted-fixture")
+    lock = threading.Lock()
+
+    def reply(body):
+        system, user = "", ""
+        for m in (body or {}).get("messages") or ():
+            if isinstance(m, dict) and isinstance(m.get("content"), str):
+                if m.get("role") == "system":
+                    system += m["content"]
+                elif m.get("role") == "user":
+                    user += m["content"]
+        tools = (body or {}).get("tools") or [{}]
+        schema = ((tools[0] or {}).get("function") or {}).get("parameters") or {}
+        with lock:
+            resp = client.complete_json(system, user, schema, "scripted",
+                                        "scripted")
+        if resp.payload is None:
+            return {"choices": [{"index": 0, "finish_reason": "stop",
+                                 "message": {"role": "assistant",
+                                             "content": NO_SCRIPTED_ANSWER}}]}
+        return openai_tool_call_body(resp.payload)
+
+    return reply

@@ -118,7 +118,7 @@ The gateway already proxies `/finextract/**`, `/aicam/**` and `/autoscoring/**`,
 | Helix | `none` | openai, anthropic, azure-openai | `config/llm.yml` and the `LLM_CONFIG` master (`GovernedLlmClient`, metered per call in `llm_usage`). It is a client only: Helix serves no LLM endpoint. |
 | FinExtract | `stub` | anthropic, bedrock_gateway, openai / openai_compatible (`base_url`), azure_openai | `config.toml [llm]`. OCR: stub, docling, azure DI or paddleocr. |
 | AI CAM | `mock` (forced by `cps-run.sh`) | anthropic, openai (`CAM_GENAI_BASE_URL`), azure | Calls go through its genai service on :8106. Embeddings are separate. OCR (Azure DI) is off. |
-| Auto-scoring | `fixture` | anthropic, called directly with urllib | `AUTOSCORING_LLM`. No OCR engine ships. |
+| Auto-scoring | `fixture` | anthropic, called directly with urllib; openai-compatible (built in U5c, own egress list) | `AUTOSCORING_LLM`. No OCR engine ships. |
 
 **D5 (KNOWN-DEFECTS)** applies to all four. Every advisory-invariant assertion runs with `provider: none`, and no
 recorded-provider lane exists.
@@ -153,7 +153,8 @@ recorded-provider lane exists.
    - FinExtract: `provider = "openai_compatible"`, `base_url` set to llm-service. No code change.
    - AI CAM: `CAM_LLM_PROVIDER=openai`, `CAM_GENAI_BASE_URL` set to llm-service, and the embeddings likewise. No code
      change.
-   - Auto-scoring: a small adapter in the module copy, an OpenAI-compatible client in `assessment/llm.py`.
+   - Auto-scoring: a small adapter in the module copy, an OpenAI-compatible client in `assessment/llm.py` (built in
+     U5c; the container image's value is a follow-up).
 4. **OCR.**
    - llm-service also serves `POST /ocr` (raw bytes in, text and layout out), with the engine in one configuration
      (tesseract, Azure DI, …).

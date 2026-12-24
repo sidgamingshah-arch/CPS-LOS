@@ -30,7 +30,7 @@ Every path that could leave the bank, its shipped default, and what an air-gappe
 | Co-editing | no-op | no-op (`graph` is a cloud service) | `COEDIT` |
 | AI CAM module | `CAM_LLM_PROVIDER=mock`, embeddings `mock`, connector URLs empty; `CAM_LLM_EGRESS_ALLOWED_HOSTS` loopback (the hosts the module's settings API may point a model / embedding / Azure endpoint at) | `mock`, or `openai` with `CAM_GENAI_BASE_URL` on the internal model host, that host on `CAM_LLM_EGRESS_ALLOWED_HOSTS` (an `anthropic` provider calls `ANTHROPIC_BASE_URL`'s host, else the public default, and the settings API refuses it unless that host is listed); no SerpAPI, no `CAM_RETRIEVAL_HTTPS_PROXY` | `MODULE_AICAM` |
 | FinExtract module | `[llm] provider = "stub"`, `[ocr] engine = "stub"`, document engine URLs empty | `stub`, or `openai_compatible` with an internal `base_url`; OCR `stub` / `docling`; no Azure, no hosted engine | `MODULE_FINEXTRACT` |
-| Auto-scoring module | `AUTOSCORING_LLM=fixture`, `AUTOSCORING_SEARCH=none` | the same (its live mode calls a vendor directly; the OpenAI-compatible adapter is FOUR-PRODUCT-MERGE-PLAN §2 step 3) | `MODULE_AUTOSCORING` |
+| Auto-scoring module | `AUTOSCORING_LLM=fixture`, `AUTOSCORING_SEARCH=none` | the same. Its `anthropic` mode calls a vendor directly and fails the check; its `openai-compatible` adapter (U5c, OFF as shipped) passes only toward an internal host on `AUTOSCORING_LLM_EGRESS_ALLOWED_HOSTS` (loopback by default, exact host, no proxy, no redirect) | `MODULE_AUTOSCORING` |
 | Telemetry export | none built in; actuator exposes `health,info` | the same; no `OTEL_*`, Zipkin, Sentry or Langfuse variable | `TELEMETRY_*` |
 | Fonts | every face bundled under `frontend/src/assets/fonts` (DM Sans, Manrope, IBM Plex Sans Arabic for Theme O), each listed in `fonts-manifest.json` with family, weight, subset, licence, source and sha256, and each a CycloneDX `file` component in `sbom/helix-frontend.cdx.json` (week 4); a bilingual document's print page embeds its Arabic face as a `data:` URI (CSP `font-src data:` only); no font CDN | the same; a replacement face is added to the manifest with its licence file, then `build_sbom.py --skip-maven` | `FONTS` |
 
@@ -59,8 +59,10 @@ HELIX_LLM_CA_BUNDLE=/etc/helix/internal-ca.pem                 # when the server
 - **Per-capability models**: the `LLM_CONFIG` master's `capabilityModels` routes a capability to another model the
   same server serves (e.g. a smaller one for `translation`, a longer-context one for `document-qa`).
 - **Modules** point at the same server (FOUR-PRODUCT-MERGE-PLAN §2): FinExtract `[llm] provider = "openai_compatible"`
-  with `base_url`; AI CAM `CAM_LLM_PROVIDER=openai` with `CAM_GENAI_BASE_URL`; Auto-scoring stays `fixture` until its
-  adapter lands.
+  with `base_url`; AI CAM `CAM_LLM_PROVIDER=openai` with `CAM_GENAI_BASE_URL`; Auto-scoring `AUTOSCORING_LLM=openai-compatible`
+  with `AUTOSCORING_LLM_BASE_URL`, `AUTOSCORING_LLM_MODEL` (the server's model name, sent only in the request body),
+  `AUTOSCORING_LLM_MODEL_LABEL` (the label every record carries), `AUTOSCORING_LLM_EGRESS_ALLOWED_HOSTS` (the internal
+  host, exactly) and, where the server needs one, `AUTOSCORING_LLM_API_KEY`. The shipped default stays `fixture`.
 - **No model at all** is a supported production posture: every capability falls back to its deterministic path, labelled
   (e.g. a translation reads "original only, not translated"; a Q&A shows the ranked passages with their citations).
 - **No autonomous learning**: Helix never trains or fine-tunes a model; glossaries, templates and thresholds change only
