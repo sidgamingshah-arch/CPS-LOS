@@ -491,6 +491,39 @@ def ai_gates(ai, ai_levels, ledger, responder_stats, figures, percentiles=(90, 9
     return gates
 
 
+def classify_ai_answer(status, body, drafted_key):
+    """SAMPLE: a 200 whose own drafted flag is true. FALLBACK: a 200 that was not model-drafted (counted, never a
+    sample). ERROR: anything else."""
+    if status != 200:
+        return "ERROR"
+    return "SAMPLE" if isinstance(body, dict) and body.get(drafted_key) is True else "FALLBACK"
+
+
+def compare_ai_figures(before, after, canon, reason=None):
+    """{ok, detail, moved, countryLimitsMoved}: the AI deals' figures of record after the run against before it,
+    byte for byte. A read that failed (after None) is never compared as unchanged. The book-wide countryLimits, which
+    the classic writes may move, is compared per deal only when it alone moved, and the detail says so."""
+    if after is None or before is None or set(after) != set(before or {}):
+        return {"ok": False, "moved": [], "countryLimitsMoved": False,
+                "detail": f"a figures read failed, never compared as unchanged: {reason or 'no snapshot'}"}
+    moved, country = [], False
+    for ref in sorted(before):
+        b0, a0 = before[ref], after[ref]
+        if canon(b0) == canon(a0):
+            continue
+        per_deal = {k for k in set(b0) | set(a0) if k != "countryLimits"}
+        diff = sorted(k for k in per_deal if b0.get(k) != a0.get(k))
+        if diff:
+            moved.append({"ref": ref, "keys": diff})
+        else:
+            country = True
+    detail = ("the AI deals' figures of record are byte-identical" if not moved
+              else "moved: " + "; ".join(f"{m['ref']} {', '.join(m['keys'])}" for m in moved))
+    if country:
+        detail += (" (the book-wide countryLimits moved under the classic writes, so it was compared per deal only)")
+    return {"ok": not moved, "moved": moved, "countryLimitsMoved": country, "detail": detail}
+
+
 def ai_level_report(ai, res, external=False):
     """Per AI class and endpoint: samples, fallbacks, latency and overhead percentiles (reported)."""
     classes = {}
@@ -755,10 +788,336 @@ def selftest(targets_path=TARGETS):
             rj = json.load(fh)
     ok("every report states the source tree it measured (report.md line and report.json 'build')",
        provenance_line(b) in md.splitlines() and rj.get("build") == b)
+    ai_selftest(ok, shipped, golden)
     ok("the measured cluster's extra configuration turns durable commits on",
        all(f"{k} = on" in DURABLE_CONF for k in ("fsync", "synchronous_commit", "full_page_writes")))
     print(f"\nperf_load_suite selftest: {'PASS' if not fails else 'FAIL'} ({len(fails)} failed)")
     return 0 if not fails else 1
+
+
+def _strip_ai(t):
+    return {k: v for k, v in t.items() if k != "ai"}
+
+
+def ai_selftest(ok, shipped, golden):
+    """U5 lane c: the AI lane's pure parts, the responder's pure parts and its live mini check (no stack)."""
+    import re
+    import urllib.request
+    # ---- the targets' ai block
+    ok("AI lane: the shipped targets file carries an `ai` block, and it is valid",
+       isinstance(shipped.get("ai"), dict) and _validate_ai(shipped["ai"], shipped) == [])
+    ok("AI lane: the block stripped, validate_targets gives the cut's answer on the shipped file (no problem)",
+       validate_targets(_strip_ai(shipped)) == [])
+    brk = json.loads(json.dumps(shipped))
+    brk["contract"] = "x"
+    brk["classes"]["HEAVY_COMPUTE"]["boundMs"] = 0
+    ok("AI lane: on a broken top-level document the problems are the same with the block or without it",
+       validate_targets(brk) == validate_targets(_strip_ai(brk)) and validate_targets(brk) != [])
+    a0 = shipped["ai"]
+
+    def refused(name, mutate, frag):
+        t2 = json.loads(json.dumps(shipped))
+        mutate(t2, t2["ai"])
+        probs = validate_targets(t2)
+        ok(f"AI lane: {name} is refused naming '{frag}'", any(frag in x for x in probs))
+    refused("an unknown key in the block", lambda t, a: a.update(window=1), "ai has unknown keys")
+    refused("an unknown key in the responder", lambda t, a: a["responder"].update(seed=3), "ai.responder has unknown keys")
+    refused("an unknown key in a class", lambda t, a: a["classes"]["AI_DRAFT"].update(boundMs=1), "ai.classes.AI_DRAFT has unknown keys")
+    refused("an unknown key in an endpoint", lambda t, a: a["endpoints"][0].update(timeout=1), "has unknown keys ['timeout']")
+    refused("a zero tokensPerSecond", lambda t, a: a["responder"].update(tokensPerSecond=0), "tokensPerSecond")
+    refused("a zero slots", lambda t, a: a["responder"].update(slots=0), "slots must be")
+    refused("a zero completion length", lambda t, a: a["responder"]["completionTokens"].update(default=0),
+            "completionTokens.default must be a positive")
+    refused("a completion length above 1024", lambda t, a: a["responder"]["completionTokens"].update(copilot=1025),
+            "completionTokens.copilot is above 1024")
+    refused("a jitterPct other than 0", lambda t, a: a["responder"].update(jitterPct=5), "jitterPct must be 0")
+    refused("a modelled call not 1000 ms under llmTimeoutMs", lambda t, a: a.update(llmTimeoutMs=6000),
+            "not at least 1000 ms under ai.llmTimeoutMs")
+    refused("peak AI concurrency above the responder's slots", lambda t, a: a["load"]["peak"].update(concurrency=9),
+            "is above ai.responder.slots")
+    refused("AI peak below nominal", lambda t, a: a["load"]["nominal"].update(concurrency=7),
+            "ai.load.peak.concurrency must be at least")
+    refused("an AI class named like a top-level class",
+            lambda t, a: a["classes"].update(HEAVY_COMPUTE=a["classes"].pop("AI_COPILOT")) or
+            a["endpoints"][3].update({"class": "HEAVY_COMPUTE"}), "has the name of a top-level class")
+    refused("an AI endpoint key equal to a classic one", lambda t, a: a["endpoints"][0].update(key="rate"), "duplicate key rate")
+    refused("two AI endpoints with one key", lambda t, a: a["endpoints"][1].update(key="rag"), "duplicate key rag")
+    refused("an endpoint class that is not an AI class", lambda t, a: a["endpoints"][0].update({"class": "NOPE"}),
+            "class NOPE is not an ai class")
+    refused("an AI class with no endpoint", lambda t, a: a["classes"].update(AI_SPARE={"overheadBoundMs": 1}),
+            "ai class AI_SPARE has no endpoint")
+    refused("a method other than GET / POST", lambda t, a: a["endpoints"][0].update(method="PUT"), "method must be GET or POST")
+    refused("a path not starting with /", lambda t, a: a["endpoints"][0].update(path="risk"), "path must start with /")
+    refused("a blank capability", lambda t, a: a["endpoints"][0].update(capability=" "), "capability must be a non-blank")
+    refused("a blank drafted key", lambda t, a: a["endpoints"][0].update(drafted=""), "drafted must be a non-blank")
+    refused("a service outside {copilot}", lambda t, a: a.update(services=["copilot", "autoscoring"]),
+            "ai.services may name only")
+    # ---- evaluate() is untouched by the block
+    lv_shipped = {"nominal": {"samples": {c: [100, 200, 300] for c in shipped["classes"]}, "statuses": {200: 9, 503: 1}},
+                  "peak": {"samples": {c: [150, 250] for c in shipped["classes"]}, "statuses": {200: 6}}}
+    ok("AI lane: evaluate() on the shipped targets is byte-identical with the `ai` block present or stripped",
+       json.dumps(evaluate(shipped, lv_shipped, True)) == json.dumps(evaluate(_strip_ai(shipped), lv_shipped, True)))
+    for c in golden or []:
+        t3 = json.loads(json.dumps(c["targets"]))
+        t3["ai"] = a0
+        ok(f"AI lane: golden '{c['name']}' with an `ai` block added: evaluate() still equals the cut's",
+           json.dumps(evaluate(t3, c["levels"], c["correctnessOk"])) == json.dumps(c["gates"]))
+    # ---- the report's shape
+    cut_keys = ["label", "build", "at", "host", "jvm", "jvmFlags", "postgres", "postgresDurability", "database",
+                "services", "gatewayLimits", "targets", "levels", "gates", "degradationPeakOverNominal", "correctness",
+                "passed"]
+    meta = {"build": {"commit": None, "dirty": None, "reason": "selftest"}, "at": "t", "host": {"node": "n"},
+            "jvm": "j", "postgres": "16", "postgresDurability": {"fsync": "on"}, "database": None, "services": SERVICES}
+    fl = {n: {"concurrency": 1, "durationSeconds": 10, "warmupSeconds": 0, "statuses": {200: 3}, "errors": [],
+              "byEndpoint": {"rate": [1, 2, 3]}, "samples": {c: [1, 2, 3] for c in shipped["classes"]}}
+          for n in ("nominal", "peak")}
+    g0 = evaluate(_strip_ai(shipped), fl, True)
+    r_with = build_report(meta, shipped, fl, g0, {"ok": True, "fixtures": 1, "moved": []})
+    r_without = build_report(meta, _strip_ai(shipped), fl, g0, {"ok": True, "fixtures": 1, "moved": []})
+    ok("AI lane: without --ai the report has the cut's top-level keys, gate list and an ai-free targets copy, with "
+       "or without the block in the targets", list(r_with) == cut_keys and json.dumps(r_with) == json.dumps(r_without)
+       and "ai" not in r_with["targets"] and [g["gate"] for g in r_with["gates"]] == [g["gate"] for g in g0])
+    r_ai = build_report(meta, shipped, fl, g0 + [{"gate": "AI_NO_5XX", "level": "nominal", "ok": False, "detail": "x"}],
+                        {"ok": True, "fixtures": 1, "moved": []}, {"mode": "responder"})
+    ok("AI lane: with --ai the report adds only the `ai` key, and `passed` covers its gates",
+       [k for k in r_ai if k not in cut_keys] == ["ai"] and set(cut_keys) <= set(r_ai) and r_ai["passed"] is False)
+    # ---- answer classification and the gates
+    ok("AI lane: a 200 with its drafted flag true is a SAMPLE, a 200 without it a FALLBACK, anything else an ERROR",
+       classify_ai_answer(200, {"llmDrafted": True}, "llmDrafted") == "SAMPLE"
+       and classify_ai_answer(200, {"llmDrafted": False}, "llmDrafted") == "FALLBACK"
+       and classify_ai_answer(200, {}, "llmDrafted") == "FALLBACK"
+       and classify_ai_answer(200, {"llmDrafted": "true"}, "llmDrafted") == "FALLBACK"
+       and classify_ai_answer(502, {"llmDrafted": True}, "llmDrafted") == "ERROR")
+    ai = {"responder": {"ttftMs": 100, "tokensPerSecond": 10, "completionTokens": {"default": 10}, "slots": 4,
+                        "label": "perf-responder"},
+          "classes": {"AI_DRAFT": {"overheadBoundMs": 100}},
+          "endpoints": [{"key": "rag", "class": "AI_DRAFT", "capability": "rag-narrative", "drafted": "llmDrafted"}]}
+    m = ai_modelled_ms(ai, "rag-narrative")   # 100 + 10 x 1000 / 10 = 1100
+
+    def lv(ov, fallbacks=0, statuses=None):
+        return {"nominal": {"samples": {"AI_DRAFT": [m + x for x in ov]}, "overhead": {"AI_DRAFT": list(ov)},
+                            "byEndpoint": {"rag": [m + x for x in ov]}, "fallbacks": {"rag": fallbacks},
+                            "statuses": statuses or {200: len(ov) + fallbacks}}}
+    good_ledger = {"rag-narrative": {"readable": True, "answered": 10, "outcomes": {"ANSWERED": 10}}}
+    stats = {"capabilities": {"rag-narrative": {"calls": 10, "heldMs": {"p50": m + 2}}}}
+    figs = {"ok": True, "detail": "same"}
+    G = lambda *a, **k: {(x["gate"], x.get("percentile")): x for x in ai_gates(*a, **k)}
+    g = G(ai, lv([100] * 10), good_ledger, stats, figs, (90, 95))
+    ok("ai_gates: overhead exactly at the bound passes, and every gate is green", all(x["ok"] for x in g.values())
+       and ("AI_LATENCY", 95) in g and ("AI_RESPONDER_HONEST", None) in g)
+    g = G(ai, lv([100] * 9 + [101]), good_ledger, stats, figs, (90, 95))
+    ok("ai_gates: 1 ms over the bound fails AI_LATENCY p95", g[("AI_LATENCY", 95)]["ok"] is False
+       and g[("AI_LATENCY", 90)]["ok"] is True)
+    g = G(ai, lv([10] * 3, fallbacks=1), good_ledger, stats, figs)
+    ok("ai_gates: a fallback fails AI_MODEL_DRAFTED (and was never a sample)",
+       g[("AI_MODEL_DRAFTED", None)]["ok"] is False and len(lv([10] * 3, fallbacks=1)["nominal"]["overhead"]["AI_DRAFT"]) == 3)
+    g = G(ai, lv([]), {"rag-narrative": {"readable": True, "answered": 0, "outcomes": {}}}, stats, figs)
+    ok("ai_gates: an AI class with no sample fails AI_LATENCY and AI_MODEL_DRAFTED (never passes on nothing)",
+       g[("AI_LATENCY", 90)]["ok"] is False and g[("AI_MODEL_DRAFTED", None)]["ok"] is False)
+    g = G(ai, lv([10, -6]), good_ledger, stats, figs)
+    ok("ai_gates: an overhead sample below -5 ms fails AI_RESPONDER_HONEST", g[("AI_RESPONDER_HONEST", None)]["ok"] is False)
+    g = G(ai, lv([10, -5]), good_ledger, stats, figs)
+    ok("ai_gates: an overhead of exactly -5 ms is still honest", g[("AI_RESPONDER_HONEST", None)]["ok"] is True)
+    g = G(ai, lv([10] * 3), good_ledger, {"capabilities": {"rag-narrative": {"calls": 10, "heldMs": {"p50": m - 1}}}}, figs)
+    ok("ai_gates: a responder held p50 under the modelled time fails AI_RESPONDER_HONEST",
+       g[("AI_RESPONDER_HONEST", None)]["ok"] is False)
+    g = G(ai, lv([10] * 3), good_ledger, {"capabilities": {"rag-narrative": {"calls": 2, "heldMs": {"p50": m}}}}, figs)
+    ok("ai_gates: fewer responder calls than samples (a misread capability) fails AI_RESPONDER_HONEST",
+       g[("AI_RESPONDER_HONEST", None)]["ok"] is False)
+    g = G(ai, lv([10] * 11), good_ledger, {"capabilities": {"rag-narrative": {"calls": 11, "heldMs": {"p50": m}}}}, figs)
+    ok("ai_gates: a short ledger (10 answered rows for 11 samples) fails AI_LEDGER", g[("AI_LEDGER", None)]["ok"] is False)
+    g = G(ai, lv([10] * 3), {"rag-narrative": {"readable": True, "answered": 10, "outcomes": {"ANSWERED": 10,
+                                                                                            "QUARANTINED": 1}}},
+          stats, figs)
+    ok("ai_gates: a QUARANTINED row in the window fails AI_LEDGER", g[("AI_LEDGER", None)]["ok"] is False)
+    g = G(ai, lv([10] * 3), {"rag-narrative": {"readable": False, "reason": "502"}}, stats, figs)
+    ok("ai_gates: an unreadable ledger fails AI_LEDGER", g[("AI_LEDGER", None)]["ok"] is False)
+    g = G(ai, lv([10] * 3, statuses={200: 3, 502: 1, 0: 1}), good_ledger, stats, figs)
+    ok("ai_gates: a 5xx fails AI_NO_5XX, a status 0 fails AI_NO_UNEXPECTED_STATUS",
+       g[("AI_NO_5XX", None)]["ok"] is False and g[("AI_NO_UNEXPECTED_STATUS", None)]["ok"] is False)
+    canon = lambda o: json.dumps(o, sort_keys=True)
+    before = {"P-1": {"rating": "a", "countryLimits": "c"}, "P-2": {"rating": "b", "countryLimits": "c"}}
+    moved = compare_ai_figures(before, {"P-1": {"rating": "a", "countryLimits": "c"},
+                                        "P-2": {"rating": "B", "countryLimits": "c"}}, canon)
+    g = G(ai, lv([10] * 3), good_ledger, stats, moved)
+    ok("ai_gates: a moved figure fails AI_FIGURES_UNCHANGED, naming the deal and the key",
+       g[("AI_FIGURES_UNCHANGED", None)]["ok"] is False and "P-2 rating" in g[("AI_FIGURES_UNCHANGED", None)]["detail"])
+    unread = compare_ai_figures(before, None, canon, reason="risk read of P-1 failed: 0")
+    g = G(ai, lv([10] * 3), good_ledger, stats, unread)
+    ok("ai_gates: an unreadable figures read fails AI_FIGURES_UNCHANGED (never compared as unchanged)",
+       g[("AI_FIGURES_UNCHANGED", None)]["ok"] is False and "never compared" in g[("AI_FIGURES_UNCHANGED", None)]["detail"])
+    g = G(ai, lv([10] * 3), good_ledger, stats, None)
+    ok("ai_gates: no figures comparison at all fails AI_FIGURES_UNCHANGED", g[("AI_FIGURES_UNCHANGED", None)]["ok"] is False)
+    country = compare_ai_figures(before, {"P-1": {"rating": "a", "countryLimits": "d"},
+                                          "P-2": {"rating": "b", "countryLimits": "d"}}, canon)
+    ok("compare_ai_figures: the book-wide countryLimits alone moving is compared per deal, and said so",
+       country["ok"] is True and country["countryLimitsMoved"] is True and "per deal only" in country["detail"])
+    ok("compare_ai_figures: identical snapshots are unchanged",
+       compare_ai_figures(before, json.loads(json.dumps(before)), canon)["ok"] is True)
+    # ---- the ledger summary
+    t0 = datetime.datetime(2026, 1, 1, 10, 0, tzinfo=datetime.timezone.utc)
+    t1 = datetime.datetime(2026, 1, 1, 10, 5, tzinfo=datetime.timezone.utc)
+    rows = [{"occurredAt": "2026-01-01T10:01:00Z", "outcome": "ANSWERED", "modelCall": True, "latencyMs": 900,
+             "promptTokens": 40, "completionTokens": 120, "modelLabel": "perf-responder",
+             "model": "vendor-model-name-xyz", "error": "secret-error-text", "subjectRef": "P-SECRET"},
+            {"occurredAt": "2026-01-01T10:02:00.123456Z", "outcome": "ABSTAINED", "modelCall": False, "latencyMs": 0},
+            {"occurredAt": "2026-01-01T09:59:59Z", "outcome": "FAILED", "modelCall": True},
+            {"occurredAt": "2026-01-01T10:05:01Z", "outcome": "QUARANTINED", "modelCall": True}]
+    L = ledger_summary(rows, t0, t1)
+    ok("ledger_summary: only rows inside [run start, run end] (UTC) count; answered = modelCall and ANSWERED",
+       L["rows"] == 2 and L["answered"] == 1 and L["outcomes"] == {"ABSTAINED": 1, "ANSWERED": 1})
+    dumped = json.dumps(L)
+    ok("ledger_summary: copies no row (no provider model identifier, error text or subject reference)",
+       "vendor-model-name-xyz" not in dumped and "secret-error-text" not in dumped and "P-SECRET" not in dumped
+       and L["modelLabels"] == ["perf-responder"])
+    # ---- the external-model mode
+    g = ai_gates(ai, lv([10] * 3), good_ledger, None, figs, (90, 95), external=True)
+    lat = [x for x in g if x["gate"] == "AI_LATENCY"]
+    ok("external mode: AI_LATENCY is NOT_ASSESSED with its reason (ok true, status named), AI_RESPONDER_HONEST absent",
+       lat and all(x["ok"] is True and x.get("status") == "NOT_ASSESSED" and EXTERNAL_LATENCY in x["detail"] for x in lat)
+       and all(x["gate"] != "AI_RESPONDER_HONEST" for x in g))
+    ok("external mode: AI_MODEL_DRAFTED, AI_LEDGER and AI_FIGURES_UNCHANGED stay gated",
+       {x["gate"] for x in g} >= {"AI_MODEL_DRAFTED", "AI_LEDGER", "AI_FIGURES_UNCHANGED", "AI_NO_5XX"}
+       and not next(x for x in ai_gates(ai, lv([10], fallbacks=1), good_ledger, None, figs, external=True)
+                    if x["gate"] == "AI_MODEL_DRAFTED")["ok"])
+    for url, host, label, frag in (("https://llm.vendor.example/v1", "llm.bank.internal", "lbl", "neither loopback"),
+                                   ("https://u:p@llm.bank.internal/v1", "llm.bank.internal", "lbl", "userinfo"),
+                                   ("https://llm.bank.internal/v1?x=1", "llm.bank.internal", "lbl", "query"),
+                                   ("https://llm.bank.internal/v1#f", "llm.bank.internal", "lbl", "fragment"),
+                                   ("https://llm.bank.internal/v1", "llm.bank.internal", None, "--model-label"),
+                                   ("ftp://llm.bank.internal/v1", "llm.bank.internal", "lbl", "http(s)")):
+        ok(f"external mode: refused before boot naming '{frag}'",
+           any(frag in x for x in external_model_problems(url, host, label)))
+    ok("external mode: an internal host named by --model-egress-host, or loopback, is accepted",
+       external_model_problems("https://LLM.bank.internal/v1", "llm.bank.internal", "gpu-a") == []
+       and external_model_problems("http://127.0.0.1:9/v1", None, "gpu-a") == [])
+    ext_part = {"mode": "external", "profile": {"label": "gpu-a"},
+                "ledger": {"rag-narrative": {"readable": True, **ledger_summary(rows, t0, t1)}}}
+    rep = build_report(meta, shipped, fl, g0 + g, {"ok": True, "fixtures": 1, "moved": []}, ext_part)
+    ok("external mode: the report never contains the server's model name, even when a ledger row's `model` carries it",
+       "vendor-model-name-xyz" not in json.dumps(rep, default=str)
+       and "vendor-model-name-xyz" not in "\n".join(ai_report_lines(rep["ai"])))
+    ok("AI lane: {ref} is substituted in the path and in every string value of the body",
+       ai_request({"method": "POST", "path": "/x/{ref}/y", "actor": "a",
+                   "body": {"reference": "{ref}", "n": 1, "list": ["{ref}"]}}, "P-9")
+       == ("POST", "/x/P-9/y", {"reference": "P-9", "n": 1, "list": ["P-9"]}, "a"))
+    # ---- the responder's pure parts
+    import perf_llm_responder as R
+    ok("responder: the reserved ports are the load suite's own", R.RESERVED == RESERVED)
+    p = {"ttftMs": 300, "tokensPerSecond": 40, "completionTokens": {"default": 120, "commentary": 200}}
+    ok("responder: modelled time is ttft + tokens x 1000 / tokens per second, per capability with a default",
+       R.modelled_ms(p, "commentary") == 5300.0 and R.modelled_ms(p, "rag-narrative") == 3300.0
+       and R.modelled_ms(p, "commentary", 40) == 1300.0)
+    ok("responder: the suite's modelled time is the responder's", all(
+        ai_modelled_ms(a0, cap) == R.modelled_ms(a0["responder"], cap, 1024)
+        for cap in ("rag-narrative", "commentary", "translation", "copilot", "prose")))
+    ok("responder: the answer's length is min(completionTokens, max_tokens)",
+       R.completion_length(p, "commentary", 50) == 50 and R.completion_length(p, "commentary", 4096) == 200
+       and R.completion_length(p, "x", None) == 120)
+    ok("responder: deterministic content (same capability and length, same bytes)",
+       R.content("copilot", 300) == R.content("copilot", 300) and R.content("copilot", 5) != R.content("rag-narrative", 5))
+    digit, url = re.compile(r"\d"), re.compile(r"(?i)(https?:|www\.|://|\.(com|org|net|io)\b)")
+    import _ai_safety_harness as HS
+    worst = None
+    for cap in ("rag-narrative", "commentary", "translation", "copilot", "prose", "doc-extract"):
+        for n in range(0, 1025):
+            c = R.content(cap, n)
+            if digit.search(c) or url.search(c) or HS.DIRECTIVE_HINT.search(c) or "ABSTAIN(" in c:
+                worst = (cap, n)
+                break
+        if worst:
+            break
+    ok("responder: no digit, URL, ABSTAIN( or DIRECTIVE_HINT substring in any answer up to 1024 words"
+       + (f" (first hit {worst})" if worst else ""), worst is None)
+    ok("responder: the word list itself holds no DIRECTIVE_HINT substring and no digit",
+       not any(HS.DIRECTIVE_HINT.search(w) or digit.search(w) for w in R.WORDS + (R.LEAD,)))
+    ok("responder: the token estimate is ceil(characters / 4)",
+       R.token_estimate(0) == 0 and R.token_estimate(1) == 1 and R.token_estimate(8) == 2 and R.token_estimate(9) == 3)
+    for port in (8080, 8093, 8101, 8110, 5173):
+        try:
+            R.check_port(port)
+            ok(f"responder: reserved port {port} refused", False)
+        except RuntimeError:
+            ok(f"responder: reserved port {port} refused", True)
+    for host in ("0.0.0.0", "::", "localhost", "10.0.0.1"):
+        try:
+            R.start({}, host=host)
+            ok(f"responder: a non-loopback bind ({host}) refused", False)
+        except RuntimeError:
+            ok(f"responder: a non-loopback bind ({host}) refused", True)
+    # ---- the live mini check (still no stack): ttft 20 ms, one slot
+    srv, port = R.start({"ttftMs": 20, "tokensPerSecond": 1000000, "completionTokens": {"default": 3}, "slots": 1,
+                         "label": "perf-mini"})
+    op = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    base = f"http://127.0.0.1:{port}"
+
+    def post(body, path="/v1/chat/completions"):
+        req = urllib.request.Request(base + path, data=json.dumps(body).encode(), method="POST")
+        req.add_header("Content-Type", "application/json")
+        try:
+            with op.open(req, timeout=10) as r:
+                return r.status, json.loads(r.read().decode())
+        except urllib.error.HTTPError as e:
+            return e.code, json.loads(e.read().decode() or "{}")
+    msg = lambda cap: {"messages": [{"role": "system", "content": f"rules capability={cap}"},
+                                    {"role": "user", "content": "case data"}], "max_tokens": 1024}
+    try:
+        refuse_reserved(port)
+        st, b = post(msg("rag-narrative"))
+        ch = ((b or {}).get("choices") or [{}])[0]
+        ok("live: a chat completion answers in the OpenAI shape with model == the label",
+           st == 200 and b.get("model") == "perf-mini" and ch.get("finish_reason") == "stop"
+           and ch.get("message", {}).get("content", "").startswith(R.LEAD) and b.get("usage", {}).get("completion_tokens"))
+        held1 = srv.stats.snapshot()["capabilities"].get("rag-narrative", {}).get("heldMinMs") or 0
+        ok(f"live: the held time is at least the 20 ms ttft ({held1} ms)", held1 >= 20)
+        res = []
+        ths = [threading.Thread(target=lambda: res.append(post(msg("copilot")))) for _ in range(2)]
+        for th in ths:
+            th.start()
+        for th in ths:
+            th.join()
+        cp = srv.stats.snapshot()["capabilities"].get("copilot", {})
+        ok(f"live: two concurrent requests on one slot are served one after the other (second held "
+           f"{(cp.get('heldMs') or {}).get('p95')} ms >= 40)", [x[0] for x in res] == [200, 200]
+           and ((cp.get("heldMs") or {}).get("p95") or 0) >= 40)
+        st, b = post(dict(msg("copilot"), stream=True))
+        ok("live: stream true is 400 with one plain sentence", st == 400 and "Streaming is not served" in str(b))
+        st, b = post(dict(msg("copilot"), tools=[{"type": "function"}]))
+        ok("live: a tools request in profile prose is 400", st == 400)
+        st, b = post({"messages": [{"role": "system", "content": "s"}]})
+        ok("live: no user message is 400", st == 400)
+        import http.client
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+        conn.putrequest("POST", "/chat/completions")
+        conn.putheader("Content-Type", "application/json")
+        conn.putheader("Transfer-Encoding", "chunked")
+        conn.endheaders()
+        data = json.dumps(msg("translation")).encode()
+        for i in range(0, len(data), 17):
+            part = data[i:i + 17]
+            conn.send(f"{len(part):x}\r\n".encode() + part + b"\r\n")
+        conn.send(b"0\r\n\r\n")
+        rr = conn.getresponse()
+        cb = json.loads(rr.read().decode())
+        conn.close()
+        ok("live: a chunked request body is read", rr.status == 200 and cb.get("model") == "perf-mini")
+        st, sb = op.open(base + "/stats", timeout=10).status, json.loads(op.open(base + "/stats", timeout=10).read())
+        ok("live: /stats counts every call and every refusal",
+           sb["calls"] == 4 and sb["capabilities"]["copilot"]["calls"] == 2
+           and sb["refusals"] == {"NO_USER_MESSAGE": 1, "STREAM": 1, "TOOLS": 1} and "SYNTHETIC" in sb["label"])
+        mini = {"responder": {"ttftMs": 20, "tokensPerSecond": 1000000, "completionTokens": {"default": 3}},
+                "classes": {"AI_DRAFT": {"overheadBoundMs": 1000}},
+                "endpoints": [{"key": "rag", "class": "AI_DRAFT", "capability": "rag-narrative", "drafted": "d"}]}
+        mm = ai_modelled_ms(mini, "rag-narrative")
+        lv1 = {"nominal": {"samples": {"AI_DRAFT": [held1]}, "overhead": {"AI_DRAFT": [held1 - mm]},
+                           "byEndpoint": {"rag": [held1]}, "fallbacks": {"rag": 0}, "statuses": {200: 1}}}
+        hon = next(x for x in ai_gates(mini, lv1, {"rag-narrative": {"readable": True, "answered": 1, "outcomes": {}}},
+                                       srv.stats.snapshot(), figs) if x["gate"] == "AI_RESPONDER_HONEST")
+        ok(f"live: AI_RESPONDER_HONEST holds on the live responder's own stats ({hon['detail']})", hon["ok"])
+        st, _ = post({}, "/stats/reset")
+        ok("live: /stats/reset clears the stats", st == 200 and srv.stats.snapshot()["calls"] == 0)
+    finally:
+        R.stop(srv)
 
 
 # ------------------------------------------------------------------ the measured run
@@ -1060,17 +1419,17 @@ def run(args):
                         st, b = call(method, path, body, actor)
                         ms = (time.perf_counter() - t) * 1000.0
                         if time.time() >= measure_from:
-                            drafted = isinstance(b, dict) and b.get(e["drafted"]) is True
+                            kind = classify_ai_answer(st, b, e["drafted"])
                             with lock:
                                 ares["statuses"][st] = ares["statuses"].get(st, 0) + 1
-                                if st == 200 and drafted:
+                                if kind == "SAMPLE":
                                     ares["samples"][e["class"]].append(ms)
                                     ares["byEndpoint"][e["key"]].append(ms)
                                     if not external:
                                         ov = ms - modelled[e["key"]]
                                         ares["overhead"][e["class"]].append(ov)
                                         ares["overheadByEndpoint"][e["key"]].append(ov)
-                                elif st == 200:
+                                elif kind == "FALLBACK":
                                     ares["fallbacks"][e["key"]] += 1   # a fallback is counted, never a sample
                                 elif len(ares["errors"]) < 20:
                                     ares["errors"].append({"endpoint": e["key"], "status": st, "actor": actor,
@@ -1104,25 +1463,11 @@ def run(args):
         gates = evaluate(targets, levels, correctness)
         ai_part = None
         if ai is not None:
-            figures, moved_ai, country_moved = {"ok": False}, [], False
             try:
                 after_ai = {ref: strict_figures(ref) for ref in ai_deals}
-                for ref in ai_deals:
-                    b0, a0 = before_ai[ref], after_ai[ref]
-                    if H.canon(b0) == H.canon(a0):
-                        continue
-                    per_deal = {k for k in set(b0) | set(a0) if k != "countryLimits"}
-                    if all(b0.get(k) == a0.get(k) for k in per_deal):
-                        country_moved = True   # book-wide, moved by the classic writes: compared per deal only
-                    else:
-                        moved_ai.append({"ref": ref, "keys": sorted(k for k in per_deal if b0.get(k) != a0.get(k))})
-                figures = {"ok": not moved_ai,
-                           "detail": ("the AI deals' figures of record are byte-identical" if not moved_ai
-                                      else "moved: " + "; ".join(f"{m['ref']} {', '.join(m['keys'])}" for m in moved_ai))
-                           + (" (the book-wide countryLimits moved under the classic writes, so it was compared per "
-                              "deal only)" if country_moved else "")}
+                figures = compare_ai_figures(before_ai, after_ai, H.canon)
             except RuntimeError as e:
-                figures = {"ok": False, "detail": f"a figures read failed, never compared as unchanged: {e}"}
+                figures = compare_ai_figures(before_ai, None, H.canon, reason=str(e))
             ledger = {}
             for e in ai_eps:
                 cap, svc = e["capability"], e["path"].strip("/").split("/")[0]
@@ -1147,7 +1492,7 @@ def run(args):
                 "levels": {n: ai_level_report(ai, r, external) for n, r in ai_levels.items()},
                 "peakOverNominal": ai_peak_over_nominal(ai, ai_levels),
                 "ledger": ledger, "responder": stats,
-                "figures": {**figures, "deals": len(ai_deals), "countryLimitsMoved": country_moved,
+                "figures": {**figures, "deals": len(ai_deals),
                             "notChecked": "the AI deals are rated but never routed, booked or provisioned, so routing, "
                                           "exposure and ECL do not exist for them"},
                 "tokens": ("estimates from the responder (prompt characters / 4, completion words)" if not external
