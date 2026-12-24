@@ -398,6 +398,69 @@ DATA egress channel, quota, evidence in the DMS before parsing, routing fallback
 chain. A new ID type's online check is four maker-checker records and no code (`docs/INDIVIDUALS.md` §10,
 `e2e_individuals_ekyc_config`).
 
+#### 2d-W. Provider wire mappings (U3 lane e)
+
+**What is code and what is configuration.** A source stays configuration (§2d-U: a domain, a provider and a routing
+record). A provider whose API does not speak the canonical `helix.external-data.request/1` /
+`helix.external-data.response/1` contract needs a **wire mapping**: code in the closed helix-common catalogue
+`com.helix.common.ingest.wire.ExternalDataWires`. A mapping builds the provider's own request from the hub's canonical
+one, and turns the provider's answer back into the canonical response map that the existing domain connector already
+reads. The `EXTERNAL_DATA_PROVIDER` record **selects** a mapping by code (`payload.wireMapping`). With no
+`wireMapping`, the provider speaks the canonical contract, byte for byte as before. A mapping adds no domain, no
+connector, no HTTP client, no egress channel and no lock. Every hub rule holds unchanged.
+`GET /counterparty/api/external-data/wire-mappings` lists the catalogue.
+
+**The four shipped mappings are SYNTHETIC.** Every shape is invented, and no real provider's schema, host or licence is
+in the repository. Each states `synthetic: true`, adapter version 1 and wire version "1".
+
+| Code | Domain | Sends | Needs one of |
+|---|---|---|---|
+| `SYNTH_REGISTRY_WIRE_1` | MCA | `cin`, `registrationNo` | `cin`, `registrationNo` |
+| `SYNTH_COMMERCIAL_BUREAU_WIRE_1` | CIBIL | `pan`, `cin` | `pan`, `cin` |
+| `SYNTH_CRILC_WIRE_1` | CRILC | `pan`, `cin` | `pan`, `cin` |
+| `SYNTH_GST_RETURNS_WIRE_1` | GSTN | `gstin` | `gstin` |
+
+How the synthetic envelope is read:
+
+- **Request.** `{hdr{ver, msgId = the hub's requestId, ts}, qry{…}}`. `qry` holds only the mapping's declared keys
+  that the subject states. The counterparty's other identifiers, its name, its reference, its country and the licence
+  reference are never sent. The call row's `requestSha256` is the hash of those exact bytes.
+- **Answer.** `res.cd` `00` is FOUND and `04` NO_RECORD; any other code is unusable. `res.ref` is required and becomes
+  `providerReference`, so the D3 idempotency key stays `XDATA/<domain>/<provider>/<res.ref>`. `res.asOn` (dd-MM-yyyy)
+  is required and becomes the ISO `asOf`. `hdr.msgId` must be this request's id.
+- **Translation.** Code tables are closed, and an unknown code is unusable. Dates use a strict pattern. Amounts are
+  JSON numbers, never negative or scaled: a stated `body.unit` other than `1` is unusable (Q4). GSTN periods `MMyyyy`
+  become yyyy-MM. Each mapping emits exactly the field vocabulary its canonical connector reads.
+
+**How a bank adds a real one.** A real provider's adapter is a new entry in the catalogue, written on base. It may be
+written only from a specification the bank is licensed to have published (open question Q1 in
+`docs/handoff/u3-lane-e.md`). It carries `synthetic: false` and its own suite on a stub. The provider record then
+names its code through the ordinary maker-checker path, together with the DATA-channel host approval. There is no
+credential field: authentication is open question Q2.
+
+**Refusals.** Each one is recorded as a call-log row and an audit event, and nothing is sent.
+
+| When | Answer |
+|---|---|
+| At submit or approval (`ExternalDataMasterValidator`): an unknown code, another domain's code, a non-text, blank or padded value, an explicit null, any code on an AA provider | 400 naming the codes this release ships for the domain |
+| At read time: a stored record naming a mapping this release does not ship, or one for another domain | 409 `EXTERNAL_DATA_WIRE_MAPPING_UNKNOWN` (outcome NOT_APPROVED, unmetered). The provider stays listed with the blocker "wire mapping … is not one this release ships" |
+| The subject states none of the mapping's `requiresOneOf` (reachable only where a bank has widened the domain's identifiers) | 409 `EXTERNAL_DATA_WIRE_SUBJECT_INCOMPLETE` (SUBJECT_INCOMPLETE, unmetered). The message names the keys, never a value |
+| A 200 the mapping cannot read: a wrong envelope or version, another request's `msgId`, an unknown code, a bad date, no `res.ref`, a scaled unit | INVALID_RESPONSE, metered like every 200. The warning names the mapping and the field path, never a value. Routing falls back to the next provider |
+
+An HTTP 4xx still stops the chain as REJECTED_BY_PROVIDER. Evidence comes first: the WIRE bytes go into the DMS before
+any translation, and a quarantined answer is never translated and lands nothing.
+
+**Provenance.** The call row and the counterparty-side record (`wire_mapping`, counterparty V109.500) state
+`wireMapping` as `<code>@<adapterVersion>`. So do the landing and `EXTERNAL_DATA_FETCHED` audit details and the
+hand-over provenance. Records written before V109.500, and every canonical provider's records, state nothing: the key
+is absent, never a default. GSTN is handed to origination with the canonical payload. Origination is unchanged and
+stores nothing new, so there the mapping is stated on the hub's call row, and `evidenceSha256` is the wire bytes' sha.
+
+**Reference seeds.** `REF_MCA_WIRE`, `REF_BUREAU_WIRE`, `REF_CRILC_WIRE` and `REF_GSTN_WIRE` ship global, unapproved,
+`illustrative: true`, with `baseUrl ""`, `host ""` and no licence. No routing is seeded. `config/overlays/india-wire-reference/`
+(stage `uat`) appends them to the routing orders with `list-add`, keeping whatever order the bank holds.
+`e2e_india_adapters_1`.
+
 ### 2e. A sales channel's application → origination / counterparty / decision (Theme I + H.7, W3 lane a)
 
 A bank's online journey, a partner or an API consumer delivers a loan application through ONE canonical connector.
