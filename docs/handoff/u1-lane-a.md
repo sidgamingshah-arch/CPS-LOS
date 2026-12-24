@@ -181,3 +181,17 @@ Review findings closed on the integration tree (uncommitted there; the integrato
 **Run:** `e2e_base_posture --selftest` 26/0 (and FAILS with the old seed-only filter, the old exemption or the old README); `check_client_content --selftest` PASS (and FAILS with the whole-line skip or the old `data:` pattern); `check_client_content` hard: 0 hits; `check_overlay_thin --selftest` PASS; `npx tsc --noEmit -p .`, `vite build`, `ui-contract-lint --strict` on both screens (0) and every `npm run *:selftest`: pass. Not run: any live suite.
 
 **Integrator, after the round:** the README states that `in-force.d` declares base seeds only (a person-drafted new line that `--live` reports is a finding for that deployment, never an entry here); the `--selftest` scratch store is removed at exit; CI runs the content guard hard (row 6's `--report` no longer applies), re-checked at zero hits on the final tree.
+
+## Integration fixes (round 3: the seeding race)
+
+The integrator's full run on a fresh stack failed `e2e_base_posture --live` once, 29 / 1: "BH-CBB has its 16 seeded
+rule packs" read 9. `run-all.sh` reports a service UP when `/actuator/health` answers, and Spring Boot answers it before
+the CommandLineRunners run; `RulePackSeeder` (no `@Order`) runs last, so the audit, started at once, read the store
+while BH-CBB's packs were still being written (created 04:22:59.356–.537, the audit at 04:22:59). The store held 16 a
+moment later.
+
+`scripts/e2e_base_posture.py` now waits for the store to settle before its audit (`settled`: the row counts and highest
+ids of `master_records` and `rule_packs` unchanged for 3 s, within 120 s) and states it as a check ("config-service's
+store settled before the audit"), so each mode has one more check than before. `--selftest` does not call it (26 / 0).
+The general fix, a readiness signal `run-all.sh` waits for after the seeders, is a follow-up: any suite started the
+moment `run-all.sh` returns can meet the same window.

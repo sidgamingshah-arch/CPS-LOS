@@ -47,6 +47,7 @@ import json
 import os
 import re
 import sqlite3
+import time
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -253,12 +254,37 @@ def api_record(type_, key):
     return seeded[0] if seeded else {}
 
 
+def settled(db, quiet=3.0, budget=120.0):
+    """Wait until config-service's seeders are done writing. run-all.sh reports a service UP when its health answers,
+    and Spring Boot answers health before it runs the CommandLineRunners; RulePackSeeder (no @Order) runs last, so an
+    audit started at once can read the store half-seeded (seen: 9 of BH-CBB's 16 packs). The store is settled when the
+    row counts and highest ids of master_records and rule_packs are unchanged for `quiet` seconds. Returns the seconds
+    waited, or None when they still moved after `budget` seconds (the audit then runs and states it)."""
+    def mark():
+        return tuple(db.execute(f"select count(*), coalesce(max(id), 0) from {t}").fetchone()
+                     for t in ("master_records", "rule_packs"))
+    start = time.monotonic()
+    last, since = mark(), time.monotonic()
+    while time.monotonic() - start < budget:
+        time.sleep(0.5)
+        now = mark()
+        if now != last:
+            last, since = now, time.monotonic()
+        elif time.monotonic() - since >= quiet:
+            return round(time.monotonic() - start, 1)
+    return None
+
+
 def run(_provider=None):
     mode = "the current ACTIVE state (--live)" if LIVE else "each record's SEEDED version"
     print(f"\n== base posture: auditing {mode} ==")
     db, err = store()
     if not check("config-service's store is readable", db is not None, err):
         return
+    waited = settled(db)
+    check("config-service's store settled before the audit (no seeder still writing)", waited is not None,
+          "master_records / rule_packs still changing after 120 s")
+    print(f"  (store settled after {waited} s)")
     masters = load_masters(db)
     packs = load_packs(db)
     seeded_packs = sum(1 for p in packs if p["seeded"])
