@@ -95,6 +95,9 @@ def frozen(refs):
         f["gate"] = g
         f["exposure"] = _stable(*call("GET", f"/portfolio/api/portfolio/exposures/{K.q(ref)}"))
         f["ecl"] = _stable(*call("GET", f"/portfolio/api/portfolio/exposures/{K.q(ref)}/ecl/latest"))
+        if f["exposure"][0] != 200 or f["ecl"][0] != 200:
+            raise RuntimeError(f"frozen({ref}): the exposure / ECL read is not 200 ({f['exposure'][0]} / {f['ecl'][0]}),"
+                               " so the snapshot would compare two error answers")
         out[ref] = canon(f)
     return out
 
@@ -126,6 +129,11 @@ def policy_now():
 def deal(tag, amount, route=True):
     cp = K.make_cp(tag, "rm.user")
     ref = K.make_deal(cp, amount=amount)
+    # The figures of record every meeting act must leave byte-identical: the limit tree, the booked exposure, its ECL.
+    must(*call("POST", f"/limits/api/limits/build/{ref}", actor="credit.ops"), f"limit tree {ref}")
+    must(*call("POST", f"/portfolio/api/portfolio/exposures/{ref}/register", {"daysPastDue": 0}, actor="credit.ops"),
+         f"book the exposure {ref}")
+    must(*call("POST", f"/portfolio/api/portfolio/exposures/{ref}/ecl", actor="credit.ops"), f"ECL {ref}")
     d = None
     if route:
         d = must(*call("POST", f"/decision/api/decisions/{ref}/route", actor="credit.ops"), f"route {ref}")
@@ -177,7 +185,7 @@ def part_a():
     d9, _ = deal("CmMoved", 300_000_000)
     d10, _ = deal("CmEicar", 300_000_000)
     dU, _ = deal("CmUnrouted", 300_000_000, route=False)
-    refs = [d1, d2, d3, d4, d5, d9]
+    refs = [d1, d2, d3, d4, d5, d6, d7, d8, d9, d10]
     before_all = frozen(refs)
 
     print("== A2. open: every refusal by its code ==")
@@ -188,9 +196,11 @@ def part_a():
     st, b = call("POST", MT, {"committeeLabel": label, "meetingDate": "2031-13-45", "chair": CHAIR}, actor=SEC)
     check("A2 an unparseable date is 400", st == 400 and "meetingDate" in msg(b), (st, b))
     st, b = open_meeting(label, actor="powerbi.reader")
-    check("A2 a secretary DECLARED SERVICE (an ordinary dotted name, read-only) is 403", st == 403, (st, b))
+    check("A2 a read-only SERVICE principal as secretary is 403 READ_ONLY_PRINCIPAL (refused before the door)",
+          st == 403 and "READ_ONLY_PRINCIPAL" in msg(b), (st, b))
     st, b = open_meeting(label, actor="system.decision-service")
-    check("A2 a system.* secretary is 403", st == 403, (st, b))
+    check("A2 a system.* secretary is 403 by the person gate (it resolves as a non-person principal)",
+          st == 403 and "resolves as a" in msg(b) and "named person" in msg(b), (st, b))
     st, b = open_meeting(label, actor="compliance.officer")
     check("A2 a secretary without WORKFLOW_ADVANCE is 403 naming workflow-advance",
           st == 403 and "workflow-advance" in msg(b), (st, b))
@@ -316,11 +326,17 @@ def part_a():
     check("A5 ... and the gate, /votes, the decision rows and the figures are byte-identical", frozen([d1, d9]) == before)
     must(*attend(mid, MEMBER, "PRESENT"), "a second member present")
     must(*attend(mid, "demo.user", "ABSENT"), "an absent member")
+    # The secretary (credit.officer holds CREDIT_OFFICER, a COMMITTEE_VOTE role) and the router (credit.ops, the gate's
+    # excludedActor) recorded PRESENT must still not count as eligible.
+    must(*attend(mid, SEC, "PRESENT"), "the secretary present")
+    must(*attend(mid, "credit.ops", "PRESENT"), "the router present")
     st, v = call("GET", f"{MT}/{mid}")
     it1 = next(i for i in v["items"] if i["applicationReference"] == d1)
     check("A5 two eligible members present (the secretary and the router excluded): QUORUM_PRESENT",
           it1["eligiblePresent"] == 2 and it1["quorumStatement"] == "QUORUM_PRESENT"
-          and sorted(it1["eligiblePresentNames"]) == sorted([CHAIR, MEMBER]), it1)
+          and sorted(it1["eligiblePresentNames"]) == sorted([CHAIR, MEMBER])
+          and SEC not in it1["eligiblePresentNames"] and "credit.ops" not in it1["eligiblePresentNames"], it1)
+    check("A5 ... the router is the gate's excluded actor", it1["gate"].get("excludedActor") == "credit.ops", it1["gate"])
     check("A5 ... and still nothing moved", frozen([d1, d9]) == before)
     att = {a["attendee"]: a for a in v["attendance"]}
     check("A5 the roles at record are kept with the attendance",
@@ -428,7 +444,7 @@ def part_a():
     st, b = call("GET", f"{MT}/{mid}/minutes/3/print", actor=None)
     check("A8 print without X-Actor is 400", st == 400, (st, b))
     st, b = call("GET", f"{MT}/{mid}/minutes/3/print", actor="powerbi.reader")
-    check("A8 print by a SERVICE principal is 403", st == 403, (st, b))
+    check("A8 print by a SERVICE principal is 403 by the person gate", st == 403 and "resolves as a" in msg(b), (st, b))
     page = None
     req = urllib.request.Request(f"{K.GW}{MT}/{mid}/minutes/3/print", headers={"X-Actor": MEMBER})
     with urllib.request.urlopen(req, timeout=60) as r:
@@ -454,6 +470,7 @@ def part_a():
     must(*call("POST", f"{MT}/{me['id']}/start", actor=SEC), "start (EICAR)")
     must(*vote(d10, CHAIR, "Noted: " + EICAR), "a vote carrying the EICAR test string")
     must(*call("POST", f"{MT}/{me['id']}/end", actor=SEC), "adjourn (EICAR)")
+    before10 = frozen([d10])
     ve = must(*call("POST", f"{MT}/{me['id']}/minutes/draft", actor=SEC), "draft (EICAR)")
     check("A9 the EICAR test string survives escaping into the minutes", EICAR in ve.get("html", ""))
     st, b = call("POST", f"{MT}/{me['id']}/minutes/1/confirm", actor=CHAIR)
@@ -463,12 +480,20 @@ def part_a():
           v["status"] == "ADJOURNED" and v["minutes"][0]["status"] == "DRAFT" and v["minutes"][0]["documentId"] is None, v)
     ns = [e for e in K.audit("decision", "CommitteeMeeting", me["id"]) if e.get("eventType") == "COMMITTEE_MINUTES_NOT_STORED"]
     check("A9 ... and the refusal is on the meeting's trail", len(ns) == 1, ns)
+    check("A9 the draft and the refused confirm moved nothing of d10's", frozen([d10]) == before10)
 
     print("== A10. end to end: the figures of record ==")
     after_all = frozen(refs)
-    for ref in (d2, d3, d4, d5):
+    for ref in (d2, d3, d4, d5, d6, d7, d8):
         check(f"A10 {ref}: figures, decision rows, /votes and the gate byte-identical end to end",
               after_all[ref] == before_all[ref])
+    # d1, d9 and d10 were voted on during the suite (their /votes, gate and decision rows move by design): their
+    # rating, pricing, capital, limits, application status, exposure and ECL must not.
+    keep = ("rating", "pricing", "capital", "limits", "applicationStatus", "exposure", "ecl", "covenants", "proposals")
+    for ref in (d1, d9, d10):
+        b0, a0 = json.loads(before_all[ref]), json.loads(after_all[ref])
+        check(f"A10 {ref} (voted on): rating, pricing, capital, limits, status, exposure and ECL byte-identical end to end",
+              {k: b0.get(k) for k in keep} == {k: a0.get(k) for k in keep}, [k for k in keep if b0.get(k) != a0.get(k)])
     return label
 
 
@@ -513,6 +538,13 @@ def _boot(jar, port, env, data, name):
 
 
 def part_p(label):
+    # Two real committee deals for the quorum case: their engine gates (quorum 2) are read live from the shared workflow.
+    qhi, dh = deal("CmQuorumHi", 300_000_000)
+    qlo, dl = deal("CmQuorumLo", 300_000_000)
+    if not (dh.get("committeeMode") and dl.get("committeeMode") and dh.get("committeeLabel") == label
+            and dl.get("committeeLabel") == label):
+        check("P0 the quorum deals routed to the meeting's committee", False, (dh, dl))
+        return
     print("== P. policy-read refusals on a private config store and a fresh private decision store ==")
     live = os.path.join(os.environ.get("HELIX_DATA_DIR", os.path.join(ROOT, "data")), "config.db")
     cjar = os.path.join(ROOT, "config-service", "target", "config-service.jar")
@@ -564,6 +596,27 @@ def part_p(label):
         st, b = _pcall(D, "POST", f"/api/committee-meetings/{m['id']}/agenda/build",
                        {"references": ["CM-NOGATE-1", "CM-NOLABEL-1"]})
         a = answers_by_ref(b)
+        # The quorum stated against the HIGHER of the routed quorum and the gate's: two planted rows naming the real
+        # deals (gate quorum 2), one routed at 3 and one at 1.
+        with sqlite3.connect(ddb, timeout=30) as db:
+            for ref, q in ((qhi, 3), (qlo, 1)):
+                db.execute("INSERT INTO credit_decisions (amount, application_reference, below_hurdle, committee_label,"
+                           " committee_mode, counterparty_name, created_at, quorum_required, raroc, rating_escalated,"
+                           " require_coi_attestation, required_authority, routed_by, status, approval_gate_stage_key)"
+                           " VALUES (300000000, ?, 0, ?, 1, 'Planted', ?, ?, 0.15, 0, 0, 'CREDIT_COMMITTEE', 'credit.ops',"
+                           " 'PENDING_APPROVAL', 'APPROVAL')", (ref, label, now, q))
+        st, bq = _pcall(D, "POST", f"/api/committee-meetings/{m['id']}/agenda/build", {"references": [qhi, qlo]})
+        aq = answers_by_ref(bq)
+        check("P2 the planted quorum rows are ADDED", aq.get(qhi, [{}])[0].get("outcome") == "ADDED"
+              and aq.get(qlo, [{}])[0].get("outcome") == "ADDED", bq)
+        _, vq = _pcall(D, "GET", f"/api/committee-meetings/{m['id']}")
+        iq = {i["applicationReference"]: i for i in (vq or {}).get("items", [])}
+        hi, lo = iq.get(qhi, {}), iq.get(qlo, {})
+        check("P2 routed 3 over a gate quorum of 2: the quorum is stated against 3",
+              hi.get("gate", {}).get("quorum") == 2 and hi.get("quorumAgainst") == 3
+              and hi.get("quorumStatement") == "BELOW_QUORUM", hi)
+        check("P2 routed 1 under a gate quorum of 2: the quorum is stated against 2",
+              lo.get("gate", {}).get("quorum") == 2 and lo.get("quorumAgainst") == 2, lo)
         check("P2 a committee-mode row with no engine gate is NO_ENGINE_GATE",
               a.get("CM-NOGATE-1", [{}])[0].get("reason") == "NO_ENGINE_GATE", b)
         check("P2 a committee-mode row naming no committee is NO_COMMITTEE_LABEL",

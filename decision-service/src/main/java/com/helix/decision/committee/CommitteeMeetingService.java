@@ -540,7 +540,7 @@ public class CommitteeMeetingService {
                     "Minutes v%d were refused by the DMS and not confirmed".formatted(version),
                     detail("version", version, "reason", e.getMessage()));
             throw ApiException.conflict("MINUTES_NOT_STORED: the DMS would not serve the minutes v" + version
-                    + " document (" + e.getMessage() + "), so nothing was stored and nothing was confirmed");
+                    + " document (" + e.getMessage() + "); no document record was kept and nothing was confirmed");
         }
         return view(id, false);
     }

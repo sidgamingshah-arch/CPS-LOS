@@ -224,6 +224,9 @@ function MeetingBody({ id, onChanged }: { id: number; onChanged: () => void }) {
           if (!isChair) return `Only the chair (${m.chair}) confirms the minutes`;
           if (v.status !== "DRAFT") return "Only a draft is confirmed";
           if (latest && v.version !== latest.version) return "Only the latest draft is confirmed";
+          if (!(m.attendance ?? []).some((x: any) => sameActor(x.attendee, m.chair) && x.status === "PRESENT")) {
+            return `The chair (${m.chair}) is not recorded present at this meeting (CHAIR_NOT_PRESENT)`;
+          }
           return inStatus(["ADJOURNED"], "minutes are confirmed once it has adjourned");
         };
 
@@ -294,7 +297,7 @@ function MeetingBody({ id, onChanged }: { id: number; onChanged: () => void }) {
                     render: (r: any) => r.status === "ON_AGENDA" && isSecretary && st === "SCHEDULED"
                       ? <Button size="sm" kind="ghost" onClick={() => remove(r)} busy={busy}>Remove</Button> : null },
                 ]} />
-              {onAgenda.length > 0 && st !== "SCHEDULED" && st !== "IN_SESSION" && (
+              {onAgenda.length > 0 && (st === "SCHEDULED" || st === "IN_SESSION") && (
                 <Notice kind="info">Votes are cast in the Committee Room on each deal's approval gate, never here.</Notice>
               )}
             </Card>
@@ -331,7 +334,9 @@ function MeetingBody({ id, onChanged }: { id: number; onChanged: () => void }) {
                 ]} />
             </Card>
 
-            <Card id="cm-minutes" title="Minutes" right={<GovFlow modelDrafted={latest ? latest.modelDrafted : false}
+            {/* The lane follows the latest version's own modelDrafted flag; with no version yet it is the declared "det"
+                lane, because the minutes are rendered by the fixed rule committee-minutes/1 and no model writes them. */}
+            <Card id="cm-minutes" title="Minutes" right={<GovFlow modelDrafted={latest?.modelDrafted} lane="det"
               ai="RULE RENDERS MINUTES" engineLabel="RULE RENDERS MINUTES" human="CHAIR CONFIRMS" note="secretary ≠ chair" />}>
               <DataTable id="committee-minutes" rows={minutes} rowKey={(r: any) => String(r.version)}
                 empty={<EmptyState title={"No minutes drafted"} sub={"The secretary drafts the minutes once the meeting has adjourned."} />}

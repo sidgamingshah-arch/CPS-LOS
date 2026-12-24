@@ -17,7 +17,11 @@
  *      in the rationale is escaped;
  *   no raw JSON on the screen. The meeting is cancelled or ended in finally if the run stops part-way.
  */
+import os from "node:os";
+import path from "node:path";
 import { BASE, launch, login, gw } from "./e2e_common.mjs";
+
+const OUT = process.argv[2] || os.tmpdir();
 
 let pass = 0, fail = 0;
 const check = (name, ok, detail = "") => {
@@ -223,7 +227,9 @@ try {
 } catch (e) {
   fail++;
   console.log(`  FAIL  the run stopped: ${e?.stack || e}`);
-  await page.screenshot({ path: "/tmp/claude-0/s/973129636101/scratchpad/cmui.png", fullPage: true }).catch(() => {});
+  const shot = path.join(OUT, "committee_meeting_ui_failure.png");
+  await page.screenshot({ path: shot, fullPage: true })
+    .then(() => console.log(`  NOTE  failure screenshot: ${shot}`), (err) => console.log(`  NOTE  no failure screenshot: ${err}`));
 } finally {
   if (meetingId != null) {
     try {
