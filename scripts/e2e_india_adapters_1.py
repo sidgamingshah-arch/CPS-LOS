@@ -192,6 +192,16 @@ def evidence_sha(stack, rec):
     return (hashlib.sha256(body).hexdigest() if st == 200 else None), (body if st == 200 else b"")
 
 
+def gstn_as_stored():
+    """GSTN's hand-written canonical data as origination's connector stores it: the connector adds each return's
+    `late` flag (filedOn after dueOn). Written by hand from the fixture: 18 Nov vs 20 Nov on time, 29 Oct vs 20 Oct
+    late, 11 Sep vs 11 Sep on time."""
+    e = WS.expected_canonical("gst_returns_v1")
+    for r, late in zip(e["returns"], (False, True, False)):
+        r["late"] = late
+    return e
+
+
 def strip_amounts(o):
     """The landed data with every number as a float (the connectors read money as doubles)."""
     if isinstance(o, dict):
@@ -393,8 +403,7 @@ def run(stack, stub, cps):
               f"{same} | {msg(r1.get('data'))[:300]} || {msg(r2.get('data'))[:300]}")
         check(f"{d}: and equal to the hand-written expected values (as the connector stores them)",
               strip_amounts(r1.get("data")) == strip_amounts(json.loads(json.dumps(WS.expected_canonical(SHAPE_OF[d]))))
-              if d != "GSTN" else strip_amounts(r1.get("data")) == strip_amounts(dict(WS.expected_canonical(SHAPE_OF[d]),
-                                                                                         returns=r1.get("data", {}).get("returns")))
+              if d != "GSTN" else strip_amounts(r1.get("data")) == strip_amounts(gstn_as_stored())
               , msg(r1.get("data"))[:300])
         check(f"{d}: providerReference is res.ref and asOf the ISO of res.asOn",
               r1.get("providerReference") == ref and r1.get("asOf") == WS.AS_OF, f"{r1.get('providerReference')} {r1.get('asOf')}")
@@ -478,11 +487,14 @@ def run(stack, stub, cps):
         m = str(first.get("message") or "")
         path = paths[mode] or unknown_at[d]
         values = [v for v in WS.fixture_values(SHAPE_OF[d]) if v in m]
+        planted = WS.planted(SHAPE_OF[d], mode)
+        if planted and planted in m:
+            values.append(planted)
         check(f"{d} {mode}: INVALID_RESPONSE, metered", first.get("outcome") == "INVALID_RESPONSE" and first.get("metered") is True,
               msg(first)[:300])
         check(f"{d} {mode}: the message names {path} and {CODES[d]}", path in m and CODES[d] in m, m[:300])
-        check(f"{d} {mode}: ...and quotes neither the planted token nor any fixture value",
-              WS.TOKEN not in m and not values, f"{values} {m[:200]}")
+        check(f"{d} {mode}: ...and quotes neither the value this mode planted ({'none' if mode == 'no_ref' else 'stated'}) nor any fixture value",
+              WS.TOKEN not in m and not values and (mode == "no_ref" or planted), f"{values} {m[:200]}")
         fb1 = len([e for e in H.audit(stack, "counterparty", "Counterparty", cpB["reference"])
                    if e.get("eventType") == "EXTERNAL_DATA_FALLBACK_USED"])
         check(f"{d} {mode}: the canonical twin answers (fallbackUsed, EXTERNAL_DATA_FALLBACK_USED)",
@@ -621,9 +633,9 @@ def run(stack, stub, cps):
     check("...its record and call views carry no wireMapping key",
           "wireMapping" not in ((b or {}).get("record") or {})
           and all("wireMapping" not in c for c in w.calls("WIREC_E2E_STUBSHAPE")), "")
-    named = {c for c, p in w.hub.providers().items() if p.get("wireMapping") is not None}
+    named = {c for c, p in w.hub.providers().items() if "wireMapping" in p}
     expect = {c for c in w.probes if c.startswith("WIRE_")} | set(REFS.values())
-    check("every provider view states wireMapping exactly when its record names one", named == expect,
+    check("every provider view carries the wireMapping KEY exactly when its record names one (no null key on a canonical view)", named == expect,
           f"{sorted(named)} vs {sorted(expect)}")
 
     print("\n-- 14. nothing of record moves --")
@@ -651,10 +663,10 @@ def switch_off(w):
         try:
             cur = (H.call(w.cfg, "GET", f"/api/masters/EXTERNAL_DATA_PROVIDER/{code}")[1] or {}).get("payload") or {}
             if cur:
-                D3.govern(w.cfg, "EXTERNAL_DATA_PROVIDER", code, dict(cur, approved=False, baseUrl="", host="",
-                                                                      wireMapping=cur.get("wireMapping") if cur.get("wireMapping") in CODES.values() else None)
-                          if cur.get("wireMapping") in CODES.values() else
-                          {k: v for k, v in dict(cur, approved=False, baseUrl="", host="").items() if k != "wireMapping"})
+                off = dict(cur, approved=False, baseUrl="", host="")
+                if off.get("wireMapping") not in CODES.values():   # section 12's planted, unshipped code is dropped
+                    off.pop("wireMapping", None)
+                D3.govern(w.cfg, "EXTERNAL_DATA_PROVIDER", code, off)
         except Exception as e:  # noqa: BLE001
             print(f"  (switch off {code}: {e})")
     prov = w.hub.providers()
@@ -667,6 +679,14 @@ def switch_off(w):
 
 def config_down(stack, stub, w):
     print("\n-- 15. config-service down: nothing is sent --")
+    # a LIVE control first: the mapped probe approved and connected again, and seen to send while config is up — so
+    # "nothing sent" below is the strict registry read refusing, not an unconnected provider
+    code, prefix = w.mapped("MCA")
+    stub.set(prefix, mode="ok", reference=f"SYN-CFGDOWN-{uuid.uuid4().hex[:6]}")
+    n0 = len(stub.hits(prefix))
+    s0, b0 = w.fetch(w._cpA["id"], "MCA", code)
+    check("control: with config up, the approved mapped provider sends and lands",
+          s0 == 200 and len(stub.hits(prefix)) == n0 + 1, f"{s0} {msg(b0)[:200]}")
     n = len(stub.hits())
     for svc, proc in stack.procs:
         if svc == "config":
@@ -674,8 +694,9 @@ def config_down(stack, stub, w):
             proc.wait(timeout=30)
     time.sleep(1.0)
     s, b = w.fetch(w._cpA["id"], "MCA", "WIRE_E2E_MCA")
-    check("a mapped fetch is refused (502, or the fail-closed directory's 403) with nothing sent",
-          s in (502, 403) and len(stub.hits()) == n, f"{s} {msg(b)[:200]}")
+    check("an APPROVED, connected mapped fetch is refused 502 (the strict registry read) with nothing sent",
+          s == 502 and len(stub.hits()) == n, f"{s} {msg(b)[:200]}")
+    # the store is discarded with the stack: the probe re-approved for this control is never left on a shared stack
 
 
 # ---------------------------------------------------------------- 16. rows present (V109.500 over a populated floor)

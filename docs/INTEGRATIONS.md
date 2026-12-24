@@ -438,7 +438,9 @@ written only from a specification the bank is licensed to have published (open q
 names its code through the ordinary maker-checker path, together with the DATA-channel host approval. There is no
 credential field: authentication is open question Q2.
 
-**Refusals.** Each one is recorded as a call-log row and an audit event, and nothing is sent.
+**Refusals.** A record the validator refuses is never stored, so no provider ever names it. Each read-time refusal
+is recorded as a call-log row and an audit event, and nothing is sent. An unusable 200 was sent and answered: it is
+metered and recorded the same way, and the chain moves on.
 
 | When | Answer |
 |---|---|

@@ -39,7 +39,7 @@ function RegistryTab() {
     { key: "providerCode", header: "Provider", render: (p) => <span className="stack"><span className="ref">{p.providerCode}</span>
       <span className="muted small">{p.providerName}</span></span> },
     { key: "domainLabel", header: "Data" },
-    { key: "wireMapping", header: "Wire mapping", render: (p) => p.wireMapping
+    { key: "wireMapping", header: "Wire mapping", value: (p) => p.wireMapping ?? "Canonical contract", render: (p) => p.wireMapping
       ? <span className="mono small">{p.wireMapping}</span> : <span className="muted small">Canonical contract</span> },
     { key: "approved", header: "Approved", render: (p) => <StatusChip status={p.approved ? "APPROVED" : "PENDING"}
       label={p.approved ? "APPROVED" : "NOT APPROVED"} /> },
@@ -84,7 +84,8 @@ function WireMappings() {
     { key: "code", header: "Code", render: (w) => <span className="mono small">{w.code}</span> },
     { key: "domain", header: "Data" },
     { key: "synthetic", header: "Kind", render: (w) => w.synthetic
-      ? <span className="stack"><StatusChip status="PENDING" label="SYNTHETIC" />
+      ? <span className="stack">{/* SYNTHETIC is a fixed property of code in the release, not a workflow status: neutral, stated explicitly */}
+        <StatusChip status="SYNTHETIC" tone="neutral" />
         <span className="muted small">Synthetic reference shapes — not a licensed provider</span></span>
       : <span className="small">Provider adapter</span> },
     { key: "adapterVersion", header: "Adapter version", align: "right" },

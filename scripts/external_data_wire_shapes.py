@@ -46,6 +46,18 @@ import uuid
 import external_data_stub as XS
 
 TOKEN = "ZQX9TOKEN71"
+# The value each unusable mode plants outside the fixture body, distinctive enough to be searched for in a message
+# (the "never a value" rule is checked against the planted value of EVERY mode, not only the unknown code's TOKEN).
+PLANTED_CD = "9Q7"          # wire_error: a result code no mapping knows
+PLANTED_VER = "7Q2"         # wire_v2: a wire version no mapping reads
+PLANTED_UNIT = "100000"     # unit_scaled
+LAST_PLANTED = {}           # wrong_request: the random msgId the answer last carried, per shape
+
+
+def planted(shape, mode):
+    """The value an unusable mode put into the answer (bad_date plants the ISO date in res.asOn)."""
+    return {"wire_error": PLANTED_CD, "wire_v2": PLANTED_VER, "unit_scaled": PLANTED_UNIT, "bad_date": AS_OF,
+            "unknown_code": TOKEN, "wrong_request": LAST_PLANTED.get(shape)}.get(mode)
 AS_OF = "2026-11-30"          # the fixtures' as-of date (ISO)
 AS_ON = "30-11-2026"          # the same date in the wire's declared format
 
@@ -198,16 +210,17 @@ def _wire(shape):
         if mode == "notfound":
             return 404, {"hdr": out_hdr, "res": dict(res, cd="04"), "message": "no record for the subject"}
         if mode == "wire_error":
-            res["cd"] = "91"
+            res["cd"] = PLANTED_CD
         elif mode == "unknown_code":
             path, key = UNKNOWN_CODE_AT[shape]
             _at(body, path)[key] = TOKEN
         elif mode == "wire_v2":
-            out_hdr["ver"] = "2"
+            out_hdr["ver"] = PLANTED_VER
         elif mode == "wrong_request":
             out_hdr["msgId"] = str(uuid.uuid4())
+            LAST_PLANTED[shape] = out_hdr["msgId"]
         elif mode == "unit_scaled":
-            body["unit"] = "100000"
+            body["unit"] = PLANTED_UNIT
         elif mode == "bad_date":
             res["asOn"] = AS_OF
         elif mode == "no_ref":
