@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "client/bdb/overlay/inputs.schema.json",
+  "title": "BDB overlay inputs",
+  "description": "Every $input key client/bdb/overlay/manifest.json reads. The inputs file itself is the bank's, held outside git and passed with --inputs; apply_overlay.py never reads this schema (e2e_bdb_overlay checks that it matches the manifest). It holds no secret, no credential and no person's name.",
+  "type": "object",
+  "required": ["fx"],
+  "properties": {
+    "fx": {
+      "type": "object",
+      "required": ["bhd"],
+      "properties": {
+        "bhd": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "description": "BHD stated in the FX base (INR on a shipped store), from the treasury function."
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false
+}

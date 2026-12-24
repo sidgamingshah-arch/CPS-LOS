@@ -1,0 +1,7 @@
+[
+  {
+    "name": "e2e_bdb_overlay",
+    "script": "client/bdb/suites/e2e_bdb_overlay.py",
+    "description": "Applies the BDB overlay's uat stage to a private ENFORCED stack in role runs by distinct people, and proves the result, with the IN-RBI / AE-CBUAE pack canon and an IN-RBI probe deal's figures of record unchanged."
+  }
+]
