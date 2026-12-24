@@ -128,7 +128,8 @@ clauses is `ar:<clauseKey>`, illustrative.
   template. As shipped, `DOCUMENT_LANGUAGE/ar` lists SANCTION_LETTER and is `active: false`, so every document is
   English only. The language is then the counterparty's `APPLICANT_CHANNEL_PREFERENCE.language`, else the governed
   default. If that is the shipped `en`, a language not active, or one the record does not list, the document is
-  English only.
+  English only. The layout follows the language (U3, §5a): the second column is written in the LANGUAGE record's
+  direction, but only when its script has a bundled print face of that direction.
 - **Rendering.** `ClauseTexts` picks the first variant whose `requires` are present, escapes, applies `**bold**`, then
   substitutes the placeholders in one pass. Each placeholder is the helper the Java renderer used, with the same
   absent-value default. In the Arabic column every figure is `<bdi dir="ltr">` (Western digits) and every data value
@@ -145,6 +146,32 @@ clauses is `ar:<clauseKey>`, illustrative.
 - **Failure.** An unreadable master or counterparty is 502 `DOCUMENT_LANGUAGE_UNREADABLE`, and nothing is saved.
 - **Provenance.** Generation stays SYSTEM / engine: no model reads or writes a clause text, and the screen's
   `GovFlow lane="det"` is unchanged.
+
+## 5a. Left-to-right document languages (U3)
+
+- **The face rule.** A second column prints only in a face the platform bundles (helix-common `PrintFaces`: ARABIC
+  right to left, DEVANAGARI left to right), and only when the LANGUAGE record's `direction` is the face's. A
+  `DOCUMENT_LANGUAGE` record for any other script (LATIN included) or direction is refused 400 at draft and at
+  approval. While a `DOCUMENT_LANGUAGE` is active, its LANGUAGE cannot be edited to a script or direction the face
+  cannot set (400 naming the document language: retire it first). Should a renderer meet one anyway, that language's
+  documents are English only, with `languageNote` and `DOCUMENT_LANGUAGE_FALLBACK` saying why. A preferred language with
+  no `DOCUMENT_LANGUAGE` of its own stays silent English, as before.
+- **Hindi, shipped inactive.** `LANGUAGE/hi` (ltr, DEVANAGARI), the eleven sanction-letter clauses as `hi:<clauseKey>`
+  and `DOCUMENT_LANGUAGE/hi` listing SANCTION_LETTER are all seeded `active: false`; the texts are illustrative
+  placeholder wording, not a legal translation, for the bank's translators to replace under maker-checker. Figures are
+  Western digits.
+- **Pinned on the document.** The column's direction and script are stored in `variables.documentTexts.<lang>` at
+  generation, only off the legacy (rtl, ARABIC) pair: an Arabic document's JSON is unchanged, and an absent value reads
+  rtl / ARABIC. A re-render (clause surgery) keeps the direction it was generated under; the print page embeds the
+  pinned script's face (IBM Plex Sans Devanagari 400 / 700 for Hindi) as `data:` under the same nonce CSP.
+- **Isolation kept.** Figures sit in `<bdi dir="ltr">` and values in `<bdi>` in every second column, left to right too.
+- **Charges stay English.** There is no `hi:charges_schedule` (refused, as for Arabic): a template naming
+  `charges_schedule` is English only with the fallback stated.
+- **How a bank switches Hindi documents on.** Activate `LANGUAGE/hi` (maker ≠ checker), then each `hi:` clause text,
+  then `DOCUMENT_LANGUAGE/hi`; a counterparty preferring `hi` then gets the bilingual letter. An ACTIVE `LANGUAGE/hi`
+  is also a screen language: the account menu lists Hindi, and a person who picks it gets the English screens under
+  `<html lang="hi">` (no `hi:` catalogue is shipped). That is the LANGUAGE master's rule for every active language; no
+  "documents only" flag exists.
 
 ## 6. The default-language switch (week 4)
 
@@ -171,6 +198,8 @@ both `LANGUAGE` records together. A save of either record alone is still refused
 
 ## 7. Not yet
 - Arabic-Indic digits, the Hijri calendar, an Arabic legal-name field.
+- Hindi screens, Hindi applicant notices and Hindi decline-reason texts (U3 ships Hindi documents only); Devanagari
+  digits; Hindi for any template other than the sanction letter.
 - Screens beyond the shell, onboarding, the Deal Pipeline, My Workspace, the Deal Workspace, the case frame,
   Document Generation and Committee Meetings show English until a new namespace holds their texts. A text holding a
   live count (for example "Accepted (3)") cannot be translated whole: the screen would have to pass the label and the
@@ -187,6 +216,9 @@ both `LANGUAGE` records together. A save of either record alone is still refused
   with `HELIX_I18N_UI=1` also the browser suite.
 - `scripts/e2e_bilingual_documents.py` (week 4): the English golden, bilingual generation, clause surgery and the stale
   marker, the confirm and format refusals, the masters' validation, figures of record unchanged.
+- `scripts/e2e_hindi_documents.py` (U3): the Hindi seeds, the face rule, the Arabic golden
+  (`scripts/fixtures/docgen_golden_ar_bilingual.json`, captured at the U3 cut), the Hindi letter and its print face,
+  the pinned direction, charges English only, the fallbacks, figures of record unchanged.
 - `scripts/e2e_language_default_switch.py` (week 4): request / approve / reject, SoD, every 409, the single-record
   refusals, notices and documents after a switch, the restore.
 - `scripts/e2e_arabic_notices.py` (week 4): the servicing notices in Arabic and their fallbacks.
