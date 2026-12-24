@@ -91,6 +91,8 @@ const TYPES: MasterType[] = [
   { key: "EXTERNAL_RATING_POLICY", label: "External rating selection policy", family: "Rating & Scoring models" },
   { key: "ESG_BAND", label: "ESG bands (model-driven options)", family: "Rating & Scoring models" },
   { key: "INDUSTRY_BENCHMARK", label: "Industry benchmarks", family: "Rating & Scoring models" },
+  { key: "INDUSTRY_OUTLOOK", label: "Industry outlook notes", family: "Rating & Scoring models",
+    note: "Sector notes a bank authors, each with its source, source date, outlook and review date, quoted verbatim by company and industry intelligence. None ships: with none in force the industry view says so." },
 
   { key: "BENCHMARK", label: "Floating-rate benchmarks", family: "Pricing & Funding" },
   { key: "PEER_PRICING", label: "Peer / benchmark pricing", family: "Pricing & Funding" },
@@ -106,7 +108,8 @@ const TYPES: MasterType[] = [
   { key: "RAROC_OPERATING_COST", label: "RAROC · operating cost", family: "Pricing & Funding" },
   { key: "RAROC_PD_TERM_STRUCTURE", label: "RAROC · PD term structure", family: "Pricing & Funding" },
 
-  { key: "EWS_TRIGGER", label: "EWS triggers", family: "Monitoring & EWS" },
+  { key: "EWS_TRIGGER", label: "EWS triggers", family: "Monitoring & EWS",
+    note: "A trigger keyed EXTERNAL_… names an externalDomain (NEWS or LITIGATION), a measure and amber / red bands, and raises an early-warning signal from the hub's landed record; the two shipped ones are off. Severity is the band's, never a score." },
   { key: "INACTIVITY_THRESHOLD", label: "Inactivity threshold", family: "Monitoring & EWS" },
   { key: "DRAFT_CLEANUP", label: "Draft cleanup policy", family: "Monitoring & EWS" },
   { key: "MONITORING_ARTIFACT_TYPE", label: "Monitoring artifact types", family: "Monitoring & EWS" },

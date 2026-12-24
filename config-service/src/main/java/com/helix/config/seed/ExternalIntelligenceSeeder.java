@@ -32,7 +32,7 @@ public class ExternalIntelligenceSeeder implements CommandLineRunner {
 
     private static final Logger log = LoggerFactory.getLogger(ExternalIntelligenceSeeder.class);
 
-    static final String TYPE = ExternalEwsTrigger.MASTER_TYPE;
+    static final String TYPE = "EWS_TRIGGER"; // ExternalEwsTrigger.MASTER_TYPE (a literal, so the catalogue check reads it)
     static final String NEWS_KEY = "EXTERNAL_ADVERSE_NEWS";
     static final String LITIGATION_KEY = "EXTERNAL_LITIGATION";
 
