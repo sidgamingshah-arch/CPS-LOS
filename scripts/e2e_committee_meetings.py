@@ -487,12 +487,13 @@ def part_a():
     for ref in (d2, d3, d4, d5, d6, d7, d8):
         check(f"A10 {ref}: figures, decision rows, /votes and the gate byte-identical end to end",
               after_all[ref] == before_all[ref])
-    # d1, d9 and d10 were voted on during the suite (their /votes, gate and decision rows move by design): their
-    # rating, pricing, capital, limits, application status, exposure and ECL must not.
-    keep = ("rating", "pricing", "capital", "limits", "applicationStatus", "exposure", "ecl", "covenants", "proposals")
+    # d1, d9 and d10 were voted on during the suite: their /votes, gate and decision rows move by design, and a vote that
+    # reaches quorum decides the deal, which moves its application status through the lifecycle outbox. Their rating,
+    # pricing, capital, limits, exposure and ECL must not move.
+    keep = ("rating", "pricing", "capital", "limits", "exposure", "ecl", "covenants", "proposals")
     for ref in (d1, d9, d10):
         b0, a0 = json.loads(before_all[ref]), json.loads(after_all[ref])
-        check(f"A10 {ref} (voted on): rating, pricing, capital, limits, status, exposure and ECL byte-identical end to end",
+        check(f"A10 {ref} (voted on): rating, pricing, capital, limits, exposure and ECL byte-identical end to end",
               {k: b0.get(k) for k in keep} == {k: a0.get(k) for k in keep}, [k for k in keep if b0.get(k) != a0.get(k)])
     return label
 
