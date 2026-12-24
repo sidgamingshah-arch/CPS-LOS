@@ -62,11 +62,13 @@ public class LlmEgressPolicy {
      * {@code EXTERNAL_DATA_PROVIDER} record approves it AND its exact host is on this channel's list — two keys.
      * Two more channels follow the same two-key rule: CBS (Theme Q), the core-banking system that receives the
      * bank's export batches, also an approved, enabled {@code CBS_ENDPOINT}; and BROKER (Theme T2), a commodity
-     * broker of decision-service's commodity-Murabaha adapter, also an approved {@code COMMODITY_BROKER}. Each has
+     * broker of decision-service's commodity-Murabaha adapter, also an approved {@code COMMODITY_BROKER}. ESIGN
+     * (U4 lane b) is an e-sign / e-stamp provider of decision-service's {@code esign/} adapter, also an approved,
+     * licensed {@code ESIGN_PROVIDER}. Each has
      * its own boot list ({@link #bootKey(Channel)}), loopback by default; an approval on one channel never opens
      * another.
      */
-    public enum Channel { LLM, OCR, SCAN, DATA, CBS, BROKER }
+    public enum Channel { LLM, OCR, SCAN, DATA, CBS, BROKER, ESIGN }
 
     /** The master type that carries maker-checker approvals. */
     public static final String MASTER_TYPE = "LLM_EGRESS_ALLOWLIST";
@@ -143,6 +145,24 @@ public class LlmEgressPolicy {
     }
 
     /*
+     * U4 lane b: the ESIGN channel (an e-sign / e-stamp provider of decision-service's esign/ adapter). A policy built
+     * outside Spring keeps the loopback default; under Spring the setter below reads the boot list.
+     */
+    {
+        boot.put(Channel.ESIGN, hosts(LOOPBACK_DEFAULT));
+    }
+
+    /**
+     * The ESIGN channel's boot list ({@code HELIX_ESIGN_EGRESS_ALLOWED_HOSTS}, loopback by default): a provider is
+     * called only when its governed {@code ESIGN_PROVIDER} record approves it AND its exact host is on this channel.
+     */
+    @Autowired
+    void setEsignHosts(@Value("${helix.llm.egress.esign-allowed-hosts:${HELIX_ESIGN_EGRESS_ALLOWED_HOSTS:" + LOOPBACK_DEFAULT + "}}") String esignHosts) {
+        boot.put(Channel.ESIGN, hosts(esignHosts));
+        log.info("LLM egress allow-list: ESIGN={}", boot.get(Channel.ESIGN));
+    }
+
+    /*
      * Theme T2: the BROKER channel (a commodity broker of decision-service's commodity-Murabaha adapter). A policy
      * built outside Spring keeps the loopback default; under Spring the setter below reads the boot list.
      */
@@ -164,6 +184,7 @@ public class LlmEgressPolicy {
     /** The boot property that lists a channel's hosts. */
     public static String bootKey(Channel channel) {
         return switch (channel) {
+            case ESIGN -> "helix.llm.egress.esign-allowed-hosts";
             case BROKER -> "helix.llm.egress.broker-allowed-hosts";
             case LLM -> "helix.llm.egress.allowed-hosts";
             case OCR -> "helix.llm.egress.ocr-allowed-hosts";
