@@ -47,6 +47,19 @@ public final class CommitteeMeetingPolicy {
         throw ApiException.badRequest(TYPE + " '" + recordKey + "': " + HumanText.list(p));
     }
 
+    /**
+     * The committee meeting policy is one global record (decision-service reads it with no jurisdiction and refuses a
+     * scoped one 409 COMMITTEE_MEETING_POLICY_NOT_GLOBAL): a record for a jurisdiction is refused 400. A no-op for every
+     * other type. Called by config-service's MasterDataService at submit and approval (the integrator's lines).
+     */
+    public static void requireGlobal(String masterType, String recordKey, String jurisdiction) {
+        if (masterType == null || !TYPE.equalsIgnoreCase(masterType)) return;
+        if (jurisdiction == null || jurisdiction.isBlank()) return;
+        throw com.helix.common.web.ApiException.badRequest(TYPE + " '" + recordKey + "': the committee meeting policy "
+                + "is one global record, so a record for jurisdiction '" + jurisdiction.strip() + "' is refused; "
+                + "submit it with no jurisdiction.");
+    }
+
     /** The plain-language problems with a record (empty = usable). */
     public static List<String> problems(String recordKey, Map<String, Object> payload) {
         List<String> out = new ArrayList<>();
