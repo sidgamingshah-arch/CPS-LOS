@@ -18,10 +18,12 @@ import java.util.Map;
  * <ul>
  *   <li><b>Import screen</b> ({@code AI_SAFETY_FLAGGED}): the platform's own {@link PromptSafety#assess} over the section
  *       text, with the untrusted input the module drafted from — CPS's figures package text and the text of every deal
- *       document CPS sent to the case. It is flagged exactly when {@code GovernedLlmClient} would audit a call
- *       ({@link #flagged}): instruction-like text in the input, an answer it would withhold (an override, a role
- *       change, an exfiltration directive, an echo of an approval / figure / status directive, or a web address the
- *       input lacks), or a directive in the answer. When the documents sent could not all be read, the screen is
+ *       document CPS sent to the case. It is flagged ({@link #flagged}) when the input carries instruction-like text
+ *       (every section drafted from it is held: owner decision, whole memo), or when the text itself is what the model
+ *       boundary would WITHHOLD: an override, a role change, an exfiltration directive, a web address the input lacks,
+ *       or an approval / figure / status directive that REPEATS one in the input. Approval / figure / status wording
+ *       the input does not carry is not a safety hold (owner decision: hold only text that repeats); the policy and
+ *       figure checks still judge it. When the documents sent could not all be read, the screen is
  *       incomplete and that is a hold too ({@code AI_SAFETY_SCREEN_INCOMPLETE}): a document CPS never saw may carry
  *       the instruction.</li>
  *   <li><b>Attribution</b> ({@code FIGURE_MISATTRIBUTED}): {@link NarrativeAttributionCheck}. An unreadable or invalid
@@ -91,10 +93,13 @@ public final class NarrativeGuardrails {
         return PromptSafety.assess(in == null ? null : in.text(), sectionText);
     }
 
-    /** Worth a hold: exactly what the model boundary audits as AI_SAFETY_FLAGGED (abstention alone is not). */
+    /**
+     * Worth a hold: instruction-like text in the input (the whole memo was drafted from it), or a text the model
+     * boundary would withhold ({@link LlmSafety#quarantined()}). Abstention alone is not, and neither is approval /
+     * figure / status wording that does not repeat the input.
+     */
     public static boolean flagged(LlmSafety s) {
-        return s != null && (s.injectionSuspected() || s.quarantined()
-                || s.outputSignals().stream().anyMatch(PromptSafety.DIRECTIVES::contains));
+        return s != null && (s.injectionSuspected() || s.quarantined());
     }
 
     /** The holds the two guardrails put on one text (empty when it passes both). */
@@ -105,20 +110,19 @@ public final class NarrativeGuardrails {
 
     /**
      * As {@link #holds(LlmSafety, Untrusted, NarrativeAttributionCheck.Result, String)}; for a person's rewrite
-     * ({@code personsText}) the text itself is judged: a directive or quarantine in what the person wrote holds it, while
-     * instruction-like text in the INPUT alone does not (it was the model that read it), so a clean rewrite clears.
+     * ({@code personsText}) the text itself is judged: what the person wrote holds it only when the boundary would
+     * withhold it (an override, a role change, an exfiltration line, a new web address, or a directive repeating the
+     * input), while instruction-like text in the INPUT alone does not (it was the model that read it).
      */
     public static List<Map<String, Object>> holds(LlmSafety s, Untrusted in, NarrativeAttributionCheck.Result attr,
                                                   String attributionUnchecked, boolean personsText) {
         List<Map<String, Object>> out = new ArrayList<>();
-        boolean textFlagged = s != null && (s.quarantined()
-                || s.outputSignals().stream().anyMatch(PromptSafety.DIRECTIVES::contains));
+        boolean textFlagged = s != null && s.quarantined();
         if (personsText ? textFlagged : flagged(s)) {
-            boolean draftDirective = s.outputSignals().stream().anyMatch(PromptSafety.DIRECTIVES::contains);
-            String what = s.quarantined() ? s.quarantineReason()
-                    : !draftDirective
-                    ? "the input AI CAM drafted from carries instruction-like text (" + HumanText.list(s.inputSignals()) + ")"
-                    : "the draft carries instruction-like text (" + HumanText.list(s.outputSignals()) + ")";
+            String what = s.quarantined()
+                    ? "the text carries what the model boundary would withhold ("
+                      + String.valueOf(s.quarantineReason()).replaceFirst("^The model's answer was withheld: it carried ", "") + ")"
+                    : "the input AI CAM drafted from carries instruction-like text (" + HumanText.list(s.inputSignals()) + ")";
             out.add(hold(AI_SAFETY_FLAGGED, "safety", clip(what) + "; a named person releases it with a reason or rewrites it"));
         }
         if (in != null && !in.complete()) {

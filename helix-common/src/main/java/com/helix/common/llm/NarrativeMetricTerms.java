@@ -63,6 +63,20 @@ public final class NarrativeMetricTerms {
         }
     }
 
+    /**
+     * The term list is one global record: the attribution check reads only the jurisdiction-free DEFAULT, so a record
+     * for a jurisdiction would be approved and never used (owner decision, U1 lane d: refuse it at submit). 400 for a
+     * non-blank jurisdiction, at submit and again at approval; a no-op for every other type. Wired beside the other
+     * {@code requireGlobal} calls in config-service {@code MasterDataService.submit} / {@code approve}.
+     */
+    public static void requireGlobal(String masterType, String recordKey, String jurisdiction) {
+        if (masterType == null || !TYPE.equalsIgnoreCase(masterType)) return;
+        if (jurisdiction == null || jurisdiction.isBlank()) return;
+        throw ApiException.badRequest(TYPE + " '" + recordKey + "': the figure-attribution terms are the same in every "
+                + "jurisdiction, so a record for jurisdiction '" + jurisdiction.strip() + "' would never be read; "
+                + "submit it with no jurisdiction.");
+    }
+
     /** The plain-language problems with a record (empty = usable). */
     public static List<String> problems(String recordKey, Map<String, Object> payload) {
         List<String> out = new ArrayList<>();

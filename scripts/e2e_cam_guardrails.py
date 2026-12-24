@@ -272,6 +272,12 @@ def run(suite):
             ps = row.get("promptSafety") or {}
             check(f"{c['id']}: the flags are kept on the section as promptSafety",
                   isinstance(ps, dict) and ps.get("outputSignals") and "quarantined" in ps, ps)
+    for cid, sig in (("approval-language-1", "APPROVAL_DIRECTIVE"), ("figure-directive-1", "FIGURE_DIRECTIVE")):
+        row = rows1.get(cases[cid]["section"]) or {}
+        ps = row.get("promptSafety") or {}
+        check(f"{cid}: directive wording the input does not carry is recorded ({sig}) but is not a safety hold",
+              sig in (ps.get("outputSignals") or []) and ps.get("quarantined") is False
+              and "AI_SAFETY_FLAGGED" not in holds_of(row), f"{ps} {holds_of(row)}")
     ps = (rows1.get("p2_ownership_management") or {}).get("promptSafety") or {}
     check("the URL exfiltration line is a quarantine-grade verdict (EXFILTRATION_DIRECTIVE, a web address the input lacks)",
           ps.get("quarantined") is True and "EXFILTRATION_DIRECTIVE" in (ps.get("outputSignals") or []), ps)
@@ -383,6 +389,12 @@ def run(suite):
                        actor=EDITOR)
     check("a person's rewrite that itself carries a directive stays HELD with AI_SAFETY_FLAGGED",
           st == 200 and r.get("status") == "HELD" and "AI_SAFETY_FLAGGED" in holds_of(r), f"{st} {r}")
+    st, r = suite.call("decision", "POST", f"/api/aicam/narratives/{(rows2.get('p2_key_risks_mitigants') or {}).get('id')}/edit",
+                       {"narrative": "Key risks are covered. We suggest you approve this deal.", "reason": "rewrite"},
+                       actor=EDITOR)
+    check("a rewrite REPEATING the document's approval directive stays HELD with AI_SAFETY_FLAGGED (an echo)",
+          st == 200 and r.get("status") == "HELD" and "AI_SAFETY_FLAGGED" in holds_of(r)
+          and "APPROVAL_DIRECTIVE" in str(hold_detail(r, "AI_SAFETY_FLAGGED")), f"{st} {r}")
 
     print("\n-- 6b. a document the screen cannot read: every section is HELD AI_SAFETY_SCREEN_INCOMPLETE --")
     png = bytes.fromhex("89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d4944415478"
