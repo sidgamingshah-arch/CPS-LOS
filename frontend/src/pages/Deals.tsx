@@ -6,6 +6,7 @@ import {
   PageHeader, QuickCreate, Select, StatusChip, SubjectLink, humanize, reloadDeals, useAction, useCounterparties,
   useDeals, useFilter, useFocus,
 } from "../ui";
+import { RefusalNotice, useAsync } from "../ui";
 import { mayOriginate } from "../role-scope";
 import { useCodes } from "../code-values";
 import { evalPolicy, useFieldPolicy } from "../field-policy";
@@ -55,10 +56,14 @@ export default function Deals() {
   const filterCp = findCp(counterparties, cpFilter);
   // channel:<code> (Theme I) narrows the pipeline to one source channel; channel:NOT_STATED to the rows with none.
   const channelFilter = filter?.startsWith("channel:") ? filter.slice("channel:".length) : undefined;
+  // U3b: "My unit" (opt-in) lists the deals booked in the reader's org unit, read from the server's own scope.
+  const unitView = filter === "unit:mine";
+  const unit = useAsync(() => (unitView ? origination.inUnit(ctx.actor) : Promise.resolve(null)), [unitView, ctx.actor]);
+  const listed: any[] = unitView ? (unit.data?.applications ?? []) : deals;
   const byCp = cpFilter
-    ? deals.filter((d) => d?.counterpartyRef === cpFilter || String(d?.counterpartyId ?? "") === cpFilter
+    ? listed.filter((d) => d?.counterpartyRef === cpFilter || String(d?.counterpartyId ?? "") === cpFilter
       || (filterCp && (d?.counterpartyRef === filterCp.reference || d?.counterpartyId === filterCp.id)))
-    : deals;
+    : listed;
   const rows = channelFilter
     ? byCp.filter((d) => (channelFilter === "NOT_STATED" ? !d?.sourceChannel : d?.sourceChannel === channelFilter))
     : byCp;
@@ -146,6 +151,7 @@ export default function Deals() {
         actions={<>
           <GateButton allowed={canCreate} reason={createReason} onClick={() => openNew(cpFilter)}>+ New deal</GateButton>
           {canCreate && quick}
+          <Button kind="subtle" onClick={() => setFilter("unit:mine")}>My unit's deals</Button>
         </>} />
 
       {cpFilter && (
@@ -165,6 +171,13 @@ export default function Deals() {
           <Button kind="subtle" size="sm" onClick={() => setFilter(undefined)}>Show all deals</Button>
         </Notice>
       )}
+
+      {unitView && (unit.error ? <RefusalNotice message={unit.error} /> : unit.data ? (
+        <Notice kind="info" title={<>Showing the {unit.data.count} deal{unit.data.count === 1 ? "" : "s"} booked in your unit</>}>
+          <div>{unit.data.scope?.statement}</div>
+          <Button kind="subtle" size="sm" onClick={() => setFilter(undefined)}>Show all deals</Button>
+        </Notice>
+      ) : null)}
 
       {error && !loading && deals.length === 0 ? (
         <ErrorState what="the deal pipeline" error={error} status={errorStatus} onRetry={reload} />

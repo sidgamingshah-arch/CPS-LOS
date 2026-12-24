@@ -16,6 +16,7 @@ import {
   Button, Card, DataTable, DeterministicBadge, EmptyState, Field, GateButton, HumanBadge, KeyValue, NavLink, Notice,
   PageHeader, Panel, RefusalNotice, Stat, StatGrid, StatusChip, Tabs, ValueView, useAction, useAsync, type Col,
 } from "../ui";
+import OpportunityUnitBook from "./OpportunityUnitBook";
 
 const label = (s?: string | null) => (s ? String(s).replace(/_/g, " ").toLowerCase() : "—");
 
@@ -218,11 +219,12 @@ export default function Opportunities() {
           </div>
         </Card>
       )}
-      <Tabs tabs={[{ key: "book", label: "Book" }, { key: "actions", label: "Actions & conversions" }, { key: "leads", label: "Value-chain leads" }]}
+      <Tabs tabs={[{ key: "book", label: "Book" }, { key: "actions", label: "Actions & conversions" }, { key: "leads", label: "Value-chain leads" }, { key: "unit", label: "Unit book" }]}
         active={tab} onChange={setTab} />
       {tab === "book" && <BookTab rm={rm} />}
       {tab === "actions" && <ActionsTab rm={rm} />}
       {tab === "leads" && <LeadsTab rm={rm} />}
+      {tab === "unit" && <OpportunityUnitBook />}
     </div>
   );
 }
