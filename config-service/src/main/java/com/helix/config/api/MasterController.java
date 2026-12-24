@@ -238,6 +238,9 @@ public class MasterController {
         MasterRecord record = masters.get(id);
         if (PENDING_APPROVAL.equals(record.getStatus())
                 && (actor == null || !actor.equalsIgnoreCase(record.getMaker()))) {
+            // U2 lane e: a CHARGE_SCHEDULE / TAX_RATE record failing its schema NOW is 409 at approval (400 at submit).
+            com.helix.common.charges.ChargeSchedulePolicy.validateAtApproval(record.getMasterType(),
+                    record.getRecordKey(), record.getPayload());
             gate(record.getMasterType(), record.getRecordKey(), record.getPayload());
         }
         return masters.approve(id, actor, comment);

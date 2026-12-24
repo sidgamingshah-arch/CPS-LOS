@@ -20,8 +20,9 @@ import java.util.Map;
  * shipped record the gate would refuse is logged and left absent, never seeded around the gate).
  *
  * <ul>
- *   <li>{@code TAX_RATE/GST} scoped to IN-RBI: rate 0.18, ILLUSTRATIVE and {@code active: false} — not in force. A bank
- *       states its own tax rate through maker-checker; no rate is a code literal anywhere.</li>
+ *   <li>{@code TAX_RATE/GST} scoped to IN-RBI: rate 0.18, ILLUSTRATIVE and {@code active: false} — not in force, and it
+ *       shadows any global GST for IN-RBI deals (no fall-back). A bank states its own tax rate through maker-checker;
+ *       no rate is a code literal anywhere.</li>
  *   <li>No {@code CHARGE_SCHEDULE} is seeded: with no schedule in force the charges read lists no line.</li>
  *   <li>{@code DOC_CLAUSE_TEXT en:charges_schedule} (resource {@value #CLAUSE_RESOURCE}), ACTIVE and illustrative: the
  *       optional clause a template may name. No shipped DOC_TEMPLATE_MASTER names it.</li>
@@ -53,10 +54,15 @@ public class ChargesSeeder implements CommandLineRunner {
                         payload, rollout));
     }
 
-    /** The shipped, ILLUSTRATIVE and NOT-IN-FORCE tax rate. */
+    /**
+     * The shipped, ILLUSTRATIVE and NOT-IN-FORCE tax rate. Being the IN-RBI record of GST, it also shadows any global
+     * GST for IN-RBI deals (a retired deal-jurisdiction record never falls back to the global one), so a schedule naming
+     * GST reads TAX_RATE_NOT_STATED there until the bank authors an in-force IN-RBI version. The label says so.
+     */
     static Map<String, Object> gst() {
         Map<String, Object> m = new LinkedHashMap<>();
-        m.put("label", "Goods and services tax (illustrative)");
+        m.put("label", "Goods and services tax (illustrative, not in force; while this IN-RBI record is not in force,"
+                + " no global GST applies to IN-RBI deals)");
         m.put("rate", 0.18);
         m.put("illustrative", true);
         m.put("active", false);

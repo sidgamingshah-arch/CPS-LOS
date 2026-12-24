@@ -33,7 +33,9 @@ public final class ChargeEngine {
 
     /**
      * The gross charge (before any waiver or tax) of a valid schedule payload on a facility of {@code amount} in
-     * {@code currency}. Call only on a payload {@link ChargeSchedulePolicy#problems} answered empty for.
+     * {@code currency}. Call only on a payload {@link ChargeSchedulePolicy#problems} answered empty for. A null
+     * {@code amount} is a facility that states no amount above 0 (the caller passes null for the envelope's 0, which is
+     * how an absent amount arrives: origination refuses a facility amount that is not positive).
      */
     @SuppressWarnings("unchecked")
     public static Result gross(Map<String, Object> schedule, BigDecimal amount, String currency) {
@@ -41,7 +43,10 @@ public final class ChargeEngine {
             return notStated("FACILITY_CURRENCY_NOT_STATED: the facility states no currency, so no charge can be stated"
                     + " in it");
         }
-        if (amount == null) return notStated("FACILITY_AMOUNT_NOT_STATED: the facility states no amount");
+        if (amount == null || amount.signum() <= 0) {
+            return notStated("FACILITY_AMOUNT_NOT_STATED: the facility states no amount above 0, so no charge is stated"
+                    + " on it");
+        }
         int minor;
         try {
             minor = RepaymentScheduleEngine.minorUnits(currency);
@@ -52,9 +57,8 @@ public final class ChargeEngine {
         String basis = String.valueOf(schedule.get("basis"));
         String scheduleCcy = schedule.get("currency") == null ? null : String.valueOf(schedule.get("currency"));
         if (usesMoney(schedule) && !currency.strip().equalsIgnoreCase(scheduleCcy)) {
-            return notStated("CHARGE_CURRENCY_MISMATCH: the schedule states its money in "
-                    + (scheduleCcy == null ? "no currency" : scheduleCcy) + " and the facility is in " + currency
-                    + "; nothing is converted");
+            return notStated("CHARGE_CURRENCY_MISMATCH: schedule in " + (scheduleCcy == null ? "no currency" : scheduleCcy)
+                    + ", facility in " + currency.strip() + "; nothing is converted");
         }
         BigDecimal computed = switch (basis) {
             case "FLAT" -> ChargeSchedulePolicy.money(schedule.get("amount"));
@@ -76,19 +80,14 @@ public final class ChargeEngine {
         return net.multiply(rate).setScale(minor, RoundingMode.HALF_UP);
     }
 
-    /** Whether the schedule states any money value (then its currency must be the facility's). */
-    @SuppressWarnings("unchecked")
+    /**
+     * Whether the schedule is money-bearing — FLAT, SLAB, or one stating min / max (the validator's own rule): then its
+     * currency must be the facility's. Only a pure PERCENT_OF_LIMIT with no min / max is computed in any currency.
+     */
     static boolean usesMoney(Map<String, Object> s) {
         if (s.get("min") != null || s.get("max") != null) return true;
         String basis = String.valueOf(s.get("basis"));
-        if ("FLAT".equals(basis)) return true;
-        if ("SLAB".equals(basis) && s.get("slabs") instanceof List<?> l) {
-            for (Object o : l) {
-                Map<String, Object> slab = (Map<String, Object>) o;
-                if (slab.get("upTo") != null || slab.get("amount") != null) return true;
-            }
-        }
-        return false;
+        return "FLAT".equals(basis) || "SLAB".equals(basis);
     }
 
     /**

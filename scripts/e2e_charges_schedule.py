@@ -9,24 +9,38 @@ U2 lane e: the charges schedule, through the gateway (docs/handoff/u2-brief-e.md
 Sections:
   0. Clean-up of a ZZ_ probe left in force by an aborted run; the figures of record of a decided, booked deal and the
      proposals every shipped format (and the no-format default) renders, read BEFORE any probe is in force.
-  1. Masters: every validator refusal is 400 (one per rule of item 1); the seeds (TAX_RATE/GST IN-RBI inert,
-     en:charges_schedule ACTIVE) re-submitted through the API are accepted, then rejected so nothing is left pending.
+  1. Masters: every validator refusal is 400 (one per rule of item 1, plus: taxCode required — a TAX_RATE code or
+     EXEMPT —, EXEMPT reserved as a TAX_RATE key, a money value past the currency's minor units, a money-bearing SLAB /
+     min / max schedule with no currency); the seeds (TAX_RATE/GST IN-RBI inert, en:charges_schedule ACTIVE)
+     re-submitted through the API are accepted, then rejected so nothing is left pending.
   2. No schedule in force: the read lists no line and states no total; the letter refuses CHARGES_NOT_STATED.
   3. Hand-computed lines: flat, %, both slab modes, an amount exactly on an upTo, min / max clamp, the HALF_UP tie
      after an EVEN digit, tax, the deal-jurisdiction record beating the global one, a retired deal-jurisdiction record
-     shadowing an in-force global one (no line), another jurisdiction never read, a segment `when`.
-  4. Documents: ZZ_GOLDEN_CHARGES equals its golden; a caller's variables.charges does not reach it; every shipped
-     English document equals docgen_golden_en.json and no shipped letter's stored variables carry `charges`.
+     shadowing an in-force global one (no line), another jurisdiction never read, a segment `when`; every line's
+     taxBasis (EXEMPT / TAX_RATE) and amountBasis (FACILITY_DEAL_AMOUNT for a percent / slab charge).
+  4. Documents: ZZ_GOLDEN_CHARGES equals its golden (an EXEMPT line's tax reads "(exempt)") and stores a charges
+     fingerprint; a caller's variables.charges does not reach it; every shipped English document equals
+     docgen_golden_en.json and no shipped letter's stored variables carry `charges` (nor a charges fingerprint).
   5. Proposals: the probe format (no segment) renders `charges`; every shipped format and the no-format preview are
      byte-identical before and after, with probe schedules in force.
   6. Waivers: X-Actor 400, blank reason 400, person 403, role 403, SoD 403, RM of record 403, no-line 404,
      NOT_WAIVABLE / PENDING / EXISTS / DECIDED / MOVED 409; an approved waiver applies, then reads STALE when the
-     line moves; a waiver refused MOVED is still PROPOSED; the letter refuses CHARGE_WAIVER_PENDING.
-  7. NOT_STATED: currency mismatch, missing minor units, a missing / retired TAX_RATE and the inert GST seed — each
-     with its currency total null and the deal total NOT_STATED; then MIXED_CURRENCY; the letter refuses.
-  8. The figures of record (rating, pricing, capital, routing basis, status, exposure, ECL) are byte-identical.
+     line moves; a waiver refused MOVED is still PROPOSED; the letter refuses CHARGE_WAIVER_PENDING. The document
+     confirm re-runs the guards: unchanged 200; a waiver proposed after generate 409 CHARGE_WAIVER_PENDING; the
+     charges moved since generate 409 CHARGES_MOVED; a document naming charges_schedule with no fingerprint 409
+     CHARGES_MOVED; a document carrying no charges confirms as before. The deal's figures of record are byte-identical
+     across every waiver act (in windows split at the facility-amount PATCHes, which move them by design).
+  7. NOT_STATED: currency mismatch ("schedule in INR, facility in USD; nothing is converted"), missing minor units,
+     a missing / retired TAX_RATE and the inert GST seed — each with its currency total null and the deal total
+     NOT_STATED; then MIXED_CURRENCY; the letter refuses.
+  8. Waivers proposed, approved and rejected on the decided, booked deal; then its figures of record (rating, pricing,
+     capital, routing basis, status, exposure, ECL) are byte-identical to section 0's.
   9. Two private decision-services: the charges client closed (read 502, the probe proposal NOT_STATED, the letter
-     502 with no document) and counterparty-service closed (the approve 502 at the RM-of-record read, still PROPOSED).
+     502 with no document, each 502 naming config-service and the CHARGE_SCHEDULE master) and counterparty-service
+     closed (the approve 502 at the RM-of-record read, still PROPOSED).
+
+A HELIX_DATA_DIR reused from a run before taxCode was required may hold ZZ_ schedules without one; section 0 re-versions
+them (taxCode EXEMPT, retired), since the charges read re-validates every record it reads (409 CHARGE_MASTER_INVALID).
 """
 import json
 import os
@@ -96,10 +110,21 @@ def put(type_, key, payload, jur=None):
          f"approve {type_}/{key}@{jur}")
 
 
+def _repair(type_, payload):
+    """A probe schedule written before taxCode / a money currency were required, made valid to be retired."""
+    p = dict(payload)
+    if type_ == SCHED:
+        p.setdefault("taxCode", "EXEMPT")
+        money = p.get("basis") in ("FLAT", "SLAB") or "min" in p or "max" in p
+        if money and not p.get("currency"):
+            p["currency"] = "INR"
+    return p
+
+
 def retire(type_, key, jur=None):
     r = find(type_, key, jur)
-    if r and (r.get("payload") or {}).get("active") is not False:
-        p = dict(r["payload"])
+    if r and ((r.get("payload") or {}).get("active") is not False or _repair(type_, r["payload"]) != r["payload"]):
+        p = _repair(type_, r["payload"])
         p["active"] = False
         put(type_, key, p, jur)
 
@@ -107,7 +132,9 @@ def retire(type_, key, jur=None):
 def retire_all_probes():
     for t in (SCHED, TAX):
         for r in active(t):
-            if str(r.get("recordKey", "")).startswith("ZZ_") and (r.get("payload") or {}).get("active") is not False:
+            stale = t == SCHED and _repair(t, r.get("payload") or {}) != (r.get("payload") or {})
+            if str(r.get("recordKey", "")).startswith("ZZ_") and (
+                    (r.get("payload") or {}).get("active") is not False or stale):
                 retire(t, r["recordKey"], r.get("jurisdiction") or None)
 
 
@@ -122,21 +149,21 @@ def submit_refused(type_, key, payload, needle, label, jur=None):
 
 def flat(amount, ccy="INR", **kw):
     p = {"label": kw.pop("label", "Probe flat"), "basis": "FLAT", "frequency": "ONE_TIME", "currency": ccy,
-         "amount": amount, "illustrative": True}
+         "amount": amount, "taxCode": kw.pop("taxCode", "EXEMPT"), "illustrative": True}
     p.update(kw)
     return p
 
 
 def pct(rate, **kw):
     p = {"label": kw.pop("label", "Probe percent"), "basis": "PERCENT_OF_LIMIT", "frequency": "ONE_TIME",
-         "rate": rate, "illustrative": True}
+         "rate": rate, "taxCode": kw.pop("taxCode", "EXEMPT"), "illustrative": True}
     p.update(kw)
     return p
 
 
 def slab(mode, slabs, ccy="INR", **kw):
     p = {"label": kw.pop("label", "Probe slab"), "basis": "SLAB", "frequency": "ONE_TIME", "currency": ccy,
-         "slabMode": mode, "slabs": slabs, "illustrative": True}
+         "slabMode": mode, "slabs": slabs, "taxCode": kw.pop("taxCode", "EXEMPT"), "illustrative": True}
     p.update(kw)
     return p
 
@@ -165,9 +192,18 @@ def docs_of(ref):
     return len(b) if st == 200 and isinstance(b, list) else -1
 
 
-def generate_template(ref, variables=None):
+def generate_template(ref, variables=None, template=TEMPLATE):
     return call("POST", f"/decision/api/docs/applications/{ref}/generate",
-                {"templateKey": TEMPLATE, "variables": variables or {}}, actor="cad.officer")
+                {"templateKey": template, "variables": variables or {}}, actor="cad.officer")
+
+
+def confirm_doc(doc_id, actor="credit.officer"):
+    return call("POST", f"/decision/api/docs/{doc_id}/confirm", {"comment": "charges suite"}, actor=actor)
+
+
+def doc_status(doc_id):
+    st, b = call("GET", f"/decision/api/docs/{doc_id}", actor="cad.officer")
+    return (b or {}).get("status") if st == 200 and isinstance(b, dict) else st
 
 
 def ensure_template(key, payload):
@@ -228,9 +264,10 @@ class _Adapter:
         return must(st, body, label, status)
 
 
-def figures(ref, cif):
+def figures(ref, cif, booked=True):
+    """booked=False only for deal_b, which is unrated and has no booked exposure by design."""
     import _servicing_fixture as SF
-    snap = SF.snapshot(ref, cif, booked=True)
+    snap = SF.snapshot(ref, cif, booked=booked)
     _, dec = call("GET", f"/decision/api/decisions/{ref}", actor="rm.user")
     _, app = call("GET", f"/origination/api/applications/{ref}", actor="rm.user")
     rb = dec.get("routingBasis") if isinstance(dec, dict) else dec
@@ -276,6 +313,18 @@ def section_masters():
         ({**base, "when": {"minAmount": 10}}, "segment and facility type only", "a when naming an amount band"),
         (pct(0), "rate must be above 0", "a PERCENT rate of 0"),
         (pct(1.2), "rate must be above 0 and at most 1", "a PERCENT rate above 1"),
+        ({k: v for k, v in base.items() if k != "taxCode"}, "taxCode is required", "a schedule with no taxCode"),
+        ({**base, "taxCode": "exempt"}, "must be a TAX_RATE code", "a lower-case exempt (only the literal EXEMPT)"),
+        ({**base, "amount": 1499.999}, "has more decimal places than INR allows", "a FLAT amount past INR's minor units"),
+        (pct(0.0001, currency="INR", min=7500.001), "has more decimal places than INR allows",
+         "a min past INR's minor units"),
+        (slab("WHOLE_AMOUNT", [{"upTo": 500, "rate": 0.01}, {"upTo": None, "amount": 10.005}]),
+         "has more decimal places than INR allows", "a slab amount past INR's minor units"),
+        (flat(1000.5, ccy="JPY"), "has more decimal places than JPY allows",
+         "a JPY amount with a minor unit (JPY has none)"),
+        ({k: v for k, v in slab("WHOLE_AMOUNT", [{"upTo": None, "rate": 0.01}]).items() if k != "currency"},
+         "currency is required", "a SLAB schedule with no currency (money-bearing whatever its slabs)"),
+        (pct(0.001, min=100), "currency is required", "a percent schedule stating min with no currency"),
     ]
     for payload, needle, label in cases:
         submit_refused(SCHED, "ZZ_REFUSED", payload, needle, f"1: CHARGE_SCHEDULE refuses {label} (400)")
@@ -285,6 +334,8 @@ def section_masters():
     submit_refused(TAX, "ZZ_TAX_BAD", {"label": "x", "rate": 0.1, "note": "n"}, "not a tax rate field",
                    "1: TAX_RATE refuses an unknown key (400)")
     submit_refused(TAX, "ZZ_TAX_BAD", {"rate": 0.1}, "label is required", "1: TAX_RATE refuses a missing label (400)")
+    submit_refused(TAX, "EXEMPT", {"label": "x", "rate": 0.1}, "reserved",
+                   "1: TAX_RATE refuses the record key EXEMPT (reserved for a charge carrying no tax) (400)")
 
     gst = find(TAX, "GST", JUR)
     gp = (gst or {}).get("payload") or {}
@@ -321,6 +372,95 @@ def section_masters():
     ar2 = dict(ar, variants=[{"requires": [], "body": "الرسوم كما في الجدول."}])
     submit_refused("DOC_CLAUSE_TEXT", "ar:charges_schedule", ar2, "English only",
                    "1: an ar:charges_schedule record with no placeholder at all is 400 too")
+
+
+def section_confirm(deal_b, wc, wpath):
+    """e-missed-1: the document confirm re-runs the charges guards (deal B, no waiver pending, ZZ_WAIVE2 undecided)."""
+    print("== 6c. The document confirm re-runs the charges guards", flush=True)
+    st, d_ok = generate_template(deal_b)
+    must(st, d_ok, "generate the charges letter (unchanged case)")
+    st, d_pend = generate_template(deal_b)
+    must(st, d_pend, "generate the charges letter (waiver case)")
+    check("6c: both documents store the same charges fingerprint (the charges did not move between them)",
+          len(str(d_ok.get("chargesFingerprint") or "")) == 64
+          and d_ok.get("chargesFingerprint") == d_pend.get("chargesFingerprint"),
+          (d_ok.get("chargesFingerprint"), d_pend.get("chargesFingerprint")))
+    st, b = confirm_doc(d_ok["id"])
+    check("6c: the charges unchanged since generate -> confirm 200 CONFIRMED",
+          st == 200 and (b or {}).get("status") == "CONFIRMED", (st, msg(b)))
+    st, w5 = call("POST", wpath, {"facilityRef": wc, "chargeCode": "ZZ_WAIVE2", "amount": 750,
+                                  "reason": "Proposed after the letter was generated"}, actor="rm.user")
+    must(st, w5, "propose W5 on ZZ_WAIVE2 after generate")
+    st, b = confirm_doc(d_pend["id"])
+    check("6c: a waiver proposed after generate -> confirm 409 CHARGE_WAIVER_PENDING naming it",
+          st == 409 and "CHARGE_WAIVER_PENDING" in msg(b) and str(w5["id"]) in msg(b), (st, msg(b)))
+    check("6c: ... and the document is still DRAFT", doc_status(d_pend["id"]) == "DRAFT", doc_status(d_pend["id"]))
+    must(*call("POST", f"/decision/api/charges/waivers/{w5['id']}/approve", {"reason": "Concession agreed"},
+               actor="credit.officer"), "approve W5")
+    st, b = confirm_doc(d_pend["id"])
+    check("6c: the charges moved since generate (W5 now applies) -> confirm 409 CHARGES_MOVED, one sentence",
+          st == 409 and msg(b).startswith("CHARGES_MOVED:") and "generate it again" in msg(b)
+          and msg(b).count(". ") == 0, (st, msg(b)))
+    check("6c: ... and the document is still DRAFT", doc_status(d_pend["id"]) == "DRAFT", doc_status(d_pend["id"]))
+    st, d_new = generate_template(deal_b)
+    must(st, d_new, "generate the charges letter again")
+    check("6c: the regenerated document's fingerprint differs from the one before the waiver",
+          d_new.get("chargesFingerprint") not in (None, d_pend.get("chargesFingerprint")), d_new.get("chargesFingerprint"))
+    st, b = confirm_doc(d_new["id"])
+    check("6c: ... and it confirms (200 CONFIRMED)", st == 200 and (b or {}).get("status") == "CONFIRMED",
+          (st, msg(b)))
+    # The rule for a document with no fingerprint: refused CHARGES_MOVED only when it names charges_schedule.
+    st, plain = generate_template(deal_b, template="FACILITY_AGREEMENT")
+    must(st, plain, "generate a FACILITY_AGREEMENT (no charges)")
+    st, hand = generate_template(deal_b, template="FACILITY_AGREEMENT")
+    must(st, hand, "generate a second FACILITY_AGREEMENT")
+    check("6c: a document whose template names no charges_schedule stores no charges fingerprint",
+          "chargesFingerprint" not in plain and "chargesFingerprint" not in hand, sorted(plain.keys()))
+    must(*call("POST", f"/decision/api/docs/{hand['id']}/clauses",
+               {"clauseRef": "charges_schedule", "customTitle": "Charges", "customText": "Charges as agreed."},
+               actor="cad.officer"), "add a hand-written charges_schedule clause")
+    st, b = confirm_doc(hand["id"])
+    check("6c: a document naming charges_schedule with no fingerprint -> confirm 409 CHARGES_MOVED (no record of the "
+          "charges it was generated on)", st == 409 and "CHARGES_MOVED" in msg(b) and "no record" in msg(b),
+          (st, msg(b)))
+    st, b = confirm_doc(plain["id"])
+    check("6c: a document carrying no charges confirms exactly as before (200 CONFIRMED)",
+          st == 200 and (b or {}).get("status") == "CONFIRMED", (st, msg(b)))
+
+
+def section_waivers_on_decided(deal_s, fref):
+    """e-testhonesty-1: waivers proposed, approved and rejected on the decided, booked deal before its snapshot."""
+    probe(SCHED, "ZZ_WAIVE_S", flat(3000, waivable=True, label="Waivable fee (decided deal)", when=when("TERM_LOAN")))
+    probe(SCHED, "ZZ_WAIVE_S2", flat(2000, waivable=True, label="Second waivable fee (decided deal)",
+                                     when=when("TERM_LOAN")))
+    _, app = call("GET", f"/origination/api/applications/{deal_s}", actor="rm.user")
+    _, cp = call("GET", f"/counterparty/api/counterparties/by-reference/{(app or {}).get('counterpartyRef')}",
+                 actor="rm.user")
+    rm_id = (cp or {}).get("rmId") if isinstance(cp, dict) else None
+    check("8: the decided deal's RM of record is read, and it is not the approving credit officer",
+          rm_id is not None and str(rm_id).lower() != "credit.officer", rm_id)
+    path = f"/decision/api/charges/{deal_s}/waivers"
+    st, w = call("POST", path, {"facilityRef": fref, "chargeCode": "ZZ_WAIVE_S", "amount": 1000,
+                                "reason": "Concession on the decided deal"}, actor="rm.user")
+    check("8: an RM proposes a waiver on the decided, booked deal -> PROPOSED",
+          st == 200 and (w or {}).get("status") == "PROPOSED", (st, msg(w)))
+    if st == 200:
+        st, b = call("POST", f"/decision/api/charges/waivers/{w['id']}/approve", {"reason": "Agreed"},
+                     actor="credit.officer")
+        check("8: a credit officer who is not its RM of record approves it -> APPROVED",
+              st == 200 and (b or {}).get("status") == "APPROVED", (st, msg(b)))
+    st, w2 = call("POST", path, {"facilityRef": fref, "chargeCode": "ZZ_WAIVE_S2", "amount": 500,
+                                 "reason": "Second concession on the decided deal"}, actor="rm.user")
+    check("8: a second waiver is proposed on it -> PROPOSED", st == 200 and (w2 or {}).get("status") == "PROPOSED",
+          (st, msg(w2)))
+    if st == 200:
+        st, b = call("POST", f"/decision/api/charges/waivers/{w2['id']}/reject", {"reason": "Not justified"},
+                     actor="credit.head")
+        check("8: ... and another person rejects it -> REJECTED",
+              st == 200 and (b or {}).get("status") == "REJECTED", (st, msg(b)))
+    wl = lines_of(charges(deal_s)[1]).get((fref, "ZZ_WAIVE_S")) or {}
+    check("8: the approved waiver applies on the decided deal's charges (net 2000.00)",
+          (wl.get("waiver") or {}).get("state") == "APPLIED" and D(wl.get("net")) == D("2000"), wl)
 
 
 def main():
@@ -437,6 +577,19 @@ def main():
             check(f"3: {code} on {'TL' if fac == tl else 'WC'}: {label}",
                   l is not None and l["status"] == "STATED" and D(l["gross"]) == D(g) and D(l["tax"]) == D(t)
                   and D(l["total"]) == D(tot) and q2(l["gross"]) == D(g), l)
+        taxed = {"ZZ_FLAT", "ZZ_JUR"}
+        check("3: every line states its taxBasis: TAX_RATE for a TAX_RATE code in force, EXEMPT (tax 0.00) for EXEMPT",
+              all(l.get("taxBasis") == ("TAX_RATE" if c in taxed else "EXEMPT") for (_, c), l in L.items())
+              and all(D(l.get("tax")) == 0 for (_, c), l in L.items() if c not in taxed),
+              {c: (l.get("taxBasis"), l.get("tax")) for (_, c), l in L.items()})
+        check("3: an EXEMPT line pins no TAX_RATE record (taxRate null, taxCode EXEMPT)",
+              all(l.get("taxRate") is None and l.get("taxCode") == "EXEMPT" for (_, c), l in L.items()
+                  if c not in taxed), {c: (l.get("taxCode"), l.get("taxRate")) for (_, c), l in L.items()})
+        check("3: a percent / slab line states amountBasis FACILITY_DEAL_AMOUNT (the facility's current deal amount, "
+              "not the limit tree); a flat line states none",
+              all(l.get("amountBasis") == (None if l.get("basis") == "FLAT" else "FACILITY_DEAL_AMOUNT")
+                  for l in L.values()) and "not the limit tree" in str(r.get("note")),
+              {c: (l.get("basis"), l.get("amountBasis")) for (_, c), l in L.items()})
         tie = L.get((tl, "ZZ_TIE")) or {}
         check("3: the tie rounds HALF_UP to 100.01 (HALF_EVEN would give 100.00)", str(tie.get("gross")) == "100.01",
               tie.get("gross"))
@@ -493,6 +646,11 @@ def main():
         check("4: ZZ_GOLDEN_CHARGES equals docgen_golden_charges_en.json (html, clauses, order, title)",
               shape == golden, json.dumps(shape)[:400])
         html = doc.get("html") or ""
+        check("4: the document stores the fingerprint of the charges it was generated on (64 hex characters)",
+              len(str(doc.get("chargesFingerprint") or "")) == 64
+              and all(c in "0123456789abcdef" for c in str(doc.get("chargesFingerprint"))), doc.get("chargesFingerprint"))
+        check("4: an EXEMPT line's tax cell reads 'INR 0.00 (exempt)'; a taxed line's carries no '(exempt)'",
+              html.count("INR 0.00 (exempt)") == 5 and "INR 4500.00 (exempt)" not in html, html.count("(exempt)"))
         g_total = sum((D(l["total"]) for l in gr["lines"]), Decimal(0))
         check("4: the charges table quotes each line's own amounts beside its currency, and the INR total as read",
               "INR 25000.00" in html and "INR 100.01" in html and f"Total in INR</th><td>INR {g_total}" in html,
@@ -507,6 +665,7 @@ def main():
         check("4: a caller's variables.charges does not reach the document (the read overwrites it)",
               "INJECTED-ZZ-FAC" not in (doc2.get("html") or "")
               and normalise(doc_shape(doc2), [cp_g["legalName"]], refs) == golden
+              and doc2.get("chargesFingerprint") == doc.get("chargesFingerprint")
               and [l.get("fingerprint") for l in (doc2.get("variables") or {}).get("charges") or []]
               == [l["fingerprint"] for l in gr["lines"]], (doc2.get("variables") or {}).get("charges"))
         check("4: two documents were written for the golden deal (no refusal wrote one before)", docs_of(deal_g) == n0 + 2)
@@ -528,6 +687,8 @@ def main():
             check(f"4: the shipped {name}'s stored variables carry no `charges`",
                   "charges" not in (d.get("variables") or {}) and "chargesTotals" not in (d.get("variables") or {}),
                   sorted((d.get("variables") or {}).keys()))
+            check(f"4: ... and the shipped {name} carries no charges fingerprint (the key is absent)",
+                  "chargesFingerprint" not in d, sorted(d.keys()))
 
         print("== 5. Proposals", flush=True)
         prev_after = previews(deal_s, codes)
@@ -555,6 +716,9 @@ def main():
 
         print("== 6. Waivers", flush=True)
         wpath = f"/decision/api/charges/{deal_b}/waivers"
+        # e-testhonesty-1: deal_b's figures of record across every waiver act, in windows split at the two
+        # facility-amount PATCHes below (which move the facilities by design; nothing else may move).
+        fb_0 = figures(deal_b, None, booked=False)
         good = {"facilityRef": wc, "chargeCode": "ZZ_WAIVE", "amount": 2500, "reason": "Relationship concession"}
         st, b = call("POST", wpath, good, actor=None)
         check("6: propose with no X-Actor -> 400", st == 400, (st, msg(b)))
@@ -616,6 +780,11 @@ def main():
         check("6: the approved waiver applies: gross 10000.00, net 7500.00, total 7500.00, waiver APPLIED",
               D(wl.get("gross")) == D("10000") and D(wl.get("net")) == D("7500") and D(wl.get("total")) == D("7500")
               and (wl.get("waiver") or {}).get("state") == "APPLIED", wl)
+        check("6: the applied waiver amount reads at INR's scale ('2500.00', as every other amount on the line)",
+              (wl.get("waiver") or {}).get("amount") == "2500.00", wl.get("waiver"))
+        st, ws = call("GET", wpath)
+        check("6: ... and so does the waiver list ('2500.00')",
+              next((w.get("amount") for w in ws or [] if w.get("id") == w1["id"]), None) == "2500.00", ws)
         check("6: ... and the INR total falls by exactly 2500",
               D({t["currency"]: t for t in r["totals"]}["INR"]["total"]) == inr_total - 2500, r["totals"])
         for path, word in ((ap, "approve"), (rj, "reject")):
@@ -631,10 +800,14 @@ def main():
               (st, b))
         st, w3 = call("POST", wpath, dict(good, chargeCode="ZZ_WAIVE2", amount=500), actor="rm.user")
         must(st, w3, "propose W3 on ZZ_WAIVE2")
+        check("6: deal B's figures of record (risk, facilities, exposure, ECL, limits, decision and application "
+              "status) are byte-identical across the waiver proposals, approvals and rejections so far",
+              figures(deal_b, None, booked=False) == fb_0)
         # MOVED / STALE: the NON-primary facility's amount changes (the deal is not past PRICING)
         st, b = call("PATCH", f"/origination/api/applications/facilities/{added['WORKING_CAPITAL']['id']}",
                      {"amount": 12_000_000}, actor="rm.user")
         must(st, b, "PATCH the working-capital facility's amount")
+        fb_1 = figures(deal_b, None, booked=False)
         st, b = call("POST", f"/decision/api/charges/waivers/{w3['id']}/approve", {"reason": "ok"},
                      actor="credit.officer")
         check("6: approve after the line moved -> 409 CHARGE_LINE_MOVED", st == 409 and "CHARGE_LINE_MOVED" in msg(b),
@@ -661,8 +834,11 @@ def main():
         wl = lines_of(charges(deal_b)[1]).get((wc, "ZZ_WAIVE")) or {}
         check("6: the waiver approved on the moved line applies (net 6000.00)",
               (wl.get("waiver") or {}).get("id") == w4["id"] and D(wl.get("net")) == D("6000"), wl)
+        check("6: ... and across the refused approval, the rejection and the approval on the moved line",
+              figures(deal_b, None, booked=False) == fb_1)
         must(*call("PATCH", f"/origination/api/applications/facilities/{added['WORKING_CAPITAL']['id']}",
                    {"amount": 10_000_000}, actor="rm.user"), "PATCH the working-capital facility back")
+        fb_2 = figures(deal_b, None, booked=False)
         wl = lines_of(charges(deal_b)[1]).get((wc, "ZZ_WAIVE")) or {}
         check("6: the line moved back: the earlier approved waiver matches again and applies (net 7500.00), not the "
               "later stale one", (wl.get("waiver") or {}).get("id") == w1["id"]
@@ -675,6 +851,10 @@ def main():
         check("6: the trail holds CHARGE_WAIVER_PROPOSED and CHARGE_WAIVER_APPROVED as HUMAN acts",
               types == ["CHARGE_WAIVER_APPROVED", "CHARGE_WAIVER_PROPOSED"]
               and all(e.get("actorType") == "HUMAN" for e in events), events)
+        section_confirm(deal_b, wc, wpath)
+        check("6: deal B's figures of record are byte-identical across everything since the facility moved back "
+              "(the refused proposal, the documents, their confirms and the waiver acts of the confirm cases)",
+              figures(deal_b, None, booked=False) == fb_2)
 
         print("== 7. NOT_STATED and MIXED_CURRENCY", flush=True)
         probe(TAX, "ZZ_TAX_R", {"label": "Probe tax (global)", "rate": 0.10, "illustrative": True})
@@ -692,8 +872,9 @@ def main():
         def ns(key, needle, label):
             l = L.get(key) or {}
             return check(label, l.get("status") == "NOT_STATED" and needle in str(l.get("reason")), l)
-        ns((usd, "ZZ_MISMATCH"), "CHARGE_CURRENCY_MISMATCH",
-           "7: an INR flat schedule on a USD facility -> NOT_STATED CHARGE_CURRENCY_MISMATCH (nothing converted)")
+        ns((usd, "ZZ_MISMATCH"), "CHARGE_CURRENCY_MISMATCH: schedule in INR, facility in USD; nothing is converted",
+           "7: an INR flat schedule on a USD facility -> NOT_STATED 'schedule in INR, facility in USD; nothing is "
+           "converted'")
         check("7: ... its gross / net / tax / total are null, never 0",
               all((L.get((usd, "ZZ_MISMATCH")) or {}).get(k, 0) is None for k in ("gross", "net", "tax", "total")))
         pl = L.get((usd, "ZZ_PCT_USD")) or {}
@@ -720,6 +901,8 @@ def main():
         st, b = call("POST", wpath, {"facilityRef": usd, "chargeCode": "ZZ_MISMATCH", "amount": 1, "reason": "x"})
         check("7: a waiver of a NOT_STATED line -> 409 CHARGE_LINE_NOT_STATED",
               st == 409 and "CHARGE_LINE_NOT_STATED" in msg(b), (st, msg(b)))
+        check("7: deal B's figures of record are still byte-identical after the refused waiver of a NOT_STATED line",
+              figures(deal_b, None, booked=False) == fb_2)
         for code in ("ZZ_MISMATCH", "ZZ_MINOR", "ZZ_TAXR", "ZZ_GSTUSE"):
             retire(SCHED, code)
         st, r = charges(deal_b)
@@ -732,8 +915,10 @@ def main():
               D(tot["INR"]["total"]) == stated_inr and D(tot["USD"]["total"]) == D("1000.00"), tot)
 
         print("== 8. The figures of record are byte-identical", flush=True)
+        section_waivers_on_decided(deal_s, S["fref"])
         check("8: rating, pricing, capital, routing basis, decision and application status, exposure and ECL of the "
-              "decided deal are byte-identical", figures(deal_s, cif_s) == fig_before)
+              "decided deal are byte-identical (after waivers proposed, approved and rejected on it)",
+              figures(deal_s, cif_s) == fig_before)
 
         if not SKIP_PRIVATE:
             private_section(deal_b, wc, deal_s)
@@ -820,18 +1005,22 @@ def private_section(deal_b, wc, ref_rated):
     if proc:
         try:
             st, b = pcall(base, "GET", f"/api/charges/{deal_b}", actor="rm.user")
-            check("9A: the charges read with the master client closed -> 502 naming config-service",
-                  st == 502 and "config-service" in msg(b), (st, msg(b)))
+            check("9A: the charges read with the master client closed -> 502 naming config-service and the "
+                  "CHARGE_SCHEDULE master", st == 502 and "config-service" in msg(b) and "CHARGE_SCHEDULE" in msg(b),
+                  (st, msg(b)))
             st2, gen = pcall(base, "POST", f"/api/charges/{deal_b}/waivers",
                              {"facilityRef": wc, "chargeCode": "ZZ_WAIVE2", "amount": 1, "reason": "x"},
                              actor="rm.user")
-            check("9A: a waiver proposal with the masters unreadable -> 502, nothing written",
-                  st2 == 502 and pcall(base, "GET", f"/api/charges/{deal_b}/waivers")[1] == [], (st2, msg(gen)))
+            check("9A: a waiver proposal with the masters unreadable -> 502 naming config-service and the CHARGE_SCHEDULE"
+                  " master, nothing written", st2 == 502 and "config-service" in msg(gen)
+                  and "CHARGE_SCHEDULE" in msg(gen) and pcall(base, "GET", f"/api/charges/{deal_b}/waivers")[1] == [],
+                  (st2, msg(gen)))
             st3, d = pcall(base, "POST", f"/api/docs/applications/{deal_b}/generate",
                            {"templateKey": TEMPLATE, "variables": {}}, actor="cad.officer")
             st4, lst = pcall(base, "GET", f"/api/docs/applications/{deal_b}", actor="cad.officer")
-            check("9A: ZZ_GOLDEN_CHARGES with the masters unreadable -> 502, and no document is written",
-                  st3 == 502 and st4 == 200 and lst == [], (st3, msg(d), st4, lst))
+            check("9A: ZZ_GOLDEN_CHARGES with the masters unreadable -> 502 naming config-service and the "
+                  "CHARGE_SCHEDULE master, and no document is written", st3 == 502 and "config-service" in msg(d)
+                  and "CHARGE_SCHEDULE" in msg(d) and st4 == 200 and lst == [], (st3, msg(d), st4, lst))
             if ref_rated:
                 st5, pv = pcall(base, "GET", f"/api/decisions/{ref_rated}/credit-proposal/preview?format={FORMAT}")
                 md = (pv or {}).get("markdown") or ""

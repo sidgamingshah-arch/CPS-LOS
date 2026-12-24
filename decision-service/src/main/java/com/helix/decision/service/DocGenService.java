@@ -19,7 +19,9 @@ import com.helix.decision.repo.ConditionPrecedentRepository;
 import com.helix.decision.repo.CreditDecisionRepository;
 import com.helix.decision.repo.GeneratedDocumentRepository;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -67,6 +69,17 @@ public class DocGenService {
         this.keyedLock = keyedLock;
     }
 
+    /** The confirm's lock namespace (one per document; registered so {@code lockAll} accepts it). */
+    static final String DOC_LOCK = com.helix.common.db.KeyedLock.register("generated-document");
+
+    /** U2 lane e: confirm reads the charges BEFORE its write transaction, then locks and re-checks inside it. */
+    private TransactionTemplate tx;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setTransactionManager(PlatformTransactionManager transactionManager) {
+        this.tx = new TransactionTemplate(transactionManager);
+    }
+
     /** U2 lane e: the deal's charges schedule, woven only into a template naming {@code charges_schedule}. */
     private com.helix.decision.charges.ChargesService charges;
 
@@ -88,11 +101,13 @@ public class DocGenService {
     /**
      * Weaves the charges read's lines ({@code charges}) and per-currency totals ({@code chargesTotals}), or refuses
      * before anything is saved: 409 {@code CHARGES_NOT_STATED} (no line, or a NOT_STATED line, named) and 409
-     * {@code CHARGE_WAIVER_PENDING}; an outage is the read's own 502. The letter never prints "no charges".
+     * {@code CHARGE_WAIVER_PENDING}; an outage is the read's own 502. The letter never prints "no charges". Returns the
+     * fingerprint of the charges woven, stored on the document for its confirm to compare.
      */
     @SuppressWarnings("unchecked")
-    private void weaveCharges(String reference, Map<String, Object> vars) {
-        Map<String, Object> read = charges.read(reference);
+    private String weaveCharges(String reference, Map<String, Object> vars) {
+        com.helix.decision.charges.ChargesService.Snapshot snap = charges.snapshot(reference);
+        Map<String, Object> read = snap.read();
         List<Map<String, Object>> lines = (List<Map<String, Object>>) read.getOrDefault("lines", List.of());
         if (lines.isEmpty()) {
             throw ApiException.conflict("CHARGES_NOT_STATED: the template names the charges_schedule clause, and no"
@@ -115,6 +130,50 @@ public class DocGenService {
         }
         vars.put("charges", lines);
         vars.put("chargesTotals", read.getOrDefault("totals", List.of()));
+        return snap.fingerprint();
+    }
+
+    /**
+     * The document confirm's charges rule. It applies to a document generated on the charges (it holds a charges
+     * fingerprint) or naming the {@code charges_schedule} clause now; every other document confirms exactly as before,
+     * with no charges read. Such a document is confirmed only when no waiver awaits a decision on its lines (409
+     * {@code CHARGE_WAIVER_PENDING}) and the charges now are the ones it was generated on (409
+     * {@code CHARGES_MOVED}). A document naming the clause with no fingerprint (a clause added by hand, or one
+     * generated before decision V99.8.441) has no record of the charges it states, so it is refused
+     * {@code CHARGES_MOVED} too: generate it again.
+     */
+    static boolean carriesCharges(GeneratedDocument d) {
+        return d.getChargesFingerprint() != null || namesChargesClause(d.getClauseOrder());
+    }
+
+    private void requireChargesUnchanged(GeneratedDocument d, com.helix.decision.charges.ChargesService.Snapshot now) {
+        String ref = d.getApplicationReference();
+        if (now == null) {
+            // the document came to carry charges between the read before this transaction and the lock
+            throw ApiException.conflict("CHARGES_MOVED: document " + d.getId() + " changed while it was being"
+                    + " confirmed; nothing was confirmed, confirm it again");
+        }
+        com.helix.decision.charges.ChargesService.WaiversNow w = charges.waiversNow(now);
+        if (!w.pending().isEmpty()) {
+            throw ApiException.conflict("CHARGE_WAIVER_PENDING: a waiver awaits a decision on "
+                    + com.helix.common.web.HumanText.list(w.pending()) + ", so document " + d.getId() + " of " + ref
+                    + " cannot be confirmed until it is decided; nothing was confirmed");
+        }
+        // a waiver proposed and decided between the read before the transaction and the lock: the fingerprint below
+        // was taken on the rows before it, so it is not compared; the confirmer reads the charges again
+        if (!w.state().equals(now.waiverState())) {
+            throw ApiException.conflict("CHARGES_MOVED: a waiver of " + ref + " was decided while document "
+                    + d.getId() + " was being confirmed; nothing was confirmed, confirm it again");
+        }
+        if (d.getChargesFingerprint() == null) {
+            throw ApiException.conflict("CHARGES_MOVED: document " + d.getId() + " carries the " + CHARGES_CLAUSE
+                    + " clause but no record of the charges it was generated on, so it cannot be confirmed; generate"
+                    + " it again");
+        }
+        if (!d.getChargesFingerprint().equals(now.fingerprint())) {
+            throw ApiException.conflict("CHARGES_MOVED: the charges of " + ref + " have changed since document "
+                    + d.getId() + " was generated, so it cannot be confirmed; generate it again");
+        }
     }
 
     private final GeneratedDocumentRepository docs;
@@ -248,7 +307,7 @@ public class DocGenService {
                 template.payload().getOrDefault("clauses", com.helix.common.policy.DocTemplateClauses.DEFAULT));
         // U2 lane e: only a template whose clauses name charges_schedule weaves the charges (every other document's
         // clauses, html and stored variables are unchanged); a caller's `charges` is overwritten, never kept.
-        if (namesChargesClause(clauseKeys)) weaveCharges(reference, vars);
+        String chargesFingerprint = namesChargesClause(clauseKeys) ? weaveCharges(reference, vars) : null;
         String sourceLabel = variant != null
                 ? "template:" + templateKey + "#" + variant.get("id") : "template:" + templateKey;
         List<String> order = new ArrayList<>();
@@ -322,6 +381,7 @@ public class DocGenService {
         d.setGeneratedBy(actor);
         if (languages != null) d.setLanguages(languages);
         if (languageNote != null) d.setLanguageNote(languageNote);
+        if (chargesFingerprint != null) d.setChargesFingerprint(chargesFingerprint);
         d.setHtml(renderHtml(d));
         GeneratedDocument saved = docs.save(d);
         if (languageNote != null) {
@@ -647,14 +707,37 @@ public class DocGenService {
      * check is satisfied by an unnamed actor ({@code "".equalsIgnoreCase("cad.officer")} is false),
      * so without this the two-human act could be completed anonymously and {@code audit.human}
      * would stamp an empty name over it.
+     *
+     * <p>U2 lane e: a document carrying the charges ({@link #carriesCharges}) re-runs the charges guards. The charges
+     * are read BEFORE the write transaction (remote reads; a 502 / 409 of the read is the confirm's), then the
+     * document and every charge line's waiver key are locked in ONE {@code lockAll}, and the line's waivers are
+     * re-read under it ({@link #requireChargesUnchanged}). A document carrying no charges takes exactly the old path.
      */
-    @Transactional
     public GeneratedDocument confirm(Long docId, String comment, String actor) {
         if (actor == null || actor.isBlank()) {
             throw ApiException.forbiddenAutonomy("A named actor (X-Actor) is required to confirm a document");
         }
-        // G1: lock BEFORE the first read, so a second concurrent confirmer re-reads a CONFIRMED document (409).
-        keyedLock.lock("generated-document", docId);
+        // the charges are read only for a confirm that could otherwise succeed: a missing, non-DRAFT or self-confirmed
+        // document is refused inside the transaction exactly as before (404 / 409 / 403), whatever the charges read says
+        GeneratedDocument pre = docs.findById(docId).orElse(null);
+        com.helix.decision.charges.ChargesService.Snapshot snap = pre != null && "DRAFT".equals(pre.getStatus())
+                && !actor.equalsIgnoreCase(pre.getGeneratedBy()) && carriesCharges(pre)
+                ? charges.snapshot(pre.getApplicationReference()) : null;
+        return tx.execute(status -> confirmLocked(docId, comment, actor, snap));
+    }
+
+    private GeneratedDocument confirmLocked(Long docId, String comment, String actor,
+                                            com.helix.decision.charges.ChargesService.Snapshot snap) {
+        // G1: lock BEFORE the first read, so a second concurrent confirmer re-reads a CONFIRMED document (409); with
+        // the charges, the document and each line's waiver key in ONE lockAll (no waiver of them moves until commit).
+        List<com.helix.common.db.KeyedLock.Key> keys = new ArrayList<>();
+        keys.add(new com.helix.common.db.KeyedLock.Key(DOC_LOCK, docId));
+        if (snap != null) {
+            for (String k : snap.lineKeys()) {
+                keys.add(new com.helix.common.db.KeyedLock.Key(com.helix.decision.charges.ChargesService.LOCK, k));
+            }
+        }
+        keyedLock.lockAll(keys);
         GeneratedDocument d = get(docId);
         if (!"DRAFT".equals(d.getStatus())) {
             throw ApiException.conflict("Document is " + d.getStatus());
@@ -669,6 +752,7 @@ public class DocGenService {
                     + com.helix.common.web.HumanText.list(incomplete) + " is missing or no longer matches the English"
                     + " (marked to review) — edit it in that language, then confirm");
         }
+        if (carriesCharges(d)) requireChargesUnchanged(d, snap);
         d.setStatus("CONFIRMED");
         d.setConfirmedBy(actor);
         d.setConfirmedAt(Instant.now());

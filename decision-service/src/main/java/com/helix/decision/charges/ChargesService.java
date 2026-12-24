@@ -16,6 +16,7 @@ import com.helix.decision.client.UpstreamClient.FacilityViewDto;
 import com.helix.decision.entity.ChargeWaiver;
 import com.helix.decision.repo.ChargeWaiverRepository;
 import com.helix.decision.service.PersonGate;
+import com.helix.decision.service.RepaymentScheduleEngine;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -24,16 +25,19 @@ import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.client.RestClient;
 
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
 
 /**
@@ -47,6 +51,13 @@ import java.util.TreeMap;
  *       outage, never an empty schedule).</li>
  *   <li>For each charge code the deal jurisdiction's record is the one read, in force or not; the global record only
  *       when the deal jurisdiction has none of the code; another jurisdiction's never.</li>
+ *   <li>A percent or slab charge is on the facility's CURRENT deal amount (origination's facility), not the limit
+ *       tree; every line states it ({@code amountBasis}).</li>
+ *   <li>Every line states its tax basis: {@code EXEMPT} (the schedule's {@code taxCode} is EXEMPT: tax 0),
+ *       {@code TAX_RATE} (a rate in force), or {@code NOT_STATED} (no rate in force, or no taxCode at all — the tax
+ *       and the total are then null, never 0).</li>
+ *   <li>{@link #snapshot} is what a document is generated on and confirmed against (its fingerprint, the waiver rows
+ *       it was computed with and every line's waiver lock key).</li>
  *   <li>Nothing here moves a price, rating, capital, routing, status or ECL figure.</li>
  * </ul>
  */
@@ -90,15 +101,15 @@ public class ChargesService {
                        String currency, String chargeCode, String label, String basis, Integer scheduleVersion,
                        String scheduleJurisdiction, boolean waivable, String taxCode, Integer taxVersion,
                        String taxJurisdiction, BigDecimal taxRate, String status, String reason, BigDecimal computed,
-                       BigDecimal gross, Integer minorUnits, Map<String, Object> waiver, BigDecimal net, BigDecimal tax,
-                       BigDecimal total, String fingerprint, Long pendingWaiverId) {
+                       BigDecimal gross, Integer minorUnits, Map<String, Object> waiver, BigDecimal net, String taxBasis,
+                       BigDecimal tax, BigDecimal total, String fingerprint, Long pendingWaiverId) {
         public boolean stated() {
             return "STATED".equals(status);
         }
     }
 
-    /** The whole computation: the envelope's facts and the lines. */
-    public record Computed(String reference, String jurisdiction, String segment, List<Line> lines) {
+    /** The whole computation: the envelope's facts, the lines and the deal's waiver rows it read (id:status). */
+    public record Computed(String reference, String jurisdiction, String segment, List<Line> lines, String waiverState) {
         public Line line(String facilityRef, String chargeCode) {
             for (Line l : lines) {
                 if (l.facilityRef() != null && l.facilityRef().equalsIgnoreCase(facilityRef)
@@ -138,24 +149,28 @@ public class ChargesService {
                 lines.add(line(reference, f, e.getKey(), row, payload, taxes, jur, segment, deal));
             }
         }
-        return new Computed(reference, jur, segment, lines);
+        return new Computed(reference, jur, segment, lines, waiverState(deal));
     }
 
     private Line line(String reference, FacilityViewDto f, String code, Map<String, Object> row,
                       Map<String, Object> payload, Map<String, Map<String, Object>> taxes, String jur, String segment,
                       List<ChargeWaiver> deal) {
-        BigDecimal amount = BigDecimal.valueOf(f.amount());
+        // The envelope's amount is a primitive: an absent amount arrives as 0, and origination refuses a facility amount
+        // that is not positive, so 0 (or less) is a facility that states no amount (FACILITY_AMOUNT_NOT_STATED).
+        BigDecimal amount = f.amount() > 0 ? BigDecimal.valueOf(f.amount()) : null;
         String currency = blankToNull(f.currency());
         Integer schedVersion = version(row);
         String schedJur = blankToNull(row.get("jurisdiction") == null ? null : String.valueOf(row.get("jurisdiction")));
-        String taxCode = payload.get("taxCode") == null ? null : String.valueOf(payload.get("taxCode"));
-        Map<String, Object> taxRow = taxCode == null ? null : taxes.get(taxCode);
+        String taxCode = text(payload.get("taxCode"));
+        boolean exempt = ChargeSchedulePolicy.TAX_EXEMPT.equals(taxCode);
+        Map<String, Object> taxRow = taxCode == null || exempt ? null : taxes.get(taxCode);
         Integer taxVersion = taxRow == null ? null : version(taxRow);
         String taxJur = taxRow == null ? null
                 : blankToNull(taxRow.get("jurisdiction") == null ? null : String.valueOf(taxRow.get("jurisdiction")));
         String fingerprint = fingerprint(f.reference(), amount, currency, f.facilityType(), segment, jur,
                 code + "@" + schedVersion + "@" + (schedJur == null ? "" : schedJur),
-                taxCode == null ? "-" : taxCode + "@" + taxVersion + "@" + (taxJur == null ? "" : taxJur));
+                taxCode == null ? "-" : exempt ? ChargeSchedulePolicy.TAX_EXEMPT
+                        : taxCode + "@" + taxVersion + "@" + (taxJur == null ? "" : taxJur));
         boolean waivable = Boolean.TRUE.equals(payload.get("waivable"));
         String label = String.valueOf(payload.get("label"));
         String basis = String.valueOf(payload.get("basis"));
@@ -178,15 +193,20 @@ public class ChargesService {
         BigDecimal taxRate = null;
         String status = r.status();
         String reason = r.reason();
-        if (r.stated() && taxCode != null) {
-            if (taxRow == null || !ChargeSchedulePolicy.inForce(payload(taxRow))) {
-                status = "NOT_STATED";
-                reason = "TAX_RATE_NOT_STATED: tax code " + taxCode + " has no TAX_RATE in force for "
-                        + (jur == null ? "this deal" : jur) + ", so the tax and the total are not stated (no rate is"
-                        + " assumed)";
-            } else {
-                taxRate = ChargeSchedulePolicy.money(payload(taxRow).get("rate"));
-            }
+        boolean rateInForce = taxRow != null && ChargeSchedulePolicy.inForce(payload(taxRow));
+        String taxBasis = exempt ? "EXEMPT" : rateInForce ? "TAX_RATE" : "NOT_STATED";
+        if (rateInForce) taxRate = ChargeSchedulePolicy.money(payload(taxRow).get("rate"));
+        if (r.stated() && taxCode == null) {
+            // Defensive: the validator requires taxCode (resolve() re-runs it), so a read record lacks it only by a
+            // path that bypassed the gate. An absent tax is never read as 0.
+            status = "NOT_STATED";
+            reason = "TAX_CODE_NOT_STATED: the schedule of charge " + code + " states no taxCode (a TAX_RATE code or "
+                    + ChargeSchedulePolicy.TAX_EXEMPT + "), so the tax and the total are not stated";
+        } else if (r.stated() && !exempt && !rateInForce) {
+            status = "NOT_STATED";
+            reason = "TAX_RATE_NOT_STATED: tax code " + taxCode + " has no TAX_RATE in force for "
+                    + (jur == null ? "this deal" : jur) + ", so the tax and the total are not stated (no rate is"
+                    + " assumed)";
         }
         Map<String, Object> waiverView = null;
         BigDecimal net = null, tax = null, total = null;
@@ -196,7 +216,7 @@ public class ChargesService {
                 boolean applies = fingerprint.equals(approved.getLineFingerprint());
                 waiverView = new LinkedHashMap<>();
                 waiverView.put("id", approved.getId());
-                waiverView.put("amount", approved.getAmount().stripTrailingZeros().toPlainString());
+                waiverView.put("amount", displayAmount(approved.getAmount(), approved.getCurrency()));
                 waiverView.put("state", applies ? "APPLIED" : "STALE");
                 waiverView.put("approvedBy", approved.getDecidedBy());
                 if (!applies) {
@@ -205,17 +225,17 @@ public class ChargesService {
                 }
                 if (applies) net = r.gross().subtract(approved.getAmount()).setScale(r.minorUnits());
             }
-            if (taxCode == null) {
+            if (exempt) {
                 tax = BigDecimal.ZERO.setScale(r.minorUnits());
                 total = net;
-            } else if (taxRate != null) {
+            } else if (taxCode != null && taxRate != null) {
                 tax = ChargeEngine.tax(net, taxRate, r.minorUnits());
                 total = net.add(tax);
             }
         }
         return new Line(f.id(), f.ordinal(), f.reference(), f.facilityType(), amount, currency, code, label, basis,
                 schedVersion, schedJur, waivable, taxCode, taxVersion, taxJur, taxRate, status, reason, r.computed(),
-                r.gross(), r.minorUnits(), waiverView, net, tax, total, fingerprint, pending);
+                r.gross(), r.minorUnits(), waiverView, net, taxBasis, tax, total, fingerprint, pending);
     }
 
     /** The JSON view of a computation. */
@@ -279,7 +299,8 @@ public class ChargesService {
         out.put("deterministic", true);
         out.put("source", SOURCE.replace("{ref}", c.reference()));
         out.put("note", "Computed per main-line facility from the governed CHARGE_SCHEDULE and TAX_RATE masters"
-                + " (HALF_UP in the facility's currency). Charges are not part of the price of record.");
+                + " (HALF_UP in the facility's currency). A percent or slab charge is on the facility's current deal"
+                + " amount, not the limit tree. Charges are not part of the price of record.");
         return out;
     }
 
@@ -293,12 +314,15 @@ public class ChargesService {
         m.put("chargeCode", l.chargeCode());
         m.put("label", l.label());
         m.put("basis", l.basis());
+        // the amount a percent / slab charge is on: the facility's current deal amount (origination), not the limit tree
+        m.put("amountBasis", "FLAT".equals(l.basis()) ? null : "FACILITY_DEAL_AMOUNT");
         Map<String, Object> sched = new LinkedHashMap<>();
         sched.put("code", l.chargeCode());
         sched.put("version", l.scheduleVersion());
         sched.put("jurisdiction", l.scheduleJurisdiction());
         m.put("schedule", sched);
-        if (l.taxCode() == null) {
+        m.put("taxCode", l.taxCode());   // a TAX_RATE code, or EXEMPT (no TAX_RATE pinned)
+        if (l.taxCode() == null || ChargeSchedulePolicy.TAX_EXEMPT.equals(l.taxCode())) {
             m.put("taxRate", null);
         } else {
             Map<String, Object> t = new LinkedHashMap<>();
@@ -315,6 +339,7 @@ public class ChargesService {
         m.put("waiver", l.waiver());
         m.put("pendingWaiverId", l.pendingWaiverId());
         m.put("net", l.net());
+        m.put("taxBasis", l.taxBasis());
         m.put("tax", l.tax());
         m.put("total", l.total());
         m.put("fingerprint", l.fingerprint());
@@ -381,7 +406,7 @@ public class ChargesService {
         final BigDecimal waived = amount;
         final String fac = line.facilityRef(), code = line.chargeCode();
         return tx.execute(st -> {
-            keyedLock.lock(LOCK, reference + "/" + fac + "/" + code);
+            keyedLock.lock(LOCK, lineKey(reference, fac, code));
             for (ChargeWaiver w : waivers.findByApplicationReferenceAndFacilityRefAndChargeCodeOrderByIdDesc(
                     reference, fac, code)) {
                 if ("PROPOSED".equals(w.getStatus())) {
@@ -406,11 +431,12 @@ public class ChargesService {
             w.setProposedAt(Instant.now());
             w.setProposalReason(reason);
             ChargeWaiver saved = waivers.save(w);
+            String shown = displayAmount(waived, line.currency());
             audit.human(actor, "CHARGE_WAIVER_PROPOSED", SUBJECT, String.valueOf(saved.getId()),
                     "Proposed a waiver of %s %s of charge %s on %s (%s)".formatted(line.currency(),
-                            waived.toPlainString(), code, fac, reference),
+                            shown, code, fac, reference),
                     Map.of("applicationReference", reference, "facilityRef", fac, "chargeCode", code,
-                            "amount", waived.toPlainString(), "currency", String.valueOf(line.currency()),
+                            "amount", shown, "currency", String.valueOf(line.currency()),
                             "lineFingerprint", line.fingerprint(), "reason", reason));
             return waiverView(saved);
         });
@@ -451,7 +477,7 @@ public class ChargesService {
         }
         Line line = approve ? compute(reference).line(fac, code) : null;
         return tx.execute(st -> {
-            keyedLock.lock(LOCK, reference + "/" + fac + "/" + code);
+            keyedLock.lock(LOCK, lineKey(reference, fac, code));
             ChargeWaiver w = waivers.findById(id).orElseThrow(() -> ApiException.notFound("No charge waiver " + id));
             if (!"PROPOSED".equals(w.getStatus())) {
                 throw ApiException.conflict("CHARGE_WAIVER_DECIDED: charge waiver " + id + " is " + w.getStatus()
@@ -489,7 +515,7 @@ public class ChargesService {
         m.put("chargeCode", w.getChargeCode());
         m.put("scheduleVersion", w.getScheduleVersion());
         m.put("currency", w.getCurrency());
-        m.put("amount", w.getAmount() == null ? null : w.getAmount().stripTrailingZeros().toPlainString());
+        m.put("amount", w.getAmount() == null ? null : displayAmount(w.getAmount(), w.getCurrency()));
         m.put("lineFingerprint", w.getLineFingerprint());
         m.put("status", w.getStatus());
         m.put("proposedBy", w.getProposedBy());
@@ -499,6 +525,97 @@ public class ChargesService {
         m.put("decidedAt", w.getDecidedAt() == null ? null : w.getDecidedAt().toString());
         m.put("decisionReason", w.getDecisionReason());
         return m;
+    }
+
+    // ================================================================ documents
+
+    /**
+     * The charges a document is generated on and confirmed against: the read (its lines are what the letter prints),
+     * its document fingerprint, the deal's waiver rows it was computed with, every line's waiver lock key and the lines
+     * a waiver awaits a decision on. Remote reads (strict, as {@link #read}); writes nothing; never in a transaction.
+     */
+    public record Snapshot(String reference, Map<String, Object> read, String fingerprint, String waiverState,
+                           List<String> lineKeys, List<String> pending) {
+    }
+
+    public Snapshot snapshot(String reference) {
+        Computed c = compute(reference);
+        Map<String, Object> v = view(c);
+        List<String> keys = new ArrayList<>();
+        List<String> pending = new ArrayList<>();
+        for (Line l : c.lines()) {
+            keys.add(lineKey(reference, l.facilityRef(), l.chargeCode()));
+            if (l.pendingWaiverId() != null) {
+                pending.add(l.chargeCode() + " on " + l.facilityRef() + " (waiver " + l.pendingWaiverId() + ")");
+            }
+        }
+        return new Snapshot(reference, v, documentFingerprint(v), c.waiverState(), keys, pending);
+    }
+
+    /** The deal's waiver rows as a snapshot's lines see them NOW: their state and the lines a waiver awaits. */
+    public record WaiversNow(String state, List<String> pending) {
+    }
+
+    /**
+     * Read in the CALLER's transaction, after it took every {@link Snapshot#lineKeys()} under {@link #LOCK}: no waiver
+     * of those lines can then be proposed or decided until it commits. Local rows only (no remote call).
+     */
+    public WaiversNow waiversNow(Snapshot s) {
+        List<ChargeWaiver> rows = waivers.findByApplicationReferenceOrderByIdAsc(s.reference());
+        Set<String> keys = new HashSet<>(s.lineKeys());
+        List<String> pending = new ArrayList<>();
+        for (ChargeWaiver w : rows) {
+            if ("PROPOSED".equals(w.getStatus())
+                    && keys.contains(lineKey(s.reference(), w.getFacilityRef(), w.getChargeCode()))) {
+                pending.add(w.getChargeCode() + " on " + w.getFacilityRef() + " (waiver " + w.getId() + ")");
+            }
+        }
+        return new WaiversNow(waiverState(rows), pending);
+    }
+
+    /**
+     * The fingerprint of what a document states about the charges: per line (in the read's order) its facility, code,
+     * line fingerprint (amount, currency, type, segment, jurisdiction and the schedule / tax pins), label, currency,
+     * status, gross, waiver (id, state, amount), net, tax basis, tax and total. sha256 of {@code charges-document/1}.
+     */
+    @SuppressWarnings("unchecked")
+    static String documentFingerprint(Map<String, Object> view) {
+        StringBuilder canon = new StringBuilder("charges-document/1");
+        for (Map<String, Object> l : (List<Map<String, Object>>) view.getOrDefault("lines", List.of())) {
+            Map<String, Object> w = l.get("waiver") instanceof Map<?, ?> m ? (Map<String, Object>) m : Map.of();
+            canon.append('\n').append(String.join("|", plain(l.get("facilityRef")), plain(l.get("chargeCode")),
+                    plain(l.get("fingerprint")), plain(l.get("label")), plain(l.get("currency")), plain(l.get("status")),
+                    plain(l.get("gross")), plain(w.get("id")), plain(w.get("state")), plain(w.get("amount")),
+                    plain(l.get("net")), plain(l.get("taxBasis")), plain(l.get("tax")), plain(l.get("total"))));
+        }
+        return sha256(canon.toString());
+    }
+
+    /** Every waiver write's lock key, and a document confirm's: {@code <ref>/<facilityRef>/<chargeCode>}. */
+    static String lineKey(String reference, String facilityRef, String chargeCode) {
+        return reference + "/" + facilityRef + "/" + chargeCode;
+    }
+
+    private static String waiverState(List<ChargeWaiver> rows) {
+        StringBuilder sb = new StringBuilder();
+        for (ChargeWaiver w : rows) sb.append(w.getId()).append(':').append(w.getStatus()).append(',');
+        return sb.toString();
+    }
+
+    /**
+     * A waiver amount as the charges table shows every amount: at its currency's minor units (a proposal never carries
+     * more, so this never rounds); the amount as given when the currency's minor units are not stated.
+     */
+    static String displayAmount(BigDecimal amount, String currency) {
+        try {
+            return amount.setScale(RepaymentScheduleEngine.minorUnits(currency), RoundingMode.HALF_UP).toPlainString();
+        } catch (ApiException e) {
+            return amount.stripTrailingZeros().toPlainString();
+        }
+    }
+
+    private static String plain(Object o) {
+        return o == null ? "" : o instanceof BigDecimal b ? b.toPlainString() : String.valueOf(o);
     }
 
     // ================================================================ reads
@@ -560,6 +677,10 @@ public class ChargesService {
         String canon = String.join("|", "charges-line/1", String.valueOf(facilityRef),
                 amount == null ? "" : amount.stripTrailingZeros().toPlainString(), String.valueOf(currency),
                 String.valueOf(type), String.valueOf(segment), String.valueOf(jurisdiction), schedulePin, taxPin);
+        return sha256(canon);
+    }
+
+    private static String sha256(String canon) {
         try {
             return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
                     .digest(canon.getBytes(StandardCharsets.UTF_8)));

@@ -1,5 +1,5 @@
 {
- "_about": "U2 lane e: the optional English clause charges_schedule, seeded once by ChargesSeeder as DOC_CLAUSE_TEXT en:charges_schedule, ACTIVE and illustrative (its wording is the product's, not a bank's). No shipped DOC_TEMPLATE_MASTER names it; a template that does weaves the deal's charges read (GET /decision/api/charges/{ref}) and refuses to print when a charge is not stated or a waiver is pending.",
+ "_about": "U2 lane e: the optional English clause charges_schedule, seeded once by ChargesSeeder as DOC_CLAUSE_TEXT en:charges_schedule, ACTIVE and illustrative (its wording is the product's, not a bank's). No shipped DOC_TEMPLATE_MASTER names it; a template that does weaves the deal's charges read (GET /decision/api/charges/{ref}) and refuses to print when a charge is not stated or a waiver is pending. The second variant (requires nothing) is RESERVED: the clause validator requires a last variant that requires nothing, but generate refuses a deal with no charge line (409 CHARGES_NOT_STATED) before any clause is rendered, so it is never printed. It is held for the owner question whether a letter with no charge in force should say that no charges are payable; until that is decided the letter refuses.",
  "records": {
   "charges_schedule": {
    "language": "en",

@@ -58,7 +58,8 @@ public class ChargesProposalSection {
                     : "Not stated — " + firstToken(l.get("reason"));
             rows.add(new String[]{String.valueOf(l.get("facilityRef")),
                     l.get("label") + " (" + l.get("chargeCode") + ")", String.valueOf(l.get("basis")),
-                    money(ccy, l.get("gross")), waived, money(ccy, l.get("net")), money(ccy, l.get("tax")),
+                    money(ccy, l.get("gross")), waived, money(ccy, l.get("net")),
+                    money(ccy, l.get("tax")) + (ChargesClauseTable.exempt(l) ? " (exempt)" : ""),
                     money(ccy, l.get("total")), status});
         }
         List<String> totals = new ArrayList<>();

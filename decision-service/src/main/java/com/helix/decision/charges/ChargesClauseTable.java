@@ -7,8 +7,9 @@ import java.util.function.Function;
 /**
  * U2 lane e: the {@code {{chargesTable}}} placeholder of the optional {@code charges_schedule} clause. It quotes each
  * woven charge line's own stated amounts beside its currency, and the read's per-currency totals as stated; it never
- * sums, converts or rounds anything itself. Every value goes through the document's own escaper {@code h} (the clause is
- * trusted HTML in a print page that runs in the app's origin). English headers: the clause is English only.
+ * sums, converts or rounds anything itself. An EXEMPT line's tax reads "(exempt)" beside its 0. Every value goes through
+ * the document's own escaper {@code h} (the clause is trusted HTML in a print page that runs in the app's origin).
+ * English headers: the clause is English only.
  */
 public final class ChargesClauseTable {
 
@@ -34,6 +35,7 @@ public final class ChargesClauseTable {
                     .append("</td><td>").append(waived == null ? "—" : money(h, ccy, waived))
                     .append("</td><td>").append(money(h, ccy, l.get("net")))
                     .append("</td><td>").append(money(h, ccy, l.get("tax")))
+                    .append(exempt(l) ? " (exempt)" : "")
                     .append("</td><td>").append(money(h, ccy, l.get("total")))
                     .append("</td></tr>");
         }
@@ -50,6 +52,11 @@ public final class ChargesClauseTable {
         }
         sb.append("</table>");
         return sb.toString();
+    }
+
+    /** The line's tax is 0 because its schedule's taxCode is EXEMPT (not a 0 rate, not an absent one). */
+    static boolean exempt(Map<String, Object> l) {
+        return "EXEMPT".equals(l.get("taxBasis")) && l.get("tax") != null;
     }
 
     private static String money(Function<Object, String> h, Object currency, Object amount) {

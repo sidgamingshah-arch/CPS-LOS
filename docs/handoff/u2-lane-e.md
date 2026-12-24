@@ -109,8 +109,10 @@ adversarial verifier per lens:
 6. The letter REFUSES when there are no charges (409 `CHARGES_NOT_STATED`) rather than printing "no charges". A
    template that names the clause is asserting charges apply.
 7. A `when` narrows by segment and facility type only. Amount bands, schemes, sectors and jurisdictions are refused.
-8. There is no tax literal in code. A schedule with no `taxCode` states tax 0.00 (total = net). A tax code with no
-   rate in force is NOT_STATED, and a waiver of such a line is refused (`CHARGE_LINE_NOT_STATED`).
+8. There is no tax literal in code. *(Changed in Round 2, e-correctness-1.)* Every schedule states `taxCode`: a
+   TAX_RATE code, or the literal `EXEMPT` (tax 0.00, `taxBasis: EXEMPT`, printed "(exempt)"). A record without one is
+   refused 400 at submit / bulk and 409 at approval; read defensively, it is NOT_STATED `TAX_CODE_NOT_STATED`, never 0.
+   A tax code with no rate in force is NOT_STATED, and a waiver of such a line is refused (`CHARGE_LINE_NOT_STATED`).
 9. `charges_schedule` is English only: its table headers are English, and a column never mixes languages.
 10. An approved waiver cannot be withdrawn. It stops applying when the line moves (STALE), and a new waiver can then be
     proposed for the line as it now stands.
@@ -129,14 +131,17 @@ The only new outputs are the read, the waivers, the probe-only section and the c
 - **Cut: Tier 4, the screens (brief item 8).** The TAX_RATE and CHARGE_SCHEDULE forms in `config-forms.tsx` (after
   `:213`, slabs as a `type: "list"` with `itemFields`), the `ChargesCard` with `DeterministicBadge` in `PricingLab.tsx`
   after `<RepaymentSimulatorFold dealRef={dealRef} />`, and its client in `api.ts` before the Theme T Sharia comment.
-  Until these land, both masters are authored through the generic Master Data editor. The follow-up must run
+  Until these land, a CHARGE_SCHEDULE or TAX_RATE record can be authored on screen ONLY through the Master Data
+  editor's **Advanced · raw JSON** tab (through the API, the bulk upsert runs the same validator): the inferred form's
+  "+ Add field" offers Text / Number / Yes-No / List-of-text only, so it cannot enter `when` (an object) or `slabs` (a
+  list of objects). Tier 4 is not built in Round 2 (owner decision on e-ui-1). The follow-up must run
   `ui-contract-lint --strict`, `browser_smoke.mjs` and `ui_contract_sweep.mjs`.
 - **Waiting for U1:**
   - `check_masters_catalogue.py`: `CHARGE_SCHEDULE` goes on its authored-only list (it is not seeded).
   - This lane's seeder writes two types: `TAX_RATE` (`ChargeSchedulePolicy.TAX_TYPE`, through a constant) and
     `DOC_CLAUSE_TEXT`. Confirm the check's static parse finds both.
-  - `e2e_base_posture` must read `config/base-posture/in-force.d/u2-e.json`. Reshape the file if U1 a's README
-    differs.
+  - `e2e_base_posture` must read `config/base-posture/in-force.d/u2-e.json`. *(Done in Round 2: the file is now the
+    `helix.base-posture/1` contract, validated with U1's own loader.)*
   - `ProtectedAction` (U1 f) and `CreditProposalService` (U1 b) hunks sit at this lane's named anchors.
 - **Follow-ups (not in U2):** a shipped `PROPOSAL_FORMAT` (or `RENEWAL_CAM`) listing `charges`, and a figures-package
   `cps.charges`; recurring frequencies; effective-dated tax rates; posting charges to core banking; a UI for waivers.
@@ -173,3 +178,101 @@ The only new outputs are the read, the waivers, the probe-only section and the c
 
 **requireGlobal:** none. Both `CHARGE_SCHEDULE` and `TAX_RATE` may carry a jurisdiction (common brief, "Global-only
 masters").
+
+## Round 2 — integration review (U2)
+
+Review `review-e.json` (9 findings, 1 missed, 3 open questions), fixed on branch `u2fx-e` on top of the lane head. The
+owner's decisions are applied as given; where they differ from the reviewer's fix (e-correctness-1, e-design-1,
+e-ui-1) the owner's decision is the one built. Everything is uncommitted: the integrator commits.
+
+### Findings
+
+| id | what changed (file:line) or why not |
+|---|---|
+| e-integration-1 | `config/base-posture/in-force.d/u2-e.json` is now `{"contract":"helix.base-posture/1","lane":"u2-e","inForce":[…]}` with three `master` entries, each with a reason: `ACTION_ROLE/charge-waiver-propose`, `ACTION_ROLE/charge-waiver-approve`, `DOC_CLAUSE_TEXT/en:charges_schedule`. `TAX_RATE/GST@IN-RBI` is NOT declared: U1's loader classes it ILLUSTRATIVE (`active:false` + `illustrative:true`), and the file's `note` says why. Validated by importing U1's `scripts/e2e_base_posture.py` read-only (`doc_problems` → no problem, every entry matches its class, `load_declarations` over a scratch copy → 3 declarations, no problem). |
+| e-missed-1 (medium) | The document confirm re-runs the charges guards. `GeneratedDocument.chargesFingerprint` (entity `:126`, column `charges_fingerprint`, NULL and absent from the JSON on every other document) is stored at generate (`DocGenService.java:310`, `:384`): `weaveCharges` (`:108`) now reads `ChargesService.snapshot` (`ChargesService.java:541`) and returns its `documentFingerprint` (`:582`, sha256 of `charges-document/1` + per line: facility, code, line fingerprint, label, currency, status, gross, waiver id / state / amount, net, tax basis, tax, total). `confirm` (`DocGenService.java:716`) is no longer `@Transactional`: it reads the charges BEFORE its write transaction (only for a DRAFT the actor did not generate that carries charges — a refused confirm is refused as before, 404 / 409 / 403), then `confirmLocked` (`:729`) takes the document key and every line's `charge-waiver` key in ONE `lockAll` (`:740`), re-reads the deal's waivers under it (`ChargesService.waiversNow`, `:563`) and calls `requireChargesUnchanged` (`:149`, from `:755`, after the SoD and bilingual checks). Rule (`carriesCharges`, `:145`): it applies to a document holding a fingerprint OR naming `charges_schedule` now; 409 `CHARGE_WAIVER_PENDING` when a waiver of its lines awaits a decision now; 409 `CHARGES_MOVED` (one sentence, "generate it again") when the fingerprint differs from the charges now; a document naming `charges_schedule` with NO fingerprint (a clause added by hand, or one generated before V99.8.441) is 409 `CHARGES_MOVED` too ("no record of the charges it was generated on"); a waiver decided between the read and the lock is 409 `CHARGES_MOVED` ("confirm it again"). Every other document takes exactly the old path, with no charges read. Migration `V99.8.441__u2e_document_charges_fingerprint.sql` on both lines (SQLite `varchar(64)`, PostgreSQL `text`, nullable, ADD COLUMN only). Suite §6c (`e2e_charges_schedule.py:377`): unchanged → 200; waiver proposed after generate → 409 PENDING naming it, still DRAFT; the waiver approved → 409 CHARGES_MOVED (one sentence), still DRAFT; regenerated → new fingerprint, 200; a FACILITY_AGREEMENT carries no fingerprint and confirms 200; a FACILITY_AGREEMENT with a hand-added `charges_schedule` clause → 409 CHARGES_MOVED. |
+| e-testhonesty-1 | The figures-of-record snapshot now runs on every deal a waiver was proposed or decided on. deal B (unrated, unbooked by design, `figures(..., booked=False)`): `fb_0` at the start of §6 (`:721`), compared before each facility-amount PATCH and after the confirm cases and §7's refused waiver, in three windows split at the two PATCHes (which move the facilities by design). The decided, booked deal S: §8 (`section_waivers_on_decided`, `:431`, called at `:918`) puts two waivable TERM_LOAN probes in force, reads its RM of record (`rmId`) and checks it is not the approver, proposes as `rm.user`, approves as `credit.officer`, rejects a second as `credit.head`, sees the waiver APPLIED, and only then compares `figures(deal_s)` with section 0's. |
+| e-correctness-1 | Owner's rule, not the reviewer's `taxExempt` flag. `taxCode` is required on every schedule: a TAX_RATE code or the literal `EXEMPT` (`ChargeSchedulePolicy.java:61`, `:266`; lower-case is 400 `:271`; a TAX_RATE keyed `EXEMPT` is 400 "reserved", `:141`). `ChargesService.line` (`:160`–`:230`): EXEMPT → tax 0.00, `taxBasis: EXEMPT`, tax pin `EXEMPT`, no TAX_RATE read; a code with a rate in force → `TAX_RATE`; no rate in force → `NOT_STATED` (`TAX_RATE_NOT_STATED`); a read record with no taxCode (only reachable past the gate; `resolve()` re-validates) → NOT_STATED `TAX_CODE_NOT_STATED` (`:199`), tax and total null, never 0. The line view states `taxCode` (`:324`) and `taxBasis` (`:342`). The clause table and the proposal print "INR 0.00 (exempt)" (`ChargesClauseTable.java:38`, `:58`; `ChargesProposalSection.java:62`). No seed changed (no CHARGE_SCHEDULE ships; GST is a TAX_RATE). Fixture: the five exempt Tax cells of `docgen_golden_charges_en.json` hand-edited to `INR 0.00 (exempt)` (html and clause text, nothing else). Suite: helpers default `taxCode: "EXEMPT"`; §1 cases (no taxCode, lower-case `exempt`, TAX_RATE keyed EXEMPT); §3 asserts every line's taxBasis / taxCode / taxRate; §4 asserts the five "(exempt)" cells. |
+| e-design-1 | Owner's rule: a money-bearing schedule states its currency. `ChargeSchedulePolicy.java:229` makes every SLAB money-bearing (a rate-only SLAB used to pass with no currency); FLAT and min / max already were; the message is `:251`. 400 at submit / bulk, 409 at approval (e-correctness-2 row). The engine's mismatch reason is now "CHARGE_CURRENCY_MISMATCH: schedule in INR, facility in USD; nothing is converted" (`ChargeEngine.java:60`; "no currency" when the schedule states none), and `usesMoney` (`:87`) counts SLAB. Suite §1: a SLAB with no currency and a percent with `min` and no currency are 400; §7 asserts the exact reason. Neither `when.currencies` nor a `notApplied` list was built (no new feature). |
+| e-ui-1 | Owner's decision: tier 4 not built. §7 above now says that, until it lands, these records are authored on screen only through the Master Data editor's Advanced · raw JSON tab (the bulk upsert through the API), and why. |
+| e-correctness-2 | `ChargeSchedulePolicy.minorUnits` (`:112`, `java.util.Currency`, null when unknown) and the scale check `:258`: `amount`, `min`, `max` and every `slabs[i].amount` with more decimal places than the record currency's minor units is refused ("has more decimal places than INR allows (2)"); `upTo` is a facility-amount bound, not a charge, and is not checked. It runs wherever the validator runs: submit, bulk, `resolve()` at read, and approval, where `validateAtApproval` (`:100`, called from `MasterController.java:242` before `gate()`) turns a failure into 409 `CHARGE_MASTER_INVALID` (400 at submit). Suite §1: FLAT 1499.999, `min` 7500.001, a slab amount 10.005 (INR) and a JPY 1000.5 are 400. |
+| e-display-1 | `ChargesService.displayAmount` (`:609`): a waiver amount is shown at its currency's minor units (`2500.00`), falling back to the plain amount only when the minor units are not stated; used by the line's waiver (`:219`), the waiver list (`:518`) and the proposal audit text (`:434`). `fingerprint()` is unchanged, so stored line fingerprints stay valid. Suite §6 asserts `"2500.00"` on the line and the list. |
+| e-testhonesty-2 | Suite 9A: the read, the waiver proposal and the letter's 502 each assert the message names `config-service` and the `CHARGE_SCHEDULE` master (`:1008` onward). |
+| e-deadcode-1 | Made reachable honestly: `ChargesService.java:160` passes a facility amount of 0 or less (the envelope's primitive `double` reads an absent amount as 0) to the engine as null, so `ChargeEngine.java:47` is `FACILITY_AMOUNT_NOT_STATED` with a stated reason. The clause's second variant stays, documented in its `_about` as RESERVED for open question 2 (the clause validator requires a last variant that requires nothing). No suite case: origination refuses a facility amount that is not positive, so it cannot be planted through the API. |
+
+### Open questions: the defaults applied
+
+1. **Retired deal-jurisdiction record, fall back to global?** Default applied (conservative, no new feature): no
+   fallback. The seeded GST label now says it shadows any global GST for IN-RBI deals while it is not in force
+   (`ChargesSeeder.java:62`–`:65`; an already delivered record is not re-seeded, so this is the label on a fresh store).
+2. **No charge in force: print "no charges are payable"?** Default applied: keep refusing 409 `CHARGES_NOT_STATED`.
+   The clause's second variant is documented as reserved (`doc-clause-text-charges-en.json` `_about`).
+3. **Percent of the deal amount or of the limit tree?** Default applied: the facility's current deal amount, now stated
+   on every percent / slab line (`amountBasis: FACILITY_DEAL_AMOUNT`, `ChargesService.java:318`) and in the read's
+   note (`:303`). **Follow-up:** rename the basis `PERCENT_OF_LIMIT` → `PERCENT_OF_FACILITY_AMOUNT` before any bank
+   authors records with the old name (a vocabulary change with a migration of authored records; not done here).
+
+### Proposed text (CLAUDE.md is NOT edited; this replaces §9's bullet)
+
+> - **Charges are governed data, computed per facility, and never part of the price** (U2 e, decision `charges/`,
+>   V99.8.440 / V99.8.441). `CHARGE_SCHEDULE` and `TAX_RATE` (helix-common `ChargeSchedulePolicy`, one validator at
+>   submit, bulk, approval (409 `CHARGE_MASTER_INVALID`) and read; maker-checker; a jurisdiction allowed) hold every
+>   amount, rate, slab, clamp and tax code — never a literal in code. Every schedule states `taxCode`, a TAX_RATE code
+>   or `EXEMPT` (tax 0, `taxBasis: EXEMPT`; an absent tax is NOT_STATED, never 0); a FLAT / SLAB / min / max schedule
+>   states its currency, and no money value has more decimals than its minor units. `GET /decision/api/charges/{ref}`
+>   computes one line per (main-line facility, applying code) with `BigDecimal`, HALF_UP to the facility currency's
+>   minor units, on the facility's current deal amount (`amountBasis`), pinned to each record's code + version +
+>   jurisdiction. The deal jurisdiction's record is read even when retired, so it never falls back to the global one.
+>   Nothing is converted: a mismatch ("schedule in X, facility in Y"), missing minor units or a tax code with no rate
+>   in force is NOT_STATED. Totals are per currency; the one deal total is only `SINGLE_CURRENCY`. A waiver is two
+>   persons (proposer ≠ approver, never the RM of record), applies only while its line fingerprint holds (else STALE),
+>   and takes `KeyedLock("charge-waiver", "<ref>/<fac>/<code>")` first. The clause `charges_schedule` (English only) is
+>   woven only when a template names it, refusing `CHARGES_NOT_STATED` / `CHARGE_WAIVER_PENDING` before anything is
+>   saved, and the document stores the charges' fingerprint; its confirm reads the charges first, then locks the
+>   document and every line's waiver key in one `lockAll` and refuses `CHARGE_WAIVER_PENDING` / `CHARGES_MOVED` (a
+>   document naming the clause with no fingerprint too). Every other document is byte-identical and confirms as before.
+>   Nothing here writes a price, rating, capital, routing or status (`e2e_charges_schedule`).
+
+**docs/DEPLOYMENT-HA-DR.md §4** (replaces §9's row, and amends the `generated-document` row):
+
+> | `charge-waiver` | `<ref>/<facilityRef>/<chargeCode>` | decision `ChargesService.propose` / `decide`; `DocGenService.confirm` of a document carrying charges (in one `lockAll` with `generated-document`) | one PROPOSED waiver per charge line (also the partial unique index `ux_charge_waiver_proposed` on both lines); PENDING / EXISTS / DECIDED / MOVED decided after the key; a confirm never lands across a waiver act of its lines | `e2e_charges_schedule` §6 / §6c |
+>
+> `generated-document` / `<docId>`: `DocGenService.confirm` now takes it through `lockAll` (namespace registered as
+> `DocGenService.DOC_LOCK`), together with the charge lines' `charge-waiver` keys when the document carries charges.
+> The charges' remote reads (origination envelope, config masters) run before the transaction; a master or facility
+> moving between that read and the commit is not locked (a remote owner), and is caught at the next confirm.
+
+### Compiled and run
+
+- `cd /home/user/CPS-LOS-u2fx-e && nice -n 10 timeout 1800 flock …/mvn.lock mvn -B -q -o -Dmaven.compiler.release=21
+  -DskipTests clean package -pl helix-common,config-service,decision-service -am` — PASS (twice; the second after
+  the last source change). The deployed decision-service jar's helix-common carries `ChargeSchedulePolicy.TAX_EXEMPT`,
+  `validateAtApproval` and `minorUnits` (javap, the CLAUDE.md recipe).
+- Offline, no stack (jshell over the built jar's classes): every new validator refusal fires with the suite's needle
+  (no taxCode, lower-case `exempt`, `EXEMPT` as a TAX_RATE key, INR / JPY scale, a SLAB amount, a SLAB and a
+  percent-with-min with no currency), `validateAtApproval` is 409 `CHARGE_MASTER_INVALID` and passes other types;
+  `ChargeEngine.gross` gives `FACILITY_AMOUNT_NOT_STATED` for a null amount and the new mismatch reason (also for a
+  SLAB with no currency); `displayAmount` gives `2500.00` / `3.000` (BHD) / the plain amount for XXX;
+  `documentFingerprint` ignores `pendingWaiverId` and moves with an applied waiver.
+- `python3 scripts/check_migration_parity.py` — OK. `python3 scripts/check_http_client_timeouts.py` — OK.
+  `python3 scripts/gen_http_client_inventory.py --check` — up to date (no client added).
+- `py_compile` of `scripts/e2e_charges_schedule.py` and an `ast` parse of `scripts/run_regression.py` — OK; the
+  three JSON files changed parse. U1's base-posture loader accepts `u2-e.json` (above).
+- NOT run (no stack, by the rules): `e2e_charges_schedule`, `e2e_bilingual_documents`, `e2e_base_posture`,
+  `e2e_postgres_profile`, any browser suite. The golden fixture was hand-edited, not re-captured.
+
+### What the integrator must do
+
+1. Build with `clean` (helix-common changed). Merge the shared files at their anchors: `MasterController.approve`
+   (the `validateAtApproval` line before `gate()`), `GeneratedDocument` (the field after `languageNote`),
+   `DocGenService` (setters, `weaveCharges`, `generateInternal`, `confirm`).
+2. Flyway: decision `V99.8.441` sorts below u2f's `V99.8.450`, like `V99.8.440`; merge both before booting any data
+   dir that applied 450, or start fresh. Re-run `check_migration_parity.py` on the merged tree.
+3. Run on a FRESH `HELIX_DATA_DIR`: a store from the old suite holds ZZ_ schedules with no `taxCode`, which the read now
+   refuses 409 (section 0 re-versions ZZ_ probes, but nothing else). Then run `e2e_charges_schedule` (if the golden
+   differs, re-capture with `--capture-golden` and compare the diff: only the five "(exempt)" cells may move),
+   `e2e_bilingual_documents`, `e2e_base_posture`, `e2e_smoke`; and `e2e_postgres_profile` for the confirm `lockAll`.
+4. Carry the proposed CLAUDE.md bullet and HA-DR §4 rows above; add `CHARGE_SCHEDULE` to U1's
+   `check_masters_catalogue.py` authored-only list (not in this tree).
+5. The 409 at approval (`validateAtApproval`) cannot be reached through the API, because submit runs the same
+   validator; it guards a record stored before a rule tightened.
