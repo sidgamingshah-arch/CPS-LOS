@@ -14,6 +14,7 @@
 import React from "react";
 import { GateButton, HumanBadge, NavLink, RefusalNotice, useAction, type AskResult } from "../ui";
 import { useCoiPreVote, type CoiGate } from "./coi-prompt";
+import { chosenReasonCode, reasonCodeFields, useReasonCodes } from "../components/ReasonCodePicker";
 
 export type OutcomeCode = "APPROVE" | "CONDITIONAL_APPROVE" | "DECLINE" | "REFER";
 
@@ -29,7 +30,19 @@ export function outcomeLabel(code?: string | null): string {
   return OUTCOMES.find((o) => o.code === code)?.label ?? (code ? String(code).replace(/_/g, " ") : "—");
 }
 
-export type OutcomeInput = { outcome: OutcomeCode; rationale: string; conditions: string[] };
+/** `reasonCode`: a DECLINE_REASON code, set only on a DECLINE and only when one was chosen (else absent). */
+export type OutcomeInput = { outcome: OutcomeCode; rationale: string; conditions: string[]; reasonCode?: string };
+
+/**
+ * The decide body for an outcome. With no reason code chosen it is exactly the body sent before the picker existed
+ * (the key is left out); a code is sent only on a DECLINE.
+ */
+export function decideBody(o: OutcomeInput, role: string | null | undefined): Record<string, unknown> {
+  return {
+    outcome: o.outcome, role, rationale: o.rationale, conditions: o.conditions,
+    ...(o.outcome === "DECLINE" && o.reasonCode ? { reasonCode: o.reasonCode } : {}),
+  };
+}
 
 /**
  * Outcome buttons. `onDecide` performs the write (with ctx.actor); `allowed` / `reason` carry the
@@ -38,6 +51,7 @@ export type OutcomeInput = { outcome: OutcomeCode; rationale: string; conditions
  */
 export function DecisionOutcome({
   onDecide, allowed = true, reason, summary, verb = "decision", rule, success, reload, consequenceFor, coiGate,
+  declineReasonCodes = false,
 }: {
   onDecide: (input: OutcomeInput) => Promise<unknown>;
   allowed?: boolean;
@@ -62,15 +76,22 @@ export function DecisionOutcome({
    * the server still decides.
    */
   coiGate?: CoiGate;
+  /**
+   * Offer the optional DECLINE_REASON picker on a Decline (Theme K). Only for a single-signatory decide: the server
+   * refuses a reason code on a committee vote (REASON_CODE_COMMITTEE_UNSUPPORTED), so a vote never offers one.
+   */
+  declineReasonCodes?: boolean;
 }) {
   const { run, busy, refusal, refusalKind } = useAction();
+  const declineCodes = useReasonCodes("DECLINE_REASON", declineReasonCodes);
   const coiPre = useCoiPreVote(coiGate, verb);
   const pending = React.useRef(false);
   const record = (o: (typeof OUTCOMES)[number]) => run(
     (input?: AskResult) => {
       const rationale = String(input?.rationale ?? "").trim();
       const conditions = String(input?.conditions ?? "").split("\n").map((s) => s.trim()).filter(Boolean);
-      return onDecide({ outcome: o.code, rationale, conditions });
+      const reasonCode = o.code === "DECLINE" && declineReasonCodes ? chosenReasonCode(input?.reasonCode) : undefined;
+      return onDecide({ outcome: o.code, rationale, conditions, ...(reasonCode ? { reasonCode } : {}) });
     },
     {
       confirm: {
@@ -88,6 +109,7 @@ export function DecisionOutcome({
                  validate: (v: string | boolean) =>
                    String(v ?? "").split("\n").some((s) => s.trim()) ? null : "At least one condition" }]
             : []),
+          ...(o.code === "DECLINE" && declineReasonCodes ? reasonCodeFields("DECLINE_REASON", declineCodes) : []),
         ],
       },
       success: () => (success ? success(o.code) : `${verb === "vote" ? "Vote" : "Decision"} recorded: ${o.label}`),

@@ -2619,7 +2619,8 @@ export const workflow = {
   /** Append-only history of every approval round on the gate (superseded rounds included). */
   gateHistory: (ref: string, stageKey = "APPROVAL") =>
     call<WorkflowApproval[]>(`/workflow/api/workflow/instances/${ref}/approval-gates/${stageKey}/history`, "GET"),
-  sendBack: (ref: string, body: { toStageKey: string; note: string }, actor: string) =>
+  /** `reasonCode`: an optional RETURN_REASON code (Theme K); left out of the body when none was chosen. */
+  sendBack: (ref: string, body: { toStageKey: string; note: string; reasonCode?: string }, actor: string) =>
     call<WorkflowInstance>(`/workflow/api/workflow/instances/${ref}/send-back`, "POST", body, actor),
   withdraw: (ref: string, body: { note?: string }, actor: string) =>
     call<WorkflowInstance>(`/workflow/api/workflow/instances/${ref}/withdraw`, "POST", body, actor),

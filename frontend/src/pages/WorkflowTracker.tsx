@@ -18,6 +18,7 @@ import { counterparty, fmt, origination, workflow, type WorkflowStage, type Work
 import { useApp } from "../app-context";
 import { isOpsRole, sameActor } from "../authz";
 import { CommitteeGateChip } from "../governed";
+import { chosenReasonCode, reasonCodeFields, useReasonCodes } from "../components/ReasonCodePicker";
 import {
   ActorTypeChip, AsyncState, Badge, Button, Card, type Col, DataTable, DeterministicBadge, Fold, GateButton, HumanBadge,
   NavLink, Notice, PageHeader, Panel, RefusalNotice, RequireDeal, StatGrid, StatusChip, Tabs, useAction, useAsync,
@@ -90,6 +91,7 @@ function Lifecycle({ reference, focusStage }: { reference: string; focusStage?: 
   const view = useAsync<WorkflowView>(() => workflow.view(reference), [reference]);
   const gate = useAsync(() => workflow.gate(reference), [reference]);
   const { run, busy, refusal, refusalKind } = useAction();
+  const returnCodes = useReasonCodes("RETURN_REASON");
   const reload = () => { view.reload(); gate.reload(); };
 
   // Deep link stage:<key> — scroll to it once the stages are on screen.
@@ -161,7 +163,12 @@ function Lifecycle({ reference, focusStage }: { reference: string; focusStage?: 
           success: (r) => `Stage outcome recorded · ${reference} now at ${r?.currentStageKey ?? "—"}`,
           reload,
         });
-        const sendBack = () => run((i) => workflow.sendBack(reference, { toStageKey: String(i?.toStageKey ?? ""), note: String(i?.note ?? "").trim() }, actor), {
+        const sendBack = () => run((i) => {
+          // A RETURN_REASON code only when one was chosen: with none the body is the one sent before (no key).
+          const reasonCode = chosenReasonCode(i?.reasonCode);
+          return workflow.sendBack(reference, { toStageKey: String(i?.toStageKey ?? ""), note: String(i?.note ?? "").trim(),
+            ...(reasonCode ? { reasonCode } : {}) }, actor);
+        }, {
           confirm: {
             title: `Send ${reference} back`,
             body: (
@@ -181,6 +188,7 @@ function Lifecycle({ reference, focusStage }: { reference: string; focusStage?: 
               { name: "toStageKey", label: "Send back to", kind: "select", required: true,
                 options: sendBackTargets.map((s) => ({ code: s.stageKey, label: `${s.stageKey} · ${s.label}` })) },
               { name: "note", label: "What must be redone", kind: "textarea", required: true },
+              ...reasonCodeFields("RETURN_REASON", returnCodes),
             ],
           },
           success: (r) => `Sent back to ${r?.currentStageKey ?? "the chosen stage"}`,
