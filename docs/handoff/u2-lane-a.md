@@ -138,4 +138,4 @@ The integrator's review of tip `fcf3985` against the U2 integration tree (lanes 
 | r2m5 | a-rollup-2: each decision row emitted twice (`out.add(r); out.add(r);` in `decisionsByOrg`) | `e2e_org_rollups` 49 / 3: row count 350 vs 175, the multiset, and the zone A sum 2e8 instead of 1e8 |
 | r2m6 | a-rollup-1: the unplaced deal's stated code written back to `branchCode` | `e2e_org_rollups` 50 / 2: the retired-branch row and the branchCode grouping (two cells instead of one) |
 
-**Full regression on the round-2 tip:** <REGRESSION2>.
+**Full regression on the round-2 tip:** 252 suites, 20,019 assertions passed, 0 failed, overall PASS (`regression-reports/20261224T104810.md` / `.json`, a fresh stack on code tip `4dd64aa`).
