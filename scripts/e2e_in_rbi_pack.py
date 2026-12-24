@@ -496,6 +496,10 @@ def run_live(stack, review, manifest):
         print("\n-- L2: the pack canon and every consumer read, before anything runs --")
         canon0 = canon(live, types)
         reads0 = consumer_reads(live, types)
+        bad_reads = [k for k, v in reads0.items() if k.startswith("IN-RBI/") and k != "IN-RBI/NPA_STAGING"
+                     and json.loads(v)["status"] != 200]
+        check("L2 every IN-RBI consumer read answers 200 (NPA_STAGING, unsigned, is the one 404)",
+              not bad_reads and json.loads(reads0["IN-RBI/NPA_STAGING"])["status"] == 404, str(bad_reads))
         v1s = {p["seededCode"]: H.canon(live.lookup(p["seededCode"], p["seededVersion"])) for p in review["packs"]}
         per = {(j, t): sum(1 for v in canon0.values() if v.endswith(f"|{j}|{t}")) for j in ("IN-RBI", "AE-CBUAE")
                for t in types}

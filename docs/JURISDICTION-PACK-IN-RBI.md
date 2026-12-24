@@ -77,7 +77,7 @@ expressed by the pack.
 - Not retrieved in this review: CAPITAL_SA and ECRA_MAPPING (cut, Tier 3), the sector / geography / unsecured caps,
   the SICR keys, the remaining DPD cuts, the restructure keys and the drawing-power margins.
 
-Counts per status are in the lane's handoff (`docs/handoff/u2-lane-d.md` §1).
+Counts per status are in the lane's handoff, `docs/handoff/u2-lane-d.md` §1.
 
 ## How a bank brings a revision into force
 
@@ -91,8 +91,9 @@ Counts per status are in the lane's handoff (`docs/handoff/u2-lane-d.md` §1).
 4. **The bank's own figures.** The bank's `capital_base` / `portfolio_base` belong in its own version (a client
    overlay's `pack-patch`), drafted the same way.
 
-The manifest is `illustrative: true`, so `--stage production` refuses it until the bank's policy function confirms
-the review and marks its own copy false.
+The manifest is `illustrative: true` as a label only: `apply_overlay.py --stage production` does not refuse it (its
+production refusals read a payload's own `illustrative` flag and a seeded illustrative base, and these bases are
+neither). The gate is the two signers: nothing drafted here applies until both have signed.
 
 ## How a bank connects PAN_VERIFY / CKYC
 

@@ -603,7 +603,7 @@
           "status": "NOT_STATED",
           "proposed": null,
           "source": null,
-          "reason": "Retrieved (RBI/2025-26/13 paragraph 5.5.1): the Master Circular states the standard-asset rate by sector (0.25 per cent for farm credit, individual housing and SME, 1.00 per cent for CRE, and others); the pack holds one rate."
+          "reason": "Retrieved (RBI/2025-26/13 paragraph 5.5.1): the Master Circular states the standard-asset rate per class of advance (by sector); the pack holds one rate for every class. The bank maps its book to the classes."
         },
         {
           "id": "PV-06",
@@ -613,7 +613,7 @@
           "status": "NOT_STATED",
           "proposed": null,
           "source": null,
-          "reason": "Retrieved (RBI/2025-26/13 paragraph 5.4): the Master Circular states 15 percent on total outstanding and a total of 25 per cent for unsecured exposures; the pack holds one sub-standard rate and cannot express the unsecured addition."
+          "reason": "Retrieved (RBI/2025-26/13 paragraph 5.4): the Master Circular states a general sub-standard rate and an additional provision for unsecured exposures; the pack holds one sub-standard rate and cannot express the unsecured addition."
         },
         {
           "id": "PV-07",
@@ -623,7 +623,7 @@
           "status": "NOT_STATED",
           "proposed": null,
           "source": null,
-          "reason": "Retrieved (RBI/2025-26/13 paragraph 5.3): the Master Circular states doubtful provisioning by age band on the secured portion and 100 percent on the unsecured portion (PV-17 to PV-20); a single doubtful rate is not stated."
+          "reason": "Retrieved (RBI/2025-26/13 paragraph 5.3): the Master Circular states doubtful provisioning by age band on the secured portion and a separate rate on the unsecured portion (PV-17 to PV-20); a single doubtful rate is not stated."
         },
         {
           "id": "PV-08",
@@ -655,7 +655,7 @@
           "status": "NOT_STATED",
           "proposed": null,
           "source": null,
-          "reason": "Retrieved (RBI/2025-26/13 paragraph 2.1.2): the Master Circular states an NPA when an amount remains overdue 'for a period of more than 90 days'; whether the pack's cut reads more-than or at-least is the engine's comparison, not reviewed here. A staging cut: held for NPA_STAGING.",
+          "reason": "Retrieved (RBI/2025-26/13 paragraph 2.1.2): the Master Circular states the NPA cut as an overdue period; whether the pack's cut reads it as more-than or at-least is the engine's comparison, not reviewed here. A staging cut: held for NPA_STAGING.",
           "heldFor": "NPA_STAGING"
         },
         {
@@ -797,7 +797,7 @@
             "url": "https://www.rbi.org.in/Scripts/BS_ViewMasCirculardetails.aspx?id=12822",
             "retrievedOn": "2026-12-24",
             "sha256": "564af307c2e9865449dadb978dc51c94f49e2969fa82e12b507271d399982066",
-            "quote": "Period for which the advance has remained in ‘doubtful’ category Provisioning requirement (%) Up to one year 25 One to three years 40 More than three years 100 5.3.3",
+            "quote": "5.3.2 In regard to the secured portion, provision may be made on the following basis, at the rates ranging from 25 percent to 100 percent of the secured portion depending upon the period for which the asset has remained doubtful: Period for which the advance has remained in ‘doubtful’ category Provisioning requirement (%) Up to one year 25 One to three years 40 More than three years 100",
             "quoteFigure": "Up to one year 25",
             "quoteScale": 1
           },
@@ -819,7 +819,7 @@
             "url": "https://www.rbi.org.in/Scripts/BS_ViewMasCirculardetails.aspx?id=12822",
             "retrievedOn": "2026-12-24",
             "sha256": "564af307c2e9865449dadb978dc51c94f49e2969fa82e12b507271d399982066",
-            "quote": "Period for which the advance has remained in ‘doubtful’ category Provisioning requirement (%) Up to one year 25 One to three years 40 More than three years 100 5.3.3",
+            "quote": "5.3.2 In regard to the secured portion, provision may be made on the following basis, at the rates ranging from 25 percent to 100 percent of the secured portion depending upon the period for which the asset has remained doubtful: Period for which the advance has remained in ‘doubtful’ category Provisioning requirement (%) Up to one year 25 One to three years 40 More than three years 100",
             "quoteFigure": "One to three years 40",
             "quoteScale": 1
           },
@@ -841,7 +841,7 @@
             "url": "https://www.rbi.org.in/Scripts/BS_ViewMasCirculardetails.aspx?id=12822",
             "retrievedOn": "2026-12-24",
             "sha256": "564af307c2e9865449dadb978dc51c94f49e2969fa82e12b507271d399982066",
-            "quote": "Period for which the advance has remained in ‘doubtful’ category Provisioning requirement (%) Up to one year 25 One to three years 40 More than three years 100 5.3.3",
+            "quote": "5.3.2 In regard to the secured portion, provision may be made on the following basis, at the rates ranging from 25 percent to 100 percent of the secured portion depending upon the period for which the asset has remained doubtful: Period for which the advance has remained in ‘doubtful’ category Provisioning requirement (%) Up to one year 25 One to three years 40 More than three years 100",
             "quoteFigure": "More than three years 100",
             "quoteScale": 1
           },
@@ -1039,7 +1039,7 @@
           "status": "NOT_STATED",
           "proposed": null,
           "source": null,
-          "reason": "Retrieved (Master Direction - Know Your Customer (KYC) Direction, 2016, updated as on August 14, 2025, rbi.org.in BS_ViewMasDirections.aspx?id=11566): the threshold is stated by entity type (more than 10 percent for a company and a partnership, more than 15 percent for an unincorporated association or body of individuals); the pack holds one value for every entity type."
+          "reason": "Retrieved (Master Direction - Know Your Customer (KYC) Direction, 2016, updated as on August 14, 2025, rbi.org.in BS_ViewMasDirections.aspx?id=11566, the definition of beneficial owner): the threshold is stated per entity type (a company, a partnership, an unincorporated association or body of individuals), not as one value; the pack holds one value for every entity type."
         },
         {
           "id": "CD-05",
@@ -1049,7 +1049,7 @@
           "status": "NOT_STATED",
           "proposed": null,
           "source": null,
-          "reason": "Retrieved (KYC Master Direction, updated as on August 14, 2025): periodic updation is stated by customer risk category (at least once in every two years for high-risk, eight years for medium-risk, ten years for low-risk customers), not by CDD tier; mapping a tier to a risk category is the bank's."
+          "reason": "Retrieved (KYC Master Direction, updated as on August 14, 2025, periodic updation): the interval is stated per customer risk category (high, medium, low), not per CDD tier; mapping a tier to a risk category is the bank's."
         },
         {
           "id": "CD-06",
@@ -1059,7 +1059,7 @@
           "status": "NOT_STATED",
           "proposed": null,
           "source": null,
-          "reason": "Retrieved (KYC Master Direction, updated as on August 14, 2025): periodic updation is stated by customer risk category (at least once in every two years for high-risk, eight years for medium-risk, ten years for low-risk customers), not by CDD tier; mapping a tier to a risk category is the bank's."
+          "reason": "Retrieved (KYC Master Direction, updated as on August 14, 2025, periodic updation): the interval is stated per customer risk category (high, medium, low), not per CDD tier; mapping a tier to a risk category is the bank's."
         },
         {
           "id": "CD-07",
@@ -1069,7 +1069,7 @@
           "status": "NOT_STATED",
           "proposed": null,
           "source": null,
-          "reason": "Retrieved (KYC Master Direction, updated as on August 14, 2025): periodic updation is stated by customer risk category (at least once in every two years for high-risk, eight years for medium-risk, ten years for low-risk customers), not by CDD tier; mapping a tier to a risk category is the bank's."
+          "reason": "Retrieved (KYC Master Direction, updated as on August 14, 2025, periodic updation): the interval is stated per customer risk category (high, medium, low), not per CDD tier; mapping a tier to a risk category is the bank's."
         }
       ]
     },

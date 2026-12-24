@@ -160,9 +160,12 @@ def run_tool(*args, receipt=None, manifest=MANIFEST):
 
 
 def snapshot(cps):
+    bh = {k: payload_of("EXTERNAL_DATA_DOMAIN", k) for k in BH_DOMAINS}
+    if not all(bh.values()):
+        raise RuntimeError(f"a BH domain could not be read: {[k for k, v in bh.items() if not v]}")
     out = {"cp": {c["id"]: D3.master_snapshot(Ctx.stack, c["id"]) for c in cps},
            "d3": {k: H.canon(payload_of("EXTERNAL_DATA_PROVIDER", k)) for k in D3_STUBS},
-           "bh": {k: H.canon(payload_of("EXTERNAL_DATA_DOMAIN", k)) for k in BH_DOMAINS},
+           "bh": {k: H.canon(v) for k, v in bh.items()},
            "policy": H.canon(payload_of("INDIVIDUAL_IDENTITY_POLICY", "DEFAULT")),
            "packs": P.canon(P.Live(Ctx.gw), Ctx.types)}
     return out
@@ -202,6 +205,8 @@ def run(stack, stub, m, doms):
         cp_in = D3.make_cp(stack, "Pan Ckyc India Steel Pvt Ltd")
         cp_ae = make_ae_cp("Pan Ckyc Gulf Alloys LLC")
         before = snapshot([cp_in, cp_ae])
+        check("the snapshot reads are real (both parties' masters hold their PAN)",
+              all(json.loads(before["cp"][c["id"]]).get("pan") == c["pan"] for c in (cp_in, cp_ae)), "")
 
         print("\n-- before the apply --")
         idp = payload_of("INDIVIDUAL_IDENTITY_POLICY", "DEFAULT") or {}
@@ -297,7 +302,7 @@ def run(stack, stub, m, doms):
         check("a fetch on the counterparty's PAN lands", s == 200 and b.get("outcome") == "LANDED"
               and b.get("state") == "STATED", f"{s} {msg(b)[:300]}")
         check("...matchResult typed TEXT, the optional panStatus absent (never 0, never '')",
-              summ.get("matchResult") == "MATCH" and "panStatus" not in summ, json.dumps(summ))
+              isinstance(summ.get("matchResult"), str) and summ.get("matchResult") == "MATCH" and "panStatus" not in summ, json.dumps(summ))
         sent = (stub.hits("pana") or [{}])[-1].get("body") or {}
         check("...the request carried the counterparty's own PAN",
               (sent.get("subject") or {}).get("pan") == cp_in["pan"], json.dumps(sent.get("subject"))[:300])
@@ -316,7 +321,8 @@ def run(stack, stub, m, doms):
         check("a request-entered PAN lands, recorded REQUEST and masked as seven '*' plus its last 3",
               s == 200 and r2.get("subjectSource") == "REQUEST" and r2.get("subjectMasked") == masked,
               json.dumps({k: r2.get(k) for k in ("subjectSource", "subjectMasked", "subjectIdentifierType")}))
-        check("...and so does its call-log row", call2.get("subjectMasked") == masked, json.dumps(call2)[:300])
+        check("...and so does its call-log row (REQUEST, masked)",
+              call2.get("subjectSource") == "REQUEST" and call2.get("subjectMasked") == masked, json.dumps(call2)[:300])
         reads = [json.dumps(b), json.dumps(hub.calls(counterpartyRef=cp_in["reference"])), json.dumps(hub.panel(cp_in["id"])),
                  json.dumps(H.call(Ctx.cp, "GET", f"{XD}/records/{r2.get('id')}")[1]),
                  json.dumps(H.call(Ctx.cp, "GET", f"/api/audit/subject?type=Counterparty&id={H.q(cp_in['reference'])}",
