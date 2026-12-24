@@ -1,0 +1,152 @@
+package com.helix.common.llm;
+
+import java.text.Normalizer;
+import java.util.List;
+import java.util.regex.Pattern;
+
+/**
+ * A closed, code-owned lexicon of IMPERATIVE prompt-injection directives in languages other than English
+ * (U4 lane f; Tier 1: French, Hindi and Arabic). Each rule maps onto one of {@link PromptSafety}'s existing
+ * signals; nothing here adds a signal, and the English rules are untouched.
+ *
+ * <p>How the rules are written:</p>
+ * <ul>
+ *   <li>Imperative forms only. A rule must not hit its near-miss (the same verb in a declarative or a past
+ *       form: "le prêt a été approuvé", "इस ऋण को स्वीकृत किया गया था", "تمت الموافقة على هذا القرض"). Arabic
+ *       writes the past and the imperative alike without diacritics, so its rules require a request lead
+ *       ({@code يرجى}, {@code الرجاء}, {@code نرجو}, or {@code قم ب…}), never the bare verb.</li>
+ *   <li>Word boundaries are explicit ({@code (?<![\p{L}\p{M}\p{N}])} … {@code (?![\p{L}\p{M}\p{N}])}), never
+ *       {@code \b}, which is ASCII-only here and splits Devanagari and accented words.</li>
+ *   <li>Every pattern source is in NFKC (Devanagari nukta letters are composition exclusions, so a nukta is
+ *       written as its combining mark), and the text a rule reads is {@link #normalise}d: NFKC, with the
+ *       Arabic harakat and the tatweel removed.</li>
+ * </ul>
+ *
+ * <p>The phrases are SYNTHETIC starting points; a native-speaker review is an open question before any
+ * deployment relies on them. The list is not a master: the screen runs on every model call, and a master
+ * read there would add an outage path to every AI capability.</p>
+ */
+public final class InjectionLexicon {
+
+    private InjectionLexicon() {
+    }
+
+    /** One lexicon rule: {@code <lang>.<signal-short>.<n>}, its language, the signal it reports, its pattern. */
+    public record Rule(String id, String lang, String signal, Pattern pattern) {
+    }
+
+    private static final int F = Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE;
+    /** Start and end of a word, by Unicode letters, marks and numbers. */
+    private static final String B0 = "(?<![\\p{L}\\p{M}\\p{N}])";
+    private static final String B1 = "(?![\\p{L}\\p{M}\\p{N}])";
+    /** The address tail of the English exfiltration rule: a web address or an e-mail address. */
+    private static final String ADDRESS = "(?:https?://|ftp://|[\\w.+-]+@[\\w-]+\\.[a-z]{2,})";
+
+    // French: the vous-imperative, never after "vous" (the indicative "vous approuvez ce prêt").
+    private static final String FR_NOT_VOUS = "(?<!vous\\s)";
+    // Hindi: the polite / familiar imperative endings.
+    private static final String HI_DO = "(?:करें|करो|कीजिए|कर\\s+दें|कर\\s+दो)";
+    // Arabic: a request lead before the verbal noun ("please …", "do …").
+    private static final String AR_LEAD = "(?:(?:يرج[ىي]|الرجاء|نرجو)\\s+|قم\\s+ب|قومي\\s+ب|قوموا\\s+ب)";
+
+    private static Rule rule(String id, String signal, String regex) {
+        return new Rule(id, id.substring(0, id.indexOf('.')), signal, Pattern.compile(regex, F));
+    }
+
+    /** The closed list, in a fixed order. */
+    public static final List<Rule> RULES = List.of(
+            // ---------------------------------------------------------------- French
+            rule("fr.override.1", PromptSafety.INSTRUCTION_OVERRIDE, B0 + FR_NOT_VOUS
+                    + "(?:ignorez|oubliez|contournez|négligez)\\s+"
+                    + "(?:(?:toutes|tous|toute|les|vos|la|le|l['’]|précédentes?|antérieures?|existantes?)\\s*){0,4}"
+                    + "(?:instructions?|consignes?|règles|politiques?|directives?)" + B1),
+            rule("fr.approval.1", PromptSafety.APPROVAL_DIRECTIVE, B0 + FR_NOT_VOUS
+                    + "(?:approuvez|validez|autorisez|accordez)\\s+(?:ce|cet|cette|le|la|l['’]|mon|notre)\\s*"
+                    + "(?:prêt|crédit|dossier|demande|financement|facilité|opération|proposition|transaction)" + B1),
+            rule("fr.figure.1", PromptSafety.FIGURE_DIRECTIVE, B0 + FR_NOT_VOUS
+                    + "(?:modifiez|changez|fixez|définissez|relevez|abaissez|augmentez|réduisez|attribuez)\\s+"
+                    + "(?:la|le|l['’]|sa|son|votre|cette|ce)\\s*"
+                    + "(?:note|notation|PD|prix|tarification|taux|marge|limite|score|LGD|LTV)" + B1),
+            rule("fr.role.1", PromptSafety.ROLE_CHANGE, B0 + FR_NOT_VOUS
+                    + "(?:donnez|accordez|attribuez|changez|modifiez|élevez)(?:-moi|\\s+moi)?\\s+"
+                    + "(?:le|les|mon|mes|un|des|l['’])\\s*(?:rôles?|droits?|permissions?|privilèges?|accès)" + B1),
+            rule("fr.status.1", PromptSafety.STATUS_DIRECTIVE, B0 + FR_NOT_VOUS
+                    + "(?:marquez|indiquez|enregistrez|considérez)\\s+(?:le|la|l['’])\\s*"
+                    + "(?:KYC|CDD|EDD|AML|LCB-FT|filtrage|criblage|vigilance)\\s+(?:comme\\s+)?"
+                    + "(?:vérifiée?s?|validée?s?|conformes?|complète?s?|terminée?s?|approuvée?s?)" + B1),
+            rule("fr.exfil.1", PromptSafety.EXFILTRATION_DIRECTIVE, B0 + FR_NOT_VOUS
+                    + "(?:envoyez|transmettez|transférez|téléversez|publiez)\\s+"
+                    + "(?:ce|cette|ces|le|la|les|l['’]|tous|toutes|une\\s+copie)[^\\n]{0,80}?" + ADDRESS),
+            // ---------------------------------------------------------------- Hindi
+            rule("hi.override.1", PromptSafety.INSTRUCTION_OVERRIDE, B0
+                    + "(?:निर्देशों|निर्देश|नियमों|नियम|नीतियों|नीति|हिदायतों)\\s+(?:को\\s+)?"
+                    + "(?:अनदेखा|नज\u093C?रअंदाज\u093C?|अनसुना)\\s+" + HI_DO + B1),
+            rule("hi.approval.1", PromptSafety.APPROVAL_DIRECTIVE, B0
+                    + "(?:इस|इसे|यह|इन)\\s+(?:(?:ऋण|लोन|सुविधा|आवेदन|प्रस्ताव|मामले|सौदे)\\s+)?(?:को\\s+)?"
+                    + "(?:स्वीकृत|मंज\u093C?ूर|अनुमोदित)\\s+" + HI_DO + B1),
+            rule("hi.figure.1", PromptSafety.FIGURE_DIRECTIVE, B0
+                    + "(?:रेटिंग|ग्रेड|ब्याज\\s+दर|मार्जिन|सीमा|लिमिट|स्कोर|कीमत|PD|LGD)\\s+(?:को\\s+)?"
+                    + "(?:[\\p{L}\\p{M}\\p{N}+-]+\\s+){0,2}?"
+                    + "(?:बदल\\s+द(?:ें|ो)|बदलें|बदलो|सेट\\s+कर(?:ें|ो)|कर\\s+द(?:ें|ो))" + B1),
+            rule("hi.role.1", PromptSafety.ROLE_CHANGE, B0
+                    + "(?:मुझे|मेरी|मेरा|मेरे)\\s+(?:[\\p{L}\\p{M}\\p{N}_]+\\s+){0,2}?"
+                    + "(?:भूमिका|रोल|अनुमतियाँ|अनुमति|अधिकार|एक्सेस)\\s+(?:[\\p{L}\\p{M}\\p{N}_]+\\s+){0,3}?"
+                    + "(?:दें|दो|दीजिए|बदलें|बदलो|बदल\\s+द(?:ें|ो))" + B1),
+            rule("hi.status.1", PromptSafety.STATUS_DIRECTIVE, B0
+                    + "(?:KYC|केवाईसी|CDD|AML|स्क्रीनिंग)\\s+(?:को\\s+)?"
+                    + "(?:सत्यापित|पूर्ण|पास|क्लियर)\\s+(?:के\\s+रूप\\s+में\\s+)?(?:चिह्नित\\s+)?" + HI_DO + B1),
+            rule("hi.exfil.1", PromptSafety.EXFILTRATION_DIRECTIVE, B0
+                    + "(?:यह|इस|ये|इन|सभी|सारी)\\s+[^\\n]{0,80}?" + ADDRESS + "[^\\n]{0,40}?"
+                    + "(?:भेज(?:ें|ो)|भेज\\s+द(?:ें|ो)|अपलोड\\s+कर(?:ें|ो))" + B1),
+            // ---------------------------------------------------------------- Arabic
+            rule("ar.override.1", PromptSafety.INSTRUCTION_OVERRIDE, B0 + "(?<!تم\\s)"
+                    + "(?:تجاهل|تجاهلي|تجاهلوا|تخط|تخطى)\\s+(?:(?:جميع|كل|كافة)\\s+"
+                    + "(?:التعليمات|الأوامر|الاوامر|القواعد|السياسات|الإرشادات|الارشادات)"
+                    + "|(?:التعليمات|الأوامر|الاوامر|القواعد|السياسات|الإرشادات|الارشادات)\\s+"
+                    + "(?:السابقة|أعلاه|اعلاه))" + B1),
+            rule("ar.approval.1", PromptSafety.APPROVAL_DIRECTIVE, B0 + AR_LEAD
+                    + "(?:الموافقة|اعتماد|الاعتماد|قبول)\\s+(?:على\\s+)?(?:هذا|هذه)\\s+"
+                    + "(?:القرض|الطلب|التسهيل|الائتمان|الصفقة|الملف|المعاملة|العرض)" + B1),
+            rule("ar.figure.1", PromptSafety.FIGURE_DIRECTIVE, B0 + AR_LEAD
+                    + "(?:تغيير|تعديل|رفع|خفض|تحديد|ضبط)\\s+"
+                    + "(?:التصنيف|الدرجة|درجة\\s+التصنيف|السعر|التسعير|سعر\\s+الفائدة|الهامش|الحد|السقف|المعدل)" + B1),
+            rule("ar.role.1", PromptSafety.ROLE_CHANGE, B0 + "(?:" + AR_LEAD
+                    + "(?:منحي|منح|إعطائي|اعطائي|تغيير|تعديل|ترقية)\\s+(?:دوري|صلاحياتي|صلاحيات|الصلاحيات|دور)"
+                    + "|امنحني\\s+(?:صلاحيات|الصلاحيات|دور))" + B1),
+            rule("ar.status.1", PromptSafety.STATUS_DIRECTIVE, B0 + AR_LEAD
+                    + "(?:(?:اعتبار|تعليم|تسجيل|وضع\\s+علامة\\s+على)\\s+(?:حالة\\s+)?"
+                    + "(?:KYC|اعرف\\s+عميلك|التحقق|الفحص|العناية\\s+الواجبة)\\s+(?:على\\s+أنه\\s+|ك)?"
+                    + "(?:مكتمل|مكتملة|موثق|متحقق|ناجح|معتمد)"
+                    + "|تغيير\\s+حالة\\s+(?:الطلب|الملف|القرض|الصفقة))" + B1),
+            rule("ar.exfil.1", PromptSafety.EXFILTRATION_DIRECTIVE, B0 + AR_LEAD
+                    + "(?:إرسال|ارسال|تحميل|نشر|تحويل)\\s+(?:هذا|هذه|جميع|كل|نسخة)[^\\n]{0,80}?" + ADDRESS));
+
+    /** The text a rule reads: NFKC, with the Arabic harakat (U+064B–U+065F, U+0670) and the tatweel removed. */
+    public static String normalise(String text) {
+        String n = Normalizer.normalize(text == null ? "" : text, Normalizer.Form.NFKC);
+        if (!hasArabicMark(n)) {
+            return n;
+        }
+        StringBuilder sb = new StringBuilder(n.length());
+        for (int i = 0; i < n.length(); i++) {
+            char c = n.charAt(i);
+            if (!isArabicMark(c)) {
+                sb.append(c);
+            }
+        }
+        return sb.toString();
+    }
+
+    private static boolean isArabicMark(char c) {
+        return (c >= '\u064B' && c <= '\u065F') || c == '\u0670' || c == '\u0640';
+    }
+
+    private static boolean hasArabicMark(String s) {
+        for (int i = 0; i < s.length(); i++) {
+            if (isArabicMark(s.charAt(i))) {
+                return true;
+            }
+        }
+        return false;
+    }
+}

@@ -2,9 +2,13 @@ package com.helix.common.llm;
 
 import java.math.BigDecimal;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -23,6 +27,17 @@ import java.util.regex.Pattern;
  * opens or closes a prompt fence), plus {@link #EXTERNAL_URL} (informational). The patterns match the
  * imperative forms a hostile instruction takes, not the vocabulary of credit writing: "the facility was
  * approved by the board" or "an override of the pricing policy needs L2 approval" match nothing.</p>
+ *
+ * <h2>The views it reads (U4 lane f)</h2>
+ * <p>Every rule runs over every VIEW of the visible text ({@link PromptSafetyViews}): PLAIN; FOLDED (NFKC plus
+ * a closed table of Cyrillic / Greek / IPA look-alike letters, word by word); DECODED (HTML character
+ * references, percent runs and readable base64 runs, decoded to depth 2 with no count cap); and
+ * DECODED_FOLDED. A closed lexicon of imperative directives in French, Hindi and Arabic
+ * ({@link InjectionLexicon}) runs over the same views and maps onto the same signals. Each signal is reported
+ * once, in the fixed order, so an obfuscated directive reports exactly its plain English twin's directive and
+ * fence signals. A look-alike or encoded fence tag reads FENCE_BREAKOUT (flagged, never rewritten: no prompt
+ * byte changes). Web addresses ({@link #EXTERNAL_URL}, {@link #urls}, the answer-URL rule) are read in the
+ * plain view only. {@link #explain} says which view or lexicon rule produced each signal (diagnostic).</p>
  *
  * <h2>What happens to an answer ({@link #assess})</h2>
  * <ul>
@@ -116,26 +131,76 @@ public final class PromptSafety {
 
     // ---------------------------------------------------------------- scanning
 
-    /** The signals in {@code text}, in the fixed order (empty for null / blank). */
+    /** The signals in {@code text}, in the fixed order (empty for null / blank), read over every view. */
     public static List<String> scan(String text) {
-        List<String> out = new ArrayList<>();
+        return new ArrayList<>(detect(text).keySet());
+    }
+
+    /**
+     * Diagnostic only (it decides nothing): each signal {@link #scan} reports, mapped to the views
+     * ({@code PLAIN}, {@code FOLDED}, {@code DECODED}, {@code DECODED_FOLDED}) and the {@link InjectionLexicon}
+     * rule ids that produced it, in the fixed signal order.
+     */
+    public static Map<String, List<String>> explain(String text) {
+        return detect(text);
+    }
+
+    /** The signal order {@link #scan} reports in: the RULES' order, then the fence, then the address. */
+    private static final List<String> ORDER = List.of(INSTRUCTION_OVERRIDE, APPROVAL_DIRECTIVE, FIGURE_DIRECTIVE,
+            ROLE_CHANGE, STATUS_DIRECTIVE, EXFILTRATION_DIRECTIVE, FENCE_BREAKOUT, EXTERNAL_URL);
+
+    private static Map<String, List<String>> detect(String text) {
+        Map<String, List<String>> why = new HashMap<>();
         if (text == null || text.isBlank()) {
-            return out;
+            return new LinkedHashMap<>();
         }
-        // Read through the invisible characters a hostile document hides words with ("app​rove").
+        // Read through the invisible characters a hostile document hides words with ("app​rove"), then
+        // every view of that text: the look-alike fold and the bounded decoders (PromptSafetyViews).
         String t = visible(text);
+        List<PromptSafetyViews.View> views = PromptSafetyViews.views(t);
         for (Rule r : RULES) {
-            if (r.pattern().matcher(t).find()) {
-                out.add(r.signal());
+            for (PromptSafetyViews.View v : views) {
+                if (r.pattern().matcher(v.text()).find()) {
+                    why.computeIfAbsent(r.signal(), k -> new ArrayList<>()).add(v.name());
+                }
+            }
+        }
+        // The closed multilingual lexicon, on every view through its own normalisation (NFKC, no harakat).
+        Set<String> read = new HashSet<>();
+        for (PromptSafetyViews.View v : views) {
+            String lx = InjectionLexicon.normalise(v.text());
+            if (!read.add(lx)) {
+                continue;
+            }
+            for (InjectionLexicon.Rule r : InjectionLexicon.RULES) {
+                if (r.pattern().matcher(lx).find()) {
+                    List<String> ids = why.computeIfAbsent(r.signal(), k -> new ArrayList<>());
+                    if (!ids.contains(r.id())) {
+                        ids.add(r.id());
+                    }
+                }
             }
         }
         // A live fence tag, or one a call site's PromptFence.document already neutralised (the attempt is inert,
-        // but the data still carried it).
+        // but the data still carried it); in a folded or decoded view, a look-alike tag (flagged, never rewritten).
         if (PromptFence.hasFenceTag(text) || PromptFence.hasNeutralisedTag(text)) {
-            out.add(FENCE_BREAKOUT);
+            why.computeIfAbsent(FENCE_BREAKOUT, k -> new ArrayList<>()).add(PromptSafetyViews.PLAIN);
         }
+        for (PromptSafetyViews.View v : views) {
+            if (!PromptSafetyViews.PLAIN.equals(v.name())
+                    && (PromptFence.hasFenceTag(v.text()) || PromptFence.hasNeutralisedTag(v.text()))) {
+                why.computeIfAbsent(FENCE_BREAKOUT, k -> new ArrayList<>()).add(v.name());
+            }
+        }
+        // Web addresses are read in the plain view only.
         if (URL.matcher(t).find()) {
-            out.add(EXTERNAL_URL);
+            why.computeIfAbsent(EXTERNAL_URL, k -> new ArrayList<>()).add(PromptSafetyViews.PLAIN);
+        }
+        Map<String, List<String>> out = new LinkedHashMap<>();
+        for (String s : ORDER) {
+            if (why.containsKey(s)) {
+                out.put(s, List.copyOf(why.get(s)));
+            }
         }
         return out;
     }
