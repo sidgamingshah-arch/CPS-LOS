@@ -158,6 +158,8 @@ const TYPES: MasterType[] = [
     note: "Authored by the bank only; none ships. With no record the module's own section map applies." },
   { key: "EVAL_ACCEPTANCE", label: "AI evaluation thresholds", family: "AI & Reporting",
     note: "One record per evaluation metric; the evaluation harness reads its pass marks from here. Shipped values are illustrative." },
+  { key: "HYBRID_RETRIEVAL", label: "Hybrid retrieval", family: "AI & Reporting",
+    note: "Whether cited answers also rank passages with a local embedding, and how the two rankings are fused. Off as shipped." },
   { key: "REPORT_INTEL_POLICY", label: "Third-party report thresholds", family: "Documents, CAD & CAM",
     note: "Tolerances used when findings from valuation, legal and other third-party reports are compared." },
   { key: "DOCUMENT_VALIDITY_RULE", label: "Document validity rules", family: "Documents, CAD & CAM",
