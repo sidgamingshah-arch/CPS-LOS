@@ -524,13 +524,20 @@ aggregations, the CAP workflow, and emits the canonical outbound feeds to ERM / 
   - **Attribution.** `cps-figure-attribution/1` reads the governed `NARRATIVE_METRIC_TERMS/DEFAULT` (helix-common
     `NarrativeMetricTerms`, one validator in `gate()`, seeded ACTIVE and illustrative). It is ONE global record: a
     jurisdiction is 400 at submit, bulk and approval (`NarrativeMetricTerms.requireGlobal` in `MasterDataService`). A
-    figure is paired with the nearest term only when its own unit fits the metric's (`%`, `x`, money, days / months,
-    bps) and no figure the term could describe stands between them; a paired figure must be that metric's package
-    value or covenant threshold at the record's rounding, else `FIGURE_MISATTRIBUTED`. An unreadable, invalid or
-    jurisdiction-only record (stored before the global rule) is `FIGURE_ATTRIBUTION_UNCHECKED`, never a skip.
-    `NarrativeFigureCheck` stays byte-identical.
+    figure is paired with the nearest term (same sentence, within the record's `window`) only when its own unit fits
+    the metric's (`%`, `x`, money, days / months, bps). A figure separated from the term by a nearer figure the term
+    could describe keeps the term's verdict only when every gap between the printed figures is separators and the
+    closed `CONNECTIVES` list (to, from, against, a, and, …); any other word ends the pairing. A term on the figure's
+    far side is an alternative only when no fitting figure lies between them. A paired figure must be that metric's
+    package value or covenant threshold at the record's rounding, else `FIGURE_MISATTRIBUTED`. The seed is five ratios
+    (the DSCR also by AI CAM's "debt service cover ratio"); AI CAM's ICR / interest cover, gearing and debt-to-EBITDA
+    labels are defined differently from CPS's figures and are NOT seeded — add a term only once its definition matches.
+    An unreadable, invalid or jurisdiction-only record (stored before the global rule) is
+    `FIGURE_ATTRIBUTION_UNCHECKED`, never a skip. `NarrativeFigureCheck` stays byte-identical.
   - **Rewrites.** A person's rewrite of a held section is judged by the same rule on the person's own text; an
-    input-side flag or `AI_SAFETY_SCREEN_INCOMPLETE` never holds a rewrite.
+    input-side flag or `AI_SAFETY_SCREEN_INCOMPLETE` never holds a rewrite. A rewrite that passes leaves no
+    `holdReasons` (the `AICAM_NARRATIVE_EDITED` event keeps them as `holdsBefore`), and the row's `figureAttribution` is
+    always the latest text's. An edit of a DRAFT section runs no hold (a known gap).
   - **Request type.** The memo's request type is a renewal only through the figures package's `renewedFrom`
     (`RenewalPackReads.renewalOf`). A copy of another counterparty's deal is derived as a deal with no prior, the copy
     named in `derivation.renewalSource`.

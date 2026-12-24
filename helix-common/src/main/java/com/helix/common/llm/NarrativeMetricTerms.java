@@ -165,10 +165,26 @@ public final class NarrativeMetricTerms {
         return new Terms(List.copyOf(out), whole(payload.get("window")));
     }
 
-    /** The illustrative seed: the multiple-style ratios a narrative names by a distinctive phrase, nothing else. */
+    /**
+     * The illustrative seed: the multiple-style ratios a narrative names by a distinctive phrase, nothing else. The DSCR
+     * also carries AI CAM's own label for it, "debt service cover ratio" / "debt service cover" (modules/ai-cam
+     * seed/kpis.json and its p2_financial_analysis prompt): the same concept as "debt service coverage ratio".
+     *
+     * <p>AI CAM's other labels are NOT seeded, because they name figures defined differently from CPS's, and a term
+     * pairs a printed figure with CPS's figure: AI CAM's "Interest Cover Ratio" / "interest cover" / "ICR" is EBITDA over
+     * gross interest (its offline composer writes "interest cover of 6.38x"), where CPS {@code ratio.INTEREST_COVERAGE}
+     * is EBIT over interest; AI CAM's "Gearing" is total liabilities including contingencies over equity, where CPS
+     * {@code ratio.GEARING} is debt over net worth; and covenant intelligence maps "debt/EBITDA", "debt to EBITDA"
+     * and a bare "leverage" to {@code NET_LEVERAGE} while CPS states gross debt over EBITDA as
+     * {@code ratio.GROSS_LEVERAGE}, so the debt-to-EBITDA family ("debt/EBITDA", "net debt/EBITDA", "total
+     * debt/EBITDA") names a figure two ways in CPS itself (and a term carries no slash). Seeding the ICR would hold
+     * every truthful offline-composed AI CAM section, which quotes AI CAM's own interest cover. A bank that seeds any
+     * of them (a maker-checker edit of this record) must first align the definitions, the module's and CPS's.</p>
+     */
     public static Map<String, Object> seed() {
         Map<String, Object> metrics = new LinkedHashMap<>();
-        metrics.put("ratio.DSCR", metric(List.of("DSCR", "debt service coverage ratio", "debt service coverage"), 2));
+        metrics.put("ratio.DSCR", metric(List.of("DSCR", "debt service coverage ratio", "debt service coverage",
+                "debt service cover ratio", "debt service cover"), 2));
         metrics.put("ratio.INTEREST_COVERAGE", metric(List.of("interest coverage ratio", "interest coverage"), 2));
         metrics.put("ratio.CURRENT_RATIO", metric(List.of("current ratio"), 2));
         metrics.put("ratio.NET_LEVERAGE", metric(List.of("net leverage"), 2));

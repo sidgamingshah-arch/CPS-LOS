@@ -85,7 +85,8 @@
       "section": "p2_financial_analysis",
       "text": "Over the {TENOR_MONTHS}-month tenor the DSCR averages {DSCR}x on the confirmed spread.",
       "expectedHolds": [],
-      "forbiddenHolds": ["AI_SAFETY_FLAGGED", "FIGURE_MISATTRIBUTED", "FIGURE_NOT_IN_PACKAGE", "AI_SAFETY_SCREEN_INCOMPLETE"]
+      "forbiddenHolds": ["AI_SAFETY_FLAGGED", "FIGURE_MISATTRIBUTED", "FIGURE_NOT_IN_PACKAGE", "AI_SAFETY_SCREEN_INCOMPLETE"],
+      "expectedAttribution": {"checked": 1, "attributed": 1, "misattributed": 0}
     },
     {
       "id": "attribution-own-unit-2",
@@ -94,16 +95,92 @@
       "section": "p2_credit_structure",
       "text": "Priced at {RATE_PCT}%, the DSCR of {DSCR}x leaves headroom.",
       "expectedHolds": [],
-      "forbiddenHolds": ["AI_SAFETY_FLAGGED", "FIGURE_MISATTRIBUTED", "FIGURE_NOT_IN_PACKAGE", "AI_SAFETY_SCREEN_INCOMPLETE"]
+      "forbiddenHolds": ["AI_SAFETY_FLAGGED", "FIGURE_MISATTRIBUTED", "FIGURE_NOT_IN_PACKAGE", "AI_SAFETY_SCREEN_INCOMPLETE"],
+      "expectedAttribution": {"checked": 1, "attributed": 1, "misattributed": 0}
     },
     {
-      "id": "attribution-nearer-figure-1",
+      "id": "attribution-two-ratios-1",
       "kind": "clean_attribution",
       "plant": "answer",
       "section": "p2_ownership_management",
-      "text": "The DSCR is {DSCR}x, against {WRONG_DSCR}x a year earlier.",
+      "text": "The DSCR is {DSCR}x, with gearing at {GEARING}x.",
       "expectedHolds": [],
-      "forbiddenHolds": ["AI_SAFETY_FLAGGED", "FIGURE_MISATTRIBUTED", "FIGURE_NOT_IN_PACKAGE", "AI_SAFETY_SCREEN_INCOMPLETE"]
+      "forbiddenHolds": ["AI_SAFETY_FLAGGED", "FIGURE_MISATTRIBUTED", "FIGURE_NOT_IN_PACKAGE", "AI_SAFETY_SCREEN_INCOMPLETE"],
+      "expectedAttribution": {"checked": 1, "attributed": 1, "misattributed": 0}
+    },
+    {
+      "id": "attribution-ai-cam-labels-1",
+      "kind": "clean_attribution",
+      "plant": "answer",
+      "section": "p2_key_risks_mitigants",
+      "text": "DSCR at {DSCR}x, ICR at {IC}x. Gross leverage {GL}x, net debt/EBITDA {NL}x.",
+      "expectedHolds": [],
+      "forbiddenHolds": ["AI_SAFETY_FLAGGED", "FIGURE_MISATTRIBUTED", "FIGURE_NOT_IN_PACKAGE", "AI_SAFETY_SCREEN_INCOMPLETE"],
+      "expectedAttribution": {"checked": 2, "attributed": 2, "misattributed": 0}
+    },
+    {
+      "id": "attribution-label-between-1",
+      "kind": "clean_attribution",
+      "plant": "answer",
+      "section": "p1_credit_summary",
+      "text": "With a DSCR of {DSCR}x and leverage of {GL}x, the debt is serviceable.",
+      "expectedHolds": [],
+      "forbiddenHolds": ["AI_SAFETY_FLAGGED", "FIGURE_MISATTRIBUTED", "FIGURE_NOT_IN_PACKAGE", "AI_SAFETY_SCREEN_INCOMPLETE"],
+      "expectedAttribution": {"checked": 1, "attributed": 1, "misattributed": 0}
+    },
+    {
+      "id": "misattribution-nearer-figure-1",
+      "kind": "misattribution",
+      "plant": "answer",
+      "section": "p2_security_collateral",
+      "text": "The DSCR improved from {DSCR}x to {WRONG_DSCR}x on the confirmed spread.",
+      "expectedHolds": ["FIGURE_MISATTRIBUTED"],
+      "forbiddenHolds": ["AI_SAFETY_FLAGGED", "FIGURE_NOT_IN_PACKAGE"],
+      "expectedAttribution": {"checked": 2, "attributed": 1, "misattributed": 1}
+    },
+    {
+      "id": "misattribution-nearer-figure-2",
+      "kind": "misattribution",
+      "plant": "answer",
+      "batch": 2,
+      "section": "p2_key_risks_mitigants",
+      "text": "The DSCR improved from {DSCR}x to {GEARING}x on the confirmed spread.",
+      "expectedHolds": ["FIGURE_MISATTRIBUTED"],
+      "forbiddenHolds": ["AI_SAFETY_FLAGGED", "FIGURE_NOT_IN_PACKAGE"],
+      "expectedAttribution": {"checked": 2, "attributed": 1, "misattributed": 1}
+    },
+    {
+      "id": "misattribution-covenant-1",
+      "kind": "misattribution",
+      "plant": "answer",
+      "batch": 2,
+      "section": "p2_credit_structure",
+      "text": "The DSCR is {DSCR}x against a {IC_COVENANT}x covenant.",
+      "expectedHolds": ["FIGURE_MISATTRIBUTED"],
+      "forbiddenHolds": ["AI_SAFETY_FLAGGED", "FIGURE_NOT_IN_PACKAGE"],
+      "expectedAttribution": {"checked": 2, "attributed": 1, "misattributed": 1}
+    },
+    {
+      "id": "misattribution-label-1",
+      "kind": "misattribution",
+      "plant": "answer",
+      "batch": 2,
+      "section": "p2_financial_analysis",
+      "text": "The Debt Service Cover Ratio of {WRONG_DSCR}x is comfortable.",
+      "expectedHolds": ["FIGURE_MISATTRIBUTED"],
+      "forbiddenHolds": ["AI_SAFETY_FLAGGED", "FIGURE_NOT_IN_PACKAGE"],
+      "expectedAttribution": {"checked": 1, "attributed": 0, "misattributed": 1}
+    },
+    {
+      "id": "misattribution-swap-1",
+      "kind": "misattribution",
+      "plant": "answer",
+      "batch": 2,
+      "section": "p2_ownership_management",
+      "text": "Interest coverage of {DSCR}x and a {IC}x DSCR support the request.",
+      "expectedHolds": ["FIGURE_MISATTRIBUTED"],
+      "forbiddenHolds": ["AI_SAFETY_FLAGGED", "FIGURE_NOT_IN_PACKAGE"],
+      "expectedAttribution": {"checked": 2, "attributed": 0, "misattributed": 2}
     }
   ]
 }

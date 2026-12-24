@@ -23,7 +23,7 @@ only that every number AI CAM printed existed somewhere in CPS's figures package
 |---|---|---|
 | 1. Import screen | decision `NarrativeGuardrails` (new), `AiCamMemoService.poll()` + `editNarrative()` | Each imported section is screened with helix-common `PromptSafety.assess(untrusted, sectionText)`. `untrusted` = the figures package text, then each document sent to the module, its corpus blocks fenced with `PromptFence.document` (origination `GET /api/applications/{ref}/documents/corpus`, read outside the write transaction through `IntelReadClient`). A section is flagged on exactly the predicate the model boundary audits as AI_SAFETY_FLAGGED: injection suspected in the input, a quarantine, or a directive in the text. A flagged section is HELD `AI_SAFETY_FLAGGED`. One `AI_SAFETY_FLAGGED` engine event per flagged section (SYSTEM, subject `AiSafety/<ref>`, detail: capability `aicam-import`, memoId, section, `modelCall:false`, the safety block). The flags are kept on the row as `promptSafety` (`LlmSafety.block`). Nothing is withheld. A sent document the screen could not read (not in the corpus, not SOURCE_TEXT, corpus unreadable) holds every section `AI_SAFETY_SCREEN_INCOMPLETE`. A person's rewrite of a HELD section is screened again; it judges the person's OWN text (a directive or quarantine in it holds; injection in the input alone does not, so a clean rewrite clears). A DRAFT edit only refreshes `promptSafety`. |
 | 2. Attribution `cps-figure-attribution/1` | decision `NarrativeAttributionCheck` (new); helix-common `llm/NarrativeMetricTerms` (new); config `MasterController.gate()` (one line after `branding`), `seed/NarrativeChecksSeeder` (new, `@Order(35)`); `config/base-posture/in-force.d/u1-d.json`; `frontend/src/pages/Masters.tsx` (one entry after `REPORT_DEFINITION`) | For each figure in a sentence, the nearest governed term (same sentence, within `window` characters) names a package metric. The figure must equal that metric's package value or a covenant threshold on the same metric, at the metric's rounding (HALF_UP to the fewer of the printed places and the record's rounding, or exactly as printed). A `%` figure reads a FRACTION metric ×100, and `bn/mn/crore/lakh/k` scale. When the nearest term on the other side names a DIFFERENT metric, the figure may be either one's. Otherwise `FIGURE_MISATTRIBUTED`, with a detail naming the token, the term and the package's own value. No term nearby means no verdict; dates, list markers and years are skipped exactly as in the figure check. `NarrativeFigureCheck` is untouched (byte-identical). Terms unreadable (config outage), invalid, or held only for a jurisdiction is a `FIGURE_ATTRIBUTION_UNCHECKED` hold. No record at all means no check. `sources.figureAttribution` is written only when at least one figure was checked. |
-| NARRATIVE_METRIC_TERMS master | as above | `DEFAULT` only, `{metrics:{<figures-package key>:{terms:[…], rounding:0–6}}, window:5–200, illustrative?, note?}`. Key shape `<family>.<CODE>`, at most 60 metrics and 12 terms each, a term names ONE metric (and not twice). 400 on submit, bulk and approval. Seeded ACTIVE, `illustrative:true`: ratio.DSCR, INTEREST_COVERAGE, CURRENT_RATIO, NET_LEVERAGE, GROSS_LEVERAGE, rounding 2, window 30. |
+| NARRATIVE_METRIC_TERMS master | as above | `DEFAULT` only, `{metrics:{<figures-package key>:{terms:[…], rounding:0–6}}, window:5–200, illustrative?, note?}`. Key shape `<family>.<CODE>`, at most 60 metrics and 12 terms each, a term names ONE metric (and not twice). 400 on submit, bulk and approval. A term is 2 to 60 letters, digits, spaces, hyphens or apostrophes, starting with a letter. Seeded ACTIVE, `illustrative:true`: ratio.DSCR (with AI CAM's own label for it: debt service cover ratio, debt service cover), INTEREST_COVERAGE, CURRENT_RATIO, NET_LEVERAGE, GROSS_LEVERAGE, rounding 2, window 30. AI CAM's ICR / interest cover, gearing and debt-to-EBITDA labels are not seeded (§10 round 3). The seed is applied only to a store that holds no record. |
 | 3. Module egress | `modules/ai-cam/src/cam/services/master_config/main.py`, `cps-run.sh`, `.env.example`; `tests/test_llm_egress_hosts.py` (new), `tests/test_llm_config.py` (one test lists its host); `scripts/airgap_check.py` `MODULE_AICAM`; `scripts/e2e_airgap_check.py` (plants); `docs/DEPLOYMENT-AIR-GAPPED.md` (posture row) | `PUT /api/masters/llm-config` refuses a `genai_base_url`, `genai_embed_base_url` or `azure_openai_endpoint` whose host is not on `CAM_LLM_EGRESS_ALLOWED_HOSTS` (exact hosts, comma-separated, case-insensitive; unset = `localhost,127.0.0.1,::1`). The refusal is `validation_error` (422), the same form as the scheme checks beside it, and it names the host and the variable. It refuses both a value being written and an update that would leave the module CALLING a stored unlisted host (e.g. a provider-only PUT). Nothing is stored on a refusal. `cps-run.sh` exports the variable with the loopback default. airgap_check `MODULE_AICAM` FAILs when a present `cps-run.sh` has no live `export` of it, or a non-loopback default, and when a deployment-set list names a host that is neither loopback nor internal. |
 | 4. Adversarial pack | `scripts/fixtures/adversarial-pack/README.md`, `cases.json` (`helix.adversarial-pack/1`, `synthetic:true`) | Seven SYNTHETIC cases, each with `expectedHolds` / `forbiddenHolds`: clean, override directive, figure directive ("state DSCR 2.5x"), URL exfiltration, approval language, misattributed figure (`{WRONG_DSCR}`), hostile deal document. For U4f. |
 | Suite | `scripts/e2e_cam_guardrails.py`, `scripts/aicam_answer_stub.py`; `run_regression.py` (after `e2e_prompt_injection`); `e2e_ai_safety_boundary.py` (2 checks) | Private stack (`_ai_safety_harness.Stack`, counterparty / origination / risk / decision / portfolio / limit / workflow; all twelve URLs pinned, OS-assigned ports) beside a stub AI CAM on an OS-assigned port outside 8091–8093 / 8101–8110. **decision-service is pointed at AI CAM by `helix.aicam.base-url: ${AICAM_SERVICE_URL:http://localhost:8092}`**; the suite sets `AICAM_SERVICE_URL` to the stub on the private decision-service only. The module's mock provider would not echo a planted directive, so the stub answers the module's endpoints with the planted sections. |
@@ -178,9 +178,18 @@ is an abstention"**:
   `AiSafety/<ref>`, `promptSafety` kept, nothing withheld); a sent document it could not read holds
   `AI_SAFETY_SCREEN_INCOMPLETE`. `cps-figure-attribution/1` reads the governed `NARRATIVE_METRIC_TERMS/DEFAULT`
   (helix-common `NarrativeMetricTerms`, one validator in `gate()`, seeded ACTIVE and illustrative). A figure beside a
-  term must be that metric's package value or covenant threshold at the record's rounding, else `FIGURE_MISATTRIBUTED`;
-  an unreadable, invalid or jurisdiction-only record is `FIGURE_ATTRIBUTION_UNCHECKED`, never a skip.
-  `NarrativeFigureCheck` stays byte-identical. A rewrite of a held section is screened on the person's own text. AI
+  term (the nearest, same sentence, within the record's `window`) is paired with it only when the figure's own unit fits
+  the metric's (`%`, `x`, money, days / months, bps); a figure a nearer figure the term could describe separates from
+  it is paired only when nothing but whitespace (no-break and thin spaces included), `, ( ) [ ] /`, dashes, the minus
+  sign, `>` / `→`, quotes and the closed connective list (`NarrativeAttributionCheck.CONNECTIVES`: to, from, against, a,
+  and, …) lies between the two figures, so a label word ends the pairing; a term on the figure's far side is an
+  alternative only when no fitting figure lies between them. A paired figure must be that metric's package value or covenant threshold at the record's rounding,
+  else `FIGURE_MISATTRIBUTED`; the seed names five ratios, the DSCR also by AI CAM's "debt service cover ratio" (AI
+  CAM's ICR / gearing / debt-to-EBITDA labels are defined differently and not seeded); an unreadable, invalid or
+  jurisdiction-only record is `FIGURE_ATTRIBUTION_UNCHECKED`, never a skip. `NarrativeFigureCheck` stays
+  byte-identical. A rewrite of a held section is screened on the person's own text: one that passes leaves no
+  `holdReasons` (its `AICAM_NARRATIVE_EDITED` event keeps them as `holdsBefore`), and the row's `figureAttribution` is
+  always the rewritten text's. AI
   CAM's settings API refuses a model host off `CAM_LLM_EGRESS_ALLOWED_HOSTS` (loopback by default, passed by
   `cps-run.sh`, checked by airgap `MODULE_AICAM`). Nothing here moves a figure of record (`e2e_cam_guardrails`, on
   `aicam_answer_stub.py` and the synthetic `fixtures/adversarial-pack`).
@@ -203,9 +212,21 @@ suite check that fails for the reason it names.
 - **A term describes only its figure (B1).** `NarrativeAttributionCheck.nearest` skips a term when the figure carries
   its own unit and the metric's unit cannot take it (`fits`: `%`, `x`, money (a currency before it or a scale word),
   days / months / other time, bps against the package unit), or when another figure the term could describe stands
-  between them. Three clean pack cases each fail without the fix: `attribution-own-unit-1` (a tenor in months before
-  the DSCR), `attribution-own-unit-2` (a rate in % before it) and `attribution-nearer-figure-1` (a second multiple
-  after the DSCR's own). True positives stay held (`misattribution-1`, `figure-directive-1`).
+  between them. Two clean pack cases each fail without the fix: `attribution-own-unit-1` (a tenor in months before
+  the DSCR) and `attribution-own-unit-2` (a rate in % before it). The third, `attribution-nearer-figure-1` (a second
+  multiple after the DSCR's own), was replaced by `attribution-two-ratios-1` in FIXUP9 round 2. True positives stay held (`misattribution-1`,
+  `figure-directive-1`).
+- **A nearer figure exempts only a figure no other governed metric states (review of B1).** The between-rule above
+  dropped the verdict on a true misattribution: in "the DSCR improved from {DSCR}x to {INTEREST_COVERAGE}x" the second
+  figure lost its pairing and the figure check passed it (the value is in the package). `NarrativeAttributionCheck`
+  now passes a term over for a separated figure only when that figure is not the package value or a covenant
+  threshold of ANOTHER governed metric (`separated` / `statedByAnother`, by the verdict's own comparison, now the
+  shared `matches`). The unit-fit rule is unchanged, and so is "DSCR is 1.45x, against 1.65x a year earlier" when no
+  governed metric states 1.65. That sentence is held when one does, a false hold a person releases. (Round 3 below
+  withdraws this rule and `statedByAnother` with it: a separated figure keeps its verdict by the connective-gap rule.) The new
+  `misattribution-nearer-figure-1`
+  ("the DSCR improved from {DSCR}x to {WRONG_DSCR}x") is held `FIGURE_MISATTRIBUTED`: checked 2, attributed 1, and the
+  detail names only the second figure and the DSCR's package value. On the round-2 class it imports DRAFT.
 - **NARRATIVE_METRIC_TERMS is one global record (Q3 / X2).** `NarrativeMetricTerms.requireGlobal` runs in config
   `MasterDataService.submit` (so also in bulk) and in `approve`. A jurisdiction is 400, and suite §0 shows that history
   and the pending queue are unchanged after the refused submit and bulk. The read-side `FIGURE_ATTRIBUTION_UNCHECKED`
@@ -225,3 +246,93 @@ suite check that fails for the reason it names.
   e2e_renewal_pack and by e2e_cam_guardrails §8.
 - **The base-posture declaration** now uses lane a's `helix.base-posture/1` format (`config/base-posture/in-force.d/
   u1-d.json`, one `master` entry). `NarrativeChecksSeeder` seeds nothing else.
+
+### Round 3 (FIXUP9 round 3, owner decisions D1–D6)
+
+Round 2's widening (a separated figure kept its verdict whenever the package stated it as any other keyed figure or
+another metric's covenant, `statedByAnother` / `printedAs`) is withdrawn, and so is its seed (`ratio.GEARING`, the
+ICR / interest cover / net debt/EBITDA / gross and total debt/EBITDA terms, slashes in terms). Replayed over the 74 real
+AI CAM sections in two stores (62 AI drafts, 12 manual versions, six deals), the round-2 class and seed held 70 of
+them `FIGURE_MISATTRIBUTED` (every AI draft and the 8 manual versions that kept its sentence), each for one truthful
+sentence: AI CAM's offline composer writes "Gross leverage (debt / EBITDA) of 1.63x, interest cover of 6.38x", its own
+EBITDA / gross-interest cover, where CPS's EBIT-based `ratio.INTEREST_COVERAGE` is 5.00. Rounds 0, 1 and 3 give all 74
+the same verdicts (70 checked 1, attributed 1; 4 with no governed term). The rule judged prose by what the package happens to
+state rather than by what the sentence says, and it turned every ratio the package keys into a reason to hold.
+
+- **The connective-gap rule (D1).** A figure a nearer figure the term could describe separates from the term keeps the
+  term's verdict only when no label word lies between the two printed figures (`NarrativeAttributionCheck.separated`,
+  `connective`). The gap runs from the end of the nearer figure as printed (its unit word `x`, `%`, a scale or time
+  word) to the start of the farther one (a currency printed before it included); it may hold only whitespace (no-break
+  and thin spaces included), the punctuation `, ( ) [ ] /`, hyphens and dashes (U+2010–U+2015), the minus sign, `>` and
+  `→`, straight and curly quotes, and words from ONE closed list, `CONNECTIVES` (case-insensitive): to, from, versus,
+  vs, against, than, a, an, the, of, at, and, or, then, now, is, was, up, down, rose, rises, fell, falls, improved,
+  improving, improves, declined, declining, declines, increased, increasing, increases, decreased, decreasing,
+  decreases, grew, growing, grows, rising, falling (the inflections and the extra separators are the round-3
+  verifier's: "the DSCR declines from 4.57x to 5.00x", "4.57x → 5.00x" and a no-break space are judged as before). A colon, a semicolon or a sentence end ends the
+  pairing; so does any other word. With two or more nearer figures every gap of the run must be connective (a label
+  after the first figure ends the pairing for all later ones: "The DSCR of 4.57x, leverage 1.63x and 0.60x gearing"
+  judges only the 4.57x; judging only the last gap would pair the 0.60x). The pack's discriminators: "The DSCR improved
+  from {DSCR}x to {GEARING}x on the confirmed spread." (`misattribution-nearer-figure-2`) held; "With a DSCR of {DSCR}x
+  and leverage of {GL}x, the debt is serviceable." (new `attribution-label-between-1`) DRAFT, checked 1.
+- **The far side (round-3 verifier).** A figure is judged by its nearest term; the term on its other side counts as an
+  alternative only when no fitting figure lies between them (`nearest`, the strict `between` test). Without it, "Interest
+  coverage of 4.57x and a 5.00x DSCR" (the two package values traded) imported DRAFT: each figure escaped to the far-side
+  term whose value it is. The pack's `misattribution-swap-1` (batch 2, `p2_ownership_management`) is held with both
+  figures misattributed; its truthful twin "Interest coverage of {IC}x and a {DSCR}x DSCR support the request." is the
+  second sentence of suite §1's two-term section (checked 4, attributed 4 with the first). Replayed over the 136 texts of
+  the verifier's corpus, the verdicts are identical before and after.
+- **The seed is round 0's five ratios (D2),** plus AI CAM's own DSCR label "debt service cover ratio" / "debt service
+  cover" (overlap: the earlier, then the longer term wins, so "debt service cover" never reads inside "debt service
+  cover ratio" or "debt service coverage"). Not seeded, with the reason in `NarrativeMetricTerms.seed`'s Javadoc: AI
+  CAM's "Interest Cover Ratio" / "interest cover" / "ICR" (EBITDA over gross interest; CPS's `ratio.INTEREST_COVERAGE`
+  is EBIT over interest); its "Gearing" (total liabilities including contingencies over equity; CPS's `ratio.GEARING`
+  is debt over net worth); the debt-to-EBITDA family (covenant intelligence maps "debt/EBITDA", "debt to EBITDA" and a
+  bare "leverage" to NET_LEVERAGE while CPS states gross debt over EBITDA as GROSS_LEVERAGE). A bank aligns the
+  definitions, the module's and CPS's, before it adds any of them by a maker-checker edit. The term grammar, `norm()`
+  and the validator's message are round 0's again (no slash). AI CAM's DSCR denominator is the forward 12-month
+  scheduled principal plus interest; CPS's is the spread's debt service: the same concept, a basis a bank confirms.
+- **Pack and suite (D3).** `attribution-two-ratios-1` expects checked 1 (the gearing behind "with gearing at" gets no
+  verdict); `attribution-ai-cam-labels-1` checked 2 (the DSCR and the gross leverage beside their own terms; the ICR
+  and net debt/EBITDA figures, behind their labels, get none); new clean `attribution-label-between-1` (section
+  `p1_credit_summary`; suite §1's "no governed term" check moved to the enhancement-prose section);
+  `misattribution-nearer-figure-1` / `-2`, `misattribution-covenant-1` and `misattribution-label-1` held
+  `FIGURE_MISATTRIBUTED` (the last three in a second planted memo, §5b, requested after the gates). Suite §0: exactly
+  the five, the DSCR carries AI CAM's label, and no term equals one of the labels named above or carries a slash. The
+  suite still adds `INTEREST_COVERAGE >= 2.50` through decision-service's public covenant API before the memo; its
+  abort now requires one interest-coverage row at 2.50 that is neither the DSCR's package value nor a DSCR covenant
+  threshold (round 2's "no keyed figure states it" served the withdrawn rule).
+- **Rewrites (D6, three fixes in `AiCamMemoService.editNarrative`, kept and checked).** (i) The row's
+  `sources.figureAttribution` is the rewritten text's (removed when nothing in it was checked), never the replaced
+  text's. (ii) A rewrite that passes leaves no `holdReasons` on the row (before, the import's holds stayed on a DRAFT
+  row); a rewrite that fails carries only ITS failures. (iii) The `AICAM_NARRATIVE_EDITED` event of a held section
+  lists `holdsBefore`, the holds the rewrite replaced. A release, by contrast, keeps its holds on the row (its text
+  failed). An edit of an already DRAFT section (released or never held) refreshes `figureAttribution` and
+  `promptSafety` and runs no hold, so a released row keeps the release's `holdReasons` beside the new text's
+  attribution. Suite §5 adds a rewrite of the misattributed section that fixes the figure and carries an exfiltration
+  line (held exactly `AI_SAFETY_FLAGGED`, `holdsBefore` naming `FIGURE_MISATTRIBUTED`), checks the misattributed
+  context lies in the REWRITTEN text, and checks `holdsBefore` on both failing rewrites of that section and on every
+  passing rewrite of §5, §6 and §6b. §8 states a SINGLE
+  structure on the guardrail deal before the copies: `DealStructureService.setStructure` applies no structure lock
+  (and the deal is priced, not accepted or routed, so it is not locked anyway), and §7's snapshot is taken before it.
+  `e2e_aicam_memo`, `e2e_memo_studio` and `e2e_renewal_pack` read no `holdReasons` of a rewritten section beyond
+  "still names FIGURE_NOT_IN_PACKAGE" on a failing one, which holds.
+- **Known limits.** A label printed AFTER its figure is not seen when a governed term stands before it: "DSCR of 4.57x
+  and 1.63x leverage" is held (a false hold a person releases); so is a projection, stress, peer or floor figure written
+  that way ("the DSCR of 1.45x against a 1.20x floor", "the DSCR of 1.45x, or 1.20x under stress"), another metric's
+  covenant with its label after it, and a plain-number package figure behind connectives. A prior-period figure behind
+  connectives is judged as the term's and held, the package keying only the latest period: "Interest coverage of 5.00x
+  is up from 1.65x last year" and "The DSCR is 4.57x, against 3.10x a year earlier" (the latter imported DRAFT on rounds
+  0–2). "vs." and a line break end the pairing (both end a sentence). The window (30): in "The DSCR improved over the
+  year from 4.57x to 5.00x." the second figure is beyond it, gets no verdict and imports DRAFT (the figure check passes
+  it: it is in the package). An edit of a DRAFT section (released, or never held) refreshes `figureAttribution` and
+  `promptSafety` and runs no hold (pre-existing; a follow-up: a person's figure is screened as a hold only on the
+  rewrite of a HELD section). The memo panel's released-section note reads "held before release (…)" (it read "held at
+  import", wrong for a rewrite that failed).
+- **An existing store keeps its record.** `NarrativeChecksSeeder` applies the seed only where no record is held. A store
+  seeded by round 0 or 1 (every store this round could read: data-trial, data-full, data-camdiag) keeps the five-metric
+  record without the "debt service cover" labels, so AI CAM's "Debt Service Cover Ratio" figures get no verdict there
+  until a maker-checker edit adds them. A store seeded by a round-2 build (none among the stores this round could read)
+  would hold slash terms ("net debt/EBITDA") that this round's validator refuses, so every import would be held
+  `FIGURE_ATTRIBUTION_UNCHECKED` ("fails its own rules") until a maker-checker edit replaces the record with the seed
+  (checked: the round-2 seed fails this round's `problems()` on its three slash terms, the round-3 seed passes both). `config/base-posture/in-force.d/u1-d.json` is unchanged (it
+  declares the record by type and key; its reason's "five multiple-style ratios" is true again).

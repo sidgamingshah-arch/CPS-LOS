@@ -1193,12 +1193,21 @@ public class AiCamMemoService {
             NarrativeAttributionCheck.Result attr = terms == null ? null
                     : NarrativeAttributionCheck.check(narrative, readTree(memo.getPackageJson()), terms);
             c.setPromptSafety(com.helix.common.llm.LlmSafety.block(safety, null));
+            // The attribution on the row describes the text it now holds (the person's), never the text replaced.
+            Map<String, Object> src = c.getSources() == null ? new LinkedHashMap<>() : new LinkedHashMap<>(c.getSources());
+            if (attr != null && attr.checked() > 0) src.put("figureAttribution", attr.asMap());
+            else src.remove("figureAttribution");
+            c.setSources(src);
+            String holdsBefore = c.getHoldReasons();
             if (HELD.equals(c.getStatus())) {
                 // a rewrite: the module's verdicts were about the model's text; CPS's own checks judge the person's
                 stillFailing = new ArrayList<>(NarrativeHolds.textHolds(fc, narrative));
                 stillFailing.addAll(NarrativeGuardrails.holds(safety, untrusted, attr, termsError[0], true));
                 if (stillFailing.isEmpty()) {
+                    // the holds were about the text this rewrite replaced: they leave the row and stay on the
+                    // AICAM_NARRATIVE_EDITED event (holdsBefore). A release, by contrast, keeps them: its text failed.
                     c.setStatus("DRAFT");
+                    c.setHoldReasons(null);
                 } else {
                     c.setHoldReasons(writeJson(stillFailing));
                 }
@@ -1233,7 +1242,11 @@ public class AiCamMemoService {
             d.put("moduleVersionNo", moduleVersion);
             d.put("statusBefore", statusBefore);
             d.put("statusAfter", c.getStatus());
-            if (HELD.equals(statusBefore)) d.put("rewriteStillFails", stillFailing.size());
+            if (HELD.equals(statusBefore)) {
+                d.put("rewriteStillFails", stillFailing.size());
+                d.put("holdsBefore", holdsBefore == null ? List.of()
+                        : readJson(holdsBefore, new TypeReference<List<Map<String, Object>>>() { }));
+            }
             audit.human(actor, "AICAM_NARRATIVE_EDITED", "ProposalCommentary", String.valueOf(id),
                     (HELD.equals(statusBefore) ? "Rewrote held" : "Edited") + " AI CAM narrative '"
                             + c.getModuleSectionName() + "' (v" + next + "): " + whyF, d);
