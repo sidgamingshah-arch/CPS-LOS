@@ -1,0 +1,43 @@
+{
+  "images": {},
+  "hosts": {
+    "ui": "",
+    "api": ""
+  },
+  "ingress": {
+    "className": "",
+    "tlsSecretName": "",
+    "annotations": {}
+  },
+  "network": {
+    "ingressController": {
+      "namespaceSelector": {},
+      "podSelector": {}
+    },
+    "ingressProxyCidrs": [],
+    "podCidrs": [],
+    "databaseCidrs": [],
+    "objectStoreCidrs": [],
+    "dns": {
+      "namespaceSelector": {
+        "kubernetes.io/metadata.name": "kube-system"
+      },
+      "podSelector": {
+        "k8s-app": "kube-dns"
+      }
+    }
+  },
+  "database": {
+    "host": ""
+  },
+  "objectStore": {
+    "endpoint": "",
+    "bucket": "",
+    "region": "",
+    "pathStyle": ""
+  },
+  "secrets": {},
+  "storage": {
+    "className": ""
+  }
+}
