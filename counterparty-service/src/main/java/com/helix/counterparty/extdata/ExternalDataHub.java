@@ -410,6 +410,25 @@ public class ExternalDataHub {
                 attempts.add(a.view());
                 continue;
             }
+            // ---- U3 lane e: a provider that names a wire mapping — re-checked on every read, so a release that drops
+            // a mapping refuses here — and the mapping's own identifiers (keys named, never values); nothing is sent
+            if (p.wireMapping() != null) {
+                String wireProblem = com.helix.common.ingest.wire.ExternalDataWires.problem(p.wireMapping(), domain.code());
+                if (wireProblem != null) {
+                    refuse(a, "NOT_APPROVED", "provider " + code + "'s " + wireProblem + "; nothing was sent");
+                    lastRefusalCode = "EXTERNAL_DATA_WIRE_MAPPING_UNKNOWN";
+                    attempts.add(a.view());
+                    continue;
+                }
+                List<String> needs = com.helix.common.ingest.wire.ExternalDataWires.find(p.wireMapping()).requiresOneOf();
+                if (needs.stream().noneMatch(k -> subject.get(k) != null)) {
+                    refuse(a, "SUBJECT_INCOMPLETE", "provider " + code + "'s wire mapping needs one of " + HumanText.list(needs)
+                            + ", and " + cp.getReference() + " states none");
+                    lastRefusalCode = "EXTERNAL_DATA_WIRE_SUBJECT_INCOMPLETE";
+                    attempts.add(a.view());
+                    continue;
+                }
+            }
             String endpoint = p.endpoint(domain);
             String urlHost = hostOf(endpoint);
             if (urlHost == null || p.host() == null || !urlHost.equals(p.host())) {
@@ -571,6 +590,7 @@ public class ExternalDataHub {
         GovernedConnectors.LandingConnector connector = land ? GovernedConnectors.forSpec(domain) : null;
         try {
             raw = json.readValue(ans.body(), MAP);
+            if (p.wireMapping() != null) raw = com.helix.common.ingest.wire.ExternalDataWires.translate(com.helix.common.ingest.wire.ExternalDataWires.find(p.wireMapping()), raw, new com.helix.common.ingest.wire.WireAnswerContext(requestId, code, domain.code()));
             if (connector != null) {
                 landing = connector.map(raw, Ingestion.Provenance.of(domain.source(), code,
                         String.valueOf(raw.get("providerReference")), p.contractVersion()));
@@ -705,7 +725,7 @@ public class ExternalDataHub {
                             "licenceReference", p.licenceReference(), "evidenceSha256", a.row.getResponseSha256(),
                             "callUid", a.row.getCallUid(), "landedIn", "ORIGINATION", "metered", true,
                             "subjectIdentifierType", a.row.getSubjectIdentifierType(),
-                            "subjectMasked", a.row.getSubjectMasked()));
+                            "subjectMasked", a.row.getSubjectMasked(), "wireMapping", a.row.getWireMapping()));
             out.put("outcome", "RETRIEVED");
             out.put("payload", raw);
             out.put("idempotencyKey", key);
@@ -765,6 +785,7 @@ public class ExternalDataHub {
         // F4: the subject this record was asked on when it was entered with the request — masked, never the clear value
         rec.setSubjectIdentifierType(a.row.getSubjectIdentifierType());
         rec.setSubjectMasked(a.row.getSubjectMasked());
+        rec.setWireMapping(a.row.getWireMapping());
         rec.setEvidenceSha256(a.row.getResponseSha256());
         rec.setEvidenceStoredDocId(a.row.getEvidenceStoredDocId());
         rec.setCallUid(a.row.getCallUid());
@@ -806,7 +827,7 @@ public class ExternalDataHub {
                         "evidenceStoredDocumentId", a.row.getEvidenceStoredDocId(), "recordId", saved.getId(),
                         "callUid", a.row.getCallUid(), "idempotencyKey", key, "warnings", warnings.size(),
                         "advisory", true, "subjectIdentifierType", a.row.getSubjectIdentifierType(),
-                        "subjectMasked", a.row.getSubjectMasked()));
+                        "subjectMasked", a.row.getSubjectMasked(), "wireMapping", a.row.getWireMapping()));
         out.put("outcome", "LANDED");
         out.put("ingestion", Ingestion.Result.accepted(domain.source(), key, "ExternalDataRecord/" + saved.getId(),
                 domain.label() + " landed", warnings));
@@ -872,6 +893,7 @@ public class ExternalDataHub {
             row.setProviderCode(code);
             row.setProviderHost(p == null ? null : p.host());
             row.setLicenceReference(p == null ? null : cut(p.licenceReference(), 200));
+            row.setWireMapping(p == null || p.wireMapping() == null ? null : cut(com.helix.common.ingest.wire.ExternalDataWires.stamp(p.wireMapping()), 80));
             row.setRequestedBy(who);
             row.setCallerService(caller);
             row.setStartedAt(Instant.now());
@@ -1049,6 +1071,7 @@ public class ExternalDataHub {
             m.put("subjectMasked", r.getSubjectMasked());
             m.put("subjectSource", "REQUEST");
         }
+        if (r.getWireMapping() != null) m.put("wireMapping", r.getWireMapping());
         m.put("evidenceSha256", r.getEvidenceSha256());
         m.put("evidenceStoredDocumentId", r.getEvidenceStoredDocId());
         m.put("evidenceService", "counterparty-service");
@@ -1099,6 +1122,7 @@ public class ExternalDataHub {
             m.put("subjectMasked", c.getSubjectMasked());
             m.put("subjectSource", "REQUEST");
         }
+        if (c.getWireMapping() != null) m.put("wireMapping", c.getWireMapping());
         m.put("callerService", c.getCallerService());
         m.put("message", c.getMessage());
         m.put("startedAt", c.getStartedAt() == null ? null : c.getStartedAt().toString());
@@ -1110,7 +1134,8 @@ public class ExternalDataHub {
         return ExternalData.Fields.compact("providerCode", p.code(), "providerName", p.name(),
                 "licenceReference", p.licenceReference(), "fetchedAt", Instant.now().toString(),
                 "evidenceSha256", a.row.getResponseSha256(), "evidenceStoredDocumentId", a.row.getEvidenceStoredDocId(),
-                "evidenceService", "counterparty-service", "callUid", a.row.getCallUid());
+                "evidenceService", "counterparty-service", "callUid", a.row.getCallUid(),
+                "wireMapping", a.row.getWireMapping());
     }
 
     // ============================================================================================ helpers
@@ -1254,6 +1279,18 @@ public class ExternalDataHub {
     }
 
     private byte[] requestBody(String requestId, Spec domain, ExternalDataRegistry.Provider p, Map<String, Object> subject) {
+        if (p.wireMapping() != null) {
+            // U3 lane e: the mapping builds the request from the identifiers it declares, and only those (the refusal
+            // above already re-checked the mapping against this release's catalogue)
+            com.helix.common.ingest.wire.WireMapping wire = com.helix.common.ingest.wire.ExternalDataWires.find(p.wireMapping());
+            if (wire == null || com.helix.common.ingest.wire.ExternalDataWires.problem(p.wireMapping(), domain.code()) != null) {
+                throw new ApiException(HttpStatus.INTERNAL_SERVER_ERROR, "provider " + p.code() + "'s wire mapping is not one this release ships; nothing was sent");
+            }
+            Map<String, Object> sent = new LinkedHashMap<>();
+            for (String k : wire.sends()) if (subject.get(k) != null) sent.put(k, subject.get(k));
+            return wire.request(new com.helix.common.ingest.wire.WireRequest(requestId, domain.code(), p.code(),
+                    p.licenceReference(), Instant.now(), sent));
+        }
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("contract", ExternalData.REQUEST_CONTRACT);
         body.put("requestId", requestId);
