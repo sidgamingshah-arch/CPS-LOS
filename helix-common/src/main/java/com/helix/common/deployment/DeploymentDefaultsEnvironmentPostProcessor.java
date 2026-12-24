@@ -13,13 +13,13 @@ import org.springframework.core.env.ConfigurableEnvironment;
 import org.springframework.core.env.EnumerablePropertySource;
 import org.springframework.core.env.MapPropertySource;
 import org.springframework.core.env.PropertySource;
+import org.springframework.core.env.SystemEnvironmentPropertySource;
 
 import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
-import java.util.stream.Collectors;
 
 /**
  * Adds the shipped {@code helix.deployment.*} values at the lowest precedence, validates every effective value and
@@ -72,24 +72,49 @@ public class DeploymentDefaultsEnvironmentPostProcessor implements EnvironmentPo
         DeploymentDefaults.bind(values);
     }
 
-    /** Refuses any helix.deployment.* name that is not one of the holder's keys, in any enumerable source. */
+    /**
+     * Refuses any helix.deployment.* name, in any enumerable source, that Spring would NOT bind to one of the holder's
+     * keys. A name counts as known only through Spring's own mapping: {@link ConfigurationPropertyName#adapt} equal to
+     * the key (dashes and case are ignored inside an element, never a moved separator), or, in the system environment
+     * only, the environment spelling ({@code HELIX_DEPLOYMENT_BASE_CURRENCY}, or with the dash dropped). So
+     * {@code helix.deployment.base.currency}, {@code helix.deployment-base-currency} and a {@code -D} written in the
+     * environment spelling are refused, never silently left on the shipped value.
+     */
     private static void refuseUnknown(ConfigurableEnvironment environment) {
-        Set<String> known = DeploymentDefaults.SHIPPED.keySet().stream()
-                .map(DeploymentDefaults::canonical).collect(Collectors.toSet());
         String knownText = String.join(", ", DeploymentDefaults.SHIPPED.keySet());
         for (PropertySource<?> source : environment.getPropertySources()) {
             if (SOURCE_NAME.equals(source.getName()) || !(source instanceof EnumerablePropertySource<?> e)) continue;
+            boolean systemEnvironment = source instanceof SystemEnvironmentPropertySource;
             Set<String> names = new TreeSet<>();
             for (String name : e.getPropertyNames()) names.add(name);
             for (String name : names) {
                 String dotted = name.toLowerCase(Locale.ROOT).replace('_', '.').replace('-', '.');
                 if (!dotted.startsWith(DeploymentDefaults.PREFIX)) continue;
-                if (known.contains(DeploymentDefaults.canonical(name))) continue;
+                if (binds(name, systemEnvironment)) continue;
                 throw new IllegalStateException("DEPLOYMENT_DEFAULT_UNKNOWN: " + name + " ("
                         + originText(source, name) + ") is not a deployment default; the known keys are " + knownText
-                        + ". Correct the name, or remove it: a misspelt key would otherwise boot on the shipped value");
+                        + " (environment spelling HELIX_DEPLOYMENT_<KEY>, e.g. HELIX_DEPLOYMENT_BASE_CURRENCY)."
+                        + " Correct the name, or remove it: a misspelt key would otherwise boot on the shipped value");
             }
         }
+    }
+
+    /** Whether Spring binds this raw property name to one of the holder's keys. */
+    static boolean binds(String name, boolean systemEnvironment) {
+        for (String key : DeploymentDefaults.SHIPPED.keySet()) {
+            ConfigurationPropertyName k = ConfigurationPropertyName.of(key);
+            if (ConfigurationPropertyName.isValid(name) && ConfigurationPropertyName.of(name).equals(k)) return true;
+            try {
+                if (ConfigurationPropertyName.adapt(name, '.').equals(k)) return true;
+            } catch (RuntimeException ignored) {
+                // not adaptable: not this key
+            }
+            if (systemEnvironment) {
+                String env = key.toUpperCase(Locale.ROOT).replace('.', '_');
+                if (name.equals(env.replace('-', '_')) || name.equals(env.replace("-", ""))) return true;
+            }
+        }
+        return false;
     }
 
     /** True when the effective value comes from a source other than the shipped defaults. */

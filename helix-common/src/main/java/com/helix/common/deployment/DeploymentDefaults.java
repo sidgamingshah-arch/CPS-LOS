@@ -5,7 +5,6 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
@@ -226,10 +225,5 @@ public final class DeploymentDefaults {
             this.key = key;
             this.why = why;
         }
-    }
-
-    /** Lower-cased, with every separator removed: the form two spellings of one name share. */
-    static String canonical(String name) {
-        return name.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]", "");
     }
 }

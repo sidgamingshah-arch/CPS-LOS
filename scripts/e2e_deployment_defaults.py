@@ -22,8 +22,10 @@ Sections:
   F. private stack - every service with AE-CBUAE / AED / BH=BHD / dd AE-CBUAE: the no-parameter reads answer
                      AE-CBUAE; a DOA-routed noting, a CRM pull (stub), the presentation currency, the dd rule on a
                      rated two-facility deal and on the RAROC case, and the copilot's two concentration reads (stub).
-  G. byte-identical- the shared stack's probe deal (rating, capital, pricing, status), its book reads and the FX view,
-                     before and after the private runs.
+  G. untouched     - the shared stack's probe deal (rating, capital, pricing, status, routing preview), its book reads
+                     and the FX view, before and after the private runs: no private run leaked into the shared stack.
+                     The unset deployment's byte-identity with the cut is proven by the full regression running
+                     unchanged (the brief's "Run unchanged" list), not by this section.
 
 Needs: the shared stack (scripts/run-all.sh) and every jar built (mvn -DskipTests clean package).
 """
@@ -46,8 +48,13 @@ import _ai_safety_harness as H  # noqa: E402  (wrapped, never edited)
 ROOT = H.ROOT
 GW = os.environ.get("HELIX_GATEWAY_URL", "http://localhost:8080")
 CONFIG = os.environ.get("HELIX_CONFIG_URL", "http://localhost:8081")
-LIMIT_JAR = os.path.join(ROOT, "limit-service", "target", "limit-service.jar")
-COPILOT_JAR = os.path.join(ROOT, "copilot-service", "target", "copilot-service.jar")
+# The jars a run boots. A mutation proof points this at a second checkout's build, so the shared stack's own jars are
+# never rebuilt under it; unset, the jars of this checkout.
+JAR_ROOT = os.environ.get("HELIX_DD_JAR_ROOT", ROOT)
+if JAR_ROOT != ROOT:
+    H.ROOT = JAR_ROOT   # the private stack's jars too
+LIMIT_JAR = os.path.join(JAR_ROOT, "limit-service", "target", "limit-service.jar")
+COPILOT_JAR = os.path.join(JAR_ROOT, "copilot-service", "target", "copilot-service.jar")
 SEEDED = {"INR", "AED", "USD", "EUR", "GBP", "SGD"}
 SFX = str(int(time.time()))[-6:]
 
@@ -156,7 +163,10 @@ def wait_fx_seeded(b, timeout=60):
 
 def refused(b, code, timeout=150):
     """(exited non-zero, the code is in the log) for a boot that must refuse."""
-    rc = b.wait_exit(timeout)
+    # A boot that comes up healthy was not refused: stop it at once rather than wait out the timeout
+    # (under a mutation proof every case boots, and waiting each one out would outlast run_suite's budget).
+    up = b.wait_up(timeout)
+    rc = None if up else b.wait_exit(10)
     if rc is None:
         b.stop()
     log = b.log()
@@ -382,6 +392,10 @@ def section_c():
          "DEPLOYMENT_DEFAULT_INVALID", "helix.deployment.currency-by-country"),
         ("misspelt HELIX_DEPLOYMENT_BASE_CURRANCY", LIMIT_JAR, {"HELIX_DEPLOYMENT_BASE_CURRANCY": "AED"}, [],
          "DEPLOYMENT_DEFAULT_UNKNOWN", "HELIX_DEPLOYMENT_BASE_CURRANCY"),
+        ("-D in the environment spelling (Spring never binds it)", LIMIT_JAR, {}, ["-DHELIX_DEPLOYMENT_BASE_CURRENCY=AED"],
+         "DEPLOYMENT_DEFAULT_UNKNOWN", "HELIX_DEPLOYMENT_BASE_CURRENCY"),
+        ("a moved separator helix.deployment.base.currency", LIMIT_JAR, {}, ["-Dhelix.deployment.base.currency=AED"],
+         "DEPLOYMENT_DEFAULT_UNKNOWN", "helix.deployment.base.currency"),
         ("copilot: base 'inr' (the rule is helix-common's)", COPILOT_JAR, {"HELIX_DEPLOYMENT_BASE_CURRENCY": "inr"}, [],
          "DEPLOYMENT_DEFAULT_INVALID", "helix.deployment.base-currency"),
     ]
@@ -389,12 +403,22 @@ def section_c():
     for label, jar, env, jvm, code, key in cases:
         d = tempfile.mkdtemp(prefix="helix-dd-invalid-")   # a fresh, empty store: only the post-processor can refuse
         boots.append((label, Bare(jar, d, env, jvm, label="invalid"), code, key, d))
+    # The positive control: a correctly spelt -D key binds (so the refusals above are not a refusal of every -D).
+    pd = tempfile.mkdtemp(prefix="helix-dd-valid-")
+    good = Bare(COPILOT_JAR, pd, {}, ["-Dhelix.deployment.jurisdiction=AE-CBUAE"], label="valid")
     for label, b, code, key, d in boots:
         nonzero, has_code, log = refused(b, code)
         check(f"{label}: refuses to boot (non-zero exit)", nonzero, log[-400:])
         check(f"{label}: names {code} and {key}", has_code and key in log, log[-600:])
         b.stop()
         shutil.rmtree(d, ignore_errors=True)
+    up = good.wait_up()
+    st, dd = call(good.base, "GET", "/api/platform/deployment-defaults", actor=None) if up else (0, None)
+    j = next((v for v in (dd or {}).get("values", []) if v["key"] == "helix.deployment.jurisdiction"), {})
+    check("control: -Dhelix.deployment.jurisdiction=AE-CBUAE boots and binds (AE-CBUAE, SET)",
+          up and j.get("value") == "AE-CBUAE" and j.get("source") == "SET", f"{up} {j} {good.log()[-300:]}")
+    good.stop()
+    shutil.rmtree(pd, ignore_errors=True)
 
 
 # ---------------------------------------------------------------- D. FX guard
@@ -723,7 +747,7 @@ def main():
     for name, fn in (("B", section_b), ("C", section_c), ("D", section_d), ("E", section_e), ("F", section_f)):
         if not only or name in only:
             fn()
-    print("\n== G. The shared stack is byte-identical after the private runs ==", flush=True)
+    print("\n== G. The private runs left the shared stack untouched (the unset deployment's byte-identity with the cut is the full regression) ==", flush=True)
     after = shared_snapshot(ref)
     for k in before:
         check(f"shared {k}: byte-identical", canon(before[k]) == canon(after[k]),
