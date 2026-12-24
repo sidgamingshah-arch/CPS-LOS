@@ -37,6 +37,19 @@ def _govern(cfg, mtype, key, payload, maker, checker):
     return a
 
 
+def govern(cfg, mtype, key, payload, maker="config.admin", checker="config.checker"):
+    """Submit and approve one master record, maker != checker."""
+    return _govern(cfg, mtype, key, payload, maker, checker)
+
+
+def consent_record_payload(cfg, key):
+    """The ACTIVE CONSENT_RECORD payload of `key` (for a withdrawal: a new version with `withdrawnAt`)."""
+    s, rec = H.call(cfg, "GET", f"/api/masters/CONSENT_RECORD/{key}")
+    if s != 200:
+        raise RuntimeError(f"read CONSENT_RECORD/{key}: {s} {rec}")
+    return rec.get("payload")
+
+
 def policy(cfg):
     """The ACTIVE AA_CONSENT_POLICY/DEFAULT payload (None when no record is held)."""
     s, rec = H.call(cfg, "GET", f"/api/masters/{POLICY_TYPE}/{POLICY_KEY}")
