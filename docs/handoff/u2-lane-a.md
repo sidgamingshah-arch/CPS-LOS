@@ -25,14 +25,29 @@ None. Item 8's workflow migration (`V1.400__u2a_work_item_pool_key.sql` + twin) 
 ## 4. Verification
 
 - **Build:** `mvn -DskipTests -Dmaven.compiler.release=21 clean package`: passed (every build, the final one included; release flag on the command line only).
-- **Suites on a freshly built stack** (fresh `HELIX_DATA_DIR`): `e2e_org_routing` <ROUTING>; `e2e_org_rollups` <ROLLUPS>.
-- **Full regression** (fresh `HELIX_DATA_DIR`, alone on the stack, after the final build): <REGRESSION>. Reference on integrated U1 code: 250 suites, 19,855 assertions, 0 failed. An earlier full run on the pre-review build was stopped (by an interruption of this session) after 189 suites, all green.
+- **Suites on a freshly built stack** (fresh `HELIX_DATA_DIR`): `e2e_org_routing` 74 passed, 0 failed; `e2e_org_rollups` 44 passed, 0 failed (both inside the full regression, and again on the restored stack after the mutation proofs, with `e2e_org_hierarchy` 149 / 0).
+- **Full regression** (fresh `HELIX_DATA_DIR`, alone on the stack, after the final build): **252 suites, 19,976 assertions passed, 0 failed**, overall PASS (`regression-reports/20261224T082255.{md,json}`, committed). `e2e_base_posture` 31 / 0; `e2e_channel_intake_safeguards` 83 / 0 first time. Reference on integrated U1 code: 250 suites, 19,855 assertions, 0 failed. An earlier full run on the pre-review build was stopped (by an interruption of this session) after 189 suites, all green.
 - **Static guards:** `check_migration_parity` OK; `check_http_client_timeouts` OK; `check_pinned_supply_chain` OK (14 files); `airgap_check` 22 checks, 0 failed; `gen_http_client_inventory --check` up to date (`common.org-units` row); `check_client_content` 0 hits; `check_masters_catalogue` OK. No commit message names a client.
 - **Frontend:** no file under `frontend/` changed. `npx tsc --noEmit -p .` 0; `npm run build` OK; every `*:selftest` 0 (case, work, nomenclature, workbench, lint, screens, session, export, i18n, rtl). No browser suite is due.
 - **The existing-datasets pin** was read from portfolio-service BUILT AT THE CUT (a worktree at `b87fa35f`, booted privately): its twelve listing entries hash `8037c8a3…5b74`, equal to the twelve on this branch.
 - **Mutation proofs** (each planted in a separate worktree, its jar swapped into the stack, the suite seen to fail naming the case, then reverted):
 
-<MUTATIONS>
+| # | Mutation | Caught by |
+|---|---|---|
+| m01 | decision `DealSelector.mismatch` ignores the org check | e2e_org_routing 67 / 7: the other-zone and no-branch deals take the scoped level |
+| m02 | decision placement built from the counterparty's home branch | e2e_org_routing 69 / 5: the no-branch deal reads PLACED, not NOT_STATED NO_BRANCH |
+| m03 | decision skips the placement read | e2e_org_routing 60 / 14: the zone deal stays CREDIT_OFFICER, no placement |
+| m04 | decision placement read fails soft (NOT_STATED instead of 502) | e2e_org_routing 70 / 4 on the private outage boot: the route and the norm preview are 200, a decision row is written. The shared-stack swap alone did not reach it (74 / 0), because the outage section boots its own decision-service from `target/`; the proof placed the mutant there and put the real jar back (sha256 checked) |
+| m05 | decision reads the placement for every pack | e2e_org_routing 67 / 7: the control previews carry an orgPlacement |
+| m06 | config `DoaMatrixValidator` does not check the unit is ACTIVE | e2e_org_routing 71 / 3: an unknown unit drafts |
+| m07 | config default `problems` accept org keys | e2e_org_routing 66 / 8: a stage `when` and a template variant naming orgUnits are accepted |
+| m08 | config `closedProblems` accept org keys | e2e_org_routing 70 / 4: same cases |
+| m09 | config `keys()` lists the org keys | e2e_org_routing 72 / 2: the unknown-key and scheme-in-variant refusals no longer read as at the cut |
+| m10 | decision facility amendment routes without the placement | e2e_org_routing 71 / 3: the amendment routes CREDIT_OFFICER, no scoped level on its evidence |
+| m11 | portfolio DECISIONS_BY_ORG does not join the application | e2e_org_rollups 43 / 1: the routed decision reads NOT_STATED |
+| m12 | portfolio changes a field of an existing dataset | e2e_org_rollups 43 / 1: the twelve listing entries differ from the cut's hash |
+
+All twelve caught. The stack was restored to the real jars after each, and the three org suites re-run green (above).
 
 - **Not run:** the automated lane's dry tier over a zone deal (an APPROVE_AND_DECLINE scheme REFERring `APPROVAL_AUTHORITY:`): the recipe needs an activated APPROVE_AND_DECLINE line with its preview ack and an earlier DECLINE_ONLY version, which did not fit; the dry tier reads the same `reads.dealFacts()` the hook places, and the "skip the placement read" mutation stands for it. The servicing amendment's `withOrg` is not exercised by a suite (§7). `e2e_postgres_profile` ran inside the full regression (its own private PostgreSQL cluster).
 
