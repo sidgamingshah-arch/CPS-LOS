@@ -281,6 +281,35 @@ public class OriginationClient {
         }
     }
 
+    /** U4 lane c: one guarantee cover of record, as origination's deal-of-record read states it. */
+    @com.fasterxml.jackson.annotation.JsonIgnoreProperties(ignoreUnknown = true)
+    public record GuaranteeCoverDto(Long id, Long facilityId, String facilityRef, String schemeCode,
+                                    Integer schemeVersion, java.math.BigDecimal amount, String currency) {
+    }
+
+    @com.fasterxml.jackson.annotation.JsonIgnoreProperties(ignoreUnknown = true)
+    public record GuaranteeCoversDto(String applicationReference, java.util.List<GuaranteeCoverDto> coversOfRecord,
+                                     java.util.List<java.util.Map<String, Object>> excluded) {
+    }
+
+    /**
+     * U4 lane c: the deal's guarantee covers of record, read STRICTLY and only when the LGD_MAP in force declares
+     * {@code guarantee_cover}: an outage is 502 and nothing is rated (a cover is never read as absent because
+     * origination could not answer).
+     */
+    public GuaranteeCoversDto guaranteeCovers(String applicationReference) {
+        try {
+            GuaranteeCoversDto out = client.get().uri("/api/applications/{ref}/guarantee-covers", applicationReference)
+                    .retrieve().body(GuaranteeCoversDto.class);
+            if (out == null) throw new IllegalStateException("an empty answer");
+            return out;
+        } catch (Exception e) {
+            throw new ApiException(org.springframework.http.HttpStatus.BAD_GATEWAY,
+                    "origination-service unavailable: the guarantee covers of " + applicationReference
+                            + " cannot be read (" + UpstreamErrors.reason(e) + "); nothing was rated");
+        }
+    }
+
     public CreditInputsDto creditInputsOrNull(String applicationReference) {
         try {
             return creditInputs(applicationReference);
