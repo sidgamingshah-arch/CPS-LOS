@@ -1,0 +1,1352 @@
+{
+  "label": "A reference measurement on this host, not a production capacity claim.",
+  "build": {
+    "commit": "f1456ead5e5bca967fe02e273118479a59707501",
+    "dirty": false
+  },
+  "at": "2026-12-24T19:21:37+00:00",
+  "host": {
+    "node": "vm",
+    "platform": "Linux-6.18.44-fc-v5705-x86_64-with-glibc2.39",
+    "cpus": 4,
+    "python": "3.13.18"
+  },
+  "jvm": "openjdk version \"21.0.13.1\" 2026-11-17",
+  "jvmFlags": [
+    "-Xms1g",
+    "-Xmx1g"
+  ],
+  "postgres": "16.16 (Ubuntu 16.16-0ubuntu0.24.04.1)",
+  "postgresDurability": {
+    "fsync": "on",
+    "synchronous_commit": "on",
+    "full_page_writes": "on"
+  },
+  "database": {
+    "service": "config-service",
+    "vendor": "POSTGRES",
+    "schema": "config",
+    "flywayLocations": "classpath:db/migration-postgres",
+    "poolMaximum": "10",
+    "concurrencyGuards": "DATABASE_ADVISORY_LOCKS",
+    "keyedLockNamespaces": [
+      "user-preference"
+    ],
+    "cacheInvalidation": {
+      "mode": "LISTEN_NOTIFY",
+      "listening": true,
+      "caches": [
+        "llm-config",
+        "notification-templates"
+      ],
+      "received": 0,
+      "applied": {
+        "llm-config": 1,
+        "notification-templates": 1
+      },
+      "reconnects": 0,
+      "lastResyncAt": "2026-12-24T19:16:34.151301049Z"
+    },
+    "migrationParity": {
+      "ok": true,
+      "postgresBaseline": "2.85",
+      "sqliteMigrations": 15,
+      "postgresMigrations": 10,
+      "problems": []
+    }
+  },
+  "services": [
+    "config",
+    "counterparty",
+    "origination",
+    "risk",
+    "decision",
+    "workflow",
+    "limit",
+    "portfolio",
+    "gateway",
+    "copilot"
+  ],
+  "gatewayLimits": "the shipped Theme L limits, unchanged (rate capacity 5000, refill 1000/s per principal and route); virtual users rotate over distinct principals",
+  "targets": {
+    "contract": "helix.perf.targets/1",
+    "note": "Theme S2. Response-time targets for scripts/perf_load_suite.py. The class bounds are reference response-time classes read from a bank RFP; which requirement maps to which endpoint is an open question for each bank, and the endpoint map below is a default. Percentiles are nearest-rank over every successful sample of the class at one load level.",
+    "classes": {
+      "INTERACTIVE_READ": {
+        "boundMs": 2000,
+        "label": "Interactive read"
+      },
+      "TRANSACTION_WRITE": {
+        "boundMs": 3000,
+        "label": "Transaction write"
+      },
+      "HEAVY_COMPUTE": {
+        "boundMs": 5000,
+        "label": "Heavy compute"
+      }
+    },
+    "percentiles": [
+      90,
+      95
+    ],
+    "degradation": {
+      "percentile": 95,
+      "maxPeakOverNominal": 2.0,
+      "floorMs": 50,
+      "note": "Theme S F7: per class, peak p95 / max(nominal p95, 50 ms) must stay within 2.0. The bound is a delivery-team default, an open question for the bank."
+    },
+    "load": {
+      "nominal": {
+        "concurrency": 4,
+        "durationSeconds": 60,
+        "warmupSeconds": 15
+      },
+      "peak": {
+        "concurrency": 12,
+        "durationSeconds": 60,
+        "warmupSeconds": 10
+      }
+    },
+    "endpoints": [
+      {
+        "key": "case-view",
+        "class": "INTERACTIVE_READ",
+        "method": "GET",
+        "path": "/decision/api/case/{ref}"
+      },
+      {
+        "key": "risk-summary",
+        "class": "INTERACTIVE_READ",
+        "method": "GET",
+        "path": "/risk/api/risk/{ref}"
+      },
+      {
+        "key": "application",
+        "class": "INTERACTIVE_READ",
+        "method": "GET",
+        "path": "/origination/api/applications/{ref}"
+      },
+      {
+        "key": "create-application",
+        "class": "TRANSACTION_WRITE",
+        "method": "POST",
+        "path": "/origination/api/applications"
+      },
+      {
+        "key": "add-facility",
+        "class": "TRANSACTION_WRITE",
+        "method": "POST",
+        "path": "/origination/api/applications/{ref}/facilities"
+      },
+      {
+        "key": "rate",
+        "class": "HEAVY_COMPUTE",
+        "method": "POST",
+        "path": "/risk/api/risk/{ref}/rate"
+      },
+      {
+        "key": "capital",
+        "class": "HEAVY_COMPUTE",
+        "method": "POST",
+        "path": "/risk/api/risk/{ref}/capital"
+      },
+      {
+        "key": "pricing",
+        "class": "HEAVY_COMPUTE",
+        "method": "POST",
+        "path": "/risk/api/risk/{ref}/pricing"
+      }
+    ],
+    "ai": {
+      "note": "U5 lane c. The AI lane of perf_load_suite.py --ai, opt-in: the private stack on the openai provider pointed at scripts/perf_llm_responder.py. The responder profile is SYNTHETIC (a stated ttft, tokens per second and completion length per capability), not a claim about any model or hardware. Each AI class gates Helix's OVERHEAD (latency minus the modelled call) at the top-level percentiles; the bounds are borrowed from the classic classes and are an open question for the bank.",
+      "responder": {
+        "ttftMs": 300,
+        "tokensPerSecond": 40,
+        "completionTokens": {
+          "default": 120,
+          "commentary": 200,
+          "translation": 40
+        },
+        "slots": 8,
+        "label": "perf-responder"
+      },
+      "llmTimeoutMs": 20000,
+      "classes": {
+        "AI_DRAFT": {
+          "overheadBoundMs": 3000,
+          "label": "AI draft (an advisory row and its audit per call)"
+        },
+        "AI_COPILOT": {
+          "overheadBoundMs": 5000,
+          "label": "AI copilot (a read fan-out per call)"
+        }
+      },
+      "load": {
+        "nominal": {
+          "concurrency": 2
+        },
+        "peak": {
+          "concurrency": 6
+        }
+      },
+      "services": [
+        "copilot"
+      ],
+      "endpoints": [
+        {
+          "key": "rag",
+          "class": "AI_DRAFT",
+          "method": "POST",
+          "path": "/risk/api/risk/{ref}/rag",
+          "capability": "rag-narrative",
+          "drafted": "llmDrafted",
+          "actor": "risk.analyst"
+        },
+        {
+          "key": "commentary",
+          "class": "AI_DRAFT",
+          "method": "POST",
+          "path": "/decision/api/commentary/applications/{ref}/draft",
+          "capability": "commentary",
+          "drafted": "llmDrafted",
+          "actor": "analyst.user",
+          "body": {
+            "section": "financial_commentary"
+          }
+        },
+        {
+          "key": "translate",
+          "class": "AI_DRAFT",
+          "method": "POST",
+          "path": "/origination/api/doc-intel/translate",
+          "capability": "translation",
+          "drafted": "llmDrafted",
+          "actor": "analyst.user",
+          "body": {
+            "text": "The borrower shall repay the facility on maturity.",
+            "targetLanguage": "fr"
+          }
+        },
+        {
+          "key": "copilot",
+          "class": "AI_COPILOT",
+          "method": "POST",
+          "path": "/copilot/api/copilot/ask",
+          "capability": "copilot",
+          "drafted": "llmDrafted",
+          "actor": "analyst.user",
+          "body": {
+            "question": "What's the rating and PD?",
+            "reference": "{ref}"
+          }
+        }
+      ]
+    }
+  },
+  "levels": {
+    "nominal": {
+      "concurrency": 4,
+      "durationSeconds": 60,
+      "warmupSeconds": 15,
+      "statuses": {
+        "200": 2869
+      },
+      "errors": [],
+      "connectionErrors": 0,
+      "endpoints": {
+        "case-view": {
+          "samples": 360,
+          "p50Ms": 152.0,
+          "p90Ms": 243.6,
+          "p95Ms": 271.1
+        },
+        "risk-summary": {
+          "samples": 358,
+          "p50Ms": 24.2,
+          "p90Ms": 48.1,
+          "p95Ms": 58.7
+        },
+        "application": {
+          "samples": 358,
+          "p50Ms": 14.7,
+          "p90Ms": 34.8,
+          "p95Ms": 43.3
+        },
+        "create-application": {
+          "samples": 360,
+          "p50Ms": 121.8,
+          "p90Ms": 192.2,
+          "p95Ms": 222.7
+        },
+        "add-facility": {
+          "samples": 358,
+          "p50Ms": 42.0,
+          "p90Ms": 77.3,
+          "p95Ms": 96.1
+        },
+        "rate": {
+          "samples": 358,
+          "p50Ms": 101.8,
+          "p90Ms": 171.1,
+          "p95Ms": 196.1
+        },
+        "capital": {
+          "samples": 358,
+          "p50Ms": 63.8,
+          "p90Ms": 109.5,
+          "p95Ms": 133.3
+        },
+        "pricing": {
+          "samples": 359,
+          "p50Ms": 92.2,
+          "p90Ms": 169.7,
+          "p95Ms": 197.9
+        }
+      },
+      "classes": {
+        "INTERACTIVE_READ": {
+          "samples": 1076,
+          "throughputPerSecond": 17.93,
+          "p50Ms": 28.9,
+          "p90Ms": 192.4,
+          "p95Ms": 231.3,
+          "maxMs": 358.4
+        },
+        "TRANSACTION_WRITE": {
+          "samples": 718,
+          "throughputPerSecond": 11.97,
+          "p50Ms": 73.9,
+          "p90Ms": 164.9,
+          "p95Ms": 193.4,
+          "maxMs": 334.6
+        },
+        "HEAVY_COMPUTE": {
+          "samples": 1075,
+          "throughputPerSecond": 17.92,
+          "p50Ms": 84.0,
+          "p90Ms": 159.3,
+          "p95Ms": 187.8,
+          "maxMs": 359.4
+        }
+      }
+    },
+    "peak": {
+      "concurrency": 12,
+      "durationSeconds": 60,
+      "warmupSeconds": 10,
+      "statuses": {
+        "200": 7090
+      },
+      "errors": [],
+      "connectionErrors": 0,
+      "endpoints": {
+        "case-view": {
+          "samples": 889,
+          "p50Ms": 180.8,
+          "p90Ms": 250.8,
+          "p95Ms": 278.2
+        },
+        "risk-summary": {
+          "samples": 887,
+          "p50Ms": 30.9,
+          "p90Ms": 53.5,
+          "p95Ms": 62.0
+        },
+        "application": {
+          "samples": 887,
+          "p50Ms": 18.7,
+          "p90Ms": 40.2,
+          "p95Ms": 51.3
+        },
+        "create-application": {
+          "samples": 884,
+          "p50Ms": 147.4,
+          "p90Ms": 214.9,
+          "p95Ms": 237.8
+        },
+        "add-facility": {
+          "samples": 885,
+          "p50Ms": 52.0,
+          "p90Ms": 83.0,
+          "p95Ms": 96.7
+        },
+        "rate": {
+          "samples": 887,
+          "p50Ms": 136.5,
+          "p90Ms": 196.1,
+          "p95Ms": 215.9
+        },
+        "capital": {
+          "samples": 886,
+          "p50Ms": 80.4,
+          "p90Ms": 123.7,
+          "p95Ms": 141.7
+        },
+        "pricing": {
+          "samples": 885,
+          "p50Ms": 130.0,
+          "p90Ms": 186.9,
+          "p95Ms": 205.8
+        }
+      },
+      "classes": {
+        "INTERACTIVE_READ": {
+          "samples": 2663,
+          "throughputPerSecond": 44.38,
+          "p50Ms": 36.1,
+          "p90Ms": 205.4,
+          "p95Ms": 232.6,
+          "maxMs": 375.7
+        },
+        "TRANSACTION_WRITE": {
+          "samples": 1769,
+          "throughputPerSecond": 29.48,
+          "p50Ms": 92.4,
+          "p90Ms": 187.8,
+          "p95Ms": 214.9,
+          "maxMs": 318.3
+        },
+        "HEAVY_COMPUTE": {
+          "samples": 2658,
+          "throughputPerSecond": 44.3,
+          "p50Ms": 117.9,
+          "p90Ms": 179.0,
+          "p95Ms": 199.2,
+          "maxMs": 375.7
+        }
+      }
+    }
+  },
+  "gates": [
+    {
+      "gate": "LATENCY",
+      "level": "nominal",
+      "class": "INTERACTIVE_READ",
+      "percentile": 90,
+      "valueMs": 192.41829599991433,
+      "boundMs": 2000,
+      "ok": true,
+      "detail": "p90 192 ms vs 2000 ms"
+    },
+    {
+      "gate": "LATENCY",
+      "level": "nominal",
+      "class": "INTERACTIVE_READ",
+      "percentile": 95,
+      "valueMs": 231.25545100015188,
+      "boundMs": 2000,
+      "ok": true,
+      "detail": "p95 231 ms vs 2000 ms"
+    },
+    {
+      "gate": "LATENCY",
+      "level": "nominal",
+      "class": "TRANSACTION_WRITE",
+      "percentile": 90,
+      "valueMs": 164.93200100012473,
+      "boundMs": 3000,
+      "ok": true,
+      "detail": "p90 165 ms vs 3000 ms"
+    },
+    {
+      "gate": "LATENCY",
+      "level": "nominal",
+      "class": "TRANSACTION_WRITE",
+      "percentile": 95,
+      "valueMs": 193.41993500006538,
+      "boundMs": 3000,
+      "ok": true,
+      "detail": "p95 193 ms vs 3000 ms"
+    },
+    {
+      "gate": "LATENCY",
+      "level": "nominal",
+      "class": "HEAVY_COMPUTE",
+      "percentile": 90,
+      "valueMs": 159.2990369999825,
+      "boundMs": 5000,
+      "ok": true,
+      "detail": "p90 159 ms vs 5000 ms"
+    },
+    {
+      "gate": "LATENCY",
+      "level": "nominal",
+      "class": "HEAVY_COMPUTE",
+      "percentile": 95,
+      "valueMs": 187.83286799998677,
+      "boundMs": 5000,
+      "ok": true,
+      "detail": "p95 188 ms vs 5000 ms"
+    },
+    {
+      "gate": "NO_5XX",
+      "level": "nominal",
+      "ok": true,
+      "detail": "0 5xx"
+    },
+    {
+      "gate": "NO_UNEXPECTED_STATUS",
+      "level": "nominal",
+      "ok": true,
+      "detail": "none"
+    },
+    {
+      "gate": "LATENCY",
+      "level": "peak",
+      "class": "INTERACTIVE_READ",
+      "percentile": 90,
+      "valueMs": 205.41562200014596,
+      "boundMs": 2000,
+      "ok": true,
+      "detail": "p90 205 ms vs 2000 ms"
+    },
+    {
+      "gate": "LATENCY",
+      "level": "peak",
+      "class": "INTERACTIVE_READ",
+      "percentile": 95,
+      "valueMs": 232.64626700006374,
+      "boundMs": 2000,
+      "ok": true,
+      "detail": "p95 233 ms vs 2000 ms"
+    },
+    {
+      "gate": "LATENCY",
+      "level": "peak",
+      "class": "TRANSACTION_WRITE",
+      "percentile": 90,
+      "valueMs": 187.76461499987818,
+      "boundMs": 3000,
+      "ok": true,
+      "detail": "p90 188 ms vs 3000 ms"
+    },
+    {
+      "gate": "LATENCY",
+      "level": "peak",
+      "class": "TRANSACTION_WRITE",
+      "percentile": 95,
+      "valueMs": 214.89840000003824,
+      "boundMs": 3000,
+      "ok": true,
+      "detail": "p95 215 ms vs 3000 ms"
+    },
+    {
+      "gate": "LATENCY",
+      "level": "peak",
+      "class": "HEAVY_COMPUTE",
+      "percentile": 90,
+      "valueMs": 178.9895939998587,
+      "boundMs": 5000,
+      "ok": true,
+      "detail": "p90 179 ms vs 5000 ms"
+    },
+    {
+      "gate": "LATENCY",
+      "level": "peak",
+      "class": "HEAVY_COMPUTE",
+      "percentile": 95,
+      "valueMs": 199.16534000003594,
+      "boundMs": 5000,
+      "ok": true,
+      "detail": "p95 199 ms vs 5000 ms"
+    },
+    {
+      "gate": "NO_5XX",
+      "level": "peak",
+      "ok": true,
+      "detail": "0 5xx"
+    },
+    {
+      "gate": "NO_UNEXPECTED_STATUS",
+      "level": "peak",
+      "ok": true,
+      "detail": "none"
+    },
+    {
+      "gate": "CORRECTNESS_UNDER_LOAD",
+      "level": "after",
+      "ok": true,
+      "detail": "the compute fixtures' figures re-read equal the pre-run snapshot"
+    },
+    {
+      "gate": "DEGRADATION",
+      "level": "peak/nominal",
+      "class": "INTERACTIVE_READ",
+      "percentile": 95,
+      "ratio": 1.006,
+      "bound": 2.0,
+      "ok": true,
+      "detail": "p95 233 ms / max(231, 50) ms = 1.01 vs 2.0"
+    },
+    {
+      "gate": "DEGRADATION",
+      "level": "peak/nominal",
+      "class": "TRANSACTION_WRITE",
+      "percentile": 95,
+      "ratio": 1.111,
+      "bound": 2.0,
+      "ok": true,
+      "detail": "p95 215 ms / max(193, 50) ms = 1.11 vs 2.0"
+    },
+    {
+      "gate": "DEGRADATION",
+      "level": "peak/nominal",
+      "class": "HEAVY_COMPUTE",
+      "percentile": 95,
+      "ratio": 1.06,
+      "bound": 2.0,
+      "ok": true,
+      "detail": "p95 199 ms / max(188, 50) ms = 1.06 vs 2.0"
+    },
+    {
+      "gate": "AI_LATENCY",
+      "level": "nominal",
+      "class": "AI_DRAFT",
+      "percentile": 90,
+      "valueMs": 238.38712300012048,
+      "boundMs": 3000,
+      "ok": true,
+      "detail": "overhead p90 238 ms vs 3000 ms"
+    },
+    {
+      "gate": "AI_LATENCY",
+      "level": "nominal",
+      "class": "AI_DRAFT",
+      "percentile": 95,
+      "valueMs": 304.5332319999943,
+      "boundMs": 3000,
+      "ok": true,
+      "detail": "overhead p95 305 ms vs 3000 ms"
+    },
+    {
+      "gate": "AI_LATENCY",
+      "level": "nominal",
+      "class": "AI_COPILOT",
+      "percentile": 90,
+      "valueMs": 292.795962000082,
+      "boundMs": 5000,
+      "ok": true,
+      "detail": "overhead p90 293 ms vs 5000 ms"
+    },
+    {
+      "gate": "AI_LATENCY",
+      "level": "nominal",
+      "class": "AI_COPILOT",
+      "percentile": 95,
+      "valueMs": 292.795962000082,
+      "boundMs": 5000,
+      "ok": true,
+      "detail": "overhead p95 293 ms vs 5000 ms"
+    },
+    {
+      "gate": "AI_MODEL_DRAFTED",
+      "level": "nominal",
+      "ok": true,
+      "detail": "every answer model-drafted; every endpoint sampled"
+    },
+    {
+      "gate": "AI_NO_5XX",
+      "level": "nominal",
+      "ok": true,
+      "detail": "0 5xx"
+    },
+    {
+      "gate": "AI_NO_UNEXPECTED_STATUS",
+      "level": "nominal",
+      "ok": true,
+      "detail": "none"
+    },
+    {
+      "gate": "AI_LATENCY",
+      "level": "peak",
+      "class": "AI_DRAFT",
+      "percentile": 90,
+      "valueMs": 231.72246600001927,
+      "boundMs": 3000,
+      "ok": true,
+      "detail": "overhead p90 232 ms vs 3000 ms"
+    },
+    {
+      "gate": "AI_LATENCY",
+      "level": "peak",
+      "class": "AI_DRAFT",
+      "percentile": 95,
+      "valueMs": 268.1984760001342,
+      "boundMs": 3000,
+      "ok": true,
+      "detail": "overhead p95 268 ms vs 3000 ms"
+    },
+    {
+      "gate": "AI_LATENCY",
+      "level": "peak",
+      "class": "AI_COPILOT",
+      "percentile": 90,
+      "valueMs": 384.7338039999613,
+      "boundMs": 5000,
+      "ok": true,
+      "detail": "overhead p90 385 ms vs 5000 ms"
+    },
+    {
+      "gate": "AI_LATENCY",
+      "level": "peak",
+      "class": "AI_COPILOT",
+      "percentile": 95,
+      "valueMs": 389.70996499979265,
+      "boundMs": 5000,
+      "ok": true,
+      "detail": "overhead p95 390 ms vs 5000 ms"
+    },
+    {
+      "gate": "AI_MODEL_DRAFTED",
+      "level": "peak",
+      "ok": true,
+      "detail": "every answer model-drafted; every endpoint sampled"
+    },
+    {
+      "gate": "AI_NO_5XX",
+      "level": "peak",
+      "ok": true,
+      "detail": "0 5xx"
+    },
+    {
+      "gate": "AI_NO_UNEXPECTED_STATUS",
+      "level": "peak",
+      "ok": true,
+      "detail": "none"
+    },
+    {
+      "gate": "AI_LEDGER",
+      "level": "after",
+      "capability": "commentary",
+      "ok": true,
+      "detail": "46 answered model calls in the window vs 39 samples"
+    },
+    {
+      "gate": "AI_LEDGER",
+      "level": "after",
+      "capability": "copilot",
+      "ok": true,
+      "detail": "40 answered model calls in the window vs 35 samples"
+    },
+    {
+      "gate": "AI_LEDGER",
+      "level": "after",
+      "capability": "rag-narrative",
+      "ok": true,
+      "detail": "40 answered model calls in the window vs 36 samples"
+    },
+    {
+      "gate": "AI_LEDGER",
+      "level": "after",
+      "capability": "translation",
+      "ok": true,
+      "detail": "42 answered model calls in the window vs 37 samples"
+    },
+    {
+      "gate": "AI_RESPONDER_HONEST",
+      "level": "after",
+      "ok": true,
+      "detail": "the responder served every sample at its modelled time"
+    },
+    {
+      "gate": "AI_FIGURES_UNCHANGED",
+      "level": "after",
+      "ok": true,
+      "detail": "the AI deals' figures of record are byte-identical"
+    }
+  ],
+  "degradationPeakOverNominal": {
+    "INTERACTIVE_READ p90": 1.07,
+    "INTERACTIVE_READ p95": 1.01,
+    "TRANSACTION_WRITE p90": 1.14,
+    "TRANSACTION_WRITE p95": 1.11,
+    "HEAVY_COMPUTE p90": 1.12,
+    "HEAVY_COMPUTE p95": 1.06
+  },
+  "correctness": {
+    "ok": true,
+    "fixtures": 12,
+    "moved": []
+  },
+  "ai": {
+    "mode": "responder",
+    "profile": {
+      "responder": {
+        "ttftMs": 300,
+        "tokensPerSecond": 40,
+        "completionTokens": {
+          "default": 120,
+          "commentary": 200,
+          "translation": 40
+        },
+        "slots": 8,
+        "label": "perf-responder"
+      },
+      "label": "SYNTHETIC: a stated latency profile of scripts/perf_llm_responder.py; not a model, not a measurement of any hardware"
+    },
+    "gates": [
+      {
+        "gate": "AI_LATENCY",
+        "level": "nominal",
+        "class": "AI_DRAFT",
+        "percentile": 90,
+        "valueMs": 238.38712300012048,
+        "boundMs": 3000,
+        "ok": true,
+        "detail": "overhead p90 238 ms vs 3000 ms"
+      },
+      {
+        "gate": "AI_LATENCY",
+        "level": "nominal",
+        "class": "AI_DRAFT",
+        "percentile": 95,
+        "valueMs": 304.5332319999943,
+        "boundMs": 3000,
+        "ok": true,
+        "detail": "overhead p95 305 ms vs 3000 ms"
+      },
+      {
+        "gate": "AI_LATENCY",
+        "level": "nominal",
+        "class": "AI_COPILOT",
+        "percentile": 90,
+        "valueMs": 292.795962000082,
+        "boundMs": 5000,
+        "ok": true,
+        "detail": "overhead p90 293 ms vs 5000 ms"
+      },
+      {
+        "gate": "AI_LATENCY",
+        "level": "nominal",
+        "class": "AI_COPILOT",
+        "percentile": 95,
+        "valueMs": 292.795962000082,
+        "boundMs": 5000,
+        "ok": true,
+        "detail": "overhead p95 293 ms vs 5000 ms"
+      },
+      {
+        "gate": "AI_MODEL_DRAFTED",
+        "level": "nominal",
+        "ok": true,
+        "detail": "every answer model-drafted; every endpoint sampled"
+      },
+      {
+        "gate": "AI_NO_5XX",
+        "level": "nominal",
+        "ok": true,
+        "detail": "0 5xx"
+      },
+      {
+        "gate": "AI_NO_UNEXPECTED_STATUS",
+        "level": "nominal",
+        "ok": true,
+        "detail": "none"
+      },
+      {
+        "gate": "AI_LATENCY",
+        "level": "peak",
+        "class": "AI_DRAFT",
+        "percentile": 90,
+        "valueMs": 231.72246600001927,
+        "boundMs": 3000,
+        "ok": true,
+        "detail": "overhead p90 232 ms vs 3000 ms"
+      },
+      {
+        "gate": "AI_LATENCY",
+        "level": "peak",
+        "class": "AI_DRAFT",
+        "percentile": 95,
+        "valueMs": 268.1984760001342,
+        "boundMs": 3000,
+        "ok": true,
+        "detail": "overhead p95 268 ms vs 3000 ms"
+      },
+      {
+        "gate": "AI_LATENCY",
+        "level": "peak",
+        "class": "AI_COPILOT",
+        "percentile": 90,
+        "valueMs": 384.7338039999613,
+        "boundMs": 5000,
+        "ok": true,
+        "detail": "overhead p90 385 ms vs 5000 ms"
+      },
+      {
+        "gate": "AI_LATENCY",
+        "level": "peak",
+        "class": "AI_COPILOT",
+        "percentile": 95,
+        "valueMs": 389.70996499979265,
+        "boundMs": 5000,
+        "ok": true,
+        "detail": "overhead p95 390 ms vs 5000 ms"
+      },
+      {
+        "gate": "AI_MODEL_DRAFTED",
+        "level": "peak",
+        "ok": true,
+        "detail": "every answer model-drafted; every endpoint sampled"
+      },
+      {
+        "gate": "AI_NO_5XX",
+        "level": "peak",
+        "ok": true,
+        "detail": "0 5xx"
+      },
+      {
+        "gate": "AI_NO_UNEXPECTED_STATUS",
+        "level": "peak",
+        "ok": true,
+        "detail": "none"
+      },
+      {
+        "gate": "AI_LEDGER",
+        "level": "after",
+        "capability": "commentary",
+        "ok": true,
+        "detail": "46 answered model calls in the window vs 39 samples"
+      },
+      {
+        "gate": "AI_LEDGER",
+        "level": "after",
+        "capability": "copilot",
+        "ok": true,
+        "detail": "40 answered model calls in the window vs 35 samples"
+      },
+      {
+        "gate": "AI_LEDGER",
+        "level": "after",
+        "capability": "rag-narrative",
+        "ok": true,
+        "detail": "40 answered model calls in the window vs 36 samples"
+      },
+      {
+        "gate": "AI_LEDGER",
+        "level": "after",
+        "capability": "translation",
+        "ok": true,
+        "detail": "42 answered model calls in the window vs 37 samples"
+      },
+      {
+        "gate": "AI_RESPONDER_HONEST",
+        "level": "after",
+        "ok": true,
+        "detail": "the responder served every sample at its modelled time"
+      },
+      {
+        "gate": "AI_FIGURES_UNCHANGED",
+        "level": "after",
+        "ok": true,
+        "detail": "the AI deals' figures of record are byte-identical"
+      }
+    ],
+    "levels": {
+      "nominal": {
+        "concurrency": 2,
+        "statuses": {
+          "200": 34
+        },
+        "connectionErrors": 0,
+        "errors": [],
+        "classes": {
+          "AI_DRAFT": {
+            "samples": 26,
+            "fallbacks": 0,
+            "latencyMs": {
+              "p50": 3397.8,
+              "p90": 5538.4,
+              "p95": 5604.5
+            },
+            "overheadMs": {
+              "p50": 105.9,
+              "p90": 238.4,
+              "p95": 304.5
+            },
+            "overheadBoundMs": 3000
+          },
+          "AI_COPILOT": {
+            "samples": 8,
+            "fallbacks": 0,
+            "latencyMs": {
+              "p50": 3531.1,
+              "p90": 3592.8,
+              "p95": 3592.8
+            },
+            "overheadMs": {
+              "p50": 231.1,
+              "p90": 292.8,
+              "p95": 292.8
+            },
+            "overheadBoundMs": 5000
+          }
+        },
+        "endpoints": {
+          "rag": {
+            "capability": "rag-narrative",
+            "samples": 8,
+            "fallbacks": 0,
+            "latencyMs": {
+              "p50": 3380.4,
+              "p90": 3434.1,
+              "p95": 3434.1
+            },
+            "overheadMs": {
+              "p50": 80.4,
+              "p90": 134.1,
+              "p95": 134.1
+            },
+            "modelledMs": 3300.0
+          },
+          "commentary": {
+            "capability": "commentary",
+            "samples": 10,
+            "fallbacks": 0,
+            "latencyMs": {
+              "p50": 5493.2,
+              "p90": 5604.5,
+              "p95": 5611.5
+            },
+            "overheadMs": {
+              "p50": 193.2,
+              "p90": 304.5,
+              "p95": 311.5
+            },
+            "modelledMs": 5300.0
+          },
+          "translate": {
+            "capability": "translation",
+            "samples": 8,
+            "fallbacks": 0,
+            "latencyMs": {
+              "p50": 1381.0,
+              "p90": 1429.6,
+              "p95": 1429.6
+            },
+            "overheadMs": {
+              "p50": 81.0,
+              "p90": 129.6,
+              "p95": 129.6
+            },
+            "modelledMs": 1300.0
+          },
+          "copilot": {
+            "capability": "copilot",
+            "samples": 8,
+            "fallbacks": 0,
+            "latencyMs": {
+              "p50": 3531.1,
+              "p90": 3592.8,
+              "p95": 3592.8
+            },
+            "overheadMs": {
+              "p50": 231.1,
+              "p90": 292.8,
+              "p95": 292.8
+            },
+            "modelledMs": 3300.0
+          }
+        }
+      },
+      "peak": {
+        "concurrency": 6,
+        "statuses": {
+          "200": 113
+        },
+        "connectionErrors": 0,
+        "errors": [],
+        "classes": {
+          "AI_DRAFT": {
+            "samples": 86,
+            "fallbacks": 0,
+            "latencyMs": {
+              "p50": 3400.3,
+              "p90": 5531.7,
+              "p95": 5568.2
+            },
+            "overheadMs": {
+              "p50": 101.8,
+              "p90": 231.7,
+              "p95": 268.2
+            },
+            "overheadBoundMs": 3000
+          },
+          "AI_COPILOT": {
+            "samples": 27,
+            "fallbacks": 0,
+            "latencyMs": {
+              "p50": 3558.9,
+              "p90": 3684.7,
+              "p95": 3689.7
+            },
+            "overheadMs": {
+              "p50": 258.9,
+              "p90": 384.7,
+              "p95": 389.7
+            },
+            "overheadBoundMs": 5000
+          }
+        },
+        "endpoints": {
+          "rag": {
+            "capability": "rag-narrative",
+            "samples": 28,
+            "fallbacks": 0,
+            "latencyMs": {
+              "p50": 3400.3,
+              "p90": 3441.2,
+              "p95": 3442.8
+            },
+            "overheadMs": {
+              "p50": 100.3,
+              "p90": 141.2,
+              "p95": 142.8
+            },
+            "modelledMs": 3300.0
+          },
+          "commentary": {
+            "capability": "commentary",
+            "samples": 29,
+            "fallbacks": 0,
+            "latencyMs": {
+              "p50": 5501.5,
+              "p90": 5581.9,
+              "p95": 5611.2
+            },
+            "overheadMs": {
+              "p50": 201.5,
+              "p90": 281.9,
+              "p95": 311.2
+            },
+            "modelledMs": 5300.0
+          },
+          "translate": {
+            "capability": "translation",
+            "samples": 29,
+            "fallbacks": 0,
+            "latencyMs": {
+              "p50": 1370.5,
+              "p90": 1417.9,
+              "p95": 1418.9
+            },
+            "overheadMs": {
+              "p50": 70.5,
+              "p90": 117.9,
+              "p95": 118.9
+            },
+            "modelledMs": 1300.0
+          },
+          "copilot": {
+            "capability": "copilot",
+            "samples": 27,
+            "fallbacks": 0,
+            "latencyMs": {
+              "p50": 3558.9,
+              "p90": 3684.7,
+              "p95": 3689.7
+            },
+            "overheadMs": {
+              "p50": 258.9,
+              "p90": 384.7,
+              "p95": 389.7
+            },
+            "modelledMs": 3300.0
+          }
+        }
+      }
+    },
+    "peakOverNominal": {
+      "AI_DRAFT p95": 0.99,
+      "AI_COPILOT p95": 1.03
+    },
+    "ledger": {
+      "rag-narrative": {
+        "readable": true,
+        "service": "risk",
+        "rows": 40,
+        "answered": 40,
+        "modelCalls": 40,
+        "outcomes": {
+          "ANSWERED": 40
+        },
+        "latencyMs": {
+          "p50": 3324,
+          "p90": 3339,
+          "p95": 3354
+        },
+        "promptTokens": {
+          "p50": 638,
+          "p95": 638,
+          "sum": 25520
+        },
+        "completionTokens": {
+          "p50": 132,
+          "p95": 132,
+          "sum": 5280
+        },
+        "modelLabels": [
+          "perf-responder"
+        ]
+      },
+      "commentary": {
+        "readable": true,
+        "service": "decision",
+        "rows": 46,
+        "answered": 46,
+        "modelCalls": 46,
+        "outcomes": {
+          "ANSWERED": 46
+        },
+        "latencyMs": {
+          "p50": 5328,
+          "p90": 5348,
+          "p95": 5353
+        },
+        "promptTokens": {
+          "p50": 681,
+          "p95": 681,
+          "sum": 31326
+        },
+        "completionTokens": {
+          "p50": 212,
+          "p95": 212,
+          "sum": 9752
+        },
+        "modelLabels": [
+          "perf-responder"
+        ]
+      },
+      "translation": {
+        "readable": true,
+        "service": "origination",
+        "rows": 42,
+        "answered": 42,
+        "modelCalls": 42,
+        "outcomes": {
+          "ANSWERED": 42
+        },
+        "latencyMs": {
+          "p50": 1325,
+          "p90": 1349,
+          "p95": 1381
+        },
+        "promptTokens": {
+          "p50": 455,
+          "p95": 455,
+          "sum": 19110
+        },
+        "completionTokens": {
+          "p50": 52,
+          "p95": 52,
+          "sum": 2184
+        },
+        "modelLabels": [
+          "perf-responder"
+        ]
+      },
+      "copilot": {
+        "readable": true,
+        "service": "copilot",
+        "rows": 40,
+        "answered": 40,
+        "modelCalls": 40,
+        "outcomes": {
+          "ANSWERED": 40
+        },
+        "latencyMs": {
+          "p50": 3341,
+          "p90": 3368,
+          "p95": 3377
+        },
+        "promptTokens": {
+          "p50": 497,
+          "p95": 497,
+          "sum": 19880
+        },
+        "completionTokens": {
+          "p50": 132,
+          "p95": 132,
+          "sum": 5280
+        },
+        "modelLabels": [
+          "perf-responder"
+        ]
+      }
+    },
+    "responder": {
+      "label": "a SYNTHETIC latency profile of the load-suite responder: not a model, not a measurement of any model or hardware",
+      "tokens": "token counts are an estimate (prompt characters / 4, completion words), not a tokenizer's count",
+      "calls": 168,
+      "capabilities": {
+        "commentary": {
+          "calls": 46,
+          "heldMs": {
+            "p50": 5302.8,
+            "p90": 5308.9,
+            "p95": 5311.5
+          },
+          "heldMinMs": 5300.3,
+          "promptChars": {
+            "p50": 2723,
+            "p95": 2723
+          },
+          "completionTokensEstimate": 9752
+        },
+        "copilot": {
+          "calls": 40,
+          "heldMs": {
+            "p50": 3302.6,
+            "p90": 3315.0,
+            "p95": 3317.8
+          },
+          "heldMinMs": 3300.2,
+          "promptChars": {
+            "p50": 1988,
+            "p95": 1988
+          },
+          "completionTokensEstimate": 5280
+        },
+        "rag-narrative": {
+          "calls": 40,
+          "heldMs": {
+            "p50": 3303.1,
+            "p90": 3311.6,
+            "p95": 3314.0
+          },
+          "heldMinMs": 3300.2,
+          "promptChars": {
+            "p50": 2550,
+            "p95": 2550
+          },
+          "completionTokensEstimate": 5280
+        },
+        "translation": {
+          "calls": 42,
+          "heldMs": {
+            "p50": 1302.4,
+            "p90": 1307.5,
+            "p95": 1308.9
+          },
+          "heldMinMs": 1300.2,
+          "promptChars": {
+            "p50": 1819,
+            "p95": 1819
+          },
+          "completionTokensEstimate": 2184
+        }
+      },
+      "refusals": {}
+    },
+    "figures": {
+      "ok": true,
+      "moved": [],
+      "countryLimitsMoved": false,
+      "detail": "the AI deals' figures of record are byte-identical",
+      "deals": 6,
+      "notChecked": "the AI deals are rated but never routed, booked or provisioned, so routing, exposure and ECL do not exist for them"
+    },
+    "tokens": "estimates from the responder (prompt characters / 4, completion words)"
+  },
+  "passed": true
+}
