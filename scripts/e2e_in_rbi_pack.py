@@ -379,7 +379,7 @@ def static_checks(review, manifest, manifest_path=MANIFEST, chk=check):
             r = st.get("rationale") or ""
             if "pack-review.json" not in r or not all(e["id"] in r for e in ch.get(st.get("type"), [])):
                 mbad.append(f"{st.get('id')}: rationale does not name pack-review.json and its entry ids")
-        types = [st.get("type") for st in steps]
+        types = [str(st.get("type")) for st in steps]
         if sorted(types) != sorted(ch) or len(types) != len(set(types)):
             mbad.append(f"one step per changed type: {types} vs {sorted(ch)}")
         if "heldFor" in json.dumps(manifest):
