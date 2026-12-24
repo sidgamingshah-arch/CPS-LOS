@@ -1225,6 +1225,31 @@ def case_c_to_l(stack, provider, proxy, fx, stack_a_results, stack_a_syn):
           any(n.get("documentId") == qid for n in b.get("notSearched") or [])
           and all(p.get("documentId") != qid for p in b.get("passages") or [])
           and (hybrid_of(b) or {}).get("status") == "APPLIED", (b.get("notSearched"), hybrid_of(b)))
+    case_e_tie(stack, provider, fx, pol)
+
+
+TIE_DOCS = (("synthetic_tie_terms.txt", "SYNTHETIC tie terms (illustrative).\n\nThe interest rate on the term loan is 9.5 percent.\n"),
+            ("synthetic_tie_note_1.txt", "SYNTHETIC tie note (illustrative).\n\nThe coupon on the advance resets quarterly.\n"),
+            ("synthetic_tie_note_2.txt", "SYNTHETIC tie note (illustrative).\n\nThe coupon on the advance resets quarterly.\n"))
+
+
+def case_e_tie(stack, provider, fx, pol):
+    """E (tie-breaks): a separate deal whose two documents hold the SAME block, so two dense candidates tie on
+    similarity and the id tie-break decides their dense ranks (and so their fused order). It runs last, on its own
+    deal, so it moves nothing the other cases compare."""
+    print("\n-- E (tie-breaks). two identical blocks on a separate deal --")
+    cp = make_cp("Epsilon", "rm.hra")
+    ref = K.make_deal(cp, rm="rm.hra")
+    fxe = dict(fx, dealRef=ref)
+    for name, text in TIE_DOCS:
+        K.must(*H.upload(stack.url("origination"), ref, name, text.encode(), content_type="text/plain",
+                         declared="OTHER"), f"upload {name}")
+    c = Corpus(stack, fxe, "DEAL_DOCUMENTS")
+    tw = twin(c, Q_DEAL, pol)
+    sims = [tw["sim"][i] for i in tw["dense"]] if tw else []
+    check("E tie non-vacuity: two dense candidates tie exactly on similarity", len(sims) != len(set(sims)), sims)
+    _, body, _ = record_answer(stack, provider, fxe, "DEAL_DOCUMENTS", Q_DEAL, "cited")
+    check_ranked("E DEAL_DOCUMENTS [similarity tie]", c, body, tw, pol)
 
 
 # e2e_rationale_precedent's rule (that suite runs at import, so its words are repeated here, verbatim).
