@@ -1,0 +1,292 @@
+/**
+ * U3a — the bank's own application page (#/portal/apply), the first-party channel PORTAL.
+ *
+ * Rendered by App's external PortalApplicationShell: no sign-in, sidebar, top bar or internal identity. Every call is
+ * anonymous (portalApplication.*: no Authorization, no X-Actor). The applicant's TRACKING CODE is the only credential:
+ * 32 random bytes drawn here with crypto.getRandomValues at the first send, base64url (43 characters), kept in
+ * component state only with the frozen body it was sent with, and sent ONLY in request bodies — never in the URL, the
+ * hash, localStorage or sessionStorage. A retry resends the same code and body (the server's idempotent replay);
+ * editing the form after a refusal starts a new code. The receipt shows the code ONCE, with a copy button.
+ *
+ * The page shows statuses only (the server's applicant view); a refusal is its own sentence. A closed page shows the
+ * refusal and no form. The server's caps stand; the page checks them first so an oversize file is never sent.
+ */
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  portalApplication, type PortalApplicationForm, type PortalApplicationView, type PortalCaptcha,
+} from "../api";
+import {
+  Button, Card, Field, MultiFileInput, PageHeader, RefusalNotice, Select, StatusChip, Tabs, humanizeKey, useAction,
+} from "../ui";
+import { term } from "../nomenclature";
+
+type Mode = "apply" | "check";
+
+/** A fresh 256-bit tracking code, base64url without padding (43 characters). */
+export function drawTrackingCode(): string {
+  const b = new Uint8Array(32);
+  crypto.getRandomValues(b);
+  let s = "";
+  for (const x of b) s += String.fromCharCode(x);
+  return btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+function fileToBase64(f: File): Promise<string> {
+  return f.arrayBuffer().then((buf) => {
+    const bytes = new Uint8Array(buf);
+    let s = "";
+    for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+    return btoa(s);
+  });
+}
+
+const EMPTY = {
+  legalName: "", legalForm: "", registrationNo: "", pan: "", gstin: "", lei: "", cin: "", jurisdiction: "",
+  segment: "", sector: "", country: "",
+  facilityType: "", requestedAmount: "", currency: "", tenorMonths: "", purpose: "", collateralType: "",
+  collateralValue: "", secured: false,
+};
+type Draft = typeof EMPTY;
+
+export default function PortalApplication() {
+  const [mode, setMode] = useState<Mode>("apply");
+  const [form, setForm] = useState<PortalApplicationForm | null>(null);
+  const [closed, setClosed] = useState<string | null>(null);
+  useEffect(() => {
+    portalApplication.form().then(setForm).catch((e: any) =>
+      setClosed(String(e?.message || "Applications through this page are not open")));
+  }, []);
+  return (
+    <div className="stack" data-portal-application>
+      <PageHeader lanes={[]} title="Apply for business credit"
+        purpose="Send your company's application and its documents to the bank, then check its progress with your tracking code." />
+      <Tabs tabs={[{ key: "apply", label: "Apply" }, { key: "check", label: "Check an application" }]}
+        active={mode} onChange={(k) => setMode(k as Mode)} />
+      {mode === "apply" && (closed
+        ? <Card><RefusalNotice message={closed} /></Card>
+        : form ? <ApplyForm form={form} /> : <Card><p className="muted">Opening the application form…</p></Card>)}
+      {mode === "check" && <CheckApplication />}
+    </div>
+  );
+}
+
+function ApplyForm({ form }: { form: PortalApplicationForm }) {
+  const { run, busy, refusal, clearRefusal } = useAction();
+  const [d, setD] = useState<Draft>(EMPTY);
+  const [files, setFiles] = useState<File[]>([]);
+  const [types, setTypes] = useState<Record<string, string>>({});
+  const [fileError, setFileError] = useState<string | null>(null);
+  const [captcha, setCaptcha] = useState<PortalCaptcha | null>(null);
+  const [answer, setAnswer] = useState("");
+  const [receipt, setReceipt] = useState<{ code: string; view: PortalApplicationView } | null>(null);
+  // The code and the frozen body it was first sent with: a retry resends both; an edit drops them.
+  const pending = useRef<{ code: string; body: Record<string, unknown> } | null>(null);
+
+  const edit = (k: keyof Draft, v: string | boolean) => {
+    pending.current = null; setCaptcha(null); setAnswer(""); clearRefusal();
+    setD((x) => ({ ...x, [k]: v }));
+  };
+  const pickFiles = (fs: File[]) => {
+    pending.current = null; setCaptcha(null); setAnswer(""); clearRefusal();
+    if (fs.length > form.maxDocuments) {
+      setFileError(`At most ${form.maxDocuments} documents can be sent with one application.`);
+      return;
+    }
+    const big = fs.find((f) => f.size > form.maxDocumentBytes);
+    if (big) {
+      setFileError(`${big.name} is larger than ${Math.floor(form.maxDocumentBytes / 1024)} KB, the most this page takes.`);
+      return;
+    }
+    setFileError(null);
+    setFiles(fs);
+  };
+
+  const ask = useCallback(async (code: string) => {
+    setAnswer("");
+    setCaptcha(await portalApplication.captcha(code));
+  }, []);
+
+  const buildBody = async (code: string) => {
+    const txt = (s: string) => (s.trim() ? s.trim() : undefined);
+    const num = (s: string) => (s.trim() ? Number(s) : undefined);
+    const docs = [];
+    for (const f of files) {
+      docs.push({ fileName: f.name, declaredType: types[f.name] || "", contentType: f.type || "application/octet-stream",
+        contentBase64: await fileToBase64(f) });
+    }
+    return {
+      token: code,
+      customer: {
+        legalName: txt(d.legalName), legalForm: txt(d.legalForm), registrationNo: txt(d.registrationNo), pan: txt(d.pan),
+        gstin: txt(d.gstin), lei: txt(d.lei), cin: txt(d.cin), jurisdiction: txt(d.jurisdiction), segment: txt(d.segment),
+        sector: txt(d.sector), country: txt(d.country),
+      },
+      application: {
+        facilityType: txt(d.facilityType), requestedAmount: num(d.requestedAmount), currency: txt(d.currency),
+        tenorMonths: num(d.tenorMonths), purpose: txt(d.purpose), collateralType: txt(d.collateralType),
+        collateralValue: num(d.collateralValue), secured: d.secured,
+      },
+      documents: docs,
+    };
+  };
+
+  /** First click: draw the code and ask the check question. Second: send with the answer. */
+  const send = () => run(async () => {
+    if (!pending.current) {
+      const code = drawTrackingCode();
+      pending.current = { code, body: await buildBody(code) };
+    }
+    if (!captcha?.challengeId) {
+      await ask(pending.current.code);
+      return null;
+    }
+    const { code, body } = pending.current;
+    try {
+      const view = await portalApplication.submit(body, `${captcha.challengeId}:${answer.trim()}`);
+      setReceipt({ code, view });
+      pending.current = null;
+      return view;
+    } finally {
+      setCaptcha(null);   // the answer is spent either way
+      setAnswer("");
+    }
+  });
+
+  if (receipt) return <Receipt code={receipt.code} view={receipt.view} />;
+  const listOrText = (k: keyof Draft, label: string, options: string[]) => (
+    <Field label={label}>
+      {options.length > 0
+        ? <Select value={String(d[k])} onChange={(v) => edit(k, v)} placeholder="Choose…" ariaLabel={term(label)}
+            options={options.map((o) => ({ code: o, label: humanizeKey(o) }))} />
+        : <input value={String(d[k])} onChange={(e) => edit(k, e.target.value)} />}
+    </Field>
+  );
+  const input = (k: keyof Draft, label: string, kind: "text" | "number" = "text") => (
+    <Field label={label}>
+      <input type={kind} value={String(d[k])} onChange={(e) => edit(k, e.target.value)} />
+    </Field>
+  );
+  return (
+    <>
+      <Card title={term("Your company")}>
+        <div className="grid-2">
+          {input("legalName", "Legal name")}
+          {input("legalForm", "Legal form")}
+          {input("registrationNo", "Registration number")}
+          {input("pan", "PAN")}
+          {input("gstin", "GSTIN")}
+          {input("cin", "CIN")}
+          {input("lei", "LEI")}
+          {listOrText("jurisdiction", "Jurisdiction", form.jurisdictions)}
+          {listOrText("segment", "Segment", form.segments)}
+          {input("sector", "Sector")}
+          {input("country", "Country")}
+        </div>
+      </Card>
+      <Card title={term("The credit you are asking for")}>
+        <div className="grid-2">
+          {form.facilityTypeEntry === "NONE_TAKEN"
+            ? <Field label="Facility type"><p className="muted">{form.facilityTypeNote ?? "No facility type can be taken through this page"}</p></Field>
+            : listOrText("facilityType", "Facility type", form.facilityTypes)}
+          {input("requestedAmount", "Requested amount", "number")}
+          {input("currency", "Currency")}
+          {input("tenorMonths", "Tenor (months)", "number")}
+          {input("purpose", "Purpose")}
+          {input("collateralType", "Collateral type")}
+          {input("collateralValue", "Collateral value", "number")}
+          <Field label="Secured">
+            <input type="checkbox" checked={d.secured} onChange={(e) => edit("secured", e.target.checked)} />
+          </Field>
+        </div>
+      </Card>
+      <Card title={term("Documents")}
+        sub={`Required: ${form.requiredDocuments.map(humanizeKey).join(", ")}. At most ${form.maxDocuments} files.`}>
+        <MultiFileInput files={files} onChange={pickFiles} ariaLabel="Documents" />
+        {fileError && <RefusalNotice message={fileError} />}
+        {files.map((f) => (
+          <Field key={f.name} label={`Document type of ${f.name}`}>
+            <Select value={types[f.name] ?? ""} placeholder="Choose…" autoSingle={false}
+              ariaLabel={`Document type of ${f.name}`}
+              options={form.requiredDocuments.map((t) => ({ code: t, label: humanizeKey(t) }))}
+              onChange={(v) => { pending.current = null; setCaptcha(null); setTypes((t) => ({ ...t, [f.name]: v })); }} />
+          </Field>
+        ))}
+      </Card>
+      <Card title={term("Send")}>
+        {captcha?.question && (
+          <Field label="Check question" hint={captcha.question}>
+            <input value={answer} onChange={(e) => setAnswer(e.target.value)} aria-label="Check answer" />
+          </Field>
+        )}
+        {refusal && <RefusalNotice message={refusal} />}
+        <div className="row mt-8">
+          <Button onClick={send} busy={busy} disabled={!!captcha?.question && !answer.trim()}>
+            {captcha?.question ? "Send application" : "Continue"}
+          </Button>
+        </div>
+      </Card>
+    </>
+  );
+}
+
+function Receipt({ code, view }: { code: string; view: PortalApplicationView }) {
+  const [shown, setShown] = useState(true);
+  return (
+    <Card title={term("Application received")}>
+      <ViewBody view={view} />
+      {shown && (
+        <div data-tracking-code-panel>
+          <Field label="Your tracking code" hint="Keep it: it is shown only once and is the only way to check this application here. It cannot be recovered.">
+            <input readOnly value={code} aria-label="Your tracking code" data-tracking-code />
+          </Field>
+          <div className="row">
+            <Button size="sm" kind="ghost" onClick={() => navigator.clipboard?.writeText(code)}>Copy</Button>
+            <Button size="sm" kind="ghost" onClick={() => setShown(false)}>I have kept it</Button>
+          </div>
+        </div>
+      )}
+    </Card>
+  );
+}
+
+function ViewBody({ view }: { view: PortalApplicationView }) {
+  return (
+    <div className="stack" data-applicant-view>
+      <div className="row">
+        <span>{term("Application reference")}: <strong>{view.applicationRef}</strong></span>
+        <StatusChip status={view.status} label={humanizeKey(view.status)} />
+      </div>
+      {view.status === "INFORMATION_REQUIRED" && (
+        <p data-documents-required>Still needed: {view.documentsRequired.map(humanizeKey).join(", ")}</p>
+      )}
+      <ul>
+        {view.documents.map((doc, i) => (
+          <li key={i}>{humanizeKey(doc.declaredType ?? "DOCUMENT")} <StatusChip status={doc.status} label={humanizeKey(doc.status)} /></li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+function CheckApplication() {
+  const { run, busy, refusal } = useAction();
+  const [code, setCode] = useState("");
+  const [view, setView] = useState<PortalApplicationView | null>(null);
+  const check = () => run(async () => {
+    const v = await portalApplication.status(code.trim());
+    setView(v);
+    setCode("");   // never kept once read
+    return v;
+  });
+  const ready = useMemo(() => code.trim().length > 0, [code]);
+  return (
+    <Card title={term("Check an application")}>
+      <Field label="Tracking code">
+        <input value={code} onChange={(e) => setCode(e.target.value)} aria-label="Tracking code" autoComplete="off" />
+      </Field>
+      <div className="row mt-8"><Button onClick={check} busy={busy} disabled={!ready}>Check</Button></div>
+      {refusal && <RefusalNotice message={refusal} />}
+      {view && <ViewBody view={view} />}
+    </Card>
+  );
+}

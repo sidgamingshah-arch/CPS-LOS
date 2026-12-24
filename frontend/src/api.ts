@@ -2428,6 +2428,29 @@ export const portal = {
   },
 };
 
+// U3a: the bank's own application page (the first-party channel PORTAL). Anonymous like the RFI portal (callAnon:
+// no Authorization, no X-Actor). The applicant's tracking code travels ONLY in request bodies, never in a URL; the
+// check answer goes in X-Captcha-Token.
+export type PortalApplicationForm = {
+  jurisdictions: string[]; facilityTypes: string[]; facilityTypeEntry: "LIST" | "FREE_TEXT" | "NONE_TAKEN";
+  facilityTypeNote?: string; segments: string[]; requiredDocuments: string[]; maxDocuments: number;
+  maxDocumentBytes: number; captcha: { required: boolean; provider: string };
+};
+export type PortalApplicationView = {
+  applicationRef: string; status: string; documentsRequired: string[];
+  documents: { declaredType: string | null; status: string }[]; receivedAt: string | null;
+};
+export type PortalApplicationDocument = { fileName: string; declaredType: string; contentType: string; contentBase64: string };
+export const portalApplication = {
+  form: () => callAnon<PortalApplicationForm>("/origination/api/portal/applications/form", "GET"),
+  captcha: (token: string) =>
+    callAnon<PortalCaptcha>("/origination/api/portal/applications/captcha", "POST", { token }),
+  submit: (body: Record<string, unknown>, captchaToken?: string) =>
+    callAnon<PortalApplicationView>("/origination/api/portal/applications", "POST", body, captchaHeader(captchaToken)),
+  status: (token: string) =>
+    callAnon<PortalApplicationView>("/origination/api/portal/applications/status", "POST", { token }),
+};
+
 // ---- post-sanction facility amendments (DoA-routed) ----
 export const amendments = {
   propose: (ref: string, body: any, actor: string) =>
