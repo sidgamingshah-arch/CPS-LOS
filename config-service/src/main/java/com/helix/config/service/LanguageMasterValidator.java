@@ -214,19 +214,17 @@ public class LanguageMasterValidator {
                     + " — change the default through the default-language switch"
                     + " (POST /config/api/languages/default-switch), which moves both records in one approved act");
         }
-        // U3 lane f: an active language that an ACTIVE document language opts in keeps a script and direction its
-        // bundled print face can set (re-run at approval under master-records/all, so it serialises with a
-        // DOCUMENT_LANGUAGE activation). A retiring language is not refused here: the renderer re-checks active.
-        if (mineActive) {
-            for (MasterRecord r : masters.listActive(DOCUMENT_LANGUAGE)) {
-                if (r.getRecordKey() == null || !r.getRecordKey().equalsIgnoreCase(k) || r.getPayload() == null
-                        || !Boolean.TRUE.equals(r.getPayload().get("active"))) continue;
-                String why = com.helix.common.lang.PrintFaces.refusal(k, String.valueOf(script),
-                        String.valueOf(dir));
-                if (why != null) {
-                    throw bad(LANGUAGE, key, "DOCUMENT_LANGUAGE/" + k + " is active and " + why
-                            + " — retire DOCUMENT_LANGUAGE/" + k + " first");
-                }
+        // U3 lane f: a language that an ACTIVE document language opts in keeps a script and direction its bundled
+        // print face can set (re-run at approval under master-records/all, so it serialises with a DOCUMENT_LANGUAGE
+        // activation). This holds for a retiring edit too: the DOCUMENT_LANGUAGE check reads a retired language, so a
+        // retirement that also moved the script or direction would leave the document language impossible to retire.
+        for (MasterRecord r : masters.listActive(DOCUMENT_LANGUAGE)) {
+            if (r.getRecordKey() == null || !r.getRecordKey().equalsIgnoreCase(k) || r.getPayload() == null
+                    || !Boolean.TRUE.equals(r.getPayload().get("active"))) continue;
+            String why = com.helix.common.lang.PrintFaces.refusal(k, String.valueOf(script), String.valueOf(dir));
+            if (why != null) {
+                throw bad(LANGUAGE, key, "DOCUMENT_LANGUAGE/" + k + " is active and " + why
+                        + " — retire DOCUMENT_LANGUAGE/" + k + " first");
             }
         }
     }

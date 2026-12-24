@@ -194,7 +194,8 @@ def section_seeds():
     check("no UI_TRANSLATION hi:* is seeded", not ui, ui)
     langs = sorted(r["recordKey"] for r in active("LANGUAGE") if (r.get("payload") or {}).get("active") is True)
     check("the active LANGUAGE set is still {ar, en}", langs == ["ar", "en"], langs)
-    return dict(dl["payload"]) if dl else {}, hi
+    # The shipped payload is inactive whatever the live record says (a killed UI run may have left it on).
+    return dict(dl["payload"], active=False) if dl else {}, hi
 
 
 def section_refusals(dl_hi, hi):
@@ -323,7 +324,9 @@ def section_opt_in(cp_hi, ref_hi, baseline, hi, dl_hi):
     # Item 2b: the LANGUAGE side of the face rule, while DOCUMENT_LANGUAGE/hi is active.
     live = dict(SHIPPED_LANGUAGE_HI, active=True)
     for label, change, needle in (("a faceless script (TAMIL)", {"script": "TAMIL"}, "no bundled print face"),
-                                  ("right to left", {"direction": "rtl"}, "is recorded as rtl")):
+                                  ("right to left", {"direction": "rtl"}, "is recorded as rtl"),
+                                  ("retired and right to left (review fix: a retirement is no way round)",
+                                   {"active": False, "direction": "rtl"}, "is recorded as rtl")):
         st, b = submit("LANGUAGE", "hi", dict(live, **change))
         check(f"LANGUAGE/hi edited to {label} is 400 naming DOCUMENT_LANGUAGE/hi",
               st == 400 and "LANGUAGE 'hi'" in msg(b) and "DOCUMENT_LANGUAGE/hi is active" in msg(b) and needle in msg(b),
