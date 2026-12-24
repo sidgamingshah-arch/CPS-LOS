@@ -197,8 +197,10 @@ public class ChargesService {
         String taxBasis = exempt ? "EXEMPT" : rateInForce ? "TAX_RATE" : "NOT_STATED";
         if (rateInForce) taxRate = ChargeSchedulePolicy.money(payload(taxRow).get("rate"));
         if (r.stated() && taxCode == null) {
-            // Defensive: the validator requires taxCode (resolve() re-runs it), so a read record lacks it only by a
-            // path that bypassed the gate. An absent tax is never read as 0.
+            // Defence in depth only, not reachable today: the validator requires taxCode, and resolve() re-runs it on
+            // every record it reads, so a stored schedule without taxCode is already refused there (409
+            // CHARGE_MASTER_INVALID) before line() is reached. Should that gate ever be bypassed, an absent tax is
+            // still NOT_STATED here, never 0.
             status = "NOT_STATED";
             reason = "TAX_CODE_NOT_STATED: the schedule of charge " + code + " states no taxCode (a TAX_RATE code or "
                     + ChargeSchedulePolicy.TAX_EXEMPT + "), so the tax and the total are not stated";

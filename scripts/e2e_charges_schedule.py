@@ -28,8 +28,10 @@ Sections:
      line moves; a waiver refused MOVED is still PROPOSED; the letter refuses CHARGE_WAIVER_PENDING. The document
      confirm re-runs the guards: unchanged 200; a waiver proposed after generate 409 CHARGE_WAIVER_PENDING; the
      charges moved since generate 409 CHARGES_MOVED; a document naming charges_schedule with no fingerprint 409
-     CHARGES_MOVED; a document carrying no charges confirms as before. The deal's figures of record are byte-identical
-     across every waiver act (in windows split at the facility-amount PATCHes, which move them by design).
+     CHARGES_MOVED; a document carrying no charges confirms as before. The unrated deal's facilities, limit nodes and
+     application status are byte-identical across every waiver act (in windows split at the facility-amount PATCHes,
+     which move them by design); its risk / exposure / ECL / decision reads are asserted absent at each window's start
+     (no rating, capital or pricing; 404 on the others), so a waiver creating one would show as a change.
   7. NOT_STATED: currency mismatch ("schedule in INR, facility in USD; nothing is converted"), missing minor units,
      a missing / retired TAX_RATE and the inert GST seed — each with its currency total null and the deal total
      NOT_STATED; then MIXED_CURRENCY; the letter refuses.
@@ -268,13 +270,46 @@ def figures(ref, cif, booked=True):
     """booked=False only for deal_b, which is unrated and has no booked exposure by design."""
     import _servicing_fixture as SF
     snap = SF.snapshot(ref, cif, booked=booked)
-    _, dec = call("GET", f"/decision/api/decisions/{ref}", actor="rm.user")
+    dst, dec = call("GET", f"/decision/api/decisions/{ref}", actor="rm.user")
     _, app = call("GET", f"/origination/api/applications/{ref}", actor="rm.user")
     rb = dec.get("routingBasis") if isinstance(dec, dict) else dec
-    return json.dumps({"snapshot": snap, "routingBasis": rb,
+    return json.dumps({"snapshot": snap, "decisionRead": dst, "routingBasis": rb,
                        "decisionStatus": (dec or {}).get("status") if isinstance(dec, dict) else None,
                        "applicationStatus": (app or {}).get("status") if isinstance(app, dict) else None},
                       sort_keys=True, default=str)
+
+
+# deal B is unrated, unrouted and unbooked by design: B_FIGURES names what its snapshot compares, and b_absent() pins
+# the reads that are absent by design, so an absence is never compared with an absence unchecked.
+B_FIGURES = ("deal B's facilities, limit nodes and application status (its risk / exposure / ECL / decision reads stay "
+             "absent: no rating, capital or pricing on the risk read, 404 on the exposure, ECL and decision reads, "
+             "before and after)")
+
+
+def b_absent(fb):
+    """The problems (an empty list when none) with deal B's snapshot `fb` as the premise of every B_FIGURES check: the
+    risk read is 200 with no rating, capital or pricing; the exposure, ECL and decision reads are 404; the facilities
+    read is 200 with facilities and the application states a status. So a waiver that created a rating, a price, an
+    exposure, an ECL run or a decision shows as a change, never as two equal absences (or two equal outages)."""
+    f = json.loads(fb)
+    s = json.loads(f["snapshot"])
+    out = []
+    rst, risk = s["risk"]
+    if not (rst == 200 and isinstance(risk, dict)
+            and all(risk.get(k) is None for k in ("rating", "capital", "pricing"))):
+        out.append(f"risk read {rst}: " + str({k: (risk or {}).get(k) for k in ("rating", "capital", "pricing")}
+                                             if isinstance(risk, dict) else risk))
+    for k in ("exposure", "ecl"):
+        if s[k][0] != 404:
+            out.append(f"{k} read {s[k][0]}, not 404")
+    if f.get("decisionRead") != 404:
+        out.append(f"decision read {f.get('decisionRead')}, not 404")
+    fst, facs = s["facilities"]
+    if not (fst == 200 and isinstance(facs, list) and facs):
+        out.append(f"facilities read {fst} with {len(facs) if isinstance(facs, list) else facs}")
+    if f.get("applicationStatus") is None:
+        out.append("the application read states no status")
+    return out
 
 
 # ====================================================================================== the suite
@@ -719,6 +754,9 @@ def main():
         # e-testhonesty-1: deal_b's figures of record across every waiver act, in windows split at the two
         # facility-amount PATCHes below (which move the facilities by design; nothing else may move).
         fb_0 = figures(deal_b, None, booked=False)
+        b_gaps = b_absent(fb_0)
+        check("6: deal B's snapshot before any waiver: the risk read states no rating, capital or pricing, the exposure, "
+              "ECL and decision reads are 404, and its facilities and application status are read", not b_gaps, b_gaps)
         good = {"facilityRef": wc, "chargeCode": "ZZ_WAIVE", "amount": 2500, "reason": "Relationship concession"}
         st, b = call("POST", wpath, good, actor=None)
         check("6: propose with no X-Actor -> 400", st == 400, (st, msg(b)))
@@ -800,14 +838,16 @@ def main():
               (st, b))
         st, w3 = call("POST", wpath, dict(good, chargeCode="ZZ_WAIVE2", amount=500), actor="rm.user")
         must(st, w3, "propose W3 on ZZ_WAIVE2")
-        check("6: deal B's figures of record (risk, facilities, exposure, ECL, limits, decision and application "
-              "status) are byte-identical across the waiver proposals, approvals and rejections so far",
+        check(f"6: {B_FIGURES} are byte-identical across the waiver proposals, approvals and rejections so far",
               figures(deal_b, None, booked=False) == fb_0)
         # MOVED / STALE: the NON-primary facility's amount changes (the deal is not past PRICING)
         st, b = call("PATCH", f"/origination/api/applications/facilities/{added['WORKING_CAPITAL']['id']}",
                      {"amount": 12_000_000}, actor="rm.user")
         must(st, b, "PATCH the working-capital facility's amount")
         fb_1 = figures(deal_b, None, booked=False)
+        b_gaps = b_absent(fb_1)
+        check("6: deal B's absent reads are still absent after the working-capital amount moved (no rating, capital or pricing; exposure, ECL "
+              "and decision 404)", not b_gaps, b_gaps)
         st, b = call("POST", f"/decision/api/charges/waivers/{w3['id']}/approve", {"reason": "ok"},
                      actor="credit.officer")
         check("6: approve after the line moved -> 409 CHARGE_LINE_MOVED", st == 409 and "CHARGE_LINE_MOVED" in msg(b),
@@ -834,11 +874,14 @@ def main():
         wl = lines_of(charges(deal_b)[1]).get((wc, "ZZ_WAIVE")) or {}
         check("6: the waiver approved on the moved line applies (net 6000.00)",
               (wl.get("waiver") or {}).get("id") == w4["id"] and D(wl.get("net")) == D("6000"), wl)
-        check("6: ... and across the refused approval, the rejection and the approval on the moved line",
-              figures(deal_b, None, booked=False) == fb_1)
+        check(f"6: {B_FIGURES} are byte-identical across the refused approval, the rejection and the approval on "
+              "the moved line", figures(deal_b, None, booked=False) == fb_1)
         must(*call("PATCH", f"/origination/api/applications/facilities/{added['WORKING_CAPITAL']['id']}",
                    {"amount": 10_000_000}, actor="rm.user"), "PATCH the working-capital facility back")
         fb_2 = figures(deal_b, None, booked=False)
+        b_gaps = b_absent(fb_2)
+        check("6: deal B's absent reads are still absent after the amount moved back (no rating, capital or pricing; exposure, ECL "
+              "and decision 404)", not b_gaps, b_gaps)
         wl = lines_of(charges(deal_b)[1]).get((wc, "ZZ_WAIVE")) or {}
         check("6: the line moved back: the earlier approved waiver matches again and applies (net 7500.00), not the "
               "later stale one", (wl.get("waiver") or {}).get("id") == w1["id"]
@@ -852,8 +895,8 @@ def main():
               types == ["CHARGE_WAIVER_APPROVED", "CHARGE_WAIVER_PROPOSED"]
               and all(e.get("actorType") == "HUMAN" for e in events), events)
         section_confirm(deal_b, wc, wpath)
-        check("6: deal B's figures of record are byte-identical across everything since the facility moved back "
-              "(the refused proposal, the documents, their confirms and the waiver acts of the confirm cases)",
+        check(f"6: {B_FIGURES} are byte-identical across everything since the facility moved back (the refused "
+              "proposal, the documents, their confirms and the waiver acts of the confirm cases)",
               figures(deal_b, None, booked=False) == fb_2)
 
         print("== 7. NOT_STATED and MIXED_CURRENCY", flush=True)
@@ -901,7 +944,7 @@ def main():
         st, b = call("POST", wpath, {"facilityRef": usd, "chargeCode": "ZZ_MISMATCH", "amount": 1, "reason": "x"})
         check("7: a waiver of a NOT_STATED line -> 409 CHARGE_LINE_NOT_STATED",
               st == 409 and "CHARGE_LINE_NOT_STATED" in msg(b), (st, msg(b)))
-        check("7: deal B's figures of record are still byte-identical after the refused waiver of a NOT_STATED line",
+        check(f"7: {B_FIGURES} are still byte-identical after the refused waiver of a NOT_STATED line",
               figures(deal_b, None, booked=False) == fb_2)
         for code in ("ZZ_MISMATCH", "ZZ_MINOR", "ZZ_TAXR", "ZZ_GSTUSE"):
             retire(SCHED, code)
