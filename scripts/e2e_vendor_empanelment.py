@@ -1,0 +1,391 @@
+#!/usr/bin/env python3
+"""
+U4 lane c: agency empanelment on VALUATION_AGENCY / CHARGE_AGENCY and third-party report requests assigned to an
+empanelled agency, on a PRIVATE stack (scripts/_islamic_fixture.py over _ai_safety_harness.Stack, OS-assigned ports,
+all twelve *_SERVICE_URLs pinned), driven through its gateway.
+
+  1. the `empanelment` block validator (400 for each problem); the three shipped payloads re-submitted unchanged pass,
+     and the shipped records stay byte-identical;
+  2. request refusals, each writing nothing (X-Actor, non-person, no role, an RM, a body date, OTHER_LENDER_SANCTION,
+     a collateral not on the deal, unknown / out-of-scope agency, LEGAL_TITLE, the legacy record, empanelled false,
+     the period's boundaries (inclusive), a suspension, a kind not served, a stored block made invalid, a COLLATERAL
+     rotation with no collateral);
+  3. an assignment pins the agency key + version, the panel basis and the rotation basis;
+  4. rotation: COLLATERAL maxConsecutive 2, CANCELLED not counted, another agency resets the run, COUNTERPARTY across
+     two applications of one counterparty;
+  5. concurrency: two parallel requests for one subject give one row and one 409;
+  6. cancel: a reason; a CANCELLED request 409 REPORT_REQUEST_NOT_OPEN;
+  7. a suspension authored after assignment leaves the request REQUESTED and reads agencyNow AGENCY_SUSPENDED;
+  8. the next-agency proposal: deterministic, never an ineligible agency, writes nothing;
+ 11. figures of record (collaterals, reports, findings, observations, the application, its locks) byte-identical;
+ and last, with config-service stopped, a request is 502 and writes nothing.
+ (§9 / §10, the analyse link and its rows-present migration proof, belong to Tier 2 item 9.)
+
+Run:  python3 scripts/e2e_vendor_empanelment.py        (needs the jars: mvn -DskipTests clean package)
+"""
+import datetime
+import json
+import os
+import sys
+import threading
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import _ai_safety_harness as H  # noqa: E402
+import _islamic_fixture as F  # noqa: E402
+from _islamic_fixture import msg, g, must  # noqa: E402
+
+R = H.Results()
+TODAY = datetime.date.today()
+DAY = datetime.timedelta(days=1)
+KINDS3 = ["VALUATION", "STOCK_AUDIT", "INSPECTION"]
+
+
+def check(name, cond, detail=""):
+    R.check(name, cond, detail)
+
+
+def iso(dt):
+    return dt.isoformat()
+
+
+def master_in(mtype, key, payload, jurisdiction=None, approve=True, maker="config.admin", checker="config.checker"):
+    st, rec = g("POST", f"/config/api/masters/{mtype}", {"recordKey": key, "jurisdiction": jurisdiction,
+                                                         "payload": payload}, actor=maker)
+    if st != 200 or not approve:
+        return st, rec
+    return g("POST", f"/config/api/masters/records/{rec.get('id')}/approve", actor=checker)
+
+
+def agency(name, block=None, empanelled=True):
+    p = {"name": name, "empanelled": empanelled}
+    if block is not None:
+        p["empanelment"] = block
+    return p
+
+
+def block(**over):
+    b = {"from": "2020-01-01", "reportKinds": list(KINDS3)}
+    b.update(over)
+    return {k: v for k, v in b.items() if v is not None}
+
+
+def active_record(mtype, key):
+    st, rows = g("GET", f"/config/api/masters/{mtype}", actor=None)
+    return next((r for r in rows or [] if r.get("recordKey") == key and r.get("status") == "ACTIVE"), None)
+
+
+def collateral(ref, value=500_000):
+    return must(*g("POST", f"/origination/api/applications/{ref}/collaterals",
+                   {"collateralType": "PROPERTY", "description": "Warehouse, plot 7", "marketValue": value,
+                    "haircut": 0.3, "owner": "Borrower", "location": "Manama", "perfectionStatus": "PERFECTED"},
+                   actor="rm.user"), f"collateral {ref}")["id"]
+
+
+def request(ref, body, actor="credit.ops"):
+    return g("POST", f"/origination/api/applications/{ref}/report-requests", body, actor=actor)
+
+
+def cancel(rid, reason, actor="credit.ops"):
+    return g("POST", f"/origination/api/report-requests/{rid}/cancel",
+             {"reason": reason} if reason is not None else {}, actor=actor)
+
+
+def listing(ref):
+    return must(*g("GET", f"/origination/api/applications/{ref}/report-requests", actor="credit.ops"), "list")
+
+
+def next_agency(ref, kind, coll=None):
+    q = f"?reportKind={kind}" + (f"&collateralId={coll}" if coll else "")
+    return g("GET", f"/origination/api/applications/{ref}/report-requests/next-agency{q}", actor="credit.ops")
+
+
+def count(table):
+    with F.db("origination") as db:
+        return db.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
+
+
+def request_rows():
+    return count("third_party_report_requests")
+
+
+def figures(ref):
+    out = {"rows:" + t: count(t) for t in ("third_party_reports", "report_findings", "report_observations",
+                                           "other_lender_exposures")}
+    for k, path in (("collaterals", f"/origination/api/applications/{ref}/collaterals"),
+                    ("app", f"/origination/api/applications/{ref}"),
+                    ("locks", f"/origination/api/applications/{ref}/locks"),
+                    ("reports", f"/origination/api/applications/{ref}/third-party-reports")):
+        st, b = g("GET", path, actor="credit.ops")
+        out[k] = [st, b]
+    return H.canon(out)
+
+
+def run():
+    stack = F.boot("vendor-empanelment")
+    F.bind(stack, check)
+    try:
+        F.setup()
+
+        # ------------------------------------------------------------ §1 the validator
+        print("\n-- §1 the empanelment block validator --")
+        shipped = {k: active_record(t, k) for t, k in (("VALUATION_AGENCY", "ARGUS_VALUERS"),
+                                                       ("CHARGE_AGENCY", "MCA_ROC"), ("CHARGE_AGENCY", "EIRC"))}
+        bad = (
+            ("VALUATION_AGENCY", "to before from", block(**{"from": "2027-02-01", "to": "2027-01-01"})),
+            ("VALUATION_AGENCY", "a suspension outside the period",
+             block(**{"from": "2027-01-01", "to": "2027-12-31",
+                      "suspensions": [{"from": "2026-12-01", "to": "2027-01-10", "reason": "audit pending"}]})),
+            ("VALUATION_AGENCY", "overlapping suspensions",
+             block(suspensions=[{"from": "2027-03-01", "to": "2027-03-31", "reason": "audit pending"},
+                                {"from": "2027-03-15", "to": "2027-04-15", "reason": "licence review"}])),
+            ("VALUATION_AGENCY", "a suspension reason under five characters",
+             block(suspensions=[{"from": "2027-03-01", "to": "2027-03-31", "reason": "no"}])),
+            ("VALUATION_AGENCY", "empty reportKinds", block(reportKinds=[])),
+            ("VALUATION_AGENCY", "reportKinds naming LEGAL_TITLE", block(reportKinds=["VALUATION", "LEGAL_TITLE"])),
+            ("CHARGE_AGENCY", "reportKinds on a charge agency", block()),
+            ("VALUATION_AGENCY", "maxConsecutive 0", block(rotation={"subject": "COLLATERAL", "maxConsecutive": 0})),
+            ("VALUATION_AGENCY", "maxConsecutive 11", block(rotation={"subject": "COLLATERAL", "maxConsecutive": 11})),
+            ("VALUATION_AGENCY", "an unknown key inside the block", block(capacity=10)),
+            ("VALUATION_AGENCY", "no from", block(**{"from": None})),
+        )
+        for mtype, label, b in bad:
+            st, body = master_in(mtype, "PROBE_AGENCY", agency("Agency Probe", b), approve=False)
+            check(f"§1 a {mtype} with {label} is 400", st == 400 and "empanelment" in msg(body),
+                  f"{st} {msg(body)[:240]}")
+        for (t, k), rec in zip((("VALUATION_AGENCY", "ARGUS_VALUERS"), ("CHARGE_AGENCY", "MCA_ROC"),
+                                ("CHARGE_AGENCY", "EIRC")), shipped.values()):
+            st, body = master_in(t, k, rec["payload"], jurisdiction=rec.get("jurisdiction"), approve=False)
+            check(f"§1 the shipped {t}/{k} payload re-submitted unchanged passes the gate", st == 200,
+                  f"{st} {msg(body)[:200]}")
+            if st == 200:
+                g("POST", f"/config/api/masters/records/{body.get('id')}/reject",
+                  {"reason": "e2e: re-submission probe only"}, actor="config.checker")
+        after = {k: active_record(t, k) for t, k in (("VALUATION_AGENCY", "ARGUS_VALUERS"),
+                                                     ("CHARGE_AGENCY", "MCA_ROC"), ("CHARGE_AGENCY", "EIRC"))}
+        check("§1 ARGUS_VALUERS / MCA_ROC / EIRC stay byte-identical", H.canon(after) == H.canon(shipped),
+              json.dumps(after)[:300])
+
+        # the agencies the suite uses (BH-CBB records, so the deal's jurisdiction)
+        J = F.BH
+        rot2 = block(rotation={"subject": "COLLATERAL", "maxConsecutive": 2})
+        recs = {}
+        for key, payload, j in (
+                ("AGENCY_A", agency("Agency A", rot2), J),
+                ("AGENCY_B", agency("Agency B", rot2), J),
+                ("AGENCY_C", agency("Agency C", block(rotation={"subject": "COUNTERPARTY", "maxConsecutive": 2})), J),
+                ("AGENCY_PLAIN", agency("Agency Plain", block()), J),
+                ("AGENCY_OFF", agency("Agency Off", block(), empanelled=False), J),
+                ("AGENCY_FROM_TOMORROW", agency("Agency Later", block(**{"from": iso(TODAY + DAY)})), J),
+                ("AGENCY_FROM_TODAY", agency("Agency Today", block(**{"from": iso(TODAY)})), J),
+                ("AGENCY_TO_YESTERDAY", agency("Agency Ended", block(**{"from": "2020-01-01",
+                                                                         "to": iso(TODAY - DAY)})), J),
+                ("AGENCY_TO_TODAY", agency("Agency Ending", block(**{"from": "2020-01-01", "to": iso(TODAY)})), J),
+                ("AGENCY_SUSPENDED", agency("Agency Suspended", block(
+                    suspensions=[{"from": iso(TODAY - DAY), "to": iso(TODAY + DAY),
+                                  "reason": "licence under review"}])), J),
+                ("AGENCY_VAL_ONLY", agency("Agency Valuation", block(reportKinds=["VALUATION"])), J),
+                ("AGENCY_PLANT", agency("Agency Planted", block()), J),
+                ("AGENCY_LATER_SUSP", agency("Agency Later Suspended", block()), J),
+                ("AGENCY_INDIA", agency("Agency India", block()), "IN-RBI")):
+            recs[key] = must(*master_in("VALUATION_AGENCY", key, payload, jurisdiction=j), f"agency {key}")
+
+        # ------------------------------------------------------------ §2 refusals
+        print("\n-- §2 request refusals: each writes nothing --")
+        cp = F.make_party("VendorMain")
+        main = F.make_app(cp, "TERM_LOAN", 1_000_000, tenor=36)
+        coll = collateral(main)
+        other = F.make_app(F.make_party("VendorOther"), "TERM_LOAN", 1_000_000, tenor=36)
+        foreign_coll = collateral(other)
+        good = {"reportKind": "VALUATION", "agencyKey": "AGENCY_PLAIN"}
+        n0 = request_rows()
+        fig0 = figures(main)
+        refusals = (
+            ("without X-Actor is 400", request(main, good, actor=None), 400, "X-Actor"),
+            ("by a SERVICE principal is 403", request(main, good, actor="system.decision-service"), 403, None),
+            ("by a principal with no role is 403", request(main, good, actor="analyst.user"), 403, None),
+            ("by the RM is 403 (valuer choice is kept from the deal's owner)", request(main, good, actor="rm.user"),
+             403, None),
+            ("with a body date is 400", request(main, dict(good, requestDate=iso(TODAY - 30 * DAY))), 400, "date"),
+            ("with an unknown key is 400", request(main, dict(good, fee=10)), 400, None),
+            ("for OTHER_LENDER_SANCTION is 400", request(main, dict(good, reportKind="OTHER_LENDER_SANCTION")),
+             400, "OTHER_LENDER_SANCTION"),
+            ("naming a collateral not on the deal is 400", request(main, dict(good, collateralId=foreign_coll)),
+             400, "is not on application"),
+            ("naming an unknown agency is 404", request(main, dict(good, agencyKey="AGENCY_NONE")), 404, None),
+            ("naming another jurisdiction's agency is 409 AGENCY_OUT_OF_SCOPE",
+             request(main, dict(good, agencyKey="AGENCY_INDIA")), 409, "AGENCY_OUT_OF_SCOPE"),
+            ("for LEGAL_TITLE is 409 REPORT_KIND_HAS_NO_PANEL", request(main, dict(good, reportKind="LEGAL_TITLE")),
+             409, "REPORT_KIND_HAS_NO_PANEL"),
+            ("to the legacy ARGUS_VALUERS (empanelled true, no block) is 409 AGENCY_EMPANELMENT_NOT_STATED",
+             request(main, dict(good, agencyKey="ARGUS_VALUERS")), 409, "AGENCY_EMPANELMENT_NOT_STATED"),
+            ("to an agency with empanelled false is 409 AGENCY_NOT_EMPANELLED",
+             request(main, dict(good, agencyKey="AGENCY_OFF")), 409, "AGENCY_NOT_EMPANELLED"),
+            ("on the day before `from` is 409 AGENCY_NOT_EMPANELLED",
+             request(main, dict(good, agencyKey="AGENCY_FROM_TOMORROW")), 409, "AGENCY_NOT_EMPANELLED"),
+            ("on the day after `to` is 409 AGENCY_NOT_EMPANELLED",
+             request(main, dict(good, agencyKey="AGENCY_TO_YESTERDAY")), 409, "AGENCY_NOT_EMPANELLED"),
+            ("inside a suspension is 409 AGENCY_SUSPENDED naming its window and reason",
+             request(main, dict(good, agencyKey="AGENCY_SUSPENDED")), 409, "licence under review"),
+            ("for a kind the agency does not serve is 409 AGENCY_KIND_NOT_SERVED",
+             request(main, dict(good, agencyKey="AGENCY_VAL_ONLY", reportKind="STOCK_AUDIT")), 409,
+             "AGENCY_KIND_NOT_SERVED"),
+            ("to a COLLATERAL-rotating agency with no collateralId is 409 ROTATION_SUBJECT_NOT_STATED",
+             request(main, dict(good, agencyKey="AGENCY_A")), 409, "ROTATION_SUBJECT_NOT_STATED"),
+        )
+        for label, (st, b), want, needle in refusals:
+            check(f"§2 a request {label}", st == want and (needle is None or needle in msg(b)), f"{st} {msg(b)[:260]}")
+        st, b = request(main, dict(good, agencyKey="AGENCY_SUSPENDED"))
+        check("§2 ...the suspension refusal is AGENCY_SUSPENDED with its window",
+              "AGENCY_SUSPENDED" in msg(b) and iso(TODAY - DAY) in msg(b) and iso(TODAY + DAY) in msg(b),
+              msg(b)[:300])
+        planted = recs["AGENCY_PLANT"]
+        bad_payload = agency("Agency Planted", block(reportKinds=["LEGAL_TITLE"]))
+        F.set_master_payload(planted["id"], bad_payload)
+        st, b = request(main, dict(good, agencyKey="AGENCY_PLANT"))
+        check("§2 an agency whose stored block was made invalid after approval is 409 AGENCY_RECORD_INVALID",
+              st == 409 and "AGENCY_RECORD_INVALID" in msg(b), f"{st} {msg(b)[:240]}")
+        check("§2 ...and none of the refusals wrote a request row", request_rows() == n0, f"{n0} -> {request_rows()}")
+
+        print("\n-- §2 the period's boundaries are inclusive --")
+        for key, kind in (("AGENCY_FROM_TODAY", "VALUATION"), ("AGENCY_TO_TODAY", "STOCK_AUDIT")):
+            st, b = request(main, {"reportKind": kind, "agencyKey": key})
+            check(f"§2 {key}: the boundary day itself is empanelled (200)", st == 200 and b.get("status") == "REQUESTED",
+                  f"{st} {msg(b)[:200]}")
+
+        # ------------------------------------------------------------ §3 pins
+        print("\n-- §3 the assignment pins --")
+        st, r3 = request(main, {"reportKind": "INSPECTION", "agencyKey": "AGENCY_PLAIN", "note": "site visit"})
+        pb, rb = (r3 or {}).get("panelBasis") or {}, (r3 or {}).get("rotationBasis") or {}
+        check("§3 the request pins the agency key + version, the request date (the server's) and the panel basis",
+              st == 200 and r3.get("agencyKey") == "AGENCY_PLAIN" and r3.get("agencyVersion") == recs["AGENCY_PLAIN"].get("version")
+              and r3.get("requestDate") == iso(TODAY) and r3.get("agencyAtRequest") == "EMPANELLED" and pb,
+              f"{st} {json.dumps(r3)[:400]}")
+        check("§3 ...and the rotation basis NOT_STATED_ON_RECORD when the record states no rule",
+              rb.get("rule") == "NOT_STATED_ON_RECORD", json.dumps(rb)[:200])
+
+        # ------------------------------------------------------------ §4 rotation
+        print("\n-- §4 rotation --")
+        rotapp = F.make_app(F.make_party("VendorRotation"), "TERM_LOAN", 1_000_000, tenor=36)
+        rc = collateral(rotapp)
+        ids = []
+        for kind in KINDS3[:2]:
+            ids.append(must(*request(rotapp, {"reportKind": kind, "agencyKey": "AGENCY_A", "collateralId": rc}),
+                            f"{kind} to A")["id"])
+        n = request_rows()
+        st, b = request(rotapp, {"reportKind": "INSPECTION", "agencyKey": "AGENCY_A", "collateralId": rc})
+        check("§4 COLLATERAL, maxConsecutive 2: the third consecutive request to Agency A is 409 "
+              "AGENCY_ROTATION_REQUIRED naming 2 / 2 and Agency B",
+              st == 409 and "AGENCY_ROTATION_REQUIRED" in msg(b) and "2 / 2" in msg(b) and "AGENCY_B" in msg(b)
+              and request_rows() == n, f"{st} {msg(b)[:300]}")
+        must(*cancel(ids[1], "duplicate instruction"), "cancel the second")
+        st, b = request(rotapp, {"reportKind": "INSPECTION", "agencyKey": "AGENCY_A", "collateralId": rc})
+        check("§4 a CANCELLED request does not count: after cancelling one, Agency A may be assigned again",
+              st == 200 and (b.get("rotationBasis") or {}).get("consecutive") == 1, f"{st} {msg(b)[:300]}")
+        st, b = request(rotapp, {"reportKind": "STOCK_AUDIT", "agencyKey": "AGENCY_A", "collateralId": rc})
+        check("§4 ...and the run is 2 again after that (refused)", st == 409 and "AGENCY_ROTATION_REQUIRED" in msg(b),
+              f"{st} {msg(b)[:200]}")
+        rc2 = collateral(rotapp, 300_000)
+        must(*request(rotapp, {"reportKind": "VALUATION", "agencyKey": "AGENCY_A", "collateralId": rc2}), "A on c2")
+        must(*request(rotapp, {"reportKind": "STOCK_AUDIT", "agencyKey": "AGENCY_B", "collateralId": rc2}), "B on c2")
+        st, b = request(rotapp, {"reportKind": "INSPECTION", "agencyKey": "AGENCY_A", "collateralId": rc2})
+        check("§4 Agency B in between resets the run: A, B, A on one collateral is allowed",
+              st == 200 and (b.get("rotationBasis") or {}).get("consecutive") == 0, f"{st} {msg(b)[:300]}")
+        cpc = F.make_party("VendorCounterparty")
+        app1 = F.make_app(cpc, "TERM_LOAN", 1_000_000, tenor=36)
+        app2 = F.make_app(cpc, "TERM_LOAN", 800_000, tenor=36)
+        must(*request(app1, {"reportKind": "VALUATION", "agencyKey": "AGENCY_C"}), "C on app1")
+        must(*request(app2, {"reportKind": "VALUATION", "agencyKey": "AGENCY_C"}), "C on app2")
+        st, b = request(app1, {"reportKind": "STOCK_AUDIT", "agencyKey": "AGENCY_C"})
+        check("§4 COUNTERPARTY subject: the run spans two applications of one counterparty (third is 409)",
+              st == 409 and "AGENCY_ROTATION_REQUIRED" in msg(b), f"{st} {msg(b)[:300]}")
+
+        # ------------------------------------------------------------ §5 concurrency
+        print("\n-- §5 two parallel requests for one subject --")
+        par = F.make_app(F.make_party("VendorParallel"), "TERM_LOAN", 1_000_000, tenor=36)
+        pc = collateral(par)
+        n = request_rows()
+        results, barrier = [], threading.Barrier(2)
+
+        def race(actor):
+            barrier.wait()
+            results.append(request(par, {"reportKind": "VALUATION", "agencyKey": "AGENCY_PLAIN", "collateralId": pc},
+                                   actor=actor))
+
+        ts = [threading.Thread(target=race, args=(a,)) for a in ("credit.ops", "cad.maker")]
+        [t.start() for t in ts]
+        [t.join(timeout=120) for t in ts]
+        codes = sorted(st for st, _ in results)
+        check("§5 exactly one 200 and one 409, one row written", codes == [200, 409] and request_rows() == n + 1,
+              f"{codes} {[msg(b)[:120] for _, b in results]} rows {n} -> {request_rows()}")
+
+        # ------------------------------------------------------------ §6 cancel
+        print("\n-- §6 cancel --")
+        st, b = cancel(ids[0], None)
+        check("§6 a cancel without a reason is 400", st == 400, f"{st} {msg(b)[:200]}")
+        st, b = cancel(ids[0], "x")
+        check("§6 a cancel with a reason under five characters is 400", st == 400, f"{st} {msg(b)[:200]}")
+        st, b = cancel(ids[0], "e2e: valuation withdrawn", actor="rm.user")
+        check("§6 a cancel by the RM is 403", st == 403, f"{st} {msg(b)[:200]}")
+        st, b = cancel(ids[1], "already cancelled")
+        check("§6 a CANCELLED request is 409 REPORT_REQUEST_NOT_OPEN", st == 409 and "REPORT_REQUEST_NOT_OPEN" in msg(b),
+              f"{st} {msg(b)[:200]}")
+
+        # ------------------------------------------------------------ §7 a later suspension
+        print("\n-- §7 a suspension authored after assignment --")
+        ls = must(*request(main, {"reportKind": "VALUATION", "agencyKey": "AGENCY_LATER_SUSP", "collateralId": coll}),
+                  "assign the later-suspended agency")
+        must(*master_in("VALUATION_AGENCY", "AGENCY_LATER_SUSP", agency("Agency Later Suspended", block(
+            suspensions=[{"from": iso(TODAY), "to": iso(TODAY + 10 * DAY), "reason": "complaint under review"}])),
+            jurisdiction=J), "suspend later")
+        st, v = g("GET", f"/origination/api/report-requests/{ls['id']}", actor="credit.ops")
+        check("§7 the request stays REQUESTED and reads agencyAtRequest EMPANELLED, agencyNow AGENCY_SUSPENDED",
+              st == 200 and v.get("status") == "REQUESTED" and v.get("agencyAtRequest") == "EMPANELLED"
+              and v.get("agencyNow") == "AGENCY_SUSPENDED", f"{st} {json.dumps(v)[:300]}")
+
+        # ------------------------------------------------------------ §8 next agency
+        print("\n-- §8 the next-agency proposal --")
+        na = F.make_app(F.make_party("VendorNext"), "TERM_LOAN", 1_000_000, tenor=36)
+        nc = collateral(na)
+        n = request_rows()
+        st1, p1 = next_agency(na, "VALUATION", nc)
+        st2, p2 = next_agency(na, "VALUATION", nc)
+        rows = {r.get("agencyKey"): r for r in (p1 or {}).get("agencies") or []}
+        prop = (p1 or {}).get("proposal")
+        check("§8 the proposal is deterministic run to run", st1 == st2 == 200 and H.canon(p1) == H.canon(p2),
+              f"{st1} {st2}")
+        check("§8 ...it is an eligible agency (never the suspended, ended, legacy or kind-excluded one)",
+              prop is not None and rows.get(prop, {}).get("eligible") is True
+              and prop not in ("AGENCY_SUSPENDED", "AGENCY_TO_YESTERDAY", "ARGUS_VALUERS", "AGENCY_OFF",
+                               "AGENCY_FROM_TOMORROW", "AGENCY_INDIA", "AGENCY_PLANT"),
+              f"{prop} {json.dumps(rows.get(prop))[:200]}")
+        check("§8 ...every ineligible agency is marked so with its reason", all(
+            rows.get(k, {}).get("eligible") is False for k in ("AGENCY_SUSPENDED", "AGENCY_TO_YESTERDAY",
+                                                                 "ARGUS_VALUERS", "AGENCY_OFF", "AGENCY_PLANT")),
+              json.dumps({k: rows.get(k, {}).get("panel") for k in rows})[:400])
+        check("§8 ...it is advisory and deterministic, and writes nothing",
+              p1.get("advisory") is True and p1.get("basis") == "DETERMINISTIC" and request_rows() == n, "")
+
+        # ------------------------------------------------------------ §11 figures of record
+        print("\n-- §11 figures of record across every request act --")
+        check("§11 collaterals, reports, findings, observations, the application and its locks are byte-identical "
+              "across every request / cancel act on the deal", figures(main) == fig0,
+              "")
+
+        # ------------------------------------------------------------ last: config stopped
+        print("\n-- last: config-service stopped --")
+        n = request_rows()
+        F.stop_service("config")
+        st, b = request(na, {"reportKind": "STOCK_AUDIT", "agencyKey": "AGENCY_PLAIN"})
+        check("§2 with config-service stopped, a request is 502 and writes nothing", st == 502 and request_rows() == n,
+              f"{st} {msg(b)[:200]}")
+    finally:
+        stack.stop()
+
+
+if __name__ == "__main__":
+    try:
+        run()
+    except Exception as e:  # a setup failure is a failure, never a silent pass
+        R.check(f"suite ran to the end ({type(e).__name__})", False, str(e)[:600])
+    print(f"\n{R.passed} passed, {R.failed} failed")
+    sys.exit(1 if R.failed else 0)
