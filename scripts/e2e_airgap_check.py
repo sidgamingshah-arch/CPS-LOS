@@ -83,6 +83,9 @@ def main():
     check("...and the U2c UDIN verifier check (UDIN), passing on the shipped none provider",
           "UDIN" in ids and next((c for c in out.get("checks") or [] if c["check"] == "UDIN"), {}).get("status") == "PASS",
           str(sorted(ids)))
+    check("...and the U4 lane b ESIGN egress check (EGRESS_ESIGN), passing on the shipped loopback default",
+          "EGRESS_ESIGN" in ids and next((c for c in out.get("checks") or [] if c["check"] == "EGRESS_ESIGN"),
+                                         {}).get("status") == "PASS", str(sorted(ids)))
 
     print("\n-- 2. each planted failure is named --")
     planted = [
@@ -90,6 +93,7 @@ def main():
         ({"HELIX_OCR_EGRESS_ALLOWED_HOSTS": "127.0.0.1,ocr.cloud.example"}, set(), "EGRESS_OCR"),
         ({"HELIX_DATA_EGRESS_ALLOWED_HOSTS": "bureau.example.com"}, set(), "EGRESS_DATA"),
         ({"HELIX_CBS_EGRESS_ALLOWED_HOSTS": "cbs.vendor.example"}, set(), "EGRESS_CBS"),
+        ({"HELIX_ESIGN_EGRESS_ALLOWED_HOSTS": "esign.example.com"}, set(), "EGRESS_ESIGN"),
         ({"HELIX_LLM_PROVIDER": "openai"}, set(), "LLM_BASE_URL"),
         ({"HELIX_LLM_PROVIDER": "openai", "HELIX_LLM_BASE_URL": "http://llm.bank.internal:8000/v1"},
          {"llm.bank.internal"}, "LLM_BASE_URL"),

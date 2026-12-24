@@ -1,0 +1,13 @@
+{
+  "contract": "helix.base-posture/1",
+  "lane": "u4-b",
+  "note": "Lane b also seeds ESIGN_POLICY/DEFAULT (config EsignSeeder), global, with payload enabled:false and illustrative:true. e2e_base_posture classifies it ILLUSTRATIVE (not in force), so it is not declared here. No ESIGN_PROVIDER is seeded.",
+  "inForce": [
+    {
+      "kind": "master",
+      "type": "ACTION_ROLE",
+      "key": "esign-request",
+      "reason": "Written by MasterSeeder's ProtectedAction loop for ESIGN_REQUEST; ActorDirectory reads it to gate who may send a confirmed document for e-sign, re-send, refresh or cancel the request (CAD_OPS, CAD_HEAD, CREDIT_ADMIN). It is a person-only gate, and while ESIGN_POLICY/DEFAULT ships disabled every request is refused ESIGN_DISABLED; nothing it allows moves a figure, decision or status."
+    }
+  ]
+}
