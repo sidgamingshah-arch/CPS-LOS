@@ -17,7 +17,8 @@ import java.util.Map;
  *
  * <p><b>Which round.</b> An item's votes are the ROUND OF RECORD of its decision, by the rule
  * {@code DecisionService.votes} applies: a decided decision's deciding round (its {@code decidingEntryStamp}), else
- * the gate's current round. The minutes state that round ("Round recorded"). Every other vote the engine's
+ * the gate's current round. The minutes state that round ("Round recorded"), a current round worded from the
+ * decision's status: "not yet decided", or "decided before rounds were recorded". Every other vote the engine's
  * append-only history holds for the decision since it was routed is listed apart, flagged
  * {@code NOT_IN_RECORDED_ROUND}, and the votes of rounds held before the decision was routed are counted, so no vote is
  * presented as current that is not, and none is dropped in silence.</p>

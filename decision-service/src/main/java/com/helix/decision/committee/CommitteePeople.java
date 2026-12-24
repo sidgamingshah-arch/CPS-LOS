@@ -79,7 +79,7 @@ public class CommitteePeople {
     public Resolved resolve(String who, String act) {
         return find(who, act).orElseThrow(() -> ApiException.badRequest("PERSON_NOT_IN_DIRECTORY: '" + who + "' is"
                 + " not a person the actor directory holds, so their roles cannot be read for " + act + "; name a"
-                + " person by their directory name. Nothing was recorded"));
+                + " person by their directory name; nothing was recorded"));
     }
 
     /**
@@ -99,7 +99,7 @@ public class CommitteePeople {
         if (keys.size() > 1) {
             throw ApiException.badRequest("PERSON_AMBIGUOUS: '" + who + "' matches " + HumanText.list(keys)
                     + " in the actor directory, so whose roles count for " + act + " cannot be said; the directory"
-                    + " must hold one record per person. Nothing was recorded");
+                    + " must hold one record per person; nothing was recorded");
         }
         String key = keys.get(0);
         return Optional.of(new Resolved(key, rolesOf(key)));

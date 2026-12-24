@@ -29,8 +29,9 @@ boot sets), PERSON_AMBIGUOUS (a case-variant directory record planted in the pri
 the ladder (its eligible count NOT_STATED on the view and in the minutes, F1), MINUTES_NOT_PRINTABLE and
 MINUTES_INTEGRITY on a hand-altered stored version, the draft and the confirm aborted 502 with nothing written when the
 workflow engine fails (a reboot of the private decision-service on a stub engine answering 503 after 2 s, whose delay
-also spends the meeting view's 1 s gate-read budget: every later item NOT_STATED "gate read skipped", F6), and config
-unreachable (502).
+also spends the meeting view's 1 s gate-read budget: every later item NOT_STATED "gate read skipped", F6), the agenda
+build's 1 s read budget spent on one slow gate read (the next candidate LEFT_OUT NOT_READ_IN_TIME, never read, nothing
+written; a rebuild reads it — Round 3), and config unreachable (502).
 """
 import datetime
 import hashlib
@@ -677,9 +678,11 @@ def a12_rounds(label):
     must(st, mv, "draft the rounds minutes")
     html = mv.get("html", "")
     sF, sG, sS = item_section(html, dF), item_section(html, dG), item_section(html, dS)
-    check("A12 F2: a pending decision whose round was voided reads NO_CURRENT_ROUND with no vote in the recorded round",
+    check("A12 F2: a pending decision whose round was voided reads NO_CURRENT_ROUND with no vote in the recorded round"
+          " (Round recorded: the current round, 'not yet decided')",
           "NO_CURRENT_ROUND" in sF and "No vote was recorded in the round these minutes record." in sF
-          and "the current round of decision" in sF and "approval stage is not entered now" in sF, sF[-1500:])
+          and "the current round of decision" in sF and "(not yet decided)" in sF
+          and "approval stage is not entered now" in sF, sF[-1500:])
     m = re.search(r"<td>" + re.escape(CHAIR) + r"</td><td>[^<]*</td><td>APPROVE</td>(.*?)</tr>", sF)
     check("A12 F2: the vote cast in session in the voided round is LISTED, never dropped, and flagged"
           " NOT_IN_RECORDED_ROUND (the item VOTES_IN_OTHER_ROUNDS)",
@@ -865,14 +868,28 @@ def _count(ddb, sql, args=()):
 
 # P9's workflow engine: every request is answered 503 after SLOW_ENGINE_S, on an OS-assigned loopback port. A 5xx
 # is an engine outage to the gate client (502), and its delay spends the meeting view's 1 s time budget on the first
-# item, so the items after it are NOT_STATED "gate read skipped" (F6).
+# item, so the items after it are NOT_STATED "gate read skipped" (F6). A gate of the stage SLOW_REFUSED_STAGE is
+# answered 404 after the same delay instead (a refusal, not an outage), which spends the agenda build's 1 s read
+# budget on one candidate (P9b, Round 3). Every path asked is kept in ENGINE_PATHS.
 SLOW_ENGINE_S = 2.0
 VIEW_BUDGET_S = 1
+BUILD_BUDGET_S = 1
+SLOW_REFUSED_STAGE = "SLOW_REFUSED"
+ENGINE_PATHS = []
 
 
 class _SlowFailingEngine(http.server.BaseHTTPRequestHandler):
     def _answer(self):
+        ENGINE_PATHS.append(self.path)
         time.sleep(SLOW_ENGINE_S)
+        if f"/approval-gates/{SLOW_REFUSED_STAGE}" in self.path:
+            body = b'{"message":"e2e: the workflow engine holds no such stage"}'
+            self.send_response(404)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         body = b'{"message":"e2e: the workflow engine is failing"}'
         self.send_response(503)
         self.send_header("Content-Type", "application/json")
@@ -1092,7 +1109,8 @@ def part_p(label):
         dport2 = _free_port()
         denv2 = dict(denv, SERVER_PORT=str(dport2), WORKFLOW_SERVICE_URL=f"http://127.0.0.1:{engine.server_address[1]}")
         dproc, dup = _boot(djar, dport2, denv2, dtmp, "decision-failing-workflow",
-                           jvm=(f"-Dhelix.decision.committee-meeting.view-gate-budget-seconds={VIEW_BUDGET_S}",))
+                           jvm=(f"-Dhelix.decision.committee-meeting.view-gate-budget-seconds={VIEW_BUDGET_S}",
+                                f"-Dhelix.decision.committee-meeting.build-read-budget-seconds={BUILD_BUDGET_S}"))
         check("P9 the private decision-service came back over the same store with a failing workflow engine", dup)
         if not dup:
             engine.shutdown()
@@ -1124,6 +1142,41 @@ def part_p(label):
               " counts them", len(vi) == 4 and skipped == vi[1:]
               and all(i.get("quorumStatement") == "NOT_STATED" for i in skipped)
               and vv.get("gateReadBudget") == {"seconds": VIEW_BUDGET_S, "skipped": 3}, (vv or {}).get("gateReadBudget"))
+
+        print("== P9b. Round 3: the agenda build's read budget ==")
+        # A second private meeting (the first has adjourned). Two candidates, oldest first: a real application whose
+        # gate is on SLOW_REFUSED_STAGE (origination holds it; the slow engine answers its gate 404 after 2 s, which
+        # spends the 1 s budget), then a planted one the build must not read once the budget is spent.
+        st, mb = _pcall(D, "POST", "/api/committee-meetings",
+                        {"committeeLabel": label, "meetingDate": next_date(), "chair": CHAIR})
+        must(st, mb, "open the read-budget meeting (private)")
+        t0 = int(time.time() * 1000)
+        slow_id = _plant_decision(ddb, gl, label, gate=SLOW_REFUSED_STAGE, at=t0)
+        unread_id = _plant_decision(ddb, "CM-BUDGET-2", label, at=t0 + 1)
+        asked_before = len(ENGINE_PATHS)
+        began = time.time()
+        st, b = _pcall(D, "POST", f"/api/committee-meetings/{mb['id']}/agenda/build", {"references": [gl, "CM-BUDGET-2"]})
+        took = time.time() - began
+        by_id = {x.get("decisionId"): x for x in (b or {}).get("answers", [])} if isinstance(b, dict) else {}
+        asked = ENGINE_PATHS[asked_before:]
+        check("P9b non-vacuity: the build asked the slow engine for the first candidate's gate once, and took at least"
+              " its delay", sum(SLOW_REFUSED_STAGE in x for x in asked) == 1 and took >= SLOW_ENGINE_S, (asked, took))
+        check("P9b the first candidate's gate read (404 after 2 s) is LEFT_OUT GATE_NOT_READABLE",
+              st == 200 and by_id.get(slow_id, {}).get("reason") == "GATE_NOT_READABLE", (st, b))
+        unread = by_id.get(unread_id, {})
+        check("P9b past the build's read budget the next candidate is LEFT_OUT NOT_READ_IN_TIME ('build the agenda"
+              " again'), nothing added, and readBudget counts it",
+              unread.get("outcome") == "LEFT_OUT" and unread.get("reason") == "NOT_READ_IN_TIME"
+              and "not read in time; build the agenda again" in str(unread.get("detail", ""))
+              and b.get("added") == 0 and b.get("readBudget") == {"seconds": BUILD_BUDGET_S, "notRead": 1}, (st, b))
+        check("P9b ... it was never read: the engine was not asked about it and no item row was written for it",
+              not any("CM-BUDGET-2" in x for x in ENGINE_PATHS)
+              and _count(ddb, "SELECT count(*) FROM committee_meeting_items WHERE decision_id = ?", (unread_id,)) == 0,
+              ENGINE_PATHS)
+        st, b = _pcall(D, "POST", f"/api/committee-meetings/{mb['id']}/agenda/build", {"references": ["CM-BUDGET-2"]})
+        check("P9b ... a rebuild reads it (origination does not hold it: APPLICATION_NOT_FOUND), nothing skipped",
+              st == 200 and answers_by_ref(b).get("CM-BUDGET-2", [{}])[0].get("reason") == "APPLICATION_NOT_FOUND"
+              and b.get("readBudget") == {"seconds": BUILD_BUDGET_S, "notRead": 0}, (st, b))
         engine.shutdown()
 
         def plant(sql, args=()):
@@ -1147,8 +1200,8 @@ def part_p(label):
         check("P5 a stored payload the schema refuses: 409 COMMITTEE_MEETING_POLICY_INVALID naming maxAgendaItems",
               code(st, b, 409, "COMMITTEE_MEETING_POLICY_INVALID") and "maxAgendaItems" in msg(b), (st, b))
         _, lst = _pcall(D, "GET", "/api/committee-meetings")
-        check("P6 the refused opens recorded nothing (one meeting on the private store)",
-              isinstance(lst, list) and len(lst) == 1, lst)
+        check("P6 the refused opens recorded nothing (two meetings on the private store: P1's and P9b's)",
+              isinstance(lst, list) and len(lst) == 2, lst)
         cproc.terminate()
         cproc.wait(timeout=60)
         st, b = _pcall(D, "POST", "/api/committee-meetings", {"committeeLabel": label, "meetingDate": next_date(), "chair": CHAIR})

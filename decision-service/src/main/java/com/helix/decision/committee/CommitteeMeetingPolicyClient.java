@@ -61,7 +61,7 @@ public class CommitteeMeetingPolicyClient {
         if (r == null || r.payload() == null || (r.status() != null && !"ACTIVE".equals(r.status()))) throw notStated();
         if (r.jurisdiction() != null && !r.jurisdiction().isBlank()) {
             throw ApiException.conflict("COMMITTEE_MEETING_POLICY_NOT_GLOBAL: the ACTIVE " + label(r) + " is scoped to "
-                    + r.jurisdiction().strip() + ", but the committee meeting policy is one global record. Nothing was"
+                    + r.jurisdiction().strip() + ", but the committee meeting policy is one global record, so nothing was"
                     + " recorded; approve a global record (no jurisdiction) through maker-checker");
         }
         List<String> problems = CommitteeMeetingPolicy.problems(r.recordKey(), r.payload());
