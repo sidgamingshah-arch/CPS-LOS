@@ -23,7 +23,7 @@ IN_FORCE and JURISDICTION_SCOPED are both in force, so BOTH must be declared, wi
 config/base-posture/in-force.d/*.json (contract helix.base-posture/1). A declaration that matches no seed is a FAIL too.
 
 Assertions besides the declarations:
-  * LANGUAGE: the active set is {en, ar}, the default is en; DOCUMENT_LANGUAGE/ar is inactive;
+  * LANGUAGE: the active set is {en, ar}, the default is en; DOCUMENT_LANGUAGE/ar and DOCUMENT_LANGUAGE/hi are inactive;
   * no CODE_VALUE/FACILITY_TYPE value classifies as Islamic (MURABAHA / IJARA / MUSHARAKA, directly or by an alias);
   * no seeded ACTOR_ROLE grants SHARIA_BOARD;
   * no COMMODITY_BROKER record, no approved EXTERNAL_DATA_PROVIDER;
@@ -325,6 +325,9 @@ def run(_provider=None):
     check("LANGUAGE: the default is en", defaults == ["en"], defaults)
     dl = (masters.get(("DOCUMENT_LANGUAGE", "ar", None)) or {}).get("payload")
     check("DOCUMENT_LANGUAGE/ar is inactive", isinstance(dl, dict) and dl.get("active") is False, dl)
+    dl_hi = (masters.get(("DOCUMENT_LANGUAGE", "hi", None)) or {}).get("payload")
+    check("DOCUMENT_LANGUAGE/hi is inactive (when seeded)", dl_hi is None or (isinstance(dl_hi, dict)
+          and dl_hi.get("active") is False), dl_hi)
 
     # ---- Islamic finance ships off
     print("\n== Islamic finance ships off ==")
