@@ -42,6 +42,9 @@ public class DecisionController {
     private final LifecycleNotifier lifecycle;
     /** "Is this a person?" for the proposal sign-off (P0-3c principal kind), run before its transaction. */
     private final com.helix.decision.service.PersonGate personGate;
+    /** U1 lane b: the renewal pack's reads, taken here before the proposal's transaction opens. */
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.helix.decision.service.RenewalPackReads renewalReads;
 
     public DecisionController(DecisionService decisions, CovenantService covenants, CreditProposalService proposals,
                              DocGenService docGen, com.helix.decision.service.AiCamMemoService aiCam,
@@ -233,7 +236,7 @@ public class DecisionController {
         String format = req == null ? null : req.format();
         // Module step 4: the AI CAM weave (approved, still-fresh narrative) is computed HERE, before the
         // proposal's transaction opens — its freshness check reads upstream over HTTP.
-        return proposals.generate(reference, format, actor, aiCam.weave(reference));
+        return proposals.generate(reference, format, actor, aiCam.weave(reference), renewalReads.pack(reference));
     }
 
     /** Optional generate body — carries the chosen CAM format code (nullable). */
@@ -284,6 +287,6 @@ public class DecisionController {
             // named deal and is now audited for that, but the frontend sends no X-Actor when there
             // is no identity, and fabricating a principal to fill the column would be its own lie.
             @RequestHeader(value = "X-Actor", required = false) String actor) {
-        return proposals.preview(reference, format, actor, aiCam.weave(reference));
+        return proposals.preview(reference, format, actor, aiCam.weave(reference), renewalReads.pack(reference));
     }
 }

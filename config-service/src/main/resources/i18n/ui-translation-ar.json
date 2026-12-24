@@ -173,7 +173,7 @@
       "India GST identification number": "رقم التعريف الضريبي للسلع والخدمات في الهند",
       "Legal form": "الشكل القانوني",
       "Constitution — drives KYB documentation": "الشكل القانوني — يحدد مستندات اعرف عملك",
-      "Onboarding is RBI (India) only.": "التسجيل متاح حالياً وفق تعليمات بنك الاحتياطي الهندي فقط.",
+      "Only the jurisdictions open for onboarding are listed (Master Data → Jurisdiction availability).": "لا تُعرض إلا الولايات القضائية المتاحة للتسجيل (البيانات الرئيسية: إتاحة الولايات القضائية).",
       "Relationship Manager (RM)": "مدير العلاقة",
       "Owning RM — drives coverage & segregation-of-duties. From the ACTOR_ROLE directory.": "مدير العلاقة المسؤول — يحدد التغطية والفصل بين المهام. من دليل الأدوار.",
       "Borrower group (optional)": "مجموعة المقترض (اختياري)",

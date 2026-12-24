@@ -19,6 +19,7 @@ import {
   GateButton, HumanBadge, KeyValue, LoadingState, NavLink, Notice, PageHeader, Panel, RefusalNotice, RequireDeal,
   Select, Stat, StatGrid, StatusChip, SubjectLink, useAction, useAsync, useCounterparties, useDeals, useFocus,
 } from "../ui";
+import { ReasonCodePicker, chosenReasonCode } from "../components/ReasonCodePicker";
 
 /** Validation finding levels (OK / WARN / ERROR) → chip tone. ERROR is not in the status vocabulary. */
 function FindingChip({ level }: { level: string }) {
@@ -350,6 +351,7 @@ function AmendmentsCard({ refId, ccy, focusId }: { refId: string; ccy: string; f
   const [newAmount, setNewAmount] = useState("");
   const [newTenor, setNewTenor] = useState("");
   const [reason, setReason] = useState("");
+  const [reasonCode, setReasonCode] = useState("");
   const [err, setErr] = useState<Record<string, string>>({});
   const [selected, setSelected] = useState<string | undefined>(focusId);
   const cardRef = useRef<HTMLDivElement>(null);
@@ -378,12 +380,15 @@ function AmendmentsCard({ refId, ccy, focusId }: { refId: string; ccy: string; f
     setErr(e);
     if (Object.keys(e).length) return;
     const body: any = { facilityRef, reason: reason.trim() };
+    // An AMENDMENT_REASON code only when one was chosen: with none the body is the one sent before (no key).
+    const code = chosenReasonCode(reasonCode);
+    if (code) body.reasonCode = code;
     if (newAmount.trim()) body.newAmount = amt;
     if (newTenor.trim()) body.newTenorMonths = ten;
     const a = await run(() => amendments.propose(refId, body, ctx.actor), {
       success: (x: any) => `Amendment proposed — needs ${x.requiredAuthority} to approve`, reload: history.reload,
     });
-    if (a) { setNewAmount(""); setNewTenor(""); setReason(""); setSelected(String(a.id)); }
+    if (a) { setNewAmount(""); setNewTenor(""); setReason(""); setReasonCode(""); setSelected(String(a.id)); }
   }
 
   const describe = (a: any) => {
@@ -467,6 +472,7 @@ function AmendmentsCard({ refId, ccy, focusId }: { refId: string; ccy: string; f
           <Field label="Reason" required error={err.reason ?? null}>
             <input value={reason} onChange={(e) => setReason(e.target.value)} />
           </Field>
+          <ReasonCodePicker type="AMENDMENT_REASON" value={reasonCode} onChange={setReasonCode} />
         </div>
         <div className="row mt-8">
           <Button busy={busy} onClick={propose}>Propose amendment</Button>

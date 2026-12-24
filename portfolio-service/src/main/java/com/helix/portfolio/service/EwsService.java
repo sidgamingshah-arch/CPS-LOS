@@ -47,6 +47,16 @@ public class EwsService {
 
     @Transactional
     public List<EwsSignal> scan(ExposureRecord exp) {
+        return scanRun(exp).signals();
+    }
+
+    /**
+     * One scan, with what it could not evaluate: the signals (as {@link #scan} returns them) and, per ratio rule, whether
+     * it was EVALUATED, NOT_EVALUATED (the ratio absent from the deal's latest credit inputs, with the reason) or
+     * RULE_DISABLED.
+     */
+    @Transactional
+    public ScanRun scanRun(ExposureRecord exp) {
         // Replace prior signals for this exposure to avoid duplicates on re-scan.
         signals.deleteAll(signals.findByApplicationReferenceOrderByScoreDesc(exp.getApplicationReference()));
 
@@ -80,10 +90,25 @@ public class EwsService {
 
         // 2) Leverage / coverage stress (internal) — thresholds from the EWS_TRIGGER master,
         //    built-in constants as fallback (early-warning must not go silent if config is down).
+        //    U1e: a ratio that is not a figure — ABSENT from the deal's latest credit inputs, computed over no financial
+        //    period, or (NET_LEVERAGE) over a zero or negative EBITDA, where StandardRatios publishes a fallback — is
+        //    NOT_EVALUATED with its reason, never read as a pass. The firing rules below are the old ones exactly (an
+        //    absent leverage never fires, an absent DSCR never fires), so no signal moves; where a fallback value DOES
+        //    fire (no financials: DSCR's coverage convention reads 0.0, the worst band) the signal stands and the check
+        //    says it was evaluated on that value. The optional EWS_TRIGGER/RATIO_DATA_GAP (shipped disabled) raises one
+        //    RATIO_DATA_GAP flag for the NOT_EVALUATED ratios.
+        Map<String, Double> financials = inputs.latestFinancials() == null ? Map.of() : inputs.latestFinancials();
+        java.util.Set<String> undefined = com.helix.common.taxonomy.StandardRatios.undefinedKeys(financials);
+        List<RatioCheck> checks = new ArrayList<>();
         var levT = triggers.get("NET_LEVERAGE");
         double levThreshold = levT != null ? levT.amberThreshold(4.0) : 4.0;
-        double netLeverage = ratios.getOrDefault("NET_LEVERAGE", 0.0);
-        if ((levT == null || levT.enabled()) && netLeverage > levThreshold) {
+        Double netLeverage = ratios.get("NET_LEVERAGE");
+        boolean levOn = levT == null || levT.enabled();
+        boolean levFires = levOn && netLeverage != null && netLeverage > levThreshold;
+        checks.add(RatioCheck.of("NET_LEVERAGE", levOn, netLeverage, ">", levThreshold, levFires,
+                notAFigure(netLeverage, inputs.ratios() == null, financials, undefined.contains("NET_LEVERAGE"),
+                        "its denominator EBITDA is zero or negative, so the published value is a fallback, not a figure")));
+        if (levFires) {
             raised.add(build(exp, "LEVERAGE_SPIKE", SignalSeverity.MEDIUM, "INTERNAL",
                     Math.min(0.5 + (netLeverage - levThreshold) / 10.0, 0.9),
                     "Net leverage %.1fx above %.1fx watch level".formatted(netLeverage, levThreshold),
@@ -91,11 +116,26 @@ public class EwsService {
         }
         var dscrT = triggers.get("DSCR");
         double dscrThreshold = dscrT != null ? dscrT.amberThreshold(1.1) : 1.1;
-        double dscr = ratios.getOrDefault("DSCR", 99.0);
-        if ((dscrT == null || dscrT.enabled()) && dscr < dscrThreshold) {
+        Double dscr = ratios.get("DSCR");
+        boolean dscrOn = dscrT == null || dscrT.enabled();
+        boolean dscrFires = dscrOn && dscr != null && dscr < dscrThreshold;
+        // DSCR's ~0-denominator value is a documented coverage CONVENTION (StandardRatios.coverage), not a fallback,
+        // so only an absent ratio or no financial period makes it not a figure.
+        checks.add(RatioCheck.of("DSCR", dscrOn, dscr, "<", dscrThreshold, dscrFires,
+                notAFigure(dscr, inputs.ratios() == null, financials, false, null)));
+        if (dscrFires) {
             raised.add(build(exp, "DSCR_PRESSURE", SignalSeverity.HIGH, "INTERNAL", 0.8,
                     "DSCR %.2f below %.2fx — debt-service pressure".formatted(dscr, dscrThreshold),
                     "Engage RM; consider review trigger"));
+        }
+        List<RatioCheck> gaps = checks.stream().filter(c -> NOT_EVALUATED.equals(c.state())).toList();
+        var gapT = triggers.get(RATIO_DATA_GAP);
+        if (gapT != null && gapT.enabled() && !gaps.isEmpty()) {
+            raised.add(build(exp, RATIO_DATA_GAP, SignalSeverity.MEDIUM, "INTERNAL", 0.5,
+                    "Early-warning ratio(s) not evaluated: %s (EWS_TRIGGER %s)".formatted(
+                            com.helix.common.web.HumanText.list(gaps.stream().map(c -> c.ratio() + " — " + c.reason()).toList()),
+                            RATIO_DATA_GAP),
+                    "Obtain the missing financials so the early-warning ratios can be evaluated"));
         }
 
         // 3) Delinquency (internal/conduct) — watch/severe DPD cutpoints from the EWS_TRIGGER master.
@@ -153,6 +193,14 @@ public class EwsService {
         } else {
             detail = Map.of("signalCount", saved.size());
         }
+        if (!gaps.isEmpty()) {
+            // U1e: the ratios this scan could not evaluate, on the scan's own trail event. Added only when there is one,
+            // so a scan with every ratio present is stamped exactly as before.
+            detail = new LinkedHashMap<>(detail);
+            List<Map<String, Object>> ne = new ArrayList<>();
+            for (RatioCheck c : gaps) ne.add(Map.of("ratio", c.ratio(), "state", c.state(), "reason", c.reason()));
+            detail.put("ratiosNotEvaluated", ne);
+        }
         // ATTRIBUTION: two-branch. Which signals fire, their type, severity, score and proposed
         // action are all decided by the deterministic rules above against the EWS_TRIGGER master;
         // a configured model only REWRITES each signal's rationale prose. `llmDrafted` is this
@@ -178,7 +226,51 @@ public class EwsService {
                 // notification failures never break the scan
             }
         }
-        return saved;
+        return new ScanRun(exp.getApplicationReference(), exp.getCounterpartyRef(), saved, checks);
+    }
+
+    static final String RATIO_DATA_GAP = "RATIO_DATA_GAP";
+    static final String EVALUATED = "EVALUATED";
+    static final String NOT_EVALUATED = "NOT_EVALUATED";
+    static final String RULE_DISABLED = "RULE_DISABLED";
+
+    /** One scan's result: its signals and the state of every ratio rule. */
+    public record ScanRun(String applicationReference, String counterpartyRef, List<EwsSignal> signals,
+                          List<RatioCheck> ratioChecks) {
+    }
+
+    /**
+     * A ratio rule's state on one scan: EVALUATED (compared against its threshold), NOT_EVALUATED (the ratio is not a
+     * figure — absent, over no financial period, or a fallback — and the rule did not fire on it: never a pass), or
+     * RULE_DISABLED (its EWS_TRIGGER is disabled). {@code observed} is the value the credit inputs carry (null when
+     * absent); {@code reason} says why it is not a figure.
+     */
+    public record RatioCheck(String ratio, String state, Double observed, String operator, double threshold,
+                             String reason) {
+        static RatioCheck of(String ratio, boolean ruleOn, Double observed, String op, double threshold, boolean fired,
+                             String notAFigure) {
+            if (!ruleOn) {
+                return new RatioCheck(ratio, RULE_DISABLED, observed, op, threshold,
+                        "the EWS_TRIGGER " + ratio + " rule is disabled");
+            }
+            if (notAFigure == null) return new RatioCheck(ratio, EVALUATED, observed, op, threshold, null);
+            if (fired) {
+                // the old rule fired on the value the inputs carry: the signal stands, and the check says what it read
+                return new RatioCheck(ratio, EVALUATED, observed, op, threshold,
+                        "evaluated on the value the credit inputs carry, although " + notAFigure);
+            }
+            return new RatioCheck(ratio, NOT_EVALUATED, observed, op, threshold, notAFigure);
+        }
+    }
+
+    /** Why a ratio is not a figure on this scan, or null when it is one. */
+    private static String notAFigure(Double observed, boolean noRatios, Map<String, Double> financials,
+                                     boolean fallback, String fallbackReason) {
+        if (noRatios) return "the deal's latest credit inputs state no ratios";
+        if (observed == null) return "it is not in the deal's latest credit inputs";
+        if (financials.isEmpty()) return "the deal holds no financial period, so the ratio is computed over nothing";
+        if (fallback) return fallbackReason;
+        return null;
     }
 
     @Transactional(readOnly = true)

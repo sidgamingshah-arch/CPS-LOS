@@ -742,6 +742,34 @@
     }
   },
   {
+    "section_code": "p2_assessed_limits",
+    "section_name": "Assessed Limits",
+    "source_doc_types": [
+      "cad_report",
+      "financial_spreads",
+      "financial_projections",
+      "rm_email"
+    ],
+    "uses_industry_kpis": false,
+    "uses_external_context": false,
+    "uses_rac_parameters": false,
+    "rendering_hints": "Markdown. Short bullets (2-5), then a table only where the sources state the assessed limits by facility. No preamble, no closing summary."
+  },
+  {
+    "section_code": "p2_prior_conditions",
+    "section_name": "Prior Conditions and Covenant Compliance",
+    "source_doc_types": [
+      "cad_report",
+      "covenant_compliance_certificate",
+      "offer_letter",
+      "rm_email"
+    ],
+    "uses_industry_kpis": false,
+    "uses_external_context": false,
+    "uses_rac_parameters": false,
+    "rendering_hints": "Markdown. Short bullets (2-6), one per condition, covenant or deviation the sources state, each with its status. No preamble, no closing summary."
+  },
+  {
     "section_code": "p3_attachments",
     "section_name": "Reference and Supporting Materials",
     "source_doc_types": [

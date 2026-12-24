@@ -33,14 +33,17 @@ public final class Dtos {
             String scheme,
             /** Theme I: the CODE_VALUE/CHANNEL code the deal came through (optional; must be an ACTIVE code, else 400).
              *  The server defaults nothing, and a person's create never carries the channel's external reference. */
-            String sourceChannel) {
-        /** The pre-Theme-K shape (no scheme, no channel). */
+            String sourceChannel,
+            /** Org hierarchy I (U1): the deal's branch, an ACTIVE BRANCH-level ORG_UNIT code (optional; else 400).
+             *  Governed through FIELD_POLICY ORIGINATION_APPLICATION; nothing reads it for routing, pools or lists in U1. */
+            String branchCode) {
+        /** The pre-Theme-K shape (no scheme, no channel, no branch). */
         public CreateApplicationRequest(Long counterpartyId, String counterpartyRef, String counterpartyName,
                                         String jurisdiction, String segment, String facilityType,
                                         double requestedAmount, String currency, int tenorMonths, String purpose,
                                         String collateralType, Double collateralValue, boolean secured) {
             this(counterpartyId, counterpartyRef, counterpartyName, jurisdiction, segment, facilityType,
-                    requestedAmount, currency, tenorMonths, purpose, collateralType, collateralValue, secured, null, null);
+                    requestedAmount, currency, tenorMonths, purpose, collateralType, collateralValue, secured, null, null, null);
         }
     }
 

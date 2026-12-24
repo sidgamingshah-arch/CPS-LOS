@@ -427,6 +427,27 @@ public class UpstreamClient {
         }
     }
 
+    /**
+     * A risk-service read that keeps the HTTP status (U1 lane b, the renewal figures sections): {@code status} 200
+     * with the body verbatim, the upstream's own status with its reason ({@link UpstreamErrors#reason}) for any other
+     * answer, or -1 when risk-service did not answer. Never throws: each caller states the gap as NOT_STATED.
+     */
+    public record StatusRead(int status, com.fasterxml.jackson.databind.JsonNode body, String reason) {
+        public boolean ok() {
+            return status == 200 && body != null && !body.isNull();
+        }
+    }
+
+    public StatusRead riskRead(String uri, Object... vars) {
+        try {
+            com.fasterxml.jackson.databind.JsonNode b = risk.get().uri(uri, vars).retrieve()
+                    .body(com.fasterxml.jackson.databind.JsonNode.class);
+            return new StatusRead(200, b, b == null || b.isNull() ? "risk-service answered with no body" : null);
+        } catch (Exception e) {
+            return new StatusRead(status(e), null, UpstreamErrors.reason("risk-service", e));
+        }
+    }
+
     public RiskSummaryDto riskSummary(String reference) {
         try {
             return risk.get().uri("/api/risk/{ref}", reference).retrieve().body(RiskSummaryDto.class);

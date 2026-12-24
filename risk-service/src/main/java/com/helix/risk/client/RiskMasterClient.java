@@ -34,6 +34,27 @@ public class RiskMasterClient {
                                   Map<String, Object> payload, String status, int version) {
     }
 
+    /**
+     * config-service's jurisdiction-aware read of one record ({@code GET /api/masters/{type}/{key}?jurisdiction=}: the
+     * jurisdiction's override, else the global record; ACTIVE records only), read STRICTLY: a 404 is empty (no record
+     * for that jurisdiction), anything else is a 502 — never read as "no record", never a fallback.
+     */
+    public java.util.Optional<MasterRecordDto> resolveStrict(String type, String key, String jurisdiction) {
+        try {
+            MasterRecordDto r = client.get()
+                    .uri(b -> b.path("/api/masters/{t}/{k}").queryParam("jurisdiction", jurisdiction == null ? "" : jurisdiction)
+                            .build(type, key))
+                    .retrieve().body(MasterRecordDto.class);
+            return java.util.Optional.ofNullable(r);
+        } catch (org.springframework.web.client.HttpClientErrorException.NotFound nf) {
+            return java.util.Optional.empty();
+        } catch (Exception e) {
+            throw new com.helix.common.web.ApiException(org.springframework.http.HttpStatus.BAD_GATEWAY,
+                    "config-service unavailable for " + type + "/" + key + ": "
+                            + com.helix.common.web.UpstreamErrors.reason(e));
+        }
+    }
+
     public List<MasterRecordDto> listActive(String type) {
         try {
             MasterRecordDto[] arr = client.get().uri("/api/masters/{t}", type).retrieve().body(MasterRecordDto[].class);

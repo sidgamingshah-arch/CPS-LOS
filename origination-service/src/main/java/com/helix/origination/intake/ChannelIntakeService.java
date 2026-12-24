@@ -249,7 +249,7 @@ public class ChannelIntakeService {
                 cp.segment() == null ? in.customer().segment().strip() : cp.segment(),
                 in.facilityType().strip(), in.requestedAmount(), in.currency().strip().toUpperCase(Locale.ROOT),
                 in.tenorMonths(), in.purpose(), in.collateralType(), in.collateralValue(),
-                Boolean.TRUE.equals(in.secured()), in.scheme(), channel);
+                Boolean.TRUE.equals(in.secured()), in.scheme(), channel, null);
         LoanApplication app = origination.createFromIntake(req, p.ref(), principal);
         List<Map<String, Object>> docs = new ArrayList<>();
         int i = 0;

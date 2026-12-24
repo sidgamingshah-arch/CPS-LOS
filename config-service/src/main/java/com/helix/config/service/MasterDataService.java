@@ -36,6 +36,14 @@ public class MasterDataService {
         this.keyedLock = keyedLock;
     }
 
+    /** U1f: ORG_STRUCTURE / ORG_UNIT / ACTOR_ROLE.orgUnit rules read other records; re-run under the approval lock. */
+    private org.springframework.beans.factory.ObjectProvider<OrgStructureValidator> orgStructure;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setOrgStructure(org.springframework.beans.factory.ObjectProvider<OrgStructureValidator> orgStructure) {
+        this.orgStructure = orgStructure;
+    }
+
     private static final String PENDING = "PENDING_APPROVAL";
     private static final String ACTIVE = "ACTIVE";
     private static final String REJECTED = "REJECTED";
@@ -94,6 +102,10 @@ public class MasterDataService {
         LanguageMasterValidator.requireGlobal(masterType, recordKey, jurisdiction);
         // Theme Q: a CBS_ENDPOINT is one global record (400 for a jurisdiction; the outbox reads one line per code).
         com.helix.common.export.CbsEndpointPolicy.requireGlobal(masterType, recordKey, jurisdiction);
+        // U1a: JURISDICTION_AVAILABILITY is one global record per jurisdiction profile (400 for a jurisdiction).
+        JurisdictionAvailabilityValidator.requireGlobal(masterType, recordKey, jurisdiction);
+        // U1d: NARRATIVE_METRIC_TERMS is one global term list (400 for a jurisdiction; the reader takes only the global).
+        com.helix.common.llm.NarrativeMetricTerms.requireGlobal(masterType, recordKey, jurisdiction);
         // Normalise blank → null so a record's stored jurisdiction matches the scope it
         // was versioned under (the IsNull helpers treat blank as the default line).
         String jur = normaliseJurisdiction(jurisdiction);
@@ -161,6 +173,13 @@ public class MasterDataService {
         new LanguageMasterValidator(this).validate(m.getMasterType(), m.getRecordKey(), m.getPayload());
         LanguageMasterValidator.requireGlobal(m.getMasterType(), m.getRecordKey(), m.getJurisdiction());
         com.helix.common.export.CbsEndpointPolicy.requireGlobal(m.getMasterType(), m.getRecordKey(), m.getJurisdiction());
+        JurisdictionAvailabilityValidator.requireGlobal(m.getMasterType(), m.getRecordKey(), m.getJurisdiction());
+        com.helix.common.llm.NarrativeMetricTerms.requireGlobal(m.getMasterType(), m.getRecordKey(), m.getJurisdiction());
+        // U1f (G1): the org rules (one ACTIVE root, a parent exactly one level up, no retiring a unit with ACTIVE children
+        // or one an ACTIVE ACTOR_ROLE names) are check-then-act across records, like LANGUAGE's above: the controller's gate
+        // read them before this lock, so two approvals at once (retire a zone, approve a region under it) could both pass.
+        OrgStructureValidator org = orgStructure == null ? null : orgStructure.getIfAvailable();
+        if (org != null) org.validate(m.getMasterType(), m.getRecordKey(), m.getPayload());
         // Supersede ONLY the prior ACTIVE record of the same (type, key, jurisdiction) scope.
         // A jurisdiction override and the null-jurisdiction default are independent lines:
         // approving an override must not deactivate the default (and vice-versa).

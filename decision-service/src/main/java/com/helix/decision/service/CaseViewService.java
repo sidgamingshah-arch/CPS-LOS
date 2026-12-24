@@ -966,12 +966,18 @@ public class CaseViewService {
             return gap(Upstream.RISK, src, read, "the assessment-of-record read");
         }
         List<String> notStated = new ArrayList<>();
-        Map<String, Object> facts = quote(read.body(), notStated, "", "versionNo", "status", "packCode", "packVersion",
-                "packIllustrative", "packResolution", "currency", "moneyBasis", "totalAssessed", "totalRequested",
-                "assessedCount", "facilityCount", "complete", "spreadVersionNo", "projectionVersionNo", "runBy",
-                "confirmedBy", "confirmedAt", "resultSha256");
+        Map<String, Object> facts = quote(read.body(), notStated, "", ASSESSMENT_FACTS);
         return new CaseSection(OK, List.of(src), null, facts, notStated);
     }
+
+    /**
+     * The facts of the assessment of record the case view quotes, in its order. The figures package's
+     * {@code cps.assessment} section (U1 lane b) quotes the same fields from the same read, so the two never differ.
+     */
+    public static final String[] ASSESSMENT_FACTS = {"versionNo", "status", "packCode", "packVersion",
+            "packIllustrative", "packResolution", "currency", "moneyBasis", "totalAssessed", "totalRequested",
+            "assessedCount", "facilityCount", "complete", "spreadVersionNo", "projectionVersionNo", "runBy",
+            "confirmedBy", "confirmedAt", "resultSha256"};
 
     /** GET /decision/api/perfection/cases?subjectRef={ref}: the security-perfection cases by status. */
     private CaseSection perfection(String ref) {

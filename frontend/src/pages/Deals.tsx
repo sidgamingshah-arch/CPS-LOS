@@ -10,6 +10,7 @@ import { mayOriginate } from "../role-scope";
 import { useCodes } from "../code-values";
 import { evalPolicy, useFieldPolicy } from "../field-policy";
 import { PolicyField } from "../policy-field";
+import { BranchPicker, useBranchLabel } from "../org-branch";
 import { term } from "../nomenclature";
 import { EligibilityIntakeNote } from "./EligibilityCard";
 
@@ -211,12 +212,13 @@ export default function Deals() {
 const DEAL_LABELS: Record<string, string> = {
   facilityType: "Facility type", requestedAmount: "Requested amount", currency: "Currency", tenorMonths: "Tenor (months)",
   collateralType: "Collateral type", collateralValue: "Collateral value", purpose: "Purpose", scheme: "Scheme",
-  sourceChannel: "Channel",
+  sourceChannel: "Channel", branchCode: "Branch",
 };
 
 type DealForm = {
   facilityType: string; requestedAmount: string; currency: string; tenorMonths: string;
   purpose: string; collateralType: string; collateralValue: string; scheme: string; sourceChannel: string;
+  branchCode: string;
 };
 
 /** The full New-deal form (hoisted: it no longer remounts and loses typed input on a toast). */
@@ -234,12 +236,13 @@ function NewDealModal({ cps, cpLoading, initialCp, onClose, onCreated }: {
   const effectiveCp = cpId || (pre ? String(pre.id) : "");
   const [f, setF] = useState<DealForm>({
     facilityType: "", requestedAmount: "", currency: "", tenorMonths: "",
-    purpose: "", collateralType: "", collateralValue: "", scheme: "", sourceChannel: "",
+    purpose: "", collateralType: "", collateralValue: "", scheme: "", sourceChannel: "", branchCode: "",
   });
   const [errs, setErrs] = useState<Record<string, string>>({});
   // Config-driven field behaviour (FIELD_POLICY): label/help overrides + conditional
   // visibility/required, evaluated against the live form values. Empty policy ⇒ the default form.
   const specs = useFieldPolicy("ORIGINATION_APPLICATION");
+  const branchLabel = useBranchLabel();
   const policy = evalPolicy(specs, f);
   const set = (patch: Partial<DealForm>) => setF((x) => ({ ...x, ...patch }));
 
@@ -282,6 +285,7 @@ function NewDealModal({ cps, cpLoading, initialCp, onClose, onCreated }: {
       collateralValue: secured && f.collateralValue.trim() ? Number(f.collateralValue) : 0,
       ...(f.scheme.trim() ? { scheme: f.scheme.trim().toUpperCase() } : {}),
       ...(f.sourceChannel ? { sourceChannel: f.sourceChannel } : {}),
+      ...(f.branchCode ? { branchCode: f.branchCode } : {}),
     }, ctx.actor), { success: (a: any) => `Created ${a.reference}` });
     if (app?.reference) { await reloadDeals(); onCreated(app.reference); }
   };
@@ -348,6 +352,10 @@ function NewDealModal({ cps, cpLoading, initialCp, onClose, onCreated }: {
             hint="How the request reached the bank. A channel's own deliveries arrive through the intake, not this form.">
             <CodeSelect domain="CHANNEL" value={f.sourceChannel} placeholder="Select…" ariaLabel={term("Channel")}
               onChange={(v) => set({ sourceChannel: v })} />
+          </PolicyField>
+          <PolicyField policy={policy} name="branchCode" label={branchLabel} error={errs.branchCode ?? null}
+            hint="Optional: the branch the deal is booked at. Recorded on the deal; nothing routes on it yet.">
+            <BranchPicker value={f.branchCode} onChange={(v) => set({ branchCode: v })} ariaLabel={term(branchLabel)} />
           </PolicyField>
         </div>
         <EligibilityIntakeNote />

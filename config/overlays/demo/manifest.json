@@ -1,0 +1,15 @@
+{
+  "contract": "helix.overlay/1",
+  "name": "demo-posture",
+  "description": "The generic demonstration posture (docs/DEMO-POSTURE.md): switches on the illustrative SME eligibility policy, which ships inactive, so a demo shows eligibility gating routing. UAT only; never applied to a production stage.",
+  "illustrative": true,
+  "steps": [
+    {"id": "eligibility-sme-in", "kind": "master-patch", "type": "ELIGIBILITY_POLICY", "recordKey": "SME_STANDARD",
+     "jurisdiction": "IN-RBI", "stages": ["uat"], "ops": [{"op": "merge", "path": "", "value": {"active": true}}],
+     "comment": "Demo posture: the illustrative SME eligibility policy is switched on"},
+    {"id": "eligibility-sme-ae", "kind": "master-patch", "type": "ELIGIBILITY_POLICY", "recordKey": "SME_STANDARD",
+     "jurisdiction": "AE-CBUAE", "stages": ["uat"], "ops": [{"op": "merge", "path": "", "value": {"active": true}}],
+     "comment": "Demo posture: the illustrative SME eligibility policy is switched on"},
+    {"id": "approve-eligibility", "kind": "master-approve", "stages": ["uat"]}
+  ]
+}
