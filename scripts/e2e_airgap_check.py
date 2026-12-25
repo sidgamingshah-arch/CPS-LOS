@@ -128,6 +128,21 @@ def main():
         ({"CAM_LLM_PROVIDER": "anthropic", "ANTHROPIC_BASE_URL": "https://relay.vendor.example"}, set(), "MODULE_AICAM"),
         ({"CAM_LLM_EGRESS_ALLOWED_HOSTS": "localhost,api.vendor.example"}, set(), "MODULE_AICAM"),
         ({"AUTOSCORING_LLM": "anthropic"}, set(), "MODULE_AUTOSCORING"),
+        # U5c: the module's OpenAI-compatible adapter only to an internal host on its own egress list
+        ({"AUTOSCORING_LLM": "openai-compatible"}, set(), "MODULE_AUTOSCORING"),
+        ({"AUTOSCORING_LLM": "openai-compatible", "AUTOSCORING_LLM_BASE_URL": "https://api.vendor.example/v1",
+          "AUTOSCORING_LLM_EGRESS_ALLOWED_HOSTS": "localhost,api.vendor.example"}, set(), "MODULE_AUTOSCORING"),
+        ({"AUTOSCORING_LLM": "openai-compatible", "AUTOSCORING_LLM_BASE_URL": "https://llm.bank.internal/v1"},
+         {"llm.bank.internal"}, "MODULE_AUTOSCORING"),
+        ({"AUTOSCORING_LLM_EGRESS_ALLOWED_HOSTS": "localhost,api.vendor.example"}, set(), "MODULE_AUTOSCORING"),
+        ({"AUTOSCORING_LLM": "openai-compatible", "AUTOSCORING_LLM_BASE_URL": "http://llm.bank.internal/v1",
+          "AUTOSCORING_LLM_EGRESS_ALLOWED_HOSTS": "localhost,llm.bank.internal"}, {"llm.bank.internal"}, "MODULE_AUTOSCORING"),
+        ({"AUTOSCORING_LLM": "openai-compatible", "AUTOSCORING_LLM_BASE_URL": "llm.bank.internal/v1",
+          "AUTOSCORING_LLM_EGRESS_ALLOWED_HOSTS": "localhost,llm.bank.internal"}, {"llm.bank.internal"}, "MODULE_AUTOSCORING"),
+        # u5c-module-5: a DNS name starting "127." is not loopback, wherever DNS points it.
+        ({"AUTOSCORING_LLM": "openai-compatible", "AUTOSCORING_LLM_BASE_URL": "https://127.evil.example/v1",
+          "AUTOSCORING_LLM_EGRESS_ALLOWED_HOSTS": "127.evil.example"}, set(), "MODULE_AUTOSCORING"),
+        ({"AUTOSCORING_LLM_EGRESS_ALLOWED_HOSTS": "localhost,127.evil.example"}, set(), "MODULE_AUTOSCORING"),
         ({"OTEL_EXPORTER_OTLP_ENDPOINT": "http://collector:4317"}, set(), "TELEMETRY_ENV"),
         ({"MANAGEMENT_TRACING_ENABLED": "true"}, set(), "TELEMETRY_ENV"),
         ({"SENTRY_DSN": "https://key@sentry.example/1"}, set(), "TELEMETRY_ENV"),
@@ -147,6 +162,22 @@ def main():
                  {"llm.bank.internal"})
     check("AI CAM's anthropic provider pointed (ANTHROPIC_BASE_URL) at a declared internal host passes",
           status(rep, "MODULE_AICAM") == "PASS", str([(r["check"], r["status"], r["detail"]) for r in rep.rows if r["status"] != "PASS"]))
+    rep = AC.run({"AUTOSCORING_LLM": "openai-compatible", "AUTOSCORING_LLM_BASE_URL": "https://llm.bank.internal/v1",
+                  "AUTOSCORING_LLM_EGRESS_ALLOWED_HOSTS": "localhost,127.0.0.1,::1,llm.bank.internal"},
+                 {"llm.bank.internal"})
+    check("Auto-scoring's OpenAI-compatible adapter on a declared internal host that IS on its list passes",
+          status(rep, "MODULE_AUTOSCORING") == "PASS" and not rep.failed(),
+          str([(r["check"], r["status"], r["detail"]) for r in rep.rows if r["status"] != "PASS"]))
+    rep = AC.run({"AUTOSCORING_LLM": "openai-compatible", "AUTOSCORING_LLM_BASE_URL": "http://127.0.0.1:8000/v1"}, set())
+    check("Auto-scoring's adapter on plain http to loopback, on the default list, passes",
+          status(rep, "MODULE_AUTOSCORING") == "PASS",
+          str([(r["check"], r["status"], r["detail"]) for r in rep.rows if r["status"] != "PASS"]))
+    # u5c-module-5: the call itself is judged, not only the list (the list check would also fire here)
+    rep = AC.run({"AUTOSCORING_LLM": "openai-compatible", "AUTOSCORING_LLM_BASE_URL": "https://127.evil.example/v1",
+                  "AUTOSCORING_LLM_EGRESS_ALLOWED_HOSTS": "127.evil.example"}, set())
+    _d = " ".join(r["detail"] for r in rep.rows if r["check"] == "MODULE_AUTOSCORING")
+    check("Auto-scoring's adapter calling https://127.evil.example is named as a call to a host that is not loopback",
+          "calls 127.evil.example, neither loopback nor a declared internal host" in _d, _d)
     rep = AC.run({"CAM_LLM_EGRESS_ALLOWED_HOSTS": "localhost,llm.bank.internal"}, {"llm.bank.internal"})
     check("AI CAM's model-host list naming only loopback and a declared internal host passes",
           status(rep, "MODULE_AICAM") == "PASS", str([(r["check"], r["status"], r["detail"]) for r in rep.rows if r["status"] != "PASS"]))
@@ -168,6 +199,31 @@ def main():
                   str([(r["check"], r["status"], r["detail"]) for r in rep.rows if r["check"] == "MODULE_AICAM"]))
         finally:
             AC.CAM_RUN_SH = _orig_run_sh
+            os.unlink(_t.name)
+    # U5c: the default the Auto-scoring launcher passes must be present and loopback only
+    _orig_as_sh = AC.AUTOSCORING_RUN_SH
+    with open(_orig_as_sh, encoding="utf-8") as _f:
+        _text = _f.read()
+    for _label, _planted in (("a vendor host in the default", _text.replace(
+            'AUTOSCORING_LLM_EGRESS_ALLOWED_HOSTS:-localhost,127.0.0.1,::1',
+            'AUTOSCORING_LLM_EGRESS_ALLOWED_HOSTS:-localhost,api.vendor.example')),
+            ("a default naming 127.evil.example", _text.replace(
+            'AUTOSCORING_LLM_EGRESS_ALLOWED_HOSTS:-localhost,127.0.0.1,::1',
+            'AUTOSCORING_LLM_EGRESS_ALLOWED_HOSTS:-localhost,127.evil.example')),
+            ("no default passed at all", _text.replace('export AUTOSCORING_LLM_EGRESS_ALLOWED_HOSTS=',
+                                                       'export AUTOSCORING_LLM_EGRESS_NOT_THE_LIST=')),
+            ("the export commented out", _text.replace('export AUTOSCORING_LLM_EGRESS_ALLOWED_HOSTS=',
+                                                       '# export AUTOSCORING_LLM_EGRESS_ALLOWED_HOSTS='))):
+        check(f"the Auto-scoring launcher plant ({_label}) changed the copy", _planted != _text)
+        with _tf.NamedTemporaryFile("w", suffix=".sh", delete=False) as _t:
+            _t.write(_planted)
+        AC.AUTOSCORING_RUN_SH = _t.name
+        try:
+            rep = AC.run({}, set())
+            check(f"MODULE_AUTOSCORING FAILs on cps-run.sh with {_label}", status(rep, "MODULE_AUTOSCORING") == "FAIL",
+                  str([(r["check"], r["status"], r["detail"]) for r in rep.rows if r["check"] == "MODULE_AUTOSCORING"]))
+        finally:
+            AC.AUTOSCORING_RUN_SH = _orig_as_sh
             os.unlink(_t.name)
     rc, out = cli(["HELIX_LLM_EGRESS_ALLOWED_HOSTS=localhost,api.vendor.example", "AUTOSCORING_LLM=anthropic"])
     check("the CLI exits 1 and counts the failures", rc == 1 and out.get("failed") == 2, json.dumps(out)[:300])
@@ -276,6 +332,12 @@ def main():
           and "doc-translation" in (sites.get("origination-service/src/main/java/com/helix/origination/service/CrossLingualService.java") or {}).get("capabilities", [])
           and "document-qa" in (sites.get("decision-service/src/main/java/com/helix/decision/service/DealDocumentQaService.java") or {}).get("capabilities", []),
           str(list(sites)[:4]))
+    # u5c-module-9: the Auto-scoring module's prompts (what its adapter sends a bank-hosted model) are hashed too
+    mp = bom.get("modulePrompts") or []
+    check("every Auto-scoring module prompt file exists with a sha256, Call B's prompts.py among them",
+          bool(mp) and all(os.path.exists(os.path.join(ROOT, m["file"])) and re.fullmatch(r"[0-9a-f]{64}", m["sha256"] or "")
+                           for m in mp)
+          and "modules/autoscoring/assessment/prompts.py" in {m["file"] for m in mp}, str(mp)[:300])
     check("each committed cassette set's provenance (origin, provider kind, normaliser, note) is recorded",
           bom["cassettes"] and all(c.get("origin") and c.get("normaliser") == ver and c.get("note") for c in bom["cassettes"]),
           json.dumps(bom["cassettes"][:1])[:300])

@@ -147,6 +147,38 @@ front with `409 client_cannot_answer_this_model`. Real answers on a real
 borrower's documents need `AUTOSCORING_LLM=anthropic` with `ANTHROPIC_API_KEY`:
 one live call per parameter, opt-in only.
 
+#### On the bank's own OpenAI-compatible model (`AUTOSCORING_LLM=openai-compatible`)
+
+An air-gapped bank runs the same calls against a model server it hosts (any
+OpenAI-compatible `/v1/chat/completions` endpoint that supports tool calling).
+OFF as shipped; `cps-run.sh` starts it with:
+
+```bash
+AUTOSCORING_LLM=openai-compatible \
+AUTOSCORING_LLM_BASE_URL=https://llm.bank.internal/v1 \
+AUTOSCORING_LLM_MODEL=<the server's model name> \
+AUTOSCORING_LLM_MODEL_LABEL=local-gpu-a \
+AUTOSCORING_LLM_EGRESS_ALLOWED_HOSTS=llm.bank.internal \
+bash cps-run.sh start
+```
+
+This lane is `cps-run.sh` only: the container image (`docker/Dockerfile.autoscoring`) still
+accepts fixture / anthropic / none and exits on any other value (an owner follow-up).
+
+- **Egress.** The client calls only a host on `AUTOSCORING_LLM_EGRESS_ALLOWED_HOSTS`
+  (exact match, never a suffix; loopback by default), checked at start-up and
+  again before every call. Plain `http` is allowed only to loopback. No proxy
+  is used and no redirect is followed. `scripts/airgap_check.py`
+  (`MODULE_AUTOSCORING`) judges the same rule.
+- **Name and label.** The model name goes only in the request body. Every
+  record (the run, `llm_call`, error texts, usage counters) carries the label,
+  and a label equal to the name is refused. `llm_call.provider` reads
+  `openai-compatible`.
+- **Optional:** `AUTOSCORING_LLM_API_KEY` (a bearer, never printed),
+  `AUTOSCORING_LLM_CA_BUNDLE` (the bank's CA for https),
+  `AUTOSCORING_LLM_TIMEOUT_SECONDS` (per call, default 60).
+- Tests: `tests/test_openai_compatible.py`.
+
 ### `POST /api/cps/answers` (embedded mode only)
 
 CPS's risk-service calls this server-to-server behind its rating questionnaire's

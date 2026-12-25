@@ -85,6 +85,10 @@ def model_labels():
     m = re.search(r"model-label:\s*\$\{HELIX_LLM_MODEL_LABEL:([^}]*)\}", llm)
     labels.append({"source": "config/llm.yml helix.llm.model-label", "label": (m.group(1).strip() if m else "") or None,
                    "boundBy": "HELIX_LLM_MODEL_LABEL", "note": "the deployment's label for the model it serves; empty = unlabelled"})
+    labels.append({"source": "modules/autoscoring (AUTOSCORING_LLM=openai-compatible)", "label": None,
+                   "boundBy": "AUTOSCORING_LLM_MODEL_LABEL",
+                   "note": "the deployment's label for the internal model the Auto-scoring module's adapter calls; "
+                           "OFF as shipped (fixture), so no label is shipped"})
     return labels
 
 
@@ -125,6 +129,31 @@ def aicam_templates():
     return sorted(out, key=lambda x: x["file"])
 
 
+# The Auto-scoring module's prompt files: every prompt its OpenAI-compatible adapter (U5c) is sent, Call B, the page
+# index, the extraction calls and the coherence call, each with the version constant the file declares, if any.
+AUTOSCORING_PROMPT_FILES = (
+    ("modules/autoscoring/assessment/prompts.py", "PROMPT_TEMPLATE_VERSION"),
+    ("modules/autoscoring/assessment/page_index.py", "PROMPT_VERSION"),
+    ("modules/autoscoring/api/extraction_service.py", None),
+    ("modules/autoscoring/adjudication/prompts.py", "PROMPT_TEMPLATE_VERSION"),
+    ("modules/autoscoring/financials/extraction.py", "EXTRACTION_PROMPT_VERSION"),
+)
+
+
+def autoscoring_prompts():
+    out = []
+    for rel, const in AUTOSCORING_PROMPT_FILES:
+        p = os.path.join(ROOT, rel)
+        if not os.path.isfile(p):
+            continue
+        version = None
+        if const:
+            m = re.search(r'^%s\s*=\s*["\']([^"\']+)["\']' % const, read(rel), re.M)
+            version = m.group(1) if m else None
+        out.append({"file": rel, "sha256": sha256(p), "version": version})
+    return out
+
+
 def build():
     caps, gates = capabilities()
     norm = read("helix-common/src/main/java/com/helix/common/llm/PromptNormaliser.java")
@@ -149,6 +178,7 @@ def build():
         "prompts": {"normaliserVersion": ver.group(1) if ver else None,
                     "standingRules": "helix-common PromptFence.govern (appended to every system prompt)",
                     "sites": prompt_sites()},
+        "modulePrompts": autoscoring_prompts(),
         "templates": aicam_templates(),
         "cassettes": cassettes(),
         "learning": "No autonomous learning: no model is trained or fine-tuned by the platform; glossaries, templates "
