@@ -345,8 +345,9 @@ public class ExternalDataHub {
                     + "ask it through POST /counterparty/api/individuals/{ref}/screening (a person linked to the "
                     + "counterparty), never the counterparty's external-data doors. Nothing was sent");
         }
-        // U4 lane e: a consumer bureau (personFacts) is asked only through the individuals bureau door
-        if (d.personFacts() && !personDoor) {
+        // U4 lane e: a consumer bureau (personFacts) is asked only through the individuals bureau door, which calls
+        // fetchOfPerson and never this fence — so the test reads the domain alone, never personDoor
+        if (d.personFacts()) {
             throw personBureauDoor(d);
         }
     }
