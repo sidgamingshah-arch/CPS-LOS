@@ -746,6 +746,7 @@ def twin(corpus, question, pol):
     w = pol["fusion"]["weights"]
     fused = T.fuse(bm, dense, pol["fusion"]["k"], w["bm25"], w["dense"], {i: by[i][1] for i in by}, top_k)
     return {"base": [h[0] for h in gated[:top_k]], "fused": fused, "sim": sim, "dense": dense, "bm25": bm,
+            "gated": {h[0] for h in gated},
             "scored": by, "embedded": len(order), "skipped": len(corpus.docs) - len(order)}
 
 
@@ -986,7 +987,9 @@ def check_ranked(tag, c, body, tw, pol):
     ok, bad = True, []
     for i, fs, rb, rd in tw["fused"]:
         f = facts.get(i) or {}
-        by = "BOTH" if rb and rd else "BM25" if rb else "DENSE"
+        # u5d-core-5: retrievedBy follows gate membership, not the BM25 candidate cut
+        g = i in tw["gated"]
+        by = "BOTH" if g and rd else "BM25" if g else "DENSE"
         s = tw["sim"].get(i)
         good = (f.get("retrievedBy") == by and f.get("bm25Rank") == rb and f.get("denseRank") == rd
                 and abs((f.get("fusedScore") or -1) - fs) < 1e-12
@@ -1006,7 +1009,7 @@ def check_ranked(tag, c, body, tw, pol):
           h.get("fusion") == {"method": "RRF", "k": pol["fusion"]["k"], "weights": w}
           and str((body.get("retrieval") or {}).get("method", "")).endswith(" + " + str(h.get("methodLabel")))
           and f"k {pol['fusion']['k']}" in str(h.get("methodLabel")), (h.get("fusion"), (body.get("retrieval") or {}).get("method")))
-    dense_only = [i for i, _, rb, rd in tw["fused"] if rd and not rb]
+    dense_only = [i for i, _, rb, rd in tw["fused"] if rd and i not in tw["gated"]]
     check(f"{tag}: denseOnly counts the dense-only passages shown", h.get("denseOnly") == len(dense_only), (h.get("denseOnly"), dense_only))
     return ids, facts
 
@@ -1328,6 +1331,8 @@ def case_c_to_l(stack, provider, proxy, fx, stack_a_results, stack_a_syn):
           and all(p.get("documentId") != qid for p in b.get("passages") or [])
           and (hybrid_of(b) or {}).get("status") == "APPLIED", (b.get("notSearched"), hybrid_of(b)))
     case_e_tie(stack, provider, fx, pol)
+    case_e_depth(stack, provider, fx)
+
 
 
 TIE_DOCS = (("synthetic_tie_terms.txt", "SYNTHETIC tie terms (illustrative).\n\nThe interest rate on the term loan is 9.5 percent.\n"),
@@ -1391,6 +1396,67 @@ def case_e_tie(stack, provider, fx, pol):
         check_ranked("E DEAL_DOCUMENTS [maxEmbedPerQuestion 6]", c, body, twb, budget)
     finally:
         set_policy(stack, pol)
+
+
+_DEPTH_FILL = ("signed at the branch office in writing before named witnesses with the notary public of the registry"
+               " under seal of the city court today").split()
+# Eight blocks that each open the gate (and eight headers that do not). BM25 ranks them in upload order; the seventh
+# holds only two of the question's four terms (coverage 0.5) beside the lexicon's interest / loan synonyms, so it is
+# BM25 rank 7 and the MOST similar block of all.
+DEPTH_DOCS = tuple((f"synthetic_depth_note_{i + 1}.txt", f"SYNTHETIC depth note {i + 1} (illustrative).\n\n{b}\n")
+                   for i, b in enumerate(
+    ["The interest rate on the term loan is %d percent, %s." % (i + 8, " ".join(_DEPTH_FILL[:7 + 3 * i])) for i in range(6)]
+    + ["The interest on the loan: coupon, yield, coupon, yield, coupon, interest, facility, advance, accommodation,"
+       " facility, loan.",
+       "The interest on the loan is " + " ".join(_DEPTH_FILL) + " and filed again at the registry office later."]))
+
+
+def case_e_depth(stack, provider, fx):
+    """E (u5d-core-5, u5d-suite-3): candidateDepth 6 over eight gated blocks, the BM25-rank-7 block the most similar.
+    It falls outside BM25's candidate list but is gated, so it is BOTH (never DENSE) and denseOnly does not count it.
+    The cut is visible: more than six dense candidates clear the floor, and the fused list differs without the cut."""
+    print("\n-- E (candidate depth). eight gated blocks on a separate deal, depth 6 --")
+    cp = make_cp("Zeta", "rm.hra")
+    ref = K.make_deal(cp, rm="rm.hra")
+    fxz = dict(fx, dealRef=ref)
+    for name, text in DEPTH_DOCS:
+        K.must(*H.upload(stack.url("origination"), ref, name, text.encode(), content_type="text/plain",
+                         declared="OTHER"), f"upload {name}")
+    c = Corpus(stack, fxz, "DEAL_DOCUMENTS")
+    pol = working("ON", **{"dense.candidateDepth": 6})
+    wide = working("ON", **{"dense.candidateDepth": 500})
+    tw, twu = twin(c, Q_DEAL, pol), twin(c, Q_DEAL, wide)
+    gated = T.rank(Q_DEAL, c.docs, 500, TOK["DEAL_DOCUMENTS"])
+    seventh = gated[6][0] if len(gated) >= 7 else None
+    best = max(tw["sim"], key=lambda i: (tw["sim"][i], -i)) if tw else None
+    check("E depth non-vacuity: at least 8 gated blocks, and the BM25-rank-7 block is the most similar of all",
+          len(gated) >= 8 and seventh is not None and seventh == best, ([h[0] for h in gated], seventh, best))
+    check("E depth non-vacuity: more than 6 dense candidates clear the floor unbounded, so the depth cut bites",
+          twu and len(twu["dense"]) > 6 and len(tw["dense"]) == 6, twu and (twu["dense"], tw["dense"]))
+    check("E depth non-vacuity: the fused list differs with and without the cut",
+          bool(twu) and [x[:2] for x in twu["fused"]] != [x[:2] for x in tw["fused"]],
+          twu and (twu["fused"], tw["fused"]))
+    check("E depth non-vacuity: the BM25-rank-7 block is outside BM25's depth-6 candidate list but is a dense candidate",
+          seventh not in tw["bm25"] and seventh in tw["dense"], (tw["bm25"], tw["dense"]))
+    set_policy(stack, pol)
+    try:
+        _, body, rec = record_answer(stack, provider, fxz, "DEAL_DOCUMENTS", Q_DEAL, "cited")
+        ids, facts = check_ranked("E DEAL_DOCUMENTS [candidateDepth 6]", c, body, tw, pol)
+        f7 = facts.get(seventh) or {}
+        cov = {i: p.get("coverage") for i, p in zip(ids, body.get("passages") or [])}.get(seventh)
+        check("E depth: the BM25-rank-7 block is shown, retrievedBy BOTH (gated, so never DENSE), with no BM25"
+              " candidate rank and coverage 0.5",
+              seventh in ids and f7.get("retrievedBy") == "BOTH" and f7.get("bm25Rank") is None
+              and f7.get("denseRank") == 1 and cov == 0.5, (ids, f7, cov))
+        h = hybrid_of(body) or {}
+        ungated = [i for i in ids if i not in tw["gated"]]
+        check("E depth: denseOnly counts only ungated passages (the gated rank-7 block is not one)",
+              h.get("denseOnly") == len(ungated) and seventh not in ungated, (h.get("denseOnly"), ungated))
+        ev = (rec.get("audit") or {}).get("detail") or {}
+        check("E depth: the audit detail's denseOnly is the same count",
+              (ev.get("hybrid") or {}).get("denseOnly") == len(ungated), ev.get("hybrid"))
+    finally:
+        set_policy(stack, working("ON"))
 
 
 # e2e_rationale_precedent's rule (that suite runs at import, so its words are repeated here, verbatim).

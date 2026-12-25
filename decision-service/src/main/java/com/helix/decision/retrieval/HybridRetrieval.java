@@ -164,14 +164,18 @@ public class HybridRetrieval {
                 .thenComparingLong(id -> id));
         if (fused.size() > topK) fused = new ArrayList<>(fused.subList(0, topK));
 
+        // retrievedBy follows gate membership: a passage BM25 gated is BOTH or BM25 whatever the candidate depth cut,
+        // and DENSE (counted in denseOnly) is only a passage the gate did not pass.
+        java.util.Set<Long> gatedIds = new java.util.HashSet<>();
+        for (PolicyRetrieval.Hit h : gated) gatedIds.add(h.id());
         Map<Long, Map<String, Object>> facts = new LinkedHashMap<>();
         int denseOnly = 0;
         for (Long id : fused) {
-            boolean inB = rb.containsKey(id);
+            boolean inG = gatedIds.contains(id);
             boolean inD = rd.containsKey(id);
-            if (inD && !inB) denseOnly++;
+            if (inD && !inG) denseOnly++;
             Map<String, Object> f = new LinkedHashMap<>();
-            f.put("retrievedBy", inB && inD ? "BOTH" : inB ? "BM25" : "DENSE");
+            f.put("retrievedBy", inG && inD ? "BOTH" : inG ? "BM25" : "DENSE");
             f.put("bm25Rank", rb.get(id));
             f.put("denseRank", rd.get(id));
             Double s = sim.get(id);
