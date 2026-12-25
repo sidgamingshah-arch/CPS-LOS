@@ -194,10 +194,43 @@ const blankDraft = (n: number): Draft => ({
   filters: [], currency: "", perRow: false, sortBy: "", sortDir: "DESC", limit: "", row: String(n - 1), col: "0", width: "4", height: "1",
 });
 
+/** A typed number, or undefined when the text is blank or not a number (never a 0 or a null standing in). */
+const numberOf = (raw: string): number | undefined => {
+  const t = raw.trim();
+  if (!t) return undefined;
+  const n = Number(t);
+  return Number.isFinite(n) ? n : undefined;
+};
+const intOf = (raw: string): number | undefined => {
+  const n = numberOf(raw);
+  return n !== undefined && Number.isInteger(n) ? n : undefined;
+};
+
 function parseValue(op: string, raw: string, numeric: boolean): any {
-  if (op === "IN" || op === "NOT_IN") return raw.split(",").map((s) => s.trim()).filter(Boolean).map((s) => (numeric ? Number(s) : s));
-  if (op === "BETWEEN") return raw.split(",").map((s) => Number(s.trim())).slice(0, 2);
-  return numeric ? Number(raw) : raw;
+  const parts = raw.split(",").map((s) => s.trim()).filter(Boolean);
+  if (op === "IN" || op === "NOT_IN") return parts.map((s) => (numeric ? numberOf(s) : s));
+  if (op === "BETWEEN") return parts.map((s) => numberOf(s));
+  return numeric ? numberOf(raw) : raw;
+}
+
+/** What the editor cannot send as typed: each problem in words, so nothing is guessed on the user's behalf. */
+function draftProblems(d: Draft, ds: DatasetMeta | undefined): string[] {
+  const out: string[] = [];
+  const name = d.title.trim() || d.id;
+  d.filters.forEach((f, i) => {
+    if (!f.field || !f.op) { out.push(`${name}: filter ${i + 1} needs a field and an operator`); return; }
+    const meta = ds?.fields.find((x) => x.name === f.field);
+    const numeric = !!meta && NUMERIC(meta.type);
+    const parts = f.value.split(",").map((x) => x.trim()).filter(Boolean);
+    if (!parts.length) out.push(`${name}: filter ${i + 1} has no value`);
+    else if (f.op === "BETWEEN" && parts.length !== 2) out.push(`${name}: filter ${i + 1} (BETWEEN) needs two values, low and high`);
+    else if (numeric && parts.some((x) => numberOf(x) === undefined)) out.push(`${name}: filter ${i + 1} on ${f.field} needs a number`);
+  });
+  for (const [label, v] of [["grid row", d.row], ["grid column", d.col], ["width", d.width], ["height", d.height]] as const) {
+    if (intOf(v) === undefined) out.push(`${name}: the ${label} needs a whole number`);
+  }
+  if (d.kind !== "KPI" && d.limit.trim() && intOf(d.limit) === undefined) out.push(`${name}: the row limit needs a whole number`);
+  return out;
 }
 
 /** The money measure's currency field, when a measure other than COUNT reads a field that states one. */
@@ -220,15 +253,16 @@ function toWidget(d: Draft, ds: DatasetMeta | undefined): DashboardWidget {
   if (cf && d.kind === "TABLE" && d.perRow) {
     if (!dimensions.includes(cf)) dimensions = [...dimensions, cf];
   } else if (cf && d.currency.trim()) {
+    dimensions = dimensions.filter((x) => x !== cf);
     filters.push({ field: cf, op: "EQ", value: d.currency.trim().toUpperCase() });
   }
   const w: DashboardWidget = {
     id: d.id.trim(), kind: d.kind, title: d.title.trim(), dataset: d.dataset, measures: d.measures,
-    filters, position: { row: Number(d.row), col: Number(d.col), width: Number(d.width), height: Number(d.height) },
+    filters, position: { row: intOf(d.row) as number, col: intOf(d.col) as number, width: intOf(d.width) as number, height: intOf(d.height) as number },
   };
   if (d.kind !== "KPI") w.dimensions = dimensions;
   if (d.kind !== "KPI" && d.sortBy) w.sort = [{ by: d.sortBy, dir: d.sortDir }];
-  if (d.kind !== "KPI" && d.limit.trim()) w.limit = Number(d.limit);
+  if (d.kind !== "KPI" && d.limit.trim()) w.limit = intOf(d.limit);
   return w;
 }
 
@@ -238,7 +272,7 @@ function fromWidget(w: DashboardWidget, ds: DatasetMeta | undefined): Draft {
   const bind = (w.filters ?? []).find((f) => f.field === cf && f.op === "EQ");
   return {
     id: w.id, kind: w.kind, title: w.title, dataset: w.dataset,
-    dimensions: (w.dimensions ?? []).filter((x) => x !== cf || !!bind),
+    dimensions: (w.dimensions ?? []).slice(),
     measures: w.measures ?? [], currency: bind ? String(bind.value) : "",
     perRow: !!cf && !bind && (w.dimensions ?? []).includes(cf),
     filters: (w.filters ?? []).filter((f) => f !== bind).map((f) => ({ field: f.field, op: f.op,
@@ -300,7 +334,7 @@ function WidgetEditor({ d, set, datasets }: { d: Draft; set: (d: Draft) => void;
           </Field>
           {d.kind === "TABLE" && (
             <Field label="Per currency">
-              <label className="row"><input type="checkbox" checked={d.perRow} onChange={(e) => up({ perRow: e.target.checked, currency: "" })} aria-label="One row per currency" /> One row per currency instead</label>
+              <label className="row"><input type="checkbox" checked={d.perRow} onChange={(e) => up({ perRow: e.target.checked, currency: "", dimensions: e.target.checked ? d.dimensions : d.dimensions.filter((x) => x !== cf) })} aria-label="One row per currency" /> One row per currency instead</label>
             </Field>
           )}
         </div>
@@ -356,9 +390,13 @@ export default function DashboardDesigner() {
   // ---- design state
   const [dashKey, setDashKey] = useState("");
   const [dashTitle, setDashTitle] = useState("");
+  const [dashDesc, setDashDesc] = useState("");
   const [drafts, setDrafts] = useState<Draft[]>([blankDraft(1)]);
   const [sel, setSel] = useState(0);
-  const [baseVersion, setBaseVersion] = useState<number | undefined>(undefined);
+  // The version of YOUR dashboard being edited, and the key it belongs to: a different key is a new dashboard, so the
+  // version is never sent against it (a save there is a create, refused PERSONAL_DASHBOARD_EXISTS if you hold it).
+  const [loaded, setLoaded] = useState<{ key: string; version: number } | null>(null);
+  const baseVersion = loaded && loaded.key === dashKey.trim() ? loaded.version : undefined;
   const [preview, setPreview] = useState<WidgetRun | null>(null);
   const [linted, setLinted] = useState<{ key: string; def: DashboardDefinition } | null>(null);
   const [submitted, setSubmitted] = useState<{ id?: number; key: string } | null>(null);
@@ -371,18 +409,24 @@ export default function DashboardDesigner() {
 
   const dsOf = (d: Draft) => datasets.find((x) => x.key === d.dataset);
   const definition: DashboardDefinition = useMemo(
-    () => ({ title: dashTitle.trim(), widgets: drafts.map((d) => toWidget(d, dsOf(d))) }),
+    () => ({ title: dashTitle.trim(), ...(dashDesc.trim() ? { description: dashDesc.trim() } : {}),
+      widgets: drafts.map((d) => toWidget(d, dsOf(d))) }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [dashTitle, drafts, datasets]);
+    [dashTitle, dashDesc, drafts, datasets]);
+  const problems = useMemo(() => drafts.flatMap((d) => draftProblems(d, dsOf(d))),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [drafts, datasets]);
+  const curProblems = (d: Draft | undefined) => (d ? draftProblems(d, dsOf(d)) : []);
   // The lint answer holds only for the exact definition and key it was given; any edit asks for it again.
   const lintHolds = !!linted && linted.def === definition && linted.key === dashKey.trim();
 
   function loadIntoDesign(v: DashboardView, asPersonal: boolean) {
     setDashKey(v.key);
     setDashTitle(v.title);
+    setDashDesc(v.description ?? "");
     setDrafts(v.widgets.map((w) => fromWidget(w, datasets.find((x) => x.key === w.dataset))));
     setSel(0);
-    setBaseVersion(asPersonal ? v.version : undefined);
+    setLoaded(asPersonal ? { key: v.key, version: v.version } : null);
     setPreview(null);
     setTab("design");
   }
@@ -407,7 +451,8 @@ export default function DashboardDesigner() {
       <EntityPicker label="Dashboard" items={items} value={pick} onChange={setPick}
         placeholder={items.length ? "Choose a dashboard" : "No dashboard yet"} loading={list.loading && !list.data} />
       {view.error && <RefusalNotice message={view.error} />}
-      {shown && (
+      {shown && shown.state === "HELD" && <RefusalNotice message={shown.reason ?? "This dashboard is held; nothing on it is read."} />}
+      {shown && shown.state !== "HELD" && (
         <>
           {shown.description && <p className="muted">{shown.description}</p>}
           <div className="row">
@@ -428,6 +473,7 @@ export default function DashboardDesigner() {
           <Field label="Dashboard key" required hint="Lower case letters, digits and hyphens"><input value={dashKey} onChange={(e) => setDashKey(e.target.value)} aria-label="Dashboard key" /></Field>
           <Field label="Dashboard title" required><input value={dashTitle} onChange={(e) => setDashTitle(e.target.value)} aria-label="Dashboard title" /></Field>
         </div>
+        <Field label="Description" hint="Optional, up to 500 characters"><input value={dashDesc} onChange={(e) => setDashDesc(e.target.value)} aria-label="Dashboard description" /></Field>
         {baseVersion !== undefined && <p className="small muted">Editing your dashboard at version {baseVersion}.</p>}
       </Card>
       <Card title="Widgets" sub={`${drafts.length} of 12`}>
@@ -440,17 +486,23 @@ export default function DashboardDesigner() {
         </div>
         {cur && <WidgetEditor d={cur} set={(d) => setDrafts(drafts.map((x, j) => (j === sel ? d : x)))} datasets={datasets} />}
         <div className="row">
-          <Button busy={prev.busy} disabled={!cur?.dataset} onClick={() => void prev.run(() => dashboards.preview(toWidget(cur, dsOf(cur)), actor), { onDone: setPreview })}>Preview</Button>
+          <Button busy={prev.busy} disabled={!cur?.dataset || curProblems(cur).length > 0} onClick={() => void prev.run(() => dashboards.preview(toWidget(cur, dsOf(cur)), actor), { onDone: setPreview })}>Preview</Button>
         </div>
+        {curProblems(cur).length > 0 && <Notice kind="warn" title="Not ready to preview"><ul>{curProblems(cur).map((x, i) => <li key={i}>{x}</li>)}</ul></Notice>}
         {prev.refusal && <RefusalNotice message={prev.refusal} kind={prev.refusalKind ?? undefined} />}
         {preview && cur && <WidgetBody w={toWidget(cur, dsOf(cur))} res={preview} />}
       </Card>
       <Card title="Save">
         <div className="row wrap">
-          <Button busy={save.busy} disabled={keyMissing}
+          <Button busy={save.busy} disabled={keyMissing || problems.length > 0}
             onClick={() => void save.run(() => dashboards.savePersonal(dashKey.trim(), definition, baseVersion, actor), {
               success: (r) => `Saved ${r.key} to your dashboards (v${r.version})`,
-              onDone: (r) => { setBaseVersion(r.version); list.reload(); },
+              onDone: (r) => {
+                setLoaded({ key: r.key, version: r.version });
+                list.reload();
+                // The Dashboards tab shows what was saved: the saved dashboard is picked and re-read at its new version.
+                if (pick === `personal:${r.key}`) view.reload(); else setPick(`personal:${r.key}`);
+              },
             })}>Save to my dashboards</Button>
           {baseVersion !== undefined && (
             <Button kind="danger" busy={del.busy} onClick={async () => {
@@ -458,11 +510,11 @@ export default function DashboardDesigner() {
                 body: "This deletes your personal dashboard. Shared dashboards are not affected." });
               if (!ok) return;
               void del.run(() => dashboards.deletePersonal(dashKey.trim(), baseVersion, actor), {
-                success: `Deleted ${dashKey}`, onDone: () => { setBaseVersion(undefined); setPick(null); list.reload(); },
+                success: `Deleted ${dashKey}`, onDone: () => { setLoaded(null); setPick(null); list.reload(); },
               });
             }}>Delete</Button>
           )}
-          <Button busy={lint.busy} disabled={keyMissing}
+          <Button busy={lint.busy} disabled={keyMissing || problems.length > 0}
             onClick={() => void lint.run(() => dashboards.validate(dashKey.trim(), definition, actor), {
               success: (r) => `The definition is valid (${r.widgets} widgets)`, onDone: () => setLinted({ key: dashKey.trim(), def: definition }),
             })}>Check for sharing</Button>
@@ -476,6 +528,7 @@ export default function DashboardDesigner() {
             })}>Propose as shared</GateButton>
           <NavLink to="masters" opts={{ focus: "type:DASHBOARD_DEFINITION" }}>Shared dashboards on Master Data</NavLink>
         </div>
+        {problems.length > 0 && <Notice kind="warn" title="Not ready to save"><ul>{problems.map((x, i) => <li key={i}>{x}</li>)}</ul></Notice>}
         {save.refusal && <RefusalNotice message={save.refusal} kind={save.refusalKind ?? undefined} />}
         {del.refusal && <RefusalNotice message={del.refusal} kind={del.refusalKind ?? undefined} />}
         {lint.refusal && <RefusalNotice message={lint.refusal} kind={lint.refusalKind ?? undefined} />}

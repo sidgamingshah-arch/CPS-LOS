@@ -43,6 +43,8 @@ const W = {
 };
 const NS_REASON = "PIPELINE could not be read: origination-service unreachable";
 const HELD_REASON = "DASHBOARD_DEFINITION_INVALID: the shared dashboard 'held-dash' is held, so nothing on it is read: widgets[0].kind must be one of KPI, TABLE, BAR";
+const HELD_MINE = "DASHBOARD_DEFINITION_INVALID: your dashboard 'held-mine' no longer runs: widgets[0]: 'requestedAmt' is not a field of PIPELINE";
+let widgetCallsOnHeld = 0;
 const RUNS = {
   kpi: { widgetId: "kpi", kind: "KPI", state: "STATED", readAs: "a.user", scope: "OWN_BOOK",
     result: result([col("amount", "Amount", "MEASURE")], [[25000000]], { amount: "INR" }) },
@@ -72,11 +74,23 @@ try {
     await fakeGateway(context, (req) => {
       const p = req.path;
       if (p === "/portfolio/api/dashboards") {
-        return { json: { readAs: "a.user", scope: "OWN_BOOK", personal: [], shared: { state: "READ", items: [
+        return { json: { readAs: "a.user", scope: "OWN_BOOK",
+          personal: [{ key: "held-mine", title: "My stale board", version: 2, state: "HELD", reason: HELD_MINE }], shared: { state: "READ", items: [
           { key: "sf-dash", title: "Book overview", version: 3, state: "ACTIVE" },
           { key: "held-dash", title: "Broken board", version: 1, state: "HELD", reason: HELD_REASON }] } } };
       }
-      if (p === "/portfolio/api/reports/datasets") return { json: [] };
+      if (p === "/portfolio/api/reports/datasets") {
+        return { json: [{ key: "PIPELINE", label: "Pipeline", scoped: true, aggregations: ["COUNT", "SUM", "AVG", "MIN", "MAX"],
+          stringOps: ["EQ", "NE", "IN", "NOT_IN"], numberOps: ["EQ", "NE", "GT", "GTE", "LT", "LTE", "BETWEEN", "IN"],
+          fields: [{ name: "status", type: "STRING", dimension: true, measure: false },
+            { name: "currency", type: "STRING", dimension: true, measure: false },
+            { name: "requestedAmount", type: "NUMBER", dimension: false, measure: true, currencyField: "currency" }] }] };
+      }
+      if (p === "/portfolio/api/dashboards/personal/held-mine") {
+        return { json: { key: "held-mine", version: 2, title: "My stale board", widgets: [W.kpi, W.bar], source: "PERSONAL",
+          readAs: "a.user", scope: "OWN_BOOK", state: "HELD", reason: HELD_MINE } };
+      }
+      if (p.startsWith("/portfolio/api/dashboards/personal/held-mine/widgets/")) widgetCallsOnHeld++;
       if (p === "/portfolio/api/dashboards/shared/sf-dash") {
         return { json: { key: "sf-dash", version: 3, title: "Book overview", widgets: [W.ns, W.tab, W.bar, W.kpi], source: "SHARED", readAs: "a.user", scope: "OWN_BOOK" } };
       }
@@ -136,6 +150,29 @@ try {
     const refusals = await page.locator("#root").getByText("DASHBOARD_DEFINITION_INVALID", { exact: false }).count();
     R.check("the HELD dashboard is exactly one refusal and no widget card",
       refusals === 1 && (await page.locator("[data-widget]").count()) === 0, refusals);
+
+    await pick(page, "My stale board · mine · v2");
+    await until(page, (r) => document.body.innerText.includes(r), HELD_MINE, 10000);
+    R.check("a HELD personal dashboard is exactly one refusal with the server's reason, no widget card, no widget run",
+      (await page.locator("#root").getByText(HELD_MINE, { exact: false }).count()) === 1
+      && (await page.locator("[data-widget]").count()) === 0 && widgetCallsOnHeld === 0, widgetCallsOnHeld);
+
+    R.section("A2. the Design tab sends only what was typed");
+    await page.click("[role=tab]:has-text('Design')");
+    await until(page, () => document.querySelectorAll("select[aria-label=Dataset] option[value=PIPELINE]").length === 1, undefined, 10000);
+    await page.selectOption("select[aria-label=Dataset]", "PIPELINE");
+    await page.click("button:has-text('Add filter')");
+    await page.selectOption("select[aria-label='Filter 1 field']", "requestedAmount");
+    await page.selectOption("select[aria-label='Filter 1 operator']", "GT");
+    R.check("a number filter with no value blocks Preview, naming it (never sent as GT 0)",
+      await page.locator("button:has-text('Preview')").isDisabled()
+      && (await page.locator("text=filter 1 has no value").count()) >= 1);
+    await page.fill("input[aria-label='Filter 1 value']", "abc");
+    R.check("a text value on a number field blocks Preview, naming it (never sent as null)",
+      await page.locator("button:has-text('Preview')").isDisabled()
+      && (await page.locator("text=on requestedAmount needs a number").count()) >= 1);
+    await page.fill("input[aria-label='Filter 1 value']", "1000");
+    R.check("a number value unblocks Preview", !(await page.locator("button:has-text('Preview')").isDisabled()));
     await context.close();
   }
 
@@ -202,7 +239,9 @@ try {
     R.check("the BAR preview draws bars", (await page.locator("[data-bar-widget] .progress-fill").count()) >= 1);
 
     await page.click("button:has-text('Save to my dashboards')");
-    await until(page, () => (window.__toasts ?? []).length >= 0 && !!document.querySelector("button:has-text('Delete')") || document.body.innerText.includes("Editing your dashboard at version 1"), undefined, 15000).catch(() => {});
+    // The save answered: the Design tab now edits YOUR dashboard at version 1 (and offers Delete).
+    await page.waitForSelector("text=Editing your dashboard at version 1", { timeout: 20000 });
+    R.check("Save to my dashboards stored version 1 (the page now edits it)", (await page.locator("button:has-text('Delete')").count()) === 1);
     await page.reload();
     await page.waitForSelector(".entity-picker-trigger", { timeout: 30000 });
     await page.click(".entity-picker-trigger");
@@ -214,11 +253,11 @@ try {
 
     await page.click("button:has-text('Edit in Design')");
     await page.click("button:has-text('Check for sharing')");
-    await until(page, () => !document.querySelector("button[aria-disabled=true]:has-text('Propose as shared')"), undefined, 15000).catch(() => {});
+    await page.waitForSelector("button:has-text('Propose as shared'):not([disabled])", { timeout: 20000 });
     await page.click("button:has-text('Propose as shared')");
     const ok = page.locator(".dialog button:has-text('Confirm'), [role=dialog] button:has-text('Propose as shared'), [role=dialog] button:has-text('Confirm')");
     if (await ok.count()) await ok.first().click();
-    await page.waitForSelector(`text=Submitted ${key} for approval`, { timeout: 20000 }).catch(() => {});
+    await page.waitForSelector(`text=Submitted ${key} for approval`, { timeout: 20000 });
     const pend = await gw("GET", "/config/api/masters/queue/pending", undefined, "config.admin");
     const rec = (pend.data ?? []).find((r) => r.masterType === "DASHBOARD_DEFINITION" && r.recordKey === key);
     R.check("Propose as shared lands a PENDING DASHBOARD_DEFINITION record, made by credit.ops", !!rec && rec.maker === "credit.ops", JSON.stringify(rec ?? null).slice(0, 200));
@@ -247,4 +286,4 @@ try {
   await browser?.close();
   await vite?.close();
 }
-process.exit(R.done(STACK ? 8 : 15) ? 0 : 1);
+process.exit(R.done(STACK ? 9 : 19) ? 0 : 1);

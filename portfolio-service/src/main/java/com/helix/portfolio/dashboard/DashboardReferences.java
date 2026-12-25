@@ -71,6 +71,14 @@ public final class DashboardReferences {
             if (!allowed.contains(op)) {
                 out.add(path + ": the operator " + op + " is not allowed on the " + f.type() + " field '" + fn
                         + "' (allowed: " + String.join(", ", allowed) + ")");
+            } else if (numeric(f)) {
+                // A number field compares numbers: a text, boolean or null value would never match, or would fail the
+                // engine's numeric comparison at run time. Every value must be a JSON number.
+                Object v = flt.get("value");
+                List<?> vals = v instanceof List<?> vl ? vl : java.util.Collections.singletonList(v);
+                if (vals.stream().anyMatch(x -> !(x instanceof Number n) || !Double.isFinite(n.doubleValue()))) {
+                    out.add(path + ": the filter on the " + f.type() + " field '" + fn + "' must compare numbers");
+                }
             }
         }
 

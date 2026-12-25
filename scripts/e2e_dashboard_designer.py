@@ -111,7 +111,8 @@ def dash(title, widgets):
 def report_def(dash_title, w):
     """The widget's definition as an independent reader would write it for /reports/run."""
     limit = {"TABLE": w.get("limit", 50), "BAR": w.get("limit", 30)}.get(w["kind"])
-    d = {"title": f"{dash_title} · {w['title']}", "dataset": w["dataset"], "dimensions": w.get("dimensions") or [],
+    # A DIFFERENT title from the widget run's, so the audit checks below see only the widget runs' own events.
+    d = {"title": f"direct · {dash_title} · {w['title']}", "dataset": w["dataset"], "dimensions": w.get("dimensions") or [],
          "measures": w["measures"], "filters": w.get("filters") or [], "sort": w.get("sort") or []}
     if limit is not None:
         d["limit"] = limit
@@ -149,6 +150,11 @@ def dash_records():
     _, r = call("GET", f"/config/api/masters/{DT}", actor="config.admin")
     return canon(sorted(((x.get("recordKey"), x.get("jurisdiction"), x.get("version"), x.get("status"))
                          for x in (r or []) if isinstance(x, dict)), key=str))
+
+
+def widget_events(dataset, title):
+    """REPORT_EXECUTED events of WIDGET runs of the dashboard titled `title` (never the suite's direct runs)."""
+    return [e for e in executed(dataset) if str(e[0] or "").startswith(title)]
 
 
 def widget_run(key, wid, actor, version=None):
@@ -276,6 +282,10 @@ def part_a():
         ("an unknown field", dict(w_kpi, measures=[{"field": "nope", "agg": "SUM", "as": "a"}]), "not a field of"),
         ("a measure on a dimension-only field", dict(w_kpi, measures=[{"field": "status", "agg": "COUNT", "as": "a"}]),
          "cannot be a measure"),
+        ("GT with a text value on a NUMBER field", dict(w_kpi, filters=[inr, {"field": "requestedAmount", "op": "GT",
+                                                                               "value": "abc"}]), "must compare numbers"),
+        ("BETWEEN with text values on a NUMBER field", dict(w_kpi, filters=[inr, {
+            "field": "requestedAmount", "op": "BETWEEN", "value": ["a", "b"]}]), "must compare numbers"),
         ("GT on a STRING field", dict(w_kpi, filters=[inr, {"field": "status", "op": "GT", "value": "A"}]),
          "is not allowed on the STRING field"),
         ("NOT_IN on a NUMBER field", dict(w_kpi, filters=[inr, {"field": "requestedAmount", "op": "NOT_IN",
@@ -318,6 +328,7 @@ def part_a():
     print("== 4. read as the reader (extend when U3 lane b lands: append its unit reader to READERS) ==")
     READERS = [(AUTHOR, "BANKWIDE"), (RM2, "OWN_BOOK")]
     records_before = dash_records()
+    pending_before = pending_ids()
     for reader, kind in READERS:
         st, lst = call("GET", BASE, actor=reader)
         items = {i.get("key"): i for i in ((lst or {}).get("shared") or {}).get("items") or []}
@@ -352,31 +363,35 @@ def part_a():
                                                             "filters": [flt]}, actor=RM2)
     seen_r = sorted(r[0] for r in (pipe_r or {}).get("rows") or [])
     check("4 the second RM's rows hold ref2 and neither ref1 nor the AED application", seen_r == [ref2], seen_r)
-    ev = executed("PIPELINE")
-    mine = [e for e in ev if str(e[0] or "").startswith(title)]
-    check("4 REPORT_EXECUTED names the reader for every widget run (the second RM's runs name them, scope OWN_BOOK)",
-          any(e[1] == RM2 and e[2] == "OWN_BOOK" for e in mine) and any(e[1] == AUTHOR and e[2] == "BANKWIDE"
-                                                                         for e in mine), mine[-6:])
-    check("4 no widget run is audited as anyone but a reader", all(e[1] in (AUTHOR, RM2) for e in mine),
-          {e[1] for e in mine})
+    mine = widget_events("PIPELINE", title)
+    by_scope = {sc: {e[1] for e in mine if e[2] == sc} for sc in ("OWN_BOOK", "BANKWIDE")}
+    check("4 REPORT_EXECUTED names the reader for every widget run: OWN_BOOK runs name only the second RM, "
+          "BANKWIDE runs only the author, and each ran at least its four PIPELINE widgets",
+          by_scope["OWN_BOOK"] == {RM2} and by_scope["BANKWIDE"] == {AUTHOR}
+          and sum(1 for e in mine if e[1] == RM2) >= 4 and sum(1 for e in mine if e[1] == AUTHOR) >= 4,
+          (by_scope, len(mine)))
 
     print("== 5. never widens ==")
-    ev_exp0 = executed("EXPOSURE_BOOK")
+    ev_exp0 = widget_events("EXPOSURE_BOOK", title)
     st, run = widget_run(key, "book-count", AUTHOR, v1)
+    ev_exp1 = widget_events("EXPOSURE_BOOK", title)
     st2, direct = call("POST", "/portfolio/api/reports/run", report_def(title, w_exp), actor=AUTHOR)
     check("5 the unscoped EXPOSURE_BOOK widget is STATED for the bank-wide author, equal to /reports/run but for scope",
           st == 200 and run.get("state") == "STATED" and run.get("scope") == "BANKWIDE"
           and same_result(run.get("result"), direct, keys=[k for k in COMPARE if k != "scope"])
           and (run.get("result") or {}).get("scope") == "BANKWIDE" and direct.get("scope") is None,
           f"{canon(run)[:300]} || {canon(direct)[:200]}")
-    ev_exp1 = executed("EXPOSURE_BOOK")
     st, run = widget_run(key, "book-count", RM2, v1)
     check("5 for the second RM it is NOT_STATED naming report-dataset-bankwide, with no result",
           st == 200 and run.get("state") == "NOT_STATED" and "report-dataset-bankwide" in str(run.get("reason"))
           and "result" not in run and run.get("scope") == "OWN_BOOK", run)
-    ev_exp2 = executed("EXPOSURE_BOOK")
-    check("5 nothing was run for the second RM over EXPOSURE_BOOK (no REPORT_EXECUTED names them)",
-          len(ev_exp2) == len(ev_exp1) and not any(e[1] == RM2 for e in ev_exp2) and len(ev_exp1) > len(ev_exp0),
+    ev_exp2 = widget_events("EXPOSURE_BOOK", title)
+    check("5 the author's widget run was audited once (as the author), and nothing was run for the second RM over "
+          "EXPOSURE_BOOK (no widget REPORT_EXECUTED names them)",
+          len(ev_exp1) == len(ev_exp0) + 1 and ev_exp1[-1][1] == AUTHOR if ev_exp1 else False,
+          (len(ev_exp0), len(ev_exp1)))
+    check("5 ...and the second RM's refused widget wrote no REPORT_EXECUTED at all",
+          len(ev_exp2) == len(ev_exp1) and not any(e[1] == RM2 for e in executed("EXPOSURE_BOOK")),
           (len(ev_exp0), len(ev_exp1), len(ev_exp2)))
     reads = [("GET", BASE, None), ("GET", f"{BASE}/shared/{q(key)}", None),
              ("GET", f"{BASE}/shared/{q(key)}/widgets/pipeline-inr", None), ("GET", f"{BASE}/personal", None),
@@ -421,6 +436,8 @@ def part_a():
     print("== 7. the version pin ==")
     check("7 every read, preview and widget run left the DASHBOARD_DEFINITION records unchanged",
           dash_records() == records_before, (records_before, dash_records()))
+    check("7 ...and queued no DASHBOARD_DEFINITION for approval", pending_ids() == pending_before,
+          (pending_before, pending_ids()))
     rec2 = publish(key, dict(good, title=title + " v2"))
     v2 = rec2.get("version")
     st, b = widget_run(key, "pipeline-inr", AUTHOR, v1)
@@ -529,8 +546,11 @@ def part_a():
               canon(call("GET", f"/portfolio/api/portfolio/exposures/{q(r)}/ecl/history", actor="cro")[1])
               == ecl_before[r])
     _, recs = call("GET", f"/config/api/masters/{DT}", actor="config.admin")
-    check("9 only the two approved DASHBOARD_DEFINITION versions of this suite exist (reads wrote none)",
-          sum(1 for x in recs or [] if x.get("recordKey") == key) == 1, recs)
+    _, queue = call("GET", "/config/api/masters/queue/pending", actor="config.admin")
+    check("9 the suite's dashboard is ACTIVE at its second version, and no DASHBOARD_DEFINITION of it is pending",
+          [x.get("version") for x in recs or [] if x.get("recordKey") == key] == [v2]
+          and not any(r.get("masterType") == DT and r.get("recordKey") == key for r in queue or []),
+          ([x.get("version") for x in recs or [] if x.get("recordKey") == key], v2))
 
 
 # ------------------------------------------------------------------ Part B (private stack)
@@ -579,11 +599,15 @@ def part_b():
         bad2 = publish("ref-fault", good)
         plant(bad2["id"], dash("Private dashboard", [dict(w_p, measures=[{"field": "requestedAmt", "agg": "SUM",
                                                                           "as": "amount"}]), w_t]))
+        bad3 = publish("text-number", good)
+        plant(bad3["id"], dash("Private dashboard", [dict(w_p, filters=[inr, flt, {"field": "requestedAmount", "op": "GT",
+                                                                                   "value": "abc"}]), w_t]))
         publish("not-global", good, jurisdiction="IN-RBI")
         publish("two-lines", good)
         publish("two-lines", good, jurisdiction="IN-RBI")
         publish("svc-made", good, maker=SVC)
         held = {"struct-fault": "DASHBOARD_DEFINITION_INVALID", "ref-fault": "DASHBOARD_DEFINITION_INVALID",
+                "text-number": "DASHBOARD_DEFINITION_INVALID",
                 "not-global": "DASHBOARD_NOT_GLOBAL", "two-lines": "DASHBOARD_RECORD_AMBIGUOUS",
                 "svc-made": "DASHBOARD_NOT_PERSON_APPROVED"}
         ev0 = len(executed("PIPELINE")) + len(executed("TASKS_SLA"))
