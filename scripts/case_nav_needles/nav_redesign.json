@@ -109,12 +109,12 @@
     ],
     [
       "role-scope.ts",
-      "CREDIT_COMMITTEE: { groups: [GROUP_ASSESS], items: [\"deals\", \"portfoliodashboard\"], landing: \"home\" },",
+      "CREDIT_COMMITTEE: { groups: [GROUP_ASSESS], items: [\"deals\", \"portfoliodashboard\", \"dashboarddesigner\"], landing: \"home\" },",
       "the Deal Pipeline joins the credit committee's scope (owner default, reversible), beside the Asset Quality Dashboard it may read (Theme M)"
     ],
     [
       "role-scope.ts",
-      "RM:               { groups: [GROUP_ORIGINATE], items: [\"commentary\", \"workflowtracker\", \"assessment\", \"autodecisionquote\", \"channelintake\"], landing: \"home\" },",
+      "RM:               { groups: [GROUP_ORIGINATE], items: [\"commentary\", \"workflowtracker\", \"assessment\", \"autodecisionquote\", \"channelintake\", \"dashboarddesigner\"], landing: \"home\" },",
       "Proposal Commentary stays with the RM as an item (it left the always-in-scope set)"
     ],
     [

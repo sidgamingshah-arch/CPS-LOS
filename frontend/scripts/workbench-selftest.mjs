@@ -85,7 +85,7 @@ const WANT = [
   ["wb-decision", "Decision & Committee", "Deal Stages", ["cockpit", "committee", "coi", "notings"]],
   ["wb-release", "Docs, CAD & Release", "Deal Stages", ["docgen", "docversions", "execution", "cad", "perfection", "disbursement", "drawingpower"]],
   ["wb-monitoring", "Covenants & Monitoring", "Deal Stages", ["covenants", "monitoring", "exceptions", "srm", "monitoringartifacts", "escrow"]],
-  ["wb-portfolio", "Portfolio Analytics & MIS", "Book & Research", ["dashboard", "exposures", "mis", "ratingtransitions", "rarocrollup", "tatreports", "reportbuilder", "exports", "portfoliodashboard"]],
+  ["wb-portfolio", "Portfolio Analytics & MIS", "Book & Research", ["dashboard", "exposures", "mis", "ratingtransitions", "rarocrollup", "tatreports", "reportbuilder", "exports", "portfoliodashboard", "dashboarddesigner"]],
   ["wb-knowledge", "Knowledge & Precedents", "Book & Research", ["policylibrary", "decisionmemory"]],
   ["wb-policy", "Credit Policy & Rules Studio", "Administration", ["rulepacks", "calibrationpreview", "modelbuilder", "formulabuilder", "approvalrules", "memotemplates", "borrowerprofilepolicy", "masters", "branding"]],
   ["wb-ai", "AI Governance & Telemetry", "Administration", ["governance", "llmconfig", "llmusage", "autodecisionmonitor"]],
@@ -216,8 +216,27 @@ t("without canOpen workbenchesByTier lists all sixteen by tier", W.workbenchesBy
   t("...portfolio and compliance keep it; see-all (demo.user, the CRO) sees it as every screen",
     portfolio("portfoliodashboard") && compliance("portfoliodashboard") && demo("portfoliodashboard") && canOpenFor("cro", ["CRO"])("portfoliodashboard"));
   t("...Portfolio Analytics & MIS for treasury ops: every tab but the Asset Quality Dashboard",
-    eq(keys(W.workbenchTabs("wb-portfolio", treasury)), W.workbenchMeta("wb-portfolio").tabs.map((x) => x.key).filter((k) => k !== "portfoliodashboard")),
+    eq(keys(W.workbenchTabs("wb-portfolio", treasury)), W.workbenchMeta("wb-portfolio").tabs.map((x) => x.key).filter((k) => k !== "portfoliodashboard" && k !== "dashboarddesigner")),
     keys(W.workbenchTabs("wb-portfolio", treasury)).join(", "));
+}
+{
+  // U5 lane e: the Dashboard Designer runs every widget as the reader under ProtectedAction.REPORT_RUN, so it opens for
+  // exactly the role-scoped roles that hold that action as shipped. The roles are read from the server's own catalogue.
+  let pa = null;
+  try { pa = fs.readFileSync(path.resolve(HERE, "..", "..", "helix-common/src/main/java/com/helix/common/rbac/ProtectedAction.java"), "utf8"); } catch { /* absent */ }
+  const decl = pa ? /REPORT_RUN\(\s*"report-run",\s*Set\.of\(([^)]*)\)/.exec(pa)?.[1] ?? "" : "";
+  const runners = [...decl.matchAll(/"([A-Z_]+)"/g)].map((m) => m[1]);
+  t("ProtectedAction.REPORT_RUN's roles were read from the server's catalogue",
+    runners.length >= 5 && runners.includes("RM") && runners.includes("CREDIT_OFFICER"), runners.join(", "));
+  const scoped = Object.keys(RS.FALLBACK).filter((r) => !RS.FALLBACK[r].seeAll && !RS.SEE_ALL_ROLES.has(r)).sort();
+  const opens = scoped.filter((r) => canOpenFor(`probe.${r.toLowerCase()}`, [r])("dashboarddesigner"));
+  t("Dashboard Designer: opens for exactly the role-scoped roles holding REPORT_RUN",
+    runners.length > 0 && eq(opens, scoped.filter((r) => runners.includes(r))), `opens ${opens.join(", ")} · holders ${scoped.filter((r) => runners.includes(r)).join(", ")}`);
+  t("...not for treasury ops or portfolio (neither holds report-run)",
+    !treasury("dashboarddesigner") && !portfolio("dashboarddesigner") && !runners.includes("TREASURY_OPS") && !runners.includes("PORTFOLIO"));
+  t("...no role-scoped entry's GROUP grants it (an item only), so a group widening cannot reopen it",
+    scoped.every((r) => !(RS.FALLBACK[r].groups ?? []).includes(META.dashboarddesigner.scopeGroup)));
+  t("...see-all (demo.user, the CRO) sees it as every screen", demo("dashboarddesigner") && canOpenFor("cro", ["CRO"])("dashboarddesigner"));
 }
 const aiOff = canOpenFor("demo.user", [], { aiOff: ["companyintel"] });
 t("a tab the reader cannot open is ABSENT (filtered out), never returned disabled",

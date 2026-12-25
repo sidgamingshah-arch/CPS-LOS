@@ -76,6 +76,7 @@ export const SCREEN_LOADERS: Readonly<Record<string, PageLoader>> = {
   globalcashflow: () => import("./pages/GlobalCashflow"),
   mis: () => import("./pages/Mis"),
   reportbuilder: () => import("./pages/ReportBuilder"),
+  dashboarddesigner: () => import("./pages/DashboardDesigner"),
   portfoliodashboard: () => import("./pages/PortfolioDashboard"),
   ratingtransitions: () => import("./pages/RatingTransitions"),
   companyrating: () => import("./pages/CompanyRating"),

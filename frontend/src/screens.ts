@@ -304,6 +304,12 @@ export const SCREENS: ScreenMeta[] = [
   S("reportbuilder", "Ad-hoc Reports", "Reports & Operations", GROUP_PORTFOLIO, "book",
     "Self-service reports over whitelisted datasets; saved definitions are maker-checker.",
     "Self-service reporting over whitelisted datasets with deterministic figures. Saved definitions are approved by a checker."),
+  // Every widget runs through the report engine as the reader and needs report-run, so no role's GROUP grants it: the
+  // scope group is one no role-scoped FALLBACK entry holds, and role-scope.ts FALLBACK grants it as an ITEM to the UI
+  // roles holding ProtectedAction.REPORT_RUN (the portfoliodashboard pattern). A see-all identity sees it.
+  S("dashboarddesigner", "Dashboard Designer", "Reports & Operations", GROUP_CONFIG, "book",
+    "Lay out widgets over the governed report datasets; each widget is read in your own scope.",
+    "Dashboard Designer (U5): personal dashboards (yours alone) and shared, maker-checker DASHBOARD_DEFINITION dashboards of KPI, table and bar widgets over the governed report datasets. Every widget is run as you, inside your own scope; a money measure is bound to one currency, and a figure that cannot be stated reads Not stated. Deterministic and read-only over the book."),
   S("ratingtransitions", "Rating Transitions", "Reports & Operations", GROUP_PORTFOLIO, "book",
     "Rating transition matrix from origination to current over booked exposures.",
     "Rating transition matrix from origination to current over booked exposures (not period over period), on ladder-ordered axes. Deterministic and read-only."),
