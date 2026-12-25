@@ -391,9 +391,33 @@ def run():
     check("[2] a host approved only on the BROKER channel is still ESIGN_PROVIDER_EGRESS_REFUSED",
           st == 409 and "ESIGN_PROVIDER_EGRESS_REFUSED" in msg(b) and stub_calls() == 0, f"{st} {msg(b)[:200]}")
     must(*master("ESIGN_PROVIDER", "STUB", provider(STUB.base)), "ESIGN_PROVIDER STUB")
+    # the egress check runs again on every refresh: a host the ESIGN channel no longer lists is never called
+    must(*master("LLM_EGRESS_ALLOWLIST", "localhost", {"host": "localhost", "channels": ["BROKER", "ESIGN"],
+                                                       "purpose": "e2e: localhost approved for ESIGN for one request"}),
+         "ESIGN allowlist for localhost")
+    STACK.invalidate_llm()
+    d2 = document()
+    st, v = request(d2["exec"], d2["execDoc"], code="LOCALNAME")
+    ref2 = (v or {}).get("requestRef")
+    check("[2] a host an ACTIVE LLM_EGRESS_ALLOWLIST record lists for ESIGN is callable (ACCEPTED)",
+          st == 200 and v.get("status") == "ACCEPTED", f"{st} {msg(v)[:200]}")
+    must(*master("LLM_EGRESS_ALLOWLIST", "localhost", {"host": "localhost", "channels": ["BROKER"],
+                                                       "purpose": "e2e: ESIGN taken off localhost again"}),
+         "ESIGN taken off localhost")
+    STACK.invalidate_llm()
+    polls = STUB.counts().get("status", 0)
+    st, b = refresh(ref2)
+    check("[2] once the channel no longer lists the host, a refresh is 409 ESIGN_PROVIDER_EGRESS_REFUSED and the "
+          "provider is not called", st == 409 and "ESIGN_PROVIDER_EGRESS_REFUSED" in msg(b)
+          and STUB.counts().get("status", 0) == polls, f"{st} {msg(b)[:200]}")
+    st, c = g("POST", f"{BASE}/requests/{ref2}/cancel", {"reason": "e2e: the provider's host left the channel"},
+              actor=MAKER)
+    check("[2] that request is cancelled locally and the provider, now unreachable, is recorded not told",
+          st == 200 and c.get("status") == "CANCELLED" and "PROVIDER_NOT_TOLD" in outcomes(c), f"{st} {outcomes(c)}")
 
     # ---------------------------------------------------------------- 3
     print("\n== 3. Person rules ==")
+    calls3 = stub_calls()
     st, b = H.call(STACK.url("gateway"), "POST", f"{BASE}/requests",
                    {"executionRef": d0["exec"], "executionDocumentId": d0["execDoc"], "providerCode": "STUB",
                     "method": "REMOTE_ONE_TIME_CODE"}, actor=None)
@@ -440,13 +464,13 @@ def run():
                 {"name": "Bank Authorised Officer", "role": "DIRECTOR", "side": "INTERNAL"}, actor=GEN), "sig")
         st, b = request(er, ed)
         check(f"[3] a package row with {label} is 409 ESIGN_SOURCE_NOT_GENERATED, nothing written or sent",
-              st == 409 and "ESIGN_SOURCE_NOT_GENERATED" in msg(b) and request_rows() == rows and stub_calls() == 0,
+              st == 409 and "ESIGN_SOURCE_NOT_GENERATED" in msg(b) and request_rows() == rows and stub_calls() == calls3,
               f"{st} {msg(b)[:200]}")
     dd = document(signers=(("Signer " + S.IDRUN, "CUSTOMER"),))
     st, b = request(dd["exec"], dd["execDoc"])
     check("[3] a signatory name holding a 12-digit grouped run is 409 ESIGN_SIGNATORY_NAME_NOT_SENDABLE, naming the "
           "signatory, the digits not echoed", st == 409 and "ESIGN_SIGNATORY_NAME_NOT_SENDABLE" in msg(b)
-          and S.IDRUN not in msg(b) and stub_calls() == 0, f"{st} {msg(b)[:200]}")
+          and S.IDRUN not in msg(b) and stub_calls() == calls3, f"{st} {msg(b)[:200]}")
 
     # ---------------------------------------------------------------- 4
     print("\n== 4. Send ==")
@@ -518,7 +542,9 @@ def run():
     st_c2, copy2 = H.call(STACK.url("gateway"), "GET", f"/decision/api/documents/{sc.get('documentId')}", actor=MAKER,
                           raw=True)
     check("[5] byte-identical: the generated document, the signing copy, the execution row and its signatories",
-          gen_state(d["gen"]) == gen_before and copy2 == copy and exec_state(d["exec"]) == exec_before, "")
+          gen_state(d["gen"]) == gen_before and copy2 == copy and exec_state(d["exec"]) == exec_before
+          and view(ref).get("sourceDocumentId") == v.get("sourceDocumentId") and view(ref).get("sourceSha256") == pin
+          and view(ref).get("signedDocumentId") != v.get("sourceDocumentId"), "")
 
     # ---------------------------------------------------------------- 6
     print("\n== 6. Answer refusals ==")

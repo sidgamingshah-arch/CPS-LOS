@@ -796,7 +796,15 @@ public class EsignService {
                                     ? "the provider was told of the cancel" : cut(ex.failure(), 1000));
                 });
             } catch (ApiException e) {
+                // refused before a byte left (the provider is no longer approved or its host left the channel)
                 log.warn("e-sign request {} was cancelled; the provider was not told: {}", ref, e.getMessage());
+                tx.executeWithoutResult(s -> {
+                    keyedLock.lockAll(List.of(new KeyedLock.Key(REQUEST_LOCK, ref),
+                            new KeyedLock.Key(GENERATED_LOCK, done.getGeneratedDocumentId())));
+                    EsignRequest live = requests.findById(done.getId()).orElseThrow();
+                    step(live, "CANCEL", "PROVIDER_NOT_TOLD", null, null, null, who,
+                            cut("the provider was not called: " + e.getMessage(), 1000));
+                });
             }
         }
         return view(request(ref));
