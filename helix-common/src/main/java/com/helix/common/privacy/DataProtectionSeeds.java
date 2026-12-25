@@ -26,6 +26,10 @@ public final class DataProtectionSeeds {
     public static final String INDIVIDUAL_ABSORPTIONS = "INDIVIDUAL_ABSORPTIONS";
     /** Theme P (week 4): per-person screenings (the masked subject the hub's call log holds). */
     public static final String INDIVIDUAL_SCREENINGS = "INDIVIDUAL_SCREENINGS";
+    /** Week U3 (lane d): the Account Aggregator consent register (counterparty-service). */
+    public static final String AA_CONSENTS = "AA_CONSENTS";
+    /** Week U3 (lane d): Account Aggregator statements landed beside the spread (origination-service). */
+    public static final String AA_STATEMENTS = "AA_STATEMENTS";
 
     private DataProtectionSeeds() {
     }
@@ -35,7 +39,7 @@ public final class DataProtectionSeeds {
         out.put("CREDIT_APPRAISAL", purpose("Credit appraisal and sanction",
                 "Assessing a borrower's request: identity, ownership, financials and documents read to appraise, rate, "
                         + "price and decide the credit", List.of(COUNTERPARTY_IDENTIFIERS, BENEFICIAL_OWNERS,
-                        DEAL_DOCUMENTS, DOCUMENT_TRANSLATIONS, INDIVIDUALS, INDIVIDUAL_IDV_CHECKS, INDIVIDUAL_ROLES,
+                        DEAL_DOCUMENTS, DOCUMENT_TRANSLATIONS, AA_CONSENTS, AA_STATEMENTS, INDIVIDUALS, INDIVIDUAL_IDV_CHECKS, INDIVIDUAL_ROLES,
                         INDIVIDUAL_ABSORPTIONS, INDIVIDUAL_SCREENINGS), "CONSENT", true));
         out.put("KYC_AML", purpose("KYC / AML due diligence",
                 "Customer due diligence, beneficial-ownership identification and screening the bank is required by law "
@@ -43,7 +47,7 @@ public final class DataProtectionSeeds {
                         INDIVIDUAL_IDV_CHECKS, INDIVIDUAL_ROLES, INDIVIDUAL_ABSORPTIONS, INDIVIDUAL_SCREENINGS), "LEGAL_OBLIGATION", false));
         out.put("LOAN_MONITORING", purpose("Loan monitoring and servicing",
                 "Monitoring a sanctioned facility: covenants, conduct, renewals and documents during the relationship",
-                List.of(COUNTERPARTY_IDENTIFIERS, DEAL_DOCUMENTS), "CONSENT", true));
+                List.of(COUNTERPARTY_IDENTIFIERS, DEAL_DOCUMENTS, AA_CONSENTS, AA_STATEMENTS), "CONSENT", true));
         out.put("REGULATORY_REPORTING", purpose("Regulatory reporting",
                 "Returns and reports to the regulator and credit information companies the bank is required to file",
                 List.of(COUNTERPARTY_IDENTIFIERS), "LEGAL_OBLIGATION", false));
@@ -79,6 +83,15 @@ public final class DataProtectionSeeds {
         out.put(INDIVIDUAL_SCREENINGS, rule(INDIVIDUAL_SCREENINGS, "Screenings of individuals",
                 3650, "the person's last linked relationship ends (no linked counterparty is live; the screening's date)",
                 "ANONYMISE", kycBasis, 1825));
+        // Week U3 (lane d): a consent is the evidence of the lawful basis of the statements fetched under it, so it is
+        // kept as long as they are; the landed statements follow the credit file's record-keeping policy.
+        out.put(AA_CONSENTS, rule(AA_CONSENTS, "Account Aggregator consents",
+                2920, "the relationship ends (the counterparty is CLOSED, DROPPED or DISCARDED; its last activity date)",
+                "ANONYMISE", "Evidence of the lawful basis of the Account Aggregator statements fetched under it, kept as "
+                        + "long as they are (illustrative)", 2920));
+        out.put(AA_STATEMENTS, rule(AA_STATEMENTS, "Account Aggregator statements landed beside the spread",
+                2920, "the statement is fetched, for an application that is DECLINED or WITHDRAWN", "ANONYMISE",
+                "The bank's credit-file record-keeping policy (illustrative): credit files are kept for eight years", 2920));
         return out;
     }
 
