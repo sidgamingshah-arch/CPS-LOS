@@ -77,7 +77,7 @@ restarted on its new jar, Part B on its private stack; UI ones on the stack-free
 | M1 run with `engine.context(<record maker>)` | caught, 153 / 9 | §4 "rm2 pipeline-inr: the widget equals /reports/run by the same reader" |
 | M2 drop the unscoped-dataset rule | caught, 160 / 2 | §5 "for the second RM it is NOT_STATED naming report-dataset-bankwide, with no result" |
 | M3 skip the read-time re-check | caught, 189 / 13 | §10 "struct-fault: GET is 409 DASHBOARD_DEFINITION_INVALID" (200) |
-| M4 drop the currency binding | caught, 152 / 10 | §3 "lint refuses a KPI SUM of money with no currency filter" (200) |
+| M4 drop the currency binding | caught, 152 / 10 (Round 2: 213 / 16) | §3 "lint refuses a KPI SUM of money with no currency filter" (200); since Round 2 also §10 "unbound-money: GET is 409 DASHBOARD_DEFINITION_INVALID" (200) |
 | M5 drop the owner check on the personal GET | caught, 158 / 4 | §8 "anyone else reads 404, never 403" (200) |
 | M6 remove the `gate()` line | caught, 119 / 43 | §2 "submit refuses an unknown top-level key" (200) |
 | M7 run the engine before the unscoped rule | caught, 160 / 2 | §5 "nothing was run for the second RM over EXPOSURE_BOOK (no widget REPORT_EXECUTED names them)" |
@@ -89,7 +89,7 @@ restarted on its new jar, Part B on its private stack; UI ones on the stack-free
 
 M8 is honest about what SQLite can prove. On SQLite with a one-connection pool two concurrent creates are serialised
 by the single writer whether or not the KeyedLock is taken, so §8's concurrency case ("two concurrent creates of one
-key give one row") holds without it. The brief's M8 also drops the unique index; that half cannot run against a
+key give one row") holds without it. Since Round 2 the suite labels it a **SQLite smoke check**, not a proof of the lock. The brief's M8 also drops the unique index; that half cannot run against a
 database that has applied `V1.620` (Flyway's `validate-on-migrate` refuses the changed checksum at boot), and on a
 fresh database the lock alone again serialises on SQLite. The lock and the index are the PostgreSQL guarantee; the
 proof belongs in `e2e_postgres_profile` (a follow-up, §7).
@@ -155,7 +155,7 @@ Three independent lenses (backend, frontend, tests) read the diff without my con
   BANKWIDE = {author}, each at least four events), and §5 counts the widget's own events by title.
 - T1 (real, stated): M8 cannot fail on SQLite (§4 above).
 - T2 (real, fixed): §7 / §9 only saw ACTIVE rows; they now compare the pending queue and check "ACTIVE at v2 and none pending".
-- T3 (refuted): an unbound money plant already existed in §10; the text-number plant was added anyway.
+- T3 (refuted in Round 1, **wrongly**; corrected in Round 2): §10 had no unbound-money record that went through the ordinary submit and approve, so M4 was caught only by §3's lint and never by the read-time hold. §10 now publishes one (u5e-suites-ui-docs-1, Round 2).
 - T4 (real, fixed): dead waits in the browser suite replaced by strict waits.
 
 **Co-edited hunks** (anchor text quoted; each is one insertion):
@@ -186,7 +186,7 @@ D1–D18 as in the brief stand unchanged. In addition:
 - **Additive answer fields.** A widget run carries `definition` (the widget's report definition as run, so a person
   can see exactly what was read), and GET of the dashboard list carries `scopeReason` when the scope could not be
   resolved. Both are new fields on new endpoints; nothing existing changes.
-- **`DASHBOARD_DEFINITION_MOVED` also on personal widgets**, so a page never mixes two versions of one personal dashboard either.
+- **`DASHBOARD_DEFINITION_MOVED` also on personal widgets**, so a page never mixes two versions of one personal dashboard either. Since Round 2 the pin is the version AND the definition's sha256 (`?sha=` on the widget run and the delete, `baseSha256` on the save): a personal dashboard deleted and saved again restarts at v1, so the version alone could not tell two definitions apart (u5e-backend-1).
 - **The live browser check reads as rm.user**, with another seeded RM's deal absent (in place of "rm2 reads, rm.user's
   deal absent"): the browser session's identity is the seeded rm.user; the assertion is the same (another RM's deal
   is never shown).
@@ -201,10 +201,9 @@ D1–D18 as in the brief stand unchanged. In addition:
 - **LINE widgets (Tier 2)**: cut whole. To add: `DashboardDefinitionPolicy` KINDS + its shape rules, `DashboardReferences`
   (one-currency, like BAR), the page's `LineView` through `Sparkline`, suite §2 (drop "LINE is refused", add the shape
   refusals), §4 (a LINE widget equals `/reports/run`), and a browser check that a null bucket breaks the line.
-- **The PostgreSQL proof of `personal-dashboard`** (M8): two instances, two concurrent creates of one key → one row and a
-  409, and the cap under concurrency; in `e2e_postgres_profile`.
+- **The PostgreSQL proof of `personal-dashboard`** (M8, u5e-backend-4): in `e2e_postgres_profile`, on two portfolio instances: (a) one owner at 19 dashboards, N parallel PUTs of distinct keys leave exactly 20 rows and every loser is 409 naming the limit; (b) parallel PUTs of one new key leave one row and the loser is 409. Mutation: delete `keyedLock.lock(LOCK, ok)` in `PersonalDashboardService.save`; (a) then leaves 21 rows.
 - **A `DashboardGrid` primitive** honouring width and height (D17), in `ui.tsx` (foundation).
-- **EXPOSURE_BOOK money fields' `currencyField`** (B1, Q7), in portfolio `reports/`.
+- **EXPOSURE_BOOK and RATING_BOOK money fields' `currencyField`** (B1, Q7, u5e-backend-2), in portfolio `reports/` (out of this lane's files): `FieldSpec.money("ead", "currency")`, and the same for EXPOSURE_BOOK `rwa` / `capitalRequired` and RATING_BOOK `ead`; re-run `e2e_reporting_exports`; add a §3 case (a KPI SUM of EXPOSURE_BOOK `ead` with no currency filter is refused `DASHBOARD_WIDGET_CURRENCY_UNBOUND`). Mutation: revert one field to `FieldSpec.metric` and the §3 case fails. Until then a dashboard can add two currencies of those four fields, as `/reports/run` can.
 - **The vocabulary pair.** The aggregation / operator lists in `DashboardDefinitionPolicy` duplicate `ReportsController`'s
   (`AGGREGATIONS` / `STRING_OPS` / `NUMBER_OPS`) and the per-type rule duplicates `ReportEngine`'s; a new engine
   operator must be added to both.
@@ -231,12 +230,12 @@ D1–D18 as in the brief stand unchanged. In addition:
 datasets read owners, within the reader's scope, in one currency"; if U3b's bullet is not in at the merge, directly
 after the Report-datasets bullet:
 
-> - **A dashboard runs every widget as its reader** (U5e, portfolio `dashboard/`, V1.620). A shared dashboard is a maker-checker `DASHBOARD_DEFINITION` (helix-common `report/DashboardDefinitionPolicy` in `gate()`, plus portfolio's reference check at lint, save and every read; a failing record is HELD whole, 409 `DASHBOARD_DEFINITION_INVALID`; it is drawn only when a person made it and a different person approved it, `DASHBOARD_NOT_PERSON_APPROVED` otherwise). A personal one is the owner's alone (404 otherwise). Each widget is ONE request: the reader's scope is resolved before any read, the engine runs as the reader, an unscoped dataset answers only a bank-wide reader, and an owner outage is that widget's NOT_STATED, never zero rows. A money measure is bound to one currency (`DASHBOARD_WIDGET_CURRENCY_UNBOUND`); a null draws no mark. The page draws no inline style (the `.grid` classes; strict lint). Never run a widget as its author. `e2e_dashboard_designer`, `dashboard_designer_ui`.
+> - **A dashboard runs every widget as its reader** (U5e, portfolio `dashboard/`, V1.620). A shared dashboard is a maker-checker `DASHBOARD_DEFINITION` (helix-common `report/DashboardDefinitionPolicy` in `gate()`, plus portfolio's reference check at lint, save and every read; a failing record is HELD whole, 409 `DASHBOARD_DEFINITION_INVALID`; it is drawn only when a person made it and a different person approved it, `DASHBOARD_NOT_PERSON_APPROVED` otherwise). A personal one is the owner's alone (404 otherwise). Each widget is ONE request: the reader's scope is resolved before any read, the engine runs as the reader, an unscoped dataset answers only a bank-wide reader, and an owner outage is that widget's NOT_STATED, never zero rows. A money measure over a field that declares its `currencyField` is bound to one currency (`DASHBOARD_WIDGET_CURRENCY_UNBOUND`) — EXPOSURE_BOOK `ead` / `rwa` / `capitalRequired` and RATING_BOOK `ead` declare none yet and are not bound; the screen takes a currency only from that declaration, never from a key name; a null draws no mark. A personal widget run, save and delete name the version AND the definition's sha256 (a deleted-and-resaved key restarts at v1), 409 when either moved. The page draws no inline style (the `.grid` classes; strict lint). Never run a widget as its author. `e2e_dashboard_designer`, `dashboard_designer_ui`.
 
 **`docs/DEPLOYMENT-HA-DR.md` §4**, a row in the invariant table (after "a value-chain lead is proposed once per
 (source, relation, name)"):
 
-> | one personal dashboard per (owner, key); at most `helix.dashboards.personal.max-per-owner` (20) per owner; a save / delete applies only at the version it names (U5 e) | portfolio `PersonalDashboardService.save` / `delete` | `KeyedLock` `personal-dashboard` `<ownerKey>` (the canonical owner, lower-cased) first in the transaction, then the reads; unique `uq_personal_dashboard_owner_key` (owner_key, dashboard_key) on both lines | — |
+> | one personal dashboard per (owner, key); at most `helix.dashboards.personal.max-per-owner` (20) per owner; a save / delete applies only at the version and definition sha256 it names (U5 e) | portfolio `PersonalDashboardService.save` / `delete` | `KeyedLock` `personal-dashboard` `<ownerKey>` (the canonical owner, lower-cased) first in the transaction, then the reads; unique `uq_personal_dashboard_owner_key` (owner_key, dashboard_key) on both lines | — |
 
 **`requireGlobal` (Q1, only if the owner says yes)**, in `MasterDataService.submit` (`:101-112`) and `approve`
 (`:177-183`), beside the existing `requireGlobal` calls:
