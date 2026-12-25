@@ -1,0 +1,178 @@
+# Active / passive built-in modules: an OPT-IN override (week U5 lane a, docs/MODULE-HA.md).
+#
+#   docker compose -f docker-compose.yml -f docker-compose.module-ha.yml up --build
+#
+# Never named docker-compose.override.yml / compose.override.yml: Compose loads those on its own, and this file must
+# only ever be used with an explicit second -f. docker-compose.yml is unchanged by it.
+#
+# Per module (finextract, aicam, autoscoring):
+#   * <m>-a and <m>-b: two copies of the module's own image and CMD on the SAME store volume, both in the single-
+#     writer guard's standby mode (HELIX_SINGLE_WRITER_MODE=standby). Whichever holds the store's lock runs the
+#     module; the other waits on the lock, does not listen, and takes over when the first one's process dies.
+#     `restart: unless-stopped` brings back a copy whose process dies (a crash, an OOM kill); a copy stopped with
+#     `docker kill` or `docker stop` stays stopped (to replace a hung active, `restart` it: docs/MODULE-HA.md §4). Each
+#     copy's health check is the image's own HEALTHCHECK wrapped in the guard's --probe (a live standby is healthy as
+#     a standby). The AI CAM pair's takeover is NOT proven by a drill (its tier-3 drill was cut); the Auto-scoring and
+#     FinExtract pairs are (scripts/e2e_module_failover.py).
+#   * <m> itself becomes the health-gated front (docker/Dockerfile.module-front): it keeps the service name and port
+#     the callers already use (http://<m>:<port>), mounts NO volume, and forwards every request to the ONE copy whose
+#     health answer passes; it refuses (503) when none or two answer. FinExtract's front runs --fall 5: an upload's
+#     analysis holds FinExtract's event loop, so its health answer can stall for seconds while it serves.
+#   * The front shares the module's default image tag (<project>-<m>: neither carries an image: line), so --build is
+#     required whenever HA is switched on or off. To turn HA off, first `down` this pair of files (or `rm -sf <m>-a
+#     <m>-b`, never -v), then `docker compose up -d --build` (docs/MODULE-HA.md §4).
+#   * Every service stays on its module's own internal network only, publishes no port, and keeps no-new-privileges.
+#     AI CAM's front sits on aicam-net's pinned subnet, so CAM_CPS_TRUSTED_CLIENTS is unchanged and trusts it.
+#
+# Needs Docker Compose 2.24.4 or later (the !reset / !override tags). Supported only where the runtime kills a
+# container's whole process tree (it does) and the volume is on a file system that serves POSIX locks; across hosts
+# (EFS, any network file system) the lock is NOT proven (docs/MODULE-HA.md, open question 1). AWS and the Kubernetes
+# chart stay at one task / replica per module.
+
+services:
+
+  # ---- finextract: the front on the callers' name, two copies on the one store
+  finextract:
+    build: !override { context: ., dockerfile: docker/Dockerfile.module-front }
+    environment: !reset {}
+    volumes: !reset []
+    command: !override ["--listen", "0.0.0.0:8091", "--module", "finextract", "--backend", "http://finextract-a:8091", "--backend", "http://finextract-b:8091", "--health-path", "/health", "--health-host", "finextract", "--health-json", "module=finextract", "--fall", "5"]
+    networks: !override [finextract-net]
+    restart: unless-stopped
+    init: true
+
+  finextract-a:
+    build: { context: ., dockerfile: docker/Dockerfile.finextract }
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      CPS_EMBEDDED: "1"
+      HELIX_SINGLE_WRITER_MODE: "standby"
+      HELIX_SINGLE_WRITER_SETTLE_SECONDS: "5"
+    volumes: ["finextract-data:/data"]
+    networks: [finextract-net]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "/opt/helix/module_single_writer.py", "--probe", "--", "python", "-c", "import json,os,sys,urllib.request as u; o=u.build_opener(u.ProxyHandler({})); b=json.load(o.open('http://127.0.0.1:%s/health' % os.environ.get('CPS_FINEXTRACT_PORT','8091'), timeout=5)); sys.exit(0 if b.get('status')=='ok' and b.get('module')=='finextract' else 1)"]
+      interval: 15s
+      timeout: 6s
+      start_period: 90s
+      retries: 5
+
+  finextract-b:
+    build: { context: ., dockerfile: docker/Dockerfile.finextract }
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      CPS_EMBEDDED: "1"
+      HELIX_SINGLE_WRITER_MODE: "standby"
+      HELIX_SINGLE_WRITER_SETTLE_SECONDS: "5"
+    volumes: ["finextract-data:/data"]
+    networks: [finextract-net]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "/opt/helix/module_single_writer.py", "--probe", "--", "python", "-c", "import json,os,sys,urllib.request as u; o=u.build_opener(u.ProxyHandler({})); b=json.load(o.open('http://127.0.0.1:%s/health' % os.environ.get('CPS_FINEXTRACT_PORT','8091'), timeout=5)); sys.exit(0 if b.get('status')=='ok' and b.get('module')=='finextract' else 1)"]
+      interval: 15s
+      timeout: 6s
+      start_period: 90s
+      retries: 5
+
+
+  # ---- aicam: the front on the callers' name, two copies on the one store
+  aicam:
+    build: !override { context: ., dockerfile: docker/Dockerfile.module-front }
+    environment: !reset {}
+    volumes: !reset []
+    command: !override ["--listen", "0.0.0.0:8092", "--module", "aicam", "--backend", "http://aicam-a:8092", "--backend", "http://aicam-b:8092", "--health-path", "/health", "--health-host", "aicam"]
+    networks: !override [aicam-net]
+    restart: unless-stopped
+    init: true
+
+  aicam-a:
+    build: { context: ., dockerfile: docker/Dockerfile.aicam }
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      CPS_EMBEDDED: "1"
+      CAM_BIND_HOST: "0.0.0.0"
+      CAM_GATEWAY_PORT: "8092"
+      CAM_DATA_DIR: "/data"
+      CAM_CPS_TRUSTED_CLIENTS: "127.0.0.1/32,::1/128,${HELIX_AICAM_SUBNET:-172.29.92.0/24}"
+      HELIX_SINGLE_WRITER_MODE: "standby"
+      HELIX_SINGLE_WRITER_SETTLE_SECONDS: "5"
+    volumes: ["aicam-data:/data"]
+    networks: [aicam-net]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "/opt/helix/module_single_writer.py", "--probe", "--", "python", "-c", "import os,sys,urllib.request as u; o=u.build_opener(u.ProxyHandler({})); e=os.environ; urls=['http://127.0.0.1:%s/health' % e['CAM_GATEWAY_PORT']] + ['http://127.0.0.1:%s/healthz' % e[v] for v in ('CAM_AUTH_PORT','CAM_MASTER_CONFIG_PORT','CAM_DOCUMENT_PORT','CAM_TAGGING_PORT','CAM_ORCHESTRATION_PORT','CAM_GENAI_PORT','CAM_OUTPUT_PORT','CAM_AUDIT_PORT','CAM_RULES_PORT','CAM_RETRIEVAL_PORT')]; sys.exit(0 if all(o.open(x, timeout=3).status == 200 for x in urls) else 1)"]
+      interval: 20s
+      timeout: 15s
+      start_period: 180s
+      retries: 5
+
+  aicam-b:
+    build: { context: ., dockerfile: docker/Dockerfile.aicam }
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      CPS_EMBEDDED: "1"
+      CAM_BIND_HOST: "0.0.0.0"
+      CAM_GATEWAY_PORT: "8092"
+      CAM_DATA_DIR: "/data"
+      CAM_CPS_TRUSTED_CLIENTS: "127.0.0.1/32,::1/128,${HELIX_AICAM_SUBNET:-172.29.92.0/24}"
+      HELIX_SINGLE_WRITER_MODE: "standby"
+      HELIX_SINGLE_WRITER_SETTLE_SECONDS: "5"
+    volumes: ["aicam-data:/data"]
+    networks: [aicam-net]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "/opt/helix/module_single_writer.py", "--probe", "--", "python", "-c", "import os,sys,urllib.request as u; o=u.build_opener(u.ProxyHandler({})); e=os.environ; urls=['http://127.0.0.1:%s/health' % e['CAM_GATEWAY_PORT']] + ['http://127.0.0.1:%s/healthz' % e[v] for v in ('CAM_AUTH_PORT','CAM_MASTER_CONFIG_PORT','CAM_DOCUMENT_PORT','CAM_TAGGING_PORT','CAM_ORCHESTRATION_PORT','CAM_GENAI_PORT','CAM_OUTPUT_PORT','CAM_AUDIT_PORT','CAM_RULES_PORT','CAM_RETRIEVAL_PORT')]; sys.exit(0 if all(o.open(x, timeout=3).status == 200 for x in urls) else 1)"]
+      interval: 20s
+      timeout: 15s
+      start_period: 180s
+      retries: 5
+
+
+  # ---- autoscoring: the front on the callers' name, two copies on the one store
+  autoscoring:
+    build: !override { context: ., dockerfile: docker/Dockerfile.module-front }
+    environment: !reset {}
+    volumes: !reset []
+    command: !override ["--listen", "0.0.0.0:8093", "--module", "autoscoring", "--backend", "http://autoscoring-a:8093", "--backend", "http://autoscoring-b:8093", "--health-path", "/api/health", "--health-host", "autoscoring", "--health-json", "status=ok"]
+    networks: !override [autoscoring-net]
+    restart: unless-stopped
+    init: true
+
+  autoscoring-a:
+    build: { context: ., dockerfile: docker/Dockerfile.autoscoring }
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      CPS_EMBEDDED: "1"
+      CPS_AUTOSCORING_ALLOWED_HOSTS: "autoscoring,localhost,127.0.0.1"
+      AUTOSCORING_LLM: "fixture"
+      HELIX_SINGLE_WRITER_MODE: "standby"
+      HELIX_SINGLE_WRITER_SETTLE_SECONDS: "5"
+    volumes: ["autoscoring-data:/data"]
+    networks: [autoscoring-net]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "/opt/helix/module_single_writer.py", "--probe", "--", "python", "-c", "import json,os,sys,urllib.request as u; o=u.build_opener(u.ProxyHandler({})); r=o.open('http://127.0.0.1:%s/api/health' % os.environ.get('AUTOSCORING_PORT','8093'), timeout=3); sys.exit(0 if r.status == 200 and json.load(r).get('status') == 'ok' else 1)"]
+      interval: 15s
+      timeout: 6s
+      start_period: 60s
+      retries: 5
+
+  autoscoring-b:
+    build: { context: ., dockerfile: docker/Dockerfile.autoscoring }
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      CPS_EMBEDDED: "1"
+      CPS_AUTOSCORING_ALLOWED_HOSTS: "autoscoring,localhost,127.0.0.1"
+      AUTOSCORING_LLM: "fixture"
+      HELIX_SINGLE_WRITER_MODE: "standby"
+      HELIX_SINGLE_WRITER_SETTLE_SECONDS: "5"
+    volumes: ["autoscoring-data:/data"]
+    networks: [autoscoring-net]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "/opt/helix/module_single_writer.py", "--probe", "--", "python", "-c", "import json,os,sys,urllib.request as u; o=u.build_opener(u.ProxyHandler({})); r=o.open('http://127.0.0.1:%s/api/health' % os.environ.get('AUTOSCORING_PORT','8093'), timeout=3); sys.exit(0 if r.status == 200 and json.load(r).get('status') == 'ok' else 1)"]
+      interval: 15s
+      timeout: 6s
+      start_period: 60s
+      retries: 5
