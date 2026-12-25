@@ -295,7 +295,7 @@ check("the trail names the obligor", t1.get("counterpartyRef") == cp1["reference
       str(t1.get("counterpartyRef")))
 entries = t1.get("entries", [])
 check("the trail is time-ordered, oldest first",
-      [e["at"] for e in entries] == sorted(e["at"] for e in entries),
+      [to_dt(e["at"]) for e in entries] == sorted(to_dt(e["at"]) for e in entries),
       str([e.get("at") for e in entries]))
 
 hist = [e for e in entries if e.get("source") == "RATING_HISTORY"]
@@ -412,7 +412,7 @@ check("every obligor-trail entry names the application it belongs to",
       ot["entries"] and all(e.get("applicationReference") in (d3a, d3b) for e in ot["entries"]),
       str({e.get("applicationReference") for e in ot["entries"]}))
 check("the obligor trail is one time-ordered sequence across the deals",
-      [e["at"] for e in ot["entries"]] == sorted(e["at"] for e in ot["entries"]),
+      [to_dt(e["at"]) for e in ot["entries"]] == sorted(to_dt(e["at"]) for e in ot["entries"]),
       str([e.get("at") for e in ot["entries"]]))
 check("entryCount matches the entries returned",
       ot.get("entryCount") == len(ot.get("entries", [])),

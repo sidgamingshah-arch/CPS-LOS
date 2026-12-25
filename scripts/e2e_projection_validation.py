@@ -272,11 +272,11 @@ def recompute(policy, chain_prior, sor_prior, sor_actual):
                     else:
                         with localcontext() as c:
                             c.prec = 34
-                            pct = raw / abs(proj)
-                        pct = pct.quantize(quant, rounding=ROUND_HALF_UP)
-                        e["variancePct"] = pct
-                        e["withinTolerance"] = abs(pct) <= tol
-                        e["status"] = "WITHIN_TOLERANCE" if abs(pct) <= tol else "OUTSIDE_TOLERANCE"
+                            exact = raw / abs(proj)
+                        e["variancePct"] = exact.quantize(quant, rounding=ROUND_HALF_UP)
+                        # the flag compares the EXACT percentage, never the rounded figure shown
+                        e["withinTolerance"] = abs(exact) <= tol
+                        e["status"] = "WITHIN_TOLERANCE" if abs(exact) <= tol else "OUTSIDE_TOLERANCE"
             out.append(e)
     return pv, base_year, ccy, out
 
@@ -506,6 +506,14 @@ def main():
         r = {(l["line"], l["period"]): l for l in v4["lines"]}[("REVENUE", "2026")]
         check("scale 2 rounds variance and variancePct to 2 places HALF_UP",
               str(r["variancePct"]) == "0.05" and Decimal(str(r["variance"])).as_tuple().exponent == -2, r)
+        # Exact, not rounded: REVENUE 2026 is exactly +5%. At scale 0 it is SHOWN as 0, which a 4.99% tolerance would
+        # pass if the rounded figure were compared; the exact 0.05 is outside it.
+        put_in_force(probe_payload(rev_tol="0.0499", scale=0), "probe policy v-E (REV 0.0499, scale 0)")
+        st, v5 = validation(ref_n)
+        r = {(l["line"], l["period"]): l for l in v5["lines"]}[("REVENUE", "2026")]
+        check("the tolerance compares the EXACT percentage: +5% shown as 0 at scale 0 is OUTSIDE a 4.99% tolerance",
+              st == 200 and Decimal(str(r["variancePct"])) == 0 and r["withinTolerance"] is False
+              and r["status"] == "OUTSIDE_TOLERANCE", r)
         put_in_force(probe_payload(), "probe policy v-A again")
 
         print("\n== 5. Edges ==")
