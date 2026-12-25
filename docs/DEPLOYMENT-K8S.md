@@ -169,7 +169,8 @@ cell is a K id).
 | D4 | KD3. |
 | D5 | KD4. |
 | D6 | KD5. |
-| S1–S8 | KS1–KS8. |
+| S1–S4, S6–S8 | KS1–KS4, KS6–KS8. |
+| S5 | KS5, without `initProcessEnabled` (§5, "No init process"). |
 | P1 | KP1. |
 | R1 | No chart meaning: the chart replicates nothing, and KL1's closed kinds include no replicating object. |
 | L1, L2 | KL1, KL2. |
@@ -202,6 +203,12 @@ cell is a K id).
   list loopback, every connector base URL empty. A bank that allows an internal model, OCR, scanner, data-provider,
   CBS or broker host on an egress channel also needs a NetworkPolicy egress rule for it. That is a chart change with
   its KN1 check and self-test plant, never a values key.
+- **No init process.** ECS runs every container with an init as PID 1 (`initProcessEnabled`, S5); the chart has none.
+  The single-writer guard execs the module's command in place, so the Auto-scoring server is PID 1, and it handles no
+  SIGTERM (only an interrupt), which the kernel ignores for a namespace's init. Each Auto-scoring stop therefore waits
+  the full 60 s grace period before it is killed (every upgrade under `Recreate`, every drain, every eviction), and no
+  init reaps orphaned children in a module pod. FinExtract and AI CAM handle SIGTERM. The remedy is an open question
+  (the lane's handoff §8).
 - **The modules run as root** (their images set no user) and **`readOnlyRootFilesystem` is false** on every container
   (the images write outside their stores today).
 - **The modules' RWO lock semantics are unverified on the bank's storage.** The single-writer guard's lock is a file
