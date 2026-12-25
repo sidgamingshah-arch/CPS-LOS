@@ -231,4 +231,4 @@ python3 scripts/check_deploy_templates.py --k8s --selftest   # one planted failu
 python3 scripts/e2e_deploy_k8s.py                            # both, as a regression suite
 ```
 
-A CI job running the self-test and the lint is proposed in the lane's handoff (`docs/handoff/u5-lane-b.md` §9).
+CI job `deploy-helm-static` runs the self-test and the lint.
