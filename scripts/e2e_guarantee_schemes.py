@@ -45,6 +45,7 @@ R = H.Results()
 TODAY = datetime.date.today()
 EICAR = "X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*"
 AI_AGENT, SERVICE_BOT = "guarantee.ai.agent", "guarantee.service.bot"
+DUAL = "guarantee.dual.person"   # holds BOTH the propose and the confirm role: only the SoD rule refuses it
 
 
 def check(name, cond, detail=""):
@@ -264,6 +265,8 @@ def run():
                                                  "roles": ["AI_AGENT", "RM"]}), "AI agent principal")
         must(*master_in("ACTOR_ROLE", SERVICE_BOT, {"displayName": "Guarantee suite service", "roles": ["RM"],
                                                     "principalKind": "SERVICE"}), "declared SERVICE principal")
+        must(*master_in("ACTOR_ROLE", DUAL, {"displayName": "Guarantee suite dual-role person",
+                                             "roles": ["RM", "CREDIT_OFFICER"]}), "dual-role person")
         invalidate_rbac()
 
         # ------------------------------------------------------------ §1 the validator
@@ -410,6 +413,17 @@ def run():
         print("\n-- §4 confirm --")
         st, b = confirm(main, fid, p1["id"], actor="rm.user")
         check("§4 the proposer cannot confirm (403)", st == 403, f"{st} {msg(b)[:200]}")
+        # rm.user holds no confirm role, so the 403 above is also the role check. A person holding BOTH roles is
+        # refused only by the maker != checker rule, and the refusal names it.
+        dfac = add_facility(main, 400_000)
+        st, dp = propose(main, dfac, {"schemeCode": "S60", "sourceDocumentId": src}, actor=DUAL)
+        must(st, dp, "dual-role proposal")
+        st, b = confirm(main, dfac, dp["id"], actor=DUAL)
+        check("§4 a proposer holding the confirm role too is still refused (403, the proposer rule)",
+              st == 403 and "proposed guarantee cover" in msg(b), f"{st} {msg(b)[:200]}")
+        st, b = withdraw(main, dfac, dp["id"], "suite tidy-up", actor="rm.user")
+        must(st, b, "dual-role proposal withdrawn")
+        must(*g("DELETE", f"/origination/api/applications/facilities/{dfac}", actor="rm.user"), "dual-role facility removed")
         st, b = confirm(main, fid, p1["id"], actor="analyst.user")
         check("§4 a principal without guarantee-cover-confirm cannot confirm (403)", st == 403, f"{st} {msg(b)[:200]}")
         st, b = confirm(main, fid, p1["id"], actor=None)
