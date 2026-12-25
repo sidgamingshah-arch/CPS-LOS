@@ -340,14 +340,21 @@ class Egress(_Stub):
                             for h in seen["handlers"]))
 
     def test_an_endpoint_moved_after_construction_is_refused_before_any_byte(self):
-        c = self.client()
+        # The moved endpoint is REACHABLE (a live server on 127.0.0.1, loopback
+        # for the http rule) and only off the list, so a client that sent
+        # first and refused after would show up in other.seen (u5c-module-6).
+        c = self.client(base_url="http://localhost:%d/v1" % self.port,
+                        allowed_hosts=("localhost",))
         other = serve()
         try:
-            c.ENDPOINT = "http://127.0.0.2:%d/v1/chat/completions" % other.server_address[1]
+            c.ENDPOINT = "http://127.0.0.1:%d/v1/chat/completions" % other.server_address[1]
             resp = self.call(c)
             self.assertFalse(resp.ok)
-            self.assertTrue(resp.error.startswith("EGRESS_REFUSED: "), resp.error)
+            self.assertEqual(resp.error, "EGRESS_REFUSED: 127.0.0.1 is not on "
+                                         "AUTOSCORING_LLM_EGRESS_ALLOWED_HOSTS")
             self.assertEqual(resp.model_id, LABEL)
+            self.assertEqual(other.seen, [])
+            self.assertEqual(c.usage["retries"], 0)
             c.ENDPOINT = "https://llm.vendor.example/v1/chat/completions"
             resp = self.call(c)
             self.assertEqual(resp.error, "EGRESS_REFUSED: llm.vendor.example is not on "
