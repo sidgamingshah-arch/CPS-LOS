@@ -1,8 +1,0 @@
-{
-  "contract": "helix.base-posture/1",
-  "lane": "u5-d",
-  "note": "U5 lane d's in-force seed. HYBRID_RETRIEVAL/DEFAULT is seeded ACTIVE but enabled:false and illustrative, so it is not declared here (handoff §7 / §9 propose its switch line).",
-  "inForce": [
-    {"kind": "master", "type": "AI_GOVERNANCE", "key": "retrieval-embedding", "reason": "per-capability AI control for meaning-based passage ranking (policy library, decision memory questions, deal-documents Q&A), read before any hybrid retrieval; seeded enabled:false, the only capability that ships OFF; with it off retrieval is BM25 byte for byte"}
-  ]
-}
