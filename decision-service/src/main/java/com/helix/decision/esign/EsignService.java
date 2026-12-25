@@ -891,6 +891,7 @@ public class EsignService {
         if (done.getEnvelopeRef() != null) {
             // the provider is told after the cancel is recorded; its answer never reopens the request
             try {
+                enabledPolicy(ref, who);   // a switched-off lane calls no provider, a cancel included
                 EsignRegistry.Provider p = callableProvider(done.getProviderCode(), ref, who);
                 Exchange ex = exchange(() -> http.post(trimSlash(p.baseUrl()) + "/envelopes/" + done.getEnvelopeRef()
                         + "/cancel", json.writeValueAsBytes(Map.of("contract", EsignContract.CONTRACT, "requestRef", ref,
