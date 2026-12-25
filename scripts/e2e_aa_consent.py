@@ -612,6 +612,29 @@ def run(stack, stub):
         check(f"E ...so the next request under {{DAY, 1}} is 409 AA_CONSENT_FREQUENCY_EXHAUSTED, nothing sent",
               s == 409 and "AA_CONSENT_FREQUENCY_EXHAUSTED" in msg(b) and len(stub.hits(prefix)) == h_n,
               f"{s} {msg(b)[:200]}")
+    # Round 2 (u3d-th-2, the round-1 residual): an attempt that ends unexpectedly AFTER its reservation is kept
+    # ABANDONED and still counts. Provoked by swapping the private store's DMS documents directory for a plain file, so
+    # storing the answer as evidence throws once the AA has answered (root ignores permissions; a file does not).
+    hub.put_provider("AA_ABN", "AA", "aaabn", timeout=1500)
+    c_ab = AAC.live_consent(cfg, cp_url, cp1["reference"], reg, provider="AA_ABN", customer=CLEAR,
+                            frequency={"unit": "DAY", "value": 1})
+    docs = os.path.join(stack.data_dir, "documents")
+    os.rename(docs, docs + ".held")
+    open(docs, "w").close()
+    try:
+        s, b = hub.ofetch(cp1["reference"], "AA", {"consentRef": c_ab["reference"]})
+    finally:
+        os.remove(docs)
+        os.rename(docs + ".held", docs)
+    rows_ab = hub.calls(providerCode="AA_ABN")
+    r_ab = rows_ab[0] if rows_ab else {}
+    check("E an attempt that fails after the AA answered (the evidence store broken): kept ABANDONED, counted, not metered",
+          s >= 500 and len(stub.hits("aaabn")) == 1 and len(rows_ab) == 1 and r_ab.get("outcome") == "ABANDONED"
+          and r_ab.get("aaConsentRef") == c_ab["reference"] and r_ab.get("requestSha256") and r_ab.get("metered") is False
+          and fetches(cp_url, c_ab, reg).get("used") == 1, f"{s} {msg(b)[:160]} {msg(rows_ab)[:300]}")
+    s, b = hub.ofetch(cp1["reference"], "AA", {"consentRef": c_ab["reference"]})
+    check("E ...so the next request under {DAY, 1} is 409 AA_CONSENT_FREQUENCY_EXHAUSTED, nothing sent",
+          s == 409 and "AA_CONSENT_FREQUENCY_EXHAUSTED" in msg(b) and len(stub.hits("aaabn")) == 1, f"{s} {msg(b)[:200]}")
     # GSTN now (after the first AA reservation): the record of record §I and §J compare
     s, g = hub.ofetch(cp1["reference"], "GSTN", {"applicationRef": app1})
     gstn = (g or {}).get("record") or {}
