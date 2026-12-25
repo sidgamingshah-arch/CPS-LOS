@@ -19,8 +19,9 @@ export function hybridApplied(hybrid: Hybrid): boolean {
 
 /** The retrieval badge: the screen's own label unless the answer says its passages were fused with an embedding. */
 export function RetrievalBadge({ hybrid, fallbackLabel }: { hybrid: Hybrid; fallbackLabel: string }) {
-  if (!hybridApplied(hybrid)) return <DeterministicBadge label={fallbackLabel} />;
-  // The bundled embedder is deterministic (a hashed concept lexicon, no model): the only kind built this release.
+  // Only the answer's own embedder kind decides the badge. DETERMINISTIC is the bundled concept embedding (no model),
+  // the only kind built this release; any other kind keeps the screen's own label rather than claim a provenance.
+  if (!hybridApplied(hybrid) || hybrid?.embedder?.kind !== "DETERMINISTIC") return <DeterministicBadge label={fallbackLabel} />;
   return <DeterministicBadge label="RETRIEVAL · BM25 + CONCEPT EMBEDDING" />;
 }
 
