@@ -52,9 +52,12 @@ public record ChannelIntakePolicy(String channel, boolean intakeEnabled, boolean
      */
     public static final String FIRST_PARTY_PRINCIPAL = "apiclient.portal.first-party";
 
-    /** U3a: true for the first-party channel code (exact, after strip). */
+    /**
+     * U3a: true for the first-party channel code, after strip and case-insensitive, as {@link #admits} compares, so
+     * no spelling of PORTAL ({@code portal}, {@code Portal}, {@code " portal "}) escapes a first-party guard.
+     */
     public static boolean isFirstParty(String channel) {
-        return channel != null && PORTAL.equals(channel.strip());
+        return channel != null && PORTAL.equalsIgnoreCase(channel.strip());
     }
 
     public static final Set<String> KEYS = Set.of("intakeEnabled", "instantDecision", "principals", "jurisdictions",

@@ -420,6 +420,24 @@ def first_party_refusals(tok_on, when):
         "collateralValue": 900_000, "secured": True, "sourceChannel": PORTAL}, actor=RM)
     check(f"a person's New-deal create labelled PORTAL is 400 PORTAL_CHANNEL_RESERVED ({when})",
           st == 400 and msg(b).startswith("PORTAL_CHANNEL_RESERVED: "), f"{st} {msg(b)}")
+    # Every spelling of PORTAL is PORTAL (round 2, u3a-backend-1): the reservation is case-insensitive after strip,
+    # as the channel lookup after it is.
+    for spelling in ("portal", " Portal "):
+        st, b = call("POST", "/origination/api/applications", {
+            "counterpartyId": cp["id"], "counterpartyRef": cp["reference"], "counterpartyName": cp["legalName"],
+            "jurisdiction": JUR, "segment": "SME", "facilityType": "TERM_LOAN", "requestedAmount": 1_000_000,
+            "currency": "INR", "tenorMonths": 12, "purpose": "WC", "collateralType": "PROPERTY",
+            "collateralValue": 900_000, "secured": True, "sourceChannel": spelling}, actor=RM)
+        check(f"a person's create labelled {spelling!r} is 400 PORTAL_CHANNEL_RESERVED too ({when})",
+              st == 400 and msg(b).startswith("PORTAL_CHANNEL_RESERVED: "), f"{st} {msg(b)}")
+    # The HTTP intake checks the code's shape before the first-party guard: a lower-case vendor is the shape 400; a
+    # padded one is stripped first, so it reaches the guard (403).
+    for spelling, want in (("portal", 400), ("Portal", 400), (" PORTAL ", 403)):
+        env = CI.envelope(spelling, f"PA-{RUN}-sp{len(spelling)}{spelling.strip()[:1]}",
+                          CI.customer(f"Api Spelling {RUN} Ltd"))
+        st, b = CI.deliver(env, token=tok_on)
+        ok = st == want and (want != 403 or msg(b).startswith("PORTAL_FIRST_PARTY_ONLY: "))
+        check(f"an API client delivering vendor {spelling!r} is {want} ({when})", ok, f"{st} {msg(b)}")
     c2 = CI.counts()
     check(f"…and nothing was written by the refusals ({when})",
           c0[0] == c2[0] and c0[2:] == c2[2:] and c1 == c2 and shared_cp_count() == cp0 + 1, f"{c0} {c1} {c2}")

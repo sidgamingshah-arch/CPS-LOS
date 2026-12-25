@@ -172,7 +172,8 @@ public class ChannelIntakeService {
         if (!ChannelIntakePolicy.isFirstParty(channel)) {
             throw new IllegalStateException("the first-party intake takes only the PORTAL channel");
         }
-        return admitted(body, channel.strip(), ChannelIntakePolicy.FIRST_PARTY_PRINCIPAL);
+        // The constant, never the spelling that reached here: the policy read and the stored channel stay PORTAL.
+        return admitted(body, ChannelIntakePolicy.PORTAL, ChannelIntakePolicy.FIRST_PARTY_PRINCIPAL);
     }
 
     private IntakeAnswer admitted(JsonNode body, String channel, String principal) {
