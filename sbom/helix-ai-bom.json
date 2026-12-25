@@ -1,7 +1,7 @@
 {
  "bomFormat": "Helix-AI-BOM",
  "specVersion": "1",
- "generatedAt": "2026-12-24T09:55:53+00:00",
+ "generatedAt": "2026-12-25T05:48:43+00:00",
  "generatedFrom": "the repository's own configuration (scripts/ai_bom.py); no model identifier is recorded",
  "boundary": {
   "client": "helix-common GovernedLlmClient (the one LLM boundary: fence, egress allow-list, answer screen, ledger)",
@@ -149,6 +149,12 @@
    "key": "document-qa",
    "description": "Cross-document questions over one deal's documents (E3) — retrieval over every page and table of the deal's documents (and their machine translations), the model drafts from the fenced passages, every sentence cited to a document, page and block, else it abstains. Advisory; never changes a figure",
    "humanGate": null
+  },
+  {
+   "enum": "RETRIEVAL_EMBEDDING",
+   "key": "retrieval-embedding",
+   "description": "Meaning-based (embedding) passage ranking beside BM25 — ranks, never answers",
+   "humanGate": null
   }
  ],
  "humanGates": [
@@ -279,7 +285,7 @@
     "capabilities": [
      "document-qa"
     ],
-    "sha256": "d20720947e3da4ab18e510b7cf7a61bd0cd0f2e54763a695fc87163a5eef9dd0",
+    "sha256": "ffaf3300d3c4df6e621db85d42a704f68dbade98428003749302d9549f1a34a8",
     "fencesDocuments": true
    },
    {
@@ -287,7 +293,7 @@
     "capabilities": [
      "decision-memory-answer"
     ],
-    "sha256": "95ec17646b4f087688c60699137f7f6b8e46748691bcf3ab8ce5353ab4c1bd67",
+    "sha256": "3e0224a5c413acfcd7503393297934d24a93e6b8fa6749be7a146ecf72e18939",
     "fencesDocuments": true
    },
    {
@@ -311,7 +317,7 @@
     "capabilities": [
      "policy-answer"
     ],
-    "sha256": "05828a392f3d5313923a4f4bd3dd12f92cd54f46bf20f664685fcbfc6dfdb642",
+    "sha256": "06328b04ed456234f6f8753c07af4da63be35c9be410cdc168a63c7c359729a2",
     "fencesDocuments": true
    },
    {
@@ -886,6 +892,22 @@
    "note": "synthetic:llm_synthetic_provider --shape real — the e2e_llm mock's content wrapped as chat models commonly answer: prose gets a lead-in line and a closing caveat; JSON comes inside a ```json fence after a lead-in sentence; a bare label gets a trailing full stop. No model produced any of it.",
    "entries": 1,
    "sha256": "553b373a3c9559a72918cd278ded4e834941b19dfa137a3990d93bc593e7ec41"
+  }
+ ],
+ "embedders": [
+  {
+   "provider": "bundled",
+   "algorithm": "helix-concept-hash/1",
+   "label": "helix-concept-hash-v1",
+   "dimensions": 256,
+   "resource": "decision-service/src/main/resources/retrieval/concept-lexicon-v1.json",
+   "sha256": "582eb61fdcb06fa97fd48681440248889a4930398e57dd5279add75bb7511032",
+   "pinnedIn": "ConceptHashEmbedder.LEXICON_SHA256",
+   "learning": "none: deterministic, no weights trained"
+  },
+  {
+   "provider": "none",
+   "default": true
   }
  ],
  "learning": "No autonomous learning: no model is trained or fine-tuned by the platform; glossaries, templates and thresholds change only through maker-checker masters."

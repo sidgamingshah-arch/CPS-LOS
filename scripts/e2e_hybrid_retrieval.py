@@ -1557,6 +1557,29 @@ def case_topk(stack, provider, fx, tag):
           and ids.index(pair[0]) + 1 == ids.index(pair[1]), (pair, ids))
 
 
+def case_boot_refusals():
+    """u5d-suite-6: a decision-service boot with HELIX_RETRIEVAL_EMBEDDING_PROVIDER=http (not built) or an unknown
+    value exits non-zero, its log naming the refusal's code. Own data directory, an OS-assigned port."""
+    import subprocess
+    import tempfile
+    print("\n-- N. the boot's embedding key refuses what is not built --")
+    jar = os.path.join(ROOT, "decision-service", "target", "decision-service.jar")
+    for value, code in (("http", "RETRIEVAL_EMBEDDING_PROVIDER_NOT_BUILT"), ("bogus", "RETRIEVAL_EMBEDDING_PROVIDER_UNKNOWN")):
+        with tempfile.TemporaryDirectory(prefix="hr-boot-") as d:
+            env = dict(os.environ, SERVER_PORT=str(H.free_port()), HELIX_DATA_DIR=d,
+                       HELIX_RETRIEVAL_EMBEDDING_PROVIDER=value)
+            log = os.path.join(d, "decision.log")
+            with open(log, "w") as out:
+                try:
+                    rc = subprocess.call(["java", "-jar", jar], cwd=d, env=env, stdout=out, stderr=subprocess.STDOUT,
+                                         timeout=240)
+                except subprocess.TimeoutExpired:
+                    rc = None
+            text = open(log, errors="replace").read()
+            check(f"N provider {value!r}: the boot exits non-zero and its log names {code}",
+                  rc not in (None, 0) and code in text, (rc, text[-300:]))
+
+
 # e2e_rationale_precedent's rule (that suite runs at import, so its words are repeated here, verbatim).
 BANNED_WORDS = ("similarity", "relevance", "semantic", "embedding", "vector", "cosine", "score")
 
@@ -1591,6 +1614,7 @@ def main():
     if not os.path.exists(GOLDEN):
         print("NOT RUN: the golden is missing")
         sys.exit(2)
+    case_boot_refusals()
     # ---- Stack A: provider none
     stack, provider, proxy = boot("hybrid-none")
     try:
