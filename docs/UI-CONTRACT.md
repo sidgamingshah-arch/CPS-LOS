@@ -375,7 +375,11 @@ byte for byte.
   dates Gregorian (owner question 2).
 - 10A.5 **Type.** `:lang(ar)` clears letter-spacing and `text-transform` (Arabic is joined and has no case); an element
   marked `lang="en"` inside keeps its styling. The Arabic face is the bundled IBM Plex Sans Arabic, listed with its
-  sha256 in `src/assets/fonts/fonts-manifest.json` (`airgap_check.py` FONTS); never a font CDN.
+  sha256 in `src/assets/fonts/fonts-manifest.json` (`airgap_check.py` FONTS); never a font CDN. The Devanagari face
+  (IBM Plex Sans Devanagari) is bundled the same way and applies to elements marked `lang="hi"` (a Hindi document
+  column, and Hindi's own name in the account menu's language list), DM Sans first; screen bidi is unchanged. A
+  document preview (`DocumentFrame`, a srcdoc iframe) carries a copy of the bundled face of each script its document
+  marks (`lang="ar"` / `lang="hi"`); any other preview's frame is unchanged.
 - 10A.6 **Exports.** Under right to left a table's print page is `<html lang dir="rtl">` with each figure cell's value in
   `<bdi dir="ltr">` and each text cell `dir="auto"` (as on screen), its `.xlsx` sheets carry `rightToLeft="1"` and its
   CSV starts with a UTF-8 BOM; outside right to left all three are unchanged.
