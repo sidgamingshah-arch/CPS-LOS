@@ -345,8 +345,8 @@ The AI_GOVERNANCE record `retrieval-embedding` (enabled false) is SHIPPED_OFF an
 shipped-OFF switch line for `e2e_base_posture.py` (beside the `HYBRID_RETRIEVAL` one): `AI_GOVERNANCE/retrieval-embedding
 enabled false`.
 
-**`docs/DEPLOYMENT-HA-DR.md`:** no row. There is no KeyedLock namespace this week, because `retrieval-embedding`
-ships with Tier 2 item 15.
+**`docs/DEPLOYMENT-HA-DR.md`:** no row. There is no KeyedLock namespace this week: the item-15 namespace
+(`KeyedLock("retrieval-embedding", label|dimensions)`, §7) ships with Tier 2, which is cut.
 
 **`FEATURE-COVERAGE.md:102`:** unchanged this week. No vector store exists, so "there is no full-text index and no
 vector store in the platform" stays true.
