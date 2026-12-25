@@ -69,6 +69,9 @@ CODES = {d: WS.SHAPES[s]["code"] for s, d in (("registry_v1", "MCA"), ("commerci
                                              ("crilc_v1", "CRILC"), ("gst_returns_v1", "GSTN"))}
 SHAPE_OF = {"MCA": "registry_v1", "CIBIL": "commercial_bureau_v1", "CRILC": "crilc_v1", "GSTN": "gst_returns_v1"}
 REFS = {"MCA": "REF_MCA_WIRE", "CIBIL": "REF_BUREAU_WIRE", "CRILC": "REF_CRILC_WIRE", "GSTN": "REF_GSTN_WIRE"}
+# U4 lane e seeds five more reference providers, each naming a wire mapping (e2e_india_adapters_2 §19).
+REFS_II = {"REF_LITIGATION_WIRE", "REF_NEWS_WIRE", "REF_SANCTIONS_WIRE", "REF_CONSUMER_BUREAU_WIRE",
+           "REF_PERSON_SANCTIONS_WIRE"}
 
 
 def msg(b):
@@ -636,7 +639,7 @@ def run(stack, stub, cps):
           "wireMapping" not in ((b or {}).get("record") or {})
           and all("wireMapping" not in c for c in w.calls("WIREC_E2E_STUBSHAPE")), "")
     named = {c for c, p in w.hub.providers().items() if "wireMapping" in p}
-    expect = {c for c in w.probes if c.startswith("WIRE_")} | set(REFS.values())
+    expect = {c for c in w.probes if c.startswith("WIRE_")} | set(REFS.values()) | REFS_II
     check("every provider view carries the wireMapping KEY exactly when its record names one (no null key on a canonical view)", named == expect,
           f"{sorted(named)} vs {sorted(expect)}")
 

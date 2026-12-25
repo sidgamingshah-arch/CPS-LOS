@@ -575,6 +575,9 @@ def tier2(stack, stub, w, cps, ctx):
     D3.seed_actor(cfg, "w2.service", "Wire2 batch (suite)", ["ANALYST"], kind="SERVICE")
     D3.seed_actor(cfg, "w2.nofetch", "Wire2 person without fetch (suite)", ["RM_HEAD"])
     D3.seed_actor(cfg, "w2.noindiv", "Wire2 person without individual-maintain (suite)", ["CREDIT_OFFICER"])
+    D3.seed_actor(cfg, "w2.agent", "Wire2 AI agent (suite)", ["AI_AGENT"])
+    for _svc in ("counterparty", "origination"):
+        H.call(stack.url(_svc), "POST", "/api/governance/rbac/cache/invalidate", None, actor="config.admin")
     B = P.register("Wire Two Person Beta")
     P.link(cpA, B)
     C = P.register("Wire Two Person Gamma")          # no role on cpA
@@ -591,7 +594,6 @@ def tier2(stack, stub, w, cps, ctx):
     refused("no X-Actor", s, b, None, 400)
     s, b = P.ask(A, cpA, actor="w2.service")
     refused("a SERVICE principal (person-only)", s, b, "SERVICE", 403)
-    D3.seed_actor(cfg, "w2.agent", "Wire2 AI agent (suite)", ["AI_AGENT"])
     s, b = P.ask(A, cpA, actor="w2.agent")
     refused("an AI agent", s, b, None, 403)
     for who in ("w2.service", "w2.agent", "w2.noindiv"):
@@ -713,8 +715,13 @@ def tier2(stack, stub, w, cps, ctx):
           and not b.get("facts"), f"{s} {msg(b)[:240]}")
     r0 = db_rows(stack, "SELECT count(*) FROM individual_bureau_checks")[0][0]
     s, b = P.ask(B, cpA)
-    check("asking again with the provider's reference unchanged lands a fresh check (the wire answer echoes this "
-          "request's id, so it is never the hub's DUPLICATE)", s == 200 and b.get("resultStatus") == "NO_RECORD"
+    check("asking again with the provider's reference unchanged is the hub's DUPLICATE: 409 "
+          "INDIVIDUAL_BUREAU_UNATTRIBUTABLE naming the repeat, and nothing is recorded",
+          s == 409 and "INDIVIDUAL_BUREAU_UNATTRIBUTABLE" in msg(b) and "DUPLICATE" in msg(b)
+          and db_rows(stack, "SELECT count(*) FROM individual_bureau_checks")[0][0] == r0, f"{s} {msg(b)[:240]}")
+    stub.set(m[1], mode="no_record", reference=f"SYN2-CBN-{uuid.uuid4().hex[:6]}")
+    s, b = P.ask(B, cpA)
+    check("...a new provider reference lands a fresh check", s == 200 and b.get("resultStatus") == "NO_RECORD"
           and db_rows(stack, "SELECT count(*) FROM individual_bureau_checks")[0][0] == r0 + 1, f"{s} {msg(b)[:240]}")
     stub.set(m[1], mode="ok")
 
