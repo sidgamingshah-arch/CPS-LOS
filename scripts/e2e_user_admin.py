@@ -535,6 +535,13 @@ st, b = mover(J1, orgUnit="NO-SUCH-UNIT")
 check("D8 a mover to an unknown org unit is 400", st == 400, (st, msg(b)))
 st, b = mover("RM.USER", roles=["RM"])
 check("D9 a mover names the key exactly as stored (404 otherwise)", st == 404, (st, msg(b)))
+hh_before = history(J1, "USER_HIERARCHY")
+pending_before = db_rows("SELECT count(*) FROM user_admin_changes WHERE actor_key = ? AND status = 'PENDING'", (J1,))
+st, b = mover(J1, hierarchy=None)
+check("D9b a mover with hierarchy: null is 400 (a mover cannot clear a supervisor), nothing stored",
+      st == 400 and "cannot clear a supervisor" in msg(b)
+      and db_rows("SELECT count(*) FROM user_admin_changes WHERE actor_key = ? AND status = 'PENDING'", (J1,)) == pending_before
+      and history(J1, "USER_HIERARCHY") == hh_before, (st, msg(b)))
 
 # Credential custody (round 2): the approver of a joiner answered an initial credential and that joiner never check
 # each other's proposals, in either direction, and the link survives the joiner's own password change.

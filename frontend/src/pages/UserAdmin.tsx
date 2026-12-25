@@ -94,7 +94,8 @@ function PeopleTab() {
     if (rs.join(",") !== ((p.roles ?? []) as string[]).join(",")) body.roles = rs;
     if (String(i?.displayName ?? "").trim() !== String(p.displayName ?? "")) body.displayName = String(i?.displayName ?? "").trim();
     if (String(i?.orgUnit ?? "") !== String(p.orgUnit ?? "")) body.orgUnit = i?.orgUnit ? String(i.orgUnit) : null;
-    if (String(i?.supervisor ?? "") !== String(p.supervisor ?? "")) body.hierarchy = i?.supervisor ? { supervisor: String(i.supervisor) } : null;
+    // A mover never clears a supervisor (the server refuses hierarchy: null): "Unchanged" sends nothing.
+    if (i?.supervisor && String(i.supervisor) !== String(p.supervisor ?? "")) body.hierarchy = { supervisor: String(i.supervisor) };
     return userAdmin.propose(body, actor);
   }, {
     confirm: { title: `Move ${p.actorKey}`, confirmLabel: "Propose",
@@ -104,7 +105,9 @@ function PeopleTab() {
         { name: "roles", label: "Roles", required: true, hint: roleHint, validate: checkRoles,
           initial: ((p.roles ?? []) as string[]).join(", ") },
         { name: "orgUnit", label: "Org unit", kind: "select", options: unitOptions, initial: String(p.orgUnit ?? "") },
-        { name: "supervisor", label: "Supervisor", kind: "select", options: supOptions, initial: String(p.supervisor ?? "") },
+        { name: "supervisor", label: "Supervisor", kind: "select", initial: "",
+          options: [{ code: "", label: `Unchanged (${p.supervisor ? String(p.supervisor) : "no supervisor"})` },
+            ...supOptions.filter((o) => o.code && o.code !== String(p.supervisor ?? ""))] },
         reasonField,
       ] },
     success: (r: any) => `Change ${r.changeRef} proposed`, reload: people.reload,

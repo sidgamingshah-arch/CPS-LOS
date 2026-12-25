@@ -772,7 +772,13 @@ public class UserAdminService {
         }
         Map<String, Object> h = priorH;
         if (b.containsKey("hierarchy")) {
-            h = b.get("hierarchy") == null ? null : hierarchy(b.get("hierarchy"));
+            if (b.get("hierarchy") == null) {
+                // Round 2 (u4d-backend-3): the approval writes no USER_HIERARCHY version for a null, so a clear would
+                // read APPLIED while the old supervisor stands. Refused at proposal: nothing is stored.
+                throw ApiException.badRequest("a mover cannot clear a supervisor: name a new supervisor, or leave "
+                        + "hierarchy out to keep the current one");
+            }
+            h = hierarchy(b.get("hierarchy"));
             sets.add("hierarchy");
         }
         boolean changes = !Objects.equals(displayName, str(prior.get("displayName")))
