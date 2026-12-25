@@ -214,6 +214,43 @@ class TheLabelEverywhereElse(_Stub):
         self.assertTrue(resp.ok, resp.error)
         self.assertNotIn(NAME, resp.raw or "")
 
+    def test_a_common_name_is_scrubbed_as_a_token_and_never_from_the_models_words(self):
+        # u5c-module-3: a served name such as "default" is a common word.
+        c = self.client(model="default", label="local-gpu")
+        self.script((200, {"model": "default", "choices": [{"finish_reason": "stop",
+                     "message": {"content": "the default option applies"}}]}, None))
+        resp = self.call(c)
+        self.assertEqual(resp.error, "local-gpu returned no tool call and no JSON "
+                                     "content. The model behind it must support "
+                                     "tool calling.")
+        self.assertIn("the default option applies", resp.raw)
+        self.assertNotIn('"model": "default"', resp.raw)
+        answer = dict(ANSWER, rationale="the default covenant applies")
+        self.script((200, openai_tool_call_body(answer), None))
+        resp = self.call(c)
+        self.assertTrue(resp.ok, resp.error)
+        self.assertIn("the default covenant applies", resp.raw)
+        self.assertEqual(resp.payload["rationale"], "the default covenant applies")
+
+    def test_a_one_letter_name_never_rewrites_other_words(self):
+        c = self.client(model="m", label="local-gpu-a")
+        c.ENDPOINT = "http://127.0.0.1:1/v1/chat/completions"   # nothing listens
+        resp = self.call(c)
+        self.assertFalse(resp.ok)
+        self.assertIn("(after %d attempts)" % c.MAX_ATTEMPTS, resp.error)
+
+    def test_a_label_containing_the_name_or_contained_in_it_is_refused(self):
+        for label, model in (("local-default-gpu", "default"), ("gpu", "big-gpu-model")):
+            with self.assertRaises(ValueError, msg=(label, model)):
+                self.client(label=label, model=model)
+
+    def test_a_reserved_label_is_refused(self):
+        # u5c-module-4: "none" would make the module write no llm_call row.
+        for label in ("none", "unknown", "scripted", "scripted-fixture"):
+            with self.assertRaises(ValueError, msg=label) as cm:
+                self.client(label=label)
+            self.assertIn("reserves", str(cm.exception))
+
     def test_the_index_rows_name_the_provider(self):
         from api import index_service
         self.assertEqual(index_service._provider(self.client()), "openai-compatible")

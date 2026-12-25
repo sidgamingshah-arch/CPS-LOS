@@ -588,6 +588,9 @@ class OpenRouterClient(AnthropicClient):
 #: The hosts an OpenAICompatibleClient may call when no list is configured.
 LOOPBACK_HOSTS = ("localhost", "127.0.0.1", "::1")
 _LABEL_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
+#: Labels the module already gives a meaning: `none` makes persist_run write
+#: no llm_call row, and the others name the fixture and the unknown client.
+RESERVED_LABELS = frozenset({"none", "unknown", "scripted", "scripted-fixture"})
 EGRESS_LIST_NAME = "AUTOSCORING_LLM_EGRESS_ALLOWED_HOSTS"
 
 
@@ -665,9 +668,16 @@ class OpenAICompatibleClient(OpenRouterClient):
         if not _LABEL_RE.match(label):
             raise ValueError("The label must be lower case letters, digits, "
                              "dot, underscore or hyphen, at most 64 characters.")
+        if label.lower() in RESERVED_LABELS:
+            raise ValueError("The label may not be a word the module reserves "
+                             "(%s)." % ", ".join(sorted(RESERVED_LABELS)))
         if label.lower() == model.lower():
             raise ValueError("The label may not be the model name: the label "
                              "is what every record carries instead of it.")
+        if model.lower() in label.lower() or label.lower() in model.lower():
+            raise ValueError("The label may not contain the model name, nor "
+                             "the model name the label: the name would be "
+                             "scrubbed out of the label's own records.")
         self.allowed_hosts = tuple(allowed_hosts or LOOPBACK_HOSTS)
         self.ENDPOINT = base_url.rstrip("/") + "/chat/completions"
         problem = self._egress_problem(self.ENDPOINT)
@@ -751,13 +761,51 @@ class OpenAICompatibleClient(OpenRouterClient):
         # A server's body (its "model" field, an error message) may echo the
         # name it was sent. The error text and the raw body are both stored
         # (llm_call.error / llm_call.response_raw), so the name leaves neither:
-        # the label is what every record carries.
+        # the label is what every record carries. Scrubbed as a whole token
+        # and by structure, never a blind replace: the model's own words
+        # (a successful answer's raw, which its payload was parsed from) are
+        # evidence and are never rewritten.
         if self._wire_name:
-            if resp.error and self._wire_name in resp.error:
-                resp.error = resp.error.replace(self._wire_name, "<the configured model>")
-            if isinstance(resp.raw, str) and self._wire_name in resp.raw:
-                resp.raw = resp.raw.replace(self._wire_name, "<the configured model>")
+            if resp.error:
+                resp.error = self._scrub_token(resp.error)
+            if not resp.ok and isinstance(resp.raw, str) and resp.raw:
+                resp.raw = self._scrub_raw(resp.raw)
         return resp
+
+    _SCRUBBED = "<the configured model>"
+
+    def _scrub_token(self, text):
+        pattern = re.compile(r"(?<![A-Za-z0-9._/-])" + re.escape(self._wire_name)
+                             + r"(?![A-Za-z0-9._/-])", re.IGNORECASE)
+        return pattern.sub(self._SCRUBBED, text)
+
+    def _scrub_raw(self, raw):
+        try:
+            body = json.loads(raw)
+        except (json.JSONDecodeError, ValueError):
+            body = None
+        if not isinstance(body, dict):
+            return self._scrub_token(raw)
+        changed = False
+        model = body.get("model")
+        if isinstance(model, str) and model.strip().lower() == self._wire_name.lower():
+            body["model"] = self._SCRUBBED
+            changed = True
+        if "error" in body:
+            scrubbed = self._scrub_value(body["error"])
+            if scrubbed != body["error"]:
+                body["error"] = scrubbed
+                changed = True
+        return json.dumps(body, ensure_ascii=False) if changed else raw
+
+    def _scrub_value(self, value):
+        if isinstance(value, str):
+            return self._scrub_token(value)
+        if isinstance(value, dict):
+            return {k: self._scrub_value(v) for k, v in value.items()}
+        if isinstance(value, list):
+            return [self._scrub_value(v) for v in value]
+        return value
 
 
 def _parameter_code_from(user_prompt: str) -> str:
