@@ -162,9 +162,19 @@ public class EsignService {
                 || blank(body.providerCode()) || blank(body.method())) {
             throw ApiException.badRequest("executionRef, executionDocumentId, providerCode and method are required");
         }
-        EsignRegistry.Policy policy = enabledPolicy(null, who);
-        EsignRegistry.Provider provider = callableProvider(body.providerCode().strip(), null, who);
+        // the two typed values are checked against their closed shapes BEFORE anything is audited or quoted, so a
+        // value the caller typed (an identifier, a name) never reaches the trail or a refusal
+        String code = body.providerCode().strip();
+        if (!com.helix.common.dms.esign.EsignProviderPolicy.CODE.matcher(code).matches() || EsignContract.identifierRun(code)) {
+            throw ApiException.badRequest("providerCode is not a provider code (3 to 32 upper-case letters, digits and "
+                    + "underscores, starting with a letter); nothing was sent");
+        }
         String method = body.method().strip();
+        if (!in(EsignContract.METHODS, method)) {
+            throw ApiException.badRequest("method is not one of " + EsignContract.METHODS + "; nothing was sent");
+        }
+        EsignRegistry.Policy policy = enabledPolicy(null, who);
+        EsignRegistry.Provider provider = callableProvider(code, null, who);
         if (!policy.list("methods").contains(method) || !provider.list("methods").contains(method)) {
             throw refused(null, "ESIGN_METHOD_NOT_ALLOWED", "ESIGN_METHOD_NOT_ALLOWED: method '" + method + "' is not allowed by both the "
                     + "e-sign policy (" + policy.list("methods") + ") and provider " + provider.code() + " ("
@@ -306,6 +316,22 @@ public class EsignService {
                 throw ApiException.conflict("ESIGN_TEMPLATE_NOT_ELIGIBLE: template " + r.getTemplateCode()
                         + " is no longer listed by the e-sign policy");
             }
+            // the signatory reads of the request, again: every pinned signatory still unsigned and still the pinned one
+            List<Signatory> now = pinnedSigners(r);
+            for (Signatory sg : now) {
+                if (!"PENDING".equals(sg.getStatus())) {
+                    throw ApiException.conflict("ESIGN_SIGNATORY_ALREADY_SIGNED: signatory " + sg.getId() + " is "
+                            + sg.getStatus() + "; only an unsigned set of signatories is sent");
+                }
+                if (EsignContract.identifierRun(sg.getSignatoryName())) {
+                    throw ApiException.conflict("ESIGN_SIGNATORY_NAME_NOT_SENDABLE: the name of signatory " + sg.getId()
+                            + " holds a run of 12 or more digits, which is never sent to a provider");
+                }
+            }
+            if (!signersSha(canonical(now, r.getMethod())).equals(r.getSignersSha256())) {
+                throw ApiException.conflict("ESIGN_SIGNERS_MOVED: a pinned signatory's name or side is not the one "
+                        + "the request pinned; cancel this request and request e-sign again");
+            }
         } catch (ApiException e) {
             if (!e.getStatus().is4xxClientError()) throw e;
             String m = e.getMessage() + ". Request " + ref + " was not re-sent and nothing was sent";
@@ -314,6 +340,19 @@ public class EsignService {
         }
         final Long genId = r.getGeneratedDocumentId();
         final long maxAttempts = policy.number("maxAttempts");
+        // the stored signing copy, read before the claim with no transaction open
+        byte[] copyBytes = null;
+        String copyProblem;
+        try {
+            copyBytes = dms.retrieveInternal(r.getSourceDocumentId()).content();
+            copyProblem = sha256Hex(copyBytes).equals(r.getSourceSha256()) ? null
+                    : "the stored signing copy (document " + r.getSourceDocumentId() + ") no longer matches its pin";
+        } catch (ApiException e) {
+            if (!e.getStatus().is4xxClientError()) throw e;
+            copyProblem = "the stored signing copy (document " + r.getSourceDocumentId() + ") is not served: "
+                    + e.getMessage();
+        }
+        final String copyRefusal = copyProblem;
         record Claim(EsignRequest row, String refusal, HttpStatus status) { }
         Claim claim = tx.execute(s -> {
             keyedLock.lockAll(List.of(new KeyedLock.Key(REQUEST_LOCK, ref), new KeyedLock.Key(GENERATED_LOCK, genId)));
@@ -335,6 +374,11 @@ public class EsignService {
                 audit.human(who, "ESIGN_RESEND_REFUSED", SUBJECT, ref, cut(moved, 1000), detail(live));
                 return new Claim(live, live.getStatusReason() + "; nothing was sent", HttpStatus.CONFLICT);
             }
+            if (copyRefusal != null) {
+                terminal(live, FROZEN, "ESIGN_SOURCE_MOVED: " + copyRefusal + "; nothing lands", "SOURCE", who);
+                audit.human(who, "ESIGN_RESEND_REFUSED", SUBJECT, ref, cut(live.getStatusReason(), 1000), detail(live));
+                return new Claim(live, live.getStatusReason() + "; nothing was sent", HttpStatus.CONFLICT);
+            }
             live.setStatus(PENDING_SEND);
             live.setClaimedAt(Instant.now());
             live.setAttempts(live.getAttempts() + 1);
@@ -345,12 +389,7 @@ public class EsignService {
             return new Claim(live, null, null);
         });
         if (claim.refusal() != null) throw new ApiException(claim.status(), claim.refusal());
-        byte[] bytes = dms.retrieveInternal(claim.row().getSourceDocumentId()).content();
-        if (!sha256Hex(bytes).equals(claim.row().getSourceSha256())) {
-            throw new ApiException(HttpStatus.CONFLICT, "ESIGN_SOURCE_MOVED: the stored signing copy no longer "
-                    + "matches its pin; nothing was sent");
-        }
-        return send(claim.row(), provider, bytes, policy, who);
+        return send(claim.row(), provider, copyBytes, policy, who);
     }
 
     /** Post the signing request outside any transaction, then mark the answer. */
@@ -386,9 +425,11 @@ public class EsignService {
                     new KeyedLock.Key(GENERATED_LOCK, r.getGeneratedDocumentId())));
             EsignRequest live = requests.findById(r.getId()).orElseThrow();
             if (!PENDING_SEND.equals(live.getStatus())) {
+                String env = ex.answer() == null ? null : text(ex.answer().get("envelopeRef"));
                 step(live, "SEND", "ALREADY_DECIDED", ex.status(), ex.answerSha(), ex.evidenceId(), PRINCIPAL,
                         "the request became " + live.getStatus() + " while the send was in flight; the answer was "
-                                + "recorded and not applied");
+                                + "recorded and not applied" + (EsignContract.reference(env)
+                                ? "; it named provider envelope " + env : ""));
                 return view(live);
             }
             if (ex.evidenceId() != null) live.setLastEvidenceDocumentId(ex.evidenceId());
@@ -772,11 +813,25 @@ public class EsignService {
                 throw ApiException.conflict("ESIGN_NOT_CANCELLABLE: request " + ref + " is " + live.getStatus()
                         + "; only an open request is cancelled");
             }
+            if (PENDING_SEND.equals(live.getStatus()) && live.getClaimedAt() != null
+                    && !live.getClaimedAt().isBefore(Instant.now().minusSeconds(sendInDoubtSeconds))) {
+                // the provider may be opening an envelope right now; its answer must be marked first, so that the
+                // cancel can tell the provider of the envelope it names
+                throw ApiException.conflict("ESIGN_SEND_IN_PROGRESS: request " + ref + " is being sent; it can be "
+                        + "cancelled once the send is answered, or after " + sendInDoubtSeconds + " s unanswered; "
+                        + "nothing was cancelled");
+            }
+            boolean sentBefore = PENDING_SEND.equals(live.getStatus()) || SEND_FAILED.equals(live.getStatus());
             live.setCancelledBy(who);
             live.setCancelReason(cut(why, 1000));
             live.setCancelledAt(Instant.now());
             terminal(live, CANCELLED, "ESIGN_CANCELLED: cancelled by a person", "CANCEL", who);
             audit.human(who, "ESIGN_CANCELLED", SUBJECT, ref, "Cancelled e-sign request " + ref, detail(live));
+            if (sentBefore && live.getEnvelopeRef() == null) {
+                step(live, "CANCEL", "PROVIDER_NOT_TOLD", null, null, null, who, "no provider envelope is recorded "
+                        + "for this request; a send whose answer was not recorded may have opened one at the provider, "
+                        + "which must be cancelled there");
+            }
             return view(live);
         });
         EsignRequest done = request(ref);

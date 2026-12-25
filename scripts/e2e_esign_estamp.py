@@ -32,6 +32,7 @@ import base64
 import hashlib
 import json
 import os
+import re
 import sqlite3
 import sys
 import threading
@@ -319,46 +320,55 @@ def run():
           st == 409 and "ESIGN_DISABLED" in msg(b) and stub_calls() == 0 and request_rows() == rows0
           and dms_count("EsignSource") == src0, f"{st} {msg(b)[:200]}")
     st, b = g("POST", "/decision/api/sweeps/esign-refresh-sweep/run-now", actor=MAKER)
-    check("[0] the refresh sweep's run-now refreshes nothing while the lane is OFF", st == 200 and stub_calls() == 0,
+    check("[0] the refresh sweep's run-now, with the lane OFF and no request held, calls nothing (the disabled sweep "
+          "over an open request is section 13's)", st == 200 and stub_calls() == 0,
           f"{st} {msg(b)[:200]}")
 
     # ---------------------------------------------------------------- 1
     print("\n== 1. Validators (submit and approve) ==")
     base_p = provider(STUB.base)
-    prov_bad = (("plain http to a non-loopback host", {"baseUrl": "http://esign.example.com", "host": "esign.example.com"}),
-                ("a host that is not the baseUrl's", {"host": "other.example.com"}),
-                ("an approved record with no licence", {"licenceReference": None}),
-                ("an approved record with no licence expiry", {"licenceExpiry": None}),
-                ("a wrong contract", {"contract": "helix.esign/2"}),
-                ("an apiKey field", {"apiKey": "not-a-real-key"}),
-                ("an unknown key", {"certificateSerial": "x"}))
-    for label, change in prov_bad:
+    prov_bad = (("plain http to a non-loopback host", {"baseUrl": "http://esign.example.com", "host": "esign.example.com"},
+                 "plain http is allowed only to a loopback host"),
+                ("a host that is not the baseUrl's", {"host": "other.example.com"}, "is not the baseUrl's host"),
+                ("an approved record with no licence", {"licenceReference": None}, "licenceReference is required"),
+                ("an approved record with no licence expiry", {"licenceExpiry": None}, "licenceExpiry is required"),
+                ("a wrong contract", {"contract": "helix.esign/2"}, "contract must be"),
+                ("an apiKey field", {"apiKey": "not-a-real-key"}, "a credential is never a master field"),
+                ("an unknown key", {"certificateSerial": "x"}, "certificateSerial"))
+    for label, change, names in prov_bad:
         bad = {k: v for k, v in dict(base_p, **change).items() if v is not None}
         st, b = master("ESIGN_PROVIDER", "BADPROV", bad, approve=False)
-        check(f"[1] ESIGN_PROVIDER with {label} is 400 at submit", st == 400, f"{st} {msg(b)[:200]}")
+        check(f"[1] ESIGN_PROVIDER with {label} is 400 at submit, naming it", st == 400 and names in msg(b),
+              f"{st} {msg(b)[:200]}")
         st, b = plant_and_approve("ESIGN_PROVIDER", "BADPROV", base_p, bad)
-        check(f"[1] ...and 400 again at approve when planted", st == 400, f"{st} {msg(b)[:200]}")
+        check(f"[1] ...and 400 again at approve when planted, naming it", st == 400 and names in msg(b),
+              f"{st} {msg(b)[:200]}")
     st, b = master("ESIGN_PROVIDER", "bad-key", base_p, approve=False)
     check("[1] ESIGN_PROVIDER under a record key that breaks the pattern is 400", st == 400, f"{st} {msg(b)[:200]}")
-    pol_bad = (("an unknown method", {"methods": ["REMOTE_ONE_TIME_CODE", "VIDEO_CALL"]}),
-               ("maxSigners 11", {"maxSigners": 11}),
-               ("maxArtefactBytes over the ceiling", {"maxArtefactBytes": 30 * 1024 * 1024}),
-               ("an unknown nested key", {"stamp": {"enabled": False, "articles": [], "stampBeforeSign": [], "x": 1}}),
-               ("enabled with no template", {"templates": []}),
-               ("e-stamp enabled (not built)", {"stamp": {"enabled": True, "articles": [], "stampBeforeSign": []}}))
-    for label, change in pol_bad:
+    pol_bad = (("an unknown method", {"methods": ["REMOTE_ONE_TIME_CODE", "VIDEO_CALL"]}, "VIDEO_CALL"),
+               ("maxSigners 11", {"maxSigners": 11}, "maxSigners"),
+               ("maxArtefactBytes over the ceiling", {"maxArtefactBytes": 30 * 1024 * 1024}, "maxArtefactBytes"),
+               ("an unknown nested key", {"stamp": {"enabled": False, "articles": [], "stampBeforeSign": [], "x": 1}},
+                "unknown key"),
+               ("enabled with no template", {"templates": []}, "needs at least one template"),
+               ("e-stamp enabled (not built)", {"stamp": {"enabled": True, "articles": [], "stampBeforeSign": []}},
+                "not built"))
+    for label, change, names in pol_bad:
         st, b = master("ESIGN_POLICY", "DEFAULT", policy(**change), approve=False)
-        check(f"[1] ESIGN_POLICY with {label} is 400 at submit", st == 400, f"{st} {msg(b)[:200]}")
-    st, b = plant_and_approve("ESIGN_POLICY", "DEFAULT", policy(enabled=False), policy(maxSigners=11))
-    check("[1] ESIGN_POLICY planted with maxSigners 11 is 400 at approve", st == 400, f"{st} {msg(b)[:200]}")
+        check(f"[1] ESIGN_POLICY with {label} is 400 at submit, naming it", st == 400 and names in msg(b),
+              f"{st} {msg(b)[:200]}")
+        st, b = plant_and_approve("ESIGN_POLICY", "DEFAULT", policy(enabled=False), policy(**change))
+        check(f"[1] ...and 400 again at approve when planted, naming it", st == 400 and names in msg(b),
+              f"{st} {msg(b)[:200]}")
     jur = {}
     for key, glob in (("JURONLY", False), ("JURBOTH", True)):
         if glob:
             must(*master("ESIGN_PROVIDER", key, base_p), f"{key} global line")
         st, b = master_j("ESIGN_PROVIDER", key, base_p, "IN-RBI")
         jur[key] = st
-        check(f"[1] {key}: a jurisdiction line is stored (no requireGlobal yet) or refused 400 (it landed); saw {st}",
-              st in (200, 400), f"{st} {msg(b)[:200]}")
+        check(f"[1] {key}: a jurisdiction line is stored (no requireGlobal yet) or refused 400 by requireGlobal "
+              f"(it landed); saw {st}", st == 200 or (st == 400 and "jurisdiction" in msg(b).lower()),
+              f"{st} {msg(b)[:200]}")
     check("[1] the stub saw nothing", stub_calls() == 0, str(stub_calls()))
 
     # ---------------------------------------------------------------- 2
@@ -423,7 +433,8 @@ def run():
                     "method": "REMOTE_ONE_TIME_CODE"}, actor=None)
     check("[3] no X-Actor is 400", st == 400, f"{st} {msg(b)[:200]}")
     st, b = request(d0["exec"], d0["execDoc"], actor="system.decision-service")
-    check("[3] a SERVICE principal is 403", st == 403, f"{st} {msg(b)[:200]}")
+    check("[3] a SERVICE principal is 403 by the person rule (naming the principal's kind), not by a missing role",
+          st == 403 and "principal" in msg(b) and "named person" in msg(b), f"{st} {msg(b)[:200]}")
     st, b = request(d0["exec"], d0["execDoc"], actor="rm.user")
     check("[3] a person without esign-request (RM) is 403", st == 403, f"{st} {msg(b)[:200]}")
     st, b = g("POST", "/decision/api/execution/packages", {"subjectRef": APP["ref"],
@@ -448,6 +459,23 @@ def run():
     st, b = request(d0["exec"], d0["execDoc"], code="OTPONLY", method="CERTIFICATE_TOKEN")
     check("[3] a method the provider does not offer is 409 ESIGN_METHOD_NOT_ALLOWED",
           st == 409 and "ESIGN_METHOD_NOT_ALLOWED" in msg(b), f"{st} {msg(b)[:200]}")
+    must(*master("ESIGN_POLICY", "DEFAULT", policy(methods=["REMOTE_ONE_TIME_CODE"])), "policy OTP only")
+    st, b = request(d0["exec"], d0["execDoc"], method="CERTIFICATE_TOKEN")
+    check("[3] a method the POLICY does not allow (the provider offers it) is 409 ESIGN_METHOD_NOT_ALLOWED",
+          st == 409 and "ESIGN_METHOD_NOT_ALLOWED" in msg(b) and stub_calls() == calls3, f"{st} {msg(b)[:200]}")
+    must(*master("ESIGN_POLICY", "DEFAULT", policy()), "policy restored (both methods)")
+    typed = "4831 7720 9154 6610"
+    for field, value in (("providerCode", "A" + typed.replace(" ", "")), ("providerCode", typed),
+                         ("method", "OTP " + typed)):
+        body_ = {"executionRef": d0["exec"], "executionDocumentId": d0["execDoc"], "providerCode": "STUB",
+                 "method": "REMOTE_ONE_TIME_CODE"}
+        body_[field] = value
+        st, b = g("POST", f"{BASE}/requests", body_, actor=MAKER)
+        check(f"[3] a typed {field} that is not its closed shape is 400, the value never echoed",
+              st == 400 and typed not in msg(b) and typed.replace(" ", "") not in msg(b), f"{st} {msg(b)[:200]}")
+    trail = json.dumps([[e.get("summary"), e.get("subjectRef"), e.get("detail")] for e in audit_by_type("ESIGN_REFUSED")])
+    check("[3] ...and no typed value reaches the trail (ESIGN_REFUSED summaries, subjects and details)",
+          typed not in trail and typed.replace(" ", "") not in trail, trail[:200])
     st, b = g("POST", f"{BASE}/requests", {"executionRef": d0["exec"], "executionDocumentId": d0["execDoc"],
                                            "providerCode": "STUB", "method": "REMOTE_ONE_TIME_CODE", "x": 1},
               actor=MAKER)
@@ -497,6 +525,10 @@ def run():
           == [(SIGNER_NAMES[0], "INTERNAL"), (SIGNER_NAMES[1], "CUSTOMER")]
           and all(set(x) == {"seq", "name", "side", "method"} for x in body.get("signers") or [])
           and send[-1]["idempotencyKey"] == ref, json.dumps(body.get("signers")))
+    check("[4] the send body carries exactly the contract's keys, the document exactly its four",
+          set(body) == {"contract", "requestRef", "document", "signers", "licenceReference"}
+          and set(body.get("document") or {}) == {"filename", "contentType", "sha256", "bytesBase64"},
+          str(sorted(body)))
     st, b = request(d["exec"], d["execDoc"])
     check("[4] a second request on the document is 409 ESIGN_REQUEST_OPEN", st == 409 and "ESIGN_REQUEST_OPEN" in msg(b),
           f"{st} {msg(b)[:200]}")
@@ -505,6 +537,8 @@ def run():
     ths = [threading.Thread(target=lambda: res.append(request(dc["exec"], dc["execDoc"]))) for _ in range(2)]
     [t.start() for t in ths]
     [t.join() for t in ths]
+    # On SQLite the single writer serialises the two transactions, so the in-transaction read decides here; the
+    # unique index ux_esign_requests_open and the lockAll are what decide it on the PostgreSQL profile.
     check("[4] two concurrent requests on a fresh document: one ACCEPTED, one 409, exactly one open row",
           sorted(x[0] for x in res) == [200, 409] and open_rows(dc["gen"]) == 1, str([(x[0], msg(x[1])[:80]) for x in res]))
 
@@ -521,7 +555,9 @@ def run():
     signed = (r.get("documents") or {}).get("signed") or {}
     check("[5] complete: COMPLETED, a NEW EsignSigned document whose sha is the stated one and not the copy's",
           st == 200 and r.get("status") == "COMPLETED" and signed.get("served") is True
-          and dms_count("EsignSigned") == signed0 + 1 and r.get("signedSha256") and r.get("signedSha256") != pin,
+          and dms_count("EsignSigned") == signed0 + 1 and r.get("signedSha256") and r.get("signedSha256") != pin
+          and r.get("signedSha256") in (hashlib.sha256(S.synthetic_pdf(v.get("envelopeRef"))).hexdigest(),
+                                        base64.b64encode(hashlib.sha256(S.synthetic_pdf(v.get("envelopeRef"))).digest()).decode()),
           f"{st} {r.get('status')} {outcomes(r)}")
     st, raw = H.call(STACK.url("gateway"), "GET", f"/decision/api/documents/{signed.get('documentId')}", actor=MAKER,
                      raw=True)
@@ -560,6 +596,11 @@ def run():
         logs += open(os.path.join(STACK.log_dir, f), errors="replace").read()
     check("[6] the planted digits appear in no answer, step, audit detail or log line",
           S.IDRUN not in blob and S.IDRUN not in logs and S.IDRUN.replace(" ", "") not in blob, "")
+    evx = dms_count("EsignEvidence")
+    _, ref6x, st, r = completes("idrun_escaped", None, "6 idrun escaped")
+    check("[6] the run in another script's digits, JSON-escaped: ANSWER_REFUSED before storing",
+          st == 200 and r.get("status") == "ACCEPTED" and outcomes(r)[-1] == "ANSWER_REFUSED"
+          and dms_count("EsignEvidence") == evx + 1, f"{st} {outcomes(r)}")
     for mode, want, label in (("unknown_key", "ANSWER_INVALID", "an unknown key"),
                               ("wrong_request_ref", "ANSWER_INVALID", "another request"),
                               ("over_cap", "ANSWER_OVER_CAP", "an answer over the cap"),
@@ -579,8 +620,11 @@ def run():
     check("[6] eicar_artefact: ARTEFACT_QUARANTINED, nothing completes",
           st == 200 and r.get("status") == "ARTEFACT_QUARANTINED" and r.get("signedDocumentId") is None,
           f"{st} {r.get('status')} {outcomes(r)}")
+    STUB.set("complete")
     st, r = refresh(ref_q)
-    check("[6] a second refresh downloads nothing new and stays ARTEFACT_QUARANTINED, audited once",
+    STUB.set("accept")
+    check("[6] a second refresh (the provider answering COMPLETED) downloads nothing new and stays "
+          "ARTEFACT_QUARANTINED, audited once",
           st == 200 and r.get("status") == "ARTEFACT_QUARANTINED" and STUB.counts().get("artefact", 0) == arts
           and len(audit_events(ref_q, "ESIGN_ARTEFACT_QUARANTINED")) == 1, f"{st} {r.get('status')}")
     for mode, reason, label in (("doc_sha_differs", "ESIGN_DOCUMENT_HASH_MISMATCH", "another document hash"),
@@ -656,7 +700,8 @@ def run():
               actor="compliance.officer")
     if WITHDRAW_GUARD_BUILT:
         check("[8] (item 15 built) the withdraw is 409 ESIGN_REQUEST_OPEN naming the request; the document unchanged",
-              st == 409 and "ESIGN_REQUEST_OPEN" in msg(b) and refC in msg(b) and gen_state(dC["gen"]) == genC,
+              st == 409 and "ESIGN_REQUEST_OPEN" in msg(b) and re.search(rf"request {re.escape(str(refC))}\b", msg(b))
+              and gen_state(dC["gen"]) == genC,
               f"{st} {msg(b)[:200]}")
         must(*g("POST", f"{BASE}/requests/{refC}/cancel", {"reason": "e2e: re-papering the agreement"}, actor=MAKER),
              "cancel C")
@@ -712,12 +757,66 @@ def run():
     STUB.set("accept")
     check("[13] the sweep's run-now refreshes an open request to COMPLETED",
           st == 200 and view(ref13b).get("status") == "COMPLETED", f"{st} {msg(b)[:200]} {view(ref13b).get('status')}")
-    must(*master("ESIGN_POLICY", "DEFAULT", policy(enabled=False)), "policy disabled again")
     d13c = document()
+    st, v = sent(d13c)
+    ref13c = v.get("requestRef")
+    check("[13 disabled] an open ACCEPTED request exists for the sweep", st == 200 and v.get("status") == "ACCEPTED",
+          f"{st} {msg(v)[:200]}")
+    steps13c = len(outcomes(view(ref13c)))
+    must(*master("ESIGN_POLICY", "DEFAULT", policy(enabled=False)), "policy disabled again")
     calls = stub_calls()
+    STUB.set("complete")
     st, b = g("POST", "/decision/api/sweeps/esign-refresh-sweep/run-now", actor=MAKER)
-    check("[13] with the policy disabled again the sweep refreshes nothing (stub count unchanged)",
-          st == 200 and stub_calls() == calls, f"{st} {msg(b)[:200]}")
+    STUB.set("accept")
+    check("[13] with the policy disabled again the sweep refreshes nothing: the stub not called, the open request "
+          "still ACCEPTED with no new step", st == 200 and stub_calls() == calls
+          and view(ref13c).get("status") == "ACCEPTED" and len(outcomes(view(ref13c))) == steps13c,
+          f"{st} {msg(b)[:200]} {view(ref13c).get('status')}")
+    must(*master("ESIGN_POLICY", "DEFAULT", policy()), "policy enabled for the in-flight checks")
+
+    # ---------------------------------------------------------------- 13b (review fixes)
+    print("\n== 13b. A send in flight, and a re-send's signatory reads ==")
+    dF = document()
+    outF = []
+    STUB.set("slow")
+    tF = threading.Thread(target=lambda: outF.append(request(dF["exec"], dF["execDoc"])))
+    tF.start()
+    refF = None
+    for _ in range(40):
+        time.sleep(0.25)
+        with sqlite3.connect(os.path.join(STACK.data_dir, "decision.db"), timeout=30) as db:
+            row = db.execute("select request_ref, status from esign_requests where generated_document_id = ?",
+                             (dF["gen"],)).fetchone()
+        if row and row[0]:
+            refF = row[0]
+            break
+    st, b = g("POST", f"{BASE}/requests/{refF}/cancel", {"reason": "e2e: cancel while the send is in flight"},
+              actor=MAKER)
+    tF.join()
+    STUB.set("accept")
+    check("[13b] a cancel while the send is in flight is 409 ESIGN_SEND_IN_PROGRESS; nothing cancelled",
+          refF is not None and st == 409 and "ESIGN_SEND_IN_PROGRESS" in msg(b)
+          and view(refF).get("status") == "SEND_FAILED", f"{refF} {st} {msg(b)[:200]} {view(refF).get('status') if refF else ''}")
+    st, c = g("POST", f"{BASE}/requests/{refF}/cancel", {"reason": "e2e: cancel after the send was answered"},
+              actor=MAKER)
+    check("[13b] once the send is answered the cancel lands, and says the provider was not told of an envelope "
+          "it may hold (no envelope reference recorded)", st == 200 and c.get("status") == "CANCELLED"
+          and "PROVIDER_NOT_TOLD" in outcomes(c), f"{st} {outcomes(c)}")
+    dG = document()
+    st, v = sent(dG, "slow")
+    refG = v.get("requestRef")
+    st_pk, pk = g("GET", f"/decision/api/execution/packages/{dG['exec']}", actor=GEN)
+    sigs = [x for x in ((pk or {}).get("documents") or [{}])[0].get("signatories") or []]
+    must(*g("POST", f"/decision/api/execution/packages/{dG['exec']}/documents/{dG['execDoc']}/signatories/"
+            f"{sigs[0]['id']}/sign", actor=GEN), "wet-ink signature recorded")
+    calls = stub_calls()
+    att = view(refG).get("attempts")
+    st, b = g("POST", f"{BASE}/requests/{refG}/resend", actor=MAKER)
+    check("[13b] a re-send after a pinned signatory signed elsewhere is 409 ESIGN_SIGNATORY_ALREADY_SIGNED, nothing "
+          "sent, no attempt used, ESIGN_RESEND_REFUSED audited",
+          v.get("status") == "SEND_FAILED" and st == 409 and "ESIGN_SIGNATORY_ALREADY_SIGNED" in msg(b)
+          and stub_calls() == calls and view(refG).get("attempts") == att
+          and len(audit_events(refG, "ESIGN_RESEND_REFUSED")) == 1, f"{v.get('status')} {st} {msg(b)[:200]}")
 
     # ---------------------------------------------------------------- 9
     print("\n== 9. Nothing of record moves ==")
@@ -739,15 +838,15 @@ def run():
           and kinds.get("ESIGN_COMPLETED") == "SYSTEM", str(kinds))
     eg = audit_by_type("ESIGN_EGRESS_REFUSED")
     check("[10] ESIGN_EGRESS_REFUSED is SYSTEM", eg and all(e.get("actorType") == "SYSTEM" for e in eg), str(len(eg)))
-    import re
     every = []
     for t_ in ("ESIGN_REQUESTED", "ESIGN_SENT", "ESIGN_COMPLETED", "ESIGN_REFUSED", "ESIGN_EGRESS_REFUSED",
                "ESIGN_SEND_FAILED", "ESIGN_REJECTED", "ESIGN_FROZEN", "ESIGN_CANCELLED", "ESIGN_ANSWER_REFUSED",
                "ESIGN_ARTEFACT_QUARANTINED", "ESIGN_REDELIVERY_DIFFERS", "ESIGN_DECLINED", "ESIGN_EXPIRED",
-               "ESIGN_RESENT"):
+               "ESIGN_RESENT", "ESIGN_RESEND_REFUSED", "ESIGN_SOURCE_WITHDRAWN"):
         every += audit_by_type(t_)
-    details = json.dumps([e.get("detail") for e in every])
-    check("[10] no e-sign audit detail holds a signer name, an answer body or a run of 12 or more digits",
+    details = json.dumps([[e.get("summary"), e.get("subjectRef"), e.get("detail")] for e in every])
+    check("[10] no e-sign audit summary, subject or detail holds a signer name, an answer body or a run of 12 or more "
+          "digits",
           every and not any(n in details for n in SIGNER_NAMES) and '"contract"' not in details
           and not re.search(r"(?<!\d)(?:\d[ -]?){11,}\d(?!\d)", details), details[:300])
 

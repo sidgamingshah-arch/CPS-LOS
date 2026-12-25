@@ -41,8 +41,15 @@ public final class EsignContract {
     /** An envelope, stamp or signer reference as the provider states it. */
     public static final Pattern REFERENCE = Pattern.compile("[A-Za-z][A-Za-z0-9._-]{0,63}");
 
-    /** A run of 12 or more digits, with at most one space or hyphen between two digits. */
-    static final Pattern IDENTIFIER_RUN = Pattern.compile("(?<!\\d)(?:\\d[ -]?){11,}\\d(?!\\d)");
+    /**
+     * A run of 12 or more digits, with at most one space or hyphen between two digits. A digit is any script's decimal
+     * digit (UNICODE_CHARACTER_CLASS), not ASCII only.
+     */
+    static final Pattern IDENTIFIER_RUN = Pattern.compile("(?<!\\d)(?:\\d[ -]?){11,}\\d(?!\\d)",
+            Pattern.UNICODE_CHARACTER_CLASS);
+
+    /** A JSON unicode escape, read as the character it stands for before the screen runs. */
+    private static final Pattern JSON_ESCAPE = Pattern.compile("\\\\u([0-9A-Fa-f]{4})");
 
     /** The send answer's closed key set. */
     public static final Set<String> SEND_ANSWER_KEYS = Set.of("contract", "requestRef", "envelopeRef", "status", "reason");
@@ -67,7 +74,12 @@ public final class EsignContract {
     /** True when the text holds an identifier-shaped run of digits. Answers yes or no only. */
     public static boolean identifierRun(byte[] utf8) {
         if (utf8 == null || utf8.length == 0) return false;
-        return IDENTIFIER_RUN.matcher(new String(utf8, StandardCharsets.UTF_8)).find();
+        String raw = new String(utf8, StandardCharsets.UTF_8);
+        if (IDENTIFIER_RUN.matcher(raw).find()) return true;
+        // a run written as JSON unicode escapes is the same run once a JSON reader decodes it
+        String decoded = JSON_ESCAPE.matcher(raw).replaceAll(m ->
+                java.util.regex.Matcher.quoteReplacement(String.valueOf((char) Integer.parseInt(m.group(1), 16))));
+        return !decoded.equals(raw) && IDENTIFIER_RUN.matcher(decoded).find();
     }
 
     public static boolean identifierRun(String text) {

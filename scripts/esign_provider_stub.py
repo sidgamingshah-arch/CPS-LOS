@@ -22,6 +22,7 @@ Every digest is base64 of the 32-byte sha256. Modes (POST /__mode {mode}):
     redirect             GET status answers 302 to /__redirect_target
     delay                GET status sleeps 3 s, then answers complete
     idrun                complete, with a 12-digit grouped run in a signer field
+    idrun_escaped        complete, the same run in Devanagari digits, JSON-escaped on the wire
     unknown_key          complete, with an extra top-level key
     over_cap             complete, padded past 256 KB
     eicar_answer         complete, with the EICAR test string raw in the answer
@@ -189,7 +190,10 @@ class Stub:
                                                 "status": "REJECTED", "reason": "the stub refuses this request"})
                     if mode == "send_redirect":
                         return self._send(302, raw=b"", headers={"Location": stub.base + "/__redirect_target"})
-                    key = self.headers.get("Idempotency-Key") or req.get("requestRef")
+                    key = self.headers.get("Idempotency-Key")
+                    if not key:   # the contract's idempotency is the header alone
+                        return self._send(400, {"contract": CONTRACT, "requestRef": req.get("requestRef"),
+                                                "status": "REJECTED", "reason": "Idempotency-Key is required"})
                     with stub.lock:
                         ref = stub.by_key.get(key)
                         if ref is None:
@@ -243,6 +247,11 @@ class Stub:
         if mode == "idrun" and signers:
             signers[0]["providerSignerRef"] = "sig-1"
             signers[0]["name"] = signers[0]["name"] + " " + IDRUN
+        elif mode == "idrun_escaped" and signers:
+            # the same run in Devanagari digits; json.dumps writes them as \\u0966-style escapes
+            signers[0]["providerSignerRef"] = "sig-1"
+            signers[0]["name"] = signers[0]["name"] + " " + IDRUN.translate(str.maketrans("0123456789",
+                                                                                       "\u0966\u0967\u0968\u0969\u096a\u096b\u096c\u096d\u096e\u096f"))
         elif mode == "unknown_key":
             a["certificateSerial"] = "abc"
         elif mode == "over_cap":
