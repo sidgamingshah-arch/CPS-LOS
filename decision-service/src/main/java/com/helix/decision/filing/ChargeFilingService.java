@@ -374,7 +374,8 @@ public class ChargeFilingService {
         fp.put("registryKind", kind);
         fp.put("filingKind", filingKind);
         fp.put("createdOn", createdOn.toString());
-        fp.put("securedAmount", amount.toPlainString());
+        // numeric value only: the stored column comes back at its own scale (25000000 for 25000000.00)
+        fp.put("securedAmount", amount.signum() == 0 ? "0" : amount.stripTrailingZeros().toPlainString());
         fp.put("currency", currency);
         fp.put("instrumentDocumentId", instrumentId);
         fp.put("instrumentSha256", sha);
