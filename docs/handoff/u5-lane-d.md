@@ -433,3 +433,45 @@ completion. Its results are reported as measured.
   `sbom/` regenerated with `scripts/build_sbom.py --skip-maven`.
 - **Frontend:** no frontend file changed in round 2, so the round-1 browser runs stand.
 - **Needs nobody's approval:** nothing in round 2 waits on an approval this session could not give.
+
+## Round 3 — integration review
+
+The integrator verified round 2 at `ce89da5c` and named four low items, all in the suite, the regression description
+and this handoff. It accepted the declined `u5-d.json` declaration. `origin/product/base` is still `3c0195e4`, so there
+was no merge. No product code changed this round; the two product mutations were built into decision-service, then
+restored and rebuilt, and `git status` showed no Java change before the final run.
+
+### The items, their changes and proofs
+
+| Item | Change (commit) | Proof |
+|---|---|---|
+| u5d-r2-1: the top-K case's "no hybrid block" could not fail | `hybrid_of(body) is None and not has_key(rec, "hybrid")`: the response, the persisted row and the audit detail (`5ad2858`) | both legs pass (Stack A provider none, Stack B retrieval OFF). Mutation R13 |
+| u5d-r2-2: case N's private boot inherited the environment | `_boot_env` builds it as `Stack._env` does: no inherited `HELIX_*` / `*_SERVICE_URL`, the twelve URLs pinned to one released port, `HELIX_LLM_CONFIG` set; a new check runs it on a planted base (`2e83c88`) | N's two refusals still pass; the planted-base check passes. Mutation R14 |
+| u5d-r2-3: the registered description named the removed `CAPABILITY_OFF`; §9 read as if the capability were not built | `run_regression.py`'s description now states retrieval-embedding OFF = BM25 byte for byte with no policy read (C0, H), the fail-closed outage, drafted OFF + retrieval ON = PASSAGES_ONLY; §9 names the item-15 KeyedLock namespace (`8c0c2c2`) | `grep -n CAPABILITY_OFF scripts/run_regression.py` prints nothing; report 20261225T145526.md prints the new description |
+| u5d-r2-4: R4 did not exercise `dense.candidateDepth` | R12 run; R4 relabelled a core-5 mutation, suite-3's row names R12 (`4d8d48e`) | R12 caught (below) |
+
+### Mutations (round 3)
+
+Each was put in place, decision-service rebuilt (`mvn -q -pl decision-service -am package -DskipTests
+-Dmaven.compiler.release=21`) where it touched product code, the whole suite run, then the line restored and
+decision-service rebuilt the same way.
+
+| Mutation | Line changed | Expected | Failed checks | Caught |
+|---|---|---|---|---|
+| R13 (u5d-r2-1) | the capability-OFF return (`HybridRetrieval` step 2) adds a `NOT_APPLIED CAPABILITY_OFF` block only when the gated list exceeds topK | top-K | 1: "top-K [bundled, retrieval OFF]: … no hybrid block in the response, the persisted row or the audit detail" (384 / 1). C0 and H stayed green, as the review read: none of their fixtures has more gated hits than K | yes |
+| R12 (u5d-r2-4) | `p.candidateDepth()` → `GATED_DEPTH` at the dense cut (both uses) and the BM25 candidate list | E | 4 (381 / 4): "E DEAL_DOCUMENTS [candidateDepth 6]" fused order (`[2, 4, 6, 14, 8, 10]` vs twin `[2, 4, 6, 8, 10, 14]`), its per-passage facts (`bm25Rank` 7 instead of null), its dense block (candidates 8 instead of 6), and "E depth: the BM25-rank-7 block is shown … with no BM25 candidate rank" | yes |
+| R14 (u5d-r2-2, the case N environment) | `_boot_env` starts from `dict(base)` and pins no URL | N | 1: the planted-base check (`CONFIG_SERVICE_URL` stays 8081, the URLs not pinned) (384 / 1) | yes |
+| R4 (relabelled) | the gated list read at topK instead of `GATED_DEPTH` | E | as round 2 | yes — now listed as a u5d-core-5 mutation |
+
+### Counts
+
+`regression-reports/20261225T145526.md` / `.json`, run with the integrator's named-suite runner on the committed head
+`4d8d48e0`, the shared stack up (fresh `HELIX_DATA_DIR`, `run-all.sh`, 90 s for the seeders): **2 suites, 558 passed,
+0 failed, Overall PASS.**
+- `e2e_cbs_writeback` **173 / 0**, equal to the product/base reference report 20261225T031019 at `3bced540`. It
+  started its private stack this time; round 2's start failure (a free-port race) did not recur.
+- `e2e_hybrid_retrieval` **385 / 0**: round 2's 384 plus the one planted-environment check in case N (u5d-r2-1
+  tightened an existing check and added none).
+- The integrator's post-merge regression is the record for every other suite.
+
+Nothing this round waits on an approval.
