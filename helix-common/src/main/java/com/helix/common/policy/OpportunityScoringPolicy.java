@@ -150,6 +150,29 @@ public final class OpportunityScoringPolicy {
         return errors;
     }
 
+    /** A number from a payload value (a Number or a numeric string), else null. */
+    public static Double number(Object v) {
+        if (v instanceof Number n) return n.doubleValue();
+        if (v == null) return null;
+        try {
+            return Double.parseDouble(String.valueOf(v).trim());
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
+    private static String trim(double d) {
+        return d == Math.floor(d) ? String.valueOf((long) d) : String.valueOf(d);
+    }
+
+    private static Map<String, Object> map(Object... kv) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        for (int i = 0; i + 1 < kv.length; i += 2) m.put(String.valueOf(kv[i]), kv[i + 1]);
+        return m;
+    }
+
+    // ------------------------------------------------------------------ PROPENSITY (U5 lane f)
+
     /**
      * PROPENSITY's weight for the 100 rule: 0 when the factor is absent; when present and not an object, or with a
      * weight that is not 0..100, the error is recorded (before the sum check, so the refusal names it alone) and
@@ -223,26 +246,5 @@ public final class OpportunityScoringPolicy {
         if (sharesOk && Math.abs(shares - 1.0) > 0.0001) {
             errors.add("the PROPENSITY component shares must sum to 1 (they sum to " + trim(shares) + ")");
         }
-    }
-
-    /** A number from a payload value (a Number or a numeric string), else null. */
-    public static Double number(Object v) {
-        if (v instanceof Number n) return n.doubleValue();
-        if (v == null) return null;
-        try {
-            return Double.parseDouble(String.valueOf(v).trim());
-        } catch (NumberFormatException e) {
-            return null;
-        }
-    }
-
-    private static String trim(double d) {
-        return d == Math.floor(d) ? String.valueOf((long) d) : String.valueOf(d);
-    }
-
-    private static Map<String, Object> map(Object... kv) {
-        Map<String, Object> m = new LinkedHashMap<>();
-        for (int i = 0; i + 1 < kv.length; i += 2) m.put(String.valueOf(kv[i]), kv[i + 1]);
-        return m;
     }
 }
