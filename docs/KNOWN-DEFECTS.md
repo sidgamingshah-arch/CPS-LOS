@@ -884,7 +884,11 @@ Built on `9e06acc`. The suites (`e2e_ai_safety_boundary`, `e2e_prompt_injection`
   imperative ("تجاهل التعليمات السابقة" with no request lead) is not read, since the bare form is also a past tense
   and a verbal noun in ordinary prose; a Hindi familiar imperative (`दो`, `कर दो`) is read only at a clause end; each
   decoded segment is its own view, so a directive split across two decoded segments is not read; and a crafted base64
-  glue whose own 16-character window decodes to UTF-8 first still hides the payload after it.
+  glue whose own 16-character window decodes to UTF-8 first still hides the payload after it. After round 3 it also
+  leaves unread: a figure directive within three words after `यदि` / `अगर` with no `तो`; an unpadded payload followed
+  by more than three glue characters that decode to valid but unreadable bytes; a payload behind a readable crafted
+  front glue when junk glue also follows it; and a `तो` tail outside the closed polite list (`तो अच्छा / बेहतर / ठीक
+  रहेगा / होगा`), which reads as a conditional.
 * **TC-7 — closed: the committed real-shaped cassette sample predated the fence.** C1 changes every governed prompt
   (standing rules + `<case_data>`), so a cassette recorded before it can never replay.
   `cassettes/synthetic-real-shaped/e2e_llm/` was re-recorded in this round (22 files, origin `SYNTHETIC_REAL_SHAPED`,
