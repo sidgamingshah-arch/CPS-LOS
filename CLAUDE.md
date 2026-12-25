@@ -495,8 +495,9 @@ aggregations, the CAP workflow, and emits the canonical outbound feeds to ERM / 
   `{branchCode, reason}` from a named PERSON holding `org-branch-reassign` (CREDIT_HEAD, RM_HEAD): no X-Actor / reason
   400, a non-person 403, the same code 409 `BRANCH_UNCHANGED`; `KeyedLock("org-branch", <ref>)` first; audited HUMAN
   with both codes; the RM of record and the status untouched. ACTOR_ROLE's optional `orgUnit` names an ACTIVE unit
-  (`ActorDirectory.orgUnit`). Nothing reads a branch or `orgUnit` for routing, pools, lists or scope until U2a
-  (`e2e_org_hierarchy`, `org_branch_ui`).
+  (`ActorDirectory.orgUnit`). A DOA level may be scoped by org unit (U2a), and the unit scopes read a deal's placement
+  and the reader's `orgUnit` (U3 lane b); pools and a stage `when` read neither (`e2e_org_hierarchy`,
+  `org_branch_ui`).
 - **Financials of record are locked past PRICING** (409 `FINANCIALS_LOCKED` on spread writes, overrides
   and doc-intel population once the deal is past PRICING or has a routed / decided credit decision), and
   **a spread holding any `SIMULATED` cell can never be confirmed** (409 `SIMULATED_SPREAD`, checked before
@@ -619,6 +620,14 @@ aggregations, the CAP workflow, and emits the canonical outbound feeds to ERM / 
     else the SDK's public default) is listed (422 `validation_error`). Airgap `MODULE_AICAM` judges the same hosts.
   - Nothing here moves a figure of record (`e2e_cam_guardrails`, on `aicam_answer_stub.py` and the synthetic
     `fixtures/adversarial-pack`).
+- **Auto-scoring's OpenAI-compatible lane is OFF as shipped** (U5c). `AUTOSCORING_LLM=openai-compatible`
+  (`cps-run.sh`) calls `AUTOSCORING_LLM_BASE_URL`, and only a host on `AUTOSCORING_LLM_EGRESS_ALLOWED_HOSTS` (loopback
+  by default, an exact match, checked at boot and before every call; no proxy, no redirect, https off loopback). The
+  label (`AUTOSCORING_LLM_MODEL_LABEL`) is what every artefact and CPS's snapshot carry; the server's model name goes
+  only in the request body and is scrubbed, as a token and by structure, from stored errors and failed raw bodies.
+  Airgap `MODULE_AUTOSCORING` judges the same rules. It runs through `modules/autoscoring/cps-run.sh` only; the
+  container image (`docker/Dockerfile.autoscoring`) still accepts only its earlier `AUTOSCORING_LLM` values, an owner
+  follow-up (U5c Q1).
 - **AI telemetry is the ledger and the gates, priced by provider + model LABEL, and a rate without a denominator is
   Not stated** (Theme C4). The ONE ledger (`llm_usage`) carries per row `model_call`, `model_label`, `abstention_kind`
   and `confidence` (all nullable; a pre-C4 row states none). An abstention a capability decides WITHOUT a model call is
@@ -688,6 +697,24 @@ aggregations, the CAP workflow, and emits the canonical outbound feeds to ERM / 
   passage that was retrieved and sent, every figure is in a passage the sentence cites — else ABSTAINED (by the
   platform) and the draft is discarded. The policy library, the decision memory (questions and the analytics narrative)
   and the company narrative all use it; a NEW cited-answer feature reuses it and BM25 rather than writing a second one.
+- **Hybrid retrieval ranks, it never answers** (U5 d, decision `retrieval/`, helix-common
+  `retrieval/HybridRetrievalPolicy`).
+  - The policy library, the decision memory's questions and the deal-documents Q&A may fuse BM25 with a LOCAL embedding
+    (RRF), only under three keys:
+    - the boot embedder `helix.retrieval.embedding.provider` (`none` as shipped | `bundled`, the pinned deterministic
+      `helix-concept-hash/1`, its lexicon checked by sha256 at boot; `http` refuses to boot as not built);
+    - the AI_GOVERNANCE capability `retrieval-embedding` (OFF as shipped, fail-closed; off = BM25 byte for byte, no
+      policy read; separate from each feature's drafted-answer capability, which gates only the model draft);
+    - the maker-checker `HYBRID_RETRIEVAL/DEFAULT` (global: a jurisdiction is 400 at submit and approval,
+      `HybridRetrievalPolicy.requireGlobal`; `enabled` false as shipped; mode SHADOW | ON; the fusion method, `k`,
+      weights with `bm25` > 0, similarity floor, depth and embedding budget).
+  - The BM25 coverage gate is still the only abstention gate: dense ranking never opens it, and every answer passes
+    `CitedAnswerCheck` or abstains.
+  - `none` reads nothing and adds no key.
+  - An unreadable, absent, scoped or invalid policy, an unlisted feature or an unmatched embedder is BM25 only,
+    labelled, never a refusal. A model embedder (not built) goes through `GovernedLlmClient`.
+  - No vector is stored.
+  - A new feature that ranks passages reuses `HybridRetrieval.retrieve`. `e2e_hybrid_retrieval`.
 - **The decision memory is a derived index, read within the reader's scope** (F2, decision V99.8.40).
   `DecisionMemoryIndexer` copies each DECIDED decision, decided amendment and relationship closure from the rows of
   record (the proposal VERSION of record = the latest signed off by the decision time, else the latest generated by it)
@@ -1161,6 +1188,24 @@ aggregations, the CAP workflow, and emits the canonical outbound feeds to ERM / 
   is 400); first match wins; absent keys are byte-identical to before. A scoped DOA level may only RAISE the
   authority the ladder gives (`routingBasis.scopedDoaLevel`), and a template variant `when` naming scheme / sector is 400. Workflow `facts` are accepted only from a SERVICE
   principal. `e2e_config_dimensions`.
+- **A DOA level can be scoped by org unit; a deal's placement is read only by routing, the org roll-ups and the unit
+  scopes** (U2a, helix-common `org/OrgUnits` / `OrgPlacement`, `DealSelector`). The selector keys `orgUnits` /
+  `orgLevels` sit OUTSIDE `keys()`: the default `closedProblems` / `problems` refuse them ("not evaluated on this path:
+  it needs the deal's placement"), and only a caller passing `orgEvaluated = true` (the DOA_MATRIX level) accepts them
+  (a stage `when` or a template variant naming one is refused; workflow pools read no placement). A deal is placed by
+  its APPLICATION's `branchCode` through `OrgUnits` (ORG_STRUCTURE / ORG_UNIT read live, no cache, 502
+  `ORG_UNITS_UNAVAILABLE`), never by a name rule and never by the counterparty's home branch; an unplaced deal matches
+  no org key. A level naming them is refused at
+  draft / sign-off on an unknown or retired unit, a wrong level or `orgLevels` alone, only RAISES the authority (at
+  the same committee-class authority as the ladder's, its quorum may not be lower: draft 400, sign-off 409, and
+  routing raises it for an older pack), and records `routingBasis.orgPlacement`. A route's committee terms (flag,
+  quorum, label, composition) come only from a level that APPLIES to the deal: the matched scoped level, else the
+  first level naming the authority that is unscoped, or scoped and in scope and in band (`DoaRouter.termsLevel`); a
+  pack with no scoped level routes byte-identically; routing, the exposure-norm preview and the facility / servicing
+  amendments read the placement strictly (502 `ORG_PLACEMENT_UNAVAILABLE`, nothing routed) only when the pack declares
+  such a level, so a pack without one is byte-identical. `PIPELINE_BY_ORG` / `DECISIONS_BY_ORG` / `TASKS_BY_ORG` roll
+  up by unit under the base datasets' scopes; the `-own-unit` scopes that read the placement are U3 lane b's (below).
+  `e2e_org_routing`, `e2e_org_rollups`.
 - **Eligibility is deterministic and blocks routing only when a policy applies** (H.1, origination V106.110).
   `ELIGIBILITY_POLICY` (schema in helix-common `EligibilityPolicySchema`), append-only `eligibility_assessments`, 409
   `ELIGIBILITY_NOT_MET`; a SOFT override needs `eligibility-override`, a person, never the RM of record, a current
@@ -1404,6 +1449,16 @@ aggregations, the CAP workflow, and emits the canonical outbound feeds to ERM / 
   against `docs/DEPLOYMENT-AWS.md`'s criteria (C/N/E/D/S/P/R/L). A new service is added to `services.json`. A new
   criterion gets a check id, a selftest plant and a doc row. IAM stays inline, Sid'd and wildcard-free. The lint reads
   the shapes §2 names, not AWS: §4 lists what it does not check.
+- **`deploy/k8s` is linted offline too, render-free and with no helm binary** (U5 lane b).
+  `scripts/check_deploy_templates.py --k8s` reads `deploy/k8s/helix/` against `docs/DEPLOYMENT-K8S.md`. `values.yaml`
+  and `files/services.json` are strict JSON, every template is a pinned header and footer around a literal skeleton
+  with a closed set of actions, and every `_helpers.tpl` define is pinned whole. Every pod sets
+  `enableServiceLinks: false` and `automountServiceAccountToken: false`; modules run one replica with `Recreate` on a
+  kept RWO claim; images only by digest; secrets only by `secretKeyRef`; `SERVER_FORWARD_HEADERS_STRATEGY=NONE` on
+  every JVM. The k8s catalogue mirrors `deploy/aws/services.json` (KC9): change both. Every ranged part begins with its
+  own `---`, no value action trims and no action sits on a comment line, `values.yaml` ships no default but
+  `network.dns`, and every schema object node is closed but the two open maps. A new template, kind, action or define
+  gets its check and a selftest plant first. CI job `deploy-helm-static` runs the self-test and the lint.
 - **A per-instance cache invalidated by an API call goes on the bus** (F4). On PostgreSQL,
   `ClusterCacheInvalidation.register(cache, invalidate, expire)` and `publish(cache)` reach every instance of the same
   service (`helix.cache.invalidation.bus` auto | off). A received notice runs `invalidate`; every (re)LISTEN runs
@@ -1416,6 +1471,15 @@ aggregations, the CAP workflow, and emits the canonical outbound feeds to ERM / 
   `e2e_module_single_writer`.
 - **The load suite gates degradation** (F7). `config/perf/targets.json` `degradation` (peak p95 / max(nominal p95,
   floor) ≤ bound) is configuration. A measured run states its durability settings.
+- **The load suite's AI lane measures what Helix adds around a model call** (U5c). `perf_load_suite.py --ai` points
+  the private stack at `scripts/perf_llm_responder.py`: deterministic, loopback-only, on an OS-assigned port, with a
+  stated SYNTHETIC latency profile — never a model. The run gates the overhead (latency − the modelled call) per AI
+  class from `config/perf/targets.json` `ai`, and requires every measured answer to be model-drafted (a fallback is
+  never a sample); the ledger must agree, and the AI deals' figures of record must be byte-identical (read strictly).
+  `--model-base-url` measures a real internal server instead: latency is reported only, and the label goes in the
+  report, never the model name. Without `--ai` the classic path, `evaluate()` (golden) and the report's keys, gate list
+  and `ai`-free `targets` copy are the cut's (selftest). GPU figures live in `docs/SIZING-AI.md`, Not stated until
+  measured.
 - **A lifecycle act notifies through its notice row, never inline** (Theme J, helix-common `notify/LifecycleNoticeService`,
   every service's `lifecycle_notices`).
   - **Recording.** The act calls `record(Notice)` in its own transaction: one row, idempotent on `event|subject|dedupe`, no HTTP.
