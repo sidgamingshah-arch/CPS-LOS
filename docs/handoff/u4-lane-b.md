@@ -20,7 +20,7 @@ What is built:
 |---|---|---|
 | 1 Governance classes | helix-common `dms/esign/` `EsignContract`, `EsignProviderPolicy`, `EsignPolicy` (new package, no existing `dms/` file edited) | **`EsignContract`:** the `helix.esign/1` contract. Closed key sets (send answer, status answer, required keys, signer keys), the methods `REMOTE_ONE_TIME_CODE` / `CERTIFICATE_TOKEN`, sides, statuses, `REFERENCE`, base64 sha256 `digest`, `foldName` and a 20 MB artefact ceiling. Its `IDENTIFIER_RUN` (12+ digits, one space or hyphen allowed between two) matches any script's digits and JSON `\u` escapes (review fix). **`EsignProviderPolicy`:** the ONE `ESIGN_PROVIDER` schema (key `[A-Z][A-Z0-9_]{2,31}`; https except to loopback; host = the baseUrl's host; licence reference + expiry on an approved record; no credential field; capabilities `ESIGN` / `ESTAMP`). **`EsignPolicy`:** the ONE `ESIGN_POLICY` schema (key `DEFAULT` only; `STAMP_BUILT = false`, so `stamp.enabled: true` and a non-empty `stampBeforeSign` are refused). |
 | 2 ESIGN egress channel | helix-common `llm/LlmEgressPolicy` (four hunks, §5) | `Channel.ESIGN`, its boot list `helix.llm.egress.esign-allowed-hosts` / `HELIX_ESIGN_EGRESS_ALLOWED_HOSTS` (loopback by default) or an `LLM_EGRESS_ALLOWLIST` record naming ESIGN. A BROKER or DATA approval never opens it. |
-| 3 The action | helix-common `rbac/ProtectedAction` | `ESIGN_REQUEST("esign-request", Set.of("CAD_OPS", "CAD_HEAD", "CREDIT_ADMIN"))`: a HARD, person-only gate on request, re-send, refresh, cancel and the sweep's run-now. |
+| 3 The action | helix-common `rbac/ProtectedAction` | `ESIGN_REQUEST("esign-request", Set.of("CAD_OPS", "CAD_HEAD", "CREDIT_ADMIN"))`: a HARD, person-only gate on request, re-send, refresh and cancel. The sweep's run-now is any named person's act (403 for a SERVICE or AI principal, through helix-common `OperatorGate`), as brief item 14 says; it does not check `esign-request` (round 2, u4b-backend-5). |
 | 4 The seeder | config `seed/EsignSeeder` (`@Order(51)`, absent-only) | Writes `ESIGN_POLICY/DEFAULT` only: global, `enabled: false`, `illustrative: true`, `templates: []`, both methods, `maxSigners` 4, `maxAttempts` 3, `maxAnswerBytes` 65536, `maxArtefactBytes` 10485760, stamp off. Seeds no provider, template or route. |
 | 5 Migration | decision `V99.8.530__u4b_esign_requests.sql` + PostgreSQL twin | `esign_requests` and `esign_steps` (§3). |
 | 6 Registry and HTTP | decision `esign/EsignRegistry`, `esign/EsignProviderHttp` | **Registry:** reads `ESIGN_PROVIDER` / `ESIGN_POLICY` strictly through its own named client `decision.esign.config`, with version pins. A jurisdiction-carrying ACTIVE line is `ESIGN_RECORD_NOT_GLOBAL`, a global line plus a jurisdiction line `RECORD_AMBIGUOUS`. A licence past expiry is `ESIGN_PROVIDER_LICENCE_EXPIRED`. **HTTP:** a named client with a 3 s connect and a 10 s exchange, redirects NEVER, answers read to a byte cap. |
@@ -30,7 +30,7 @@ What is built:
 | 10 The stub | `scripts/esign_provider_stub.py` | 127.0.0.1 on an OS-assigned port (it refuses 8080–8093 and 8101–8110). Idempotent on the `Idempotency-Key` header alone (a missing header is 400, review fix). Its modes plant every refusal the suite proves, including the 12-digit run in ASCII and as JSON-escaped Devanagari digits. It names no real provider. |
 | 11 The suite | `scripts/e2e_esign_estamp.py`, registered after `e2e_doc_execution` | Runs on its own private six-service stack, every URL pinned. Sections 0–10, 13 and 13b (§4). |
 | 12 Static and generated edits | `run_regression.py`, `Masters.tsx`, `check_masters_catalogue.py`, `config/base-posture/in-force.d/u4-b.json`, `airgap_check.py` (`EGRESS_ESIGN`, `LIVE_ESIGN_PROVIDER`), `e2e_airgap_check.py` (presence + plant), `DEPLOYMENT-AIR-GAPPED.md` (one row), `INTEGRATIONS.md` §2i, `HTTP-CLIENT-INVENTORY.md` (regenerated) | At the anchors the brief names (§5). |
-| 14 Cancel and the refresh sweep (Tier 2) | `EsignService.cancel`, `esign/EsignRefreshSweep` (`esign-refresh-sweep`, `ScheduledSweepRunner`) | **Cancel:** a person with a reason of at least 10 characters. It is recorded locally first, then the provider is told (`PROVIDER_TOLD` / `PROVIDER_NOT_TOLD`). It is refused 409 `ESIGN_SEND_IN_PROGRESS` while a send is in flight and not yet in doubt (review fix). **Sweep:** refreshes ACCEPTED / ARTEFACT_QUARANTINED rows as `system.esign-adapter`, and refreshes nothing while the policy is disabled. |
+| 14 Cancel and the refresh sweep (Tier 2) | `EsignService.cancel`, `esign/EsignRefreshSweep` (`esign-refresh-sweep`, `ScheduledSweepRunner`) | **Cancel:** a person with a reason of at least 10 characters. It is screened for a 12-digit run (400, round 2), recorded locally first, then the provider is told, only while the policy is enabled. The step states the provider's answer: `PROVIDER_TOLD` (a 2xx of the closed cancel shape), `PROVIDER_REFUSED` (4xx), `PROVIDER_NOT_TOLD` (5xx, unanswered, lane off, provider not callable) or `ANSWER_INVALID` (another 2xx). A cancelled request whose provider was not told is cancelled again by a person (`ESIGN_CANCEL_RETRIED`) until told (round 2). It is refused 409 `ESIGN_SEND_IN_PROGRESS` while a send is in flight and not yet in doubt (review fix). **Sweep:** refreshes ACCEPTED / ARTEFACT_QUARANTINED rows as `system.esign-adapter`, and refreshes nothing while the policy is disabled. |
 | 15 The withdraw guard (Tier 2) | `esign/EsignWithdrawGuard` + one line in `DocGenService.withdraw` | A document with an open request is 409 `ESIGN_REQUEST_OPEN`, naming the request, until the request is cancelled. `SOURCE_WITHDRAWN` stays as defence in depth (mutation M18). |
 
 ## 2. Commits
@@ -113,7 +113,7 @@ mutation's own failing check. M22's clean build restored the config jar.
 | M5 | the seeder writes `enabled: true` | [0] ESIGN_POLICY/DEFAULT is seeded disabled (no record: the seeder's own validation refuses it); [0] the seeded payload is accepted |
 | M6 | parse the answer without the quarantine check | [6] a malware test string: `ANSWER_QUARANTINED` |
 | M7 | accept an unknown answer key | [6] an unknown key: `ANSWER_INVALID` (it COMPLETED) |
-| M8 | compare signers without the side | [6] the sides swapped: FROZEN `ESIGN_SIGNER_MISMATCH` (it COMPLETED) |
+| M8 | compare signers without the side (the side compare line AND the side in the signer hash) | [6] the sides swapped: FROZEN `ESIGN_SIGNER_MISMATCH` (it COMPLETED). Round 2 restates it: with the side compare line deleted ALONE the signer hash still freezes the request, so the round-1 check passed whatever that line did; it now asserts "side differs" and is caught (R8, §10) |
 | M9 | skip the `documentSha256` check | [6] another document hash: FROZEN `ESIGN_DOCUMENT_HASH_MISMATCH` (it COMPLETED) |
 | M10 | the item 15 withdraw guard returns at once | [8] (item 15 built) the withdraw is 409 `ESIGN_REQUEST_OPEN` naming the request (it was 200) |
 | M11 | the artefact sha is taken from the answer, not recomputed | [6] artefact_sha_differs: nothing lands (it COMPLETED) |
@@ -229,7 +229,9 @@ Also taken, each the most conservative option (each is listed in §8 where it co
    provider traffic; open requests wait.
 4. **Cancel is recorded locally first, then the provider is told**, and the provider's answer never reopens the
    request. A refusal before any byte leaves (the provider no longer approved, or off the channel) is recorded
-   `PROVIDER_NOT_TOLD`. A cancel is refused while a send is in flight (review fix 1).
+   `PROVIDER_NOT_TOLD`. A cancel is refused while a send is in flight (review fix 1). Round 2: the step is marked by
+   the provider's answer (PROVIDER_TOLD only for a matching 2xx), a switched-off lane calls no provider, and a
+   CANCELLED request the provider was not told of may be cancelled again by a person (decision 9).
 5. **The withdraw guard is one static call** (`EsignWithdrawGuard.refuseIfOpen`) in one hunk, so the integrator merges
    one line beside U3 lane f.
 6. **`system.esign-adapter` is a service by name** (the `system.` rule), so it needs no ACTOR_ROLE record. It is used
@@ -239,6 +241,14 @@ Also taken, each the most conservative option (each is listed in §8 where it co
    (brief, Risks).
 8. **A typed value that is not its closed shape is a 400 that echoes nothing.** It was previously possible to reach
    the trail.
+9. **A cancelled request may be cancelled again, only to tell the provider** (round 2, u4b-backend-1). This widens
+   cancel: before, every cancel of a non-open request was 409. Now a CANCELLED request holding an envelope reference
+   and no `PROVIDER_TOLD` cancel step is accepted from a person with `esign-request` and a screened reason: the local
+   cancel (reason, person, time, status) is never rewritten, the provider is called once more and the step records
+   its answer, audited `ESIGN_CANCEL_RETRIED` (HUMAN). It is the conservative choice because the alternative leaves an
+   envelope possibly open at the provider with no way, inside Helix, to try again. Once told, a cancel is 409
+   `ESIGN_NOT_CANCELLABLE` naming why; a request with no envelope reference cannot be retried (the message says the
+   envelope, if any, must be cancelled at the provider).
 
 There are no changed outputs: every existing read, figure, document and suite is byte-identical. `DocGenService.withdraw`
 is unchanged for a document with no open e-sign request.
@@ -267,6 +277,9 @@ true` and a non-empty `stampBeforeSign` at submit, at approval and on every read
 suite of its own.
 
 **Follow-ups found in review:**
+- *The broker's body read (round 2, u4b-backend-4).* `CommodityBrokerHttp` reads its answers the way
+  `EsignProviderHttp` did (`ofInputStream`, then a bare read), so a broker that stalls after its headers is not
+  bounded by the exchange deadline. It is not this lane's file; the fix is the same bounded subscriber.
 - *Overlapping refreshes (nit 6).* A per-request `ClusterLock` (`esign-request/<ref>`) around R2 → S, so overlapping
   refreshes of one COMPLETED ceremony store one artefact.
 - *Re-send of a refused signing copy (fix 3).* A live case, once a quarantined signing copy can be planted.
@@ -349,7 +362,8 @@ waits for the sale":
 >     (`KeyedLock("esign-document")` with the document's `generated-document` key in one `lockAll`, plus a unique
 >     index). The typed provider code and method are checked against their closed shapes before anything is audited.
 >     The confirmed html's UTF-8 bytes are pinned by sha256 and stored as the signing copy. A cancel waits for a send
->     in flight (`ESIGN_SEND_IN_PROGRESS`).
+>     in flight (`ESIGN_SEND_IN_PROGRESS`); a cancel's step states the provider's answer (only a matching 2xx is
+>     `PROVIDER_TOLD`), and a cancelled request the provider was not told of is cancelled again by a person.
 >   - **No national identifier** is sent, stored or audited. An answer with a run of 12+ digits (any script, JSON
 >     escapes decoded) is refused before a byte is kept. Every other answer is DMS evidence, checked for quarantine
 >     before it is parsed against a closed schema.
@@ -363,3 +377,61 @@ dms/esign/ | Built, shipped OFF (legal review); e-stamp, apply-to-tracker and sc
 e2e_esign_estamp |`.
 
 **Timeout tuple:** none. The suite fits the default 900 s.
+
+## 10. Round 2 — integration review
+
+The integration review of `3ce70ca` (round 2) found one product defect (backend-1), three smaller backend findings,
+two text findings and a set of suite checks that passed whatever the code did. Each fix is its own commit on this
+branch, after `origin/product/base` (`d94c71d7`: U2 lane d, U3 lane d) was merged in (`a04adc1`). Lane a is not merged.
+
+### Findings and what changed
+
+| Finding | Verdict | Change | Commit | Proof |
+|---|---|---|---|---|
+| **u4b-backend-1** a cancel step read PROVIDER_TOLD whenever the exchange did not fail (a 409, a 500 or a non-cancel 200 included), and a cancelled request could never tell the provider again | Fixed | The step is marked by the answer: `PROVIDER_TOLD` only for a 2xx of the closed cancel shape (`EsignContract.CANCEL_ANSWER_KEYS`, this request and envelope, status CANCELLED); `PROVIDER_REFUSED` (4xx); `PROVIDER_NOT_TOLD` (5xx, unanswered); `ANSWER_INVALID` (another 2xx). A CANCELLED request with an envelope and no PROVIDER_TOLD step is cancelled again by a person (`ESIGN_CANCEL_RETRIED`, decision 9); once told, 409 `ESIGN_NOT_CANCELLABLE` | `1dc60ff`, docs `9128d2c` | [13 cancel]: four outcomes in turn, each with its HTTP status, the provider called once each, the first cancel's reason and person kept; a fifth cancel 409; three retries audited HUMAN. R1a, R1b |
+| **u4b-backend-2** cancel called the provider while the lane was switched off | Fixed | `cancel()` reads the enabled policy before the provider; off, the step is PROVIDER_NOT_TOLD naming ESIGN_DISABLED | `50bcb18` | [13 disabled]: off, nothing called; on again, the retry is PROVIDER_TOLD. R2 |
+| **u4b-backend-3** the cancel reason was not screened for an identifier-shaped run | Fixed | 400 before anything is read or written | `89cd5b9` | [13]: 400, still open, provider not called, the run in no answer, view or event. R3 |
+| **u4b-backend-4** a provider stalling its body after the headers was not bounded by the exchange deadline (`ofInputStream`, bare read) | Fixed | A bounded body subscriber (portfolio's `CbsHttp.Bounded`, copied) collects at most cap + 1 bytes inside the exchange | `6fb689c` | [6] body_stall: answered within 12 s (10.0 s measured), REFRESH_FAILED `ESIGN_PROVIDER_UNREACHABLE`, still ACCEPTED, no evidence. R4 (15.0 s with the old read) |
+| **u4b-backend-5** handoff item 3 said `esign-request` gates the sweep's run-now | Text corrected, no code | Item 3 now says run-now is any named person's act (403 for a SERVICE or AI principal, `OperatorGate`), as brief item 14 says | this commit | — |
+| **u4b-backend-6** the screen allows only an ASCII space or hyphen between digits | Refuted by the integrator | None: the brief prescribes that pattern; a wider set is a brief change | — | — |
+| **u4b-backend-7 / u4b-suites-docs-1** the `airgap_check.py` `run()` anchor | The integrator's, at merge | None | — | — |
+| **u4b-suites-docs-2** no case for a principal DECLARED SERVICE under an ordinary dotted name | Fixed, with one change from the review's example | `esign.integration` is declared SERVICE and given CAD_OPS in [3]; request and run-now as it are 403 by kind. **The example `powerbi.reader` cannot prove it:** helix-common `ReadOnlyPrincipalGuard` refuses its every write 403 `READ_ONLY_PRINCIPAL` before the e-sign gate runs, so the check would pass with the person rule removed | `4880541` | R5 (16 failures: the declared principal sends, then later cases cascade) |
+| **u4b-suites-docs-3** the sweep's own timer could refresh between the suite's steps, and run-now's answer was not read | Fixed | `HELIX_ESIGN_REFRESH_SWEEP_SECONDS=86400` on the private boot; [13] asserts `ran`, `RAN`, `refreshed >= 1`; disabled `refreshed == 0` and "switched off" | `4880541` | R6 |
+| **u4b-suites-docs-4** section 9's figures snapshot compared two empty reads | Fixed | `deal()` spreads, confirms, rates, confirms, prices capital and pricing; [4] asserts a grade and a PD (and a rate when pricing answered). `EsignService` holds no risk, origination, limit or portfolio client | `4880541` | R7 (suite mutation: the rating steps dropped) |
+| **u4b-suites-docs-5** side_swap passed via the signer hash with the side line deleted | Fixed | [6] asserts "side differs"; new method_differs asserts "method differs"; M8 restated (§4) | `4880541` | R8 |
+| **u4b-suites-docs-6** the catalogue entries had no note | Fixed | A note on each, per the review's text | `17c2045` | lint, catalogue check, tsc, vite |
+| **u4b-suites-docs-7** artefact refusals, envelope / contract mismatches, method mismatch and the second egress check were unproved | Fixed | Stub modes `artefact_over_cap`, `artefact_not_pdf`, `envelope_ref_differs`, `contract_differs`, `method_differs` and a status hook; EsignSigned counts; the ESIGN channel dropped during the status GET | `4880541` | R9, R10, R11 |
+
+The suite and stub changes are one commit (`4880541`) because the cases of several findings share hunks; its message
+lists them per finding.
+
+### Mutation proofs (round 2)
+
+Driver: `mutate3.py` in the session scratchpad, one mutation at a time on the round-2 code, the decision jar checked
+newer than the mutation, the suite on its own private stack, then reverted. R7 changes only the suite, so it needs no
+build: its first run used the jar R6 left behind and also failed R6's check; it was re-run alone after a clean build
+of the shipped code, and that run is the row below. The suite on the shipped code: **167 passed, 0 failed**.
+
+| # | Mutation | Result | Failing check(s) |
+|---|---|---|---|
+| R1a | mark the cancel PROVIDER_TOLD whenever the exchange did not fail (the old mark) | 162 / 5 | [13 cancel] cancel_refused expected PROVIDER_REFUSED; then no retry, so cancel_error, cancel_replay, accept and the retry audit fail |
+| R1b | refuse every cancel of a non-open request (no retry) | 162 / 5 | [13 cancel] cancel_error, cancel_replay, accept (409); the retry audit; [13 disabled] the told retry |
+| R2 | no policy read in `cancel()` | 165 / 2 | [13 disabled] the cancel while off called the provider; the retry after (already told, 409) |
+| R3 | no screen on the cancel reason | 164 / 3 | [13] the run reason is 400 (it cancelled); then the next two [13] checks on the same request |
+| R4 | `ofInputStream` and a bare `readNBytes` | 166 / 1 | [6] body_stall answered in 15.0 s, not within 12 s |
+| R5 | the person rule by name only (`system.*`) | 151 / 16 | [3] the declared SERVICE principal sent (200); the open request it left cascades through [3] and [4] |
+| R6 | the sweep without its disabled early return | 166 / 1 | [13] disabled: `refreshed` 0 but a per-request failure instead of "switched off" |
+| R7 | (suite) `deal()` without its rating, capital and pricing steps | 166 / 1 | [4] the figures-of-record snapshot is vacuous (grade, PD and rate null) |
+| R8 | the signer side compare line deleted alone | 166 / 1 | [6] the sides swapped: FROZEN, but "side differs" absent (the hash froze it) |
+| R9 | no `%PDF-` test on the artefact | 166 / 1 | [6] an artefact that is not a PDF COMPLETED |
+| R10 | store `EsignSigned` before the sha check | 164 / 3 | [6] artefact_sha_differs stored an EsignSigned; [5] complete and replay (a second stored artefact) |
+| R11 | the artefact GET on R1's provider (no second egress check) | 166 / 1 | [6 egress] the artefact was fetched after the host left the channel |
+
+### Verification (round 2)
+
+REGRESSION_PLACEHOLDER
+
+### Follow-ups added in round 2
+
+- `CommodityBrokerHttp` reads like the old `EsignProviderHttp` (§7); not this lane's file.
+- Nothing waits for an approval: no step of this round needed one.
