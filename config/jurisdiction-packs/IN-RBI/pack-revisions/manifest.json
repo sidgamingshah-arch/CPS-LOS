@@ -1,0 +1,14 @@
+{
+  "contract": "helix.overlay/1",
+  "name": "in-rbi-pack-revisions",
+  "description": "The sourced changes of the IN-RBI pack review (config/jurisdiction-packs/IN-RBI/pack-review.json), each a pack-patch over the line's latest version. Applied by a maker, each step drafts an UNSIGNED, INACTIVE version; the seeded v1 stays in force until the bank's policy signer and a different model-risk signer sign the draft. No step signs anything. Content; never applied by a seeder.",
+  "illustrative": true,
+  "steps": [
+    {"id": "exposure-limits-lef", "kind": "pack-patch", "jurisdiction": "IN-RBI", "type": "EXPOSURE_LIMITS",
+     "ops": [{"op": "set-key", "path": "/single_name_pct_capital", "value": 0.2}],
+     "rationale": "pack-review.json EL-01: the Large Exposures Framework (RBI/2018-19/196, paragraph 5.1) states 20 percent of the eligible capital base for a single counterparty, as a ceiling; correct only when capital_base holds the eligible capital base (pack-review.json EL-05 / CL-01)"},
+    {"id": "concentration-limits-lef", "kind": "pack-patch", "jurisdiction": "IN-RBI", "type": "CONCENTRATION_LIMITS",
+     "ops": [{"op": "set-key", "path": "/dimensions/SINGLE_NAME/limitPct", "value": 0.2}],
+     "rationale": "pack-review.json CL-06 (the twin of EL-01): the Large Exposures Framework (RBI/2018-19/196, paragraph 5.1) states 20 percent of the eligible capital base for a single counterparty, as a ceiling; correct only when capital_base holds the eligible capital base (pack-review.json EL-05 / CL-01)"}
+  ]
+}

@@ -1,0 +1,237 @@
+{
+  "contract": "helix.overlay/1",
+  "name": "in-rbi-identity-domains",
+  "description": "IN-RBI identity data domains as configuration: PAN verification (PAN_VERIFY) and the Central KYC Records Registry search (CKYC), each scoped to IN-RBI, with one contract-stub provider that is not approved and not connected, and a routing record naming it. Applied, nothing can be called until the bank enters its licensed provider, a second person approves it and its host is on the DATA egress channel. Content; never applied by a seeder.",
+  "illustrative": true,
+  "steps": [
+    {
+      "id": "pan-domain",
+      "kind": "master",
+      "type": "EXTERNAL_DATA_DOMAIN",
+      "recordKey": "PAN_VERIFY",
+      "payload": {
+        "label": "PAN verification (India)",
+        "sourceSystem": "IDENTITY_REGISTRY",
+        "owner": "COUNTERPARTY",
+        "landingConnector": "FACTS",
+        "identifiers": [
+          "pan",
+          "panNumber"
+        ],
+        "identifierTypes": [
+          {
+            "key": "panNumber",
+            "label": "Permanent Account Number (PAN)",
+            "pattern": "^[A-Z]{5}[0-9]{4}[A-Z]$",
+            "source": "REQUEST"
+          }
+        ],
+        "evidence": {
+          "store": "DMS",
+          "retain": "EXACT_BYTES",
+          "scan": true
+        },
+        "freshness": {
+          "servedFromRecord": true
+        },
+        "facts": [
+          {
+            "key": "matchResult",
+            "path": "verification.result",
+            "type": "TEXT",
+            "required": true,
+            "label": "PAN match"
+          },
+          {
+            "key": "panStatus",
+            "path": "verification.panStatus",
+            "type": "TEXT",
+            "required": false,
+            "label": "PAN status"
+          }
+        ],
+        "jurisdictions": [
+          "IN-RBI"
+        ],
+        "illustrative": true,
+        "note": "IN-RBI pack (illustrative): a PAN verification check as configuration, with minimal facts (no name, date of birth, address, photo or Aadhaar field). The identifier shape and the fact paths are illustrative; the bank supplies them with its licensed provider's contract (docs/JURISDICTION-PACK-IN-RBI.md)."
+      },
+      "comment": "IN-RBI pack: the PAN verification domain (illustrative)"
+    },
+    {
+      "id": "ckyc-domain",
+      "kind": "master",
+      "type": "EXTERNAL_DATA_DOMAIN",
+      "recordKey": "CKYC",
+      "payload": {
+        "label": "Central KYC Records Registry search (India)",
+        "sourceSystem": "IDENTITY_REGISTRY",
+        "owner": "COUNTERPARTY",
+        "landingConnector": "FACTS",
+        "identifiers": [
+          "pan",
+          "panNumber"
+        ],
+        "identifierTypes": [
+          {
+            "key": "panNumber",
+            "label": "Permanent Account Number (PAN)",
+            "pattern": "^[A-Z]{5}[0-9]{4}[A-Z]$",
+            "source": "REQUEST"
+          }
+        ],
+        "evidence": {
+          "store": "DMS",
+          "retain": "EXACT_BYTES",
+          "scan": true
+        },
+        "freshness": {
+          "servedFromRecord": true
+        },
+        "facts": [
+          {
+            "key": "recordStatus",
+            "path": "record.status",
+            "type": "TEXT",
+            "required": true,
+            "label": "CKYC record status"
+          },
+          {
+            "key": "lastUpdatedOn",
+            "path": "record.lastUpdatedOn",
+            "type": "DATE",
+            "required": false,
+            "label": "CKYC record last updated"
+          }
+        ],
+        "jurisdictions": [
+          "IN-RBI"
+        ],
+        "illustrative": true,
+        "note": "IN-RBI pack (illustrative): a Central KYC Records Registry search as configuration, with minimal facts (no name, date of birth, address, photo or Aadhaar field). The identifier shape and the fact paths are illustrative; the bank supplies them with its licensed provider's contract (docs/JURISDICTION-PACK-IN-RBI.md)."
+      },
+      "comment": "IN-RBI pack: the CKYC search domain (illustrative)"
+    },
+    {
+      "id": "approve-domains",
+      "kind": "master-approve",
+      "steps": [
+        "pan-domain",
+        "ckyc-domain"
+      ],
+      "comment": "IN-RBI pack: identity domains checked"
+    },
+    {
+      "id": "pan-provider",
+      "kind": "master",
+      "type": "EXTERNAL_DATA_PROVIDER",
+      "recordKey": "STUB_PAN_VERIFY",
+      "after": [
+        "approve-domains"
+      ],
+      "payload": {
+        "providerName": "Contract stub — PAN_VERIFY (not a licensed provider)",
+        "domain": "PAN_VERIFY",
+        "baseUrl": "",
+        "host": "",
+        "path": "/v1/pan_verify",
+        "licenceReference": "",
+        "coverage": "",
+        "quota": {
+          "calls": 100,
+          "period": "MONTH"
+        },
+        "unitCost": 0.0,
+        "currency": "INR",
+        "refreshDays": 30,
+        "approved": false,
+        "timeoutMs": 5000,
+        "contractVersion": "1",
+        "illustrative": true,
+        "note": "IN-RBI pack placeholder (U2d). Not connected and not approved: enter the bank's licensed provider and have a second person approve it."
+      },
+      "comment": "IN-RBI pack: PAN_VERIFY contract stub (not approved, not connected)"
+    },
+    {
+      "id": "ckyc-provider",
+      "kind": "master",
+      "type": "EXTERNAL_DATA_PROVIDER",
+      "recordKey": "STUB_CKYC",
+      "after": [
+        "approve-domains"
+      ],
+      "payload": {
+        "providerName": "Contract stub — CKYC (not a licensed provider)",
+        "domain": "CKYC",
+        "baseUrl": "",
+        "host": "",
+        "path": "/v1/ckyc",
+        "licenceReference": "",
+        "coverage": "",
+        "quota": {
+          "calls": 100,
+          "period": "MONTH"
+        },
+        "unitCost": 0.0,
+        "currency": "INR",
+        "refreshDays": 30,
+        "approved": false,
+        "timeoutMs": 5000,
+        "contractVersion": "1",
+        "illustrative": true,
+        "note": "IN-RBI pack placeholder (U2d). Not connected and not approved: enter the bank's licensed provider and have a second person approve it."
+      },
+      "comment": "IN-RBI pack: CKYC contract stub (not approved, not connected)"
+    },
+    {
+      "id": "approve-providers",
+      "kind": "master-approve",
+      "steps": [
+        "pan-provider",
+        "ckyc-provider"
+      ],
+      "comment": "IN-RBI pack: contract stubs checked"
+    },
+    {
+      "id": "pan-routing",
+      "kind": "master",
+      "type": "EXTERNAL_DATA_ROUTING",
+      "recordKey": "PAN_VERIFY",
+      "after": [
+        "approve-providers"
+      ],
+      "payload": {
+        "order": [
+          "STUB_PAN_VERIFY"
+        ],
+        "illustrative": true
+      },
+      "comment": "IN-RBI pack: PAN_VERIFY routing names the stub"
+    },
+    {
+      "id": "ckyc-routing",
+      "kind": "master",
+      "type": "EXTERNAL_DATA_ROUTING",
+      "recordKey": "CKYC",
+      "after": [
+        "approve-providers"
+      ],
+      "payload": {
+        "order": [
+          "STUB_CKYC"
+        ],
+        "illustrative": true
+      },
+      "comment": "IN-RBI pack: CKYC routing names the stub"
+    },
+    {
+      "id": "approve-routing",
+      "kind": "master-approve",
+      "steps": [
+        "pan-routing",
+        "ckyc-routing"
+      ],
+      "comment": "IN-RBI pack: routing checked"
+    }
+  ]
+}
