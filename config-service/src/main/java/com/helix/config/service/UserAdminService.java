@@ -1009,26 +1009,35 @@ public class UserAdminService {
     }
 
     /**
-     * Credential custody (round 2): the access administrator who approved a JOINER that was answered an initial
-     * credential held that joiner's password, so the two are one person for this act — neither checks a change the
-     * other proposed, in either direction. The link is permanent: a later password change does not clear it, since the
-     * holder could have made it. Under oidc / ldap no credential is answered, so no link exists.
+     * Credential custody (round 2, widened in round 3): the access administrator who approved a JOINER that was
+     * answered an initial credential held that joiner's password, so the two are one person for this act. Neither
+     * checks a change the other proposed, and neither checks a change ABOUT the other, in either direction. The link is
+     * permanent: a later password change does not clear it, since the holder could have made it. It is not transitive
+     * (a holder of a holder is not linked). Under oidc / ldap no credential is answered, so no link exists.
      */
     private void requireNoCredentialCustody(UserChange c, String checker, String decision) {
         String proposer = c.getProposedBy();
-        if (proposer == null || checker == null) return;
+        String subject = c.getActorKey();
+        if (checker == null) return;
         java.util.Set<String> keys = new java.util.LinkedHashSet<>();
         keys.add(checker.trim().toLowerCase(java.util.Locale.ROOT));
-        keys.add(proposer.trim().toLowerCase(java.util.Locale.ROOT));
+        if (proposer != null) keys.add(proposer.trim().toLowerCase(java.util.Locale.ROOT));
+        if (subject != null) keys.add(subject.trim().toLowerCase(java.util.Locale.ROOT));
         for (UserChange j : changes.findByKindAndStatusAndActorKeyIn(JOINER, APPLIED, keys)) {
-            if (!credentialAnswered(j)) continue;
-            boolean joinerChecksApprover = ActorIdentity.same(j.getDecidedBy(), proposer) && ActorIdentity.same(j.getActorKey(), checker);
-            boolean approverChecksJoiner = ActorIdentity.same(j.getDecidedBy(), checker) && ActorIdentity.same(j.getActorKey(), proposer);
-            if (joinerChecksApprover || approverChecksJoiner) {
-                throw ApiException.forbiddenAutonomy("'" + j.getActorKey() + "' and '" + j.getDecidedBy() + "' are linked by "
-                        + "credential custody: " + j.getDecidedBy() + " approved " + j.getActorKey() + "'s joiner change "
-                        + j.getChangeRef() + " and was answered " + j.getActorKey() + "'s initial credential, so neither may "
-                        + decision + " a change the other proposed (segregation of duties)");
+            if (!credentialAnswered(j) || j.getChangeRef().equals(c.getChangeRef())) continue;
+            String holder = j.getDecidedBy(), joiner = j.getActorKey();
+            String link = "'" + joiner + "' and '" + holder + "' are linked by credential custody: " + holder
+                    + " approved " + joiner + "'s joiner change " + j.getChangeRef() + " and was answered " + joiner
+                    + "'s initial credential, so ";
+            if (proposer != null && ((ActorIdentity.same(holder, proposer) && ActorIdentity.same(joiner, checker))
+                    || (ActorIdentity.same(holder, checker) && ActorIdentity.same(joiner, proposer)))) {
+                throw ApiException.forbiddenAutonomy(link + "neither may " + decision + " a change the other proposed "
+                        + "(segregation of duties)");
+            }
+            if (subject != null && ((ActorIdentity.same(holder, checker) && ActorIdentity.same(joiner, subject))
+                    || (ActorIdentity.same(joiner, checker) && ActorIdentity.same(holder, subject)))) {
+                throw ApiException.forbiddenAutonomy(link + "'" + checker + "' may not " + decision + " change "
+                        + c.getChangeRef() + " about '" + subject + "' (segregation of duties)");
             }
         }
     }

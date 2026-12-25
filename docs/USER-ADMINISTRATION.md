@@ -76,13 +76,15 @@ unambiguous alphabet. It is shown **once**: in the approval answer and in the ap
 (`[data-one-time-credential]`), with Copy and "I have handed it over". It is:
 
 - stored only as a hash, never in clear;
-- **a custody link between two people.** The approver who was answered a joiner's credential could sign in as
-  that joiner until the joiner sets their own password. So the joiner and that approver may never decide a
-  change the other proposed, in either direction and for good, even after the password is changed: 403
-  `credential custody` (segregation of duties). Example: Ravi approves Meera's joiner and hands her the
-  password; neither Ravi nor Meera may ever approve or reject a change the other proposed, a third access
-  administrator does. Other maker-checker gates (Master Data, rule-pack sign-off, other services' SoD) do not
-  read this link (handoff Q3);
+- **a custody link between two people.** The approver who was answered a joiner's credential can sign in as
+  that joiner, and in that first session can set the joiner's password and keep the identity. So the joiner and
+  that approver may never decide a change the other proposed, nor a change about the other, in either direction
+  and for good, even after the password is changed: 403 `credential custody` (segregation of duties). Example:
+  Ravi approves Meera's joiner and hands her the password; neither may ever approve or reject a change the other
+  proposed, nor a change about the other (Ravi cannot approve a move of Meera, Meera cannot approve a move of
+  Ravi); a third access administrator does. Either may still PROPOSE such a change. The link is between those two
+  only: it does not chain (if Meera later approves Arun's joiner, Ravi and Arun are not linked). Other
+  maker-checker gates (Master Data, rule-pack sign-off, other services' SoD) do not read this link (handoff Q3);
 - in no audit event, sign-in event, change view, readiness answer or log line (suite §K checks every one);
 - **for a short first session**: a sign-in on it lasts at most 15 minutes and answers
   `passwordChangeRequired: true`, and the screen then asks for a new password before anything else. This is a
