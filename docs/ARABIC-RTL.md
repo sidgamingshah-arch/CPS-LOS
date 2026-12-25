@@ -156,6 +156,11 @@ clauses is `ar:<clauseKey>`, illustrative.
   cannot set (400 naming the document language: retire it first). Should a renderer meet one anyway, that language's
   documents are English only, with `languageNote` and `DOCUMENT_LANGUAGE_FALLBACK` saying why. A preferred language with
   no `DOCUMENT_LANGUAGE` of its own stays silent English, as before.
+- **Upgrading over a record the face rule would refuse.** Before U3 any right-to-left language could be opted in,
+  whatever its script. Such an ACTIVE `DOCUMENT_LANGUAGE` (for example an rtl language recorded in LATIN) prints English
+  only after the upgrade, and its LANGUAGE cannot be edited while it is active. Retiring it is always accepted (the face
+  check is skipped only for the retirement of an ACTIVE record); then correct or retire its LANGUAGE. Re-activating it
+  is refused until its LANGUAGE has a bundled face of its direction.
 - **Hindi, shipped inactive.** `LANGUAGE/hi` (ltr, DEVANAGARI), the eleven sanction-letter clauses as `hi:<clauseKey>`
   and `DOCUMENT_LANGUAGE/hi` listing SANCTION_LETTER are all seeded `active: false`; the texts are illustrative
   placeholder wording, not a legal translation, for the bank's translators to replace under maker-checker. Figures are
@@ -164,6 +169,9 @@ clauses is `ar:<clauseKey>`, illustrative.
   generation, only off the legacy (rtl, ARABIC) pair: an Arabic document's JSON is unchanged, and an absent value reads
   rtl / ARABIC. A re-render (clause surgery) keeps the direction it was generated under; the print page embeds the
   pinned script's face (IBM Plex Sans Devanagari 400 / 700 for Hindi) as `data:` under the same nonce CSP.
+- **On screen.** Elements marked `lang="hi"` (the DocGen clause titles and editor, and Hindi's own name in the account
+  menu) use the bundled Devanagari face after DM Sans; the DocGen preview frame carries a copy of it for a Hindi
+  document (and of the Arabic face for an Arabic one).
 - **Isolation kept.** Figures sit in `<bdi dir="ltr">` and values in `<bdi>` in every second column, left to right too.
 - **Charges stay English.** There is no `hi:charges_schedule` (refused, as for Arabic): a template naming
   `charges_schedule` is English only with the fallback stated.
