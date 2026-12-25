@@ -51,6 +51,7 @@ OP = "/decision/api/opportunities"
 MASTER = "/config/api/masters/OPPORTUNITY_SCORING"
 OXD = "/origination/api/external-data/counterparties"
 RM = f"rm.gst{SUF}"
+HEAD2 = f"rmhead.gst{SUF}"
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 B36 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 REAL_SAMPLE = XS.sample
@@ -88,9 +89,9 @@ def make_cp(tag, gst, profile=None):
     return cp
 
 
-def party(g, name, rel, value):
-    return {"gstin": g, "legalName": name, "relation": rel, "taxableValue": value, "currency": "INR",
-            "periodFrom": "2025-04", "periodTo": "2026-03"}
+def party(g, name, rel, value, currency="INR", period=("2025-04", "2026-03")):
+    return {"gstin": g, "legalName": name, "relation": rel, "taxableValue": value, "currency": currency,
+            "periodFrom": period[0], "periodTo": period[1]}
 
 
 def submit_policy(payload, approve=True, maker="config.admin"):
@@ -127,12 +128,14 @@ def names(view, ref=None):
     return {(c["leadName"], c["relation"]) for c in view.get("candidates") or [] if ref is None or c["sourceCounterpartyRef"] == ref}
 
 
-def not_read(view, ref):
-    return next((n for n in view.get("sourcesNotRead") or [] if n.get("sourceCounterpartyRef") == ref), None)
+def not_read(view, ref, source="GSTN"):
+    return next((n for n in view.get("sourcesNotRead") or [] if n.get("sourceCounterpartyRef") == ref
+                 and n.get("source") == source), None)
 
 
 def body(_provider):
     K.seed_actor(RM, "GST value-chain RM (U3 suite)", ["RM"])
+    K.seed_actor(HEAD2, "GST value-chain second RM head (U3 suite)", ["RM_HEAD"])
     K.invalidate_rbac()
     _, rec = call("GET", f"{MASTER}/DEFAULT")
     POLICY["payload"] = copy.deepcopy((rec or {}).get("payload"))
@@ -173,9 +176,21 @@ def body(_provider):
     cp_x = make_cp("GstBroken", g_x)
     g_plain = gstin(6)
     cp_plain = make_cp("GstPlain", g_plain)   # a GSTN answer with no trading parties
-    bad_cases = [("an unknown relation", {"relation": "DISTRIBUTOR"}), ("a value with no currency", {"currency": None}),
-                 ("periodFrom after periodTo", {"periodFrom": "2026-05", "periodTo": "2026-03"}),
-                 ("a negative value", {"taxableValue": -5})]
+    g_u = gstin(8)
+    cp_u = make_cp("GstEdge", g_u)            # the share edges: per currency, at the floor, a minor unit under, two rows
+    u_big, u_at, u_under, u_usd = (f"Edge Customer Big {SUF}", f"Edge Customer AtFloor {SUF}",
+                                   f"Edge Customer Under {SUF}", f"Edge Customer Dollar {SUF}")
+    u_two, u_sup = f"Edge Supplier TwoRows {SUF}", f"Edge Supplier Big {SUF}"
+    spoke = f"Programme Spoke {SUF}"          # a spoke of a supply-chain programme anchored on A
+    bad_cases = [("an unknown relation", {"relation": "DISTRIBUTOR"}, "relation must be CUSTOMER or SUPPLIER"),
+                 ("a value with no currency", {"currency": None}, "currency is required"),
+                 ("periodFrom after periodTo", {"periodFrom": "2026-05", "periodTo": "2026-03"}, "periodFrom is after periodTo"),
+                 ("a negative value", {"taxableValue": -5}, "taxableValue"),
+                 ("a GSTIN of 14 characters", {"gstin": gstin(50)[:14]}, "not a valid GSTIN"),
+                 ("a GSTIN with a character outside its alphabet", {"gstin": gstin(51)[:13] + "#" + gstin(51)[14]},
+                  "not a valid GSTIN"),
+                 ("a blank legal name", {"legalName": "  "}, "legalName"),
+                 ("no taxable value", {"taxableValue": None}, "taxableValue is required")]
     bad_cps = []
     parties = {
         g_a: [party(g_c1, c1, "CUSTOMER", 600_000_000), party(g_c2, c2, "CUSTOMER", 300_000_000),
@@ -183,10 +198,16 @@ def body(_provider):
               party(g_s2, s2, "SUPPLIER", 400_000_000), party(gstin(18), cp_m["legalName"], "SUPPLIER", 200_000_000)],
         g_m: [party(gstin(16), f"Mismatch Customer {SUF}", "CUSTOMER", 900_000_000)],
         g_x: [party(broken(gstin(17)), f"Broken Customer {SUF}", "CUSTOMER", 900_000_000)],
+        g_u: [party(gstin(60), u_big, "CUSTOMER", 600_000_000.01), party(gstin(61), u_at, "CUSTOMER", 200_000_000.00),
+              party(gstin(62), u_under, "CUSTOMER", 199_999_999.99),
+              party(gstin(63), u_usd, "CUSTOMER", 50_000_000, currency="USD"),
+              party(gstin(64), u_two, "SUPPLIER", 100_000_000, period=("2025-04", "2025-09")),
+              party(gstin(64), u_two, "SUPPLIER", 100_000_000, period=("2025-10", "2026-03")),
+              party(gstin(65), u_sup, "SUPPLIER", 600_000_000)],
     }
-    for i, (what, change) in enumerate(bad_cases):
+    for i, (what, change, why) in enumerate(bad_cases):
         g = gstin(30 + i)
-        bad_cps.append((what, make_cp(f"GstBad{i}", g)))
+        bad_cps.append((what, make_cp(f"GstBad{i}", g), why))
         e = party(gstin(40 + i), f"Bad Party {i} {SUF}", "CUSTOMER", 900_000_000)
         e.update(change)
         parties[g] = [{k: v for k, v in e.items() if v is not None}]
@@ -206,9 +227,20 @@ def body(_provider):
     before = {}
     try:
         must(*govern_provider(code, stub.port, prefix), "register the GSTN test provider")
-        for cp in (cp_a, cp_b, cp_m, cp_n, cp_x, cp_r):
+        deal = K.make_deal(cp_a, rm=RM)
+        prog = must(*call("POST", "/origination/api/scf/programs", {"anchorRef": cp_a["reference"],
+                                                                    "anchorName": cp_a["legalName"], "programType": "VENDOR",
+                                                                    "programLimit": 200_000_000, "perSpokeCap": 80_000_000,
+                                                                    "currency": "INR"}, actor=RM), "scf programme")
+        scf_ref = (prog.get("program") or prog).get("scfRef")
+        must(*call("POST", f"/origination/api/scf/programs/{scf_ref}/spokes",
+                   {"spokeRef": f"SPK-G{SUF[-6:]}", "spokeName": spoke, "requestedAmount": 50_000_000}, actor=RM), "spoke")
+        all_cps = (cp_a, cp_b, cp_m, cp_n, cp_x, cp_r, cp_plain, cp_u) + tuple(c for _w, c, _y in bad_cps)
+        for cp in all_cps:
             before[cp["id"]] = cp_state(cp["id"])
-        for cp in (cp_a, cp_m, cp_plain):
+        figs_before = K.figures_of_record(deal)
+        count_before = cp_count()
+        for cp in (cp_a, cp_m, cp_plain, cp_u):
             st, b = call("POST", f"{OXD}/{q(cp['reference'])}/GSTN/fetch", {"providerCode": code}, actor="analyst.user")
             check(f"{cp['legalName']}: the GSTN answer LANDS in origination", st == 200 and b.get("outcome") == "LANDED",
                   f"{st} {canon(b)[:300]}")
@@ -244,12 +276,17 @@ def body(_provider):
               [(r["period"], r["filedOn"], r["dueOn"], r["taxableTurnover"]) for r in sent]
               == [(r.get("period"), str(r.get("filedOn")), str(r.get("dueOn")), r.get("taxableTurnover"))
                   for r in data_p.get("returns") or []], "")
-        for what, cpx in [("a party GSTIN failing its check digit", cp_x)] + bad_cps:
+        for what, cpx, why in [("a party GSTIN failing its check digit", cp_x, "not a valid GSTIN")] + bad_cps:
             st, b = call("POST", f"{OXD}/{q(cpx['reference'])}/GSTN/fetch", {"providerCode": code}, actor="analyst.user")
             gx = gstn_domain(cpx)
             check(f"{what}: the answer is unusable and nothing lands",
                   (b or {}).get("outcome") != "LANDED" and gx.get("state") == "NOT_STATED",
                   f"{st} {canon(b)[:300]} / {canon(gx)[:200]}")
+            _, calls = call("GET", f"/counterparty/api/external-data/calls?counterpartyRef={q(cpx['reference'])}")
+            last = max(calls, key=lambda c: c.get("id") or 0) if isinstance(calls, list) and calls else {}
+            check(f"...the hub's call log records INVALID_RESPONSE naming the field ({why})",
+                  last.get("outcome") == "INVALID_RESPONSE" and last.get("recordId") is None
+                  and why in (last.get("message") or ""), canon({k: last.get(k) for k in ("outcome", "message")}))
         landed_a = canon(rec_a)
 
         print("\n-- C0. leads OFF as shipped --")
@@ -278,12 +315,29 @@ def body(_provider):
              "sources incl GSTN")
         v1 = leads()
         na = names(v1, cp_a["reference"])
-        check("the parties at or above 20 % are candidates (60 %, 30 %, 50 %); 10 % is not",
+        check("the parties at or above 20 % are candidates (60 %, 30 %, 40 %); 10 % is not",
               {(c1, "CUSTOMER"), (c2, "CUSTOMER"), (s2, "SUPPLIER")} <= na and (c3, "CUSTOMER") not in na, canon(sorted(na)))
         check("...a party already a counterparty by GSTIN (listed under another name) is not a candidate",
               (b_alias, "SUPPLIER") not in na and (cp_b["legalName"], "SUPPLIER") not in na, "")
         check("...nor one already a counterparty by name (20 % share, at the floor)", (cp_m["legalName"], "SUPPLIER") not in na, "")
         check("...the profile's name stays a candidate", (prof_supplier, "SUPPLIER") in na, "")
+        nu = names(v1, cp_u["reference"])
+        check("a party at exactly 20 % of its relation's listed value is a candidate; one a minor unit under is not",
+              (u_at, "CUSTOMER") in nu and (u_under, "CUSTOMER") not in nu, canon(sorted(nu)))
+        check("...the share is per currency: a USD customer is 100 % of the USD customers (never added to the INR total)",
+              (u_usd, "CUSTOMER") in nu and (u_big, "CUSTOMER") in nu, canon(sorted(nu)))
+        evu = {c["leadName"]: c.get("evidence") or "" for c in v1["candidates"] if c["sourceCounterpartyRef"] == cp_u["reference"]}
+        check("...its evidence states the share in the party's own currency",
+              "100% of listed customer taxable value in USD 2025-04–2026-03" in evu.get(u_usd, ""), evu.get(u_usd))
+        check("...the at-the-floor party's evidence states 20 %", "20% of listed customer taxable value in INR" in evu.get(u_at, ""),
+              evu.get(u_at))
+        check("a party listed in two period rows is one party: 200 of 800 (25 %) over both periods, though each row is 12.5 %",
+              (u_two, "SUPPLIER") in nu and "25% of listed supplier taxable value in INR 2025-04–2026-03" in evu.get(u_two, "")
+              and sum(1 for c in v1["candidates"] if c["leadName"] == u_two) == 1, evu.get(u_two))
+        pl = not_read(v1, cp_plain["reference"])
+        check("a GSTN record listing no trading parties: NOT_STATED 'lists no trading parties', no candidate",
+              (pl or {}).get("state") == "NOT_STATED" and "lists no trading parties" in (pl.get("reason") or "")
+              and not pl.get("unreadable") and not names(v1, cp_plain["reference"]), canon(pl))
         ev = next((c for c in v1["candidates"] if c["leadName"] == c1), {}).get("evidence") or ""
         check("...evidence names the record id, the provider, the share and the period",
               str(rec_a.get("id")) in ev and code in ev and "60%" in ev and "2025-04" in ev and "2026-03" in ev, ev)
@@ -303,10 +357,21 @@ def body(_provider):
               len(ev_rows) == 1 and (ev_rows[0].get("detail") or {}).get("evidence") == l1.get("evidence")
               and ev_rows[0].get("actorType") == "HUMAN", canon(ev_rows)[:300])
         st, b = call("POST", f"{OP}/leads/{(l1 or {}).get('id')}/decision", {"approve": True}, actor=RM)
-        check("...its proposer cannot approve it (403)", st == 403, f"{st} {b}")
+        check("...an RM (who holds no approver role) cannot approve it (403)", st == 403, f"{st} {b}")
         st, ap = call("POST", f"{OP}/leads/{(l1 or {}).get('id')}/decision", {"approve": True, "note": "fine"}, actor="rm.head")
         check("...an RM head approves it; contacted stays false", st == 200 and ap.get("status") == "APPROVED"
               and ap.get("contacted") is False, f"{st} {ap}")
+        st, lh = call("POST", f"{OP}/leads", {"sourceCounterpartyRef": cp_a["reference"], "leadName": s2,
+                                              "relation": "SUPPLIER", "note": "proposed by the head"}, actor="rm.head")
+        check("an RM head proposes a GSTN candidate of the book they oversee (PROPOSED)",
+              st == 200 and (lh or {}).get("status") == "PROPOSED", f"{st} {lh}")
+        st, b = call("POST", f"{OP}/leads/{(lh or {}).get('id')}/decision", {"approve": True}, actor="rm.head")
+        check("...that head, an approver, cannot approve their own proposal: 403 naming the proposer",
+              st == 403 and "proposer" in K.msg(b), f"{st} {b}")
+        st, ah = call("POST", f"{OP}/leads/{(lh or {}).get('id')}/decision", {"approve": True, "note": "second head"},
+                      actor=HEAD2)
+        check("...a second RM head approves it", st == 200 and (ah or {}).get("status") == "APPROVED"
+              and ah.get("decidedBy") in (HEAD2, None), f"{st} {ah}")
         st, b = call("POST", f"{OP}/leads", {"sourceCounterpartyRef": cp_a["reference"], "leadName": c3,
                                              "relation": "CUSTOMER"}, actor=RM)
         check("a party under the share floor is 409, naming the sources", st == 409 and "GSTN" in K.msg(b), f"{st} {b}")
@@ -335,11 +400,17 @@ def body(_provider):
               st == 409 and "LEAD_NOT_IN_VALUE_CHAIN" in K.msg(b) and "(GSTN)" in K.msg(b), f"{st} {b}")
 
         print("\n-- G. origination unreadable (private decision-service) --")
-        private_case(cp_a, c2)
+        check("fixture: the programme's spoke is a candidate of A while the programme reads (the source is live)",
+              (spoke, "SUPPLIER") in names(v1, cp_a["reference"]), canon(sorted(names(v1, cp_a["reference"]))))
+        private_case(cp_a, c2, spoke, scf_ref)
 
         print("\n-- H. nothing of record moved --")
-        for cp in (cp_a, cp_b, cp_m, cp_n, cp_x, cp_r):
-            check(f"{cp['legalName']}: the counterparty record is byte-identical", cp_state(cp["id"]) == before[cp["id"]], "")
+        for cp in all_cps:
+            check(f"{cp['legalName']}: the counterparty record is byte-identical, every field", cp_state(cp["id"]) == before[cp["id"]], "")
+        check("no counterparty was created by any read, proposal or approval (the book's count is unchanged)",
+              cp_count() == count_before, f"{cp_count()} vs {count_before}")
+        check(f"the deal {deal} of the GSTN counterparty: rating, pricing, capital, decisions, covenants, proposals, limits "
+              "and status byte-identical", K.figures_of_record(deal) == figs_before, "")
         check("the landed GSTN record is byte-identical after every read", canon(gstn_record(cp_a)) == landed_a, "")
     finally:
         XS.sample = REAL_SAMPLE
@@ -347,7 +418,10 @@ def body(_provider):
             st, b = submit_policy(POLICY["payload"])
             check("the policy is restored", st == 200, f"{st} {b}")
         try:
-            govern_provider(code, stub.port, prefix, approved=False)
+            st, b = govern_provider(code, stub.port, prefix, approved=False)
+            _, pr = call("GET", f"/config/api/masters/EXTERNAL_DATA_PROVIDER/{q(code)}")
+            check("the test provider is retired (its ACTIVE record states approved false)",
+                  st == 200 and ((pr or {}).get("payload") or {}).get("approved") is False, f"{st} {canon(pr)[:200]}")
         except BaseException as e:  # noqa: BLE001
             check("the test provider was retired", False, str(e))
         stub.stop()
@@ -389,9 +463,15 @@ def govern_provider(code, port, prefix, approved=True):
 
 
 def cp_state(cp_id):
+    """The whole counterparty record and its profile, as canonical JSON."""
     _, c = call("GET", f"/counterparty/api/counterparties/{cp_id}")
-    c = c if isinstance(c, dict) else {}
-    return canon({k: c.get(k) for k in ("legalName", "gstin", "rmId", "lifecycleStatus", "kycStatus", "sector")})
+    _, prof = call("GET", f"/counterparty/api/counterparties/{cp_id}/profile")
+    return canon({"counterparty": c, "profile": prof})
+
+
+def cp_count():
+    _, cps = call("GET", "/counterparty/api/counterparties")
+    return len(cps) if isinstance(cps, list) else None
 
 
 def fault_proxy(upstream, mode):
@@ -402,7 +482,9 @@ def fault_proxy(upstream, mode):
 
         def _do(self):
             hit = self.path.startswith("/api/external-data/counterparties/")
-            if hit and mode["m"] == "down":
+            scf_list = self.path.split("?")[0] == "/api/scf/programs"
+            scf_view = self.path.startswith("/api/scf/programs/")
+            if (hit and mode["m"] == "down") or (scf_list and mode["m"] == "scfdown") or (scf_view and mode["m"] == "scfviewdown"):
                 out = json.dumps({"status": 503, "message": FAULT}).encode()
                 self.send_response(503)
                 self.send_header("Content-Type", "application/json")
@@ -452,7 +534,7 @@ def private_call(port, method, path, body=None, actor=RM):
         return e.code, {"raw": e.read().decode()[:400]}
 
 
-def private_case(cp_a, gst_only_name):
+def private_case(cp_a, gst_only_name, spoke, scf_ref):
     jar = os.path.join(ROOT, "decision-service", "target", "decision-service.jar")
     if K.GW != "http://localhost:8080" or not os.path.exists(jar):
         print("  NOTE  the origination-outage case boots a private decision-service beside the shared stack; skipped here")
@@ -497,6 +579,37 @@ def private_case(cp_a, gst_only_name):
                                                                         "leadName": gst_only_name, "relation": "CUSTOMER"})
         check("a GSTN-only name is 502 VALUE_CHAIN_SOURCE_UNAVAILABLE, never a silent 409",
               st == 502 and "VALUE_CHAIN_SOURCE_UNAVAILABLE" in canon(b), f"{st} {canon(b)[:300]}")
+
+        must(*submit_policy(policy_with(sources=["BORROWER_PROFILE", "SCF_PROGRAMME"])), "sources profile + programmes")
+        mode["m"] = "scfdown"
+        st, v = private_call(port, "GET", "/api/opportunities/leads")
+        sr = not_read(v or {}, cp_a["reference"], "SCF_PROGRAMME")
+        check("the supply-chain programmes unreadable (sources stated): an SCF_PROGRAMME row, NOT_STATED, unreadable, "
+              "with the upstream's reason; the view still 200",
+              st == 200 and (sr or {}).get("state") == "NOT_STATED" and sr.get("unreadable") is True
+              and FAULT in (sr.get("reason") or "") and (spoke, "SUPPLIER") not in names(v or {}), canon(sr))
+        st, b = private_call(port, "POST", "/api/opportunities/leads", {"sourceCounterpartyRef": cp_a["reference"],
+                                                                        "leadName": spoke, "relation": "SUPPLIER"})
+        check("...the programme's spoke is 502 VALUE_CHAIN_SOURCE_UNAVAILABLE, never a silent 409",
+              st == 502 and "VALUE_CHAIN_SOURCE_UNAVAILABLE" in canon(b), f"{st} {canon(b)[:300]}")
+        mode["m"] = "scfviewdown"
+        st, v = private_call(port, "GET", "/api/opportunities/leads")
+        sv = not_read(v or {}, cp_a["reference"], "SCF_PROGRAMME")
+        check("a programme whose own read fails: ONE SCF_PROGRAMME row naming it, unreadable",
+              st == 200 and (sv or {}).get("unreadable") is True and scf_ref in (sv.get("reason") or "")
+              and sum(1 for n in v.get("sourcesNotRead") or [] if n.get("source") == "SCF_PROGRAMME"
+                      and n.get("sourceCounterpartyRef") == cp_a["reference"]) == 1, canon(sv))
+        must(*submit_policy(policy_with()), "leads on, no sources")
+        mode["m"] = "scfdown"
+        st, v = private_call(port, "GET", "/api/opportunities/leads")
+        check("no sources stated (as before U3), programmes unreadable: the view carries no sourcesNotRead key",
+              st == 200 and "sourcesNotRead" not in (v or {}) and "sources" not in (v or {}), canon(list((v or {}).keys())))
+        st, b = private_call(port, "POST", "/api/opportunities/leads", {"sourceCounterpartyRef": cp_a["reference"],
+                                                                        "leadName": spoke, "relation": "SUPPLIER"})
+        check("...and the spoke is the pre-U3 409 LEAD_NOT_IN_VALUE_CHAIN (byte-identical when sources is absent)",
+              st == 409 and "LEAD_NOT_IN_VALUE_CHAIN" in canon(b)
+              and "borrower profile or a supply-chain programme" in canon(b), f"{st} {canon(b)[:300]}")
+        mode["m"] = "pass"
     finally:
         proc.send_signal(signal.SIGTERM)
         try:
