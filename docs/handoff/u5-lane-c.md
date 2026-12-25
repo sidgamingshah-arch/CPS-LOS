@@ -17,7 +17,7 @@ No Java, helix-common or frontend file changed. No migration, no seeder, no `run
 | Item | Where | Summary |
 |---|---|---|
 | 1. The responder | `scripts/perf_llm_responder.py` (new) | A deterministic OpenAI-compatible `/v1/chat/completions` stand-in, never a model. It holds each call for `ttftMs + completion tokens × 1000 / tokensPerSecond` inside a fixed number of FIFO slots, then answers labelled filler: a lead sentence saying it is a load-suite answer, then words from a closed list with no digit, URL, `ABSTAIN(` or directive word (the selftest scans every capability × every length up to 1024 words). It binds 127.0.0.1 only, on an OS-assigned port; a reserved port (8080–8093, 8101–8110, 5173) or a non-loopback bind is refused. It refuses streaming, tools in the prose profile, a non-object body and no user message (400, one plain sentence each). `/stats` reports calls, held-time percentiles, prompt characters, a token estimate (characters / 4, labelled so) and refusals; `/stats/reset` clears them. Profile `autoscoring` answers tools requests with the Auto-scoring fixture's own scripted answers, through the one wrapper in `modules/autoscoring/tests/helpers.py`. Python stdlib only, 3.8 floor. |
-| 2. Targets `ai` block + validator | `config/perf/targets.json` (one new top-level `ai` key; every existing key byte-identical), `scripts/perf_load_suite.py` `_validate_ai` | `responder` (ttft 300 ms, 40 tok/s, completion tokens per capability, 8 slots, label `perf-responder`), `llmTimeoutMs` 20000, classes `AI_DRAFT` (overhead bound 3000 ms) and `AI_COPILOT` (5000 ms), load nominal 2 / peak 6, `services ["copilot"]`, four endpoints (rag, commentary, translate, copilot) with their own drafted flag. Each refusal names its key: unknown keys, peak above the responder's slots, a modelled call not at least 1000 ms under `llmTimeoutMs`, an AI class named like a classic one, more than 1024 completion tokens, a label equal to a reserved word, and so on (22 refusal cases in the selftest). A targets file with no `ai` key validates exactly as before. |
+| 2. Targets `ai` block + validator | `config/perf/targets.json` (one new top-level `ai` key; every existing key byte-identical), `scripts/perf_load_suite.py` `_validate_ai` | `responder` (ttft 300 ms, 40 tok/s, completion tokens per capability, 8 slots, label `perf-responder`), `llmTimeoutMs` 20000, classes `AI_DRAFT` (overhead bound 3000 ms) and `AI_COPILOT` (5000 ms), load nominal 2 / peak 6, `services ["copilot"]`, four endpoints (rag, commentary, translate, copilot) with their own drafted flag. Each refusal names its key: unknown keys, peak above the responder's slots, a modelled call not at least 1000 ms under `llmTimeoutMs`, an AI class named like a classic one, more than 1024 completion tokens, and so on (22 refusal cases in the selftest). A targets file with no `ai` key validates exactly as before. |
 | 3. The `--ai` lane and its gates | `scripts/perf_load_suite.py` `run`, `ai_gates`, `classify_ai_answer`, `compare_ai_figures`, `ledger_summary`, `build_report`, `ai_report_lines` | Opt-in. With `--ai` the private stack also boots copilot, points `HELIX_LLM_*` at the in-process responder, pre-flights every AI endpoint (each must answer 200 model-drafted, else NOT RUN, exit 2) and runs the AI virtual users inside each level beside the classic ones, on their own deals. Gates: `AI_LATENCY` per class × percentile × level (overhead = latency − modelled call); `AI_MODEL_DRAFTED` (a fallback is never a sample); `AI_NO_5XX`; `AI_NO_UNEXPECTED_STATUS`; `AI_LEDGER` per capability (rows in the run window, ANSWERED with `modelCall`, at least the samples, none QUARANTINED / EGRESS_REFUSED / FAILED; the summary copies no row and never `model`, `error` or `subjectRef`); `AI_RESPONDER_HONEST` (the responder served every sample at its modelled time); `AI_FIGURES_UNCHANGED` (strict, status-checked figures of record of the AI deals, byte-identical). AI peak over nominal is reported, not gated. Without `--ai` the run, the report's keys, its `targets` copy and the gate list are the cut's (selftest). |
 | 4. Selftest | `scripts/perf_load_suite.py` `ai_selftest`, called from `selftest()` | The shipped block valid; the stripped block identical; every refusal; `evaluate()` byte-identical with and without the block and on the six vendored golden cases with the block added; the report shape (the cut's key list, `ai` the only key added); classify / gates / figures / ledger cases; external-mode refusals and NOT_ASSESSED; the model name never in a report; the responder's pure parts; a live mini check (OpenAI shape, held ≥ ttft, one slot serialises a 300 ms call, every refusal 400, a chunked body read, `/stats`, `AI_RESPONDER_HONEST` on live stats, reset); and the `autoscoring` profile live (Call A, Call B, an unknown code, its stats). About 4 s, stack-free; CI's existing `deploy-perf-static` step runs it. |
 | 5. `OpenAICompatibleClient` | `modules/autoscoring/assessment/llm.py` | `AUTOSCORING_LLM=openai-compatible`, OFF as shipped. Subclasses `OpenRouterClient` through four hooks (`_open`, `_wire_model`, `_missing_credentials`, `_no_tool_call_error`). Egress: an EXACT host on `AUTOSCORING_LLM_EGRESS_ALLOWED_HOSTS` (loopback by default), checked at construction and again before every call (`EGRESS_REFUSED: …`, no byte sent); http only to localhost / 127.0.0.1 / ::1, https otherwise, optional CA bundle; no userinfo, query or fragment; no proxy (`ProxyHandler({})`); a redirect is refused, never followed. The server's model NAME is sent only in the request body; the LABEL is `model_id`, every response, every error, repr and the stored rows; a label equal to the name is refused; the name is scrubbed from the error text and the stored raw body. A bearer only when a key is set. Per-call timeout 60 s; retries inherited. |
@@ -167,6 +167,15 @@ The brief's conservative defaults 1–19 apply as written; those that needed a c
   shipped defaults ("off (fixture model, no research search)") and adds a new PASS text only on the adapter; the module's
   `--help` lists the new flag; `cps-run.sh` exports one more variable; the AI-BOM gains one entry (`sbom/` NOT
   regenerated, §9).
+- **D17. A capability off at pre-flight is NOT RUN (exit 2), never enabled** (round 2, u5c-perf-docs-6; a deviation
+  from the brief, which asks that it be enabled untimed and reported). `/config/api/governance/ai` only reads the
+  resolved state; switching a capability on is an `AI_GOVERNANCE` master change (maker ≠ checker), a governance write
+  the measured harness does not make. The private stack's fresh seed drafts all four. The brief's route is Q6.
+- **D18. The shared parser now returns an error where it raised** (round 2, u5c-module-2). The fix is in
+  `OpenRouterClient.complete_json`, so the OpenRouter client also gets a one-parameter error in place of an exception
+  for a malformed reply; its other behaviour, and `test_openrouter.py`, are unchanged.
+- **D19. The banner guard also covers `--openrouter`** (round 2, u5c-module-7): the same "assessment: none"
+  contradiction existed there before this lane, and the one guard fixes both; only the adapter's case is tested.
 
 ## 7. What was cut, and what must follow
 
@@ -194,6 +203,8 @@ The brief's conservative defaults 1–19 apply as written; those that needed a c
   the module's `frontend/` sources, §4).
 - **Q5. The AI bounds.** What should the overhead bounds be, and should the shipped responder profile mirror a model
   class the bank names? Both are configuration in `config/perf/targets.json`.
+- **Q6. A capability found off at pre-flight** (D17). Should the harness enable it, as a governed write by two named
+  persons, and report that it did?
 
 ## 9. Proposed text for the files the integrator edits
 
@@ -207,8 +218,9 @@ After "**The load suite gates degradation** (F7)":
 >   class from `config/perf/targets.json` `ai`, and requires every measured answer to be model-drafted (a fallback is
 >   never a sample); the ledger must agree, and the AI deals' figures of record must be byte-identical (read strictly).
 >   `--model-base-url` measures a real internal server instead: latency is reported only, and the label goes in the
->   report, never the model name. Without `--ai` the run is byte-identical. GPU figures live in `docs/SIZING-AI.md`, Not
->   stated until measured.
+>   report, never the model name. Without `--ai` the classic path, `evaluate()` (golden) and the report's keys, gate list
+>   and `ai`-free `targets` copy are the cut's (selftest). GPU figures live in `docs/SIZING-AI.md`, Not stated until
+>   measured.
 
 After AI CAM's "**Module egress.**" sub-bullet:
 
@@ -216,11 +228,15 @@ After AI CAM's "**Module egress.**" sub-bullet:
 >   (`cps-run.sh`) calls `AUTOSCORING_LLM_BASE_URL`, and only a host on `AUTOSCORING_LLM_EGRESS_ALLOWED_HOSTS` (loopback
 >   by default, an exact match, checked at boot and before every call; no proxy, no redirect, https off loopback). The
 >   label (`AUTOSCORING_LLM_MODEL_LABEL`) is what every artefact and CPS's snapshot carry; the server's model name goes
->   only in the request body and is scrubbed from stored errors and raw bodies. Airgap `MODULE_AUTOSCORING` judges the
->   same rules.
+>   only in the request body and is scrubbed, as a token and by structure, from stored errors and failed raw bodies.
+>   Airgap `MODULE_AUTOSCORING` judges the same rules. It runs through `modules/autoscoring/cps-run.sh` only; the
+>   container image (`docker/Dockerfile.autoscoring`) still accepts fixture / anthropic / none, an owner follow-up
+>   (U5c Q1).
 
 **`sbom/`**: regenerate once after the merge (`python3 scripts/build_sbom.py --skip-maven`): `scripts/ai_bom.py`
-gained the Auto-scoring adapter's label-only entry. This lane committed no regeneration.
+gained the Auto-scoring adapter's label-only entry and (round 2) a `modulePrompts` list hashing the module's prompt
+files. This lane committed no regeneration. For the air-gapped guide's SBOM table, the `sbom/helix-ai-bom.json` row
+(which U5d rewrites) can add: "and the Auto-scoring module's prompt files (`modulePrompts`)".
 
 **DEPLOYMENT-HA-DR.md**, **`requireGlobal`**, **`e2e_base_posture.py`**, the 1800 s timeout set: nothing from this lane
 (no lock, no cache, no master, no seed, no new regression suite).
