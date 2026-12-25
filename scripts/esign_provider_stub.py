@@ -34,6 +34,16 @@ Every digest is base64 of the 32-byte sha256. Modes (POST /__mode {mode}):
     side_swap            complete, the two signers' sides swapped
     redeliver_differs    complete, with a different artefact (after a landing: a differing re-delivery)
     wrong_request_ref    complete, naming another requestRef
+    envelope_ref_differs complete, naming another envelopeRef
+    contract_differs     complete, naming another contract
+    method_differs       complete, signer 1's method changed
+    artefact_over_cap    complete; the artefact is padded past 10 MB (its digest stated truly)
+    artefact_not_pdf     complete; the artefact is not a PDF (its digest stated truly)
+    body_stall           GET status sends its headers (Content-Length 1000) and ten bytes, then stalls 15 s
+    cancel_refused       POST cancel answers 409 {status COMPLETED}
+    cancel_error         POST cancel answers 500 {"error": "internal"}
+    cancel_replay        POST cancel answers 200 with the creation answer (status ACCEPTED)
+  `stub.status_hook` (a callable, or None) runs inside each status GET before it answers.
     GET  /__hits /__counts, POST /__reset, GET /health
 
 Binds 127.0.0.1 on an OS-assigned port (never 8080-8093 or 8101-8110). Import it:
@@ -99,6 +109,7 @@ class Stub:
         self._hits = []
         self._counts = {}
         self.lock = threading.Lock()
+        self.status_hook = None
         stub = self
 
         class H(BaseHTTPRequestHandler):
@@ -158,6 +169,22 @@ class Stub:
                     if env is None:
                         return self._send(404, {"error": "no envelope"})
                     mode = stub.mode
+                    hook = stub.status_hook
+                    if hook is not None:
+                        hook()
+                    if mode == "body_stall":
+                        self.send_response(200)
+                        self.send_header("Content-Type", "application/json")
+                        self.send_header("Content-Length", "1000")
+                        self.end_headers()
+                        try:
+                            self.wfile.write(b'{"contract"')
+                            self.wfile.flush()
+                            time.sleep(15)
+                        except (BrokenPipeError, ConnectionResetError):
+                            pass
+                        self.close_connection = True
+                        return None
                     if mode == "redirect":
                         return self._send(302, raw=b"", headers={"Location": stub.base + "/__redirect_target"})
                     if mode == "delay":
@@ -212,6 +239,15 @@ class Stub:
                     env = stub.envelopes.get(parts[1])
                     if env is None:
                         return self._send(404, {"error": "no envelope"})
+                    mode = stub.mode
+                    if mode == "cancel_refused":
+                        return self._send(409, {"contract": CONTRACT, "requestRef": env["requestRef"],
+                                                "envelopeRef": env["ref"], "status": "COMPLETED"})
+                    if mode == "cancel_error":
+                        return self._send(500, {"error": "internal"})
+                    if mode == "cancel_replay":
+                        return self._send(200, {"contract": CONTRACT, "requestRef": env["requestRef"],
+                                                "envelopeRef": env["ref"], "status": "ACCEPTED"})
                     env["cancelled"] = True
                     return self._send(200, {"contract": CONTRACT, "requestRef": env["requestRef"],
                                             "envelopeRef": env["ref"], "status": "CANCELLED"})
@@ -231,6 +267,10 @@ class Stub:
             return synthetic_pdf(env["ref"], eicar=True)
         if self.mode == "redeliver_differs":
             return synthetic_pdf(env["ref"] + "-again")
+        if self.mode == "artefact_over_cap":
+            return synthetic_pdf(env["ref"]) + b"%" + b"0" * (10 * 1024 * 1024 + 16) + b"\n"
+        if self.mode == "artefact_not_pdf":
+            return b"PK\x03\x04 not a PDF " + env["ref"].encode()
         return synthetic_pdf(env["ref"])
 
     def status_answer(self, env, mode):
@@ -270,6 +310,12 @@ class Stub:
             signers[0]["side"], signers[1]["side"] = signers[1]["side"], signers[0]["side"]
         elif mode == "wrong_request_ref":
             a["requestRef"] = "999"
+        elif mode == "envelope_ref_differs":
+            a["envelopeRef"] = env["ref"] + "-other"
+        elif mode == "contract_differs":
+            a["contract"] = "helix.esign/2"
+        elif mode == "method_differs" and signers:
+            signers[0]["method"] = "CERTIFICATE_TOKEN" if signers[0]["method"] != "CERTIFICATE_TOKEN" else "REMOTE_ONE_TIME_CODE"
         raw = json.dumps(a).encode()
         if mode == "eicar_answer":
             # the raw test string (not JSON-escaped): the scan reads it before any parse

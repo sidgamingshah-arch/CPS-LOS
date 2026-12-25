@@ -49,6 +49,7 @@ BASE = "/decision/api/esign"
 MAKER = "cad.maker"               # CAD_OPS: holds esign-request
 GEN, CONF, THIRD = "cad.officer", "credit.officer", "cro"
 TEMPLATE = "FACILITY_AGREEMENT"
+SVC_DOTTED = "esign.integration"  # declared SERVICE in [3], under an ordinary dotted name
 # items 13 (e-stamp) is not built in this release; 14 (cancel, sweep) and 15 (the withdraw guard) are
 WITHDRAW_GUARD_BUILT = True
 
@@ -151,8 +152,17 @@ def deal():
         "jurisdiction": "IN-RBI", "segment": "MID_CORPORATE", "facilityType": "TERM_LOAN",
         "requestedAmount": 150_000_000, "currency": "INR", "tenorMonths": 48, "purpose": "Looms",
         "collateralType": "PROPERTY", "collateralValue": 200_000_000, "secured": True}, actor="rm.user")
-    APP["ref"] = must(st, app, "application create")["reference"]
-    return APP["ref"]
+    ref = APP["ref"] = must(st, app, "application create")["reference"]
+    # real figures of record, so section 9's snapshot compares figures, not two empty reads
+    must(*g("POST", f"/origination/api/applications/{ref}/spread", {"periods": H.periods()}, actor="analyst.user"),
+         "spread")
+    must(*g("POST", f"/origination/api/applications/{ref}/spread/confirm", actor="credit.officer"), "spread confirm")
+    must(*g("POST", f"/risk/api/risk/{ref}/rate", actor="analyst.user"), "rate")
+    must(*g("POST", f"/risk/api/risk/{ref}/rating/confirm", actor="credit.officer"), "rating confirm")
+    must(*g("POST", f"/risk/api/risk/{ref}/capital", actor="credit.ops"), "capital")
+    st, pr = g("POST", f"/risk/api/risk/{ref}/pricing", actor="rm.user")
+    APP["priced"] = st == 200
+    return ref
 
 
 def document(confirm=True, signers=(("Bank Authorised Officer", "INTERNAL"), ("Borrower Managing Director", "CUSTOMER")),
@@ -274,7 +284,9 @@ def main():
     global STACK, STUB
     STUB = S.Stub()
     STACK = H.Stack(["config", "counterparty", "origination", "risk", "decision", "gateway"], {}, "esign",
-                    per_service_env={"decision": {"HELIX_ESIGN_EGRESS_ALLOWED_HOSTS": "127.0.0.1"}}).start()
+                    per_service_env={"decision": {"HELIX_ESIGN_EGRESS_ALLOWED_HOSTS": "127.0.0.1",
+                                                     # the timer never fires: only run-now refreshes here
+                                                     "HELIX_ESIGN_REFRESH_SWEEP_SECONDS": "86400"}}).start()
     try:
         run()
     finally:
@@ -435,6 +447,14 @@ def run():
     st, b = request(d0["exec"], d0["execDoc"], actor="system.decision-service")
     check("[3] a SERVICE principal is 403 by the person rule (naming the principal's kind), not by a missing role",
           st == 403 and "principal" in msg(b) and "named person" in msg(b), f"{st} {msg(b)[:200]}")
+    # an ordinary dotted name DECLARED SERVICE, holding the CAD role: only the kind rule can refuse it (powerbi.reader
+    # would be refused first by the read-only principal guard, never reaching the e-sign gate)
+    must(*master("ACTOR_ROLE", SVC_DOTTED, {"displayName": "e2e: an integration declared SERVICE",
+                                            "roles": ["CAD_OPS"], "principalKind": "SERVICE"}), "declared SERVICE")
+    g("POST", "/decision/api/governance/rbac/cache/invalidate", actor="config.admin")
+    st, b = request(d0["exec"], d0["execDoc"], actor=SVC_DOTTED)
+    check("[3] a principal DECLARED SERVICE under an ordinary dotted name (holding the role) is 403 by its kind",
+          st == 403 and "resolves as a SERVICE principal" in msg(b) and stub_calls() == calls3, f"{st} {msg(b)[:200]}")
     st, b = request(d0["exec"], d0["execDoc"], actor="rm.user")
     check("[3] a person without esign-request (RM) is 403", st == 403, f"{st} {msg(b)[:200]}")
     st, b = g("POST", "/decision/api/execution/packages", {"subjectRef": APP["ref"],
@@ -503,6 +523,12 @@ def run():
     # ---------------------------------------------------------------- 4
     print("\n== 4. Send ==")
     snap_fig, snap_state = H.figures_of_record(STACK, APP["ref"]), H.state_of_record(STACK, APP["ref"])
+    rating0 = json.loads(snap_fig.get("rating") or "{}")
+    pricing0 = json.loads(snap_fig.get("pricing") or "{}")
+    check("[4] the figures-of-record snapshot is not vacuous: a grade and a PD (and a rate, when pricing answered)",
+          rating0.get("finalGrade") and rating0.get("pd") is not None
+          and (not APP.get("priced") or pricing0.get("recommendedRate") is not None),
+          f"{snap_fig.get('rating')} {snap_fig.get('pricing')} priced={APP.get('priced')}")
     d = d0
     gen_before, exec_before = gen_state(d["gen"]), exec_state(d["exec"])
     html = (gen_doc(d["gen"]) or {}).get("html") or ""
@@ -603,6 +629,8 @@ def run():
           and dms_count("EsignEvidence") == evx + 1, f"{st} {outcomes(r)}")
     for mode, want, label in (("unknown_key", "ANSWER_INVALID", "an unknown key"),
                               ("wrong_request_ref", "ANSWER_INVALID", "another request"),
+                              ("envelope_ref_differs", "ANSWER_INVALID", "another envelope"),
+                              ("contract_differs", "ANSWER_INVALID", "another contract"),
                               ("over_cap", "ANSWER_OVER_CAP", "an answer over the cap"),
                               ("eicar_answer", "ANSWER_QUARANTINED", "a malware test string"),
                               ("redirect", "ANSWER_REDIRECT", "a redirect")):
@@ -627,18 +655,70 @@ def run():
           "ARTEFACT_QUARANTINED, audited once",
           st == 200 and r.get("status") == "ARTEFACT_QUARANTINED" and STUB.counts().get("artefact", 0) == arts
           and len(audit_events(ref_q, "ESIGN_ARTEFACT_QUARANTINED")) == 1, f"{st} {r.get('status')}")
-    for mode, reason, label in (("doc_sha_differs", "ESIGN_DOCUMENT_HASH_MISMATCH", "another document hash"),
-                                ("signer_name_differs", "ESIGN_SIGNER_MISMATCH", "another signer name"),
-                                ("signer_extra", "ESIGN_SIGNER_MISMATCH", "an extra signer"),
-                                ("side_swap", "ESIGN_SIGNER_MISMATCH", "the sides swapped")):
+    for mode, reason, label, why in (("doc_sha_differs", "ESIGN_DOCUMENT_HASH_MISMATCH", "another document hash", None),
+                                     ("signer_name_differs", "ESIGN_SIGNER_MISMATCH", "another signer name", None),
+                                     ("signer_extra", "ESIGN_SIGNER_MISMATCH", "an extra signer", None),
+                                     ("side_swap", "ESIGN_SIGNER_MISMATCH", "the sides swapped", "side differs"),
+                                     ("method_differs", "ESIGN_SIGNER_MISMATCH", "another signing method",
+                                      "method differs")):
         _, ref_, st, r = completes(mode, None, f"6 {mode}")
-        check(f"[6] {label}: FROZEN {reason}, nothing landed", st == 200 and r.get("status") == "FROZEN"
-              and reason in str(r.get("statusReason")) and r.get("signedDocumentId") is None,
+        check(f"[6] {label}: FROZEN {reason}{' (' + why + ')' if why else ''}, nothing landed", st == 200
+              and r.get("status") == "FROZEN" and reason in str(r.get("statusReason"))
+              and (not why or why in str(r.get("statusReason"))) and r.get("signedDocumentId") is None,
               f"{st} {r.get('status')} {str(r.get('statusReason'))[:160]}")
+    sg0 = dms_count("EsignSigned")
     _, ref_, st, r = completes("artefact_sha_differs", None, "6 artefact")
-    check("[6] artefact_sha_differs: the step is recorded, nothing lands",
+    check("[6] artefact_sha_differs: the step is recorded, nothing lands (no EsignSigned stored)",
           st == 200 and r.get("status") == "ACCEPTED" and "ARTEFACT_HASH_MISMATCH" in outcomes(r)
-          and r.get("signedDocumentId") is None, f"{st} {outcomes(r)}")
+          and r.get("signedDocumentId") is None and dms_count("EsignSigned") == sg0, f"{st} {outcomes(r)}")
+    for mode, label in (("artefact_over_cap", "an artefact over maxArtefactBytes"),
+                        ("artefact_not_pdf", "an artefact that is not a PDF")):
+        sg0 = dms_count("EsignSigned")
+        _, ref_, st, r = completes(mode, None, f"6 {mode}")
+        check(f"[6] {label}: ARTEFACT_UNUSABLE, still ACCEPTED, no EsignSigned stored",
+              st == 200 and r.get("status") == "ACCEPTED" and "ARTEFACT_UNUSABLE" in outcomes(r)
+              and r.get("signedDocumentId") is None and dms_count("EsignSigned") == sg0, f"{st} {outcomes(r)}")
+    # the egress check runs again between the status GET and the artefact GET
+    must(*master("LLM_EGRESS_ALLOWLIST", "localhost", {"host": "localhost", "channels": ["BROKER", "ESIGN"],
+                                                       "purpose": "e2e: localhost approved for ESIGN for one refresh"}),
+         "ESIGN allowlist for localhost again")
+    STACK.invalidate_llm()
+    dE = document()
+    st, v = request(dE["exec"], dE["execDoc"], code="LOCALNAME")
+    refE = (v or {}).get("requestRef")
+    check("[6 egress] a request through the LOCALNAME provider is ACCEPTED", st == 200 and v.get("status") == "ACCEPTED",
+          f"{st} {msg(v)[:200]}")
+
+    def drop_esign():
+        master("LLM_EGRESS_ALLOWLIST", "localhost", {"host": "localhost", "channels": ["BROKER"],
+                                                     "purpose": "e2e: ESIGN taken off localhost mid-refresh"})
+        STACK.invalidate_llm()
+    arts, sg0 = STUB.counts().get("artefact", 0), dms_count("EsignSigned")
+    STUB.status_hook = drop_esign
+    STUB.set("complete")
+    st, b = refresh(refE)
+    STUB.set("accept")
+    STUB.status_hook = None
+    check("[6 egress] the host leaving the channel during the status GET stops the artefact GET: 409 "
+          "ESIGN_PROVIDER_EGRESS_REFUSED, no artefact fetched or stored, still ACCEPTED",
+          st == 409 and "ESIGN_PROVIDER_EGRESS_REFUSED" in msg(b) and STUB.counts().get("artefact", 0) == arts
+          and dms_count("EsignSigned") == sg0 and view(refE).get("status") == "ACCEPTED",
+          f"{st} {msg(b)[:200]} {view(refE).get('status')}")
+    g("POST", f"{BASE}/requests/{refE}/cancel", {"reason": "e2e: the egress probe is done with"}, actor=MAKER)
+    # an answer whose body stalls after its headers is bounded by the exchange deadline
+    _, refS, _, _ = completes("accept", None, "6 body stall")
+    evS = dms_count("EsignEvidence")
+    STUB.set("body_stall")
+    t0 = time.time()
+    st, r = refresh(refS)
+    took = time.time() - t0
+    STUB.set("accept")
+    last = ((r or {}).get("steps") or [{}])[-1]
+    check("[6] a status answer that stalls after its headers: answered within 12 s, REFRESH_FAILED "
+          "ESIGN_PROVIDER_UNREACHABLE, still ACCEPTED, no evidence stored",
+          st == 200 and took < 12 and last.get("outcome") == "REFRESH_FAILED"
+          and str(last.get("note") or "").startswith("ESIGN_PROVIDER_UNREACHABLE") and r.get("status") == "ACCEPTED"
+          and dms_count("EsignEvidence") == evS, f"{st} {took:.1f}s {last} {r.get('status')}")
     _, ref9, st, r = completes("complete", None, "6 redelivery")
     sc0 = dms_count("EsignSigned")
     STUB.set("redeliver_differs")
@@ -732,6 +812,12 @@ def run():
     st, b = g("POST", f"{BASE}/requests/{ref13}/cancel", {"reason": "e2e: the borrower asked to re-paper"},
               actor="rm.user")
     check("[13] cancel by a person without the action is 403", st == 403, f"{st} {msg(b)[:200]}")
+    cancels = STUB.counts().get("cancel", 0)
+    st, b = g("POST", f"{BASE}/requests/{ref13}/cancel", {"reason": "e2e: per the call ref " + S.IDRUN}, actor=MAKER)
+    blob = json.dumps([b, view(ref13), audit_events(ref13)])
+    check("[13] a cancel reason carrying a 12-digit run is 400; still open, the provider not called, the run nowhere",
+          st == 400 and view(ref13).get("open") is True and STUB.counts().get("cancel", 0) == cancels
+          and S.IDRUN not in blob and S.IDRUN.replace(" ", "") not in blob, f"{st} {msg(b)[:200]}")
     STUB.set("delay")
     out = []
     t = threading.Thread(target=lambda: out.append(refresh(ref13)))
@@ -741,8 +827,9 @@ def run():
     t.join()
     STUB.set("accept")
     rr = out[0][1] if out else {}
-    check("[13] CANCELLED, the provider told", st == 200 and c.get("status") == "CANCELLED" and c.get("open") is False
-          and "PROVIDER_TOLD" in outcomes(c), f"{st} {msg(c)[:200]}")
+    check("[13] CANCELLED, the provider told (its cancel called exactly once)", st == 200
+          and c.get("status") == "CANCELLED" and c.get("open") is False and "PROVIDER_TOLD" in outcomes(c)
+          and STUB.counts().get("cancel", 0) == cancels + 1, f"{st} {msg(c)[:200]}")
     check("[13] an answer arriving after the cancel is ANSWER_NOT_APPLIED; nothing landed",
           "ANSWER_NOT_APPLIED" in outcomes(view(ref13)) and view(ref13).get("status") == "CANCELLED"
           and view(ref13).get("signedDocumentId") is None, f"{outcomes(view(ref13))} {msg(rr)[:120]}")
@@ -750,13 +837,45 @@ def run():
     check("[13] the cancel freed the open slot: a new request is ACCEPTED", st == 200 and v.get("status") == "ACCEPTED",
           f"{st} {msg(v)[:200]}")
     ref13b = v.get("requestRef")
+    # the cancel's own answer decides its outcome; a cancel the provider was not told of may be told again
+    dR = document()
+    st, v = sent(dR)
+    refR = v.get("requestRef")
+    first = None
+    for mode, want, http_ in (("cancel_refused", "PROVIDER_REFUSED", 409), ("cancel_error", "PROVIDER_NOT_TOLD", 500),
+                              ("cancel_replay", "ANSWER_INVALID", 200), ("accept", "PROVIDER_TOLD", 200)):
+        n0 = STUB.counts().get("cancel", 0)
+        STUB.set(mode)
+        st, c = g("POST", f"{BASE}/requests/{refR}/cancel", {"reason": "e2e: cancel told under " + mode}, actor=MAKER)
+        STUB.set("accept")
+        last = ([x for x in (c or {}).get("steps") or [] if x.get("kind") == "CANCEL"] or [{}])[-1]
+        first = first or (c.get("cancelReason"), c.get("cancelledBy"))
+        check(f"[13 cancel] {mode}: CANCELLED, the last CANCEL step {want} with HTTP {http_}, the provider called once, "
+              f"the first cancel's reason and person kept",
+              st == 200 and c.get("status") == "CANCELLED" and last.get("outcome") == want
+              and last.get("httpStatus") == http_ and STUB.counts().get("cancel", 0) == n0 + 1
+              and (c.get("cancelReason"), c.get("cancelledBy")) == first, f"{st} {last} {msg(c)[:160]}")
+    n0 = STUB.counts().get("cancel", 0)
+    st, b = g("POST", f"{BASE}/requests/{refR}/cancel", {"reason": "e2e: a fifth cancel, after the provider was told"},
+              actor=MAKER)
+    check("[13 cancel] once the provider was told, another cancel is 409 ESIGN_NOT_CANCELLABLE, the provider not called",
+          st == 409 and "ESIGN_NOT_CANCELLABLE" in msg(b) and STUB.counts().get("cancel", 0) == n0, f"{st} {msg(b)[:200]}")
+    check("[13 cancel] each retry is audited ESIGN_CANCEL_RETRIED (HUMAN), the cancel itself once",
+          len(audit_events(refR, "ESIGN_CANCEL_RETRIED")) == 3 and len(audit_events(refR, "ESIGN_CANCELLED")) == 1
+          and all(e.get("actorType") == "HUMAN" for e in audit_events(refR, "ESIGN_CANCEL_RETRIED")),
+          str([e.get("eventType") for e in audit_events(refR)]))
+    st, b = g("POST", "/decision/api/sweeps/esign-refresh-sweep/run-now", actor=SVC_DOTTED)
+    check("[13] run-now by a principal DECLARED SERVICE under a dotted name is 403 naming a SERVICE principal",
+          st == 403 and "a SERVICE principal" in msg(b), f"{st} {msg(b)[:200]}")
     st, b = g("POST", "/decision/api/sweeps/esign-refresh-sweep/run-now", actor="system.decision-service")
     check("[13] run-now by a SERVICE principal is 403", st == 403, f"{st} {msg(b)[:200]}")
     STUB.set("complete")
     st, b = g("POST", "/decision/api/sweeps/esign-refresh-sweep/run-now", actor=MAKER)
     STUB.set("accept")
     check("[13] the sweep's run-now refreshes an open request to COMPLETED",
-          st == 200 and view(ref13b).get("status") == "COMPLETED", f"{st} {msg(b)[:200]} {view(ref13b).get('status')}")
+          st == 200 and b.get("ran") is True and b.get("outcome") == "RAN"
+          and ((b.get("result") or {}).get("refreshed") or 0) >= 1 and view(ref13b).get("status") == "COMPLETED",
+          f"{st} {msg(b)[:200]} {view(ref13b).get('status')}")
     d13c = document()
     st, v = sent(d13c)
     ref13c = v.get("requestRef")
@@ -770,9 +889,24 @@ def run():
     STUB.set("accept")
     check("[13] with the policy disabled again the sweep refreshes nothing: the stub not called, the open request "
           "still ACCEPTED with no new step", st == 200 and stub_calls() == calls
+          and (b.get("result") or {}).get("refreshed") == 0
+          and "switched off" in str((b.get("result") or {}).get("skipped"))
           and view(ref13c).get("status") == "ACCEPTED" and len(outcomes(view(ref13c))) == steps13c,
           f"{st} {msg(b)[:200]} {view(ref13c).get('status')}")
+    n0 = STUB.counts().get("cancel", 0)
+    st, c = g("POST", f"{BASE}/requests/{ref13c}/cancel", {"reason": "e2e: cancelled while the lane is off"},
+              actor=MAKER)
+    last = ([x for x in (c or {}).get("steps") or [] if x.get("kind") == "CANCEL"] or [{}])[-1]
+    check("[13 disabled] a cancel while the lane is off is CANCELLED locally; the provider is not called and the step "
+          "names ESIGN_DISABLED", st == 200 and c.get("status") == "CANCELLED" and last.get("outcome") == "PROVIDER_NOT_TOLD"
+          and "ESIGN_DISABLED" in str(last.get("note")) and STUB.counts().get("cancel", 0) == n0, f"{st} {last}")
     must(*master("ESIGN_POLICY", "DEFAULT", policy()), "policy enabled for the in-flight checks")
+    st, c = g("POST", f"{BASE}/requests/{ref13c}/cancel", {"reason": "e2e: told once the lane is back on"},
+              actor=MAKER)
+    last = ([x for x in (c or {}).get("steps") or [] if x.get("kind") == "CANCEL"] or [{}])[-1]
+    check("[13 disabled] once the lane is back on, the cancel is told: PROVIDER_TOLD, the provider called once",
+          st == 200 and last.get("outcome") == "PROVIDER_TOLD" and STUB.counts().get("cancel", 0) == n0 + 1,
+          f"{st} {last}")
 
     # ---------------------------------------------------------------- 13b (review fixes)
     print("\n== 13b. A send in flight, and a re-send's signatory reads ==")
@@ -842,7 +976,7 @@ def run():
     for t_ in ("ESIGN_REQUESTED", "ESIGN_SENT", "ESIGN_COMPLETED", "ESIGN_REFUSED", "ESIGN_EGRESS_REFUSED",
                "ESIGN_SEND_FAILED", "ESIGN_REJECTED", "ESIGN_FROZEN", "ESIGN_CANCELLED", "ESIGN_ANSWER_REFUSED",
                "ESIGN_ARTEFACT_QUARANTINED", "ESIGN_REDELIVERY_DIFFERS", "ESIGN_DECLINED", "ESIGN_EXPIRED",
-               "ESIGN_RESENT", "ESIGN_RESEND_REFUSED", "ESIGN_SOURCE_WITHDRAWN"):
+               "ESIGN_RESENT", "ESIGN_RESEND_REFUSED", "ESIGN_SOURCE_WITHDRAWN", "ESIGN_CANCEL_RETRIED"):
         every += audit_by_type(t_)
     details = json.dumps([[e.get("summary"), e.get("subjectRef"), e.get("detail")] for e in every])
     check("[10] no e-sign audit summary, subject or detail holds a signer name, an answer body or a run of 12 or more "
