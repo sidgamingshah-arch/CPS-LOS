@@ -73,7 +73,7 @@ A name shared by several classes (e.g. `risk.config`) is one override key for al
 | `origination.ocr-http` | 120 s — client default [code] | an OCR service reads every page of a scanned document before it answers |
 | `risk.autoscoring` | 180 s — `helix.autoscoring.read-timeout-seconds` (default) [seconds] | with a live model the Auto-scoring module makes one model call per qualitative question |
 
-## Clients (198 construction sites, 172 names)
+## Clients (199 construction sites, 173 names)
 
 Values are those applied when nothing overrides them (levels 2-5 above).
 
@@ -143,6 +143,7 @@ Values are those applied when nothing overrides them (levels 2-5 above).
 | `decision.esign-provider` | decision-service | `com/helix/decision/esign/EsignProviderHttp.java` | JDK_HTTP_CLIENT | 3 s — client default [code] | per request: 10 s per e-sign provider exchange, whole exchange incl. body (EsignProviderHttp.EXCHANGE) |
 | `decision.esign.config` | decision-service | `com/helix/decision/esign/EsignRegistry.java` | JDK | 3 s — client default [code] | 8 s — client default [code] |
 | `decision.exposure-norms` | decision-service | `com/helix/decision/client/ExposureNormClient.java` | URL_CONNECTION | 3 s — `helix.decision.exposure-norms.connect-timeout-ms` (default) [milliseconds] | 10 s — `helix.decision.exposure-norms.read-timeout-ms` (default) [milliseconds] |
+| `decision.hybrid-retrieval.config` | decision-service | `com/helix/decision/retrieval/HybridRetrievalPolicyClient.java` | JDK | 5 s — service default [`helix.http.*`: Duration, bare number = ms] | 30 s — service default [`helix.http.*`: Duration, bare number = ms] |
 | `decision.intel-read.counterparty` | decision-service | `com/helix/decision/client/IntelReadClient.java` | JDK | 3 s — client default [code] | 15 s — client default [code] |
 | `decision.intel-read.limit` | decision-service | `com/helix/decision/client/IntelReadClient.java` | JDK | 3 s — client default [code] | 15 s — client default [code] |
 | `decision.intel-read.origination` | decision-service | `com/helix/decision/client/IntelReadClient.java` | JDK | 3 s — client default [code] | 15 s — client default [code] |

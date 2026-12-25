@@ -46,6 +46,9 @@ public class AiMeasurementMasterValidator {
             price(recordKey, p);
         } else if (EVAL.equals(t)) {
             eval(recordKey, p);
+        } else if (com.helix.common.retrieval.HybridRetrievalPolicy.TYPE.equals(t)) {
+            // U5 lane d: the HYBRID_RETRIEVAL grammar, one schema shared with decision-service's read.
+            com.helix.common.retrieval.HybridRetrievalPolicy.validate(t, recordKey, p);
         }
     }
 
