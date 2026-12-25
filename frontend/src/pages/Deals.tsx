@@ -179,7 +179,7 @@ export default function Deals() {
         </Notice>
       ) : null)}
 
-      {error && !loading && deals.length === 0 ? (
+      {unitView && unit.error ? null : !unitView && error && !loading && deals.length === 0 ? (
         <ErrorState what="the deal pipeline" error={error} status={errorStatus} onRetry={reload} />
       ) : (
         <Card>
@@ -190,9 +190,14 @@ export default function Deals() {
             rows={rows}
             rowKey={(a) => a.reference}
             onRowClick={(a) => openDeal(a.reference)}
-            loading={loading && deals.length === 0}
-            error={error}
-            empty={channelFilter ? (
+            loading={unitView ? (unit.loading || !unit.data) : loading && deals.length === 0}
+            error={unitView ? null : error}
+            empty={unitView ? (
+              // U3b: the unit view's empty answer is about the unit, never the whole pipeline's empty copy.
+              <EmptyState glyph="✦" title="No deals booked in your unit"
+                sub="No deal is booked at a branch in your unit or below it."
+                action={<Button kind="subtle" size="sm" onClick={() => setFilter(undefined)}>Show all deals</Button>} />
+            ) : channelFilter ? (
               // Theme I: a channel filter that matches nothing says so — never the whole pipeline's empty copy.
               <EmptyState glyph="✦" title={`No deals received via ${channelFilter === "NOT_STATED" ? term("no stated channel") : channelLabel(channelFilter)}`}
                 sub="No deal on the pipeline matches this channel filter."

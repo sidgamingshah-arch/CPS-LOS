@@ -133,6 +133,20 @@ public class DecisionMemoryScope {
     }
 
     public Scope resolve(String actorHeader) {
+        return resolve(actorHeader, true);
+    }
+
+    /**
+     * The scope of a read that only a bank-wide reader may make (the auto-decision impact preview): the same answer as
+     * {@link #resolve(String)} for a bank-wide or own-book reader, but a holder of the own-unit action is never resolved
+     * to their unit (no org, application or counterparty read is made for a read that refuses them anyway): one who
+     * holds own-book reads as OWN_BOOK, one who does not is refused 403 here.
+     */
+    public Scope resolveForBankWideRead(String actorHeader) {
+        return resolve(actorHeader, false);
+    }
+
+    private Scope resolve(String actorHeader, boolean unitScope) {
         if (actorHeader == null || actorHeader.isBlank()) {
             throw ApiException.badRequest("X-Actor is required: the decision memory answers a named reader within the "
                     + "scope their role may read");
@@ -163,8 +177,13 @@ public class DecisionMemoryScope {
                     + ProtectedAction.DECISION_MEMORY_BANKWIDE.key() + ", " + ProtectedAction.DECISION_MEMORY_OWN_UNIT.key()
                     + ", " + ProtectedAction.DECISION_MEMORY_OWN_BOOK.key() + ")");
         }
+        if (!unitScope && unitHeld && !bookHeld) {
+            throw ApiException.forbiddenAutonomy("Actor '" + actor + "' may read the decision memory only within their "
+                    + "unit (" + ProtectedAction.DECISION_MEMORY_OWN_UNIT.key() + "); this read needs "
+                    + ProtectedAction.DECISION_MEMORY_BANKWIDE.key() + ". Nothing was read");
+        }
         String unitNote = null;
-        if (unitHeld) {
+        if (unitHeld && unitScope) {
             try {
                 return ownUnit(actor, have, bookHeld);
             } catch (ApiException e) {

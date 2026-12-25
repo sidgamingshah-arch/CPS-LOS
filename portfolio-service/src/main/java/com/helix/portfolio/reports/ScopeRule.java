@@ -21,7 +21,10 @@ public record ScopeRule(List<String> applicationRefFields, List<String> counterp
             boolean namesDeal = false;
             for (String f : applicationRefFields) {
                 Object v = row.get(f);
-                if (v == null || String.valueOf(v).isBlank()) continue;
+                // A dataset states an absent deal as ThemeMDatasets.UNSPECIFIED: that row names no deal either.
+                if (v == null || String.valueOf(v).isBlank() || ThemeMDatasets.UNSPECIFIED.equals(String.valueOf(v))) {
+                    continue;
+                }
                 namesDeal = true;
                 if (scope.unitApplicationRefs().contains(String.valueOf(v))) return true;
             }
