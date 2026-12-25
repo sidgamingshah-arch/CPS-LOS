@@ -328,6 +328,28 @@ def scan_private(data_dir, label):
     check(f"{label} no password this run used is in the private dir's logs or store", not found, sorted(set(found)))
 
 
+def store_access_admins(db):
+    """The persons holding ACCESS_ADMIN on ACTIVE ACTOR_ROLE rows of store `db` (UserAdminService.accessAdminHolders'
+    rule: not a service by name, not declared SERVICE / AI_AGENT, not an AI_AGENT holder)."""
+    roles, declared = {}, {}
+    for key, payload in db_rows("SELECT record_key, payload FROM master_records WHERE master_type = 'ACTOR_ROLE' "
+                                "AND status = 'ACTIVE'", db=db):
+        k = key.strip().lower()
+        p = json.loads(payload or "{}")
+        roles.setdefault(k, set()).update(p.get("roles") or [])
+        if p.get("principalKind"):
+            declared[k] = str(p["principalKind"]).strip().upper()
+    out = set()
+    for k, rs in roles.items():
+        if k in ("system", "engine") or k.startswith(("system.", "engine.", "apiclient.")):
+            continue
+        if declared.get(k) in ("SERVICE", "AI_AGENT") or "AI_AGENT" in rs:
+            continue
+        if "ACCESS_ADMIN" in rs:
+            out.add(k)
+    return out
+
+
 def copy_live_store(prefix):
     tmp = tempfile.mkdtemp(prefix=prefix)
     src = sqlite3.connect(f"file:{CONFIG_DB}?mode=ro", uri=True)
@@ -953,17 +975,27 @@ else:
     check("E1 (shared stack holds more than two holders: proposal allowed)", st in (200, 409), (st, msg(b)))
     if st == 200:
         call("POST", f"{U}/changes/{b['changeRef']}/withdraw", {"reason": "e2e minimum probe withdrawn"}, actor=ADMIN)
-# Round 2 (docs-11): the private minimum is derived from the holders measured, so a holder left behind by another run
-# moves the numbers, not the verdict. The server clamps the minimum to 10.
-MIN = len(holders) + 2
+# Round 2 (docs-11), round 3: the private minimum is derived from the holders IN THE COPY the private service counts,
+# so a holder left behind by another run (or planted in the copy) moves the numbers, not the verdict. The server
+# clamps the minimum to 10.
 ptmp = copy_live_store("ua-config-")
+if os.environ.get("UA_PLANT_COPY_ADMIN"):  # proof hook: a holder present only in the copy
+    with sqlite3.connect(os.path.join(ptmp, "config.db"), timeout=30) as con:
+        con.execute("INSERT INTO master_records (id, master_type, record_key, payload, status, version, maker, created_at) "
+                    "SELECT max(id) + 1, 'ACTOR_ROLE', ?, ?, 'ACTIVE', 1, 'e2e.plant', created_at FROM master_records",
+                    (f"{P}.plant", json.dumps({"displayName": "UA planted holder", "roles": ["ACCESS_ADMIN"]})))
+copy_holders = store_access_admins(os.path.join(ptmp, "config.db"))
+MIN = len(copy_holders) + 2
 proc, PB, up = None, None, False
 if MIN > 10:
-    check(f"E2 the shared stack holds {len(holders)} ACCESS_ADMIN holders: a minimum of {MIN} is above the clamp (10), "
-          "so E2-E5 cannot run", False, sorted(holders))
+    check(f"E2 the copy holds {len(copy_holders)} ACCESS_ADMIN holders: a minimum of {MIN} is above the clamp (10), "
+          "so E2-E5 cannot run", False, sorted(copy_holders))
 else:
     proc, PB, up = boot_config(ptmp, {"HELIX_USER_ADMIN_MIN_ACCESS_ADMINS": str(MIN)})
-    check(f"E2 a private config-service came up over a copy of the live store, minimum {MIN} ({len(holders)} holders + 2)", up)
+    vc0 = call("GET", "/api/users", actor=ADMIN, base=PB)[1] if up else {}
+    check(f"E2 a private config-service came up over a copy of the live store, minimum {MIN} ({len(copy_holders)} "
+          "holders in the copy + 2), and it counts the same holders", up and (vc0 or {}).get("accessAdmins") == len(copy_holders),
+          (up, (vc0 or {}).get("accessAdmins"), sorted(copy_holders)))
 if up:
     A1, A2, A3 = f"{P}.adm1", f"{P}.adm2", f"{P}.adm3"
     for k in (A1, A2):
