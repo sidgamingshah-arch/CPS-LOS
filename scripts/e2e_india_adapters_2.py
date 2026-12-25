@@ -203,7 +203,15 @@ def restart_config(stack, while_down=None):
         up = H.wait_health(stack.ports["config"])
     if not up:
         raise RuntimeError("config-service did not come back up")
+    # health answers before Spring's startup runners run (the seeders among them): wait for the schema self-check line,
+    # which the runners write after the seeders, so a check of the restart's log reads the seeders' output
+    deadline = time.time() + 90
+    while time.time() < deadline and SEEDERS_DONE not in config_log(stack):
+        time.sleep(0.5)
     return out
+
+
+SEEDERS_DONE = "schema self-check [config-service]"
 
 
 def config_log(stack):
@@ -457,7 +465,7 @@ def tier1(stack, stub, w, cps):
         log = config_log(stack)
         check("a config-service restart during the drift logs no 'EXTERNAL_DATA_PROVIDER/REF_SANCTIONS_WIRE is refused "
               "by its validator' line for the delivered reference provider",
-              "Started" in log and "EXTERNAL_DATA_PROVIDER/REF_SANCTIONS_WIRE is refused by its validator" not in log,
+              SEEDERS_DONE in log and "EXTERNAL_DATA_PROVIDER/REF_SANCTIONS_WIRE is refused by its validator" not in log,
               f"{len(log)} bytes of log")
     finally:
         D3.govern(cfg, "EXTERNAL_DATA_DOMAIN", "SCREENING_RT", orig)
