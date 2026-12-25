@@ -41,7 +41,7 @@ Every file written is under `client/bdb/**`. Both guards exit 0 on every commit,
 - **`perf-targets.json`**: `config/perf/targets.json` with only its `note` changed. It is a reference measurement, the endpoint map waits for OPEN-QUESTIONS 6, and `perf_load_suite.py --selftest --targets client/bdb/perf-targets.json` passes.
 - **`suites/e2e_bdb_overlay.py`** covers assertions S1, S2 and 1–14. It runs on a private ENFORCED stack (`_ai_safety_harness.Stack`, OS-assigned ports, gateway `HELIX_AUTH_ALLOW_DEV_SECRET=true`), and each role run uses that person's own bearer. The run, in order:
   1. a plan;
-  2. treasury-maker, maker (which must exit 3: waiting), policy-signer (DOA WAITING on FX), treasury-checker, policy-signer again, model-risk, master-checker, maker, master-checker (which must exit 0);
+  2. treasury-maker, maker (exit 0, `onboarding-bh` WAITING; the `--check` after it must exit 3), policy-signer (DOA WAITING on FX), treasury-checker, policy-signer again, model-risk, master-checker, maker, master-checker (which must exit 0);
   3. a re-run of each of the six roles, which must be all SKIPPED;
   4. a production plan, where only `fx-bhd`, `facility-types-islamic` and `approve-content` are not SKIPPED_BY_STAGE;
   5. the checks of the result;
@@ -126,7 +126,7 @@ Every file written is under `client/bdb/**`. Both guards exit 0 on every commit,
 | Run | `done:` |
 |---|---|
 | treasury-maker | PROPOSED 1 |
-| maker | DRAFTED 4, SUBMITTED 9, WAITING 4 (exit 3) |
+| maker | DRAFTED 4, SUBMITTED 9, WAITING 4 (exit 0; the `--check` after it exits 3) |
 | policy-signer | SIGNED 14, WAITING 1 (`sign-doa-policy` waiting on `fx-bhd`) |
 | treasury-checker | APPROVED 1 |
 | policy-signer, again | SIGNED 1, SKIPPED 14 |
@@ -201,10 +201,48 @@ Each decision below took the most conservative option, and each is listed again 
 - **The seeding race.** `settled()` waits until config.db is quiet for 3 s, and an unsettled store aborts as a FAIL.
 - **The guards need refs.** Assertion 9 needs `client/bdb` and `origin/product/base` in the checkout, so a shallow checkout fails it, by design.
 - **The 127.0.0.2 loopback.** The data stub binds `127.0.0.2`, which Linux routes to loopback. On a host where that address does not answer, assertion 13 fails at the stub's start.
-- **U2 lane a (DoA org placement).** If a forward merge brings it, assertions 4, 5 and 7 are where a BHD-tier difference would show.
+- **U2 lane a (DoA org placement).** If a forward merge brings it, assertion 7 is where a BHD-tier difference shows. Since round 2 it pins the route itself (pack code and version, the 2,000,000 BHD exposure in the matrix currency, the seeded ladder's authority and the decision mode), so a changed route fails it, not only a refusal. Assertions 4 and 5 cover the DOA_MATRIX lines and their sign-offs, not a route.
 
 ## Generic defect found (proposed base change, not fixed here)
 
-- **`scripts/e2e_overlay_applier.py` raises `H.Abort`, and `scripts/_ai_safety_harness.py` defines no `Abort`.** An intended abort therefore surfaces as an `AttributeError`. The generic `except` still reports a FAIL, so nothing passes wrongly, but the message names the wrong error.
+- **`scripts/e2e_overlay_applier.py` names `H.Abort`, and `scripts/_ai_safety_harness.py` defines no `Abort`** (corrected in round 2, bdb-suite-5).
+  - Python evaluates `except H.Abort` (`e2e_overlay_applier.py:477`) when ANY exception reaches that handler, so every exception there, an intended abort or any other, becomes an `AttributeError`.
+  - The `except Exception` at `:480` is never consulted, so no "the suite ran to completion" FAIL is recorded.
+  - `main()` raises after its `finally`, so no `N passed, M failed` line is printed.
+  - `run_regression.py` marks the suite failed only by its non-zero exit. So nothing passes wrongly, but the report shows no counts and the wrong error.
+  - Shown by a scratch script run outside the repository (a planted `ValueError` through the same handler shape: "AttributeError escapes: module '_ai_safety_harness' has no attribute 'Abort'").
 
-  Proposed change on base: define `class Abort(Exception)` in `_ai_safety_harness.py`, or raise a local one in `e2e_overlay_applier.py`. `e2e_bdb_overlay.py` defines its own `Abort`.
+  Proposed change on base: define `class Abort(Exception)` in `_ai_safety_harness.py`, or raise a local one in `e2e_overlay_applier.py`. Proof of the change: with `Abort` defined, a planted refusal through the same handler prints `0 passed, 1 failed` (the same scratch check with `Abort` defined). `e2e_bdb_overlay.py` defines its own `Abort`.
+- **`e2e_overlay_applier.py`'s `PACK_TYPES` is not the seeder's** (round 2, bdb-suite-2). It names RATING_LGD, KYC_CDD and REPORTING, which RulePackSeeder does not seed, so those canon entries are constant nulls. It misses SCORECARD, LGD_MAP, GROUP_GRADE and CDD_TIERS. It also reads one active head per type, so IN-RBI's second WORKFLOW_DEFINITION line and the inactive drafts are never compared. Proposed change on base: the 16 seeded types, every version from `GET /config/api/rulepacks/history`, and an assertion that each type answers at least one version, as `e2e_bdb_overlay` now does.
+- **`apply_overlay.py` resolves every `$input` before the stage filter** (round 2, cba-content-1). So `--stage production` with production inputs only (`{fx: {bhd}}`) exits 2 with `$input 'broker.baseUrl' is not in --inputs`, and `docs/OVERLAYS.md:62` does not hold. Proposed change on base: resolve `$input` only for steps in the run's stage, and keep `--validate` checking the shape of every step. Until then a production inputs file carries `broker.*` / `data.*` placeholders (README rule 5, the inputs schema), and assertion 10 expects the exit 2. Flip that check to exit 0 when base changes.
+- **Two whole-payload `master` steps on one record never converge** (round 2, cba-content-2). Proposed base check: `validate_manifest`, once inputs are resolved, refuses two whole-payload `master` steps in one stage that resolve to the same (type, recordKey, jurisdiction). `e2e_bdb_overlay` S2 shows the collision for equal broker / data hosts.
+
+## Round 2 — integration review
+
+The integrator reviewed `87dbdb89`, with an adversarial verifier per area. There was no high-severity finding, and all 8 findings were confirmed. Each was fixed on this branch under `client/bdb/` only; the base changes they point to are proposed in "Generic defect found".
+
+| Finding | Change | Proof |
+|---|---|---|
+| **cba-content-1** (low): production cannot run with production inputs | `inputs.schema.json` (top level, `broker`, `data`) and README rule 5 say a production inputs file still carries `broker.*` / `data.*` placeholders, never applied at production. Assertion 10 also plans `--stage production` with an fx-only inputs file and expects exit 2 naming `broker.baseUrl`, labelled the known base limitation. The base change is proposed. | Reproduced offline before the fix (`INVALID: $input 'broker.baseUrl' is not in --inputs`, exit 2). The new check passes and wrote nothing (audit marks unchanged). |
+| **cba-content-2** (low): equal broker / data hosts never converge | The schema's `broker.host` / `data.host` and README rule 5 say the hosts must differ. S2 resolves the manifest through `apply_overlay.load` twice: distinct hosts give no collision, equal hosts make `broker-egress-uat` and `data-egress-uat` collide. The base check is proposed. | Both S2 checks pass, and the equal-host check finds exactly that pair. |
+| **bdb-suite-1** (low): the probe's "rated, capitalised and priced" check could never fail | The probe is built by `make_probe_deal`, each step status-checked (a refusal is an `Abort` naming the step). The check reads real values: a grade, `confirmed` true, a recommended rate, an RWA. | Mutation in the suite: a second probe deal whose rating is confirmed by rm.user (no confirming authority) must abort with "rating confirm was refused". It does. |
+| **bdb-suite-2** (low): the canon missed four seeded types and compared nulls | `CANON_TYPES` is the seeder's 16 types (`RulePackSeeder` `seedRbi` / `seedCbuae`). The snapshot is every version from `/config/api/rulepacks/history` (id, code, version, active, basedOnVersion, both signatures, payload). Each type must answer at least one version for IN-RBI and AE-CBUAE; NPA_STAGING's unsigned v1 answers too, so no exception was needed. The base defect is proposed. | Both "every canon type answers" checks pass. The canon is byte-identical across the whole run. |
+| **bdb-suite-3** (medium): the safety-net `after` lists were not pinned | S2's `shape_problems`: `onboarding-bh.after` is exactly the 30 signoff ids, both doa sign-offs are `after ["fx-bhd"]`, and each pack-patch has `base {code: PATCHED[type], version: 1}`. The maker's WAITING list is parsed and compared as a set with the signoff ids. | Three in-suite mutations (onboarding cut to `fx-bhd`, the doa `after` removed, a patch based on v2) each fail the check. On disk, a temp copy of the manifest with `onboarding-bh.after: ["fx-bhd"]` passes `apply_overlay --validate` ("valid (54 steps)") but fails S2: `onboarding-bh.after is not exactly every signoff step`. |
+| **bdb-suite-4** (low): assertion 4 checked only the patched key | `expected_v2` builds each v2 from v1 and the copied content alone (never from the manifest's ops): PRICING / CAPITAL_SA add `islamic`, EXPOSURE_LIMITS sets the release key, WORKFLOW_DEFINITION inserts the stage after CREDIT_PROPOSAL. The live v2 must equal it. | Per line: v1 under the step's own ops equals the expectation, and with a stray `set-key` it does not. The live comparison passes for all four lines. |
+| **bdb-suite-5** (low): the generic defect text was wrong | "Generic defect found" rewritten: `except H.Abort` turns every exception into an `AttributeError`, the generic handler is never reached, no counts line is printed, and the suite fails only by its exit code. The proposed change is kept. | A scratch reproduction prints "AttributeError escapes". With `Abort` defined, a planted refusal prints `0 passed, 1 failed`. |
+| **bdb-suite-6** (low): (a) assertion 7 could show only a refusal; (b) the maker's exit code was misstated | (a) `routing_on_ladder` pins the route: `doaPackCode cbb_doa_matrix_illustrative` v1, `routedExposure` 2,000,000, `matrixCurrency` / `dealCurrency` BHD, the seeded ladder's authority for the decision's grade and amount (above it only with a stated escalation: a deviation, below hurdle, a rating escalation, or a lifted exposure-norm escalation), and `decisionMode` COMMITTEE for a committee-class tier, else SINGLE_SIGNATORY. The Risks line is reworded. (b) The text now says the maker's first run exits 0 and the `--check` after it exits 3. | Observed: AA at 2,000,000 BHD routes to RM_HEAD, SINGLE_SIGNATORY, rule `amount <= 2000000 and grade >= BBB -> RM_HEAD`. The check can fail: the first draft, which read the norm section's always-present escalation record as an escalation, failed on this route. It now reads its `lifted` flag. |
+
+**Where the review was not followed literally.**
+- **bdb-suite-6(a): no `fxSnapshot` naming BHD.** The finding asked for `routingBasis.fxSnapshot` naming BHD. A BHD deal under the BHD matrix converts nothing, and decision pins an FX snapshot only when FX was used (`DecisionService.java:885-890`). So the check asserts that both currencies are BHD and that there is NO `fxSnapshot`. A snapshot appearing would mean an unexpected conversion.
+- **bdb-suite-2: no exception for NPA_STAGING.** Its unsigned v1 is in the history, so every type, NPA_STAGING included, must answer at least one version.
+
+**Counts.**
+- `e2e_bdb_overlay`: **129 passed, 0 failed, 99 s wall** (round 1: 106 / 0, 112 s).
+- `apply_overlay --validate` exit 0 (54 steps).
+- `check_client_content --ref client/bdb`: 0 hits after every round-2 commit.
+- `check_overlay_thin --ref client/bdb`: 0 problems after every round-2 commit.
+- Q6 stays on its default, as the review asked.
+
+**The forward merge of `origin/client/bdb` (`fc830e39`) is not done.** It was refused by this session's permission check, so it needs the owner's approval. So the suite above ran on `d307592d`'s product code, without U2 lane a's DoA org placement. The full regression on the merged tip has not been run, and round 1's regression (257 suites, 20,745 passed, 0 failed) is the last one.
+
+Once the merge is approved: merge `origin/client/bdb`, re-run `e2e_bdb_overlay` and both guards, run the full regression, and record the counts here. If U2 lane a moves the BHD route, assertion 7 is where it shows.
