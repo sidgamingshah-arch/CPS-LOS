@@ -342,7 +342,10 @@ public class ChargesService {
         out.put("source", SOURCE.replace("{ref}", c.reference()));
         out.put("note", "Computed per main-line facility from the governed CHARGE_SCHEDULE and TAX_RATE masters"
                 + " (HALF_UP in the facility's currency). A percent or slab charge is on the facility's current deal"
-                + " amount, not the limit tree. Charges are not part of the price of record.");
+                + " amount, not the limit tree. Charges are not part of the price of record."
+                // U4c (u4c-backend-7): only when a line is on a cover, so every other deal's note is byte-identical.
+                + (c.lines().stream().anyMatch(l -> COVER_BASIS.equals(l.basis()))
+                ? " A PERCENT_OF_COVER charge is on the facility's confirmed guarantee cover amount of record." : ""));
         return out;
     }
 
