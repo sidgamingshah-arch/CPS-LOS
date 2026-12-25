@@ -1,0 +1,265 @@
+# U5 lane d: hybrid retrieval (handoff)
+
+Branch `claude/ubi-u5-d-hybrid-retrieval`, cut `80885914c1bf5ffd876694b0dc70fb57743a67e4` on `product/base`. Briefs:
+`docs/handoff/u5-brief-common.md` (wins where they differ) and `docs/handoff/u5-brief-d.md`. Tier 1 (items 1–11) is
+built and verified. Tier 2 (items 12–15) and Tier 3 (items 16–17) are cut, and §7 says what must follow.
+
+What it does, in plain terms: a credit officer asking the policy library, the decision memory or a deal's documents a
+question still gets only verbatim passages and an answer that cites them, or an abstention. When a bank switches the
+new `HYBRID_RETRIEVAL` master on (and the boot embedder is `bundled`), a passage that says the same thing in other
+words can now be shown beside the keyword hits. Example: asked "What is the interest rate on the term loan?", the
+deal-documents Q&A can also show "The coupon on the advance resets quarterly." Keyword search alone can never find
+that sentence, because it shares none of the question's words. What decides whether the platform answers at all is
+unchanged: if no passage holds half the question's words, it abstains exactly as before. As shipped (`none`, master
+`enabled:false`), nothing differs from the cut, byte for byte.
+
+## 1. What was built
+
+| Item | Where | Summary |
+|---|---|---|
+| 1 Golden from `<cut>` | `scripts/fixtures/hybrid_retrieval_golden_none.json` (commit `91817d2`, before any product edit) | 15 results (5 scenarios × 3 features): response, persisted row, audit event and normalised prompt hashes; `capturedAt` = the cut SHA; capture refuses to overwrite without `--force` |
+| 2 Grammar | helix-common `retrieval/HybridRetrievalPolicy.java`; config `AiMeasurementMasterValidator` (one `else if` after the EVAL branch) | Closed payload at every level; `mode` SHADOW / ON; `embedder.kind` BUNDLED only (HTTP and `dense.timeBudgetSeconds` refused as not built); label regex; dimensions 8–4096; RRF `k` 1–1000; `weights.bm25` > 0 (dense never opens the gate), `weights.dense` ≥ 0; `minSimilarity` [0, 1]; depth 6–500; `maxEmbedPerQuestion` 1–20000; `features` ⊆ the three, no repeats; `note` ≤ 500; `requireGlobal` (for the integrator's §9 lines) |
+| 3 Seed, catalogue, posture | config `seed/HybridRetrievalSeeder.java` (`@Order(59)`); `Masters.tsx` entry after EVAL_ACCEPTANCE | `HYBRID_RETRIEVAL/DEFAULT`, global, `enabled:false`, `illustrative:true`, mode SHADOW; the seeder runs `problems` first and seeds only if absent; not declared in base posture (illustrative and off) |
+| 4 Policy read | decision `retrieval/HybridRetrievalPolicyClient.java` (named client `decision.hybrid-retrieval.config`) | Read / NOT_STATED / NOT_GLOBAL / INVALID / UNREADABLE, each labelled `HYBRID_POLICY_*`; WARN on INVALID / UNREADABLE; fail-soft (BM25 only, answered 200) |
+| 5 Embedders | decision `retrieval/RetrievalEmbedder`, `ConceptHashEmbedder`, `RetrievalEmbedders`; resource `retrieval/concept-lexicon-v1.json` (64 concepts, sha256 `582eb61f…1032`) | `helix.retrieval.embedding.provider` = `none` (shipped) or `bundled`; `http` refuses to boot `RETRIEVAL_EMBEDDING_PROVIDER_NOT_BUILT`, anything else `RETRIEVAL_EMBEDDING_PROVIDER_UNKNOWN`; the lexicon is pinned by sha256 (`RETRIEVAL_EMBEDDER_RESOURCE_MISMATCH` / `_INVALID` / `_MISSING`); `helix-concept-hash/1`, 256 dimensions, deterministic, no weights trained |
+| 6 Engine | `PolicyRetrieval` (`rank` now loops over a private `bm25()`, the gate decided on the unrounded values as before; new public `scored`); decision `retrieval/HybridRetrieval.java` | `none` → `PolicyRetrieval.rank`, nothing read; else the gated BM25 list first (empty → GATE_CLOSED, nothing embedded), then CAPABILITY_OFF / policy label / HYBRID_DISABLED / FEATURE_NOT_LISTED / EMBEDDER_NOT_GOVERNED, then embed (BM25 score desc, id asc, up to the budget), dense list (similarity desc, id asc, floor, depth), RRF (BM25 term first; fused desc, BM25 score desc, id asc; a fused 0 dropped; cut at the feature's K); SHADOW shows BM25's list and states what fusion would have shown |
+| 7 Call sites | `PolicyAnswerService`, `DecisionMemoryAnswerService`, `DealDocumentQaService` | One `hybrid.retrieve(…)` each in place of `rank`, before any transaction; a lazy, fail-closed capability supplier; `retrieval.method` suffix, `retrieval.hybrid`, per-passage `hybrid` and audit `detail.hybrid` only when present |
+| 8 AI-BOM | `scripts/ai_bom.py` `embedders()` | The bundled embedder by label, its algorithm, dimensions, resource sha256 and the Java pin; `none` as the default |
+| 9 UI | new `frontend/src/pages/hybrid-retrieval.tsx`; `PolicyLibrary.tsx`, `DecisionMemory.tsx`, `doc-translation.tsx` | Only under APPLIED: a `RETRIEVAL · BM25 + CONCEPT EMBEDDING` deterministic badge (only when the answer's own `embedder.kind` is DETERMINISTIC), a "Found by" column and a one-sentence note; otherwise each panel renders the cut's badge and columns |
+| 10 Suite | `scripts/e2e_hybrid_retrieval.py`, `scripts/_hybrid_twin.py`; `run_regression.py` after `e2e_cross_lingual` | Cases A–M on two private stacks run one at a time (Stack A `none`, Stack B `bundled`), an independent Python twin of BM25, `helix-concept-hash/1` and RRF; 329 assertions |
+| 11 Docs | `docs/HYBRID-RETRIEVAL.md` §1–6; `docs/DEPLOYMENT-AIR-GAPPED.md` (one §1 row, the §5 AI-BOM row); `docs/HTTP-CLIENT-INVENTORY.md` regenerated; this handoff | §5 states the http contract as not built this week |
+
+Also in the airgap suite: `scripts/e2e_airgap_check.py` checks the AI-BOM's bundled entry against the resource and
+the Java pin.
+
+## 2. Commits
+
+```
+91817d2 U5 lane d: hybrid-retrieval suite skeleton and the provider-none golden captured from the cut
+8b3196e U5 lane d: HYBRID_RETRIEVAL grammar, its validator hook, the seeder and the bundled concept lexicon
+16483dd U5 lane d: hybrid retrieval engine (policy read, bundled concept-hash embedder, RRF) behind the three cited-answer call sites
+3bbb94f U5 lane d: hybrid retrieval in the three answer panels (badge, Found-by column and note only under APPLIED) and the masters catalogue entry
+6280076 U5 lane d: AI-BOM lists the local embedders, the airgap suite checks the lexicon pin, the air-gapped row, the inventory and the suite's registration
+1788e6a U5 lane d: e2e_hybrid_retrieval cases A-M and docs/HYBRID-RETRIEVAL.md
+55f6986 U5 lane d: e2e_hybrid_retrieval gains a similarity-tie deal (so a changed tie-break is caught) and states the exposures it compares
+3e4b504 U5 lane d: the APPLIED retrieval badge follows the answer's own embedder kind
+<HONESTY> U5 lane d: e2e_hybrid_retrieval tightened after the test-honesty review
+(this handoff is the last commit)
+```
+
+No fix commit was named by the integrator, so none was merged.
+
+## 3. Migrations
+
+None. Decision `V99.8.610` was reserved for the Tier 2 vector cache (item 15), which is cut. The whole block 610–619
+is unused on every service and both migration lines, and is therefore lost. `check_migration_parity.py` passes
+unchanged.
+
+## 4. Verification
+
+<VERIFICATION>
+
+**Mutation proofs.** Each mutation reverted or changed one guarding line, rebuilt decision-service (helix-common and
+config-service with `clean` for M18), ran the suite, then restored the line and rebuilt. Every one failed its named
+case.
+
+| Mutation | Line changed | Expected case | Failed cases | Caught |
+|---|---|---|---|---|
+| M1 | `rank` returns the ungated `scored` list | B | B (golden diff, e.g. `DEAL_DOCUMENTS/abstained_uncited` passages 1 → 6), C–F, H, J–L | yes |
+| M1b | `coverage >= MIN_COVERAGE` → `>` | E | E (the boundary block, coverage exactly 0.5, is no longer shown: `[2, 4, 6]` vs twin `[2, 8, 4, 6]`) | yes |
+| M2 | the `none` path emits a `hybrid` block | B | B, F | yes |
+| M3 | the `none` path reads the master | B | B (Stack A's proxy count is no longer 0) | yes |
+| M4 | dense candidates are added when the gate is closed | F | C, F | yes |
+| M5 | the capability is ignored | H | C, H | yes |
+| M6 | the `features` list is ignored | J | J | yes |
+| M6b | the list is ignored for DEAL_DOCUMENTS only | J | J (the new deal-documents FEATURE_NOT_LISTED check) | yes |
+| M7 | the label / dimensions compare is dropped | J | J | yes |
+| M8 | the NOT_GLOBAL check is dropped | K | K (the planted scoped-only row) | yes |
+| M9 | weights and `k` replaced by literals | E | E (dense 0, skewed weights, `k` 10, `k` 1) | yes |
+| M10 | the dense id tie-break reversed | E | E (the similarity-tie deal) | yes |
+| M10b | the fused BM25-score tie-break dropped | E | E (the fused tie: `[2, 4, 8, 6]` vs twin `[2, 8, 4, 6]`) | yes |
+| M10c | the embed-order id tie-break reversed | E | E (the `maxEmbedPerQuestion 6` run: `[2, 8, 6]` vs twin `[2, 8, 4]`) | yes |
+| M11 | the lexicon sha check dropped, one lexicon term edited | boot | shown by demonstration (below) | yes |
+| M12 | the scoped memory pool replaced by the unscoped one | L | L | yes |
+| M18 | the validator accepts `weights.bm25: 0` | A, K | A (its 400 plant), K (the planted row is no longer `HYBRID_POLICY_INVALID`) | yes |
+
+M13–M17 and M19 belong to Tier 2 and were not run, because what they guard was not built.
+
+M11 is a demonstration, not a suite case. The suite cannot see it: the twin reads the lexicon from the working tree,
+so an edited lexicon with the check dropped agrees with itself. Three steps were shown:
+- the pinned resource loads;
+- with one term edited, loading fails `RETRIEVAL_EMBEDDER_RESOURCE_MISMATCH`;
+- with the check dropped as well, the edited lexicon loads.
+
+M1, M2–M10 and M12 ran on the suite before the test-honesty fixes; M1b, M6b, M10b and M10c ran after them. The checks
+M1–M12 failed are unchanged by those fixes.
+
+**The book reads.** The fixture books 0 exposures, so case M's portfolio reads (`/portfolio/api/portfolio/exposures`
+and `/summary`, each 200) compare the book as it stands. There is no ECL check, and none is claimed. Case M's
+non-vacuity is proved for the rating and the decided history only. `figures_of_record`'s pricing, capital, covenant,
+proposal and limit reads do not check their HTTP status (the shared harness, which this lane imports only).
+
+**What did not run.** The Tier 2 cases N–S, the http embedder's boot refusals (it is refused at boot as not built),
+and the Tier 3 browser check `hybrid_retrieval_ui.mjs`.
+
+## 5. Independent review
+
+Three reviewers ran: a backend lens, a frontend lens and a test-honesty lens. None of them wrote the code, and each
+read the diff `80885914..HEAD` through git only. They ran as separate agents rather than a Workflow: a Workflow needs
+the user's opt-in, and nobody is watching this session. Each finding was then checked against the code before it was
+acted on, which stood in for the adversarial verifier.
+
+- **Backend:** no defects. It confirmed:
+  - `none` is unchanged, and the `rank` refactor is semantically identical;
+  - the coverage gate is the only abstention gate;
+  - the read is fail-soft and every result is deterministic (no `HashMap` iteration reaches an output);
+  - the retrieval path has no transaction, lock or write;
+  - the edge cases are safe (budget 1, empty texts, dense-only hits, unique ids).
+- **Frontend:** no defects. Its two notes:
+  1. The note texts are English only (no `ar:` namespace this week, as the common brief says).
+  2. The APPLIED badge assumed the bundled embedder. Fixed in `3e4b504`: it now follows the answer's own
+     `embedder.kind`.
+- **Test honesty:** findings and fixes:
+
+| Finding | Verdict | Fix |
+|---|---|---|
+| M10: only the dense tie is exercised; the fused and embed-order tie-breaks are not, and every BM25 list holds one passage | confirmed | Case E's tie deal gains a fourth document. It holds a block at exactly coverage 0.5 (BM25 rank 2, below the similarity floor) whose fused score ties a dense-only block's exactly, so the BM25-score tie-break decides. A `maxEmbedPerQuestion 6` run embeds two zero-score blocks chosen by id. Non-vacuity checks show each tie exists. M10b and M10c are now caught |
+| M11 has no suite case | confirmed | stated as a demonstration above |
+| M1's `>` variant is not caught, and the twin gated on rounded values while the Java gates on unrounded ones | confirmed | the twin now gates on unrounded values; the boundary block catches M1b |
+| Case G does not prove the citation check ran | confirmed | each bad draft must abstain MISSING_INFORMATION, with the rule's own failure text in the reason (no citation / `[P42]` not retrieved / the figure not in the passage) |
+| Case M non-vacuity is partial | confirmed | stated honestly in §4; the shared harness is import-only |
+| Case B: `capturedAt` only truthy, the result count unasserted, and nothing proves the proxy is on Stack A's path | confirmed | `capturedAt` must equal the cut SHA and the golden must hold 15 results. New positive control: the proxy saw decision-service's config requests during the run |
+| Case J checks FEATURE_NOT_LISTED only for POLICY_LIBRARY | confirmed | DEAL_DOCUMENTS is unlisted too (M6b now caught) |
+| Case L has no counterfactual for rejected / superseded / quarantined | accepted as stated | the own-book check (M12) does have one |
+| Smaller points (substring match, a loose `or has_key`, the budget never exercised) | partly fixed | the budget is exercised now; the others are noted |
+
+**The co-edited hunks.** Each anchor is quoted as text:
+- `scripts/run_regression.py`: one entry after `("e2e_cross_lingual",    "Cross-lingual document AI (E3; …`.
+  `e2e_lifecycle_rekyc` is still last.
+- `scripts/ai_bom.py`:
+  - `def embedders():` after the end of `def cassettes():`, before `def aicam_templates():`;
+  - `"embedders": embedders(),` after `"cassettes": cassettes(),`.
+- `scripts/e2e_airgap_check.py`: one check after
+  `check("the no-learning statement is part of the AI-BOM", "No autonomous learning" in bom.get("learning", ""), "")`,
+  plus `import hashlib`.
+- `docs/DEPLOYMENT-AIR-GAPPED.md`:
+  - one row after `| LLM egress allow-list | \`localhost,127.0.0.1,::1\` | loopback + the internal model host only | \`EGRESS_LLM\` |`;
+  - the `sbom/helix-ai-bom.json` row of §5 gains "the local retrieval embedders, by label, with the bundled
+    resource's sha256".
+- `frontend/src/pages/Masters.tsx`: one entry after the EVAL_ACCEPTANCE entry, whose note line reads
+  `note: "One record per evaluation metric; the evaluation harness reads its pass marks from here. Shipped values are illustrative." },`.
+- `config-service/…/AiMeasurementMasterValidator.java`: one `else if` after `eval(recordKey, p);`.
+- `docs/HTTP-CLIENT-INVENTORY.md`: regenerated (the one new named client).
+
+## 6. Decisions taken
+
+The brief's D1–D16 stand as written, with these readings:
+- **D1:** dense never opens the gate. The grammar enforces it: `weights.bm25` must be > 0.
+- **D2 / D14:** under `none`, every output is the cut's byte for byte (case B against the golden).
+- **D13:** `sbom/` is not regenerated. The three edited answer services are prompt sites hashed per whole file, so
+  their AI-BOM hashes change although no prompt text does.
+- **D14:** the changed outputs, all absent under `none`:
+  - the `hybrid` block and per-passage `hybrid`;
+  - the `retrieval.method` suffix under APPLIED;
+  - the audit `detail.hybrid`;
+  - the AI-BOM `embedders` key;
+  - the three files' AI-BOM hashes.
+  - The `SELECTION_BASIS` change was Tier 2 and is not made: no vector is stored, so the precedent prose stays true.
+
+Taken on this branch, each the more conservative choice:
+- **D17:** per-passage `similarityExact` is added beside the brief's `similarity` (4 dp). It is the unrounded value,
+  so the suite compares within 1e-9 instead of guessing at a rounding boundary. It is display data only.
+- **D18:** the gate is decided inside `PolicyRetrieval.bm25()` on the UNROUNDED score and coverage, exactly as `rank`
+  decided it at the cut; `scored()` returns the rounded hits. The suite's twin now does the same.
+- **D19:** the embedding budget orders candidates by the ROUNDED BM25 score (the value shown), then id. This matches
+  `rank`'s own sort.
+- **D20:** the tie, boundary and budget fixtures sit on their own deal (Epsilon) and run last, so they move nothing
+  that the other cases compare.
+- **D21:** the APPLIED badge names the concept embedding only when the answer's own `embedder.kind` is DETERMINISTIC.
+  Otherwise the panel keeps its own label rather than claim a provenance.
+- **D22:** Tier 2 and Tier 3 are cut whole (§7), so no switch can be set ON without its safety net:
+  - `http` refuses to boot;
+  - the validator refuses `embedder.kind: HTTP` and `dense.timeBudgetSeconds`;
+  - the air-gap scripts carry no `EMBEDDING` check, because there is no such egress.
+
+## 7. What was cut, and what must follow
+
+The seeder writes ONE type: `HYBRID_RETRIEVAL` (record `DEFAULT`, global, `enabled:false`, `illustrative:true`). It
+is not declared in `config/base-posture/in-force.d/` because it is illustrative and off; §9 proposes a base-posture
+switch line.
+
+- **Item 12, the http embedder** (decision `retrieval/HttpEmbeddingClient.java`).
+  - Scope: `provider=http` with `endpoint` / `label` / `dimensions` / `model` required (each missing one refuses to
+    boot `RETRIEVAL_EMBEDDING_<NAME>_MISSING`), an optional `apikey`, a named client `decision.retrieval-embedding`
+    built through `HelixRestClients` with redirects never followed, and `LlmEgressPolicy` checked on the LLM channel
+    before any byte leaves.
+  - Anchors: `RetrievalEmbedders` (the `http` branch now throws `RETRIEVAL_EMBEDDING_PROVIDER_NOT_BUILT`);
+    `HybridRetrievalPolicy` `KINDS` (add `HTTP`, and lift the `timeBudgetSeconds` refusal).
+  - Assertions: cases N–S of the brief, and M13–M16 and M19.
+- **Item 13, the stub:** `scripts/embedding_stub.py` on an OS-assigned port, with a modes switch (redirect, short
+  vector, delay, 5xx).
+- **Item 14, the air-gap `EMBEDDING` check:** in `airgap_check.py` and `e2e_airgap_check.py`, at the U5 anchors; the
+  `DEPLOYMENT-AIR-GAPPED.md` row's third and fourth cells gain `http` and `EMBEDDING`.
+- **Item 15, the policy-passage vector cache:**
+  - decision `V99.8.610`, both lines, unique index `(embedder_key, text_sha256)`;
+  - a `KeyedLock("retrieval-embedding", label|dimensions)`;
+  - the `SELECTION_BASIS` clause and the two javadocs;
+  - the `FEATURE-COVERAGE.md:102` wording;
+  - the HA-DR §4 key-map row;
+  - M17. The two-instance PostgreSQL proof goes in `e2e_postgres_profile`.
+- **Item 16, hybrid in the decision-memory entry search** (`DecisionMemoryService.search`): the same engine, at
+  entry level.
+- **Item 17, the browser check** `frontend/e2e/hybrid_retrieval_ui.mjs`: stack-free, with seeded responses. With no
+  `hybrid`, each panel renders the cut's badge and columns; with APPLIED, the Found-by column and the note.
+
+## 8. Open questions for the owner
+
+The brief's Q-d1–Q-d7 stand. The ones that would change an answer now:
+- **Q-d1.** Should a dense match be allowed to open the gate, so that a synonym-only question is answered? Example:
+  "When must a mortgage encumbrance be perfected?" abstains today when the policy says "charge … registered". Allowing
+  it would change the abstention rule this lane keeps.
+- **Q-d2.** Should approving `HYBRID_RETRIEVAL` with `enabled:true` need a model-risk checker rather than the generic
+  second person? It changes which passages a credit officer sees.
+- **Q-d5.** Should retrieval embedding have its own capability switch, so it can be turned off without turning off
+  the drafted answers?
+- **Q-d4, Q-d3, Q-d6, Q-d7.** These matter only once Tier 2 (a model embedder, a stored cache) ships.
+
+## 9. Proposed text for the files the integrator edits
+
+**CLAUDE.md**, after the bullet "**One citation rule for every cited answer**" (Tier 1 as shipped; the http and
+cache sentences follow with Tier 2):
+
+```
+- **Hybrid retrieval ranks, it never answers** (U5 d, decision `retrieval/`, helix-common `retrieval/HybridRetrievalPolicy`).
+  - The policy library, the decision memory's questions and the deal-documents Q&A may fuse BM25 with a LOCAL embedding
+    (RRF), only under two keys:
+    - the boot embedder `helix.retrieval.embedding.provider` (`none` as shipped | `bundled`, the pinned deterministic
+      `helix-concept-hash/1`, its lexicon checked by sha256 at boot; `http` refuses to boot as not built);
+    - the maker-checker `HYBRID_RETRIEVAL/DEFAULT` (global; `enabled` false as shipped; mode SHADOW | ON; the fusion
+      method, `k`, weights with `bm25` > 0, similarity floor, depth and embedding budget).
+  - The BM25 coverage gate is still the only abstention gate: dense ranking never opens it, and every answer passes
+    `CitedAnswerCheck` or abstains.
+  - `none` reads nothing and adds no key.
+  - An unreadable, absent, scoped or invalid policy, an off capability, an unlisted feature or an unmatched embedder
+    is BM25 only, labelled, never a refusal.
+  - No vector is stored.
+  - A new feature that ranks passages reuses `HybridRetrieval.retrieve`. `e2e_hybrid_retrieval`.
+```
+
+**`MasterDataService` `requireGlobal` lines** (D9):
+- `submit`, after `com.helix.common.committee.CommitteeMeetingPolicy.requireGlobal(masterType, recordKey, jurisdiction);`:
+  `com.helix.common.retrieval.HybridRetrievalPolicy.requireGlobal(masterType, recordKey, jurisdiction);`
+- `approve`, after the same call with `m.getMasterType(), m.getRecordKey(), m.getJurisdiction()`:
+  `com.helix.common.retrieval.HybridRetrievalPolicy.requireGlobal(m.getMasterType(), m.getRecordKey(), m.getJurisdiction());`
+- Once they are applied, case K's "a scoped record is accepted and never read" step becomes a 400 at submit. Update
+  that step to assert the 400.
+
+**`e2e_base_posture.py`** switch list: the shipped-OFF line `HYBRID_RETRIEVAL/DEFAULT enabled false`.
+
+**`docs/DEPLOYMENT-HA-DR.md`:** no row. There is no KeyedLock namespace this week, because `retrieval-embedding`
+ships with Tier 2 item 15.
+
+**`FEATURE-COVERAGE.md:102`:** unchanged this week. No vector store exists, so "there is no full-text index and no
+vector store in the platform" stays true.
+
+**1800 s timeout set:** not needed. The suite measured <SUITE_TIME> s.
