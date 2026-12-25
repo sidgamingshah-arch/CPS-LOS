@@ -291,3 +291,62 @@ The module HA front (`docker/module_front.py`, `docker-compose.module-ha.yml`) c
 
 **The 1800 s timeout set:** not needed. `e2e_module_failover` measured 86.8 s in the round-1 regression and about two
 and a half minutes in round 2's own runs (the new front cases), well under the 900 s default.
+
+## 10. Round 2 — integration review
+
+The integrator's review of `33defdce` (each area an independent review, then an adversarial verifier). Every
+CONFIRMED / PLAUSIBLE finding is fixed as the integrator chose, one commit per finding or tight group (§2). The single
+mode is still the F5 guard byte for byte (`e2e_module_single_writer` 44 / 0, unchanged), the guard's CMD contract is
+unchanged (`--store`, `--wait-seconds`, `--`, exit 75 / 71), and no migration was needed.
+
+| Finding | Change | Proof |
+|---|---|---|
+| u5a-guard-front-1 (medium; folds in u5a-tests-2, u5a-deploy-docs-8): the drain's bound was per receive; a refusal counted against the cap while it drained; a relayed body had only the 300 s idle read | a body is read one receive at a time (`BodyInput`: one peek, at most ONE receive, the socket's timeout the time the bound leaves; only buffered bytes consumed). The drain has a total deadline (1 MiB, 2 s from its start). Only relayed requests count against `--max-connections` (BUSY, 501, 503 and a failed connect's 502 / 504 answer outside it). A relayed body must keep `--body-min-rate` (1024 B/s) after `--body-grace` (30 s), else 408 `MODULE_FRONT_BODY_TOO_SLOW`, the upstream request closed unfinished and never re-sent; both flags 78 when not positive. Docstring, guide §1, §5 row, decisions 11 and 15 corrected | §1i3: a refused body trickling a byte every 0.5 s answered 501 within the drain's 2 s total (2.0 s); a request refused BUSY while its body trickles holds no slot (a third request sent as /busy completes is 200); a relayed body at 5 B/s against 100 B/s is cut 408 within the bound, the stub never gets the whole body, the next request 200. §1a: the two new 78s. Mutations m16, m22, m23, m24 |
+| u5a-guard-front-2 + u5a-deploy-docs-4 (+ u5a-deploy-docs-1): the runbook `kill`ed the active and relied on `restart: unless-stopped`, which never restarts a killed container; `-a` hard-coded; `--probe-status` named as the way to find the active | the guide and the proposed HA-DR §6 text `restart` the active, named from the front's status file (`selected`); the override's header says what unless-stopped restarts and what stays stopped | docs only (no daemon here); Docker's documented rule |
+| u5a-guard-front-5 + u5a-tests-4: one failed probe lifted TWO_SERVING; only `rise` had a case that could fail | TWO_SERVING latched until all but one backend have failed `fall` probes in a row, then the one left selected (if healthy) | §1j1 (one failed probe of A: every snapshot TWO_SERVING, every request 503, neither stub records one), §1j2 (A fails for good, its port still answering: the first state after is SERVING on B; A records nothing from the TWO_SERVING entry on), §1j3 (rise 1 / fall 4; A selected until -fall, B at -fall; every request while A selected reached A, after the switch B). Mutations m25–m29 (and m08 is now also caught by §1j3) |
+| u5a-guard-front-3 (plausible): an upload's analysis can stall FinExtract's health for longer than 2 probes | `--fall 5` on FinExtract's front in the override; the guide describes the behaviour | §1o, at the override's own --interval / --rise / --fall / --connect-timeout (the front's defaults where absent): a 6.5 s stall (two probes in a row time out whatever the phase) leaves the front SERVING and a request is answered; the same stall at the defaults reads NONE (the control). Mutation m30. The stall is 6.5 s rather than 5 s: at 5 s the control read NONE only in some phases |
+| u5a-tests-3: refused connects counted as in doubt | `write()` returns the refusal's message; in doubt = a 502 / 504 that says "may or may not have been applied", or a client connection lost after it was made; the extras (rows added − acknowledged) printed and bounded `0 <= extras <= in doubt` | the plant m31 (a copy of the drill re-sends each refused-connect write after the takeover): on the same run the old rule PASSED (`50 <= 79 <= 79`) and the tightened check FAILED (29 extras, 0 in doubt) |
+| u5a-deploy-docs-9: turning HA off undocumented; the front shares the module's image tag | a "Turn HA off" runbook (down / `rm -sf`, never `-v`, then `up -d --build`); the override's header notes the shared tag. No `image:` line (`check_pinned_supply_chain.py` would refuse it without a digest) | docs only |
+| u5a-deploy-docs-6: a read-only store gave a traceback, not 71 | `standby()` catches the lock file's open and its truncate / write: one line `MODULE_STORE_LOCK_FILE_UNWRITABLE` naming the lock file and the error, exit 71, the module not started. The guide names the line each case prints | §2g4 (a directory at the lock file's path: EISDIR even as root): exit 71, one line, no traceback, not run. Mutation m32 |
+| u5a-deploy-docs-2 + -3: no operator text said the AI CAM drill was cut; §7 lacked item 8's assertions; the CLAUDE.md bullet short | guide §3 "Not proven" 4 (AI CAM), the signing-secret sentence ("by construction; not proven by a drill"), the override's header; §7 lists item 8's assertions, the re-run after U4 lane f and the anchors; §9's bullet completed | docs only |
+| u5a-tests-6 (+ u5a-deploy-docs-10): the per-client record was not in the handoff; the pointers led nowhere; the gap's 502s misdescribed | §5 "The Java clients" with each client's `file:line`; the guide's pointers fixed (four rows read from code, only risk's status the drill's); both kinds of 502 described | docs only |
+| u5a-deploy-docs-5: SINGLE-WRITER-GUARDED undefined; the Instances cells and the exit-75 sentence unqualified | §9: SINGLE-INSTANCE-GUARDED, qualified; the Instances cells and "in the single mode" proposed | docs only |
+| u5a-deploy-docs-7: the front's exit codes and the guard's argument refusals missing | the guide lists 78 `MODULE_FRONT_CONFIG_INVALID` with every condition (the new flags included), 71 when it cannot listen, 0 on SIGTERM, and the guard's two 78s | docs only |
+| u5a-tests-5 (refuted, reword optional) | §1 item 4 reworded: asserted while the active hangs, recorded in the kill's gap | — |
+
+The refuted findings (u5a-guard-front-4, -6, u5a-tests-1, -2, -5, u5a-deploy-docs-1, -8, -10, -11, -12) need no
+change; their duplicates are folded into the rows above.
+
+**Mutation table, re-run on the FINAL code** (each on a copy, the named section run alone; the scratch runner as in
+§4). Controls green: front 84 / 0, guard 40 / 0, compose 7 / 0, FinExtract 42 / 0, Auto-scoring 45 / 0. All 32
+mutations caught:
+
+| # | Mutation | Caught by |
+|---|---|---|
+| m01–m15, m17–m21 | round 1's (§4) | each caught again by the check §4 names (m07 now 11 fails, m08 also by §1j3); anchors updated for m07 and m17 |
+| m16 | the drain's deadline per receive again (`DrainDeadline.left` = 2 s each time; the read1 loop kept) | §1i3 "answered 501 … within the drain's 2 s total" |
+| m22 | a buffered `rfile.read(n)` in the body generator, its timeout set before it (the deadline kept) | §1i3, the same (2 fail) |
+| m23 | a refusal counted against `--max-connections` while it drains | §1i3 "a third request … is answered 200" |
+| m24 | the body-rate check removed | §1i3 "a relayed body below --body-min-rate … is cut 408" |
+| m25 | the latch removed | §1j1 "every status snapshot stayed TWO_SERVING" (4 fail) |
+| m26 | the latch's exit selects the first backend in list order whatever its state | §1j2 "the first state after TWO_SERVING is SERVING with B selected" |
+| m27 | `fall` forced to 1 | §1j3 "every snapshot in which A has failed fewer than fall = 4 probes still has A selected" (3 fail) |
+| m28 | `target()` alternates between the healthy backends | §1j3 "every request sent while A was selected reached A" |
+| m29 | the sticky branch removed | §1j3, the first and second checks (2 fail) |
+| m30 | `--fall 5` removed from the override | §1o "a 6.5 s health stall leaves the front SERVING" |
+| m31 | the drill re-sends each refused-connect write after the takeover (plant) | §3e "0 <= extras <= in doubt" (old rule passed on the same run) |
+| m32 | the lock file's open left uncaught | §2g4 "exit 71 with one line … never a traceback" |
+
+**Lane checks on the final code** (after the `6dd3a81b` merge and a clean build,
+`mvn -DskipTests -Dmaven.compiler.release=21 clean package` exit 0, JDK 21):
+
+| Run | Result |
+|---|---|
+| `e2e_module_failover` alone | **227 passed, 0 failed** (kill to first acknowledged write: Auto-scoring 3.5 s, FinExtract 4.9 s, observations; extras 0 and 0) |
+| `e2e_module_single_writer` | 44 / 0, unchanged |
+| `e2e_deploy_templates` | 191 / 0 |
+| `e2e_gateway_module_trust` | 47 / 0 |
+| `check_deploy_templates.py --selftest` and the default run | exit 0 |
+| `check_pinned_supply_chain.py`, `check_client_content.py` | exit 0 |
+| `py_compile` of the guard, the front and the drill | ok |
+| `git merge-tree` with each U5 lane's current tip (b `36545ab9`, c `adac24ae`, d `e0b97242`, e `95c5bc64`, f `3ed914a1`) and U4 lane f (`929b0da5`) | clean (exit 0) for each. Lanes b and f had moved past the tips the review named (`462bad3b`, `fe8d8746`); their current tips were checked |
