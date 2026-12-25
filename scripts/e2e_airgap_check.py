@@ -324,6 +324,12 @@ def main():
           and "doc-translation" in (sites.get("origination-service/src/main/java/com/helix/origination/service/CrossLingualService.java") or {}).get("capabilities", [])
           and "document-qa" in (sites.get("decision-service/src/main/java/com/helix/decision/service/DealDocumentQaService.java") or {}).get("capabilities", []),
           str(list(sites)[:4]))
+    # u5c-module-9: the Auto-scoring module's prompts (what its adapter sends a bank-hosted model) are hashed too
+    mp = bom.get("modulePrompts") or []
+    check("every Auto-scoring module prompt file exists with a sha256, Call B's prompts.py among them",
+          bool(mp) and all(os.path.exists(os.path.join(ROOT, m["file"])) and re.fullmatch(r"[0-9a-f]{64}", m["sha256"] or "")
+                           for m in mp)
+          and "modules/autoscoring/assessment/prompts.py" in {m["file"] for m in mp}, str(mp)[:300])
     check("each committed cassette set's provenance (origin, provider kind, normaliser, note) is recorded",
           bom["cassettes"] and all(c.get("origin") and c.get("normaliser") == ver and c.get("note") for c in bom["cassettes"]),
           json.dumps(bom["cassettes"][:1])[:300])
