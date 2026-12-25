@@ -17,4 +17,7 @@ public interface UserChangeRepository extends JpaRepository<UserChange, Long> {
     List<UserChange> findByActorKeyAndStatus(String actorKey, String status);
 
     List<UserChange> findByProposedByIgnoreCaseAndStatus(String proposedBy, String status);
+
+    /** U4 lane d round 2: the applied joiners of these (lower-case) keys, for the credential-custody check. */
+    List<UserChange> findByKindAndStatusAndActorKeyIn(String kind, String status, java.util.Collection<String> actorKeys);
 }

@@ -165,10 +165,10 @@ def apply_leaver(key, base=None):
     return must(st, ap, f"approve leaver {key}")
 
 
-def mover(key, base=None, **fields):
+def mover(key, base=None, actor=ADMIN, **fields):
     body = {"kind": "MOVER", "actorKey": key, "reason": f"e2e user administration mover {key}"}
     body.update(fields)
-    return propose(body, base=base)
+    return propose(body, actor=actor, base=base)
 
 
 def login(user, pw, base=None):
@@ -535,6 +535,50 @@ st, b = mover(J1, orgUnit="NO-SUCH-UNIT")
 check("D8 a mover to an unknown org unit is 400", st == 400, (st, msg(b)))
 st, b = mover("RM.USER", roles=["RM"])
 check("D9 a mover names the key exactly as stored (404 otherwise)", st == 404, (st, msg(b)))
+
+# Credential custody (round 2): the approver of a joiner answered an initial credential and that joiner never check
+# each other's proposals, in either direction, and the link survives the joiner's own password change.
+A2 = f"{P}.admin2"
+st, ch = joiner(A2, ["ACCESS_ADMIN"], login=True)
+ch = must(st, ch, "propose the custody joiner")
+st, ap, _ = approve(ch["changeRef"])
+ap = must(st, ap, "approve the custody joiner")
+A2_INITIAL = (ap.get("credential") or {}).get("initialPassword")
+check("D10 a joiner with ACCESS_ADMIN and a login is answered its credential to CHECKER", bool(A2_INITIAL), msg(ap))
+j1_before = history(J1)
+st, m1 = mover(J1, actor=CHECKER, displayName="UA Joiner One (custody probe 1)")
+m1 = must(st, m1, "CHECKER proposes a J1 mover")
+st, b, _ = approve(m1["changeRef"], actor=A2)
+check("D11 direction 1: the joiner approving its credential holder's proposal is 403 credential custody",
+      st == 403 and "credential custody" in msg(b), (st, msg(b)))
+st, b, _ = call("POST", f"{U}/changes/{m1['changeRef']}/reject", {"comment": "e2e custody probe rejection"}, actor=A2)
+check("D12 direction 1: and so is its rejection", st == 403 and "credential custody" in msg(b), (st, msg(b)))
+check("D13 J1's ACTOR_ROLE history is unchanged by the refusals", history(J1) == j1_before)
+st, b, _ = approve(m1["changeRef"], actor=ADMIN)
+check("D14 control: another access administrator approves it (200)", st == 200, (st, msg(b)))
+st, m2 = mover(J1, actor=A2, displayName="UA Joiner One (custody probe 2)")
+m2 = must(st, m2, "the custody joiner proposes a J1 mover")
+st, b, _ = approve(m2["changeRef"], actor=CHECKER)
+check("D15 direction 2: the credential holder approving the joiner's proposal is 403 credential custody",
+      st == 403 and "credential custody" in msg(b), (st, msg(b)))
+st, b, _ = approve(m2["changeRef"], actor=ADMIN)
+check("D16 control: another access administrator approves it (200)", st == 200, (st, msg(b)))
+st, s_a2 = login(A2, A2_INITIAL)
+A2_PW = f"Ua-{RUN}-Admin2-Passphrase"
+SECRETS.append(A2_PW)
+st2, _, _ = call("POST", "/config/api/auth/password", {"currentPassword": A2_INITIAL, "newPassword": A2_PW},
+                 token=(s_a2 or {}).get("token"))
+check("D17 the custody joiner sets its own password", st == 200 and st2 == 200, (st, st2))
+st, m3 = mover(J1, actor=CHECKER, displayName="UA Joiner One (custody probe 3)")
+m3 = must(st, m3, "CHECKER proposes another J1 mover")
+st, b, _ = approve(m3["changeRef"], actor=A2)
+check("D18 permanence: after the password change the link still refuses (403 credential custody)",
+      st == 403 and "credential custody" in msg(b), (st, msg(b)))
+must(*call("POST", f"{U}/changes/{m3['changeRef']}/withdraw", {"reason": "e2e custody probe withdrawn"},
+           actor=CHECKER)[:2], "withdraw the custody probe")
+apply_leaver(A2)
+check("D19 the custody joiner has left before section E (no ACCESS_ADMIN)", history(A2)[0]["payload"].get("roles") == [],
+      history(A2)[0]["payload"])
 
 # ------------------------------------------------------------------ F
 print("== F. the leaver's blockers ==")

@@ -914,11 +914,44 @@ public class UserAdminService {
             throw ApiException.forbiddenAutonomy("'" + a + "' proposed change " + c.getChangeRef() + ": a different access "
                     + "administrator must " + decision + " it (segregation of duties)");
         }
+        requireNoCredentialCustody(c, a, decision);
         // A transient ACTOR_ROLE record keyed by the subject (never saved): the governance gate's own subject rule.
         MasterRecord probe = new MasterRecord();
         probe.setMasterType(ACTOR_ROLE);
         probe.setRecordKey(storedKey(c));
         governance.requireChecker(probe, a, decision);
+    }
+
+    /**
+     * Credential custody (round 2): the access administrator who approved a JOINER that was answered an initial
+     * credential held that joiner's password, so the two are one person for this act — neither checks a change the
+     * other proposed, in either direction. The link is permanent: a later password change does not clear it, since the
+     * holder could have made it. Under oidc / ldap no credential is answered, so no link exists.
+     */
+    private void requireNoCredentialCustody(UserChange c, String checker, String decision) {
+        String proposer = c.getProposedBy();
+        if (proposer == null || checker == null) return;
+        java.util.Set<String> keys = new java.util.LinkedHashSet<>();
+        keys.add(checker.trim().toLowerCase(java.util.Locale.ROOT));
+        keys.add(proposer.trim().toLowerCase(java.util.Locale.ROOT));
+        for (UserChange j : changes.findByKindAndStatusAndActorKeyIn(JOINER, APPLIED, keys)) {
+            if (!credentialAnswered(j)) continue;
+            boolean joinerChecksApprover = ActorIdentity.same(j.getDecidedBy(), proposer) && ActorIdentity.same(j.getActorKey(), checker);
+            boolean approverChecksJoiner = ActorIdentity.same(j.getDecidedBy(), checker) && ActorIdentity.same(j.getActorKey(), proposer);
+            if (joinerChecksApprover || approverChecksJoiner) {
+                throw ApiException.forbiddenAutonomy("'" + j.getActorKey() + "' and '" + j.getDecidedBy() + "' are linked by "
+                        + "credential custody: " + j.getDecidedBy() + " approved " + j.getActorKey() + "'s joiner change "
+                        + j.getChangeRef() + " and was answered " + j.getActorKey() + "'s initial credential, so neither may "
+                        + decision + " a change the other proposed (segregation of duties)");
+            }
+        }
+    }
+
+    private static boolean credentialAnswered(UserChange j) {
+        Map<String, Object> b = j.getBlockers();
+        Object o = b == null ? null : b.get("outcome");
+        Object login = o instanceof Map<?, ?> m ? m.get("login") : null;
+        return "CREATED".equals(login) || "REACTIVATED".equals(login);
     }
 
     private void requireGovernedProposer(UserChange c) {
