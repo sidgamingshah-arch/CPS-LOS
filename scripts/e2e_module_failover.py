@@ -1298,7 +1298,7 @@ def module_drill(name, dfile, cwd, path_dirs, base_env, per_copy_env, health_pat
     print(f"-- {name} b. twenty acknowledged writes through the front")
     acked = []
     for i in range(20):
-        s, ident = write(fr.port, f"b{i}")
+        s, ident, _ = write(fr.port, f"b{i}")
         if ok2xx(s) and ident:
             acked.append(ident)
     check(len(acked) == 20, f"{name}: twenty writes acknowledged ({len(acked)})")
@@ -1312,10 +1312,10 @@ def module_drill(name, dfile, cwd, path_dirs, base_env, per_copy_env, health_pat
         i = 0
         while not stop.is_set():
             try:
-                s, ident = write(fr.port, f"c{i}")
+                s, ident, msg = write(fr.port, f"c{i}")
             except OSError as e:
-                s, ident = f"conn:{type(e).__name__}", None
-            answers.append((s, ident, time.time()))
+                s, ident, msg = f"conn:{type(e).__name__}", None, None
+            answers.append((s, ident, time.time(), msg, f"c{i}"))
             i += 1
             time.sleep(0.02)
     wt = threading.Thread(target=writer, daemon=True)
@@ -1328,13 +1328,13 @@ def module_drill(name, dfile, cwd, path_dirs, base_env, per_copy_env, health_pat
     check(gone_at is not None, f"{name}: A's process group is empty after the kill")
     if java:
         java("gap", fr)
-    first_ok = wait_until(lambda: next((t for s, _, t in answers if ok2xx(s) and t > t_kill), None), 180, 0.1)
+    first_ok = wait_until(lambda: next((t for s, _, t, *_ in answers if ok2xx(s) and t > t_kill), None), 180, 0.1)
     time.sleep(1.0)
     stop.set()
     wt.join(30)
-    bad = [s for s, _, _ in answers if not (ok2xx(s) or s in (502, 503, 504) or str(s).startswith("conn:"))]
+    bad = [s for s, *_ in answers if not (ok2xx(s) or s in (502, 503, 504) or str(s).startswith("conn:"))]
     check(not bad, f"{name}: every answer was a 2xx or 502 / 503 / 504 / a connection error ({sorted(set(map(str, bad)))})")
-    acked_c = [ident for s, ident, _ in answers if ok2xx(s) and ident]
+    acked_c = [ident for s, ident, *_ in answers if ok2xx(s) and ident]
     acked += acked_c
 
     print(f"-- {name} d. B takes over")
@@ -1365,15 +1365,22 @@ def module_drill(name, dfile, cwd, path_dirs, base_env, per_copy_env, health_pat
           f"is listed ({len(acked)} acknowledged, {len(missing)} missing)", missing[:5])
     if seed_checks:
         seed_checks("after", A, B, store)
-    # A 502 / 504 / lost connection may or may not have been applied; a 503 never reached an instance. So the rows
-    # added since the count before the kill are at least the acknowledged writes and at most those plus the
-    # answers in doubt: a re-seed or a duplicated store would add more.
-    in_doubt = sum(1 for st, _, _ in answers if st in (502, 504) or str(st).startswith("conn:"))
+    # In doubt is only what may have been applied, by the refusal's own words: a 502 / 504 that says the request
+    # "may or may not have been applied" (sent, then lost or unanswered), or the client's connection lost after it
+    # was made. A refused or timed-out connect ("not sent" / "nothing was sent") and every 503 never reached an
+    # instance. So the rows added since the count before the kill are at least the acknowledged writes and at most
+    # those plus the answers in doubt: a re-seed, a duplicated store or a write applied twice would add more.
+    in_doubt = sum(1 for st, _, _, msg, _ in answers
+                   if (st in (502, 504) and "may or may not have been applied" in (msg or ""))
+                   or (str(st).startswith("conn:") and st != "conn:ConnectionRefusedError"))
+    not_sent = sum(1 for st, _, _, msg, _ in answers if st in (502, 504) and "may or may not" not in (msg or ""))
     added = count_rows(store) - rows_before
-    print(f"  ..    observed: {len(acked_c)} acknowledged during the kill, {in_doubt} in doubt, {added} rows added")
-    check(len(acked_c) <= added <= len(acked_c) + in_doubt,
+    extras = added - len(acked_c)
+    print(f"  ..    observed: {len(acked_c)} acknowledged during the kill, {in_doubt} in doubt, {not_sent} refused "
+          f"before sending, {added} rows added, {extras} extras")
+    check(0 <= extras <= in_doubt,
           f"{name}: rows added since before the kill lie between the acknowledged writes and those plus the answers "
-          f"in doubt ({len(acked_c)} <= {added} <= {len(acked_c) + in_doubt}): no re-seed, nothing lost")
+          f"in doubt (0 <= extras {extras} <= {in_doubt}): no re-seed, nothing lost, nothing applied twice")
 
     print(f"-- {name} g. the rule still holds during HA")
     C = Copy(f"{name}-C", argv, env_for("C"), cwd, os.path.join(TMP, f"{name}-C.state"))
@@ -1425,7 +1432,7 @@ def module_drill(name, dfile, cwd, path_dirs, base_env, per_copy_env, health_pat
     check(len(h) == 3 and h[2]["epoch"] == 3 and h[2]["pid"] == C.pid and h[2]["takeover"] is True,
           f"{name}: history epoch 3, C's pid, takeover", h[2:])
     check(fr.wait_state("SERVING", 120, fr2_backends[1]), f"{name}: the front serves C", fr.st())
-    s, ident = write(fr.port, "i0")
+    s, ident, _ = write(fr.port, "i0")
     check(ok2xx(s) and ident, f"{name}: a write through the front is acknowledged by C ({s})")
     if ident:
         acked.append(ident)
@@ -1476,7 +1483,8 @@ def autoscoring_drill(java_hook):
         s, doc, _, _ = http_call(port, "POST", "/api/cases",
                                  {"borrower_name": f"Failover drill borrower {tag}", "model_code": "CORP_V1",
                                   "assessment_date": "2026-04-30"}, hdrs, timeout=60)
-        return s, ((doc or {}).get("case") or {}).get("id") if s == 200 else None
+        return (s, ((doc or {}).get("case") or {}).get("id") if s == 200 else None,
+                None if ok2xx(s) else (doc or {}).get("message"))
 
     def list_ids(port):
         s, doc, _, _ = http_call(port, "GET", "/api/cases", headers=hdrs, timeout=60)
@@ -1663,7 +1671,7 @@ def finextract_write(port, tag, hdrs):
     ident = (doc or {}).get("id") if ok2xx(s) else None
     if ident and (doc or {}).get("duplicate_of"):
         ident = None          # never count a de-duplicated answer as a new write
-    return s, ident
+    return s, ident, None if ok2xx(s) else (doc or {}).get("message")
 
 
 def finextract_list(port, hdrs):
