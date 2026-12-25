@@ -67,7 +67,7 @@ Neither table, and no log line, holds a password or a token: `auth_sessions` kee
 | After the review fix (config rebuilt) | `e2e_login_hardening` 94/0 · `e2e_client_credentials` 115/0 · `e2e_auth_session` 44/0 · `e2e_security_extras` 86/0 · `e2e_user_admin` 128/0 |
 | Static guards | `check_migration_parity` OK · `check_http_client_timeouts` OK · `check_pinned_supply_chain` OK (14 files) · `check_masters_catalogue` OK (95 seeded types; the lane adds none) · `airgap_check` 23 / 0 · `e2e_airgap_check` 84 / 0 · `gen_http_client_inventory --check` current · `check_client_content` (hard) pass before every push · commit-message check: no hits |
 | Frontend | `npm ci`; `tsc --noEmit` clean; `vite build` ok; `ui-contract-lint --strict` 0 violations (219 files); `lint:selftest` 194/0 · `case:selftest` 268/0 · `workbench:selftest` 139/0 · `screens:selftest` 18/0 · `i18n:selftest` 433/0 · `rtl:selftest` 13/0 · `nomenclature:selftest` 14/0 |
-| Browser | `user_admin_ui.mjs` 18/0 · `browser_smoke.mjs` exit 0 · `ui_contract_sweep` / `ui_chains`: **NOT RUN** — a first attempt stopped with "no sanctioned deal" on the fresh store; after `contract_fixtures.mjs` wrote one, the run was stopped mid-way by the owner's pause and not re-run (see §8) |
+| Browser | `user_admin_ui.mjs` 18/0 · `browser_smoke.mjs` exit 0 · `ui_contract_sweep` / `ui_chains`: **NOT RUN** — a first attempt stopped with "no sanctioned deal" on the fresh store; after `contract_fixtures.mjs` wrote one, the run was stopped mid-way by the owner's pause and not re-run; the owner chose to hand off without them (§8) |
 
 **Regression note.** The report stamps `1f0d8ec` because the runner reads HEAD at the end; the jars it ran were built
 before the review fix (`1f0d8ec`, config-service only). After the fix config-service was rebuilt and the five suites
@@ -186,8 +186,8 @@ the UI-contract lint, the selftests and the browser suites did not run (stated, 
   at their own expiry, at most the session cap.
 - **Q-c. Push a leaver's role removal to every service's cache at once** (the invalidation bus)? As built: each
   service sees it within its directory cache life, as for any ACTOR_ROLE approval today.
-- **Q-d. Run `ui_contract_sweep` and `ui_chains` before the merge.** They did not run on this branch (§4); the
-  integrator's post-merge browser pass covers them, or they are run here on request.
+- **Q-d (decided).** The owner chose to hand off without `ui_contract_sweep` and `ui_chains` (2026-12-25); the
+  integrator's post-merge browser pass covers them. Watch the sign-in page there: this lane added a button to it.
 - **Q11 (brief).** Retire a leaver's unsigned rule-pack drafts, and by which act? As built: listed, not blocking.
 
 ## 9. Proposed text for the integrator's files
