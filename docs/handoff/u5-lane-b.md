@@ -14,7 +14,7 @@ exactly its id. The Tier 1 cut rule therefore did not apply; Tier 1 and Tier 2 s
 | 2 Templates | `deploy/k8s/helix/templates/` (`_helpers.tpl`, serviceaccount, service, deployment, deployment-module, pvc, pdb, networkpolicy, ingress) | Pinned header / footer around literal skeletons; `enableServiceLinks: false`, `automountServiceAccountToken: false`, one replica + `Recreate` + kept RWO claim per module, probes with `Host: localhost`, default-deny + per-entry NetworkPolicies, one Ingress. |
 | 3 Reader | `scripts/_deploy_k8s_lint.py` | Stdlib only. Block-YAML subset reader with sentinels, header/footer/action tables, define splitter and pins, a minimal JSON Schema reader, imports from `check_deploy_templates` read-only (`check_catalogue`, `MODULE_DOCKERFILES`, `GUARD_COPY`, `_module_cmd`, `guard_waits`, `guard_problems`, `SECRET_SHAPE`, `SECRET_SHAPE_ALLOWED`, `REFUSED_CHARS`). |
 | 4 The K checks | same | KC1–KC9, KN1–KN3, KE1–KE4, KD1–KD5, KS1–KS9, KP1, KL1, KL2 (33). |
-| 5 Entry + self-test | `scripts/check_deploy_templates.py` (two `main()` hunks), `_deploy_k8s_lint.selftest` | `--k8s` / `--k8s --selftest` / `--k8s --json`; 33 plants + clean copy + 41 extra plants + 4 accepted shapes = 79 cases (57 at round 1; round 2 added 22 extra plants, §10). |
+| 5 Entry + self-test | `scripts/check_deploy_templates.py` (two `main()` hunks), `_deploy_k8s_lint.selftest` | `--k8s` / `--k8s --selftest` / `--k8s --json`; 33 plants + clean copy + 42 extra plants + 4 accepted shapes = 80 cases (57 at round 1; round 2 added 22 extra plants, §10; round 3 one, §11). |
 | 6 Supply-chain hook | `scripts/check_pinned_supply_chain.py` | `is_chart_file`, `check_chart`, one `elif` after the compose branch, fixtures `GOOD_CHART_TEMPLATE` / `BAD_CHART`, a tree-walk case. |
 | 7 Criteria page | `docs/DEPLOYMENT-K8S.md` | §1 Shape, §2 Lint, §3 Bank steps, §4 tables + AWS mapping table, §5 Known gaps, §6 Checks. |
 | 8 Suite | `scripts/e2e_deploy_k8s.py`, registered in `scripts/run_regression.py` directly after `e2e_deploy_templates` | Sections 1–8, stack-free; `e2e_lifecycle_rekyc` stays last. |
@@ -56,6 +56,14 @@ U5 lane b round 2: ISO notes say what their evidence proves; four operated contr
 U5 lane b round 2: handoff (this file)
 ```
 
+Round 3 (§11):
+
+```
+U5 lane b round 3: KE3 reads every gateway size limit, literal or placeholder
+U5 lane b round 3: DEPLOYMENT-K8S wording (DNS merge, HA-DR §8, D7, the accepted client address)
+U5 lane b round 3: handoff (this file)
+```
+
 ## 3. Migrations
 
 None. Block 590–599 stays unused (lost). No seeder (config `@Order(57)` unused), no master, no service code.
@@ -63,7 +71,7 @@ None. Block 590–599 stays unused (lost). No seeder (config `@Order(57)` unused
 ## 4. Verification
 
 Every row below ran on commit `04a39d8` (the last code commit: product/base `6dd3a81b` merged and every round-2 fix
-in). The handoff commit after it changes only this file.
+in). The handoff commit after it changes only this file. Round 3's re-runs, on `ee0cb46`, are in §11.
 
 | Run | Result |
 |---|---|
@@ -77,7 +85,7 @@ in). The handoff commit after it changes only this file.
 | `check_pinned_supply_chain.py` / `--selftest` | OK (27 files) / OK |
 | Static guards | `check_migration_parity` OK, `check_http_client_timeouts` OK, `check_masters_catalogue` OK, `airgap_check` 23 checks / 0 failed, `gen_http_client_inventory --check` up to date, content guard 0 hits, commit-message check (cut..HEAD) 0 hits |
 | `e2e_base_posture --live` | **NOT RUN** on this commit (refused; the integrator runs it at the merge, below). In round 1 a run on the first stack (`HELIX_DATA_DIR=/home/user/helix-data-u5b`, before the regression started at 2026-12-24 18:58 UTC) reported 31 passed, 0 failed, but its output was not kept, so it is not evidence; the re-run on `helix-data-u5b3` was refused. |
-| Full regression | **NOT RUN** on this commit: the integrator runs it at the merge. (Round 1's only attempt, on the first stack, had 105 suites OK and 0 failed when the container restarted; log `/home/user/regression-u5b-run1-interrupted.log`.) |
+| Full regression | **NOT RUN** on this commit: the integrator runs it at the merge. (Round 1's only attempt, on commit `f275d68d` and the first stack, had 105 suites OK and 0 failed when the container restarted; log `/home/user/regression-u5b-run1-interrupted.log`.) |
 | Clean build | not re-run: the lane changes no Java, and the merge's build is the integrator's. |
 
 The mutation table, round 1 and round 2, re-run on the final lint, suite and checkers, is in §10.
@@ -287,3 +295,35 @@ the unmutated lint (the self-test, 79 / 0).
 - `e2e_deploy_k8s`: **82** passed, 0 failed (round 1: 77; +3 in §4, +2 in §5).
 - `check_iso_controls --selftest`: 16 passed, 0 failed (the same 15 plants, now each matched on its own reason).
 - AWS lint: 38 checks, 0 findings; selftest 172 passed; every output byte-identical to product/base's.
+
+## 11. Round 3 — follow-ups
+
+The review of round 2 (`36545ab9`, READY_WITH_FOLLOWUPS). Every item fixed; neither owner question's behaviour changed.
+
+| Item | Fix | Commit |
+|---|---|---|
+| u5b-r2-new-1 | KE3's body-size pin walks the `helix.gateway.limits.size` block: `max-bytes` plus every entry under `routes`, a literal integer or a placeholder's default (the map binds to `Map<String, Long>`), and pins the largest. A value that is neither is a KE3 finding. New extra plant: a literal `finextract-module: 104857600` route. | `eb6d1a5` |
+| u5b-r2-new-2 | §3 step 8: Helm deep-merges `network.dns` into the default; replace a default label by setting it to `null`, else the label sets are ANDed and match no pod. | `ee0cb46` |
+| u5b-r2-new-3 | §5 cites `max_locks_per_transaction` to DEPLOYMENT-HA-DR §8 ("Lock granularity"). | `ee0cb46` |
+| u5b-r2-new-4 | §5 D7: the bank's own keys for the database, object store, module claims' storage class and image registry; at least 90 days' retention for the database's and the cluster's container logs. | `ee0cb46` |
+| u5b-r2-new-5 | §4's "Full regression" row names commit `f275d68d`. | this commit |
+| wording | KE3 row and §3 step 5: the controller appends "the client address it accepted (its peer, or the address a trusted load balancer passed it)". The lint's X-Forwarded-For clause (`_XFF_CLAUSE`) follows the row. §1 says nothing of the peer. | `ee0cb46` |
+
+**Mutation (u5b-r2-new-1).** With the placeholder-only read put back
+(`re.findall(r"\$\{HELIX_GATEWAY_LIMITS_SIZE_[A-Z_]*:(\d+)\}", gy)`), the new plant goes unreported: the self-test
+reads `79 passed, 1 failed`, the failure being `plant KE3 (a literal route body limit above the row's figure) ... (got
+[])`. Restored, it reads 80 / 0. Run with `PYTHONDONTWRITEBYTECODE=1` and no `__pycache__`.
+
+**Re-runs on `ee0cb46`** (stack-free only; the integrator runs the full regression and `e2e_base_posture --live` at
+the merge; the Helm render stays NOT RUN):
+
+| Run | Result |
+|---|---|
+| `check_deploy_templates.py --k8s` | 33 checks, 0 findings |
+| `--k8s --selftest` | 33 + 1 + 42 + 4 = **80** passed, 0 failed |
+| `--k8s --json` | 33 checks, 0 findings |
+| AWS lint: default / `--selftest` / `--json` | byte-identical (`cmp`) to product/base's script on the same tree: 38 checks, 0 findings / 172 passed / identical |
+| `e2e_deploy_k8s` | 82 passed, 0 failed |
+| `e2e_deploy_templates` | 191 passed, 0 failed |
+| `check_pinned_supply_chain.py` / `--selftest` | OK (27 files) / OK |
+| content guard / commit-message check | 0 hits / 0 hits |
