@@ -212,10 +212,13 @@ public class IndividualBureauService {
         }
         String outcome = String.valueOf(answer.get("outcome"));
         if (!"STATED".equals(String.valueOf(answer.get("state")))) {
-            String why = String.valueOf(answer.get("reason"));
+            // U4 lane e: never the hub's reason text here — on a provider 4xx it quotes the provider's own words, which
+            // may echo the identifier. Only the hub's outcome code and the call uid reach the trail and the answer.
+            String lastUid = lastCallUid(answer);
+            String why = "the hub answered " + outcome + (lastUid == null ? "" : " (call " + lastUid + ")");
             notPerformed(who, before.getReference(), cp.getReference(), map.domain(), outcome, why);
             throw new ApiException(HttpStatus.BAD_GATEWAY, NOT_PERFORMED + ": the bureau gave no usable answer (" + why
-                    + "); nothing was recorded");
+                    + "; the call log holds the attempt); nothing was recorded");
         }
         @SuppressWarnings("unchecked")
         Map<String, Object> record = answer.get("record") instanceof Map<?, ?> r ? (Map<String, Object>) r : null;
@@ -352,6 +355,13 @@ public class IndividualBureauService {
             if (best == null || (rec.id() != null && (best.id() == null || rec.id() > best.id()))) best = rec;
         }
         return best;
+    }
+
+    /** The call uid of the answer's last attempt, or null (the hub's attempts carry {@code callUid}). */
+    private static String lastCallUid(Map<String, Object> answer) {
+        if (!(answer.get("attempts") instanceof List<?> l) || l.isEmpty()) return null;
+        Object last = l.get(l.size() - 1);
+        return last instanceof Map<?, ?> m && m.get("callUid") != null ? String.valueOf(m.get("callUid")) : null;
     }
 
     private static String str(Object o) {
