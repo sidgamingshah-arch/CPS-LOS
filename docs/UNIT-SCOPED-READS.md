@@ -18,6 +18,11 @@ lives in helix-common `com.helix.common.org.UnitScope`.
 Precedence is **BANKWIDE > OWN_UNIT > OWN_BOOK**: a reader holding several gets the widest. A person granted a unit
 scope never sees fewer rows than the own book they already held (the union, §4), and never more than the two together.
 
+Every count and list in a scoped answer is taken within the scope, with two exceptions in the decision memory, for
+`OWN_BOOK` and `OWN_UNIT` alike (unchanged since the own-book scope shipped): `status.index.entries` is the size of the
+whole index (beside `entriesInScope`, which is the reader's), and `precedents.selectionRule[].excludedCount` is counted
+over every bank-wide candidate before the scope filters them.
+
 ## 2. Where a row belongs
 
 - **A deal-level row is judged by its deal.** A row carrying an application reference is in the unit when that
@@ -38,14 +43,15 @@ Consequences:
 
 Every read is live. Nothing about a unit is copied into a report row, the decision-memory index or an opportunity
 action, so moving a deal to another branch (`POST /origination/api/applications/{ref}/branch`) or a person to another
-unit (their ACTOR_ROLE) changes what they read on the next request.
+unit (their ACTOR_ROLE) changes what they read: a branch move at once, a person's unit move within the RBAC cache
+window (`helix.rbac.cache-ttl-seconds`, 5 s) or at once after a cache invalidate.
 
 ## 3. The four actions and how a bank grants one
 
 | Action | Surface | Endpoint(s) |
 |---|---|---|
 | `report-dataset-own-unit` | governed report datasets | `GET /portfolio/api/reports/datasets/{key}/rows`, `POST /portfolio/api/reports/run` |
-| `decision-memory-own-unit` | decision memory | `GET /decision/api/decision-memory/**` (search, entries, status, related, precedents, analytics, ask) |
+| `decision-memory-own-unit` | decision memory | `GET /decision/api/decision-memory/**` (search, entries, status, related, precedents, analytics) and `POST …/ask` |
 | `deal-list-own-unit` | the unit's deal list | `GET /origination/api/applications/in-unit` |
 | `opportunity-own-unit` | the read-only unit book | `GET /decision/api/opportunities/unit-book` |
 
@@ -76,11 +82,14 @@ The report reads also need `report-run`, as today.
 | Code | Status | When |
 |---|---|---|
 | `UNIT_SCOPE_UNAVAILABLE` | 502 | the org masters, the application list or the counterparty list could not be read; nothing is shown or counted, never zero rows |
-| `UNIT_SCOPE_DIRECTORY_UNREADABLE` | 503 | the actor directory could not say who the reader is or which unit they hold |
+| `UNIT_SCOPE_DIRECTORY_UNREADABLE` | 503 | on the deal list and the unit book, the directory could not be read under the fail-open posture; on any other surface, only when it becomes unreadable between the role check and the unit read (`UnitScope.resolveReader`). A readable directory always states a kind (HUMAN by default), and one naming no unit is 403 `UNIT_NOT_STATED`, never 503. Under an outage before the role check, the report datasets keep their existing 403 and the decision memory its narrowest `OWN_BOOK` |
 | `UNIT_NOT_STATED` | 403 | the reader holds an own-unit action but their ACTOR_ROLE names no org unit (and no own-book to fall back to) |
 | `UNIT_NOT_ACTIVE` | 403 | the named unit is absent or retired (same fallback rule) |
 | `UNIT_SCOPE_PERSON_ONLY` | 403 | the reader is not a person (a SERVICE or AI principal, by name or declared kind) |
 | `UNIT_BOOK_TOO_LARGE` | 409 | the unit book exceeds its cap; read a lower unit's book |
+
+An ACTOR_ROLE with two ACTIVE lines (the default and a jurisdiction line) naming different org units is read as
+whichever line the directory lists last; it is not refused. Author one line per person.
 
 A reader holding none of the scopes gets the existing 403, whose text now names all three actions
 (bank-wide, own-unit, own-book). Bank-wide and own-book reads keep working while a unit read is 502.
