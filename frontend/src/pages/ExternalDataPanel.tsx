@@ -141,7 +141,7 @@ export default function ExternalDataPanel({ cpId, cpRef }: { cpId: number; cpRef
         <DataTable id={`cp-external-data-${cpId}`} rows={rows} loading={panel.loading} error={panel.error}
           rowKey={(d: any) => d.domain} columns={cols} minimal />
         {refusal && <RefusalNotice message={refusal} />}
-        <AaConsentsPanel cpRef={cpRef} />
+        <AaConsentsPanel cpRef={cpRef} onChanged={consents.reload} />
         {rows.filter((d) => d.record).map((d) => (
           <Fold key={d.domain} label={`${d.label} · ${d.record.providerCode} · the record`}>
             <div className="stack">
