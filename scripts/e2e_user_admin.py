@@ -447,6 +447,10 @@ st, s1 = login(J1, J1_INITIAL)
 check("C1 the initial credential signs in: at most 15 minutes, passwordChangeRequired",
       st == 200 and s1.get("passwordChangeRequired") is True and s1.get("expiresInSeconds", 9999) <= 900, (st, s1))
 T_INITIAL = (s1 or {}).get("token")
+st, s1b = login(J1, J1_INITIAL)
+T_OTHER = (s1b or {}).get("token")
+check("C1b a second sign-in on the initial credential is a second session", st == 200 and T_OTHER and T_OTHER != T_INITIAL,
+      (st, msg(s1b)))
 NEWPW = f"Ua-{RUN}-Chosen-Passphrase"
 SECRETS.append(NEWPW)
 st, b, _ = call("POST", "/config/api/auth/password", {"currentPassword": J1_INITIAL, "newPassword": NEWPW})
@@ -467,6 +471,11 @@ check("C5 the change succeeds with a fresh session and no change flag, no-store"
       (st, msg(s2)))
 ok, last = gateway_refuses(T_INITIAL)
 check("C6 the initial session's token is refused at the gateway within 15 s", ok, last)
+ok, last = gateway_refuses(T_OTHER)
+check("C6b the person's OTHER session is ended by the change and refused at the gateway within 15 s", ok, last)
+other_ended = db_rows("SELECT ended_reason FROM auth_sessions WHERE subject = ? AND ended_at IS NOT NULL AND ended_reason = "
+                      "'PASSWORD_CHANGED'", (J1,))
+check("C6c the other session's registry row is ended PASSWORD_CHANGED", len(other_ended) >= 1, other_ended)
 st, b = login(J1, J1_INITIAL)
 check("C7 the initial password no longer signs in", st == 401, (st, msg(b)))
 st, s3 = login(J1, NEWPW)
