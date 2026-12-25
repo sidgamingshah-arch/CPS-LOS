@@ -57,8 +57,10 @@ public class EwsService {
      */
     @Transactional
     public ScanRun scanRun(ExposureRecord exp) {
-        // Replace prior signals for this exposure to avoid duplicates on re-scan.
-        signals.deleteAll(signals.findByApplicationReferenceOrderByScoreDesc(exp.getApplicationReference()));
+        // Replace prior signals for this exposure to avoid duplicates on re-scan. The delete waits until rule 6 has run
+        // (U3 lane c, round 2): an external signal whose source could not be read on THIS scan (an outage) is carried
+        // forward untouched, never deleted by a scan that could not re-evaluate it.
+        List<EwsSignal> prior = signals.findByApplicationReferenceOrderByScoreDesc(exp.getApplicationReference());
 
         CreditInputsDto inputs = upstream.creditInputs(exp.getApplicationReference());
         List<CovenantDto> covenants = upstream.covenants(exp.getApplicationReference());
@@ -175,6 +177,11 @@ public class EwsService {
         //    the EWS_TRIGGER list is still read strictly, so while config cannot be read the scan states one
         //    EWS_TRIGGERS_UNREADABLE check (never "no trigger enabled" inferred from a failed read).
         List<ExternalCheck> external = externalChecks(exp, raised);
+        List<Map<String, Object>> carried = new ArrayList<>();
+        List<EwsSignal> carriedRows = carriedForward(prior, external, carried);
+        List<EwsSignal> replaced = new ArrayList<>(prior);
+        replaced.removeAll(carriedRows);
+        signals.deleteAll(replaced);
 
         // Optional advisory LLM narrative: when a bank has configured an external model, it redrafts each
         // signal's rationale as a richer context summary grounded in the SAME deterministic facts (type,
@@ -208,7 +215,13 @@ public class EwsService {
             // so a scan with every ratio present is stamped exactly as before.
             detail = new LinkedHashMap<>(detail);
             List<Map<String, Object>> ne = new ArrayList<>();
-            for (RatioCheck c : gaps) ne.add(Map.of("ratio", c.ratio(), "state", c.state(), "reason", c.reason()));
+            for (RatioCheck c : gaps) {
+                Map<String, Object> m = new LinkedHashMap<>();   // insertion order: never a Map.of (F7)
+                m.put("ratio", c.ratio());
+                m.put("state", c.state());
+                m.put("reason", c.reason());
+                ne.add(m);
+            }
             detail.put("ratiosNotEvaluated", ne);
         }
         List<Map<String, Object>> extSignals = new ArrayList<>();
@@ -224,15 +237,19 @@ public class EwsService {
                 m.put("band", c.band());
                 extSignals.add(m);
             } else if (NOT_EVALUATED.equals(c.state())) {
-                extNotEvaluated.add(Map.of("trigger", c.trigger(), "state", c.state(),
-                        "reason", c.reasonCode() + ": " + c.reason()));
+                Map<String, Object> m = new LinkedHashMap<>();   // insertion order: never a Map.of (F7)
+                m.put("trigger", c.trigger());
+                m.put("state", c.state());
+                m.put("reason", c.reasonCode() + ": " + c.reason());
+                extNotEvaluated.add(m);
             }
         }
-        if (!extSignals.isEmpty() || !extNotEvaluated.isEmpty()) {
+        if (!extSignals.isEmpty() || !extNotEvaluated.isEmpty() || !carried.isEmpty()) {
             // U3 lane c: added only when an external trigger was read, so a scan with none enabled is stamped as before.
             detail = new LinkedHashMap<>(detail);
             if (!extSignals.isEmpty()) detail.put("externalSignals", extSignals);
             if (!extNotEvaluated.isEmpty()) detail.put("externalNotEvaluated", extNotEvaluated);
+            if (!carried.isEmpty()) detail.put("externalCarriedForward", carried);
         }
         // ATTRIBUTION: two-branch. Which signals fire, their type, severity, score and proposed
         // action are all decided by the deterministic rules above against the EWS_TRIGGER master;
@@ -259,7 +276,40 @@ public class EwsService {
                 // notification failures never break the scan
             }
         }
-        return new ScanRun(exp.getApplicationReference(), exp.getCounterpartyRef(), saved, checks, external);
+        return new ScanRun(exp.getApplicationReference(), exp.getCounterpartyRef(), saved, checks, external, carried);
+    }
+
+    /**
+     * The prior external signals this scan carries forward because their source could not be read: every prior
+     * EXTERNAL_DATA row when the EWS_TRIGGER list was unreadable, else the rows of the triggers whose check is
+     * HUB_UNAVAILABLE or TRIGGER_HELD. A superseding record (SUBJECT_NOT_COUNTERPARTY, RECORD_STALE, NOT_STATED, a
+     * fresh evaluation) is not an outage: its prior row is replaced as before. Fills {@code out} with
+     * {trigger, signalId, reason}.
+     */
+    private static List<EwsSignal> carriedForward(List<EwsSignal> prior, List<ExternalCheck> external,
+                                                  List<Map<String, Object>> out) {
+        Map<String, String> outage = new LinkedHashMap<>();
+        String all = null;
+        for (ExternalCheck c : external) {
+            if ("EWS_TRIGGERS_UNREADABLE".equals(c.reasonCode())) {
+                all = c.reasonCode() + ": " + c.reason();
+            } else if ("HUB_UNAVAILABLE".equals(c.reasonCode()) || "TRIGGER_HELD".equals(c.reasonCode())) {
+                outage.put(c.trigger(), c.reasonCode() + ": " + c.reason());
+            }
+        }
+        List<EwsSignal> rows = new ArrayList<>();
+        for (EwsSignal s : prior) {
+            if (!EXTERNAL_DATA.equals(s.getSource())) continue;
+            String why = all != null ? all : outage.get(s.getSignalType());
+            if (why == null) continue;
+            rows.add(s);
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("trigger", s.getSignalType());
+            m.put("signalId", s.getId());
+            m.put("reason", why);
+            out.add(m);
+        }
+        return rows;
     }
 
     static final String RATIO_DATA_GAP = "RATIO_DATA_GAP";
@@ -271,7 +321,9 @@ public class EwsService {
     public record ScanRun(String applicationReference, String counterpartyRef, List<EwsSignal> signals,
                           List<RatioCheck> ratioChecks,
                           @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_EMPTY)
-                          List<ExternalCheck> externalDataChecks) {
+                          List<ExternalCheck> externalDataChecks,
+                          @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_EMPTY)
+                          List<Map<String, Object>> externalCarriedForward) {
     }
 
     /**
