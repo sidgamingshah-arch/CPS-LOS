@@ -394,6 +394,9 @@ export const SCREENS: ScreenMeta[] = [
   S("accessreport", "User Access & Activity", "Administration", GROUP_CONFIG, "config",
     "Who holds which roles, last sign-in, sign-in lockouts and acts by person; registered API clients.",
     "User access and activity (Theme R): every principal the role directory, the sign-in users or a service's audit trail knows, with its roles, kind (person / service / AI agent), last sign-in, failed sign-ins and acts per service in the window — a service that cannot be read is Not stated, never zero. Sign-in lockouts are lifted by an access administrator with a reason, never on their own account. Sign-in events record source address and browser, never a password or token. API clients are service principals and can never act as a person. Nothing here changes a figure of record."),
+  S("useradmin", "User Administration", "Administration", GROUP_CONFIG, "config",
+    "Joiners, movers and leavers: a person's roles, unit, supervisor and sign-in, proposed by one access administrator and approved by another.",
+    "User administration (U4): a joiner, mover or leaver is one governed change to a person's role record, reporting line and built-in sign-in, proposed by an access administrator with a reason and approved by a different one, never by the person it is about. A joiner's initial password is shown once to the approver and must be replaced at first sign-in. A leaver is refused while they still hold work (their book, open tasks, reports, pools, API clients, pending approvals), each read from the service that owns it; a source that cannot be read refuses the approval. A leaver's sessions end on approval. At least two access administrators are always kept. Nothing here changes a figure of record."),
 
   // ---- non-nav routes ----
   S("portal", "Counterparty portal", "Overview", GROUP_OVERVIEW, "none",

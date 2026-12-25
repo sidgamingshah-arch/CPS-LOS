@@ -470,6 +470,20 @@ public enum ProtectedAction {
      */
     API_CLIENT_REVOKE("api-client-revoke", Set.of("ACCESS_ADMIN", "CRO")),
     /**
+     * Propose a joiner / mover / leaver change to a person's access (U4 lane d, config-service
+     * {@code POST /api/users/changes}): a HUMAN principal holding ACCESS_ADMIN, never the person the change is about,
+     * with a reason. Resolved in-process by config-service against this enum's roles (an ACTION_ROLE override does not
+     * widen it); step-up applies when LOGIN_POLICY lists it.
+     */
+    USER_ADMIN_PROPOSE("user-admin-propose", Set.of("ACCESS_ADMIN")),
+    /**
+     * Approve or reject a proposed user change (U4 lane d, config-service {@code POST /api/users/changes/{ref}/approve
+     * | reject}): a HUMAN principal holding ACCESS_ADMIN, never its proposer and never the person it is about. On
+     * approval every record of the person moves in one transaction. Resolved in-process by config-service against this
+     * enum's roles; step-up applies when LOGIN_POLICY lists it.
+     */
+    USER_ADMIN_APPROVE("user-admin-approve", Set.of("ACCESS_ADMIN")),
+    /**
      * Export a dataset with its declared identifiers TOKENISED (Theme R, counterparty-service
      * {@code /api/privacy/test-data/**}): for analytics and test data. A HUMAN principal.
      */
