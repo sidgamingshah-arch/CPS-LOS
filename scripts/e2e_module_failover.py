@@ -268,6 +268,8 @@ class Stub:
         self.requests = []
         self.health_passes = 0
         self.health_hosts = []
+        self.health_delay = 0.0     # seconds each health answer is held (a stalled event loop)
+        self.health_fail_next = 0   # this many health probes fail, then health_ok rules again
         self.srv = None
         self.lock = threading.Lock()
 
@@ -315,7 +317,13 @@ class Stub:
                         stub.health_hosts.append(self.headers.get("Host"))
                     if not self._host_ok():
                         return self._answer(421, b'{"error":{"code":"bad_host"}}')
-                    if stub.health_ok:
+                    if stub.health_delay:
+                        time.sleep(stub.health_delay)
+                    with stub.lock:
+                        fail_once = stub.health_fail_next > 0
+                        if fail_once:
+                            stub.health_fail_next -= 1
+                    if stub.health_ok and not fail_once:
                         with stub.lock:
                             stub.health_passes += 1
                         return self._answer(200, json.dumps({"status": "ok", "module": stub.name}).encode(),
@@ -696,10 +704,100 @@ def section_front():
         check(len(a.user_requests()) == na and len(b.user_requests()) == nb, "neither stub recorded the request")
         check("MODULE_FRONT_TWO_SERVING" in fr.stderr(), "stderr logs MODULE_FRONT_TWO_SERVING")
         check(fr.probe() == 1, "--probe-status exits 1 while TWO_SERVING")
-        b.health_ok = False
-        check(fr.wait_state("SERVING", 5, f"http://127.0.0.1:{a.port}"), "once B stops answering, A serves again")
+        print("-- 1j1. the refusal is latched: one failed probe of A never lifts it")
+        snaps, answers, t_end = [], [], None
+        a.health_fail_next = 1
+        t_stop = time.time() + 8
+        while time.time() < t_stop:
+            snaps.append(fr.st().get("state"))
+            s, doc, _, _ = http_call(fr.port, "POST", "/api/latched", {"x": 1})
+            answers.append((s, (doc or {}).get("code")))
+            if a.health_fail_next == 0 and t_end is None:
+                t_end = time.time() + 1.2      # six rounds past the failed probe
+            if t_end is not None and time.time() > t_end:
+                break
+            time.sleep(0.02)
+        check(a.health_fail_next == 0, "A failed exactly one health probe")
+        check(snaps and all(x == "TWO_SERVING" for x in snaps),
+              f"every status snapshot stayed TWO_SERVING ({len(snaps)} read: {sorted(set(map(str, snaps)))})")
+        check(answers and all(x == (503, "MODULE_TWO_INSTANCES_SERVING") for x in answers),
+              f"every request in that window was refused 503 MODULE_TWO_INSTANCES_SERVING "
+              f"({len(answers)}: {sorted(set(answers), key=str)})")
+        check(not a.user_requests("/api/latched") and not b.user_requests("/api/latched"),
+              "neither stub recorded any of them")
+        print("-- 1j2. it lifts only once A has failed `fall` probes, then B is selected; A, still answering on its "
+              "port, receives nothing")
+        a.health_ok = False
+        snaps, n_exit = [], 0
+        t_stop = time.time() + 10
+        while time.time() < t_stop:
+            st = fr.st()
+            snaps.append((st.get("state"), st.get("selected")))
+            s, _, _, _ = http_call(fr.port, "POST", "/api/exit", {"x": 1})
+            if s == 200:
+                n_exit += 1
+                if n_exit >= 3:
+                    break
+            time.sleep(0.02)
+        first_out = next((x for x in snaps if x[0] != "TWO_SERVING"), None)
+        check(first_out == ("SERVING", f"http://127.0.0.1:{b.port}"),
+              f"the first state after TWO_SERVING is SERVING with B selected ({first_out})")
+        check(n_exit >= 3 and len(b.user_requests("/api/exit")) == n_exit, f"B served after it ({n_exit})")
+        check(len(a.user_requests()) == na, f"A recorded no request from the TWO_SERVING entry on "
+              f"({len(a.user_requests()) - na})")
+        a.health_ok, b.health_ok = True, False
+        check(fr.wait_state("SERVING", 8, f"http://127.0.0.1:{a.port}"), "once B stops answering, A serves again")
     finally:
         fr.stop()
+
+    print("-- 1j3. the selection rules: `fall` failures before a switch, sticky, never round-robin")
+    # rise 1, fall 4 (rise <= fall - 2, so B is healthy while A is still selected), several requests a round. A's
+    # health fails while its port keeps answering; B's health starts only after A's first failed probe.
+    s1, s2 = Stub("s1").start(), Stub("s2").start()
+    s1.health_ok = True
+    fall = 4
+    fr = FrontProc("select", [f"http://127.0.0.1:{s1.port}", f"http://127.0.0.1:{s2.port}"],
+                   ["--interval", "0.5", "--rise", "1", "--fall", str(fall)])
+    ua, ub = f"http://127.0.0.1:{s1.port}", f"http://127.0.0.1:{s2.port}"
+
+    def a_consec(st):
+        return next((x["consecutive"] for x in st.get("backends", []) if x["url"] == ua), None)
+    try:
+        check(fr.wait_state("SERVING", 5, ua), "A selected")
+        s1.health_ok = False
+        b_on, rows, i = False, [], 0
+        t_stop = time.time() + 15
+        while time.time() < t_stop:
+            before = fr.st()
+            if not b_on and (a_consec(before) or 0) <= -1:
+                s2.health_ok, b_on = True, True
+            i += 1
+            s, _, _, _ = http_call(fr.port, "GET", f"/api/sel/{i}")
+            after = fr.st()
+            who = ("a" if s1.user_requests(f"/api/sel/{i}") else "") + ("b" if s2.user_requests(f"/api/sel/{i}")
+                                                                          else "")
+            rows.append((before, after, s, who))
+            if sum(1 for r in rows if r[1].get("selected") == ub and r[2] == 200) >= 10:
+                break
+            time.sleep(0.02)
+        snaps = [x for r in rows for x in r[:2]]
+        early = [(a_consec(x), x.get("selected")) for x in snaps if (a_consec(x) or 0) > -fall]
+        check(b_on and early and all(sel == ua for _, sel in early),
+              f"every snapshot in which A has failed fewer than fall = {fall} probes still has A selected "
+              f"({sorted(set(map(str, early)))})")
+        late = next(((a_consec(x), x.get("selected")) for x in snaps if (a_consec(x) or 0) <= -fall), None)
+        check(late == (-fall, ub), f"the first snapshot at -{fall} has B selected ({late})")
+        on_a = [r for r in rows if r[0].get("selected") == ua and r[1].get("selected") == ua]
+        on_b = [r for r in rows if r[0].get("selected") == ub and r[1].get("selected") == ub]
+        check(on_a and all(r[2] == 200 and r[3] == "a" for r in on_a),
+              f"every request sent while A was selected reached A, B none of them ({len(on_a)} sent, "
+              f"{sorted(set((r[2], r[3]) for r in on_a))})")
+        check(len(on_b) >= 5 and all(r[2] == 200 and r[3] == "b" for r in on_b),
+              f"after the switch every request reached B ({len(on_b)}, {sorted(set((r[2], r[3]) for r in on_b))})")
+    finally:
+        fr.stop()
+        s1.stop()
+        s2.stop()
 
     print("-- 1k. a handover is not two serving (judged on each backend's latest probe)")
     # rise 1 / fall 3: the dead active still reads healthy for two rounds after the new one has risen, which is

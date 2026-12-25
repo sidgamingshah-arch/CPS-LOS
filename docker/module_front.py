@@ -224,8 +224,15 @@ class Front:
                 elif b.healthy and not ok and -b.consecutive >= self.a.fall:
                     b.healthy, b.last_change = False, now_iso()
             serving = [b for b in self.backends if b.latest]
-            if len(serving) >= 2:
+            # Two answering is latched: the refusal holds until all but one backend have failed `fall` probes in a
+            # row, so one failed probe (a pause, a busy host) never opens a window of writes to the other store.
+            standing = [b for b in self.backends if -b.consecutive < self.a.fall]
+            if len(serving) >= 2 or (self.state == "TWO_SERVING" and len(standing) >= 2):
                 new_state, new_sel = "TWO_SERVING", None
+            elif self.state == "TWO_SERVING":
+                left = standing[0] if standing else None
+                new_sel = left if left is not None and left.healthy else None
+                new_state = "SERVING" if new_sel is not None else "NONE"
             else:
                 cur = self.selected
                 if cur is not None and cur.healthy:

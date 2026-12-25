@@ -57,12 +57,16 @@ python module_front.py --listen 0.0.0.0:8093 --module autoscoring \
   failures. The probe sends `--health-host` as its Host (default `localhost`, never the listen address). A deployment
   passes the callers' own name (`autoscoring`), never a copy's (`autoscoring-a`): Auto-scoring answers only the Host
   names on its allowed list and refuses any other 421.
-- **Selection.** Sticky: the selected backend is kept while it is healthy; when it is not, the first healthy backend in
-  list order. Every request goes to the selected backend only, never round-robin, never retried (not even a GET).
+- **Selection.** Sticky: the selected backend is kept while it is healthy; when it is not, the first backend in list
+  order that is healthy and passed its latest probe (else the first healthy one). Every request goes to the selected
+  backend only, never round-robin, never retried (not even a GET).
 - **Fail closed on two.** When two backends both passed their LATEST probe, nothing is forwarded. The test reads the
   latest probe, never the rise / fall state, so a legitimate takeover (the dead active still "healthy" until `fall`
   while the new one has already risen) is never mistaken for it. With the guard this never happens: a standby does not
   listen. It happens when the copies were given different stores, or when a file system does not honour the lock.
+  The refusal is **latched**: once two have answered it holds until all but one have failed `--fall` probes in a row,
+  and then the one left is selected. One failed probe (a pause, a busy host) never lifts it, so writes are never split
+  between two stores for one interval.
 - **Refusals** (`{"code", "message"}`, one sentence each):
 
   | Status | Code | When |
