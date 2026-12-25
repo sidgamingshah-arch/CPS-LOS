@@ -275,8 +275,24 @@ public class PortalApplicationService {
         } catch (ApiException e) {
             if (e.getStatus().is5xxServerError()) throw new ApiException(HttpStatus.BAD_GATEWAY, UNAVAILABLE);
             if (e.getStatus() == HttpStatus.NOT_FOUND) throw ApiException.notFound(NOT_FOUND);
-            throw e;
+            throw moreDocumentsRefusal(e);
         }
+    }
+
+    /**
+     * Round 2: only the applicant's own refusals pass through (a 400 about their input, and the two 409s about this
+     * application's documents); anything else — a policy that moved between the two reads, a 403, any other 409 — is
+     * the page's closed sentence, the staff reason to the log only, as {@link #requireOpen} does.
+     */
+    static ApiException moreDocumentsRefusal(ApiException e) {
+        String m = e.getMessage() == null ? "" : e.getMessage();
+        if (e.getStatus() == HttpStatus.BAD_REQUEST) return e;
+        if (e.getStatus() == HttpStatus.CONFLICT
+                && (m.startsWith("PORTAL_DOCUMENTS_NOT_EXPECTED") || m.startsWith("PORTAL_DOCUMENT_CAP"))) {
+            return e;
+        }
+        log.info("PORTAL more-documents refused as closed: {}", m);
+        return ApiException.conflict(CLOSED);
     }
 
     private static String text(JsonNode d, String k) {
