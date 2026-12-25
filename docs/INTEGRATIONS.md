@@ -510,7 +510,7 @@ the code missing, which would, for example, read a pending suit with no role as 
 | Check (`ExternalDataWires.problem(code, domain)`, at submit, at approval and on every read) | Refusal |
 |---|---|
 | Any mapping sending a date-of-birth key (`dob`, or a key containing `birth`) | the mapping is not built: it never ships |
-| The domain's connector is not the mapping's (SCREENING_RT edited to land through FACTS, with the sanctions mapping's provider on it) | 400 at submit; at read time the blocker, not callable |
+| The domain's connector is not the mapping's (LITIGATION edited to land through FACTS, with the litigation mapping's provider on it; SCREENING_RT cannot be edited to FACTS — the domain gate refuses it) | 400 at submit; at read time the blocker, not callable |
 | A `requiresOneOf` key is not one of the domain's identifiers | as above |
 | A sent key is neither one of the domain's identifiers nor a declared identifier type (`nationality` is a type, not an identifier) | as above |
 | A FACTS domain's required fact path is not in the mapping's `emits` | as above |
