@@ -774,9 +774,20 @@ def read_template(t, rel, raw):
         if part == "static" and not spec["static"] and any(r.strip() for _, r in rows):
             t.f("KL1", file, rows[0][0], "nothing may precede the pinned header in this template")
             continue
+        first = next(((n, ln) for n, ln in rows if ln.strip()), None)
+        if first is not None and first[1] != "---" and (part == "ranged" or spec["static"]):
+            # a part boundary is never a document boundary: without its own `---` a ranged part renders its
+            # iterations (and the static document before it) as ONE document of repeated keys
+            t.f("KL1", file, first[0], f"the {part} part must begin with a `---` line of its own (every document, "
+                                       "and every iteration of the range, is separated by it)")
         out = []
         for n, ln in rows:
             s = ln.strip()
+            if s.startswith("#") and "{{" in s:
+                # a comment's action can trim the newline after it (`-}}`) and swallow the next skeleton line
+                t.f("KL1", file, n, "an action on a comment line (a trim marker there hides the next line from the "
+                                    "render while this reader still sees it)")
+                continue
             m = _INCLUDE_LINE.match(s)
             if m:
                 inc = norm(m.group(1))
@@ -794,6 +805,10 @@ def read_template(t, rel, raw):
             if "⟨" in ln or "«" in ln:
                 t.f("KL1", file, n, "the characters ⟨ « are reserved for the reader")
             for a in _ACTION.findall(ln):
+                if a[:1] == "-" or a[-1:] == "-":
+                    t.f("KL1", file, n, f"{{{{{a}}}}}: a value action never trims (`{{{{-` / `-}}}}` join this line to "
+                                        "its neighbour at render time); only the pinned header, filter, footer and "
+                                        "include lines trim")
                 if _act(a) not in INLINE[rel]:
                     t.f("KL1", file, n, f"{{{{ {_act(a)} }}}} is not one of this template's value actions")
             out.append((n, _ACTION.sub(lambda mm: "«" + _act(mm.group(1)) + "»", ln)))
@@ -1743,6 +1758,24 @@ EXTRA_PLANTS = [
                             "          envFrom:\n            - secretRef:\n                name: helix\n"
                             "          resources:\n")),
     ("KE4", "PERMISSIVE", _cats(lambda s: s["gateway-service"]["environment"].update({"HELIX_AUTH_MODE": "PERMISSIVE"}))),
+    ("KL1", "the ranged document marker deleted (networkpolicy)", _sub(
+        T + "networkpolicy.yaml", "{{- range $name, $svc := $cat.services }}\n---\n",
+        "{{- range $name, $svc := $cat.services }}\n")),
+    ("KL1", "the ranged document marker deleted (service)", _sub(
+        T + "service.yaml", "{{- range $name, $svc := $cat.services }}\n---\n",
+        "{{- range $name, $svc := $cat.services }}\n")),
+    ("KL1", "the ranged document marker moved to the end of the range", _all(
+        _sub(T + "networkpolicy.yaml", "{{- range $name, $svc := $cat.services }}\n---\n",
+             "{{- range $name, $svc := $cat.services }}\n"),
+        _sub(T + "networkpolicy.yaml", "nindent 4 }}\n{{- end }}\n", "nindent 4 }}\n---\n{{- end }}\n"))),
+    ("KL1", "the static document marker deleted", _sub(T + "ingress.yaml", "---\napiVersion", "apiVersion")),
+    ("KL1", "a trimming action on a comment hides the next line", _sub(
+        T + "deployment.yaml", "      enableServiceLinks: false\n",
+        "      # owner {{ $name -}}\n      enableServiceLinks: false\n")),
+    ("KL1", "a trim marker on a value action", _sub(T + "service.yaml", "  name: {{ $name }}\n",
+                                                    "  name: {{- $name }}\n")),
+    ("KL1", "an action on a comment line", _sub(T + "deployment.yaml", "      enableServiceLinks: false\n",
+                                                "      # owner {{ $name }}\n      enableServiceLinks: false\n")),
     ("KD4", "an active / passive AWS catalogue", _json(AWS_CAT_FILE, lambda d: d["services"]["aicam"].update(
         {"desiredCount": 2}))),
 ]
