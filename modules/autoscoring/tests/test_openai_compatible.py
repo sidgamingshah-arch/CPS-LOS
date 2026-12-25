@@ -396,6 +396,56 @@ class Inherited(_Stub):
                          (1, 11, 7))
 
 
+def _tool_args(arguments):
+    """A tool-call reply whose `arguments` is exactly `arguments` (any type)."""
+    return {"choices": [{"finish_reason": "tool_calls", "message": {
+        "role": "assistant", "content": None, "tool_calls": [{
+            "id": "c1", "type": "function",
+            "function": {"name": "submit_assessment", "arguments": arguments}}]}}]}
+
+
+class MalformedReplies(_Stub):
+    """A shape the bank's server may send fails ONE parameter with an error,
+    never the whole case with an exception (u5c-module-2)."""
+
+    def test_arguments_already_an_object_are_the_payload(self):
+        self.script((200, _tool_args(ANSWER), None))
+        resp = self.call()
+        self.assertTrue(resp.ok, resp.error)
+        self.assertEqual(resp.payload, ANSWER)
+        self.assertIsInstance(resp.payload, dict)
+
+    def test_each_malformed_shape_is_an_exact_error(self):
+        no_object = "malformed reply: the tool call arguments are not an object"
+        cases = [
+            (_tool_args("[1,2]"), no_object),
+            ({"choices": [{"finish_reason": "stop", "message": {"content": "[1,2]"}}]},
+             LABEL + " returned no tool call and no JSON content. The model behind "
+                     "it must support tool calling."),
+            ([1, 2], "malformed reply: the body is not a JSON object"),
+            ({"choices": ["x"]}, "malformed reply: AttributeError"),
+        ]
+        for body, error in cases:
+            self.script((200, body, None))
+            resp = self.call()
+            self.assertFalse(resp.ok, body)
+            self.assertEqual(resp.error, error, body)
+
+    def test_content_as_a_list_of_parts_is_no_tool_call(self):
+        self.script((200, {"choices": [{"finish_reason": "stop", "message": {
+            "content": [{"type": "text", "text": json.dumps(ANSWER)}]}}]}, None))
+        resp = self.call()
+        self.assertFalse(resp.ok)
+        self.assertEqual(resp.error, LABEL + " returned no tool call and no JSON "
+                                             "content. The model behind it must "
+                                             "support tool calling.")
+
+    def test_a_non_numeric_port_is_refused_at_construction(self):
+        with self.assertRaises(ValueError) as cm:
+            self.client(base_url="http://127.0.0.1:abc/v1")
+        self.assertEqual(str(cm.exception), "The base URL is not a URL.")
+
+
 HEADERS = {"X-Actor": "cps-risk-service"}
 MAPPED = ["COMPETITIVE_POSITION", "CUSTOMER_CONCENTRATION", "GOVERNANCE",
           "MANAGEMENT_EXPERIENCE"]

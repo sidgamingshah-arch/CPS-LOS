@@ -486,7 +486,23 @@ class OpenRouterClient(AnthropicClient):
             return LLMResponse(None, raw, self.model_id, template_version,
                                prompt_hash,
                                error="unparseable response: %s" % exc)
+        if not isinstance(parsed, Mapping):
+            return LLMResponse(None, raw, self.model_id, template_version,
+                               prompt_hash,
+                               error="malformed reply: the body is not a JSON "
+                                     "object")
+        # A server answering in a shape nobody listed fails THIS parameter
+        # with an error, never the whole case with an exception. The class
+        # name only: an exception's message may quote the body.
+        try:
+            return self._read_reply(parsed, raw, template_version, prompt_hash)
+        except (TypeError, AttributeError, ValueError, KeyError,
+                IndexError) as exc:
+            return LLMResponse(None, raw, self.model_id, template_version,
+                               prompt_hash,
+                               error="malformed reply: " + type(exc).__name__)
 
+    def _read_reply(self, parsed, raw, template_version, prompt_hash):
         used = parsed.get("usage") or {}
         # OpenAI-shaped names, not Anthropic's.
         self._count(calls=1,
@@ -522,13 +538,23 @@ class OpenRouterClient(AnthropicClient):
             # `arguments` is a JSON string, not an object.
             arguments = ((calls[0] or {}).get("function") or {}).get(
                 "arguments") or ""
-            try:
-                payload = json.loads(arguments)
-            except json.JSONDecodeError as exc:
+            if isinstance(arguments, Mapping):
+                # Some servers send the arguments as an object already.
+                payload = dict(arguments)
+                arguments = json.dumps(payload, ensure_ascii=False)
+            else:
+                try:
+                    payload = json.loads(arguments)
+                except (json.JSONDecodeError, TypeError) as exc:
+                    return LLMResponse(None, str(arguments), self.model_id,
+                                       template_version, prompt_hash,
+                                       error="the tool call arguments were not "
+                                             "JSON: %s" % exc)
+            if not isinstance(payload, Mapping):
                 return LLMResponse(None, arguments, self.model_id,
                                    template_version, prompt_hash,
-                                   error="the tool call arguments were not "
-                                         "JSON: %s" % exc)
+                                   error="malformed reply: the tool call "
+                                         "arguments are not an object")
             return LLMResponse(payload, arguments, self.model_id,
                                template_version, prompt_hash)
 
@@ -537,7 +563,9 @@ class OpenRouterClient(AnthropicClient):
         # content, because the schema check downstream is the real gate; if it
         # is not JSON, say that the model did not make the call rather than
         # that it answered badly.
-        content = (message.get("content") or "").strip()
+        content = message.get("content")
+        # A content that is not text (a list of parts) counts as none.
+        content = content.strip() if isinstance(content, str) else ""
         if content:
             text = content
             if text.startswith("```"):
@@ -545,10 +573,13 @@ class OpenRouterClient(AnthropicClient):
                 if text.rstrip().endswith("```"):
                     text = text.rstrip()[:-3]
             try:
-                return LLMResponse(json.loads(text), content, self.model_id,
-                                   template_version, prompt_hash)
+                candidate = json.loads(text)
             except json.JSONDecodeError:
-                pass
+                candidate = None
+            # Only a JSON object is a payload; anything else is no call.
+            if isinstance(candidate, Mapping):
+                return LLMResponse(candidate, content, self.model_id,
+                                   template_version, prompt_hash)
         return LLMResponse(
             None, raw, self.model_id, template_version, prompt_hash,
             error=self._no_tool_call_error())
@@ -669,6 +700,7 @@ class OpenAICompatibleClient(OpenRouterClient):
         try:
             u = urllib.parse.urlsplit(url)
             host = u.hostname or ""
+            u.port                  # a non-numeric port raises here, not per call
         except ValueError:
             return "The base URL is not a URL."
         if u.scheme not in ("http", "https"):
