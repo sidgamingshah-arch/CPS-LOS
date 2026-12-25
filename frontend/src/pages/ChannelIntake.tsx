@@ -87,7 +87,8 @@ export default function ChannelIntake() {
   return (
     <div className="stack" data-channel-intake>
       <PageHeader lanes={["human", "det"]} context="config" />
-      <Card title={term("The bank's application page")}
+      {/* A reader refused the posture (403) is refused the register too: its one refusal notice says so. */}
+      {posture.errorStatus !== 403 && <Card title={term("The bank's application page")}
         sub="Applications a customer sends through the bank's own page (no sign-in) arrive on the PORTAL channel. Every identifier on them is the applicant's own statement.">
         <AsyncState q={posture} what="the application page's state">
           {(p: any) => (
@@ -102,7 +103,7 @@ export default function ChannelIntake() {
             </div>
           )}
         </AsyncState>
-      </Card>
+      </Card>}
       <Card title={term("Applications received from channels")}
         sub="Delivered by a registered channel client through the canonical intake. A new customer lands as a prospect with no RM of record. The channel reference and the documents' declared types are the channel's own statements.">
         {/* A refused read (403) is a RefusalNotice, an outage the service-unreachable copy; "No rows" only after a good read. */}
