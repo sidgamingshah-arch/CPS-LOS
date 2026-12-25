@@ -73,9 +73,10 @@ build) had **105 suites OK, 0 failed, 0 errored** when the container restarted m
 `/home/user/regression-u5b-run1-interrupted.log`). A second stack came up on a fresh data directory but was gone
 after a later restart. No comparison with the reference (256 suites, 20,639 assertions, 0 failed) can be stated.
 
-### Not run (needs approval)
+### Run by the integrator at the merge (U5 lane b merges first)
 
-These were refused by the session's permission check after a pause and are left for the owner:
+The session's permission check refused these after a pause. The integrator runs them on the merge of this branch
+onto product/base:
 
 ```bash
 mkdir -p /home/user/helix-data-u5b3
@@ -84,16 +85,15 @@ HELIX_DATA_DIR=/home/user/helix-data-u5b3 python3 scripts/e2e_base_posture.py --
 HELIX_DATA_DIR=/home/user/helix-data-u5b3 python3 scripts/run_regression.py
 ```
 
-- **The independent review** (a Workflow with a scripts / deployment lens, a spec-conformance lens and a test-honesty
-  lens, each followed by an adversarial verifier) was launched and all three reviewers stopped on the account's usage
-  limit before reporting. It has to be re-run (`u5b-review`, run `wf_7d96946f-68c`, script under the session's
-  workflow scripts).
-- **Tier 3 render:** `helm lint` / `helm template` against a scratch values file. Residual risk: a skeleton the
-  reader accepts may still be a template Helm refuses (the analogue of an unrun `terraform validate`).
+- **The independent review** is the integrator's round-1 review. The lane's own attempt (run `wf_7d96946f-68c`)
+  stopped on the account's usage limit before any reviewer reported.
+- **Tier 3 render: NOT RUN.** `helm lint` / `helm template` against a scratch values file; helm is not installed and
+  the brief does not install it. Residual risk (§7): a skeleton the reader accepts may still be a template Helm
+  refuses (the analogue of an unrun `terraform validate`).
 
 ## 5. Independent review
 
-Not obtained (above). Co-edited hunks, quoted with their anchors:
+The integrator's round-1 review (§4); the lane's own attempt reported nothing. Co-edited hunks, quoted with their anchors:
 
 - `scripts/check_deploy_templates.py`, after `    ap.add_argument("--json", action="store_true")`:
   `    ap.add_argument("--k8s", action="store_true", help="lint deploy/k8s against docs/DEPLOYMENT-K8S.md instead")`
