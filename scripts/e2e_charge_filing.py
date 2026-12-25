@@ -349,7 +349,7 @@ def run(stack, stub, outside):
         "timeout 100": dict(good_ep, timeoutMs=100),
         "maxAttempts 0": dict(good_ep, maxAttempts=0),
         "unknown kind": dict(good_ep, registryKind="LAND_REGISTRY"),
-        "plain http outside": dict(good_ep, endpoint="ftp://registry.bank.example/x"),
+        "a scheme other than https": dict(good_ep, endpoint="ftp://registry.bank.example/x"),
     }
     bad1 = []
     for label, pl in bad_eps.items():
@@ -388,7 +388,8 @@ def run(stack, stub, outside):
     sql(cdb, "update master_records set payload = ? where id = ?", (json.dumps(bad_rules["days 366"]), late2["id"]))
     st2, r2 = H.approve_master(stack, late2["id"], actor=CHECKER)
     check("1d approval re-runs both schemas on a payload broken after submit: 400, still PENDING_APPROVAL",
-          st == 400 and st2 == 400 and record_status(late["id"]) == "PENDING_APPROVAL"
+          st == 400 and st2 == 400 and "FILING_ACK_MODE_NOT_BUILT" in msg(r) and "daysFromCreation" in msg(r2)
+          and record_status(late["id"]) == "PENDING_APPROVAL"
           and record_status(late2["id"]) == "PENDING_APPROVAL", f"{st} {msg(r)[:120]} {st2} {msg(r2)[:120]}")
     for rid in (late["id"], late2["id"]):
         H.call(cfg, "POST", f"/api/masters/records/{rid}/reject", {"reason": "e2e"}, actor=CHECKER)
@@ -543,7 +544,7 @@ def run(stack, stub, outside):
     print("\n== 4. approve / reject / withdraw: the gates and the work item that follows the charge ==")
     errs = []
     for label, actor, code in (("no X-Actor", None, 400), ("a SERVICE principal", "system.batch", 403),
-                               ("no role (an RM)", "rm.user", 403), ("the preparer", PREPARER, 403)):
+                               ("no role (an RM)", "rm.user", 403), ("the preparer, who holds no approving role", PREPARER, 403)):
         st, r = approve(C.f1, actor=actor)
         if st != code:
             errs.append(f"{label}: {st} {msg(r)[:120]}")
@@ -577,7 +578,10 @@ def run(stack, stub, outside):
     # deal C: its CAD case now, a filing, then the collateral's registry asset id rebound through the asset-id path
     must(*H.call(dec, "POST", "/api/cad/cases", {"applicationRef": Cd, "counterpartyName": Cd, "cpType": "NEW"},
                  actor="cad.officer"), f"CAD case {Cd}")
+    col_c_before_prepare = H.canon(H.call(orig, "GET", f"/api/applications/{Cd}/collaterals")[1])
     fc = must(*prepare(Cd, primC["id"]), "prepare on deal C")
+    check("4c' prepare wrote nothing to deal C's collaterals (read before and after it, before the suite's own rebind)",
+          H.canon(H.call(orig, "GET", f"/api/applications/{Cd}/collaterals")[1]) == col_c_before_prepare, "")
     must(*H.call(orig, "POST", f"/api/collateral-registry/collaterals/{primC['id']}/asset-id",
                  {"registryAssetId": "CF-C2-" + H.uuid.uuid4().hex[:8].upper()}, actor="analyst.user"), "rebind C")
     BEFORE[f"col:{Cd}"] = H.canon(H.call(orig, "GET", f"/api/applications/{Cd}/collaterals")[1])
@@ -611,21 +615,26 @@ def run(stack, stub, outside):
           and race_tasks and task_live(race_tasks[0]), f"{st} {msg(r)[:160]} {H.canon(race_tasks)[:200]}")
     C.race_instr2 = upload_instrument(A, "Deed of mortgage, second property, stamped and executed.",
                                       name="race-2.txt")["id"]
-    succ = must(*prepare(A, race_col["id"], instrument=C.race_instr2, actor=PREPARER2), "the corrected filing")
-    time.sleep(1.5)
+    succ = must(*prepare(A, race_col["id"], instrument=C.race_instr2, actor=other), "the corrected filing")
+    for _ in range(20):
+        race_tasks = tasks_of(race_ref) or []
+        if race_tasks and not task_live(race_tasks[0]):
+            break
+        time.sleep(0.5)
     race_tasks = tasks_of(race_ref) or []
     succ_tasks = tasks_of(succ["reference"]) or []
     tl = must(*H.call(wf, "GET", f"/api/tasks/{race_tasks[0]['taskRef']}/timeline", actor="cad.maker"),
               "timeline") if race_tasks else []
     check("4f the corrected filing closes the rejected one's work item (CHARGE_FILING_SUPERSEDED, on behalf of its "
           "preparer) and opens its own", race_tasks and not task_live(race_tasks[0])
-          and PREPARER2 in json.dumps(tl) and succ_tasks and task_live(succ_tasks[0]),
+          and other in json.dumps(tl) and "CHARGE_FILING_SUPERSEDED" in json.dumps(tl)
+          and succ_tasks and task_live(succ_tasks[0]),
           f"{H.canon(race_tasks)[:200]} {H.canon(succ_tasks)[:200]}")
     st, r = d_call("POST", f"/api/charge-filings/{race_ref}/withdraw", {"reason": "x"}, actor=wp)
     check("4g a REJECTED filing cannot be withdrawn (409 CHARGE_FILING_NOT_PREPARED)",
           st == 409 and "CHARGE_FILING_NOT_PREPARED" in msg(r), f"{st} {msg(r)[:160]}")
     st, r = d_call("POST", f"/api/charge-filings/{succ['reference']}/withdraw", {"reason": "prepared on the wrong date"},
-                   actor=PREPARER2)
+                   actor=other)
     check("4h the preparer withdraws a PREPARED filing: WITHDRAWN, the live key released",
           st == 200 and r["status"] == "WITHDRAWN" and r["live"] is False, f"{st} {msg(r)[:160]}")
     ap = must(*approve(C.f1), "approve F1")
@@ -666,9 +675,10 @@ def run(stack, stub, outside):
     f = filing(C.cr1)
     check("6a HELD FILING_EGRESS_REFUSED naming the FILING channel; the outside stub saw no byte",
           f["status"] == "HELD" and "FILING_EGRESS_REFUSED" in (f["lastReason"] or "")
-          and "FILING" in f["lastReason"] and outside.received() == [], f"{f['status']} {f['lastReason']}")
-    check("6b CHARGE_FILING_EGRESS_REFUSED on its trail (SYSTEM), once", audit_types(C.cr1).count(
-        "CHARGE_FILING_EGRESS_REFUSED") == 1, str(audit_types(C.cr1)))
+          and outside.url_host in f["lastReason"] and outside.received() == [], f"{f['status']} {f['lastReason']}")
+    eg = [e for e in H.audit(stack, "decision", "ChargeFiling", C.cr1) if e.get("eventType") == "CHARGE_FILING_EGRESS_REFUSED"]
+    check("6b CHARGE_FILING_EGRESS_REFUSED on its trail (SYSTEM), once", len(eg) == 1
+          and eg[0].get("actorType") == "SYSTEM", str(audit_types(C.cr1)))
     run_now()
     check("6c a second pass keeps it HELD and audits nothing new", audit_types(C.cr1).count(
         "CHARGE_FILING_EGRESS_REFUSED") == 1 and filing(C.cr1)["status"] == "HELD", "")
@@ -756,9 +766,9 @@ def run(stack, stub, outside):
           rt and task_live(rt[0]) and prepare(A, modes["REJECTED"][1]["id"])[0] == 200, H.canon(rt)[:200])
     retry_ok = []
     for m, needle in (("RECEIVED", "RECEIVED_UNDER_SYNC"), ("ECHO", "CHARGE_FILING_ACK_KEY_MISMATCH"),
-                      ("NOREF", "UNREADABLE_ANSWER"), ("FAIL500:2", "HTTP_500"), ("SLOW:4000", "TIMEOUT"),
+                      ("NOREF", "registry reference"), ("FAIL500:2", "HTTP_500"), ("SLOW:4000", "TIMEOUT"),
                       ("OVERSIZED", "ANSWER_TOO_LARGE"), ("GARBLED", "UNREADABLE_ANSWER"),
-                      ("BADSTATUS", "UNREADABLE_ANSWER")):
+                      ("BADSTATUS", "is not REGISTERED, REJECTED or RECEIVED")):
         x = S[m]
         if not (x["status"] == "PENDING" and needle in (x["lastReason"] or "") and x["attempts"] == 1):
             retry_ok.append(f"{m}: {x['status']} {x['lastReason'][:80]}")
@@ -855,7 +865,9 @@ def run(stack, stub, outside):
     check("9b a FAILED filing requeued by a person: attempts reset, posted again with the SAME key and bytes, REGISTERED",
           st == 200 and x["status"] == "REGISTERED" and x["requeuedBy"] == "cad.maker" and len(new_posts) == 1
           and new_posts[0]["sha256"] == x["payloadSha256"] and all(p["sha256"] == x["payloadSha256"] for p in old_posts)
-          and "CHARGE_FILING_REQUEUED" in audit_types(C.failed), f"{st} {x['status']} {len(new_posts)}")
+          and len(old_posts) == 3 and len(x.get("attemptHistory") or []) == 4 and x["attempts"] == 1
+          and "CHARGE_FILING_REQUEUED" in audit_types(C.failed),
+          f"{st} {x['status']} new={len(new_posts)} old={len(old_posts)} hist={len(x.get('attemptHistory') or [])}")
     e400 = modes["E400"][0]
     stub.set_mode(by_key={e400: "REGISTERED"})
     rq(e400)
@@ -880,6 +892,7 @@ def run(stack, stub, outside):
     pinned = fresh("FAIL500:1", "pinned")[0]
     pinned2 = fresh("FAIL500:1", "pinned-2")[0]
     run_now()
+    plant_filing(pinned2, next_attempt_at="32503680000000")   # parked until 10e, so a slow pass cannot re-post it
     check("10a two filings pinned to SIR_MAIN by their first post (500 then retry)",
           filing(pinned)["endpointCode"] == "SIR_MAIN" and filing(pinned2)["endpointCode"] == "SIR_MAIN"
           and filing(pinned)["status"] == "PENDING", f"{filing(pinned)['status']} {filing(pinned)['endpointCode']}")
@@ -996,7 +1009,11 @@ def run(stack, stub, outside):
     st, cov = coverage(A)
     states = {l_["reference"]: l_["deadlineState"] for l_ in (cov or {}).get("filings") or []}
     check("12e rejected by the registry and past due: still OVERDUE (the charge is not filed)",
-          filing(rr)["status"] == "REJECTED_BY_REGISTRY" and states.get(rr) == "OVERDUE", str(states.get(rr)))
+          filing(rr)["status"] == "REJECTED_BY_REGISTRY" and states.get(rr) == "OVERDUE"
+          and task_live((tasks_of(rr) or [None])[0]), str(states.get(rr)))
+    run_now()
+    check("12e ...ONE overdue notice across passes", len(notices("CHARGE_FILING_OVERDUE", rr)) == 1,
+          str(len(notices("CHARGE_FILING_OVERDUE", rr))))
     st, req = d_call("GET", f"/api/charge-filings/required/{A}")
     lines = (req or {}).get("required") or []
     check("12f the required-filings read: every collateral a rule covers, with the latest filing's state or "
@@ -1005,13 +1022,14 @@ def run(stack, stub, outside):
 
     # ------------------------------------------------------------------ 13. notices
     print("\n== 13. notices ==")
-    one_each = {r_: len(notices("CHARGE_FILING_FAILED", r_)) for r_ in (modes["E400"][0], modes["REJECTED"][0], rr)}
-    check("13a one CHARGE_FILING_FAILED notice per failure state (REFUSED, REJECTED_BY_REGISTRY; ANSWER_QUARANTINED in 9d)",
+    one_each = {r_: len(notices("CHARGE_FILING_FAILED", r_)) for r_ in (modes["E400"][0], modes["REJECTED"][0], rr,
+                                                                         C.failed)}
+    check("13a one CHARGE_FILING_FAILED notice per failure state (REFUSED, REJECTED_BY_REGISTRY, FAILED; ANSWER_QUARANTINED in 9d)",
           all(v == 1 for v in one_each.values()), str(one_each))
     fails = notices("CHARGE_FILING_FAILED") + notices("CHARGE_FILING_OVERDUE")
     check("13b no applicant leg on any of them, and no chargor name in their variables",
-          fails and all(not n.get("applicant_outcome") or n["applicant_outcome"] in ("NOT_APPLICABLE", "NOT_STATED", "NOT_ROUTED")
-                        for n in fails) and all(cpA["legalName"] not in str(n.get("vars")) for n in fails),
+          fails and all(n.get("applicant_outcome") in ("NOT_APPLICABLE", "NOT_STATED", "NOT_ROUTED")
+                        and n.get("subject_ref") in str(n.get("vars")) for n in fails) and all(cpA["legalName"] not in str(n.get("vars")) for n in fails),
           str([(n.get("applicant_outcome")) for n in fails][:5]))
     seeded = [H.call(cfg, "GET", f"/api/masters/{t}/{k}")[0] for t in ("EMAIL_TEMPLATE", "NOTIFICATION_ROUTE")
               for k in ("CHARGE_FILING_FAILED", "CHARGE_FILING_OVERDUE")]
@@ -1020,14 +1038,19 @@ def run(stack, stub, outside):
     # ------------------------------------------------------------------ 14. the safety contract
     print("\n== 14. the safety contract ==")
     AFTER = snapshot()
+    errorish = [k for k, v in BEFORE.items() if k.split(":")[0] in ("exp", "ecl", "fig", "app", "col", "fac")
+                and (v in ("null", "[]", "{}") or '"status":404' in v or '"error"' in v)]
+    check("14a' the baselines are real reads, never two 404s or nulls compared", not errorish, str(errorish))
     moved = [k for k in BEFORE if BEFORE[k] != AFTER.get(k)]
     check("14a every figure of record byte-identical: applications, facilities, collaterals, decisions, CAD cases, "
-          "rating / pricing / capital / spread / limits, exposures and ECL", not moved, str(moved))
+          "rating / pricing / capital / spread / limits, exposures and ECL (deal C's collaterals and CAD case re-read after "
+          "the suite's own asset-id rebind in 4c, with 4c' proving prepare wrote nothing to them)", not moved, str(moved))
     atts = by_type("CHARGE_FILING_ATTEMPTED")
     check("14b the sweep's events are SYSTEM as system.charge-filing; people's acts HUMAN",
           atts and all(e.get("actorType") == "SYSTEM" and e.get("actor") == "system.charge-filing" for e in atts)
           and all(e.get("actorType") == "HUMAN" for e in by_type("CHARGE_FILING_PREPARED") + by_type(
-              "CHARGE_FILING_APPROVED") + by_type("CHARGE_FILING_REQUEUED")), str(atts[:1]))
+              "CHARGE_FILING_APPROVED") + by_type("CHARGE_FILING_REQUEUED") + by_type("CHARGE_FILING_REJECTED")
+              + by_type("CHARGE_FILING_WITHDRAWN")), str(atts[:1]))
     return C, stub
 
 
