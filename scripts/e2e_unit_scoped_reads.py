@@ -8,18 +8,21 @@ Week U3, lane b: the OWN-UNIT read scope (helix-common org/UnitScope).
   rows naming them. Every own-unit action ships with NO role: a bank grants one through ACTION_ROLE maker-checker.
 
 Sections:
-  0. fixture: a tree under HO (Z1 > R1 > B1, B2; Z1 > R2 > B3; Z2 > R3 > B4), probe persons, deals at B1, B3 and B4 and
-     one with no branch, a B1-homed counterparty whose deal is at B4 and a B4-homed one whose deal is at B1, three
-     decided deals, two relationship closures (B1-homed, B4-homed), tasks, the decision-memory index refreshed
+  0. fixture: a tree under HO (Z1 > R1 > B1, B2; Z1 > R2 > B3; Z2 > R3 > B4), probe persons (one at the root HO, one
+     holding RM_HEAD's bank-wide scopes AND own-unit), deals at B1, B3 and B4 and one with no branch, a B1-homed
+     counterparty whose deal is at B4 and a B4-homed one whose deal is at B1, unit.none's own deal at B4, six decided
+     deals, two relationship closures (B1-homed, B4-homed), tasks, the decision-memory index refreshed
   A. shipped posture: the four ACTION_ROLE records hold no role; every probe reads as before (403 / OWN_BOOK); the
-     in-unit deal list and the unit book are 403 for everyone
+     in-unit deal list and the unit book are 403 for everyone with the role gate's own sentence; the shipped answers
+     carry no own-unit key or warning
   B. grants: report-run widened first (the scope refusal now names report-dataset-own-unit), then one ACTION_ROLE
      override per own-unit action
   C. report datasets: OWN_UNIT rows exactly the unit's (each byte-equal to its bank-wide row), deal rows by their deal,
      the union with the own book, the fallback note, the refusals, unscoped datasets refused, the scope moving live
   D. decision memory: OWN_UNIT search / entries / status / related / precedents / analytics / ask, the fallback, refusals
-  E. outage: private portfolio-service and decision-service whose org read (or origination read) is a released port:
-     502 UNIT_SCOPE_UNAVAILABLE naming the service, never zero rows; bank-wide and own-book still 200
+  E. outage, two waves of private services: the org read, the application list or the counterparty list a released
+     port: 502 UNIT_SCOPE_UNAVAILABLE naming the service, never zero rows and never the own book; bank-wide (and the
+     fail-soft own-book memory) still 200
   F. figures of record and the deals' audit trails unchanged by every read
   G. (Tier 2) GET /origination/api/applications/in-unit
   H. (Tier 2) GET /decision/api/opportunities/unit-book
@@ -57,9 +60,14 @@ P_R1RM = f"unit.r1rm.{SUF}"
 P_NONE = f"unit.none.{SUF}"
 P_ONLY = f"unit.only.{SUF}"
 P_SVC = f"unit.svc.{SUF}"
+P_HO = f"unit.ho.{SUF}"       # at the seeded root unit: even the root admits no unplaced deal (D6)
+P_WIDE = f"unit.wide.{SUF}"   # RM_HEAD (both bank-wide scopes) AND own-unit: bank-wide wins (precedence)
 PROBES = {P_Z1: ([READER_ROLE], None, Z1), P_R1RM: (["RM", READER_ROLE], None, R1),
           P_NONE: (["RM", READER_ROLE], None, None), P_ONLY: ([READER_ROLE], None, None),
-          P_SVC: ([READER_ROLE], "SERVICE", Z1)}
+          P_SVC: ([READER_ROLE], "SERVICE", Z1), P_HO: ([READER_ROLE], None, "HO"),
+          P_WIDE: (["RM_HEAD", READER_ROLE], None, Z1)}
+# what cleanup leaves each probe holding: P_WIDE gives RM_HEAD back, so the shared stack keeps no extra RM head
+CLEAN_ROLES = {P_WIDE: [READER_ROLE]}
 
 # Each scoped dataset's scope rule (portfolio ThemeMDatasets / OrgRollupDatasets): deal fields, counterparty fields,
 # actor fields. The suite computes the rows a unit reader must see from the bank-wide rows with the documented rule.
@@ -180,6 +188,16 @@ def run_report(key, actor, base=None):
                 actor=actor, base=base)
 
 
+def newest_executed(dataset, actor):
+    """The newest REPORT_EXECUTED detail for this dataset and actor (max occurredAt, then id)."""
+    st, ev = call("GET", f"/portfolio/api/audit?subjectType=Report&subjectId={dataset}&eventType=REPORT_EXECUTED",
+                  actor=None)
+    mine = [e for e in (ev if isinstance(ev, list) else []) if (e.get("detail") or {}).get("actor") == actor]
+    if not mine:
+        return {}
+    return max(mine, key=lambda e: (str(e.get("occurredAt")), e.get("id") or 0)).get("detail") or {}
+
+
 def scrub_row(r):
     return {k: v for k, v in r.items() if k not in VOLATILE}
 
@@ -278,15 +296,20 @@ def cleanup():
     restore_action_roles()
     for key in PROBES:
         rec = H.active_record("ACTOR_ROLE", key)
-        if rec and (rec.get("payload") or {}).get("orgUnit"):
-            roles, kind, _ = PROBES[key]
+        roles, kind, _ = PROBES[key]
+        roles = CLEAN_ROLES.get(key, roles)
+        p = (rec or {}).get("payload") or {}
+        if rec and (p.get("orgUnit") or p.get("roles") != roles):
             st, r = H.submit("ACTOR_ROLE", key, actor_payload(key, roles, kind, None))
             if st == 200:
                 H.approve(r["id"])
+    K.invalidate_rbac()
     for key in PROBES:
         rec = H.active_record("ACTOR_ROLE", key)
-        check(f"cleanup: {key} reads no org unit", rec is None or not (rec.get("payload") or {}).get("orgUnit"),
-              (rec or {}).get("payload"))
+        p = (rec or {}).get("payload") or {}
+        check(f"cleanup: {key} reads no org unit", rec is None or not p.get("orgUnit"), p)
+        if key in CLEAN_ROLES:
+            check(f"cleanup: {key} holds {CLEAN_ROLES[key]} again", rec is None or p.get("roles") == CLEAN_ROLES[key], p)
     for code, level, parent in reversed(TREE):
         rec = H.active_record("ORG_UNIT", code)
         if not rec or not (rec.get("payload") or {}).get("active"):
@@ -366,14 +389,16 @@ def run(scratch):
     cp_n = cp_at("UnitN", "rm.user")                  # no home, a deal with no branch
     cp_c1 = cp_at("UnitC1", "rm.user", home=B1)       # closed, no deal
     cp_c4 = cp_at("UnitC4", "rm.user", home=B4)       # closed, no deal
+    cp_none = cp_at("UnitNone", P_NONE)               # unit.none's own book, no home, deal at B4 (outside Z1 / R1)
     d1 = deal_at(cp_b1, B1)
     d3 = deal_at(cp_b3, B3)
     d4 = deal_at(cp_x, B4)
     d5 = deal_at(cp_y, B1)
     d6 = deal_at(cp_r, B4, rm=P_R1RM)
     dn = deal_at(cp_n, None, rated=False)
-    refs = [d1, d3, d4, d5, d6, dn]
-    for ref in (d1, d3, d4, d6):
+    dnone = deal_at(cp_none, B4, rm=P_NONE)
+    refs = [d1, d3, d4, d5, d6, dn, dnone]
+    for ref in (d1, d3, d4, d5, d6, dnone):
         K.route_and_decide(ref, "APPROVE", f"Within appetite ({SUF}).")
     for c in (cp_c1, cp_c4):
         must(*call("POST", f"/counterparty/api/counterparties/{c['id']}/close",
@@ -388,9 +413,11 @@ def run(scratch):
     must(st, ix, "decision-memory index refresh")
     id1, id3, id4 = decision_id(d1), decision_id(d3), decision_id(d4)
     e1, e3, e4 = f"decision:{id1}", f"decision:{id3}", f"decision:{id4}"
-    e6 = f"decision:{decision_id(d6)}"
+    e5, e6 = f"decision:{decision_id(d5)}", f"decision:{decision_id(d6)}"
+    enone = f"decision:{decision_id(dnone)}"
     ec1, ec4 = f"closure:{cp_c1['reference']}", f"closure:{cp_c4['reference']}"
-    for ek in (e1, e3, e4, ec1, ec4):
+    IN, OUT = {e1, e3, e5, ec1}, {e4, e6, ec4, enone}   # unit.z1's memory entries / the fixture's others
+    for ek in (e1, e3, e4, e5, e6, enone, ec1, ec4):
         st, b = call("GET", f"{DM}/entries/{K.q(ek)}", actor="credit.officer")
         must(st, b, f"bank-wide entry {ek} is indexed")
     in_z1 = {d1, d3, d5}
@@ -415,29 +442,53 @@ def run(scratch):
     check("unit.r1rm reads the memory OWN_BOOK as before", st == 200 and b["scope"]["level"] == "OWN_BOOK",
           (st, msg(b)[:300]))
     for who in (P_Z1, "credit.officer", "rm.user", "cro"):
+        # the role gate's own sentence, which says "(held by …)" once any role holds the action: a role shipped
+        # holding it over an already-seeded store (whose ACTION_ROLE still reads roles []) is caught here
         st, b = call("GET", "/origination/api/applications/in-unit", actor=who)
-        check(f"the in-unit deal list is 403 for {who}, naming deal-list-own-unit",
-              st == 403 and "deal-list-own-unit" in msg(b), (st, msg(b)[:200]))
+        check(f"the in-unit deal list is 403 for {who}: may not list the deals of a unit, no role holds it as shipped",
+              st == 403 and "deal-list-own-unit" in msg(b) and "may not list the deals of a unit" in msg(b)
+              and "no role holds it as shipped" in msg(b) and "UNIT_NOT_STATED" not in msg(b), (st, msg(b)[:200]))
         st, b = call("GET", "/decision/api/opportunities/unit-book", actor=who)
-        check(f"the unit book is 403 for {who}, naming opportunity-own-unit",
-              st == 403 and "opportunity-own-unit" in msg(b), (st, msg(b)[:200]))
+        check(f"the unit book is 403 for {who}: may not read a unit book, no role holds it as shipped",
+              st == 403 and "opportunity-own-unit" in msg(b) and "may not read a unit book" in msg(b)
+              and "no role holds it as shipped" in msg(b), (st, msg(b)[:200]))
 
     def snapshot_answers():
-        out = {}
+        """The WHOLE shipped answers (warnings, scope, fields, sources, the memory's scope view…), with the rows /
+        results filtered to the fixture and the volatile SLA fields scrubbed, plus the bodies for the absence checks."""
+        out, bodies = {}, {}
         for who in ("rm.user", "credit.officer"):
             st, b = rows("PIPELINE", who)
-            out[f"rows {who}"] = (st, (b or {}).get("scope"),
-                                  canon(sorted((canon(scrub_row(r)) for r in (b or {}).get("rows", [])
-                                                if r.get("applicationReference") in refs))))
+            body = dict(b) if isinstance(b, dict) else {"_": b}
+            body["rows"] = sorted(canon(scrub_row(r)) for r in (b or {}).get("rows", []) if r.get("applicationReference") in refs)
+            body.pop("rowCount", None)   # the whole book's count (the shared stack's), not the fixture's
+            out[f"rows {who}"] = (st, canon(body))
+            bodies[f"rows {who}"] = b if isinstance(b, dict) else {}
             st, b = search(who, limit=500)
-            out[f"memory {who}"] = (st, ((b or {}).get("scope") or {}).get("level"),
-                                    canon(sorted(k for k in result_keys(b) if k in (e1, e3, e4, ec1, ec4))))
-        return out
-    shipped = snapshot_answers()
+            body = dict(b) if isinstance(b, dict) else {"_": b}
+            body["results"] = sorted(canon(r) for r in (b or {}).get("results", []) if r.get("entryKey") in IN | OUT)
+            for k in ("total", "count", "returned", "tookMs"):
+                body.pop(k, None)        # whole-scope counts / timing
+            out[f"memory {who}"] = (st, canon(body))
+            bodies[f"memory {who}"] = b if isinstance(b, dict) else {}
+        return out, bodies
+
+    def no_unit_leak(bodies, when):
+        for who in ("rm.user", "credit.officer"):
+            rb, mb = bodies[f"rows {who}"], bodies[f"memory {who}"]
+            check(f"{when}: {who}'s /rows carries no scopeUnit and no own-unit warning, its memory scope no unitNote",
+                  "scopeUnit" not in rb and not any("own-unit" in str(w) for w in rb.get("warnings") or [])
+                  and "unitNote" not in (mb.get("scope") or {}),
+                  (sorted(rb), rb.get("warnings"), mb.get("scope")))
+    shipped, shipped_bodies = snapshot_answers()
     check("the shipped answers are read (rm.user OWN_BOOK, credit.officer BANKWIDE)",
-          shipped["rows rm.user"][1] == "OWN_BOOK" and shipped["rows credit.officer"][1] == "BANKWIDE"
-          and shipped["memory credit.officer"][1] == "BANK_WIDE", {k: v[:2] for k, v in shipped.items()})
+          shipped_bodies["rows rm.user"].get("scope") == "OWN_BOOK"
+          and shipped_bodies["rows credit.officer"].get("scope") == "BANKWIDE"
+          and (shipped_bodies["memory credit.officer"].get("scope") or {}).get("level") == "BANK_WIDE",
+          {k: (v.get("scope") if isinstance(v, dict) else v) for k, v in shipped_bodies.items()})
+    no_unit_leak(shipped_bodies, "shipped")
     check("GET /origination/api/applications is byte-identical around block A", full_list() == list0)
+    check("no read in block A wrote an audit event on a deal", audit_counts(refs) == trail0)
 
     # ---------------------------------------------------------------- B
     print("\n== B. Grants ==", flush=True)
@@ -467,7 +518,7 @@ def run(scratch):
             continue
         bank_rows = bank.get("rows") or []
         mine = deal_refs_of(bank_rows, key) & set(refs)
-        exercised = bool(mine & in_z1) and bool(mine & {d4, d6, dn})
+        exercised = bool(mine & in_z1) and bool(mine & {d4, d6, dn, dnone})
         if not exercised:
             if key in MUST_EXERCISE:
                 check(f"{key}: the fixture yields an in-unit and an out-of-unit row bank-wide", False, sorted(mine))
@@ -496,8 +547,16 @@ def run(scratch):
                   sorted(deal_refs_of(names_reader, key)))
         check(f"{key}: no B4 row, no unplaced row (other than rows naming the reader); no unplaced row; the B4-homed counterparty's B1 deal is in, the B1-homed "
               f"counterparty's B4 deal is out (judged by the deal)",
-              not (zrefs & {d4, d6, dn}) and (d5 in zrefs or d5 not in mine), sorted(zrefs & set(refs)))
+              not (zrefs & {d4, d6, dn, dnone}) and (d5 in zrefs or d5 not in mine), sorted(zrefs & set(refs)))
         check(f"{key}: rowCount counts only those rows", z.get("rowCount") == len(z.get("rows") or []), z.get("rowCount"))
+        # /run over the same dataset narrows the same way, and REPORT_EXECUTED records it
+        st, res = run_report(key, P_Z1)
+        check(f"{key}: /run for unit.z1 states scope OWN_UNIT", st == 200 and res.get("scope") == "OWN_UNIT",
+              (st, msg(res)[:300]))
+        ev_last = newest_executed(key, P_Z1)
+        check(f"{key}: its REPORT_EXECUTED records scopeUnit {Z1} and scannedRows of the unit's rows only",
+              ev_last.get("scope") == "OWN_UNIT" and ev_last.get("scopeUnit") == Z1
+              and ev_last.get("scannedRows") == len(want), (ev_last, len(want)))
         st, rr = rows(key, P_R1RM)
         want_r = sorted(canon(scrub_row(r)) for r in bank_rows
                         if admits(r, key, {d1, d5}, {cp_b1["reference"], cp_x["reference"], cp_c1["reference"]},
@@ -510,6 +569,43 @@ def run(scratch):
         check(f"{key}: unit.r1rm reads R1's rows plus its own book, told OWN_UNIT",
               st == 200 and rr.get("scope") == "OWN_UNIT" and rr.get("scopeUnit") == R1 and got_r == want_r,
               (st, (rr or {}).get("scope"), len(got_r), len(want_r), sorted(deal_refs_of((rr or {}).get("rows"), key) & set(refs))))
+    # the root unit (HO): every placed fixture deal, never the unplaced one (D6: the root is not bank-wide)
+    cp_home = {c.get("reference"): c.get("homeBranchCode") for c in
+               (call("GET", "/counterparty/api/counterparties", actor=None)[1] or []) if isinstance(c, dict)}
+    placed_pipeline = {d1, d3, d4, d5, d6, dnone}
+    for key in ("PIPELINE", "PIPELINE_BY_ORG", "DECISIONS"):
+        st, bank = rows(key, "credit.officer")
+        mine = deal_refs_of((bank or {}).get("rows"), key) & set(refs)
+        st, b = rows(key, P_HO)
+        if not check(f"{key}: unit.ho (the root) reads 200 OWN_UNIT at HO",
+                     st == 200 and b.get("scope") == "OWN_UNIT" and b.get("scopeUnit") == "HO", (st, msg(b)[:300])):
+            continue
+        hrefs = deal_refs_of(b.get("rows"), key)
+        want_in = (placed_pipeline & mine)
+        check(f"{key}: unit.ho holds every placed fixture deal the bank-wide read holds ({len(want_in)}), and the "
+              f"bank-wide read holds some (non-vacuous)", bool(want_in) and want_in <= hrefs, sorted(want_in - hrefs))
+        check(f"{key}: unit.ho never holds the unplaced deal", dn not in hrefs, sorted(hrefs & set(refs)))
+        act_f, cp_f = RULES[key][2], RULES[key][1]
+        stray = [r for r in b.get("rows") or [] if not deal_refs_of([r], key)
+                 and not any(str(r.get(f) or "").lower() == P_HO.lower() for f in act_f)
+                 and not any(present(r.get(f)) and present(cp_home.get(str(r.get(f)))) for f in cp_f)]
+        check(f"{key}: every unit.ho row naming no deal names the reader or a counterparty with a home branch",
+              not stray, stray[:3])
+    # precedence: RM_HEAD (bank-wide) also holding own-unit reads BANKWIDE, never narrowed to its unit
+    st, w = rows("PIPELINE", P_WIDE)
+    st_c, co_rows = rows("PIPELINE", "credit.officer")
+    fx = lambda b: sorted(canon(scrub_row(r)) for r in (b or {}).get("rows") or [] if r.get("applicationReference") in refs)
+    check("unit.wide (RM_HEAD + own-unit at Z1) reads PIPELINE BANKWIDE, no scopeUnit, the fixture rows equal to "
+          "credit.officer's", st == 200 and w.get("scope") == "BANKWIDE" and "scopeUnit" not in w
+          and fx(w) == fx(co_rows) and bool(fx(w)), (st, (w or {}).get("scope"), len(fx(w)), len(fx(co_rows))))
+    # the fallback reads the reader's own book exactly as before: unit.none's own deal at B4, byte-equal
+    st, b = rows("PIPELINE", P_NONE)
+    nrows = [r for r in (b or {}).get("rows") or [] if r.get("applicationReference") in refs]
+    co_by = {r.get("applicationReference"): canon(scrub_row(r)) for r in (co_rows or {}).get("rows") or []}
+    check("unit.none's fallback OWN_BOOK holds its own deal (and no other fixture deal), each row byte-equal to its "
+          "bank-wide row", st == 200 and deal_refs_of(nrows, "PIPELINE") == {dnone}
+          and all(canon(scrub_row(r)) == co_by.get(r.get("applicationReference")) for r in nrows),
+          (st, sorted(deal_refs_of(nrows, "PIPELINE"))))
     # /run and its REPORT_EXECUTED detail
     st, res = run_report("PIPELINE", P_Z1)
     check("/run over PIPELINE for unit.z1 states scope OWN_UNIT", st == 200 and res.get("scope") == "OWN_UNIT",
@@ -569,15 +665,32 @@ def run(scratch):
     check("unit.z1 reads level OWN_UNIT, its unit and unitDeals stated",
           st == 200 and sc.get("level") == "OWN_UNIT" and (sc.get("unit") or {}).get("unit") == Z1
           and sc.get("unitDeals") == len(in_z1) and "Your unit only" in str(sc.get("statement")), (st, sc))
-    check("status.entriesInScope counts exactly the unit's entries (two decisions, one closure)",
-          st == 200 and s.get("entriesInScope") == 3, (s or {}).get("entriesInScope"))
+    check("status.entriesInScope counts exactly the unit's entries (three decisions, one closure)",
+          st == 200 and s.get("entriesInScope") == 4, (s or {}).get("entriesInScope"))
     st, b = search(P_Z1, limit=500)
     keys = result_keys(b)
-    check("search returns the B1 and B3 decisions and the B1-homed closure",
-          st == 200 and {e1, e3, ec1} <= keys, (st, sorted(keys)))
+    check("search returns the B1 and B3 decisions, the B4-homed counterparty's B1 decision and the B1-homed closure",
+          st == 200 and IN <= keys, (st, sorted(keys)))
     check("... never the B4-homed closure, nor the B4 decision whose counterparty is homed at B1 (judged by its deal)",
           not ({e4, ec4} & keys), sorted(keys))
-    check("... and nothing else (the unit holds only the fixture's entries)", keys == {e1, e3, ec1}, sorted(keys))
+    check("... and nothing else (the unit holds only the fixture's entries)", keys == IN, sorted(keys))
+    st, b = call("GET", f"{DM}/entries/{K.q(e5)}", actor=P_Z1)
+    check("entries/{key} of the B4-homed counterparty's B1 decision is 200 (judged by its deal)", st == 200,
+          (st, msg(b)[:200]))
+    for ek in (e1, e3, e4, e5, e6, enone, ec1, ec4):
+        st, b = call("GET", f"{DM}/entries/{K.q(ek)}", actor=P_HO)
+        check(f"unit.ho (the root) reads the placed fixture entry {ek.split(':')[0]} {ek[-6:]} (200)", st == 200,
+              (st, msg(b)[:200]))
+    st, sw = call("GET", f"{DM}/status", actor=P_WIDE)
+    st_c, sco = call("GET", f"{DM}/status", actor="credit.officer")
+    check("unit.wide (RM_HEAD + own-unit) reads the memory BANK_WIDE with credit.officer's entriesInScope",
+          st == 200 and ((sw or {}).get("scope") or {}).get("level") == "BANK_WIDE"
+          and sw.get("entriesInScope") == (sco or {}).get("entriesInScope"),
+          (st, (sw or {}).get("scope"), (sw or {}).get("entriesInScope"), (sco or {}).get("entriesInScope")))
+    st, b = search(P_NONE, limit=500)
+    nk = result_keys(b)
+    check("unit.none's fallback memory holds its own decision and none of the unit's or the others",
+          st == 200 and enone in nk and not (nk & {e1, e3, e4, e5, e6}), (st, sorted(nk & (IN | OUT))))
     st, b = call("GET", f"{DM}/entries/{K.q(e4)}", actor=P_Z1)
     check("entries/{key} of the B4 decision is 404 'within your scope'", st == 404 and "within your scope" in msg(b),
           (st, msg(b)[:200]))
@@ -588,12 +701,16 @@ def run(scratch):
     st, b = call("GET", f"{DM}/related?counterpartyRef={K.q(cp_y['reference'])}", actor=P_Z1)
     rel_keys = {r.get("entryKey") for r in (b or {}).get("related", []) if isinstance(r, dict)} if isinstance(b, dict) else set()
     check("related from the B4-homed counterparty with a B1 deal is 200, its results filtered to the unit",
-          st == 200 and not (rel_keys - {e1, e3, ec1}), (st, sorted(rel_keys), msg(b)[:200]))
+          st == 200 and not (rel_keys - IN), (st, sorted(rel_keys), msg(b)[:200]))
     st_w, bw = call("GET", f"{DM}/related?counterpartyRef={K.q(cp_y['reference'])}", actor="credit.officer")
     bw_keys = {r.get("entryKey") for r in (bw or {}).get("related", []) if isinstance(r, dict)} if isinstance(bw, dict) else set()
-    if not (bw_keys - {e1, e3, ec1}):
+    if not (bw_keys - IN):
         note("related NOT EXERCISED for narrowing: the bank-wide answer from that counterparty holds no out-of-unit "
              f"entry (the fixture counterparties share no group, promoter, guarantor or collateral; {sorted(bw_keys)})")
+    else:
+        check("related: the bank-wide answer holds an out-of-unit entry the unit's does not; where it holds an "
+              "in-unit one, the unit's is not empty",
+              (not (bw_keys & IN) or bool(rel_keys & IN)) and not (rel_keys - IN), (sorted(rel_keys), sorted(bw_keys)))
 
     def precedent_refs(b):
         return {x["precedent"]["applicationReference"] for k in ("approved", "declined", "referred")
@@ -602,31 +719,35 @@ def run(scratch):
     seen = precedent_refs(pr)
     st_w, prw = call("GET", f"{DM}/precedents/{d5}", actor="credit.officer", timeout=300)
     seen_w = precedent_refs(prw)
-    check("precedents show only in-unit precedents", st == 200 and seen <= {d1, d3}, (st, sorted(seen), msg(pr)[:200]))
-    if seen_w & {d4, d6}:
+    check("precedents show only in-unit precedents", st == 200 and seen <= {d1, d3, d5}, (st, sorted(seen), msg(pr)[:200]))
+    if seen_w & {d4, d6, dnone}:
         check("... the bank-wide precedents of the same deal hold an out-of-unit fixture deal the unit's do not, and "
-              "the unit's are not empty", bool(seen) and not (seen & {d4, d6}), (sorted(seen), sorted(seen_w)))
+              "the unit's are not empty", bool(seen) and not (seen & {d4, d6, dnone}), (sorted(seen), sorted(seen_w)))
     else:
         note(f"precedents NOT EXERCISED for narrowing: the bank-wide answer names no out-of-unit fixture deal "
              f"({sorted(seen_w & set(refs))})")
     st, an = call("GET", f"{DM}/analytics", actor=P_Z1)
-    check("analytics count the unit's decisions only", st == 200 and an.get("decisions") == 2,
+    check("analytics count the unit's decisions only (three)", st == 200 and an.get("decisions") == 3,
           (st, (an or {}).get("decisions")))
     st, a = call("POST", f"{DM}/ask", {"question": f"Why was the steel deal approved within appetite ({SUF})?"},
                  actor=P_Z1)
     cited = {p.get("entryKey") for p in (a or {}).get("passages") or []}
-    check("ask abstains or cites only in-unit entries", st == 200 and cited <= {e1, e3, ec1}, (st, sorted(cited)))
+    check("ask abstains or cites only in-unit entries", st == 200 and cited <= IN, (st, sorted(cited)))
     st_w, aw = call("POST", f"{DM}/ask", {"question": f"Why was the steel deal approved within appetite ({SUF})?"},
                     actor="credit.officer")
     cited_w = {p.get("entryKey") for p in (aw or {}).get("passages") or []}
-    if not (cited_w & {e4, e6}):
+    if not (cited_w & OUT):
         note(f"ask NOT EXERCISED for narrowing: the bank-wide answer retrieves no out-of-unit fixture entry "
-             f"({sorted(cited_w & {e1, e3, e4, e6, ec1, ec4})})")
+             f"({sorted(cited_w & (IN | OUT))})")
+    else:
+        check("ask: the bank-wide answer cites an out-of-unit entry the unit's never does; where it cites an in-unit "
+              "one, the unit's cites something", st == 200 and (not (cited_w & IN) or bool(cited)) and not (cited & OUT),
+              (sorted(cited), sorted(cited_w & (IN | OUT))))
     # the union in the memory: R1's decision and closure, plus unit.r1rm's own-book decision at B4
     st, b = search(P_R1RM, limit=500)
-    rk = result_keys(b) & {e1, e3, e4, e6, ec1, ec4}
-    check("unit.r1rm's memory is R1's entries (B1 decision, B1-homed closure) plus its own-book B4 decision, "
-          "never R2's or the other B4 entries", st == 200 and rk == {e1, ec1, e6}
+    rk = result_keys(b) & (IN | OUT)
+    check("unit.r1rm's memory is R1's entries (the B1 decisions, B1-homed closure) plus its own-book B4 decision, "
+          "never R2's or the other B4 entries", st == 200 and rk == {e1, e5, ec1, e6}
           and (b.get("scope") or {}).get("level") == "OWN_UNIT", (st, sorted(rk), (b or {}).get("scope")))
     st, s = call("GET", f"{DM}/status", actor=P_NONE)
     sc = (s or {}).get("scope") or {}
@@ -656,6 +777,10 @@ def run(scratch):
           (got_refs, g.get("count")))
     check("... and the scope it states is OWN_UNIT at Z1", (g.get("scope") or {}).get("level") == "OWN_UNIT"
           and (g.get("scope") or {}).get("unit") == Z1, g.get("scope"))
+    st, g = call("GET", "/origination/api/applications/in-unit", actor=P_HO)
+    hl = {a.get("reference") for a in (g or {}).get("applications") or []}
+    check("unit.ho (the root) lists every placed fixture deal and never the unplaced one",
+          st == 200 and placed_pipeline <= hl and dn not in hl, (st, sorted(placed_pipeline - hl), dn in hl))
     st, b = call("GET", "/origination/api/applications/in-unit", actor=P_SVC)
     check("unit.svc is 403 UNIT_SCOPE_PERSON_ONLY", st == 403 and "UNIT_SCOPE_PERSON_ONLY" in msg(b), (st, msg(b)[:200]))
     st, b = call("GET", "/origination/api/applications/in-unit", actor=P_ONLY)
@@ -668,7 +793,15 @@ def run(scratch):
 
     # ---------------------------------------------------------------- H
     print("\n== H. The unit book ==", flush=True)
+    # an action by the RM of record, recorded BEFORE the snapshots (an RM's /book states latestAction)
+    st, ub0 = call("GET", "/decision/api/opportunities/unit-book", actor=P_Z1)
+    prior = next((o.get("actionCount") for o in (ub0 or {}).get("obligors") or []
+                  if o.get("counterpartyRef") == cp_b1["reference"]), None)
+    must(*call("POST", "/decision/api/opportunities/actions", {
+        "counterpartyRef": cp_b1["reference"], "opportunityType": "GENERAL", "action": "TAKEN",
+        "reason": f"RM of record takes it up ({SUF})"}, actor="rm.user"), "rm.user records TAKEN on the B1 obligor")
     trail_h = audit_counts(refs)
+    list_h = full_list()
     st, rmbook0 = call("GET", "/decision/api/opportunities/book", actor="rm.user")
     st_h, headbook0 = call("GET", "/decision/api/opportunities/book?rm=rm.user", actor="rm.head")
     st, ub = call("GET", "/decision/api/opportunities/unit-book", actor=P_Z1)
@@ -683,10 +816,31 @@ def run(scratch):
     check("rmId stated, advisory true, contactsAnyone false, scope OWN_UNIT",
           all(o.get("rmId") == "rm.user" for o in obl.values()) and ub.get("advisory") is True
           and ub.get("contactsAnyone") is False and (ub.get("scope") or {}).get("level") == "OWN_UNIT", ub.get("scope"))
+    stmt = str((ub.get("scope") or {}).get("statement"))
+    check("the unit book's scope sentence states its rule (obligors by home branch), not the deal rule",
+          "home branch" in stmt and "deals booked" not in stmt, stmt)
+    la = (obl.get(cp_b1["reference"]) or {}).get("latestAction") or {}
+    check("the B1 obligor's latestAction is the RM of record's TAKEN, its actionCount one more than before",
+          la.get("action") == "TAKEN" and la.get("actedBy") == "rm.user" and prior is not None
+          and (obl.get(cp_b1["reference"]) or {}).get("actionCount") == prior + 1,
+          (la.get("action"), la.get("actedBy"), prior, (obl.get(cp_b1["reference"]) or {}).get("actionCount")))
+    ex = (ub or {}).get("excludedFromBook") or {}
+    check("excludedFromBook counts the closed B1-homed obligor",
+          any("CLOSED" in k and v >= 1 for k, v in ex.items()), ex)
     st, b = call("POST", "/decision/api/opportunities/actions", {
         "counterpartyRef": cp_b1["reference"], "opportunityType": "GENERAL", "action": "TAKEN",
         "reason": "unit reader trying to act"}, actor=P_Z1)
-    check("POST /actions by unit.z1 is still 403 (not the RM of record)", st == 403, (st, msg(b)[:200]))
+    check("POST /actions by unit.z1 is still 403 (holds no opportunity-act)", st == 403, (st, msg(b)[:200]))
+    st, b = call("POST", "/decision/api/opportunities/actions", {
+        "counterpartyRef": cp_b1["reference"], "opportunityType": "GENERAL", "action": "TAKEN",
+        "reason": f"an RM in the unit, not the obligor's ({SUF})"}, actor=P_R1RM)
+    check("POST /actions by unit.r1rm (an RM holding own-unit) on another RM's obligor is 403 'not the RM of record'",
+          st == 403 and "not the RM of record" in msg(b), (st, msg(b)[:300]))
+    st, ub2 = call("GET", "/decision/api/opportunities/unit-book", actor=P_Z1)
+    n2 = next((o.get("actionCount") for o in (ub2 or {}).get("obligors") or []
+               if o.get("counterpartyRef") == cp_b1["reference"]), None)
+    check("... and the obligor's actionCount is unchanged by the refusal", prior is not None and n2 == prior + 1,
+          (prior, n2))
     st, b = call("GET", "/decision/api/opportunities/unit-book", actor=P_SVC)
     check("unit.svc is 403 UNIT_SCOPE_PERSON_ONLY", st == 403 and "UNIT_SCOPE_PERSON_ONLY" in msg(b), (st, msg(b)[:200]))
     st, rmbook1 = call("GET", "/decision/api/opportunities/book", actor="rm.user")
@@ -694,6 +848,7 @@ def run(scratch):
     check("an RM's /book and the RM head's /book?rm= are byte-identical before and after",
           canon(rmbook0) == canon(rmbook1) and st_h == st_h1 and canon(headbook0) == canon(headbook1))
     check("no read in block H wrote an audit event on a deal", audit_counts(refs) == trail_h)
+    check("GET /origination/api/applications is byte-identical around block H", full_list() == list_h)
 
     # ---------------------------------------------------------------- C (live scope)
     print("\n== C2. The scope moves live ==", flush=True)
@@ -720,6 +875,8 @@ def run(scratch):
 
     # ---------------------------------------------------------------- E
     print("\n== E. Outage ==", flush=True)
+    trail_e = audit_counts(refs)
+    list_e = full_list()
     pf = H.Private("portfolio-service", os.path.join(scratch, "pf"), scratch)
     dm_org = H.Private("decision-service", os.path.join(scratch, "dm-org"), scratch)
     dm_orig = H.Private("decision-service", os.path.join(scratch, "dm-orig"), scratch)
@@ -786,6 +943,68 @@ def run(scratch):
         for p, _ in privs.values():
             p.stop()
 
+    # second wave (no more than four private JVMs at once): the org read live, the application / counterparty list dead
+    pf_og = H.Private("portfolio-service", os.path.join(scratch, "pf-og"), scratch)
+    pf_cp = H.Private("portfolio-service", os.path.join(scratch, "pf-cp"), scratch)
+    dm_cp = H.Private("decision-service", os.path.join(scratch, "dm-cp"), scratch)
+    privs2 = {
+        "pf-orig-dead": (pf_og, shared_args(pf_og.dead, dead=("origination",))),
+        "pf-cp-dead": (pf_cp, shared_args(pf_cp.dead, dead=("counterparty",))),
+        "dm-cp-dead": (dm_cp, shared_args(dm_cp.dead, dead=("counterparty",))),
+    }
+    try:
+        up = boot_all(privs2)
+        for name, ok in up.items():
+            check(f"private {name} boots", ok, privs2[name][0].log)
+        if up.get("pf-orig-dead"):
+            for who in (P_Z1, P_R1RM):
+                for key in ("PIPELINE", "DECISIONS"):
+                    st, b = rows(key, who, base=pf_og.base())
+                    check(f"portfolio, application list dead: {who} {key} /rows is 502 UNIT_SCOPE_UNAVAILABLE naming "
+                          f"origination-service", st == 502 and msg(b).startswith("UNIT_SCOPE_UNAVAILABLE")
+                          and "origination-service" in msg(b), (st, msg(b)[:300]))
+                st, b = run_report("DECISIONS", who, base=pf_og.base())
+                check(f"... {who} DECISIONS /run is 502 UNIT_SCOPE_UNAVAILABLE naming origination-service",
+                      st == 502 and msg(b).startswith("UNIT_SCOPE_UNAVAILABLE") and "origination-service" in msg(b),
+                      (st, msg(b)[:300]))
+            st, b = rows("DECISIONS", "credit.officer", base=pf_og.base())
+            check("... credit.officer DECISIONS still 200 BANKWIDE (the control: DECISIONS reads decision-service)",
+                  st == 200 and b.get("scope") == "BANKWIDE", (st, msg(b)[:200]))
+        if up.get("pf-cp-dead"):
+            for who in (P_Z1, P_R1RM):
+                st, b = rows("PIPELINE", who, base=pf_cp.base())
+                check(f"portfolio, counterparty list dead: {who} PIPELINE /rows is 502 UNIT_SCOPE_UNAVAILABLE naming "
+                      f"counterparty-service", st == 502 and msg(b).startswith("UNIT_SCOPE_UNAVAILABLE")
+                      and "counterparty-service" in msg(b), (st, msg(b)[:300]))
+                st, b = run_report("PIPELINE", who, base=pf_cp.base())
+                check(f"... {who} PIPELINE /run is 502 UNIT_SCOPE_UNAVAILABLE naming counterparty-service",
+                      st == 502 and msg(b).startswith("UNIT_SCOPE_UNAVAILABLE") and "counterparty-service" in msg(b),
+                      (st, msg(b)[:300]))
+            st, b = rows("PIPELINE", "credit.officer", base=pf_cp.base())
+            check("... credit.officer PIPELINE still 200 BANKWIDE", st == 200 and b.get("scope") == "BANKWIDE",
+                  (st, msg(b)[:200]))
+        if up.get("dm-cp-dead"):
+            for who in (P_Z1, P_R1RM):
+                st, b = call("GET", "/api/decision-memory/status", actor=who, base=dm_cp.base())
+                check(f"decision, counterparty list dead: {who}'s memory is 502 UNIT_SCOPE_UNAVAILABLE naming "
+                      f"counterparty-service", st == 502 and "UNIT_SCOPE_UNAVAILABLE" in msg(b)
+                      and "counterparty-service" in msg(b), (st, msg(b)[:300]))
+            st, b = call("GET", "/api/decision-memory/status", actor="credit.officer", base=dm_cp.base())
+            check("... credit.officer BANK_WIDE still 200", st == 200 and b["scope"]["level"] == "BANK_WIDE",
+                  (st, msg(b)[:200]))
+            st, b = call("GET", "/api/decision-memory/status", actor="rm.user", base=dm_cp.base())
+            check("... rm.user OWN_BOOK still 200 (the own-book memory read is fail-soft by design)",
+                  st == 200 and b["scope"]["level"] == "OWN_BOOK", (st, msg(b)[:200]))
+            st, b = call("GET", "/api/opportunities/unit-book", actor=P_Z1, base=dm_cp.base())
+            check("... the unit book is 502 UNIT_SCOPE_UNAVAILABLE naming counterparty-service",
+                  st == 502 and "UNIT_SCOPE_UNAVAILABLE" in msg(b) and "counterparty-service" in msg(b),
+                  (st, msg(b)[:300]))
+    finally:
+        for p, _ in privs2.values():
+            p.stop()
+    check("no read in block E wrote an audit event on a deal", audit_counts(refs) == trail_e)
+    check("GET /origination/api/applications is byte-identical around block E", full_list() == list_e)
+
     # ---------------------------------------------------------------- F
     print("\n== F. Figures of record ==", flush=True)
     for ref in refs:
@@ -795,10 +1014,11 @@ def run(scratch):
 
     print("\n== A2. Shipped answers once the grants are restored ==", flush=True)
     restore_action_roles()
-    after = snapshot_answers()
-    check("rm.user OWN_BOOK and credit.officer BANKWIDE answers are byte-identical before and after the grants",
+    after, after_bodies = snapshot_answers()
+    check("rm.user OWN_BOOK and credit.officer BANKWIDE answers (whole answers, rows filtered to the fixture, the "
+          "volatile fields scrubbed) are identical before and after the grants",
           after == shipped, H.hint(canon(after), canon(shipped)))
-    del trail0
+    no_unit_leak(after_bodies, "after the grants")
 
 
 if __name__ == "__main__":
