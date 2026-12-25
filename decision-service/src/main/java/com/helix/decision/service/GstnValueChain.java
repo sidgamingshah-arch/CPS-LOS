@@ -103,35 +103,72 @@ public class GstnValueChain {
                     : "the GSTN record is for another GSTIN than the counterparty's own", id, false, out);
         }
         JsonNode parties = rec.path("data").path("counterparties");
+        if (!parties.isArray()) {
+            // a GSTN record carrying no trading-party list (e.g. a wire-mapped returns answer) states no parties: never
+            // read as "no parties"
+            return new Result("NOT_STATED", "the GSTN record for " + ref + " lists no trading parties", id, false, out);
+        }
         String provider = MemoryText.text(rec, "providerCode");
         String fetched = MemoryText.text(rec, "fetchedAt");
         String day = fetched == null ? "an unstated day" : fetched.substring(0, Math.min(10, fetched.length()));
-        // the listed taxable value per relation, per currency (never summed across currencies)
+        // the listed taxable value per relation, per currency (never summed across currencies), and each party aggregated
+        // across its period rows by (relation, currency, GSTIN) before it is compared (round 2, c-vc-4)
         Map<String, BigDecimal> totals = new LinkedHashMap<>();
-        for (JsonNode p : parties) {
-            BigDecimal v = value(p);
-            if (v != null) totals.merge(MemoryText.text(p, "relation") + "|" + MemoryText.text(p, "currency"), v, BigDecimal::add);
-        }
+        Map<String, Party> agg = new LinkedHashMap<>();
         for (JsonNode p : parties) {
             String rel = MemoryText.text(p, "relation");
+            String cur = MemoryText.text(p, "currency");
+            BigDecimal v = value(p);
+            if (rel == null || v == null) continue;
+            totals.merge(rel + "|" + cur, v, BigDecimal::add);
             String name = MemoryText.text(p, "legalName");
             String gstin = MemoryText.text(p, "gstin");
-            if (rel == null || !out.containsKey(rel) || name == null || name.isBlank()) continue;
-            if (gstin != null && knownGstins.contains(gstin.strip().toUpperCase(Locale.ROOT))) continue;
-            BigDecimal v = value(p);
-            BigDecimal total = totals.get(rel + "|" + MemoryText.text(p, "currency"));
-            if (v == null || total == null || total.signum() <= 0) continue;
-            BigDecimal exact = v.multiply(BigDecimal.valueOf(100)).divide(total, 10, RoundingMode.HALF_UP);
-            // compared unrounded: a party just under the governed floor never rounds up into it
-            if (minSharePct != null && exact.compareTo(BigDecimal.valueOf(minSharePct)) < 0) continue;
-            BigDecimal share = exact.setScale(2, RoundingMode.HALF_UP);
-            String evidence = "GST returns record " + id + " from " + provider + ", fetched " + day + ": "
-                    + rel.toLowerCase(Locale.ROOT) + " of " + ref + ", " + share.stripTrailingZeros().toPlainString()
-                    + "% of listed " + rel.toLowerCase(Locale.ROOT) + " taxable value " + MemoryText.text(p, "periodFrom")
-                    + "–" + MemoryText.text(p, "periodTo");
-            out.get(rel).putIfAbsent(name.strip(), MemoryText.cut(evidence, 1000));
+            String g = gstin == null ? null : gstin.strip().toUpperCase(Locale.ROOT);
+            String key = rel + "|" + cur + "|" + (g == null ? "name:" + (name == null ? "" : name.strip()) : g);
+            Party a = agg.get(key);
+            String from = MemoryText.text(p, "periodFrom");
+            String to = MemoryText.text(p, "periodTo");
+            if (a == null) {
+                agg.put(key, new Party(rel, cur, g, name, v, from, to));
+            } else {
+                agg.put(key, new Party(rel, cur, g, a.name(), a.value().add(v), min(a.from(), from), max(a.to(), to)));
+            }
+        }
+        for (Party a : agg.values()) {
+            if (!out.containsKey(a.relation()) || a.name() == null || a.name().isBlank()) continue;
+            if (a.gstin() != null && knownGstins.contains(a.gstin())) continue;
+            BigDecimal total = totals.get(a.relation() + "|" + a.currency());
+            String rel = a.relation().toLowerCase(Locale.ROOT);
+            String head = "GST returns record " + id + " from " + provider + ", fetched " + day + ": " + rel + " of " + ref + ", ";
+            String span = a.from() + "–" + a.to();
+            String evidence;
+            if (total == null || total.signum() <= 0) {
+                if (minSharePct != null) continue;   // a share against a governed floor cannot be stated over a 0 total
+                evidence = head + "share not stated (the listed " + rel + " taxable value is 0), " + span;
+            } else {
+                // compared exactly (value × 100 against total × floor): a party one minor unit under the floor never
+                // rounds up into it (round 2, c-vc-5); the share is rounded only for the evidence text
+                if (minSharePct != null && a.value().multiply(BigDecimal.valueOf(100))
+                        .compareTo(total.multiply(BigDecimal.valueOf(minSharePct))) < 0) continue;
+                BigDecimal share = a.value().multiply(BigDecimal.valueOf(100)).divide(total, 2, RoundingMode.HALF_UP);
+                evidence = head + share.stripTrailingZeros().toPlainString() + "% of listed " + rel + " taxable value "
+                        + (a.currency() == null ? "" : "in " + a.currency() + " ") + span;
+            }
+            out.get(a.relation()).putIfAbsent(a.name().strip(), MemoryText.cut(evidence, 1000));
         }
         return new Result("READ", null, id, false, out);
+    }
+
+    private record Party(String relation, String currency, String gstin, String name, BigDecimal value, String from,
+                         String to) {
+    }
+
+    private static String min(String a, String b) {
+        return a == null ? b : b == null ? a : a.compareTo(b) <= 0 ? a : b;
+    }
+
+    private static String max(String a, String b) {
+        return a == null ? b : b == null ? a : a.compareTo(b) >= 0 ? a : b;
     }
 
     private static BigDecimal value(JsonNode p) {
