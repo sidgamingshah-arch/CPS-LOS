@@ -11,6 +11,7 @@
  * Checks:
  *   - the preview's Hindi columns are div[lang="hi"][dir="ltr"], one beside each English column, and none is rtl;
  *   - each clause's Hindi title on screen is lang=hi dir=ltr and asks for the bundled Devanagari face (DM Sans first);
+ *   - inside the preview iframe the Hindi column asks for and loads that bundled face too (frameDoc copies it in);
  *   - the Hindi editor is lang=hi dir=ltr and computes left to right;
  *   - the screen shell stays <html dir="ltr"> with no direction glyph mirrored.
  */
@@ -64,13 +65,24 @@ try {
     const font = await titles.first().evaluate((el) => getComputedStyle(el).fontFamily).catch(() => "");
     R.check("...asking for the bundled Devanagari face, DM Sans first",
       /^"?DM Sans"?,\s*"?IBM Plex Sans Devanagari"?/.test(font), font);
-    const faceLoaded = await page.evaluate(async () => {
-      await document.fonts.ready;
-      const faces = [...document.fonts].filter((f) => /IBM Plex Sans Devanagari/.test(f.family));
-      const st = await Promise.all(faces.map((f) => f.load().then(() => f.status, () => "error")));
-      return faces.length >= 1 && st.every((s) => s === "loaded");
-    });
-    R.check("...and the face is declared and loads from the app's own bundle", faceLoaded);
+    // Never call FontFace.load() here: that fetches a face whether or not any element uses it. A face whose status is
+    // "loaded" after fonts.ready was loaded BECAUSE text on the page asked for it.
+    const faceLoaded = await page.waitForFunction(() => document.fonts.ready.then(() => [...document.fonts]
+      .some((f) => /IBM Plex Sans Devanagari/.test(f.family) && f.status === "loaded")), null, { timeout: 15000 })
+      .then(() => true, () => false);
+    R.check("...and the bundled face is loaded because the titles use it (no load() call)", faceLoaded);
+
+    // u3f-ui-1: the preview is a srcdoc iframe that inherits none of the app's @font-face rules; frameDoc copies the
+    // bundled script faces in for a document marked lang="hi".
+    // The frame is sandboxed with no scripts, so its own timers never fire: poll from here, read synchronously there.
+    const snap = () => frame.locator('div[lang="hi"]').first().evaluate((el) => ({ family: getComputedStyle(el).fontFamily,
+      loaded: [...el.ownerDocument.fonts].some((f) => /Devanagari/.test(f.family) && f.status === "loaded") }))
+      .catch((e) => ({ family: String(e).slice(0, 120), loaded: false }));
+    let inFrame = await snap();
+    for (let i = 0; i < 40 && !inFrame.loaded; i++) { await page.waitForTimeout(250); inFrame = await snap(); }
+    R.check("the preview's Hindi column asks for the bundled Devanagari face (DM Sans first)",
+      /^"?DM Sans"?,\s*"?IBM Plex Sans Devanagari"?/.test(inFrame.family), inFrame.family);
+    R.check("...and the face is loaded inside the preview frame (no load() call)", inFrame.loaded === true, JSON.stringify(inFrame));
 
     R.section("B. The Hindi editor");
     await page.locator('button:has-text("Edit Hindi")').first().click();
@@ -99,4 +111,4 @@ try {
     R.check("restore: Hindi switched back off", false, String(e?.message ?? e).slice(0, 300));
   }
 }
-process.exit(R.done(11) ? 0 : 1);
+process.exit(R.done(13) ? 0 : 1);
