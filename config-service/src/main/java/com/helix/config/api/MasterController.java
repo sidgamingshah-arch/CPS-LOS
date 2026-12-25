@@ -171,6 +171,8 @@ public class MasterController {
         if (security != null) security.validate(masterType, recordKey, payload);
         com.helix.common.ingest.ChannelIntakePolicy.validate(masterType, recordKey, payload);
         com.helix.common.export.CbsEndpointPolicy.validate(masterType, recordKey, payload);
+        // Week U3 (lane d): AA_CONSENT_POLICY (closed keys; purposes, FI types and which are landable, fetch types, caps).
+        com.helix.common.ingest.AaConsentPolicy.validate(masterType, recordKey, payload);
         // Org hierarchy I (U1): ORG_STRUCTURE (ordered levels, BRANCH among them) and ORG_UNIT (one root, an ACTIVE parent
         // exactly one level up, no cycle, no retiring a unit with active children), and ACTOR_ROLE's optional orgUnit.
         com.helix.common.org.OrgStructurePolicy.validate(masterType, recordKey, payload);

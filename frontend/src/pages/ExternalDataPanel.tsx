@@ -15,7 +15,8 @@
  * dialog. The hub records it masked (its last 3 characters), never in clear, and a record fetched on one is not a
  * scorecard input of the counterparty; the row shows the masked subject it was asked on.
  */
-import { externalData, fmt } from "../api";
+import { aaConsents, externalData, fmt } from "../api";
+import AaConsentsPanel from "./AaConsentsPanel";
 import { useApp } from "../app-context";
 import {
   Badge, Card, DataTable, Fold, GateButton, HumanBadge, KeyValue, Notice, RefusalNotice, StatusChip, ValueView,
@@ -47,13 +48,17 @@ function maskedSubject(d: any): string | null {
 export default function ExternalDataPanel({ cpId, cpRef }: { cpId: number; cpRef: string }) {
   const { actor, roles } = useApp();
   const panel = useAsync<any>(() => externalData.counterparty(cpId), [cpId]);
+  // U3 lane d: an AA fetch names one of the counterparty's LIVE registered consents (never a typed handle)
+  const consents = useAsync<any[]>(() => aaConsents.list(cpRef, actor), [cpRef, actor]);
+  const liveConsents = (consents.data ?? []).filter((c: any) => c.live === true);
   const { run, busy, refusal } = useAction();
   const mayFetch = (roles ?? []).some((r) => FETCH_ROLES.includes(r));
   const reason = "A person holding external-data-fetch (RM, analyst, credit ops / officer, compliance, portfolio) asks a provider";
 
   const fetchDomain = (d: any, force: boolean) => run((input) => {
     if (d.owner === "ORIGINATION") {
-      return externalData.fetchFinancial(cpRef, d.domain, { force, consentHandle: String(input?.consentHandle ?? "").trim() || undefined }, actor);
+      return externalData.fetchFinancial(cpRef, d.domain, d.domain === "AA"
+        ? { force, consentRef: String(input?.consentRef ?? "").trim() || undefined } : { force }, actor);
     }
     // Theme U: the request-entered identifiers, sent only when typed (a D3 domain's body is unchanged)
     const identifiers: Record<string, string> = {};
@@ -68,7 +73,10 @@ export default function ExternalDataPanel({ cpId, cpRef }: { cpId: number; cpRef
       confirmLabel: force ? "Refresh" : "Fetch",
       body: "The governed provider order is tried in turn. A metered call costs the provider's unit cost against its quota; "
         + "the provider's answer is kept as evidence and moves no figure of record.",
-      fields: d.domain === "AA" ? [{ name: "consentHandle", label: "Customer consent handle", required: true }]
+      fields: d.domain === "AA" ? [{ name: "consentRef", label: "Registered consent", kind: "select", required: true,
+        options: liveConsents.map((c: any) => ({ code: String(c.reference), label: `${c.reference} · ${c.aaProviderCode} · `
+          + `${fmt.date(c.dataFrom)} – ${fmt.date(c.dataTo)}` })),
+        hint: "Only a live consent registered under Account Aggregator consents below; the fetch stays within it." }]
         : requestIds(d).map((t) => ({
           name: t.key, label: t.label, required: d.requestIdentifierRequired === true,
           hint: (d.requestIdentifierRequired === true ? "" : "Optional: without it the counterparty master's identifier is used. ")
@@ -114,7 +122,11 @@ export default function ExternalDataPanel({ cpId, cpRef }: { cpId: number; cpRef
           ? <span className="stack">{(d.record.warnings as string[]).map((w, i) => <span key={i} className="small">⚠ {w}</span>)}</span>
           : <span className="muted small">no warning</span> },
     { key: "act", header: "", sortable: false, filterable: false, csv: false, render: (d) => (
-      <GateButton size="sm" kind={d.record ? "ghost" : ""} allowed={mayFetch} reason={reason} busy={busy}
+      <GateButton size="sm" kind={d.record ? "ghost" : ""} busy={busy}
+        allowed={mayFetch && !(d.domain === "AA" && liveConsents.length === 0)}
+        reason={d.domain === "AA" && liveConsents.length === 0
+          ? (consents.error ? "The Account Aggregator consents could not be read, so no consent can be named"
+            : "No live Account Aggregator consent is registered: register one under Account Aggregator consents below") : reason}
         consequence="a governed provider call (metered); the answer lands as advisory external data"
         onClick={() => fetchDomain(d, !!d.record)}>{d.record ? "Refresh" : "Fetch"}</GateButton>) },
   ];
@@ -129,6 +141,7 @@ export default function ExternalDataPanel({ cpId, cpRef }: { cpId: number; cpRef
         <DataTable id={`cp-external-data-${cpId}`} rows={rows} loading={panel.loading} error={panel.error}
           rowKey={(d: any) => d.domain} columns={cols} minimal />
         {refusal && <RefusalNotice message={refusal} />}
+        <AaConsentsPanel cpRef={cpRef} onChanged={consents.reload} />
         {rows.filter((d) => d.record).map((d) => (
           <Fold key={d.domain} label={`${d.label} · ${d.record.providerCode} · the record`}>
             <div className="stack">
