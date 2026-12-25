@@ -1,0 +1,6 @@
+{
+  "contract": "helix.base-posture/1",
+  "lane": "u3-c",
+  "note": "Lane c seeds two records, EWS_TRIGGER/EXTERNAL_ADVERSE_NEWS and EWS_TRIGGER/EXTERNAL_LITIGATION (config ExternalIntelligenceSeeder), ACTIVE with payload enabled:false and illustrative:true. e2e_base_posture classifies them ILLUSTRATIVE (an OFF key is false), not in force, so they are not declared here: a declaration that matches no in-force seed would fail the suite as stale. INDUSTRY_OUTLOOK ships no record, and OPPORTUNITY_SCORING's seed is unchanged (no valueChainLeads.sources). A bank enables a trigger, authors a note or lists a lead source by maker-checker.",
+  "inForce": []
+}
