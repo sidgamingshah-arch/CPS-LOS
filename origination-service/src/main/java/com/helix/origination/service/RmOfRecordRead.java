@@ -36,13 +36,18 @@ public final class RmOfRecordRead {
                 throw ApiException.notFound("counterparty-service holds no counterparty #" + counterpartyId
                         + ", so the RM of record cannot be established — " + refused);
             }
-            throw new ApiException(HttpStatus.BAD_GATEWAY, UpstreamErrors.reason("counterparty-service", e)
+            throw new ApiException(HttpStatus.BAD_GATEWAY, named(UpstreamErrors.reason("counterparty-service", e))
                     + " — the RM of record cannot be established, so " + refused);
         } catch (ApiException e) {
             throw e;
         } catch (RuntimeException e) {
-            throw new ApiException(HttpStatus.BAD_GATEWAY, UpstreamErrors.reason("counterparty-service", e)
+            throw new ApiException(HttpStatus.BAD_GATEWAY, named(UpstreamErrors.reason("counterparty-service", e))
                     + " — the RM of record cannot be established, so " + refused);
         }
+    }
+
+    /** The reason, naming counterparty-service when it does not already (an outage reads "not reachable (...)"). */
+    private static String named(String reason) {
+        return reason != null && reason.contains("counterparty-service") ? reason : "counterparty-service " + reason;
     }
 }

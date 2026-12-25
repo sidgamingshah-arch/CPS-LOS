@@ -42,6 +42,7 @@ TODAY = datetime.date.today()
 DAY = datetime.timedelta(days=1)
 KINDS3 = ["VALUATION", "STOCK_AUDIT", "INSPECTION"]
 SVC_OPS, AI_OPS = "vendor.service.ops", "vendor.ai.ops"   # hold CREDIT_OPS: only the principal kind refuses them
+RM_OPS = "vendor.rm.ops"   # holds RM AND CREDIT_OPS: refused only as the counterparty's RM of record (u4c-backend-2)
 
 
 def check(name, cond, detail=""):
@@ -103,6 +104,14 @@ def next_agency(ref, kind, coll=None):
     return g("GET", f"/origination/api/applications/{ref}/report-requests/next-agency{q}", actor="credit.ops")
 
 
+def alternatives(m):
+    """The agencies a rotation refusal names as accepted for the same request today."""
+    marker = "accepted for this request today: "
+    if marker not in m:
+        return []
+    return [a.strip() for a in m.split(marker, 1)[1].split(". Nothing", 1)[0].split(",")]
+
+
 def count(table):
     with F.db("origination") as db:
         return db.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
@@ -133,6 +142,8 @@ def run():
                                                 "principalKind": "SERVICE"}), "declared SERVICE with CREDIT_OPS")
         must(*master_in("ACTOR_ROLE", AI_OPS, {"displayName": "Vendor suite AI agent",
                                                "roles": ["AI_AGENT", "CREDIT_OPS"]}), "AI agent with CREDIT_OPS")
+        must(*master_in("ACTOR_ROLE", RM_OPS, {"displayName": "Vendor suite RM with an ops role",
+                                               "roles": ["RM", "CREDIT_OPS"]}), "a person holding RM and CREDIT_OPS")
         for svc in ("origination", "config"):
             H.call(F.STACK.url(svc), "POST", "/api/governance/rbac/cache/invalidate", actor="config.admin")
 
@@ -196,7 +207,14 @@ def run():
                 ("AGENCY_VAL_ONLY", agency("Agency Valuation", block(reportKinds=["VALUATION"])), J),
                 ("AGENCY_PLANT", agency("Agency Planted", block()), J),
                 ("AGENCY_LATER_SUSP", agency("Agency Later Suspended", block()), J),
-                ("AGENCY_INDIA", agency("Agency India", block()), "IN-RBI")):
+                ("AGENCY_INDIA", agency("Agency India", block()), "IN-RBI"),
+                # u4c-suites-docs-6: the order of the panel verdict, each one ineligible
+                ("AGENCY_OFF_NO_BLOCK", agency("Agency Off Unstated", None, empanelled=False), J),
+                ("AGENCY_SUSP_VAL_ONLY", agency("Agency Suspended Valuation", block(
+                    reportKinds=["VALUATION"], suspensions=[{"from": iso(TODAY - DAY), "to": iso(TODAY + DAY),
+                                                             "reason": "licence under review"}])), J),
+                ("AGENCY_ENDED_VAL_ONLY", agency("Agency Ended Valuation", block(
+                    reportKinds=["VALUATION"], **{"from": "2020-01-01", "to": iso(TODAY - DAY)})), J)):
             recs[key] = must(*master_in("VALUATION_AGENCY", key, payload, jurisdiction=j), f"agency {key}")
 
         # ------------------------------------------------------------ §2 refusals
@@ -246,6 +264,16 @@ def run():
             ("to a COLLATERAL-rotating agency with no collateralId is 409 ROTATION_SUBJECT_NOT_STATED",
              request(main, dict(good, agencyKey="AGENCY_A")), 409, "ROTATION_SUBJECT_NOT_STATED"),
         )
+        refusals += (
+            ("to an agency with empanelled false AND no block is 409 AGENCY_NOT_EMPANELLED (legacy false before no "
+             "block)", request(main, dict(good, agencyKey="AGENCY_OFF_NO_BLOCK")), 409, "AGENCY_NOT_EMPANELLED"),
+            ("to a suspended VALUATION-only agency for STOCK_AUDIT is 409 AGENCY_SUSPENDED (suspension before kind)",
+             request(main, dict(good, agencyKey="AGENCY_SUSP_VAL_ONLY", reportKind="STOCK_AUDIT")), 409,
+             "AGENCY_SUSPENDED"),
+            ("to an ended VALUATION-only agency for STOCK_AUDIT is 409 AGENCY_NOT_EMPANELLED (period before kind)",
+             request(main, dict(good, agencyKey="AGENCY_ENDED_VAL_ONLY", reportKind="STOCK_AUDIT")), 409,
+             "AGENCY_NOT_EMPANELLED"),
+        )
         for label, (st, b), want, needle in refusals:
             check(f"§2 a request {label}", st == want and (needle is None or needle in msg(b)), f"{st} {msg(b)[:260]}")
         st, b = request(main, dict(good, agencyKey="AGENCY_SUSPENDED"))
@@ -259,6 +287,27 @@ def run():
         check("§2 an agency whose stored block was made invalid after approval is 409 AGENCY_RECORD_INVALID",
               st == 409 and "AGENCY_RECORD_INVALID" in msg(b), f"{st} {msg(b)[:240]}")
         check("§2 ...and none of the refusals wrote a request row", request_rows() == n0, f"{n0} -> {request_rows()}")
+
+        print("\n-- §2 the RM of record never assigns the agency, whatever other role they hold --")
+        xcp = F.make_party("VendorRmOps")
+        xapp = F.make_app(xcp, "TERM_LOAN", 1_000_000, tenor=36)
+        asg = must(*g("POST", f"/counterparty/api/initiation/counterparties/{xcp['id']}/ownership/request",
+                      {"toRm": RM_OPS, "mode": "ASSIGN", "note": "e2e: coverage change"}, actor="rm.user"),
+                   "assign the counterparty to the RM with an ops role")
+        must(*g("POST", f"/counterparty/api/initiation/ownership/{asg['id']}/decision?accept=true", actor=RM_OPS),
+             "the receiving RM accepts")
+        st, xv = g("GET", f"/counterparty/api/counterparties/{xcp['id']}", actor="rm.user")
+        check("§2 the ownership ASSIGN / accept makes that person the counterparty's RM of record",
+              st == 200 and (xv or {}).get("rmId") == RM_OPS, f"{st} {(xv or {}).get('rmId')}")
+        n = request_rows()
+        st, b = request(xapp, good, actor=RM_OPS)
+        check("§2 their request on their own counterparty's deal is 403 naming the RM of record, nothing written",
+              st == 403 and "RM of record" in msg(b) and request_rows() == n, f"{st} {msg(b)[:260]}")
+        st, b = request(main, good, actor=RM_OPS)
+        check("§2 ...while the same person's request on a deal they do not own is 200 (the ops role stands)",
+              st == 200 and b.get("status") == "REQUESTED", f"{st} {msg(b)[:240]}")
+        if st == 200:
+            must(*cancel(b["id"], "e2e: control request only"), "cancel the control request")
 
         print("\n-- §2 the period's boundaries are inclusive --")
         for key, kind in (("AGENCY_FROM_TODAY", "VALUATION"), ("AGENCY_TO_TODAY", "STOCK_AUDIT")):
@@ -312,6 +361,21 @@ def run():
         st, b = request(app1, {"reportKind": "STOCK_AUDIT", "agencyKey": "AGENCY_C"})
         check("§4 COUNTERPARTY subject: the run spans two applications of one counterparty (third is 409)",
               st == 409 and "AGENCY_ROTATION_REQUIRED" in msg(b), f"{st} {msg(b)[:300]}")
+        alts = alternatives(msg(b))
+        check("§4 ...its alternatives are the agencies the same deal-level request would accept: AGENCY_PLAIN, and "
+              "neither COLLATERAL-rotating AGENCY_A nor AGENCY_B", "AGENCY_PLAIN" in alts and "AGENCY_A" not in alts
+              and "AGENCY_B" not in alts, msg(b)[:400])
+        alt_cp = F.make_party("VendorAlternatives")
+        alt_app = F.make_app(alt_cp, "TERM_LOAN", 1_000_000, tenor=36)
+        c1, c2 = collateral(alt_app), collateral(alt_app, 300_000)
+        for kind, key, cc in (("VALUATION", "AGENCY_A", c1), ("STOCK_AUDIT", "AGENCY_A", c1),
+                              ("VALUATION", "AGENCY_C", c2), ("STOCK_AUDIT", "AGENCY_C", c2)):
+            must(*request(alt_app, {"reportKind": kind, "agencyKey": key, "collateralId": cc}), f"{kind} {key}")
+        st, b = request(alt_app, {"reportKind": "INSPECTION", "agencyKey": "AGENCY_A", "collateralId": c1})
+        alts = alternatives(msg(b))
+        check("§4 a refusal on collateral c1 names AGENCY_B and not AGENCY_C, whose per-counterparty run is 2 / 2",
+              st == 409 and "AGENCY_ROTATION_REQUIRED" in msg(b) and "AGENCY_B" in alts and "AGENCY_C" not in alts,
+              f"{st} {msg(b)[:400]}")
 
         # ------------------------------------------------------------ §5 concurrency
         print("\n-- §5 two parallel requests for one subject --")
@@ -393,6 +457,34 @@ def run():
               "proposed", st == 200 and r4.get("AGENCY_A", {}).get("rotation") == "AGENCY_ROTATION_REQUIRED"
               and r4.get("AGENCY_A", {}).get("eligible") is False and pr4.get("proposal") not in (None, "AGENCY_A"),
               f"{st} {json.dumps(r4.get('AGENCY_A'))[:200]} proposal={(pr4 or {}).get('proposal')}")
+        # u4c-suites-docs-7: WHICH agency: the least recently assigned for the subject, ties by record key
+        nx = F.make_app(F.make_party("VendorOrder"), "TERM_LOAN", 1_000_000, tenor=36)
+        xc = collateral(nx)
+        must(*request(nx, {"reportKind": "VALUATION", "agencyKey": "AGENCY_PLAIN", "collateralId": xc}), "PLAIN on xc")
+        must(*request(nx, {"reportKind": "STOCK_AUDIT", "agencyKey": "AGENCY_B", "collateralId": xc}), "B on xc")
+        st, po = next_agency(nx, "INSPECTION", xc)
+        check("§8 after PLAIN then B on a collateral, the proposal is the never-assigned first by key: AGENCY_A",
+              st == 200 and po.get("proposal") == "AGENCY_A", f"{st} {(po or {}).get('proposal')}")
+        must(*request(nx, {"reportKind": "INSPECTION", "agencyKey": "AGENCY_A", "collateralId": xc}), "A on xc")
+        st, po = next_agency(nx, "INSPECTION", xc)
+        check("§8 ...once A is assigned there, the proposal is the next never-assigned by key: AGENCY_C",
+              st == 200 and po.get("proposal") == "AGENCY_C", f"{st} {(po or {}).get('proposal')}")
+        od = F.make_app(F.make_party("VendorOldest"), "TERM_LOAN", 1_000_000, tenor=36)
+        od1, od2 = collateral(od), collateral(od, 300_000)
+        for kind, key, cc in (("VALUATION", "AGENCY_PLAIN", None), ("STOCK_AUDIT", "AGENCY_C", None),
+                              ("INSPECTION", "AGENCY_FROM_TODAY", None), ("VALUATION", "AGENCY_TO_TODAY", od1),
+                              ("VALUATION", "AGENCY_VAL_ONLY", od2)):
+            body = {"reportKind": kind, "agencyKey": key}
+            if cc:
+                body["collateralId"] = cc
+            must(*request(od, body), f"{key} once")
+        st, po = next_agency(od, "VALUATION")
+        elig = [r for r in (po or {}).get("agencies") or [] if r.get("eligible")]
+        check("§8 at deal level, every eligible agency has been assigned once (each row states lastAssignedRequestId)",
+              st == 200 and len(elig) == 5 and all(r.get("lastAssignedRequestId") for r in elig),
+              json.dumps([(r.get("agencyKey"), r.get("lastAssignedRequestId")) for r in elig])[:300])
+        check("§8 ...and the proposal is the one assigned longest ago: AGENCY_PLAIN",
+              po.get("proposal") == "AGENCY_PLAIN", f"{(po or {}).get('proposal')}")
 
         # ------------------------------------------------------------ §11 figures of record
         print("\n-- §11 figures of record across every request act --")
@@ -450,6 +542,11 @@ def run():
               "request RECEIVED", st == 200 and rp.get("reportKind") == "VALUATION" and rp.get("requestId") == rq["id"]
               and rv.get("status") == "RECEIVED" and rv.get("reportId") == rp.get("id"),
               f"{st} {json.dumps(rp)[:200]} {json.dumps(rv)[:200]}")
+        st, b = cancel(rq["id"], "probe: already received")
+        st2, rv2 = g("GET", f"/origination/api/report-requests/{rq['id']}", actor="credit.ops")
+        check("§6 a RECEIVED request cannot be cancelled: 409 REPORT_REQUEST_NOT_OPEN, still RECEIVED naming its report",
+              st == 409 and "REPORT_REQUEST_NOT_OPEN" in msg(b) and rv2.get("status") == "RECEIVED"
+              and rv2.get("reportId") == rp.get("id"), f"{st} {msg(b)[:200]} {json.dumps(rv2)[:200]}")
         check("§9 the issuer matches the assigned agency: no issuer signal",
               bool(rp.get("issuer")) and not any("issuer differs" in x for x in rp.get("signals") or []), json.dumps(rp.get("signals"))[:300])
         doc2 = up("valuation_second.txt", val + "Note: second copy\n")
@@ -464,6 +561,21 @@ def run():
         with F.db("origination") as db:
             linked = db.execute("SELECT request_id FROM third_party_reports WHERE id = ?", (re_.get("id"),)).fetchone()
         check("§9 the new report row stores request_id", linked and linked[0] == rq["id"], str(linked))
+        nrep = count("third_party_reports")
+        lc2 = collateral(lk, 200_000)
+        for label, body, field in (
+                ("a stated kind other than the request's", {"documentId": doc["id"], "collateralId": lc,
+                                                            "reanalyse": True, "reportKind": "STOCK_AUDIT"},
+                 "reportKind"),
+                ("another collateral of the deal", {"documentId": doc["id"], "collateralId": lc2, "reanalyse": True},
+                 "collateralId")):
+            st, b = analyse(body)
+            _, rvm = g("GET", f"/origination/api/report-requests/{rq['id']}", actor="credit.ops")
+            check(f"§9 a re-analysis carrying the link with {label} is 409 REPORT_REQUEST_MISMATCH naming {field}; the "
+                  f"request still RECEIVED naming its report, no report written",
+                  st == 409 and "REPORT_REQUEST_MISMATCH" in msg(b) and field in msg(b)
+                  and rvm.get("status") == "RECEIVED" and rvm.get("reportId") == re_.get("id")
+                  and count("third_party_reports") == nrep, f"{st} {msg(b)[:240]}")
 
         rq2 = must(*request(lk, {"reportKind": "VALUATION", "agencyKey": "AGENCY_PLAIN", "collateralId": lc}), "rq2")
         sdoc = up("valuation_other.txt", other_val)
@@ -516,8 +628,14 @@ def run():
             if rv.get("status") == "REQUESTED":
                 cancel(rq3["id"], "cleanup after the race")
 
-        # ------------------------------------------------------------ last: config stopped
-        print("\n-- last: config-service stopped --")
+        # ------------------------------------------------------------ last: counterparty, then config, stopped
+        print("\n-- last: counterparty-service stopped, then config-service --")
+        n = request_rows()
+        F.stop_service("counterparty")
+        st, b = request(na, {"reportKind": "STOCK_AUDIT", "agencyKey": "AGENCY_PLAIN"})
+        check("§2 with counterparty-service stopped, a request is 502 naming counterparty-service (the RM of record "
+              "cannot be read) and writes nothing", st == 502 and "counterparty-service" in msg(b)
+              and request_rows() == n, f"{st} {msg(b)[:240]}")
         n = request_rows()
         F.stop_service("config")
         st, b = request(na, {"reportKind": "STOCK_AUDIT", "agencyKey": "AGENCY_PLAIN"})
