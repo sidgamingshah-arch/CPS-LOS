@@ -525,9 +525,10 @@ public class PortfolioUpstreamClient {
 
     /**
      * U3 lane c: the CURRENT landed record of an external data domain for a counterparty, from the hub's facts read
-     * ({@code GET /api/external-data/facts}), unchanged. A 400 (unknown or retired domain) or a 404 (no such
-     * counterparty) is {@code state: NOT_STATED} with the upstream's reason; any other failure is
-     * {@link UpstreamUnavailable} — an outage is never read as "nothing landed".
+     * ({@code GET /api/external-data/facts}), unchanged. A 400 (the domain record is not served: unknown, retired, or
+     * skipped on read) or a 404 (no such counterparty) is {@code state: REFUSED} with the upstream's reason — a refusal
+     * is not the hub's "nothing has landed", so the scan carries a prior external signal across it; any other failure
+     * is {@link UpstreamUnavailable} — an outage is never read as "nothing landed".
      */
     @SuppressWarnings("unchecked")
     public Map<String, Object> externalFacts(String counterpartyRef, String domain) {
@@ -540,7 +541,10 @@ public class PortfolioUpstreamClient {
         } catch (org.springframework.web.client.HttpClientErrorException e) {
             int st = e.getStatusCode().value();
             if (st == 400 || st == 404) {
-                return Map.of("state", "NOT_STATED", "reason", UpstreamErrors.reason("counterparty-service", e));
+                Map<String, Object> refused = new java.util.LinkedHashMap<>();
+                refused.put("state", "REFUSED");
+                refused.put("reason", UpstreamErrors.reason("counterparty-service", e));
+                return refused;
             }
             throw new UpstreamUnavailable("counterparty-service", UpstreamErrors.reason("counterparty-service", e), e);
         } catch (UpstreamUnavailable e) {

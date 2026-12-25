@@ -354,7 +354,10 @@ ENABLED `EWS_TRIGGER` that names an `externalDomain` (NEWS: adverse items, optio
 LITIGATION: pending cases, or pending as respondent) against string bands `amber` / `red` (`>=1`): red raises HIGH,
 amber MEDIUM, source `EXTERNAL_DATA`, the rationale naming the record, provider and freshness and no provider text. A
 domain with nothing landed, a subject that is not the counterparty, a stale record breaching nothing or the hub
-unreachable is NOT_EVALUATED with its reason under `externalDataChecks`, never a pass; NO_RECORD counts 0. The two
+unreachable is NOT_EVALUATED with its reason under `externalDataChecks`, never a pass; NO_RECORD counts 0. A prior
+external signal is carried forward untouched, and named under `externalCarriedForward`, while the hub is unreachable
+(`HUB_UNAVAILABLE`) or refuses the read (a 400 / 404, `HUB_REFUSED`), the EWS_TRIGGER list cannot be read, or the
+trigger is held; only a read the hub answered (a 200) replaces it. The two
 seeded triggers ship `enabled: false`. Once one is enabled, its signal is an open EWS signal like any other, so the
 automated decision lane's `ews.openSignals` fact and `noOpenEws` evidence count it (a REFER, never a decline by
 itself unless the bank's AUTO_DECISION_POLICY says so). (2) GSTN records may carry `counterparties` (trading parties: a check-digited

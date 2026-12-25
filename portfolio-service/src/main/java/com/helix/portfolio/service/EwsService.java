@@ -282,10 +282,15 @@ public class EwsService {
     /**
      * The prior external signals this scan carries forward because their source could not be read: every prior
      * EXTERNAL_DATA row when the EWS_TRIGGER list was unreadable, else the rows of the triggers whose check is
-     * HUB_UNAVAILABLE or TRIGGER_HELD. A superseding record (SUBJECT_NOT_COUNTERPARTY, RECORD_STALE, NOT_STATED, a
-     * fresh evaluation) is not an outage: its prior row is replaced as before. Fills {@code out} with
+     * HUB_UNAVAILABLE, HUB_REFUSED (a 400 / 404 from the hub) or TRIGGER_HELD. Only a read the hub answered (a 200)
+     * replaces a prior row: a superseding record (SUBJECT_NOT_COUNTERPARTY, RECORD_STALE, MEASURE_NOT_STATED,
+     * RESULT_NOT_STATED, a fresh evaluation) or the hub's 200 "nothing has landed" (NOT_STATED) is replaced as before. Fills {@code out} with
      * {trigger, signalId, reason}.
      */
+    /** The check reasons across which a prior external signal is carried forward untouched (U3 lane c, N6). */
+    private static final java.util.Set<String> CARRIED_REASONS = java.util.Set.of("HUB_UNAVAILABLE", "HUB_REFUSED",
+            "TRIGGER_HELD");
+
     private static List<EwsSignal> carriedForward(List<EwsSignal> prior, List<ExternalCheck> external,
                                                   List<Map<String, Object>> out) {
         Map<String, String> outage = new LinkedHashMap<>();
@@ -293,7 +298,7 @@ public class EwsService {
         for (ExternalCheck c : external) {
             if ("EWS_TRIGGERS_UNREADABLE".equals(c.reasonCode())) {
                 all = c.reasonCode() + ": " + c.reason();
-            } else if ("HUB_UNAVAILABLE".equals(c.reasonCode()) || "TRIGGER_HELD".equals(c.reasonCode())) {
+            } else if (c.reasonCode() != null && CARRIED_REASONS.contains(c.reasonCode())) {   // Set.of refuses a null probe
                 outage.put(c.trigger(), c.reasonCode() + ": " + c.reason());
             }
         }
@@ -459,6 +464,11 @@ public class EwsService {
     @SuppressWarnings("unchecked")
     private ExternalCheck evaluate(ExposureRecord exp, com.helix.common.policy.ExternalEwsTrigger.Trigger t,
                                    Map<String, Object> facts, java.time.LocalDate today, List<EwsSignal> raised) {
+        if ("REFUSED".equals(facts.get("state"))) {
+            // a refusal is per domain (unlike an outage): the later triggers are still read
+            return ExternalCheck.notEvaluated(t.key(), t.domain(), t.measure(), "HUB_REFUSED",
+                    "the external data hub refused the facts read: " + facts.get("reason"));
+        }
         if (!"STATED".equals(facts.get("state")) || !(facts.get("record") instanceof Map<?, ?> rawRec)) {
             Object why = facts.get("reason");
             return ExternalCheck.notEvaluated(t.key(), t.domain(), t.measure(), "NOT_STATED",
