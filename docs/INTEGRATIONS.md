@@ -450,7 +450,9 @@ No API client delivers or reads as PORTAL (`POST /origination/api/intake/applica
 - **Identifiers the applicant typed never link.** Every identifier match of a PORTAL delivery is listed
   `MATCH_NOT_LINKED … SELF_ASSERTED_IDENTIFIER` and a NEW prospect is created (never AMBIGUOUS, never linked); and a
   portal prospect not yet adopted by a bank person never takes another channel's identifier link
-  (`SELF_ASSERTED_UNADOPTED`). Adoption is the ordinary channel-prospect adoption; no RM of record is set.
+  (`SELF_ASSERTED_UNADOPTED`), nor a CRM pull's: `pull-borrower` / `pull-batch` set such a match aside, name it in
+  the result message and the `CRM_BORROWER_PULLED` detail as an advisory candidate, and proceed as if it were absent
+  (the bank's own prospect is created). Adoption is the ordinary channel-prospect adoption; no RM of record is set.
 - **The bank's view.** `GET /origination/api/channel-intake/portal-posture` (a person holding `channel-intake-review`;
   internal-only) states whether the page is OPEN or CLOSED and why, the policy's state, the `CODE_VALUE` entry and the
   CAPTCHA provider. The Channel Intake screen shows it as a card, and PORTAL rows carry "Self-asserted identity".

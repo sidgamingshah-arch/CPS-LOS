@@ -586,6 +586,33 @@ def part_b(priv, fixture, before):
     check("A4: the same real PORTAL ref read as a vendor's client is refused and shows nothing of the application",
           st in (403, 404) and app4 not in json.dumps(r_on), f"{st} {r_on}")
 
+    print("== B4c. a CRM pull never auto-links onto an unadopted portal prospect (round 2, u3a-backend-2) ==")
+    crm_id = f"CRMP-{RUN}"
+    tokc = token()
+    st, vc = submit(body(tokc, f"Borrower {crm_id}", registrationNo=f"CRMREG-{crm_id}"))
+    check("an applicant typing a CRM borrower's name and registration number is RECEIVED", st == 200
+          and (vc or {}).get("status") == "RECEIVED", f"{st} {vc}")
+    cpc = prospect_of((vc or {}).get("applicationRef")) or {}
+    cpc_ref = cpc.get("reference")
+    check("…as an unadopted PORTAL prospect", cpc.get("sourceChannel") == PORTAL and not cpc.get("intakeAdoptedBy")
+          and bool(cpc_ref), cpc)
+    snap_c = json.dumps(cpc, sort_keys=True)
+    crm_before = call("GET", f"/counterparty/api/counterparties/{cpc.get('id')}/crm", actor=RM)
+    st, pull = call("POST", "/counterparty/api/initiation/ingest/crm/pull-borrower", {"crmId": crm_id}, actor=RM)
+    check("the CRM pull creates the bank's own prospect, never linking the portal prospect",
+          st == 200 and (pull or {}).get("created") is True and pull.get("counterpartyRef") not in (None, cpc_ref),
+          f"{st} {pull}")
+    check("…its message names the portal prospect as SELF_ASSERTED_UNADOPTED (an advisory candidate)",
+          f"{cpc_ref} SELF_ASSERTED_UNADOPTED" in str((pull or {}).get("message", "")), (pull or {}).get("message"))
+    check("…the portal prospect and its CRM read are byte-identical",
+          json.dumps(CI.cp_by_ref(cpc_ref), sort_keys=True) == snap_c
+          and call("GET", f"/counterparty/api/counterparties/{cpc.get('id')}/crm", actor=RM) == crm_before,
+          f"{crm_before}")
+    st, pull2 = call("POST", "/counterparty/api/initiation/ingest/crm/pull-borrower", {"crmId": crm_id}, actor=RM)
+    check("a second pull is the idempotent re-pull of the NEW prospect",
+          st == 200 and (pull2 or {}).get("created") is False
+          and pull2.get("counterpartyRef") == (pull or {}).get("counterpartyRef"), f"{st} {pull2}")
+
     st, pz = po("GET", "/api/channel-intake/portal-posture", actor=REVIEWER)
     check("B15: on the private origination (builtin check question) the posture reads OPEN with no reason",
           st == 200 and pz.get("pageState") == "OPEN" and pz.get("closedReason") is None
