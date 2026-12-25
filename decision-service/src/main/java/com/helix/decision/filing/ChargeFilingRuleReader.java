@@ -32,6 +32,35 @@ public class ChargeFilingRuleReader {
     public record Deadline(String basis, LocalDate dueDate, String ruleKey, Integer ruleVersion, String reason) {
     }
 
+    /**
+     * A record that decides nothing: its key, why, and its raw payload, so that a filing it SAYS it covers is refused
+     * rather than read as not governed (round 2, u4a-outbox-3).
+     */
+    public record Skipped(String key, String reason, Map<String, Object> raw) {
+        public String text() {
+            return key + " (" + reason + ")";
+        }
+
+        /** Lenient: a field that is absent or not readable counts as covering. */
+        public boolean mayCover(String registryKind, String jurisdiction, String filingKind, String legalForm,
+                                String collateralType) {
+            Map<String, Object> p = raw == null ? Map.of() : raw;
+            return same(p.get("registryKind"), registryKind) && same(p.get("filingKind"), filingKind)
+                    && listHit(p.get("jurisdictions"), jurisdiction, true)
+                    && listHit(p.get("chargorLegalForms"), legalForm, true)
+                    && listHit(p.get("collateralTypes"), collateralType, true);
+        }
+
+        private static boolean same(Object v, String want) {
+            return v == null || want == null || String.valueOf(v).strip().equalsIgnoreCase(want);
+        }
+
+        private static boolean listHit(Object v, String want, boolean nonListCovers) {
+            if (!(v instanceof java.util.Collection<?> c)) return nonListCovers;
+            return c.stream().anyMatch(x -> x != null && want != null && String.valueOf(x).strip().equalsIgnoreCase(want));
+        }
+    }
+
     private final ChargeFilingReads reads;
 
     public ChargeFilingRuleReader(ChargeFilingReads reads) {
@@ -39,7 +68,7 @@ public class ChargeFilingRuleReader {
     }
 
     /** Every usable rule, and in {@code skipped} every record that decides nothing with its reason. */
-    public List<Rule> readStrict(List<String> skipped) {
+    public List<Rule> readStrict(List<Skipped> skipped) {
         Map<String, List<ChargeFilingReads.MasterRow>> byKey = new TreeMap<>();
         for (ChargeFilingReads.MasterRow r : reads.masters(ChargeFilingRulePolicy.TYPE)) {
             if (r == null || r.recordKey() == null) continue;
@@ -50,19 +79,21 @@ public class ChargeFilingRuleReader {
         for (Map.Entry<String, List<ChargeFilingReads.MasterRow>> e : byKey.entrySet()) {
             List<ChargeFilingReads.MasterRow> rows = e.getValue();
             if (rows.size() > 1) {
-                skipped.add(e.getKey() + " (" + rows.size() + " ACTIVE records share the key)");
+                for (ChargeFilingReads.MasterRow r : rows) {
+                    skipped.add(new Skipped(e.getKey(), rows.size() + " ACTIVE records share the key", r.payload()));
+                }
                 continue;
             }
             ChargeFilingReads.MasterRow r = rows.get(0);
             if (r.jurisdiction() != null && !r.jurisdiction().isBlank()) {
-                skipped.add(e.getKey() + " (the record is on jurisdiction " + r.jurisdiction() + "; a filing rule is "
-                        + "one global record)");
+                skipped.add(new Skipped(e.getKey(), "the record is on jurisdiction " + r.jurisdiction()
+                        + "; a filing rule is one global record", r.payload()));
                 continue;
             }
             Map<String, Object> payload = r.payload() == null ? Map.of() : r.payload();
             List<String> problems = ChargeFilingRulePolicy.problems(e.getKey(), payload);
             if (!problems.isEmpty()) {
-                skipped.add(e.getKey() + " (fails its schema: " + String.join("; ", problems) + ")");
+                skipped.add(new Skipped(e.getKey(), "fails its schema: " + String.join("; ", problems), payload));
                 continue;
             }
             out.add(new Rule(ChargeFilingRulePolicy.of(e.getKey(), payload), r.version() == null ? 0 : r.version()));

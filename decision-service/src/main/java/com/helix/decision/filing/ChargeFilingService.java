@@ -1,6 +1,7 @@
 package com.helix.decision.filing;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.helix.common.web.HumanText;
 import com.helix.common.actor.ActorIdentity;
 import com.helix.common.audit.AuditService;
 import com.helix.common.db.KeyedLock;
@@ -269,6 +270,15 @@ public class ChargeFilingService {
 
     /** Step 2: the decision of record, the CAD case and the live key, read-only (inside a transaction). */
     private void localChecks(String ref, String liveKey) {
+        decisionAndCadChecks(ref);
+        filings.findByLiveKey(liveKey).ifPresent(f -> {
+            throw ApiException.conflict("CHARGE_FILING_EXISTS: filing " + f.getReference() + " (" + f.getStatus()
+                    + ") is already live for this collateral and registry; a second one is not prepared");
+        });
+    }
+
+    /** The binding approval of record and an open CAD case (prepare's step 2, and approve under the charge lock). */
+    private void decisionAndCadChecks(String ref) {
         CreditDecision d = bindingDecision(ref);
         if (d == null) {
             throw ApiException.conflict("CHARGE_FILING_DECISION_NOT_APPROVED: deal " + ref + " has no binding "
@@ -278,10 +288,6 @@ public class ChargeFilingService {
             throw ApiException.conflict("CHARGE_FILING_CAD_NOT_OPEN: deal " + ref + " has no CAD case; a charge "
                     + "filing is a credit-administration act on an open (or completed) CAD case");
         }
-        filings.findByLiveKey(liveKey).ifPresent(f -> {
-            throw ApiException.conflict("CHARGE_FILING_EXISTS: filing " + f.getReference() + " (" + f.getStatus()
-                    + ") is already live for this collateral and registry; a second one is not prepared");
-        });
     }
 
     /**
@@ -357,11 +363,25 @@ public class ChargeFilingService {
         }
         // 5. the deadline, strictly
         List<ChargeFilingRuleReader.Rule> rs;
+        List<ChargeFilingRuleReader.Skipped> skipped = new ArrayList<>();
         try {
-            rs = rules.readStrict(new ArrayList<>());
+            rs = rules.readStrict(skipped);
         } catch (ChargeFilingReads.Unavailable u) {
             throw new ApiException(HttpStatus.BAD_GATEWAY, "CHARGE_FILING_RULES_UNAVAILABLE: the CHARGE_FILING_RULE "
                     + "records could not be read (" + u.reason() + "); nothing was prepared");
+        }
+        // a record that decides nothing but says it covers this filing refuses it: never "not governed"
+        List<String> covering = new ArrayList<>();
+        for (ChargeFilingRuleReader.Skipped sk : skipped) {
+            if (sk.mayCover(kind, app.jurisdiction(), filingKind, chargor.legalForm(), col.collateralType())) {
+                covering.add(sk.text());
+            }
+        }
+        if (!covering.isEmpty()) {
+            throw ApiException.conflict("CHARGE_FILING_RULE_NOT_USABLE: " + HumanText.list(covering) + " "
+                    + (covering.size() == 1 ? "says it covers" : "say they cover") + " this filing but "
+                    + (covering.size() == 1 ? "is" : "are") + " not usable; fix or retire the record; nothing was "
+                    + "prepared");
         }
         ChargeFilingRuleReader.Deadline deadline = ChargeFilingRuleReader.resolve(rs, kind, app.jurisdiction(),
                 filingKind, chargor.legalForm(), col.collateralType(), createdOn);
@@ -516,6 +536,8 @@ public class ChargeFilingService {
                 throw ApiException.conflict("CHARGE_FILING_NOT_PREPARED: filing " + reference + " is "
                         + f.getStatus() + "; only a PREPARED filing is approved");
             }
+            // round 2 (u4a-outbox-4): a decision written while the remote reads ran is seen under the charge's lock
+            decisionAndCadChecks(f.getApplicationRef());
             if (!now.fingerprint().equals(f.getFactsFingerprint())) {
                 throw ApiException.conflict("CHARGE_FILING_INPUTS_MOVED: a fact the filing quotes (the deal, the "
                         + "collateral, the chargor, the instrument or the deadline rule) has changed since it was "
@@ -699,7 +721,7 @@ public class ChargeFilingService {
         ChargeFilingReads.ApplicationDto app;
         List<ChargeFilingReads.CollateralDto> cols;
         ChargeFilingReads.ChargorDto chargor;
-        List<String> skipped = new ArrayList<>();
+        List<ChargeFilingRuleReader.Skipped> skipped = new ArrayList<>();
         List<ChargeFilingRuleReader.Rule> rs;
         try {
             app = reads.application(ref);
@@ -719,7 +741,11 @@ public class ChargeFilingService {
         out.put("applicationRef", ref);
         out.put("jurisdiction", app.jurisdiction());
         out.put("chargorLegalForm", legalForm == null ? "NOT_STATED" : legalForm);
-        if (!skipped.isEmpty()) out.put("rulesNotUsed", skipped);
+        if (!skipped.isEmpty()) {
+            List<String> notUsed = new ArrayList<>();
+            for (ChargeFilingRuleReader.Skipped sk : skipped) if (!notUsed.contains(sk.text())) notUsed.add(sk.text());
+            out.put("rulesNotUsed", notUsed);
+        }
         List<Map<String, Object>> lines = new ArrayList<>();
         for (ChargeFilingReads.CollateralDto c : cols) {
             Set<String> seen = new HashSet<>();
