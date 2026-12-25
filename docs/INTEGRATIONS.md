@@ -1072,6 +1072,85 @@ time was spent") with no call. A bank's own bean is not budgeted by Helix.
 nocontent, unknown, malformed, trailing (an object followed by more text), duplicate (an object naming `status` twice),
 oversize, redirect, slow and slowbody. It is not the ICAI service. Suite: `e2e_udin_verification`.
 
+### 2i. An e-sign / e-stamp provider → document execution (U4 lane b; e-stamp not built)
+
+**Ships OFF.** `ESIGN_POLICY/DEFAULT` is seeded global, illustrative and `enabled: false`, and no `ESIGN_PROVIDER` is
+seeded. Enabling e-sign waits for the bank's legal review of the signing method and the provider's licence. While it
+is off every request is 409 `ESIGN_DISABLED` and the readiness read
+(`GET /decision/api/esign/readiness/{generatedDocumentId}`) says `legalReviewRequired: true`. e-stamp is NOT built in
+this release: the policy refuses `stamp.enabled: true` and any `stampBeforeSign` (400).
+
+**The two keys**, each maker-checker:
+1. **An APPROVED `ESIGN_PROVIDER/<CODE>` record** (helix-common `EsignProviderPolicy`, closed, run in
+   `MasterController.gate()` at submit, bulk and approval and again on every read). It holds `contract`
+   `helix.esign/1`, an https `baseUrl` (plain http only to loopback), `host` (exactly the URL's host), the
+   `licenceReference` and `licenceExpiry` (an expired licence is 409 `ESIGN_PROVIDER_LICENCE_EXPIRED`),
+   `capabilities` (`ESIGN`) and `methods` (`REMOTE_ONE_TIME_CODE`, `CERTIFICATE_TOKEN`). A secret-looking key is refused
+   anywhere: a credential never sits in a master.
+2. **The provider's exact host on the ESIGN egress channel** (`HELIX_ESIGN_EGRESS_ALLOWED_HOSTS` /
+   `helix.llm.egress.esign-allowed-hosts`, loopback by default, or an approved `LLM_EGRESS_ALLOWLIST` record naming
+   `ESIGN`; another channel's approval never opens it). An unlisted host is refused before any byte leaves
+   (409 `ESIGN_PROVIDER_EGRESS_REFUSED`, audited `ESIGN_EGRESS_REFUSED`), and checked again before every exchange.
+
+**Who and what.** A request is a named PERSON holding `esign-request` (CAD_OPS, CAD_HEAD, CREDIT_ADMIN; a SERVICE or AI
+principal is 403), naming an execution document whose generated document is CONFIRMED or ISSUED, of a template the
+policy lists, with 1 to `maxSigners` unsigned signatories each with a side, by a method both the policy and the
+provider allow. One open request per document; a document signed once is not sent again (409 `ESIGN_ALREADY_SIGNED`);
+an open request blocks the document's withdrawal (409 `ESIGN_REQUEST_OPEN`). A signatory name holding a run of 12 or
+more digits is never sent (409).
+
+**The wire** (no transaction is open while it runs; redirects are never followed; connect 3 s, exchange 10 s):
+
+```
+POST <baseUrl>/envelopes                Idempotency-Key: <requestRef>
+{"contract": "helix.esign/1", "requestRef": "17",
+ "document": {"filename", "contentType", "sha256": "<base64 sha256>", "bytesBase64"},
+ "signers": [{"seq": 1, "name", "side": "INTERNAL|CUSTOMER", "method"}], "licenceReference"}
+-> {"contract", "requestRef", "envelopeRef", "status": "ACCEPTED|REJECTED", "reason"?}
+
+GET  <baseUrl>/envelopes/{envelopeRef}
+-> {"contract", "requestRef", "envelopeRef", "status": "PENDING|COMPLETED|DECLINED|EXPIRED",
+    "documentSha256", "artefactSha256"?, "completedAt"?,
+    "signers": [{"seq", "name", "side", "method", "signedAt", "providerSignerRef"}]}
+
+GET  <baseUrl>/envelopes/{envelopeRef}/artefact   -> the signed PDF
+POST <baseUrl>/envelopes/{envelopeRef}/cancel      {"contract", "requestRef", "envelopeRef"}
+-> {"contract", "requestRef", "envelopeRef", "status": "CANCELLED"}   (closed, every key required)
+```
+
+Every digest is the base64 of the 32-byte sha256. The signing copy is the generated document's HTML, stored in the DMS
+(subject `EsignSource`) before it is sent and re-checked against its pin on a re-send.
+
+**Every answer**, in order: over `maxAnswerBytes` is refused; a 3xx is not followed; one holding a run of 12 or more
+digits is refused before a byte is stored (`ESIGN_ANSWER_REFUSED`, its sha and status only); the rest is stored in the
+DMS as evidence (subject `EsignEvidence`), refused for nothing if quarantined, then parsed strictly (a duplicated key
+refused) against the closed key sets. A 4xx to the send is REJECTED (terminal); an unanswered send is SEND_FAILED,
+re-sent by a person under the same Idempotency-Key (a PENDING_SEND older than `helix.esign.send-in-doubt-seconds`,
+120, is re-sendable too), FAILED at `maxAttempts`.
+
+**Landing.** A COMPLETED answer lands only when its `documentSha256` is the signing copy's and its signers are the
+pinned signatories (seq, name folded for case and spacing, side, method; hashed canonically) — otherwise the request
+is FROZEN (`ESIGN_DOCUMENT_HASH_MISMATCH` / `ESIGN_SIGNER_MISMATCH`). The artefact must start `%PDF-` and hash to the
+stated `artefactSha256` (at most `maxArtefactBytes`, ceiling 20 MB); it is stored in the DMS (subject `EsignSigned`)
+and lands once through `IngestionGuard` (source `ESIGN_PROVIDER`); a quarantined artefact holds the request
+ARTEFACT_QUARANTINED. A re-delivery after COMPLETED that differs is flagged `redeliveryDiffers` and audited, never
+applied. A generated document whose state moved under a request (withdrawn, re-generated) ends the request
+SOURCE_WITHDRAWN / FROZEN. Cancel (a reason of at least 10 characters, never a run of 12 or more digits) marks the
+request CANCELLED first, then tells the provider, only while the policy is enabled. The CANCEL step says what the
+provider answered: PROVIDER_TOLD only for a 2xx of the closed cancel shape naming this request and envelope;
+PROVIDER_REFUSED for a 4xx; PROVIDER_NOT_TOLD for a 5xx, an unanswered call, a lane switched off or a provider no
+longer callable; ANSWER_INVALID for another 2xx; the screen's own outcomes otherwise. A CANCELLED request holding an
+envelope the provider was not told of is cancelled again by a person (`ESIGN_CANCEL_RETRIED`; the first cancel's reason,
+person and time kept); once told, another cancel is 409 `ESIGN_NOT_CANCELLABLE`. The `esign-refresh-sweep` refreshes ACCEPTED and ARTEFACT_QUARANTINED requests and does nothing while the
+policy is off.
+
+**What it does not do.** It never edits the generated document, never marks a signatory signed, never moves an
+execution document's status, and never writes a figure, decision or status. Applying a landed signature to the
+execution record is a follow-up (U4 lane b handoff).
+
+**The stub.** `scripts/esign_provider_stub.py` (an OS-assigned port) speaks `helix.esign/1` with a synthetic signed
+PDF and no real certificate. It is no real provider. Suite: `e2e_esign_estamp`.
+
 ### Outbound read: Power BI (and any BI tool) → governed report datasets (`portfolio-service`, Theme M)
 
 A BI tool reads the same governed datasets the Ad-hoc Reports screen runs over, as JSON, through a read-only

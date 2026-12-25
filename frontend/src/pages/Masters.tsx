@@ -77,6 +77,10 @@ const TYPES: MasterType[] = [
   { key: "PROPOSAL_FORMAT", label: "Proposal formats (CAM)", family: "Documents, CAD & CAM" },
   { key: "ANNEXURE_TYPE", label: "CAM annexure types", family: "Documents, CAD & CAM" },
   { key: "NOTING_TYPE", label: "Noting types", family: "Documents, CAD & CAM" },
+  { key: "ESIGN_POLICY", label: "E-sign policy", family: "Documents, CAD & CAM",
+    note: "One global record, key DEFAULT. Shipped OFF (enabled false, illustrative). Enabling e-sign waits for the bank's legal review. A provider is called only when its ESIGN_PROVIDER record is approved AND its exact host is on the ESIGN egress channel (HELIX_ESIGN_EGRESS_ALLOWED_HOSTS, or an LLM_EGRESS_ALLOWLIST record naming ESIGN). e-stamp is not built: stamp.enabled true is refused." },
+  { key: "ESIGN_PROVIDER", label: "E-sign providers", family: "Documents, CAD & CAM",
+    note: "None ships. One global record per provider code. A provider is called only when its record is approved, with a licence reference and an unexpired licence, AND its exact host is on the ESIGN egress channel; either alone sends nothing. Enabling e-sign waits for the bank's legal review. A credential is never a field here." },
   { key: "OCR_LANGUAGES", label: "OCR languages (tesseract)", family: "Documents, CAD & CAM",
     note: "One global record, key DEFAULT (a record for a jurisdiction is refused): languages, one to five ISO 639-1 codes from the closed list en, hi, mr, ne, bn, pa, gu, or, ta, te, kn, ml, ar, ur, fr, passed to tesseract in that order (en hi becomes eng+hin). Applied only when the OCR provider is tesseract. A record that is not valid is refused; active: false (as shipped) leaves tesseract on its own default language. While the list cannot be read, an image or PDF upload is refused and nothing is stored. Each listed language needs its traineddata on the OCR host." },
 

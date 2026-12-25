@@ -135,6 +135,8 @@ public class MasterController {
         com.helix.common.facility.ServicingPolicy.validate(masterType, recordKey, payload);
         // U1 lane c: PROJECTION_VALIDATION_POLICY (closed keys, every line's class has a tolerance, no duplicate line).
         com.helix.common.policy.ProjectionValidationPolicy.validate(masterType, recordKey, payload);
+        com.helix.common.dms.esign.EsignProviderPolicy.validate(masterType, recordKey, payload);   // U4 lane b
+        com.helix.common.dms.esign.EsignPolicy.validate(masterType, recordKey, payload);           // U4 lane b
         // D3 / E2: EXTERNAL_DATA_PROVIDER (domain, licence, coverage, quota, unit cost, refresh policy, approved, the
         // exact host the DATA egress channel must also approve), EXTERNAL_DATA_ROUTING (the governed fallback order of
         // a domain's providers) and REPORT_INTEL_POLICY (third-party report variance thresholds).

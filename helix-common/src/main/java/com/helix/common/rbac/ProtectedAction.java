@@ -238,6 +238,12 @@ public enum ProtectedAction {
             Set.of("CREDIT_OPS", "CREDIT_OFFICER", "CREDIT_HEAD", "CAD_OPS", "CAD_HEAD", "CREDIT_ADMIN", "COMPLIANCE",
                    "RISK_OFFICER", "ANALYST")),
     /**
+     * Send a CONFIRMED / ISSUED generated document for e-sign through an approved {@code ESIGN_PROVIDER} (U4 lane b,
+     * decision-service {@code /api/esign}), and re-send, refresh or cancel its request. HARD gate, a HUMAN principal
+     * only. Shipped OFF: {@code ESIGN_POLICY/DEFAULT} is disabled until the bank's legal review.
+     */
+    ESIGN_REQUEST("esign-request", Set.of("CAD_OPS", "CAD_HEAD", "CREDIT_ADMIN")),
+    /**
      * Govern the policy and circular library (F1, decision-service {@code /api/policy-library}): upload a version
      * for approval, publish or reject it (a DIFFERENT person than the uploader), withdraw a published one. HARD
      * gate, a HUMAN principal only: what the bank's policy says is a credit-policy / credit-administration act.

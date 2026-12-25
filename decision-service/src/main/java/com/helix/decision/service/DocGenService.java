@@ -827,6 +827,7 @@ public class DocGenService {
             throw ApiException.forbiddenAutonomy("A named actor (X-Actor) is required to withdraw a document");
         }
         keyedLock.lock("generated-document", docId);   // G1: confirm / withdraw of one document never interleave
+        com.helix.decision.esign.EsignWithdrawGuard.refuseIfOpen(docId);   // U4 lane b: an open e-sign request blocks it
         GeneratedDocument d = get(docId);
         if ("WITHDRAWN".equals(d.getStatus())) {
             throw ApiException.conflict("Document " + docId + " is already WITHDRAWN"

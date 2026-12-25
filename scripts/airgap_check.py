@@ -23,6 +23,7 @@ configuration lets anything leave the bank's network:
                   inline <style> blocks are scanned like a stylesheet), every bundled woff2 is listed, and each family's licence file is present (--frontend-src to check a copy)
   LIVE_*          (with --stack) every running service's effective LLM lane and egress list, and the governed
                   LLM_EGRESS_ALLOWLIST / EXTERNAL_DATA_PROVIDER records, name no outside host
+  EGRESS_ESIGN / LIVE_ESIGN_PROVIDER  (U4 lane b) the ESIGN egress list and the approved ESIGN_PROVIDER records name no outside host
   EGRESS_BROKER / LIVE_COMMODITY_BROKER  (Theme T2) the BROKER egress list and the approved COMMODITY_BROKER records name no outside host
   EGRESS_FILING / LIVE_FILING_ENDPOINT  (U4 a) the FILING egress list and the enabled FILING_ENDPOINT records name no outside host
 
@@ -212,6 +213,21 @@ def check_ocr_scan(env, internal, lists, rep):
         rep.add("UDIN", "WARN", "the UDIN provider is the contract stub: a test stand-in, not a verification service", "")
     else:
         rep.add("UDIN", "PASS", f"UDIN provider {udin} makes no network call", "")
+
+
+def check_esign_egress(env, internal, rep):
+    """U4 lane b: the ESIGN channel's boot list (an e-sign provider) names only loopback or internal hosts."""
+    var = "HELIX_ESIGN_EGRESS_ALLOWED_HOSTS"
+    listed = hosts(env.get(var, LOOPBACK_DEFAULT))
+    outside = [h for h in listed if not is_loopback(h) and h not in internal]
+    if outside:
+        rep.add("EGRESS_ESIGN", "FAIL", "the ESIGN egress allow-list names a host outside the bank",
+                f"{var}: {', '.join(outside)} (declare internal hosts with --internal-hosts)")
+    else:
+        extra = [h for h in listed if not is_loopback(h)]
+        rep.add("EGRESS_ESIGN", "PASS", "the ESIGN egress allow-list is loopback" + (" + internal hosts" if extra else " only"),
+                ", ".join(listed))
+    return {"ESIGN": set(listed)}
 
 
 def check_broker_egress(env, internal, rep):
@@ -616,6 +632,22 @@ def check_live(stack, internal, rep):
         rep.add(f"LIVE_{mtype}", "FAIL" if outside else "PASS",
                 f"the governed {mtype} records name " + ("hosts outside the bank" if outside else "no outside host"),
                 "; ".join(outside))
+    # U4 lane b: an APPROVED, active ESIGN_PROVIDER record names its provider's host; it must be inside the bank too.
+    try:
+        recs = get_json(f"{base}/config/api/masters/ESIGN_PROVIDER")
+        outside = []
+        for r in recs or []:
+            p = (r or {}).get("payload") or {}
+            if p.get("active") is False or p.get("approved") is not True:
+                continue
+            hx = str(p.get("host") or host_of(p.get("baseUrl")) or "").lower()
+            if hx and not is_loopback(hx) and hx not in internal:
+                outside.append(f"{r.get('recordKey')}: {hx}")
+        rep.add("LIVE_ESIGN_PROVIDER", "FAIL" if outside else "PASS",
+                "the approved ESIGN_PROVIDER records name " + ("hosts outside the bank" if outside else "no outside host"),
+                "; ".join(outside))
+    except Exception as e:  # noqa: BLE001
+        rep.add("LIVE_ESIGN_PROVIDER", "WARN", "the governed ESIGN_PROVIDER records could not be read", str(e)[:160])
     # Theme T2: an APPROVED, active COMMODITY_BROKER record names its broker's host; it must be inside the bank too.
     try:
         recs = get_json(f"{base}/config/api/masters/COMMODITY_BROKER")
@@ -655,6 +687,7 @@ def run(env, internal, stack=None, frontend_src=None):
     lists = check_egress(env, internal, rep)
     lists.update(check_broker_egress(env, internal, rep))
     lists.update(check_filing_egress(env, internal, rep))
+    lists.update(check_esign_egress(env, internal, rep))
     check_llm(env, internal, lists, rep)
     check_ocr_scan(env, internal, lists, rep)
     check_connectors(env, internal, rep)
