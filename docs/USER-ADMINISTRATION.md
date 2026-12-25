@@ -61,10 +61,14 @@ unambiguous alphabet. It is shown **once**: in the approval answer and in the ap
 
 - stored only as a hash, never in clear;
 - in no audit event, sign-in event, change view, readiness answer or log line (suite §K checks every one);
-- **for one first sign-in only**: that session lasts 15 minutes and can do nothing but set a new password
-  (`passwordChangeRequired`; the gateway exempts only `/config/api/auth/password` for it). The new password
-  is at least 12 characters and is checked before the current one, so a weak choice never uses up a lockout
-  attempt;
+- **for a short first session**: a sign-in on it lasts at most 15 minutes and answers
+  `passwordChangeRequired: true`, and the screen then asks for a new password before anything else. This is a
+  screen rule, not a server one: the token carries the person's roles like any other, so whoever holds the
+  credential can act as the person for those 15 minutes (and sign in again until it is changed or expires).
+  A restricted first session needs a gateway change and is an open question (handoff Q4). The new password
+  (`POST /config/api/auth/password`) is at least 12 characters and is checked before the current one, so a
+  weak choice never uses up a lockout attempt. Changing it ends every other registered session of the
+  person, in one transaction;
 - **unused after `helix.user-admin.initial-credential-hours`** (default 72, clamped to 1–168): refused
   `INITIAL_CREDENTIAL_EXPIRED`, with the same words as any other refusal. A new credential is a new change.
 
