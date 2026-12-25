@@ -39,9 +39,24 @@ No Java, helix-common or frontend file changed. No migration, no seeder, no `run
 | `d261ae2` | the measured `--ai` reference run |
 | `3b1a24f` | `docs/SIZING-AI.md` and its pointer |
 | `829225d` | fixes from the independent review (§5) |
-| (this) | the hand-off |
+| `40a83b1` | the hand-off (round 1) |
+| `2c92978` | merge of `origin/product/base` |
+| `9d034d9` | a malformed reply fails one parameter (u5c-module-2) |
+| `658bc01` | the name scrubbed as a token and by structure; reserved labels refused (u5c-module-3, -4) |
+| `5343425` | the banner never says none on the adapter (u5c-module-7) |
+| `4e1d0dd` | the moved-endpoint test can fail (u5c-module-6) |
+| `ddbf2c3` | a name starting 127. is not loopback for the Auto-scoring rules (u5c-module-5) |
+| `458ce9a` | the AI-BOM hashes the module's prompts (u5c-module-9) |
+| `a635412` | the loop's AI accounting is a tested function (u5c-perf-docs-5) |
+| `0cd95f8` | an internal CA; a reportable name refused before boot (u5c-perf-docs-4, -2) |
+| `5a0b406` | SIZING-AI's measuring steps work as written (u5c-perf-docs-3, -4) |
+| `9cf84d5` | the adapter starts through cps-run.sh only (u5c-module-8) |
+| `c83f08d` | merge of `origin/product/base` (`d94c71d`) |
+| `c1afcec` | the hand-off's text says what the code does (u5c-perf-docs-1, -6, -7) |
+| `46aebfd` | the final regression report |
+| (this) | the hand-off, round 2 (§10) |
 
-No fix commit was named by the integrator; nothing was merged.
+Round 2's findings and proofs are in §10. Only `origin/product/base` was merged; no other lane.
 
 ## 3. Migrations
 
@@ -52,19 +67,21 @@ unused.
 
 ## 4. Verification
 
-**Full regression** (`scripts/run_regression.py` on a fresh `data/` stack, started 2026-12-25T09:59:34Z): IN PROGRESS
-at this commit; the final counts against the reference (256 suites, 20,639 passed, 0 failed at `a2b8c7a4`) replace this
-line in the next commit.
+**Full regression** (`scripts/run_regression.py` on a clean build and a fresh `data/` stack, after round 2 and the
+merge of `d94c71d`, started 2026-12-25T14:43:12Z): **261 suites, 21,220 passed, 0 failed**
+(`regression-reports/20261225T144312.md`). Against the base's report (261 suites, 21,200 passed, 0 failed at
+`d94c71d`) only `e2e_airgap_check` differs (84 → 104, this lane's plants). The earlier run of round 1 was stopped
+unfinished (212 suites OK) and not resumed, as the integrator asked.
 
 **This lane's own checks** (all on the branch head):
 - `perf_load_suite.py --selftest`: 0 failed (the cut's checks plus the AI lane's, including the live responder checks).
-- Module unit tests: `test_openai_compatible.py` 39 / 39 OK. The module's full suite: 1622 tests, 18 failures + 82 errors,
+- Module unit tests: `test_openai_compatible.py` and `test_openrouter.py` OK. The module's full suite: 1630 tests, 18 failures + 82 errors,
   the IDENTICAL set at the cut (compared name by name in a worktree of the cut): every one needs the module's
   `frontend/` sources, which this environment does not hold. None is in a new test.
-- `e2e_airgap_check.py`: 98 passed, 0 failed. `airgap_check.py` on the shipped posture: 23 checks, 0 failed.
+- `e2e_airgap_check.py`: 104 passed, 0 failed. `airgap_check.py` on the shipped posture: 23 checks, 0 failed.
 - `e2e_base_posture --live` on the fresh stack: 31 passed, 0 failed.
 - Static guards: migration parity, HTTP client timeouts, `gen_http_client_inventory --check`, pinned supply chain
-  (14 files), masters catalogue (95 seeded), the client-content check (base mode, 0 hits), the commit-message deny
+  (14 files), masters catalogue (96 seeded), the client-content check (base mode, 0 hits), the commit-message deny
   check (no hit) — all OK.
 
 **Measured `--ai` run** (`docs/handoff/u5-lane-c-perf/`, commit `f1456ea`; a 4-CPU VM, JDK 21.0.13.1, `-Xms1g -Xmx1g`,
@@ -189,6 +206,13 @@ The brief's conservative defaults 1–19 apply as written; those that needed a c
 - **Not done in this lane, by the brief:** the container image's CMD and compose still offer only fixture / anthropic /
   none (Q1); no CI job runs the module's unit tests (Q4).
 - **Seeder:** none; this lane writes no master type.
+- **Follow-up: the shared `is_loopback`** (`scripts/airgap_check.py`) treats any name starting `127.` as loopback.
+  Round 2 fixed it for the Auto-scoring rules only (`autoscoring_is_loopback`, u5c-module-5), as the integrator asked;
+  `is_loopback` is wrong for `EGRESS_LLM` and `MODULE_AICAM` too, and for U4 lanes a / b's FILING / ESIGN checks once
+  they merge. One shared literal-only rule should replace it, with a plant per check.
+- **Follow-up: Q6** (a capability off at pre-flight, D17).
+- **Fixed: the `--openrouter` banner** (D19, u5c-module-7): no vendor-key banner branch prints "assessment: none" on
+  the adapter.
 - **Clean-up:** the scratch worktree of the cut used to compare the module's test failures was removed.
 
 ## 8. Open questions for the owner
@@ -240,3 +264,65 @@ files. This lane committed no regeneration. For the air-gapped guide's SBOM tabl
 
 **DEPLOYMENT-HA-DR.md**, **`requireGlobal`**, **`e2e_base_posture.py`**, the 1800 s timeout set: nothing from this lane
 (no lock, no cache, no master, no seed, no new regression suite).
+
+## 10. Round 2 — integration review
+
+The integrator's review confirmed 16 findings (1 medium, 15 low). Each is fixed in its own commit or a tight group,
+each test-type finding with a case that fails on the defect (mutation table below). `origin/product/base` was merged
+twice (`2c92978`, then `c83f08d` for `d94c71d`, U3 lane d) before the final regression; the second merge brings Java,
+so the tree was rebuilt clean (`mvn -DskipTests -Dmaven.compiler.release=21 clean package`) on a fresh `data/`.
+
+| Finding | Change | Proof |
+|---|---|---|
+| u5c-module-1 (medium) | The brief's manual integration check was run and is recorded below. | Both outcomes below. |
+| u5c-module-2 | A reply body that is not an object, tool arguments already an object or not an object, a content that is not text, a `choices` entry of the wrong shape and a non-numeric port: each is an `LLMResponse` error ("malformed reply: …", or "The base URL is not a URL." at construction), never a raise. The parser is shared with `OpenRouterClient` (D18). | `MalformedReplies` (6 cases). |
+| u5c-module-3 | The name is scrubbed only as a whole token (`<the configured model>`), and a failed raw body by its structure: a top-level `model` equal to the name, the `error` value token-scrubbed. A label containing the name, or contained in it, is refused. | The common-name (`default`) and one-letter-name (`m`) tests; the contains-rule test. |
+| u5c-module-4 | `none`, `unknown`, `scripted`, `scripted-fixture` are refused as labels. | `test_a_reserved_label_is_refused`. |
+| u5c-module-5 | The Auto-scoring rules use `autoscoring_is_loopback` (literal-only loopback) at the call check and in both loops of `autoscoring_egress_problems`. The shared `is_loopback` is unchanged (follow-up, §7). | Three `e2e_airgap_check` plants on `127.evil.example`, plus a detail check naming the call. |
+| u5c-module-6 | The moved-endpoint test uses a localhost-only list, moves the endpoint to a live server, and asserts the exact EGRESS_REFUSED text, no request seen, no retry. | Mutation: send before the check → FAIL. |
+| u5c-module-7 | The `OPENROUTER_API_KEY` and `ANTHROPIC_API_KEY` banner branches and the no-client branch never print "assessment: none" on the adapter (D19). | The launcher test boots three times (no key, each vendor key). |
+| u5c-module-8 | `DEPLOYMENT-AIR-GAPPED.md` (row and §2) and the module README say the adapter starts through `cps-run.sh` only; the image still accepts fixture / anthropic / none (Q1). | Docs. |
+| u5c-module-9 | The AI-BOM's `modulePrompts` hashes the module's five prompt files with their version constants. | `e2e_airgap_check` modulePrompts check. |
+| u5c-perf-docs-1 | §1's "reserved word" targets refusal removed (it was never in the code). | Docs. |
+| u5c-perf-docs-2 | `--model-name` equal to, containing or contained in the label, or occurring in the targets text, is refused before boot; the post-run backstop prints NOT RUN and exits 2. | Three selftest cases. |
+| u5c-perf-docs-3 | SIZING-AI §3 step 5 says to raise `ai.responder.slots` with the concurrency. | Docs. |
+| u5c-perf-docs-4 | `--model-ca-bundle` reaches the stack as `HELIX_LLM_CA_BUNDLE` (absolute path); a file that is not readable, or the flag outside external mode, is refused before boot. | Two selftest cases. |
+| u5c-perf-docs-5 | The loop's AI accounting is `record_ai_answer`, a pure function; the tautological clause is gone. | Selftest: a FALLBACK 200 is counted and never a sample. |
+| u5c-perf-docs-6 | The brief's "enable, untimed" was not taken: a capability off at pre-flight stays NOT RUN, never enabled by the harness (D17, Q6). | D17. |
+| u5c-perf-docs-7 | §9's CLAUDE.md text no longer claims a byte-identical run; it states the scrub and the `cps-run.sh`-only clause. | Docs. |
+
+**Mutation table** (each broken on purpose, CAUGHT, restored):
+
+| Finding | Mutation | Caught by |
+|---|---|---|
+| u5c-module-2 | delete the not-an-object body guard | `test_each_malformed_shape_is_an_exact_error` FAIL |
+| u5c-module-2 | delete the catch-all wrapper | the same test ERROR (raises) |
+| u5c-module-2 | stop reading `u.port` at construction | `test_a_non_numeric_port_is_refused_at_construction` FAIL |
+| u5c-module-3 | restore the blind `str.replace` | the common-name and one-letter-name tests FAIL |
+| u5c-module-3 | drop the label-contains-name rule | the contains-rule test FAIL |
+| u5c-module-4 | drop the reserved-label check | `test_a_reserved_label_is_refused` FAIL |
+| u5c-module-7 | drop the guard on the `ANTHROPIC_API_KEY` branch | launcher test FAIL (that boot) |
+| u5c-module-6 | send through the parent before the per-call check | the moved-endpoint test FAIL |
+| u5c-module-5 | `is_loopback` back at the call check | the "calls 127.evil.example …" check FAIL |
+| u5c-module-5 | `is_loopback` back in the launcher-default loop | the launcher-default plant FAIL |
+| u5c-module-5 | `is_loopback` back in the deployment-list loop | the `AUTOSCORING_LLM_EGRESS_ALLOWED_HOSTS` plant FAIL |
+| u5c-module-9 | drop `modulePrompts` from `build()` | the module-prompt-file check FAIL |
+| u5c-perf-docs-5 | count a FALLBACK as a sample | the `record_ai_answer` FALLBACK case FAIL |
+| u5c-perf-docs-4 | drop `HELIX_LLM_CA_BUNDLE` from `external_llm_env` | the CA-bundle case FAIL |
+| u5c-perf-docs-4 | drop the readable-file refusal | the unreadable-bundle case FAIL |
+| u5c-perf-docs-2 | drop the `--model-name` check | the three name cases FAIL |
+
+**The manual integration check** (u5c-module-1; the shared stack, no regression running). The responder ran with
+`--profile autoscoring --ttft-ms 20 --tokens-per-second 2000` on loopback; the module was restarted on
+`AUTOSCORING_LLM=openai-compatible`, base URL the responder, a served model name and the label `local-perf-a` (health
+showed the label for both clients, never the name).
+- On the adapter: `e2e_autoscoring_answers` took branch ONLINE-LIVE (`client=local-perf-a callsAModel=True`):
+  **129 passed, 0 failed**; the responder counted 20 calls under `autoscoring`.
+- Back on the fixture: branch ONLINE-FIXTURE (`client=scripted-fixture callsAModel=False`): **143 passed, 0 failed**.
+
+**Counts** (branch head, merged base): full regression **261 suites, 21,220 passed, 0 failed**
+(`regression-reports/20261225T144312.md`); against the base's 21,200 only `e2e_airgap_check` differs (84 → 104, this
+lane's plants). `e2e_airgap_check` 104 / 0; `airgap_check` 23 checks / 0 failed; perf selftest 0 failed; module
+`test_openai_compatible` + `test_openrouter` OK; the module's full suite 1630 tests with the same 18 failures + 82
+errors as the cut, by name; static guards OK (migration parity, HTTP timeouts and inventory, pinned supply chain
+14 files, masters catalogue 96 seeded, client content 0 hits, commit-message deny check no hit).
