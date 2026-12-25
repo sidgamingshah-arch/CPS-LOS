@@ -75,16 +75,23 @@ concurrent sequences turns every Auto-scoring answer into a BUILT_IN fallback.
    PERF_MODEL_API_KEY=<only if the server needs one> \
    python3 scripts/perf_load_suite.py --ai \
      --model-base-url https://llm.bank.internal/v1 --model-egress-host llm.bank.internal \
-     --model-label local-gpu-a [--model-name <the server's model name>] --out <dir>
+     --model-label local-gpu-a [--model-name <the server's model name>] \
+     [--model-ca-bundle <the bank's internal CA, PEM>] --out <dir>
    ```
+
+   A server whose certificate comes from the bank's internal CA needs `--model-ca-bundle` (passed to the stack as
+   `HELIX_LLM_CA_BUNDLE`); without it every pre-flight call fails TLS and the run is NOT RUN. A `--model-name` the
+   report would carry (equal to, inside or containing the label, or anywhere in the targets file) is refused before
+   anything boots.
 
    It boots the same private stack with no responder. `AI_LATENCY` is NOT_ASSESSED (no modelled service time to
    subtract); the drafted, ledger, figures-unchanged and classic gates still apply. The report states latency, ledger
    latency and the server's real token counts per capability, by label only — the model name is never written.
 4. Read the ledger for the per-call figures: `GET /<svc>/api/llm/usage?capability=<cap>` (latency, prompt and
    completion tokens, outcome).
-5. Raise `ai.load` concurrency in a copy of `config/perf/targets.json` (`--targets`) and repeat until p95 or the
-   KV cache saturates; that concurrency is the replica's.
+5. Raise `ai.load` concurrency in a copy of `config/perf/targets.json` (`--targets`), and raise `ai.responder.slots`
+   to at least the new peak (the targets validator refuses a peak above the slots in every mode, even though no
+   responder runs in external mode); repeat until p95 or the KV cache saturates; that concurrency is the replica's.
 6. For Auto-scoring, start the module on its adapter (`AUTOSCORING_LLM=openai-compatible`, `modules/autoscoring/README.md`)
    against the same server and time a case of the model the bank uses.
 
