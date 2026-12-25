@@ -80,6 +80,9 @@ Each was applied to the working tree, built, run, reverted, and followed by a cl
 
 **Not run, with the reason:**
 
+> Superseded by §10.3 (round 2): every brief mutation has a row; the locks are raced in e2e_postgres_profile §5u.
+> Round 3 (§11) makes the report-request races deterministic and adds B15 and B19.
+
 - **The `KeyedLock` and the partial unique index.** On the private SQLite stacks (pool 1) `KeyedLock` is a no-op and the
   single writer serialises the two requests anyway. The race checks (guarantee §2, vendor §5 and §9 / §6) therefore
   cannot fail when the lock is removed. `e2e_postgres_profile` ran green in the regression (142 / 0, so both migration lines match), but it
@@ -202,7 +205,7 @@ facility; `LGD_COVER_INVALID` at rate time; `COVER_AMOUNT_NOT_POSITIVE` / `EAD_N
 | Q1 | Should a guarantee cover ever reach capital (credit-risk mitigation substitution) rather than only LGD? | Never |
 | Q2 | Should withdrawing a CONFIRMED cover be maker-checker? | One person with a reason |
 | Q3 | Should a cover stop counting once its scheme is retired or past `effectiveTo`? | It keeps its pinned version |
-| Q4 | Should a cover be allowed in a currency other than the deal's (with governed FX)? | Not counted, `COVER_CURRENCY_DIFFERS` |
+| Q4 | Should a cover be allowed in a currency other than the deal's (with governed FX)? | Not counted (today such a cover can only sit on a non-primary facility: COVER_FACILITY_NOT_IN_EAD; COVER_CURRENCY_DIFFERS is a guard) |
 | Q5 | Should rotation count per report kind rather than across kinds? | Across kinds |
 | Q6 | Should the RM be allowed to request a report? | The RM is deliberately excluded |
 | Q7 | Should the charges read be fail-soft when origination is down and no facility is covered? | Strict 502 |
