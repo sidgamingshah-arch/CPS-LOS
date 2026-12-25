@@ -38,6 +38,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.a
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
 import _ai_safety_harness as H  # noqa: E402
 import _islamic_fixture as F  # noqa: E402
+import apply_overlay as AO  # noqa: E402
 import commodity_broker_stub as BROKER_STUB  # noqa: E402
 import external_data_stub as DATA_STUB  # noqa: E402
 
@@ -54,10 +55,15 @@ ROLES = {"maker": "config.admin", "master-checker": "config.checker", "policy-si
          "model-risk-signer": "model.risk.officer", "treasury-maker": "treasury.ops", "treasury-checker": "finance.ops"}
 DEAL_PEOPLE = ["rm.user", "analyst.user", "credit.officer", "credit.ops", "compliance.officer"]
 SCHOLARS = ["legal.counsel", "lie.engineer"]
-# The pack types whose IN-RBI / AE-CBUAE heads must not move (e2e_overlay_applier's PACK_TYPES).
-CANON_TYPES = ["CAPITAL_SA", "ECRA_MAPPING", "RATING_PD_MAP", "RATING_LGD", "PROVISIONING", "NPA_STAGING", "DOA_MATRIX",
-               "EXPOSURE_LIMITS", "CONCENTRATION_LIMITS", "PRICING", "KYC_CDD", "WORKFLOW_DEFINITION",
-               "AUTO_DECISION_POLICY", "ASSESSMENT_METHOD", "REPORTING"]
+# The pack types RulePackSeeder seeds for IN-RBI and AE-CBUAE (seedRbi / seedCbuae), whose every version must not
+# move. Round 2 (bdb-suite-2): e2e_overlay_applier's PACK_TYPES names RATING_LGD, KYC_CDD and REPORTING, which are
+# not seeded types, and misses SCORECARD, LGD_MAP, GROUP_GRADE and CDD_TIERS; this list is the seeder's.
+CANON_TYPES = ["CAPITAL_SA", "ECRA_MAPPING", "RATING_PD_MAP", "SCORECARD", "LGD_MAP", "PROVISIONING", "NPA_STAGING",
+               "DOA_MATRIX", "GROUP_GRADE", "CDD_TIERS", "EXPOSURE_LIMITS", "CONCENTRATION_LIMITS", "PRICING",
+               "WORKFLOW_DEFINITION", "ASSESSMENT_METHOD", "AUTO_DECISION_POLICY"]
+CANON_JURISDICTIONS = ("IN-RBI", "AE-CBUAE")
+HISTORY_KEYS = ("id", "code", "version", "active", "basedOnVersion", "policySignedOffBy", "modelRiskSignedOffBy",
+                "payload")
 AUDITED = ["config", "limits", "risk", "portfolio", "decision"]
 KEPT = {"ECRA_MAPPING": "cbb_ecra_illustrative", "RATING_PD_MAP": "cbb_rating_pd_illustrative",
         "SCORECARD": "cbb_scorecard_illustrative", "LGD_MAP": "cbb_lgd_illustrative",
@@ -220,13 +226,68 @@ def fx_rates():
 
 
 def canon_snapshot():
+    """Every version of every seeded IN-RBI / AE-CBUAE line, as {jur/type: [canonical version, ...]} (round 2,
+    bdb-suite-2: the history, not one active head per type, since IN-RBI holds two WORKFLOW_DEFINITION lines and
+    inactive drafts)."""
     out = {}
-    for jur in ("IN-RBI", "AE-CBUAE"):
+    for jur in CANON_JURISDICTIONS:
         for t in CANON_TYPES:
-            st, p = call("GET", f"/config/api/rulepacks?jurisdiction={jur}&type={t}", who="config.admin")
-            p = p if st == 200 and isinstance(p, dict) else None
-            out[f"{jur}/{t}"] = H.canon({k: (p or {}).get(k) for k in ("id", "code", "version", "payload", "active")})
+            vs = sorted(line(jur, t), key=lambda p: (str(p.get("code")), p.get("version") or 0))
+            out[f"{jur}/{t}"] = [H.canon({k: p.get(k) for k in HISTORY_KEYS}) for p in vs]
     return out
+
+
+def expected_v2(typ, v1, content):
+    """A patched line's v2 payload, built from v1 and the COPIED content alone (never from the manifest's ops), so a
+    stray op in the manifest shows as a difference (round 2, bdb-suite-4)."""
+    v1 = json.loads(json.dumps(v1))
+    if typ == "WORKFLOW_DEFINITION":
+        stages = list(v1.get("stages") or [])
+        at = [x.get("key") for x in stages].index("CREDIT_PROPOSAL") + 1
+        return {**v1, "stages": stages[:at] + [content["packs"][0]["stage"]] + stages[at:]}
+    if typ == "PRICING":
+        return {**v1, "islamic": content["packs"][1]["value"]}
+    if typ == "CAPITAL_SA":
+        return {**v1, "islamic": content["packs"][2]["value"]}
+    if typ == "EXPOSURE_LIMITS":
+        return {**v1, "release_required_for_utilisation": content["recommendations"][0]["value"]}
+    raise Abort(f"no expectation for {typ}")
+
+
+def probe_step(st, b, what):
+    """A probe deal's step that must succeed: a refusal is an Abort naming it, never a silently all-null snapshot."""
+    if st != 200:
+        raise Abort(f"the IN-RBI probe deal: {what} was refused: HTTP {st} {str(b)[:300]}")
+    return b
+
+
+def make_probe_deal(cp, amount, confirmer="credit.officer"):
+    """H.make_deal's steps, each status-checked (round 2, bdb-suite-1: H.make_deal ignores the status of the
+    confirms, the rate, capital and pricing, so a refused step left two identical all-null snapshots)."""
+    orig, risk = Ctx.stack.url("origination"), Ctx.stack.url("risk")
+    app = probe_step(*H.call(orig, "POST", "/api/applications", {
+        "counterpartyId": cp["id"], "counterpartyRef": cp["reference"], "counterpartyName": cp["legalName"],
+        "jurisdiction": "IN-RBI", "segment": "MID_CORPORATE", "facilityType": "TERM_LOAN", "requestedAmount": amount,
+        "currency": "INR", "tenorMonths": 60, "purpose": "IN-RBI probe for the BDB overlay",
+        "collateralType": "PROPERTY", "collateralValue": int(amount * 0.8), "secured": True}, actor="rm.user"),
+        "create application")
+    ref = app["reference"]
+    probe_step(*H.call(orig, "POST", f"/api/applications/{ref}/spread", {"periods": H.periods()},
+                       actor="analyst.user"), "spread")
+    probe_step(*H.call(orig, "POST", f"/api/applications/{ref}/spread/confirm", actor="credit.officer"),
+               "spread confirm")
+    probe_step(*H.call(risk, "POST", f"/api/risk/{ref}/rate", actor="analyst.user"), "rate")
+    probe_step(*H.call(risk, "POST", f"/api/risk/{ref}/rating/confirm", actor=confirmer), "rating confirm")
+    probe_step(*H.call(risk, "POST", f"/api/risk/{ref}/capital", actor="credit.ops"), "capital")
+    probe_step(*H.call(risk, "POST", f"/api/risk/{ref}/pricing", actor="rm.user"), "pricing")
+    return ref
+
+
+def probe_values(ref):
+    rs = probe_step(*H.call(Ctx.stack.url("risk"), "GET", f"/api/risk/{ref}"), "risk summary") or {}
+    rating, pricing, capital = rs.get("rating") or {}, rs.get("pricing") or {}, rs.get("capital") or {}
+    return {"finalGrade": rating.get("finalGrade"), "confirmed": rating.get("confirmed"),
+            "recommendedRate": pricing.get("recommendedRate"), "rwa": capital.get("rwa")}
 
 
 def settled(db_path, quiet=3.0, budget=120.0):
@@ -300,6 +361,55 @@ def schema_leaves(node, prefix=""):
     return out
 
 
+def waiting_on(out, sid):
+    """The ids a step's `WAITING on a, b, …` line names, as a set (None when the step is not WAITING)."""
+    for ln in out.splitlines():
+        ln = ln.strip()
+        if ln.startswith(f"{sid} [") and ": WAITING on " in ln:
+            return {x.strip() for x in ln.split(": WAITING on ", 1)[1].split(",") if x.strip()}
+    return None
+
+
+def shape_problems(m):
+    """The manifest's safety nets (round 2, bdb-suite-3; the brief: never cut `after` on onboarding-bh or on the doa
+    sign-offs). Returns the list of what is wrong; empty when every net is in place."""
+    by_id = {s["id"]: s for s in m["steps"]}
+    signs = {s["id"] for s in m["steps"] if s["kind"] == "signoff"}
+    out = []
+    if len(signs) != 30:
+        out.append(f"expected 30 signoff steps, found {len(signs)}")
+    if set((by_id.get("onboarding-bh") or {}).get("after") or []) != signs:
+        out.append("onboarding-bh.after is not exactly every signoff step")
+    for sid in ("sign-doa-policy", "sign-doa-model-risk"):
+        if (by_id.get(sid) or {}).get("after") != ["fx-bhd"]:
+            out.append(f"{sid}.after is not ['fx-bhd']")
+    patches = [s for s in m["steps"] if s["kind"] == "pack-patch"]
+    if {s.get("type") for s in patches} != set(PATCHED):
+        out.append(f"the pack-patch types are {sorted(s.get('type') for s in patches)}, not {sorted(PATCHED)}")
+    for s in patches:
+        if s.get("base") != {"code": PATCHED.get(s.get("type")), "version": 1}:
+            out.append(f"{s['id']}.base is {s.get('base')}, not {{code: {PATCHED.get(s.get('type'))}, version: 1}}")
+    return out
+
+
+def whole_payload_collisions(resolved):
+    """Two whole-payload `master` steps of one stage resolving to the same (type, recordKey, jurisdiction) supersede
+    each other and never converge (round 2, cba-content-2). Returns [(stage, key, [ids])]."""
+    groups = {}
+    for s in resolved["steps"]:
+        if s.get("kind") != "master":
+            continue
+        for stage in s.get("stages", AO.STAGES):
+            groups.setdefault((stage, s.get("type"), str(s.get("recordKey")), s.get("jurisdiction")), []).append(s["id"])
+    return [(k[0], k[1:], ids) for k, ids in groups.items() if len(ids) > 1]
+
+
+def test_inputs(broker_host="localhost", data_host=DATA_HOST):
+    return {"fx": {"bhd": 221.0},
+            "broker": {"baseUrl": f"http://{broker_host}:1", "host": broker_host, "buyerId": "BDB-UAT-BUYER-1"},
+            "data": {"baseUrl": f"http://{data_host}:1/{DATA_PREFIX}", "host": data_host}}
+
+
 def static_checks():
     print("== S1. the manifest validates, the perf targets are valid, the regression entry is one script ==")
     c, o = tool("--validate", MANIFEST, manifest=None)
@@ -326,6 +436,30 @@ def static_checks():
     refs = file_refs(m, set())
     check("S2. every $file names content/… and exists", refs and all(
         r.startswith("content/") and os.path.isfile(os.path.join(CLIENT, "overlay", r)) for r in refs), sorted(refs))
+
+    probs = shape_problems(m)
+    check("S2. the safety nets are in place: onboarding-bh after every signoff, both doa sign-offs after fx-bhd, every "
+          "pack-patch based on its line's v1", not probs, probs)
+    # The mutation proof, kept in the suite: each cut net must be reported.
+    for label, mutate in (
+            ("onboarding-bh.after cut to ['fx-bhd']", lambda x: x["onboarding-bh"].__setitem__("after", ["fx-bhd"])),
+            ("sign-doa-model-risk.after removed", lambda x: x["sign-doa-model-risk"].pop("after")),
+            ("patch-pricing-islamic based on v2", lambda x: x["patch-pricing-islamic"]["base"].__setitem__("version", 2))):
+        mm = json.loads(json.dumps(m))
+        mutate({s["id"]: s for s in mm["steps"]})
+        check(f"S2. mutation proof: a manifest with {label} fails the safety-net check", bool(shape_problems(mm)),
+              shape_problems(mm))
+
+    try:
+        ok = whole_payload_collisions(AO.load(MANIFEST, test_inputs()))
+        same = whole_payload_collisions(AO.load(MANIFEST, test_inputs("127.0.0.1", "127.0.0.1")))
+    except AO.Invalid as e:
+        ok = same = str(e)
+    check("S2. with distinct broker / data hosts no two whole-payload master steps of a stage write one record",
+          ok == [], ok)
+    check("S2. with broker.host == data.host the two egress steps collide (why the schema says the hosts must differ)",
+          isinstance(same, list) and any(set(ids) == {"broker-egress-uat", "data-egress-uat"} for _, _, ids in same),
+          same)
     return m
 
 
@@ -353,10 +487,25 @@ def run():
     canon_before = canon_snapshot()
     cp = H.make_counterparty(Ctx.stack, f"Overlay Probe Steel {int(time.time()) % 100000}",
                              f"U{int(time.time()) % 10**8:08d}")
-    probe = H.make_deal(Ctx.stack, cp["legalName"], "IN-RBI probe for the BDB overlay", 25_000_000, cp=cp)
+    probe = make_probe_deal(cp, 25_000_000)
+    # The mutation proof: a planted refusal (the rating confirmed by rm.user, who holds no confirming authority)
+    # must abort the probe, never pass as an all-null snapshot.
+    try:
+        make_probe_deal(cp, 1_000_000, confirmer="rm.user")
+        planted = "no refusal"
+    except Abort as e:
+        planted = str(e)
+    check("8. mutation proof: a probe deal whose rating confirm is refused aborts naming the step",
+          "rating confirm was refused" in planted, planted)
     probe_before = H.figures_of_record(Ctx.stack, probe)
-    check("8. the IN-RBI probe deal is rated, capitalised and priced before the run",
-          all(probe_before[k] != H.canon({}) for k in ("rating", "pricing", "capital")), probe_before)
+    pv = probe_values(probe)
+    check("8. the IN-RBI probe deal is rated (a grade, confirmed), capitalised (an RWA) and priced (a rate) before "
+          "the run", pv["finalGrade"] is not None and pv["confirmed"] is True and pv["recommendedRate"] is not None
+          and pv["rwa"] is not None, pv)
+    for jur in CANON_JURISDICTIONS:
+        empty = [t for t in CANON_TYPES if not canon_before[f"{jur}/{t}"]]
+        check(f"8. every canon type answers at least one version for {jur} (a misspelt type would answer none)",
+              not empty, empty)
     ft_before = (active_master("CODE_VALUE", "FACILITY_TYPE") or {}).get("payload") or {}
     dl_before = active_master("DOCUMENT_LANGUAGE", "ar")
     srp_before = active_master("SHARIA_REVIEW_POLICY", BH)
@@ -395,8 +544,9 @@ def run():
     print("== the maker's first run ==")
     c, o = role_run("maker", receipt, inputs)
     check("the maker's first run exits 0", c == 0, o[-400:])
-    check("2/3. onboarding-bh is WAITING on the sign-offs in the maker's first run",
-          "WAITING" in step_line(o, "onboarding-bh"), step_line(o, "onboarding-bh"))
+    check("2/3. onboarding-bh is WAITING on exactly every signoff step in the maker's first run",
+          waiting_on(o, "onboarding-bh") == set(sign_ids), sorted((waiting_on(o, "onboarding-bh") or set())
+                                                              ^ set(sign_ids)))
     ja = active_master("JURISDICTION_AVAILABILITY", BH)
     check("3. after the maker's first run BH-CBB still reads {onboarding: false}, nothing pending for it",
           ja is not None and ja.get("payload") == {"onboarding": False}
@@ -484,21 +634,26 @@ def run():
               and v1.get("policySignedOffBy") == "policy.officer"
               and v1.get("modelRiskSignedOffBy") == "model.risk.officer",
               {k: v1.get(k) for k in ("code", "active", "policySignedOffBy", "modelRiskSignedOffBy")})
-    want = {"WORKFLOW_DEFINITION": lambda p: [s.get("key") for s in p.get("stages", [])].count("SHARIA_REVIEW") == 1
-            and next(s for s in p["stages"] if s.get("key") == "SHARIA_REVIEW") == content["packs"][0]["stage"]
-            and [s.get("key") for s in p["stages"]].index("SHARIA_REVIEW")
-            == [s.get("key") for s in p["stages"]].index("CREDIT_PROPOSAL") + 1,
-            "PRICING": lambda p: p.get("islamic") == content["packs"][1]["value"],
-            "CAPITAL_SA": lambda p: p.get("islamic") == content["packs"][2]["value"],
-            "EXPOSURE_LIMITS": lambda p: p.get("release_required_for_utilisation") is True}
     for typ, code in PATCHED.items():
         h = {p["version"]: p for p in line(BH, typ)}
         v1, v2 = h.get(1, {}), h.get(2, {})
+        exp = expected_v2(typ, v1.get("payload") or {}, content)
+        check(f"4. {typ}: the v2 payload is v1 plus exactly the copied patch, nothing else moved",
+              H.canon(v2.get("payload")) == H.canon(exp),
+              AO.diff(exp, v2.get("payload") or {}))
+        # The mutation proof: a stray op in the step (another key of the same pack moved) must fail that comparison.
+        step = next(x for x in manifest["steps"] if x.get("kind") == "pack-patch" and x.get("type") == typ)
+        resolved = next(x for x in AO.load(MANIFEST, test_inputs())["steps"] if x["id"] == step["id"])
+        stray = json.loads(json.dumps(resolved["ops"])) + [{"op": "set-key", "path": "/bdb_round2_stray",
+                                                           "value": 1}]
+        check(f"4. {typ}: mutation proof: v1 under the step's ops equals the expectation, and with a stray op it does "
+              "not", H.canon(AO.apply_pack_ops(json.loads(json.dumps(v1.get("payload") or {})), resolved["ops"]))
+              == H.canon(exp) and H.canon(AO.apply_pack_ops(json.loads(json.dumps(v1.get("payload") or {})), stray))
+              != H.canon(exp))
         check(f"4. {typ}: v2 is active, basedOnVersion 0, dual-signed by two different named people, and holds the "
               "patch", v2.get("active") is True and v2.get("basedOnVersion") == 0 and v2.get("code") == code
               and v2.get("policySignedOffBy") == "policy.officer"
-              and v2.get("modelRiskSignedOffBy") == "model.risk.officer" and v2.get("createdBy") == "config.admin"
-              and want[typ](v2.get("payload") or {}),
+              and v2.get("modelRiskSignedOffBy") == "model.risk.officer" and v2.get("createdBy") == "config.admin",
               {k: v2.get(k) for k in ("version", "code", "active", "basedOnVersion", "policySignedOffBy",
                                       "modelRiskSignedOffBy", "createdBy")})
         check(f"4. {typ}: v1 is unsigned and inactive", v1.get("code") == code and not v1.get("active")
@@ -562,6 +717,17 @@ def run():
           not any(s.get("type") == "DOCUMENT_LANGUAGE" and "production" in s.get("stages", ["uat", "production"])
                   for s in manifest["steps"]))
     check("10. the production plan wrote nothing to the stack", audit_marks() == marks)
+    prod_inputs = os.path.join(Ctx.work, "production-inputs.json")
+    with open(prod_inputs, "w") as fh:
+        json.dump({"fx": {"bhd": bhd}}, fh)
+    c, o = tool("--plan", "--stage", "production", "--inputs", prod_inputs, "--receipt",
+                os.path.join(Ctx.work, "receipts", "production-only-fx.json"), who="config.admin")
+    # KNOWN BASE LIMITATION (round 2, cba-content-1): apply_overlay resolves every $input before the stage filter,
+    # so a production-shaped inputs file (fx only) is refused. Flip this to exit 0 when base resolves $input by stage.
+    check("10. known base limitation: --plan --stage production with an fx-only inputs file exits 2 naming "
+          "broker.baseUrl (a production inputs file must carry broker.* / data.* placeholders until base changes)",
+          c == 2 and "broker.baseUrl" in o, (c, o[-300:]))
+    check("10. the fx-only plan wrote nothing to the stack", audit_marks() == marks)
 
     print("== 7. a BHD Murabaha probe through the Sharia gate (Tier 2) ==")
     murabaha_probe()
@@ -656,6 +822,48 @@ def connectors():
           Ctx.data_stub.hits(prefix=DATA_PREFIX)[-1:])
 
 
+GRADES = ["AAA", "AA", "A", "BBB", "BB", "B", "CCC", "CC", "C", "D"]      # decision Authorities' grade order
+AUTHORITIES = ["RM_HEAD", "CREDIT_OFFICER", "CREDIT_COMMITTEE", "BOARD_COMMITTEE"]   # and its authority order
+COMMITTEE_CLASS = {"CREDIT_COMMITTEE", "BOARD_COMMITTEE"}
+
+
+def routing_on_ladder(d):
+    """Round 2 (bdb-suite-6): the BHD Murabaha's route is pinned to the seeded BH-CBB ladder, so a routing change
+    (for example U2 lane a's DoA org placement after a forward merge) shows here, not only a refusal would."""
+    basis = d.get("routingBasis") or {}
+    if isinstance(basis, str):
+        basis = json.loads(basis)
+    check("7. the route used the overlay-signed BH-CBB DOA_MATRIX cbb_doa_matrix_illustrative v1",
+          d.get("doaPackCode") == KEPT["DOA_MATRIX"] and d.get("doaPackVersion") == 1,
+          (d.get("doaPackCode"), d.get("doaPackVersion")))
+    check("7. the route is on the deal's 2,000,000 BHD in the matrix's own currency, with no FX conversion (a BHD deal "
+          "under a BHD matrix pins no fxSnapshot)",
+          d.get("routedExposure") == 2_000_000 and basis.get("matrixCurrency") == "BHD"
+          and basis.get("dealCurrency") == "BHD" and "fxSnapshot" not in basis,
+          (d.get("routedExposure"), {k: basis.get(k) for k in ("matrixCurrency", "dealCurrency", "fxSnapshot")}))
+    doa = {p["version"]: p for p in line(BH, "DOA_MATRIX")}.get(1, {})
+    levels = (doa.get("payload") or {}).get("levels") or []
+    grade, amount = d.get("finalGrade"), d.get("routedExposure")
+    base = "BOARD_COMMITTEE"
+    for lv in levels:
+        if lv.get("sectors") or lv.get("segments") or lv.get("min_amount_band") or lv.get("max_amount_band"):
+            continue   # a scoped level (none is seeded); the ladder below is the unscoped one
+        if amount is not None and grade in GRADES and amount <= lv["max_amount"] \
+                and GRADES.index(grade) <= GRADES.index(lv["min_grade"]):
+            base = lv["authority"]
+            break
+    escalated = bool(d.get("deviations")) or d.get("belowHurdle") or d.get("ratingEscalated") \
+        or ((basis.get("exposureNorms") or {}).get("escalation") or {}).get("lifted") is True
+    got = d.get("requiredAuthority")
+    check(f"7. the required authority is the seeded ladder's for {amount} BHD at grade {grade} ({base}), or above it "
+          "only with a stated escalation",
+          got == base if not escalated else (got in AUTHORITIES and AUTHORITIES.index(got) > AUTHORITIES.index(base)),
+          {"requiredAuthority": got, "ladder": base, "escalated": escalated, "ruleApplied": d.get("ruleApplied")})
+    check("7. the decision mode follows the authority (COMMITTEE for a committee-class tier, else SINGLE_SIGNATORY)",
+          d.get("decisionMode") == ("COMMITTEE" if got in COMMITTEE_CLASS else "SINGLE_SIGNATORY"),
+          (got, d.get("decisionMode")))
+
+
 def murabaha_probe():
     st, roles = call("GET", "/config/api/masters/ACTOR_ROLE", who="config.admin")
     holders = [x.get("recordKey") for x in (roles or []) if isinstance(x, dict)
@@ -710,6 +918,8 @@ def murabaha_probe():
           (st, F.msg(d)[:400] if st != 200 else sb))
     if st != 200:
         print(f"   FINDING: the uat stage does not route a BHD Murabaha: {st} {F.msg(d)[:400]}")
+    else:
+        routing_on_ladder(d)
     check("7. the probe's rating, pricing and capital are byte-identical from before the convene to after the route",
           F.figures(ref) == figs)
 
