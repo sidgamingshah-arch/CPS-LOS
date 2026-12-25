@@ -33,6 +33,9 @@ Wire modes (the stub's down / slow / reject / invalid apply first, as on the can
     unit_scaled   body.unit "100000"
     bad_date      res.asOn as yyyy-MM-dd (not the declared dd-MM-yyyy)
     no_ref        res.ref absent
+    no_record_no_ref  a NO_RECORD answer with no res.ref
+    absent_code   the closed-table code at UNKNOWN_CODE_AT left out
+    sparse        optional numbers / flags left out (SPARSE_DROP); the twin serves expected_sparse
     eicar         FOUND, with the EICAR anti-virus test string in a text field
 
 `expected_canonical(shape)` is the canonical `data` a mapping must produce for the fixture, HAND-WRITTEN here (never
@@ -160,6 +163,14 @@ EXPECTED = {
 # where each mode plants its value: (path to the containing object, key)
 UNKNOWN_CODE_AT = {"registry_v1": (("co",), "st"), "commercial_bureau_v1": (("acc", 1), "ac"),
                    "crilc_v1": (("exp", 0), "sma"), "gst_returns_v1": (("rtn", 0), "typ")}
+# `sparse`: optional numbers and flags LEFT OUT of the wire fixture (path to the containing object, key). Required codes
+# stay (round 2). What each must translate to is EXPECTED_SPARSE, hand-written below: the key ABSENT, never 0 / false.
+SPARSE_DROP = {
+    "registry_v1": [(("chg", 0), "amt")],
+    "commercial_bureau_v1": [(("acc", 0), "ovd"), (("acc", 0), "dpd"), ((), "wd"), ((), "sf"), ((), "enq12")],
+    "crilc_v1": [((), "wd"), ((), "nc"), (("exp", 1), "nfb")],
+    "gst_returns_v1": [(("rtn", 0), "tax")],
+}
 EICAR_AT = {"registry_v1": (("co",), "addr"), "commercial_bureau_v1": (("scr",), "mdl"),
             "crilc_v1": (("exp", 1), "lnd"), "gst_returns_v1": ((), "nm")}
 
@@ -168,6 +179,25 @@ def expected_canonical(shape, subject=None):
     """The canonical `data` the shape's mapping must produce for its fixture (hand-written above; the subject does not
     change it — one fixture serves every counterparty, so a mapped provider and its twin can be compared)."""
     return copy.deepcopy(EXPECTED[shape])
+
+
+# HAND-WRITTEN: the canonical keys the sparse fixture no longer states (each ABSENT from the landed data, never 0 /
+# false). Every other value is EXPECTED's.
+EXPECTED_SPARSE_ABSENT = {
+    "registry_v1": [(("charges", 0), "amount")],
+    "commercial_bureau_v1": [(("facilities", 0), "overdue"), (("facilities", 0), "dpd"), ((), "wilfulDefaulter"),
+                             ((), "suitFiled"), ((), "enquiriesLast12m")],
+    "crilc_v1": [((), "wilfulDefaulter"), ((), "nonCooperative"), (("exposures", 1), "nonFundBased")],
+    "gst_returns_v1": [(("returns", 0), "taxPaid")],
+}
+
+
+def expected_sparse(shape):
+    """EXPECTED with the hand-listed keys of EXPECTED_SPARSE_ABSENT removed."""
+    e = copy.deepcopy(EXPECTED[shape])
+    for path, key in EXPECTED_SPARSE_ABSENT[shape]:
+        del _at(e, path)[key]
+    return e
 
 
 def fixture_values(shape):
@@ -207,6 +237,9 @@ def _wire(shape):
         out_hdr = {"ver": "1", "msgId": msg_id, "ts": "2026-11-30T10:15:00Z"}
         if mode == "no_record":
             return 200, {"hdr": out_hdr, "res": dict(res, cd="04")}
+        if mode == "no_record_no_ref":
+            # a no-hit with no reference: res.ref is required on NO_RECORD too (Decision 10)
+            return 200, {"hdr": out_hdr, "res": {"cd": "04", "asOn": AS_ON}}
         if mode == "notfound":
             return 404, {"hdr": out_hdr, "res": dict(res, cd="04"), "message": "no record for the subject"}
         if mode == "wire_error":
@@ -214,6 +247,13 @@ def _wire(shape):
         elif mode == "unknown_code":
             path, key = UNKNOWN_CODE_AT[shape]
             _at(body, path)[key] = TOKEN
+        elif mode == "absent_code":
+            # the closed-table code the shape reads is LEFT OUT: an absent code is unusable, never a silent absence
+            path, key = UNKNOWN_CODE_AT[shape]
+            del _at(body, path)[key]
+        elif mode == "sparse":
+            for path, key in SPARSE_DROP[shape]:
+                del _at(body, path)[key]
         elif mode == "wire_v2":
             out_hdr["ver"] = PLANTED_VER
         elif mode == "wrong_request":
@@ -238,7 +278,7 @@ def _twin(shape):
                "requestId": req.get("requestId"), "providerReference": _reference(shape, version, reference),
                "asOf": AS_OF, "status": "NO_RECORD" if mode == "no_record" else "FOUND"}
         if mode != "no_record":
-            out["data"] = expected_canonical(shape)
+            out["data"] = expected_sparse(shape) if mode == "sparse" else expected_canonical(shape)
         return 200, out
     return answer
 
