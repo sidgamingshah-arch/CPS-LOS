@@ -91,6 +91,12 @@ public class ExternalDataController {
         return views.domains();
     }
 
+    /** U3 lane e: the closed catalogue of provider wire mappings (read-only; a provider record selects one by code). */
+    @GetMapping("/wire-mappings")
+    public List<Map<String, Object>> wireMappings() {
+        return com.helix.common.ingest.wire.ExternalDataWires.describe();
+    }
+
     @GetMapping("/providers")
     public List<Map<String, Object>> providers() {
         return views.providers();

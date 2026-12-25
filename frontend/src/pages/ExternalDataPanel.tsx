@@ -151,6 +151,7 @@ export default function ExternalDataPanel({ cpId, cpRef }: { cpId: number; cpRef
                 ["As of (provider)", d.record.asOf ? fmt.date(d.record.asOf) : "Not stated"],
                 ["Result", <StatusChip key="r" status={d.record.resultStatus} />],
                 ["Evidence", <span key="e" className="mono small">sha256 {d.record.evidenceSha256} · stored document #{d.record.evidenceStoredDocumentId} ({d.record.evidenceService})</span>],
+                ...(d.record.wireMapping ? [["Wire mapping", <span key="w" className="mono small">{d.record.wireMapping}</span>] as [string, any]] : []),
                 ["Ingestion key", <span key="k" className="mono small">{d.record.idempotencyKey}</span>],
               ]} />
               <Badge kind="info">EXTERNAL SOURCE · ADVISORY</Badge>

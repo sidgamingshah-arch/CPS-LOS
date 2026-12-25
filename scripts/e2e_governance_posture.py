@@ -837,7 +837,10 @@ try:
                   and "no identity provider" in str(idp.get("reason")), str(idp))
             check("(a) ...so it is not enforced, and no enforcement probe was even run (probe NOT_RUN, stub untouched)",
                   idp.get("enforced") is False and (idp.get("probe") or {}).get("outcome") == "NOT_RUN"
-                  and _Stub.HITS == [], f"{idp.get('probe')} hits={_Stub.HITS}")
+                  # Only the probe's own path counts: the gateway's revocation-list refresh polls the same stub on
+                  # its own timer (/api/auth/revocations), and has nothing to do with the enforcement probe.
+                  and not any(p.startswith("/api/security/whoami") for p, _ in _Stub.HITS),
+                  f"{idp.get('probe')} hits={_Stub.HITS}")
             check("(a) the DEMO ENVIRONMENT banner rule keeps the banner (the old rule hid it on securityMode oidc)",
                   banner_hidden(m) is False, str(m))
         # (b) an identity provider named (a JWKS the resource servers would fetch keys from), probe uncached.
