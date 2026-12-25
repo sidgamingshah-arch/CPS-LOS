@@ -856,9 +856,12 @@ public class EsignService {
                     new KeyedLock.Key(GENERATED_LOCK, r.getGeneratedDocumentId())));
             EsignRequest live = requests.findById(r.getId()).orElseThrow();
             if (CANCELLED.equals(live.getStatus()) && live.getEnvelopeRef() != null && !providerTold(live)) {
-                // the provider was not told yet: a person tells it again; the local cancel is never rewritten
-                audit.human(who, "ESIGN_CANCEL_RETRIED", SUBJECT, ref, "Told the provider again of the cancel of e-sign "
-                        + "request " + ref, detail(live));
+                // the provider was not told yet: a person asks to tell it again; the local cancel is never rewritten,
+                // and the CANCEL step that follows states what the provider answered
+                Map<String, Object> d = detail(live);
+                d.put("retryReason", cut(why, 1000));
+                audit.human(who, "ESIGN_CANCEL_RETRIED", SUBJECT, ref, "Asked to tell the provider again of the cancel "
+                        + "of e-sign request " + ref, d);
                 return view(live);
             }
             if (!OPEN.contains(live.getStatus())) {

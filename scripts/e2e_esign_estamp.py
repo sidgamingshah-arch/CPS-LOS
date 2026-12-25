@@ -705,13 +705,15 @@ def run():
     check("[6] artefact_sha_differs: the step is recorded, nothing lands (no EsignSigned stored)",
           st == 200 and r.get("status") == "ACCEPTED" and "ARTEFACT_HASH_MISMATCH" in outcomes(r)
           and r.get("signedDocumentId") is None and dms_count("EsignSigned") == sg0, f"{st} {outcomes(r)}")
-    for mode, label in (("artefact_over_cap", "an artefact over maxArtefactBytes"),
-                        ("artefact_not_pdf", "an artefact that is not a PDF")):
+    for mode, label, note in (("artefact_over_cap", "an artefact over maxArtefactBytes", "longer than"),
+                              ("artefact_not_pdf", "an artefact that is not a PDF", "not a PDF")):
         sg0 = dms_count("EsignSigned")
         _, ref_, st, r = completes(mode, None, f"6 {mode}")
-        check(f"[6] {label}: ARTEFACT_UNUSABLE, still ACCEPTED, no EsignSigned stored",
-              st == 200 and r.get("status") == "ACCEPTED" and "ARTEFACT_UNUSABLE" in outcomes(r)
-              and r.get("signedDocumentId") is None and dms_count("EsignSigned") == sg0, f"{st} {outcomes(r)}")
+        art = ([x for x in (r or {}).get("steps") or [] if x.get("kind") == "ARTEFACT"] or [{}])[-1]
+        check(f"[6] {label}: ARTEFACT_UNUSABLE ('{note}'), still ACCEPTED, no EsignSigned stored",
+              st == 200 and r.get("status") == "ACCEPTED" and art.get("outcome") == "ARTEFACT_UNUSABLE"
+              and note in str(art.get("note")) and r.get("signedDocumentId") is None
+              and dms_count("EsignSigned") == sg0, f"{st} {outcomes(r)} {art.get('note')}")
     # the egress check runs again between the status GET and the artefact GET
     must(*master("LLM_EGRESS_ALLOWLIST", "localhost", {"host": "localhost", "channels": ["BROKER", "ESIGN"],
                                                        "purpose": "e2e: localhost approved for ESIGN for one refresh"}),
@@ -894,10 +896,16 @@ def run():
               actor=MAKER)
     check("[13 cancel] once the provider was told, another cancel is 409 ESIGN_NOT_CANCELLABLE, the provider not called",
           st == 409 and "ESIGN_NOT_CANCELLABLE" in msg(b) and STUB.counts().get("cancel", 0) == n0, f"{st} {msg(b)[:200]}")
-    check("[13 cancel] each retry is audited ESIGN_CANCEL_RETRIED (HUMAN), the cancel itself once",
-          len(audit_events(refR, "ESIGN_CANCEL_RETRIED")) == 3 and len(audit_events(refR, "ESIGN_CANCELLED")) == 1
-          and all(e.get("actorType") == "HUMAN" for e in audit_events(refR, "ESIGN_CANCEL_RETRIED")),
-          str([e.get("eventType") for e in audit_events(refR)]))
+    retried = audit_events(refR, "ESIGN_CANCEL_RETRIED")
+    rdump = [json.dumps(e.get("detail")) for e in retried]
+    check("[13 cancel] each retry is audited ESIGN_CANCEL_RETRIED (HUMAN), the cancel itself once; each retry keeps "
+          "the reason it was sent with, and none claims the provider was told",
+          len(retried) == 3 and len(audit_events(refR, "ESIGN_CANCELLED")) == 1
+          and all(e.get("actorType") == "HUMAN" for e in retried)
+          and all(any(("e2e: cancel told under " + m) in d for d in rdump)
+                  for m in ("cancel_error", "cancel_replay", "accept"))
+          and not any("Told the provider again" in str(e.get("summary")) for e in retried),
+          str([[e.get("summary"), e.get("detail")] for e in retried])[:400])
     st, b = g("POST", "/decision/api/sweeps/esign-refresh-sweep/run-now", actor=SVC_DOTTED)
     check("[13] run-now by a principal DECLARED SERVICE under a dotted name is 403 naming a SERVICE principal",
           st == 403 and "a SERVICE principal" in msg(b), f"{st} {msg(b)[:200]}")
