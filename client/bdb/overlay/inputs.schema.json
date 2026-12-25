@@ -1,0 +1,75 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "client/bdb/overlay/inputs.schema.json",
+  "title": "BDB overlay inputs",
+  "description": "Every $input key client/bdb/overlay/manifest.json reads. The inputs file itself is the bank's, held outside git and passed with --inputs; apply_overlay.py never reads this schema (e2e_bdb_overlay checks that it matches the manifest). It holds no secret, no credential and no person's name. A production inputs file must still carry broker.* and data.* (placeholders are enough): apply_overlay.py resolves every $input of every step before it filters by stage, so --stage production without them exits 2. They are never applied at production (every step reading them is uat only), until base resolves $input by stage.",
+  "type": "object",
+  "required": [
+    "fx",
+    "broker",
+    "data"
+  ],
+  "properties": {
+    "fx": {
+      "type": "object",
+      "required": [
+        "bhd"
+      ],
+      "properties": {
+        "bhd": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "description": "BHD stated in the FX base (INR on a shipped store), from the treasury function."
+        }
+      },
+      "additionalProperties": false
+    },
+    "broker": {
+      "type": "object",
+      "required": [
+        "baseUrl",
+        "host",
+        "buyerId"
+      ],
+      "additionalProperties": false,
+      "description": "Tier 3, uat only (step 6): the commodity broker the Murabaha adapter calls. A production inputs file must still carry broker.* and data.* (placeholders are enough): apply_overlay.py resolves every $input of every step before it filters by stage, so --stage production without them exits 2. They are never applied at production (every step reading them is uat only), until base resolves $input by stage.",
+      "properties": {
+        "baseUrl": {
+          "type": "string",
+          "format": "uri",
+          "description": "The broker's base URL: https, or plain http only on a loopback host; no credential, query or fragment."
+        },
+        "host": {
+          "type": "string",
+          "description": "The exact, lower-case host of broker.baseUrl: the COMMODITY_BROKER host and its BROKER egress record. Must differ from data.host: an LLM_EGRESS_ALLOWLIST record is keyed by its host, and two steps writing the same host supersede each other and never converge (handoff decision 11 / Q5)."
+        },
+        "buyerId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The bank's buyer id at the broker, sent unchanged with every order."
+        }
+      }
+    },
+    "data": {
+      "type": "object",
+      "required": [
+        "baseUrl",
+        "host"
+      ],
+      "additionalProperties": false,
+      "description": "Tier 3, uat only (step 7): the provider endpoint of the three Bahrain data domains. A production inputs file must still carry broker.* and data.* (placeholders are enough): apply_overlay.py resolves every $input of every step before it filters by stage, so --stage production without them exits 2. They are never applied at production (every step reading them is uat only), until base resolves $input by stage.",
+      "properties": {
+        "baseUrl": {
+          "type": "string",
+          "format": "uri",
+          "description": "The provider's base URL (http or https; no credential, query or fragment). Each domain's path is appended."
+        },
+        "host": {
+          "type": "string",
+          "description": "The exact, lower-case host of data.baseUrl: each EXTERNAL_DATA_PROVIDER host and the DATA egress record. Must differ from broker.host: an LLM_EGRESS_ALLOWLIST record is keyed by its host, and two steps writing the same host supersede each other and never converge (handoff decision 11 / Q5)."
+        }
+      }
+    }
+  },
+  "additionalProperties": false
+}

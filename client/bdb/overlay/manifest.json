@@ -1,0 +1,876 @@
+{
+  "contract": "helix.overlay/1",
+  "name": "bdb",
+  "description": "The BDB overlay (client/bdb/BRANCH-PLAN.md §5.2): the uat activation of the illustrative BH-CBB pack as shipped on base. BHD on the FX table; the 11 BH-CBB lines kept as shipped, dual-signed; the 4 Islamic lines patched from the copied base content into v2 and dual-signed; the Islamic facility types; the re-review rule; Arabic customer documents; the commodity broker and the three Bahrain data providers on the contract stubs (uat only); then BH-CBB opened at onboarding. Production carries only the FX rate and the facility types until the bank supplies its own packs (steps 3P, 8, 12P and 13 wait for them). Each person runs their own role under their own identity.",
+  "illustrative": true,
+  "steps": [
+    {
+      "id": "fx-bhd",
+      "kind": "fx",
+      "currency": "BHD",
+      "rate": {
+        "$input": "fx.bhd"
+      },
+      "reason": "BDB: BHD on the governed FX table, so the BH-CBB packs denominated in BHD can be quoted (the rate is the bank treasury's, from the inputs file)"
+    },
+    {
+      "id": "sign-ecra-policy",
+      "kind": "signoff",
+      "control": "policy",
+      "pack": {
+        "code": "cbb_ecra_illustrative",
+        "version": 1
+      },
+      "stages": [
+        "uat"
+      ]
+    },
+    {
+      "id": "sign-ecra-model-risk",
+      "kind": "signoff",
+      "control": "model-risk",
+      "pack": {
+        "code": "cbb_ecra_illustrative",
+        "version": 1
+      },
+      "stages": [
+        "uat"
+      ]
+    },
+    {
+      "id": "sign-rating-pd-policy",
+      "kind": "signoff",
+      "control": "policy",
+      "pack": {
+        "code": "cbb_rating_pd_illustrative",
+        "version": 1
+      },
+      "stages": [
+        "uat"
+      ]
+    },
+    {
+      "id": "ack-rating-pd",
+      "kind": "preview-ack",
+      "preview": "calibration",
+      "pack": {
+        "code": "cbb_rating_pd_illustrative",
+        "version": 1
+      },
+      "stages": [
+        "uat"
+      ]
+    },
+    {
+      "id": "sign-rating-pd-model-risk",
+      "kind": "signoff",
+      "control": "model-risk",
+      "pack": {
+        "code": "cbb_rating_pd_illustrative",
+        "version": 1
+      },
+      "stages": [
+        "uat"
+      ]
+    },
+    {
+      "id": "sign-scorecard-policy",
+      "kind": "signoff",
+      "control": "policy",
+      "pack": {
+        "code": "cbb_scorecard_illustrative",
+        "version": 1
+      },
+      "stages": [
+        "uat"
+      ]
+    },
+    {
+      "id": "sign-scorecard-model-risk",
+      "kind": "signoff",
+      "control": "model-risk",
+      "pack": {
+        "code": "cbb_scorecard_illustrative",
+        "version": 1
+      },
+      "stages": [
+        "uat"
+      ]
+    },
+    {
+      "id": "sign-lgd-policy",
+      "kind": "signoff",
+      "control": "policy",
+      "pack": {
+        "code": "cbb_lgd_illustrative",
+        "version": 1
+      },
+      "stages": [
+        "uat"
+      ]
+    },
+    {
+      "id": "sign-lgd-model-risk",
+      "kind": "signoff",
+      "control": "model-risk",
+      "pack": {
+        "code": "cbb_lgd_illustrative",
+        "version": 1
+      },
+      "stages": [
+        "uat"
+      ]
+    },
+    {
+      "id": "sign-provisioning-policy",
+      "kind": "signoff",
+      "control": "policy",
+      "pack": {
+        "code": "cbb_ifrs_9_sicr_illustrative",
+        "version": 1
+      },
+      "stages": [
+        "uat"
+      ]
+    },
+    {
+      "id": "sign-provisioning-model-risk",
+      "kind": "signoff",
+      "control": "model-risk",
+      "pack": {
+        "code": "cbb_ifrs_9_sicr_illustrative",
+        "version": 1
+      },
+      "stages": [
+        "uat"
+      ]
+    },
+    {
+      "id": "sign-npa-staging-policy",
+      "kind": "signoff",
+      "control": "policy",
+      "pack": {
+        "code": "cbb_npa_staging_illustrative",
+        "version": 1
+      },
+      "stages": [
+        "uat"
+      ]
+    },
+    {
+      "id": "ack-npa-staging",
+      "kind": "preview-ack",
+      "preview": "staging",
+      "pack": {
+        "code": "cbb_npa_staging_illustrative",
+        "version": 1
+      },
+      "stages": [
+        "uat"
+      ]
+    },
+    {
+      "id": "sign-npa-staging-model-risk",
+      "kind": "signoff",
+      "control": "model-risk",
+      "pack": {
+        "code": "cbb_npa_staging_illustrative",
+        "version": 1
+      },
+      "stages": [
+        "uat"
+      ]
+    },
+    {
+      "id": "sign-doa-policy",
+      "kind": "signoff",
+      "control": "policy",
+      "pack": {
+        "code": "cbb_doa_matrix_illustrative",
+        "version": 1
+      },
+      "stages": [
+        "uat"
+      ],
+      "after": [
+        "fx-bhd"
+      ]
+    },
+    {
+      "id": "sign-doa-model-risk",
+      "kind": "signoff",
+      "control": "model-risk",
+      "pack": {
+        "code": "cbb_doa_matrix_illustrative",
+        "version": 1
+      },
+      "stages": [
+        "uat"
+      ],
+      "after": [
+        "fx-bhd"
+      ]
+    },
+    {
+      "id": "sign-group-grade-policy",
+      "kind": "signoff",
+      "control": "policy",
+      "pack": {
+        "code": "cbb_group_grade_illustrative",
+        "version": 1
+      },
+      "stages": [
+        "uat"
+      ]
+    },
+    {
+      "id": "sign-group-grade-model-risk",
+      "kind": "signoff",
+      "control": "model-risk",
+      "pack": {
+        "code": "cbb_group_grade_illustrative",
+        "version": 1
+      },
+      "stages": [
+        "uat"
+      ]
+    },
+    {
+      "id": "sign-cdd-policy",
+      "kind": "signoff",
+      "control": "policy",
+      "pack": {
+        "code": "cbb_aml_tiers_illustrative",
+        "version": 1
+      },
+      "stages": [
+        "uat"
+      ]
+    },
+    {
+      "id": "sign-cdd-model-risk",
+      "kind": "signoff",
+      "control": "model-risk",
+      "pack": {
+        "code": "cbb_aml_tiers_illustrative",
+        "version": 1
+      },
+      "stages": [
+        "uat"
+      ]
+    },
+    {
+      "id": "sign-concentration-policy",
+      "kind": "signoff",
+      "control": "policy",
+      "pack": {
+        "code": "cbb_concentration_limits_illustrative",
+        "version": 1
+      },
+      "stages": [
+        "uat"
+      ]
+    },
+    {
+      "id": "sign-concentration-model-risk",
+      "kind": "signoff",
+      "control": "model-risk",
+      "pack": {
+        "code": "cbb_concentration_limits_illustrative",
+        "version": 1
+      },
+      "stages": [
+        "uat"
+      ]
+    },
+    {
+      "id": "sign-assessment-policy",
+      "kind": "signoff",
+      "control": "policy",
+      "pack": {
+        "code": "cbb_assessment_methods_illustrative",
+        "version": 1
+      },
+      "stages": [
+        "uat"
+      ]
+    },
+    {
+      "id": "sign-assessment-model-risk",
+      "kind": "signoff",
+      "control": "model-risk",
+      "pack": {
+        "code": "cbb_assessment_methods_illustrative",
+        "version": 1
+      },
+      "stages": [
+        "uat"
+      ]
+    },
+    {
+      "id": "patch-workflow-sharia",
+      "kind": "pack-patch",
+      "jurisdiction": "BH-CBB",
+      "type": "WORKFLOW_DEFINITION",
+      "base": {
+        "code": "workflow_mid_corp_cbb_illustrative",
+        "version": 1
+      },
+      "ops": [
+        {
+          "op": "insert-stage",
+          "after": "CREDIT_PROPOSAL",
+          "stage": {
+            "$file": "content/islamic-finance.json",
+            "pointer": "/packs/0/stage"
+          }
+        }
+      ],
+      "rationale": "BDB uat: the SHARIA_REVIEW stage after CREDIT_PROPOSAL, from the base Islamic-finance content (copied)",
+      "stages": [
+        "uat"
+      ]
+    },
+    {
+      "id": "sign-workflow-policy",
+      "kind": "signoff",
+      "control": "policy",
+      "step": "patch-workflow-sharia",
+      "stages": [
+        "uat"
+      ]
+    },
+    {
+      "id": "sign-workflow-model-risk",
+      "kind": "signoff",
+      "control": "model-risk",
+      "step": "patch-workflow-sharia",
+      "stages": [
+        "uat"
+      ]
+    },
+    {
+      "id": "patch-pricing-islamic",
+      "kind": "pack-patch",
+      "jurisdiction": "BH-CBB",
+      "type": "PRICING",
+      "base": {
+        "code": "cbb_pricing_illustrative",
+        "version": 1
+      },
+      "ops": [
+        {
+          "op": "add-block",
+          "key": "islamic",
+          "value": {
+            "$file": "content/islamic-finance.json",
+            "pointer": "/packs/1/value"
+          }
+        }
+      ],
+      "rationale": "BDB uat: the profit-rate `islamic` block, from the base Islamic-finance content (copied)",
+      "stages": [
+        "uat"
+      ]
+    },
+    {
+      "id": "sign-pricing-policy",
+      "kind": "signoff",
+      "control": "policy",
+      "step": "patch-pricing-islamic",
+      "stages": [
+        "uat"
+      ]
+    },
+    {
+      "id": "sign-pricing-model-risk",
+      "kind": "signoff",
+      "control": "model-risk",
+      "step": "patch-pricing-islamic",
+      "stages": [
+        "uat"
+      ]
+    },
+    {
+      "id": "patch-capital-islamic",
+      "kind": "pack-patch",
+      "jurisdiction": "BH-CBB",
+      "type": "CAPITAL_SA",
+      "base": {
+        "code": "cbb_sa_basel3_illustrative",
+        "version": 1
+      },
+      "ops": [
+        {
+          "op": "add-block",
+          "key": "islamic",
+          "value": {
+            "$file": "content/islamic-finance.json",
+            "pointer": "/packs/2/value"
+          }
+        }
+      ],
+      "rationale": "BDB uat: the illustrative Islamic capital treatment (its risk weights are OPEN-QUESTIONS 3)",
+      "stages": [
+        "uat"
+      ]
+    },
+    {
+      "id": "sign-capital-policy",
+      "kind": "signoff",
+      "control": "policy",
+      "step": "patch-capital-islamic",
+      "stages": [
+        "uat"
+      ]
+    },
+    {
+      "id": "sign-capital-model-risk",
+      "kind": "signoff",
+      "control": "model-risk",
+      "step": "patch-capital-islamic",
+      "stages": [
+        "uat"
+      ]
+    },
+    {
+      "id": "patch-exposure-release",
+      "kind": "pack-patch",
+      "jurisdiction": "BH-CBB",
+      "type": "EXPOSURE_LIMITS",
+      "base": {
+        "code": "cbb_large_exposure_illustrative",
+        "version": 1
+      },
+      "ops": [
+        {
+          "op": "set-key",
+          "path": "/release_required_for_utilisation",
+          "value": {
+            "$file": "content/islamic-finance.json",
+            "pointer": "/recommendations/0/value"
+          }
+        }
+      ],
+      "rationale": "BDB uat: limits usable only after the CAD limit release (OPEN-QUESTIONS 5)",
+      "stages": [
+        "uat"
+      ]
+    },
+    {
+      "id": "sign-exposure-policy",
+      "kind": "signoff",
+      "control": "policy",
+      "step": "patch-exposure-release",
+      "stages": [
+        "uat"
+      ]
+    },
+    {
+      "id": "sign-exposure-model-risk",
+      "kind": "signoff",
+      "control": "model-risk",
+      "step": "patch-exposure-release",
+      "stages": [
+        "uat"
+      ]
+    },
+    {
+      "id": "facility-types-islamic",
+      "kind": "master-patch",
+      "type": "CODE_VALUE",
+      "recordKey": "FACILITY_TYPE",
+      "ops": [
+        {
+          "op": "list-add",
+          "path": "/values",
+          "match": "code",
+          "value": {
+            "$file": "content/islamic-finance.json",
+            "pointer": "/masters/0/payload/values/11"
+          }
+        },
+        {
+          "op": "list-add",
+          "path": "/values",
+          "match": "code",
+          "value": {
+            "$file": "content/islamic-finance.json",
+            "pointer": "/masters/0/payload/values/12"
+          }
+        },
+        {
+          "op": "list-add",
+          "path": "/values",
+          "match": "code",
+          "value": {
+            "$file": "content/islamic-finance.json",
+            "pointer": "/masters/0/payload/values/13"
+          }
+        }
+      ],
+      "comment": "BDB: MURABAHA, IJARA and MUSHARAKA, each scoped to BH-CBB, added to the live list"
+    },
+    {
+      "id": "sharia-review-policy",
+      "kind": "master",
+      "type": "SHARIA_REVIEW_POLICY",
+      "recordKey": "BH-CBB",
+      "payload": {
+        "$file": "content/islamic-finance.json",
+        "pointer": "/masters/1/payload"
+      },
+      "stages": [
+        "uat"
+      ],
+      "comment": "BDB uat: the illustrative re-review rule, equal to the built-in default (OPEN-QUESTIONS 4)"
+    },
+    {
+      "id": "doc-language-ar",
+      "kind": "master-patch",
+      "type": "DOCUMENT_LANGUAGE",
+      "recordKey": "ar",
+      "ops": [
+        {
+          "op": "merge",
+          "path": "",
+          "value": {
+            "active": true
+          }
+        }
+      ],
+      "stages": [
+        "uat"
+      ],
+      "comment": "BDB uat: Arabic customer documents on, over the seeded illustrative labels"
+    },
+    {
+      "id": "approve-content",
+      "kind": "master-approve",
+      "steps": [
+        "facility-types-islamic",
+        "sharia-review-policy",
+        "doc-language-ar"
+      ]
+    },
+    {
+      "id": "broker-uat",
+      "kind": "master",
+      "type": "COMMODITY_BROKER",
+      "recordKey": "BDB_UAT_BROKER",
+      "payload": {
+        "name": "UAT commodity broker (contract stub, not a licensed broker)",
+        "approved": true,
+        "baseUrl": {
+          "$input": "broker.baseUrl"
+        },
+        "host": {
+          "$input": "broker.host"
+        },
+        "buyerId": {
+          "$input": "broker.buyerId"
+        },
+        "jurisdictions": [
+          "BH-CBB"
+        ],
+        "commodities": [
+          "COPPER",
+          "ALUMINIUM"
+        ],
+        "currencies": [
+          "BHD"
+        ],
+        "contract": "helix.commodity-broker/1",
+        "licence": "UAT only: contract stub, no licence",
+        "illustrative": true
+      },
+      "stages": [
+        "uat"
+      ],
+      "comment": "BDB uat: the commodity broker of the Murabaha adapter, on the contract stub"
+    },
+    {
+      "id": "broker-egress-uat",
+      "kind": "master",
+      "type": "LLM_EGRESS_ALLOWLIST",
+      "recordKey": {
+        "$input": "broker.host"
+      },
+      "payload": {
+        "host": {
+          "$input": "broker.host"
+        },
+        "channels": [
+          "BROKER"
+        ],
+        "purpose": "BDB uat: the commodity broker contract stub (step 6)"
+      },
+      "stages": [
+        "uat"
+      ],
+      "comment": "BDB uat: the broker's exact host on the BROKER egress channel"
+    },
+    {
+      "id": "data-bh-cr-registry-uat",
+      "kind": "master",
+      "type": "EXTERNAL_DATA_PROVIDER",
+      "recordKey": "BDB_UAT_BH_CR_REGISTRY",
+      "payload": {
+        "providerName": "UAT BH_CR_REGISTRY (contract stub, not a licensed provider)",
+        "domain": "BH_CR_REGISTRY",
+        "baseUrl": {
+          "$input": "data.baseUrl"
+        },
+        "host": {
+          "$input": "data.host"
+        },
+        "path": "/v1/bh_cr_registry",
+        "licenceReference": "UAT only: contract stub, no licence",
+        "coverage": "UAT only: the contract stub's sample answers, no live data",
+        "quota": {
+          "calls": 100,
+          "period": "MONTH"
+        },
+        "unitCost": 0.0,
+        "currency": "BHD",
+        "refreshDays": 90,
+        "approved": true,
+        "timeoutMs": 5000,
+        "contractVersion": "1",
+        "illustrative": true
+      },
+      "stages": [
+        "uat"
+      ],
+      "comment": "BDB uat: the BH_CR_REGISTRY provider, on the contract stub"
+    },
+    {
+      "id": "data-bh-credit-bureau-uat",
+      "kind": "master",
+      "type": "EXTERNAL_DATA_PROVIDER",
+      "recordKey": "BDB_UAT_BH_CREDIT_BUREAU",
+      "payload": {
+        "providerName": "UAT BH_CREDIT_BUREAU (contract stub, not a licensed provider)",
+        "domain": "BH_CREDIT_BUREAU",
+        "baseUrl": {
+          "$input": "data.baseUrl"
+        },
+        "host": {
+          "$input": "data.host"
+        },
+        "path": "/v1/bh_credit_bureau",
+        "licenceReference": "UAT only: contract stub, no licence",
+        "coverage": "UAT only: the contract stub's sample answers, no live data",
+        "quota": {
+          "calls": 100,
+          "period": "MONTH"
+        },
+        "unitCost": 0.0,
+        "currency": "BHD",
+        "refreshDays": 30,
+        "approved": true,
+        "timeoutMs": 5000,
+        "contractVersion": "1",
+        "illustrative": true
+      },
+      "stages": [
+        "uat"
+      ],
+      "comment": "BDB uat: the BH_CREDIT_BUREAU provider, on the contract stub"
+    },
+    {
+      "id": "data-bh-ekyc-uat",
+      "kind": "master",
+      "type": "EXTERNAL_DATA_PROVIDER",
+      "recordKey": "BDB_UAT_BH_EKYC",
+      "payload": {
+        "providerName": "UAT BH_EKYC (contract stub, not a licensed provider)",
+        "domain": "BH_EKYC",
+        "baseUrl": {
+          "$input": "data.baseUrl"
+        },
+        "host": {
+          "$input": "data.host"
+        },
+        "path": "/v1/bh_ekyc",
+        "licenceReference": "UAT only: contract stub, no licence",
+        "coverage": "UAT only: the contract stub's sample answers, no live data",
+        "quota": {
+          "calls": 100,
+          "period": "MONTH"
+        },
+        "unitCost": 0.0,
+        "currency": "BHD",
+        "refreshDays": 30,
+        "approved": true,
+        "timeoutMs": 5000,
+        "contractVersion": "1",
+        "illustrative": true
+      },
+      "stages": [
+        "uat"
+      ],
+      "comment": "BDB uat: the BH_EKYC provider, on the contract stub"
+    },
+    {
+      "id": "data-egress-uat",
+      "kind": "master",
+      "type": "LLM_EGRESS_ALLOWLIST",
+      "recordKey": {
+        "$input": "data.host"
+      },
+      "payload": {
+        "host": {
+          "$input": "data.host"
+        },
+        "channels": [
+          "DATA"
+        ],
+        "purpose": "BDB uat: the Bahrain external data contract stub (step 7)"
+      },
+      "stages": [
+        "uat"
+      ],
+      "comment": "BDB uat: the data providers' exact host on the DATA egress channel"
+    },
+    {
+      "id": "approve-uat-connectors",
+      "kind": "master-approve",
+      "steps": [
+        "broker-uat",
+        "broker-egress-uat",
+        "data-bh-cr-registry-uat",
+        "data-bh-credit-bureau-uat",
+        "data-bh-ekyc-uat",
+        "data-egress-uat"
+      ],
+      "stages": [
+        "uat"
+      ]
+    },
+    {
+      "id": "data-routing-bh-cr-registry-uat",
+      "kind": "master",
+      "type": "EXTERNAL_DATA_ROUTING",
+      "recordKey": "BH_CR_REGISTRY",
+      "payload": {
+        "order": [
+          "BDB_UAT_BH_CR_REGISTRY"
+        ],
+        "illustrative": true
+      },
+      "after": [
+        "data-bh-cr-registry-uat"
+      ],
+      "stages": [
+        "uat"
+      ],
+      "comment": "BDB uat: BH_CR_REGISTRY is fetched from the UAT provider (a routing record needs its provider active)"
+    },
+    {
+      "id": "data-routing-bh-credit-bureau-uat",
+      "kind": "master",
+      "type": "EXTERNAL_DATA_ROUTING",
+      "recordKey": "BH_CREDIT_BUREAU",
+      "payload": {
+        "order": [
+          "BDB_UAT_BH_CREDIT_BUREAU"
+        ],
+        "illustrative": true
+      },
+      "after": [
+        "data-bh-credit-bureau-uat"
+      ],
+      "stages": [
+        "uat"
+      ],
+      "comment": "BDB uat: BH_CREDIT_BUREAU is fetched from the UAT provider (a routing record needs its provider active)"
+    },
+    {
+      "id": "data-routing-bh-ekyc-uat",
+      "kind": "master",
+      "type": "EXTERNAL_DATA_ROUTING",
+      "recordKey": "BH_EKYC",
+      "payload": {
+        "order": [
+          "BDB_UAT_BH_EKYC"
+        ],
+        "illustrative": true
+      },
+      "after": [
+        "data-bh-ekyc-uat"
+      ],
+      "stages": [
+        "uat"
+      ],
+      "comment": "BDB uat: BH_EKYC is fetched from the UAT provider (a routing record needs its provider active)"
+    },
+    {
+      "id": "approve-data-routing",
+      "kind": "master-approve",
+      "steps": [
+        "data-routing-bh-cr-registry-uat",
+        "data-routing-bh-credit-bureau-uat",
+        "data-routing-bh-ekyc-uat"
+      ],
+      "stages": [
+        "uat"
+      ]
+    },
+    {
+      "id": "onboarding-bh",
+      "kind": "master",
+      "type": "JURISDICTION_AVAILABILITY",
+      "recordKey": "BH-CBB",
+      "payload": {
+        "onboarding": true
+      },
+      "after": [
+        "sign-ecra-policy",
+        "sign-ecra-model-risk",
+        "sign-rating-pd-policy",
+        "sign-rating-pd-model-risk",
+        "sign-scorecard-policy",
+        "sign-scorecard-model-risk",
+        "sign-lgd-policy",
+        "sign-lgd-model-risk",
+        "sign-provisioning-policy",
+        "sign-provisioning-model-risk",
+        "sign-npa-staging-policy",
+        "sign-npa-staging-model-risk",
+        "sign-doa-policy",
+        "sign-doa-model-risk",
+        "sign-group-grade-policy",
+        "sign-group-grade-model-risk",
+        "sign-cdd-policy",
+        "sign-cdd-model-risk",
+        "sign-concentration-policy",
+        "sign-concentration-model-risk",
+        "sign-assessment-policy",
+        "sign-assessment-model-risk",
+        "sign-workflow-policy",
+        "sign-workflow-model-risk",
+        "sign-pricing-policy",
+        "sign-pricing-model-risk",
+        "sign-capital-policy",
+        "sign-capital-model-risk",
+        "sign-exposure-policy",
+        "sign-exposure-model-risk"
+      ],
+      "stages": [
+        "uat"
+      ],
+      "comment": "BDB uat: BH-CBB offered at onboarding, only once every BH-CBB line this overlay signs is in force"
+    },
+    {
+      "id": "approve-onboarding",
+      "kind": "master-approve",
+      "steps": [
+        "onboarding-bh"
+      ],
+      "stages": [
+        "uat"
+      ]
+    }
+  ]
+}
