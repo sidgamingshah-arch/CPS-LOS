@@ -1,6 +1,6 @@
 # Build the React app, then serve the static bundle with an unprivileged nginx (review SEC-06).
 # Base images are pinned by digest; Dependabot (.github/dependabot.yml) proposes the bumps.
-FROM node:22-alpine@sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400 AS build
+FROM node:26-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33 AS build
 WORKDIR /app
 # Locked install: exactly the versions package-lock.json records, or the build fails.
 COPY package.json package-lock.json ./
