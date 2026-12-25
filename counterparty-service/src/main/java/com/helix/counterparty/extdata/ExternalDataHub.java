@@ -133,6 +133,8 @@ public class ExternalDataHub {
         this.directory = directory;
         this.egress = egress;
         this.tx = new TransactionTemplate(txm);
+        // U3e: build the closed wire-mapping catalogue at boot, so a broken shipped mapping fails the start, not a call
+        com.helix.common.ingest.wire.ExternalDataWires.describe();
     }
 
     /** What a person asks for. Every field optional. */

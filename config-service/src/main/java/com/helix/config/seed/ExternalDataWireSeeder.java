@@ -55,6 +55,12 @@ public class ExternalDataWireSeeder implements CommandLineRunner {
         try {
             boolean rollout = populatedBeforeThisBoot();
             for (String[] r : REFERENCES) {
+                if (masters.delivered(ExternalData.PROVIDER_MASTER, r[0], null)) {
+                    // a record already delivered (seeded or authored) is never re-validated: a later, stricter validator
+                    // must not log an error at every boot for a record this seeder will not touch (ChargesSeeder's pattern)
+                    log.debug("Shipped reference provider {} is already delivered — not re-validated", r[0]);
+                    continue;
+                }
                 Map<String, Object> payload = payload(r);
                 try {
                     validator.validate(ExternalData.PROVIDER_MASTER, r[0], payload);

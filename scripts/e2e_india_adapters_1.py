@@ -190,16 +190,33 @@ def first_diff(a, b, path=""):
     return "" if a == b else f"{path}: {str(a)[:120]} != {str(b)[:120]}"
 
 
+def fetched_event(stack, cp, provider):
+    """The latest EXTERNAL_DATA_FETCHED audit detail for this provider on this counterparty (None when absent)."""
+    out = None
+    for e in H.audit(stack, "counterparty", "Counterparty", cp["reference"]):
+        if e.get("eventType") != "EXTERNAL_DATA_FETCHED":
+            continue
+        det = e.get("detail")
+        if isinstance(det, str):
+            try:
+                det = json.loads(det)
+            except ValueError:
+                det = {}
+        if isinstance(det, dict) and det.get("providerCode") == provider:
+            out = det
+    return out
+
+
 def evidence_sha(stack, rec):
     st, body = raw_get(stack.url("counterparty"), f"/api/documents/{rec.get('evidenceStoredDocumentId')}")
     return (hashlib.sha256(body).hexdigest() if st == 200 else None), (body if st == 200 else b"")
 
 
-def gstn_as_stored():
+def gstn_as_stored(e=None):
     """GSTN's hand-written canonical data as origination's connector stores it: the connector adds each return's
     `late` flag (filedOn after dueOn). Written by hand from the fixture: 18 Nov vs 20 Nov on time, 29 Oct vs 20 Oct
     late, 11 Sep vs 11 Sep on time."""
-    e = WS.expected_canonical("gst_returns_v1")
+    e = WS.expected_canonical("gst_returns_v1") if e is None else e
     for r, late in zip(e["returns"], (False, True, False)):
         r["late"] = late
     return e
@@ -222,6 +239,18 @@ def run(stack, stub, cps):
     w = Wire(stack, stub)
     cfg, cp_url, orig = w.cfg, w.cp, stack.url("origination")
     cpA, cpB, cpC, cpPan, cpX = cps
+    # u3e-suite-6: land one CANONICAL record per compared domain first, so §14 compares STATED records (a change to an
+    # existing record would show), not NOT_STATED with NOT_STATED
+    print("\n-- 0. facts of record to compare later (canonical stub providers) --")
+    for who, doms in ((cpA, ("LITIGATION", "RATING", "NEWS")), (cpX, ("MCA", "CIBIL", "CRILC"))):
+        for d in doms:
+            pcode = f"WIREC_PRE_{d}"
+            w.hub.put_provider(pcode, d, f"pre{d.lower()}")
+            w.probes.add(pcode)
+            sp, bp = w.fetch(who["id"], d, pcode)
+            fx = json.loads(facts(stack, who, d))[1] or {}
+            check(f"{who['legalName'][:10]} {d}: a canonical record lands and reads STATED",
+                  sp == 200 and bp.get("outcome") == "LANDED" and fx.get("state") == "STATED", f"{sp} {msg(bp)[:200]} {msg(fx)[:200]}")
     snapshots = {c["id"]: D3.master_snapshot(stack, c["id"]) for c in cps}
     x_facts = {d: facts(stack, cpX, d) for d in ("MCA", "CIBIL", "CRILC", "LITIGATION", "RATING", "NEWS")}
     a_facts = {d: facts(stack, cpA, d) for d in ("LITIGATION", "RATING", "NEWS")}
@@ -346,6 +375,8 @@ def run(stack, stub, cps):
         check(f"{d}: the wire request is the envelope {{hdr, qry}} with qry = exactly {sends}",
               list(req.keys()) == ["hdr", "qry"] and list((req.get("hdr") or {}).keys()) == ["ver", "msgId", "ts"]
               and list((req.get("qry") or {}).keys()) == sends, msg(req)[:300])
+        check(f"{d}: each declared key carries the counterparty's own value",
+              req.get("qry") == {k: cpC[k] for k in sends if cpC.get(k)}, msg(req.get("qry"))[:300])
         other = [k for k in ("cin", "registrationNo", "pan", "gstin") if k not in sends]
         # A GSTIN embeds its holder's PAN by construction (state + PAN + entity + check), so an identifier is searched
         # for with the SENT identifiers' own values blanked out: what is looked for is a value the request carries
@@ -433,6 +464,27 @@ def run(stack, stub, cps):
             check(f"{d}: the evidence is the WIRE bytes (hdr / res / body, msgId = the request's), sha = the record's",
                   sha and sha == r1.get("evidenceSha256") == row.get("responseSha256") and "res" in ev and "hdr" in ev
                   and ev["hdr"].get("msgId") == (hit.get("body") or {}).get("hdr", {}).get("msgId"), f"{sha} {r1.get('evidenceSha256')}")
+            check(f"{d}: ...and that sha is the sha of the EXACT bytes the stub answered",
+                  sha and sha == hit.get("response_sha256"), f"{sha} {hit.get('response_sha256')}")
+            ev1 = fetched_event(stack, cpA, code)
+            ev2 = fetched_event(stack, cpB, tcode)
+            check(f"{d}: the EXTERNAL_DATA_FETCHED landing detail states wireMapping {CODES[d]}@1; the twin's has no key",
+                  ev1 is not None and ev1.get("wireMapping") == CODES[d] + "@1" and ev2 is not None and "wireMapping" not in ev2,
+                  f"{msg(ev1)[:200]} || {msg(ev2)[:200]}")
+        else:
+            # origination keeps the hand-over's provenance only in its own columns, so read the hub's hand-over itself
+            # (the person door origination calls), once per provider, after the landed checks above
+            _, h1 = H.call(w.hub.cp, "POST", "/api/external-data/retrieve",
+                           {"counterpartyRef": cpA["reference"], "domain": "GSTN", "providerCode": code}, actor="analyst.user")
+            _, h2 = H.call(w.hub.cp, "POST", "/api/external-data/retrieve",
+                           {"counterpartyRef": cpB["reference"], "domain": "GSTN", "providerCode": tcode}, actor="analyst.user")
+            p1, p2 = (h1 or {}).get("provenance") or {}, (h2 or {}).get("provenance") or {}
+            ev1 = fetched_event(stack, cpA, code)
+            ev2 = fetched_event(stack, cpB, tcode)
+            check(f"{d}: the hand-over provenance and EXTERNAL_DATA_FETCHED detail state wireMapping {CODES[d]}@1; the twin's have no key",
+                  p1.get("wireMapping") == CODES[d] + "@1" and "wireMapping" not in p2 and p2
+                  and ev1 is not None and ev1.get("wireMapping") == CODES[d] + "@1" and ev2 is not None and "wireMapping" not in ev2,
+                  f"{msg(p1)[:200]} || {msg(p2)[:150]} || {msg(ev1)[:150]} || {msg(ev2)[:150]}")
     # hand-computed spot values (the shape module's fixture, read through the canonical connector)
     _, recs = H.call(cp_url, "GET", f"{XD}/counterparties/{cpA['id']}")
     dom = {x.get("domain"): (x.get("record") or {}) for x in (recs or {}).get("domains") or []}
@@ -453,6 +505,43 @@ def run(stack, stub, cps):
           and ((cib.get("data") or {}).get("facilities") or [{}, {}])[1].get("facilityType") == "Cash credit"
           and (cib.get("data") or {}).get("wilfulDefaulter") is False
           and ((cib.get("summary") or {}).get("outstanding") or {}).get("INR") == 350000000, msg(cib.get("summary"))[:200])
+
+    print("\n-- 6b. sparse answers: an optional number or flag left out is ABSENT, never 0 / false --")
+    for d in ("MCA", "CIBIL", "CRILC", "GSTN"):
+        code, prefix = mapped[d]
+        tcode, tprefix = twins[d]
+        ref = f"SYN-SP-{d}-{uuid.uuid4().hex[:6]}"
+        stub.set(prefix, mode="sparse", reference=ref)
+        stub.set(tprefix, mode="sparse", reference=ref)
+        if d == "GSTN":
+            s1, b1 = w.ofetch(cpA["reference"], code)
+            s2, b2 = w.ofetch(cpB["reference"], tcode)
+        else:
+            s1, b1 = w.fetch(cpA["id"], d, code)
+            s2, b2 = w.fetch(cpB["id"], d, tcode)
+        r1, r2 = (b1 or {}).get("record") or {}, (b2 or {}).get("record") or {}
+        want = WS.expected_sparse(SHAPE_OF[d])
+        if d == "GSTN":
+            want = gstn_as_stored(want)
+        check(f"{d} sparse: mapped data == twin data == the hand-written sparse expectation",
+              s1 == 200 and s2 == 200 and r1.get("data") == r2.get("data")
+              and strip_amounts(r1.get("data")) == strip_amounts(want), f"{s1} {s2} {msg(r1.get('data'))[:300]}")
+        data = r1.get("data") or {}
+        absent = []
+        for path, key in WS.EXPECTED_SPARSE_ABSENT[SHAPE_OF[d]]:
+            try:
+                o = data
+                for k in path:
+                    o = o[k]
+                if key in o:
+                    absent.append(f"{'/'.join(map(str, path))}/{key}={o[key]!r}")
+            except (KeyError, IndexError, TypeError):
+                absent.append(f"{path} missing")
+        check(f"{d} sparse: every left-out key is ABSENT from the landed data (never 0 / false): "
+              + ", ".join(k for _, k in WS.EXPECTED_SPARSE_ABSENT[SHAPE_OF[d]]), not absent, str(absent))
+        stub.set(prefix, mode="ok")
+        stub.set(tprefix, mode="ok")
+
 
     print("\n-- 7. NO_RECORD: a wire no-hit is a stated absence; an HTTP 404 stops the chain --")
     code, prefix = mapped["CRILC"]
@@ -476,7 +565,9 @@ def run(stack, stub, cps):
     paths = {"wire_error": "res.cd", "unknown_code": None, "wire_v2": "hdr.ver", "wrong_request": "hdr.msgId",
              "unit_scaled": "body.unit", "bad_date": "res.asOn", "no_ref": "res.ref"}
     unknown_at = {"MCA": "body.co.st", "CIBIL": "body.acc[1].ac", "CRILC": "body.exp[0].sma", "GSTN": "body.rtn[0].typ"}
-    cases = [("MCA", m) for m in paths] + [(d, "unknown_code") for d in ("CIBIL", "CRILC")]
+    paths["no_record_no_ref"] = "res.ref"
+    cases = [("MCA", m) for m in paths] + [(d, "unknown_code") for d in ("CIBIL", "CRILC")] \
+        + [(d, "absent_code") for d in ("MCA", "CIBIL", "CRILC")]
     for d in ("MCA", "CIBIL", "CRILC"):
         D3.Hub.route(w.hub, d, [mapped[d][0], twins[d][0]])
     for i, (d, mode) in enumerate(cases):
@@ -490,21 +581,25 @@ def run(stack, stub, cps):
         att = (b or {}).get("attempts") or []
         first = att[0] if att else {}
         m = str(first.get("message") or "")
-        path = paths[mode] or unknown_at[d]
+        path = (unknown_at[d] + " is required") if mode == "absent_code" else (paths[mode] or unknown_at[d])
         values = [v for v in WS.fixture_values(SHAPE_OF[d]) if v in m]
         planted = WS.planted(SHAPE_OF[d], mode)
+        unplanted = mode in ("no_ref", "no_record_no_ref", "absent_code")   # these modes REMOVE a value
         if planted and planted in m:
             values.append(planted)
         check(f"{d} {mode}: INVALID_RESPONSE, metered", first.get("outcome") == "INVALID_RESPONSE" and first.get("metered") is True,
               msg(first)[:300])
         check(f"{d} {mode}: the message names {path} and {CODES[d]}", path in m and CODES[d] in m, m[:300])
-        check(f"{d} {mode}: ...and quotes neither the value this mode planted ({'none' if mode == 'no_ref' else 'stated'}) nor any fixture value",
-              WS.TOKEN not in m and not values and (mode == "no_ref" or planted), f"{values} {m[:200]}")
+        check(f"{d} {mode}: ...and quotes neither the value this mode planted ({'none: it removes one' if unplanted else 'stated'}) nor any fixture value",
+              WS.TOKEN not in m and not values and (unplanted or planted), f"{values} {m[:200]}")
         fb1 = len([e for e in H.audit(stack, "counterparty", "Counterparty", cpB["reference"])
                    if e.get("eventType") == "EXTERNAL_DATA_FALLBACK_USED"])
         check(f"{d} {mode}: the canonical twin answers (fallbackUsed, EXTERNAL_DATA_FALLBACK_USED)",
               s == 200 and b.get("fallbackUsed") is True and b.get("providerCode") == tcode and len(att) == 2
               and att[1].get("outcome") in ("OK", "DUPLICATE") and fb1 == fb0 + 1, f"{s} {msg(b)[:300]}")
+        if mode == "absent_code" and d == "CRILC":
+            check("CRILC absent_code: no record landed reading worstSmaStatus STANDARD (the twin's SMA-1 stands)",
+                  ((b.get("record") or {}).get("summary") or {}).get("worstSmaStatus") == "SMA-1", msg(b.get("record"))[:300])
         stub.set(prefix, mode="ok")
     # GSTN's unknown code, through origination (the hub's own GSTN connector check runs before the hand-over)
     code, prefix = mapped["GSTN"]
@@ -518,6 +613,16 @@ def run(stack, stub, cps):
     check("GSTN unknown_code: INVALID_RESPONSE naming body.rtn[0].typ and the mapping, no token; the twin lands",
           s == 200 and first.get("outcome") == "INVALID_RESPONSE" and "body.rtn[0].typ" in str(first.get("message"))
           and CODES["GSTN"] in str(first.get("message")) and WS.TOKEN not in str(first.get("message"))
+          and (b.get("record") or {}).get("providerCode") == tcode, f"{s} {msg(b)[:300]} {msg(first)[:200]}")
+    stub.set(prefix, mode="absent_code")
+    stub.set(tprefix, reference=f"SYN-FB-GA-{uuid.uuid4().hex[:6]}")
+    n_rows = len(w.calls(code))
+    s, b = w.ofetch(cpB["reference"])
+    rows_now = w.calls(code)
+    first = rows_now[0] if len(rows_now) > n_rows else {}
+    check("GSTN absent_code: INVALID_RESPONSE, metered, naming body.rtn[0].typ is required and the mapping; the twin lands",
+          s == 200 and first.get("outcome") == "INVALID_RESPONSE" and first.get("metered") is True
+          and "body.rtn[0].typ is required" in str(first.get("message")) and CODES["GSTN"] in str(first.get("message"))
           and (b.get("record") or {}).get("providerCode") == tcode, f"{s} {msg(b)[:300]} {msg(first)[:200]}")
     stub.set(prefix, mode="ok")
 
@@ -555,6 +660,9 @@ def run(stack, stub, cps):
         ok_ev = ok_ev and st == 200 and hashlib.sha256(body).hexdigest() == c.get("responseSha256")
     check("...both evidence documents are kept, each with its own wire bytes' sha (the bytes differ: msgId echoes each)",
           len(rows) >= 2 and shas[0] != shas[1] and ok_ev, f"{shas}")
+    answered = {h.get("response_sha256") for h in stub.hits(prefix)}
+    check("...each evidence sha is the sha of the EXACT bytes the stub answered", len(rows) >= 2
+          and all(x in answered for x in shas), f"{shas}")
 
     print("\n-- 11. GSTN through origination --")
     st, app = H.call(orig, "POST", "/api/applications", {
@@ -584,6 +692,9 @@ def run(stack, stub, cps):
           g.get("evidenceSha256") and g.get("evidenceSha256") == row.get("responseSha256")
           and st_ev == 200 and hashlib.sha256(ev_bytes).hexdigest() == g.get("evidenceSha256")
           and b'"hdr"' in ev_bytes, f"{g.get('evidenceSha256')} {row.get('responseSha256')}")
+    check("...and the sha of the EXACT bytes the stub answered",
+          g.get("evidenceSha256") == (stub.hits(prefix) or [{}])[-1].get("response_sha256"),
+          f"{g.get('evidenceSha256')} {(stub.hits(prefix) or [{}])[-1].get('response_sha256')}")
     check("...the GSTN summary reads the translated 3B turnover (INR 78,500,000 over two periods)",
           ((g.get("summary") or {}).get("turnoverLatest12Periods") or {}).get("INR") == 78500000, msg(g.get("summary")))
     after_app = app_state()
@@ -635,6 +746,9 @@ def run(stack, stub, cps):
     check("...its subject keeps every non-null base key, in the D3 order",
           list((req.get("subject") or {}).keys()) == ["cpsReference", "legalName", "registrationNo", "cin", "pan", "gstin", "country"],
           str(list((req.get("subject") or {}).keys())))
+    evc = fetched_event(stack, cpB, "WIREC_E2E_STUBSHAPE")
+    check("...its EXTERNAL_DATA_FETCHED landing detail carries no wireMapping key",
+          evc is not None and "wireMapping" not in evc, msg(evc)[:200])
     check("...its record and call views carry no wireMapping key",
           "wireMapping" not in ((b or {}).get("record") or {})
           and all("wireMapping" not in c for c in w.calls("WIREC_E2E_STUBSHAPE")), "")

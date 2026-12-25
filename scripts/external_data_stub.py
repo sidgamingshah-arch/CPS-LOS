@@ -274,10 +274,18 @@ class Stub:
                         req = json.loads(body.decode() or "{}")
                     except ValueError:
                         req = {}
+                    rec = {"prefix": prefix, "domain": "wire:" + shape, "path": self.path,
+                           "sha256": hashlib.sha256(body).hexdigest(), "bytes": len(body), "body": req,
+                           "raw": body.decode("utf-8", "replace")}
+
+                    def wsend(status, raw, ctype="application/json"):
+                        # the sha256 of the EXACT bytes answered, so a suite can compare the hub's evidence with them
+                        with stub.lock:
+                            rec["response_sha256"] = hashlib.sha256(raw).hexdigest()
+                            rec["response_status"] = status
+                        return self._send(status, raw=raw, ctype=ctype)
                     with stub.lock:
-                        stub.records.append({"prefix": prefix, "domain": "wire:" + shape, "path": self.path,
-                                             "sha256": hashlib.sha256(body).hexdigest(), "bytes": len(body), "body": req,
-                                             "raw": body.decode("utf-8", "replace")})
+                        stub.records.append(rec)
                         mode = stub.modes.get(prefix, "ok")
                         version = stub.versions.get(prefix, 1)
                         delay = stub.delays.get(prefix, 0.0)
@@ -285,20 +293,20 @@ class Stub:
                     if delay > 0:
                         time.sleep(delay)
                     if mode == "down":
-                        return self._send(503, {"message": "provider maintenance window (contract stub)"})
+                        return wsend(503, json.dumps({"message": "provider maintenance window (contract stub)"}).encode())
                     if mode == "reject":
-                        return self._send(422, {"message": "subject not found: the identifier sent is not on the provider's register"})
+                        return wsend(422, json.dumps({"message": "subject not found: the identifier sent is not on the provider's register"}).encode())
                     if mode == "invalid":
-                        return self._send(200, raw=b"<html>gateway error page</html>", ctype="text/html")
+                        return wsend(200, b"<html>gateway error page</html>", ctype="text/html")
                     if mode == "slow":
                         time.sleep(8)
                     status, out = WIRE[shape](req, mode, version, reference)
                     if isinstance(out, (bytes, bytearray)):
-                        return self._send(status, raw=bytes(out))
+                        return wsend(status, bytes(out))
                     text = json.dumps(out)
                     if mode == "eicar":
                         text = text.replace(EICAR.replace("\\", "\\\\"), EICAR)
-                    return self._send(status, raw=text.encode())
+                    return wsend(status, text.encode())
                 if len(parts) < 3 or parts[-2] != "v1" or parts[-1] not in DOMAINS + THEME_U + tuple(EXTRA):
                     return self._send(404, {"message": "no such provider path: " + self.path})
                 prefix = "/".join(parts[:-2])

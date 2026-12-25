@@ -77,7 +77,13 @@ public final class WireFields {
         return s;
     }
 
-    /** A code translated through a closed table; absent (when required) or not in the table is unusable. */
+    /**
+     * A code translated through a closed table; absent (when required) or not in the table is unusable.
+     * <p>The rule every mapping follows (U3 lane e, round 2): a closed-table CODE a shape reads is read with
+     * {@code required = true}, so an absent code is an unusable answer (INVALID_RESPONSE, metered, the next provider
+     * tried), never a silently absent status. A Y/N {@link #flag} stays optional: absent is absent, never false. The
+     * {@code required} parameter is kept so the API stays source-compatible.
+     */
     public String code(Map<String, Object> m, String where, String key, Map<String, String> table, boolean required) {
         String raw = text(m, where, key, required);
         if (raw == null) return null;

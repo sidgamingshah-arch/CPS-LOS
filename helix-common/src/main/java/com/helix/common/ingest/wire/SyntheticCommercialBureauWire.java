@@ -54,10 +54,10 @@ final class SyntheticCommercialBureauWire extends SyntheticWire {
             Map<String, Object> a = acc.get(i);
             String w = "body.acc[" + i + "]";
             facilities.add(compact("lender", f.text(a, w, "lnd", true),
-                    "facilityType", f.code(a, w, "typ", FACILITY_TYPE, false),
+                    "facilityType", f.code(a, w, "typ", FACILITY_TYPE, true),
                     "sanctioned", f.amount(a, w, "snc", false), "outstanding", f.amount(a, w, "out", false),
                     "overdue", f.amount(a, w, "ovd", false), "currency", f.currency(a, w, "ccy", false),
-                    "dpd", f.whole(a, w, "dpd", false), "assetClassification", f.code(a, w, "ac", ASSET_CLASS, false)));
+                    "dpd", f.whole(a, w, "dpd", false), "assetClassification", f.code(a, w, "ac", ASSET_CLASS, true)));
         }
         Map<String, Object> out = compact("rank", f.text(scr, "body.scr", "rk", false),
                 "score", f.amount(scr, "body.scr", "val", false),

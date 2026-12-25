@@ -52,8 +52,8 @@ final class SyntheticCrilcWire extends SyntheticWire {
             String w = "body.exp[" + i + "]";
             exposures.add(compact("lender", f.text(e, w, "lnd", true), "fundBased", f.amount(e, w, "fb", false),
                     "nonFundBased", f.amount(e, w, "nfb", false), "currency", f.currency(e, w, "ccy", false),
-                    "smaStatus", f.code(e, w, "sma", SMA, false),
-                    "assetClassification", f.code(e, w, "ac", ASSET_CLASS, false),
+                    "smaStatus", f.code(e, w, "sma", SMA, true),
+                    "assetClassification", f.code(e, w, "ac", ASSET_CLASS, true),
                     "reportedOn", f.date(e, w, "rpt", DATE, false)));
         }
         Map<String, Object> out = new java.util.LinkedHashMap<>();
