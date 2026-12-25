@@ -239,8 +239,9 @@ against an UNMAPPED grade).
 ONE hub calls every external data provider a bank licenses: counterparty-service `/api/external-data`. **No real
 provider is reachable or licensed from this repository.** `scripts/external_data_stub.py` is a multi-domain
 **contract stub** (127.0.0.1, an OS-assigned port; a "provider" is a path prefix on it with its own mode) that
-`e2e_connector_hub` and `e2e_report_intelligence` drive. The shipped registry records are placeholders (`STUB_<DOMAIN>`),
-**not approved and not connected**; nothing shipped can be called.
+`e2e_connector_hub` and `e2e_report_intelligence` drive. The shipped registry records are placeholders — one
+`STUB_<DOMAIN>` canonical-contract stub per domain and four `REF_*_WIRE` synthetic wire references (§2d-W) — **not
+approved and not connected**; nothing shipped can be called.
 
 | Domain | Data | Canonical source | Lands in | Any one identifier the request needs |
 |---|---|---|---|---|

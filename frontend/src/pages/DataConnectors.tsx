@@ -4,8 +4,8 @@
  *  - Registry: every governed provider (Master Data → EXTERNAL_DATA_PROVIDER, maker-checker): its domain, licence,
  *    coverage, quota, unit cost, refresh policy, whether it is APPROVED and whether its exact host is on the DATA
  *    egress allow-list (an LLM_EGRESS_ALLOWLIST record naming DATA, or the deployment's boot list). A provider is
- *    called only when both say yes; the screen states what blocks each one. The shipped records are contract stubs —
- *    not approved, not connected.
+ *    called only when both say yes; the screen states what blocks each one. The shipped records are contract stubs
+ *    and synthetic wire references: not approved, not connected, not a licensed source.
  *  - Fallback order: the governed order a domain's providers are tried in when one is unavailable.
  *  - Quotas & cost: metered calls against each provider's quota for its current period, the extra calls a named
  *    person granted (with the reason), and the cost from each call's own unit cost — per currency, stated as one
@@ -39,8 +39,9 @@ function RegistryTab() {
     { key: "providerCode", header: "Provider", render: (p) => <span className="stack"><span className="ref">{p.providerCode}</span>
       <span className="muted small">{p.providerName}</span></span> },
     { key: "domainLabel", header: "Data" },
-    { key: "wireMapping", header: "Wire mapping", value: (p) => p.wireMapping ?? "Canonical contract", render: (p) => p.wireMapping
-      ? <span className="mono small">{p.wireMapping}</span> : <span className="muted small">Canonical contract</span> },
+    { key: "wireMapping", header: "Wire mapping", value: (p) => wireLabel(p.wireMapping), render: (p) => p.wireMapping == null
+      ? <span className="muted small">Canonical contract</span>
+      : <span className={p.wireMapping.trim() === "" ? "muted small" : "mono small"}>{wireLabel(p.wireMapping)}</span> },
     { key: "approved", header: "Approved", render: (p) => <StatusChip status={p.approved ? "APPROVED" : "PENDING"}
       label={p.approved ? "APPROVED" : "NOT APPROVED"} /> },
     { key: "egress", header: "Host on DATA egress", render: (p) => p.egress?.allowed == null
@@ -65,7 +66,7 @@ function RegistryTab() {
       <div className="stack">
         <Notice kind="info">Edit providers in <NavLink to="masters" opts={{ focus: "type:EXTERNAL_DATA_PROVIDER" }}>Master Data · EXTERNAL_DATA_PROVIDER</NavLink>;
           approve a host for the DATA channel in <NavLink to="masters" opts={{ focus: "type:LLM_EGRESS_ALLOWLIST" }}>Master Data · LLM_EGRESS_ALLOWLIST</NavLink>.
-          The shipped records are contract stubs: not approved, not connected, not a licensed source.</Notice>
+          The shipped records are contract stubs and synthetic wire references: not approved, not connected, not a licensed source.</Notice>
         <DataTable id="xdata-providers" rows={providers.data ?? []} loading={providers.loading} error={providers.error}
           rowKey={(p: any) => p.providerCode} columns={cols} initialPageSize={20}
           empty={<EmptyState title="No provider is registered" sub="Add the bank's licensed providers in Master Data." />} />
@@ -244,6 +245,11 @@ function CallLogTab() {
       </div>
     </Card>
   );
+}
+
+/** U3e: the key's PRESENCE decides "canonical contract"; a blank stated value is shown as blank, never as canonical. */
+function wireLabel(w: string | null | undefined): string {
+  return w == null ? "Canonical contract" : (w.trim() === "" ? "(blank) — not a shipped mapping" : w);
 }
 
 export default function DataConnectors() {
