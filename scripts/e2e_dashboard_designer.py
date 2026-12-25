@@ -15,25 +15,31 @@ Part A drives the shared stack through the gateway (HELIX_GATEWAY, default http:
      string, GT on a string, NOT_IN on a number, a sort by a non-column, an unbound money measure, a BAR over the
      currency field, a TABLE over money with no binding — each 400 at lint, preview and personal save, nothing stored;
   4. read as the reader, over READERS (extend when U3 lane b lands: append its unit reader): each widget's result
-     equals /reports/run by THAT reader with the widget's definition; the KPI is 65,000,000 INR bank-wide and
-     25,000,000 INR for the second RM; REPORT_EXECUTED names the reader;
+     equals /reports/run by THAT reader with the widget's definition; the KPI is 70,000,000 INR bank-wide (40m of
+     rm.user, 25m of the second RM, 5m of the personal-dashboard owner) and 25,000,000 INR for the second RM;
+     accepted numeric filters (GT, BETWEEN) equal /reports/run per reader; REPORT_EXECUTED names the reader;
   5. never widens: an unscoped dataset answers only a bank-wide reader (NOT_STATED, nothing run, for an RM); the
      analyst is 403 on every read; no X-Actor is 400; a declared SERVICE principal is 403 for its kind; the Power BI
      reader is 403 for its kind on a read and READ_ONLY_PRINCIPAL on every write;
   6. one currency: the PER_ROW table states INR and AED apart;
   7. the version pin: an old version is 409 DASHBOARD_DEFINITION_MOVED;
-  8. personal dashboards: the owner's alone (404 for anyone else), a case variant of the owner is the same person,
-     EXISTS / MOVED / LIMIT, two concurrent creates of one key give one row, delete audited HUMAN;
+  8. personal dashboards: the owner's alone (404 for anyone else's read, widget run, update or delete), a case variant
+     of the owner is the same person, the owner's widget STATED at the owner's own 5,000,000, EXISTS / MOVED / LIMIT,
+     a deleted-and-re-saved dashboard (v1 again) refused to a stale page by its sha256 on run, save and delete, a
+     SQLite smoke check of two concurrent creates (it does not prove the lock), delete audited HUMAN;
   9. nothing of record moves.
 Part B boots a private stack (config, counterparty, origination, decision, workflow, portfolio, gateway; provider
 none):
  10. held at read: a stored structural fault and a renamed field (planted in the private config.db), a record on a
-     jurisdiction, two ACTIVE lines of one key and a SERVICE-authored record are each 409 with their code and HELD in
-     the list, with nothing run; a pending record broken after submit is refused at approval;
+     jurisdiction, two ACTIVE lines of one key, a SERVICE-authored and a SERVICE-approved record, a checker that is
+     the maker in another letter case (planted), and an unbound money aggregate config admits through the ordinary
+     submit and approve, are each 409 with their code and HELD in the list, with nothing run; a pending record broken after submit is refused at approval;
  11. outages: origination down (the bank-wide author's PIPELINE widget NOT_STATED, a TASKS_SLA widget STATED; the RM's
      every widget NOT_STATED and the list 502), config down (the shared section NOT_STATED, GET 502), and the RBAC
      cache dropped with config down (every read refused).
 With HELIX_DASHBOARD_UI=1 the browser suite runs too (stack-free, then --stack against Vite on :5173).
+HELIX_DASHBOARD_SKIP_PRIVATE=1 skips Part B for a quick local loop; the run then FAILS (a recorded check), so a
+skipped run is never green.
 """
 import json
 import os
@@ -186,6 +192,9 @@ def part_a():
     cp2 = H.make_cp("DashTwo", RM2)
     ref1 = H.make_deal(cp1, amount=40_000_000, rated=True)
     ref2 = H.make_deal(cp2, amount=25_000_000, rated=False, rm=RM2)
+    # The personal dashboards' owner holds one deal of their own, so §8's owner runs are never two empty books.
+    cp_own = H.make_cp("DashOwn", OWNER)
+    ref_own = H.make_deal(cp_own, amount=5_000_000, rated=False, rm=OWNER)
     app_aed = must(*call("POST", "/origination/api/applications", {
         "counterpartyId": cp1["id"], "counterpartyRef": cp1["reference"], "counterpartyName": cp1["legalName"],
         "jurisdiction": "IN-RBI", "segment": "MID_CORPORATE", "facilityType": "TERM_LOAN",
@@ -196,7 +205,7 @@ def part_a():
     must(*call("POST", f"/portfolio/api/portfolio/exposures/{q(ref1)}/register", {"daysPastDue": 0},
                actor="credit.ops"), f"book {ref1}")
     must(*call("POST", f"/portfolio/api/portfolio/exposures/{q(ref1)}/ecl", actor="credit.ops"), f"ecl {ref1}")
-    refs = (ref1, ref2, ref_aed)
+    refs = (ref1, ref2, ref_aed, ref_own)
     before = {r: H.figures_of_record(r) for r in refs}
     _, exp_before = call("GET", "/portfolio/api/portfolio/exposures", actor="cro")
     booked = [e.get("applicationReference") or e.get("reference") for e in (exp_before or [])
@@ -354,15 +363,32 @@ def part_a():
     _, kpi_r = widget_run(key, "pipeline-inr", RM2, v1)
     va = ((kpi_a.get("result") or {}).get("rows") or [[None]])[0][0]
     vr = ((kpi_r.get("result") or {}).get("rows") or [[None]])[0][0]
-    check("4 the KPI is 65,000,000 INR bank-wide (40m + 25m; the AED application filtered out)",
-          va == 65_000_000 and (kpi_a.get("result") or {}).get("currencies", {}).get("amount") == "INR", kpi_a)
+    check("4 the KPI is 70,000,000 INR bank-wide (40m + 25m + the owner's 5m; the AED application filtered out)",
+          va == 70_000_000 and (kpi_a.get("result") or {}).get("currencies", {}).get("amount") == "INR", kpi_a)
     check("4 the KPI is 25,000,000 INR for the second RM (their own book only)",
           vr == 25_000_000 and (kpi_r.get("result") or {}).get("currencies", {}).get("amount") == "INR", kpi_r)
     _, pipe_r = call("POST", "/portfolio/api/reports/run", {"dataset": "PIPELINE", "dimensions": ["applicationReference"],
                                                             "measures": [{"field": "*", "agg": "COUNT", "as": "n"}],
                                                             "filters": [flt]}, actor=RM2)
     seen_r = sorted(r[0] for r in (pipe_r or {}).get("rows") or [])
-    check("4 the second RM's rows hold ref2 and neither ref1 nor the AED application", seen_r == [ref2], seen_r)
+    check("4 the second RM's rows hold ref2 and neither ref1, the owner's deal nor the AED application",
+          seen_r == [ref2], seen_r)
+    # u5e-suites-ui-docs-2: an ACCEPTED numeric comparison, compared with /reports/run by each reader.
+    for label, nf, want in [
+            ("GT 30,000,000", {"field": "requestedAmount", "op": "GT", "value": 30_000_000},
+             {AUTHOR: [[40_000_000]], RM2: []}),
+            ("BETWEEN 20,000,000 and 30,000,000",
+             {"field": "requestedAmount", "op": "BETWEEN", "value": [20_000_000, 30_000_000]},
+             {AUTHOR: [[25_000_000]], RM2: [[25_000_000]]})]:
+        wn = kpi("num-band", "PIPELINE", "requestedAmount", "SUM", "amount", [inr, flt, nf], pos(2, 0))
+        for reader, _ in READERS:
+            st, run = call("POST", f"{BASE}/widgets/preview", {"widget": wn}, actor=reader)
+            st2, direct = call("POST", "/portfolio/api/reports/run", report_def(title, wn), actor=reader)
+            rows = (run.get("result") or {}).get("rows") if isinstance(run, dict) else None
+            check(f"4 {reader}: a KPI filtered {label} is STATED, equal to /reports/run, rows {want[reader]}"
+                  + (" (no row, never a 0)" if not want[reader] else ""),
+                  st == 200 and st2 == 200 and run.get("state") == "STATED" and same_result(run.get("result"), direct)
+                  and rows == want[reader], f"{st} {st2} {canon(run)[:300]} || {canon(direct)[:200]}")
     mine = widget_events("PIPELINE", title)
     by_scope = {sc: {e[1] for e in mine if e[2] == sc} for sc in ("OWN_BOOK", "BANKWIDE")}
     check("4 REPORT_EXECUTED names the reader for every widget run: OWN_BOOK runs name only the second RM, "
@@ -422,8 +448,8 @@ def part_a():
     print("== 6. one currency ==")
     _, run = widget_run(key, "by-currency", AUTHOR, v1)
     res = run.get("result") or {}
-    check("6 the PER_ROW table states INR 65,000,000 and AED 3,000,000 in separate cells for the author",
-          sorted(map(tuple, res.get("rows") or [])) == [("AED", 3_000_000), ("INR", 65_000_000)]
+    check("6 the PER_ROW table states INR 70,000,000 and AED 3,000,000 in separate cells for the author",
+          sorted(map(tuple, res.get("rows") or [])) == [("AED", 3_000_000), ("INR", 70_000_000)]
           and (res.get("currencies") or {}).get("amount") == "PER_ROW", res)
     check("6 ...and INR 25,000,000 alone for the second RM", rows_of.get(RM2) == [["INR", 25_000_000]], rows_of)
     st, b = call("POST", f"{BASE}/widgets/preview", {"widget": dict(w_kpi, id="aed", filters=[
@@ -459,6 +485,16 @@ def part_a():
     check("8 the owner reads it", st == 200 and b.get("source") == "PERSONAL" and b.get("readAs") == OWNER, b)
     st, b = call("GET", f"{BASE}/personal/mine-1", actor=RM2)
     check("8 anyone else reads 404, never 403", st == 404, f"{st} {msg(b)[:160]}")
+    _, own1 = call("GET", f"{BASE}/personal/mine-1", actor=OWNER)
+    st, b = call("GET", f"{BASE}/personal/mine-1/widgets/mine-inr?version=1", actor=RM2)
+    check("8 anyone else's widget run of it is 404 (the owner's layout, titles and filters are never disclosed)",
+          st == 404, f"{st} {msg(b)[:160]}")
+    st, b = call("PUT", f"{BASE}/personal/mine-1", {"definition": dash("Not yours", mine_def["widgets"]),
+                                                    "baseVersion": 1}, actor=RM2)
+    _, own2 = call("GET", f"{BASE}/personal/mine-1", actor=OWNER)
+    check("8 anyone else's update of it is 404, and the owner's dashboard still states v1 with the same sha256",
+          st == 404 and own2.get("version") == 1 and own2.get("definitionSha256") == own1.get("definitionSha256")
+          and own1.get("definitionSha256"), f"{st} {msg(b)[:160]} {own2.get('version')}")
     st, b = call("GET", f"{BASE}/personal", actor=RM2)
     check("8 the second RM's list does not show it", st == 200 and all(i.get("key") != "mine-1" for i in b), b)
     st, b = call("GET", f"{BASE}/personal", actor=OWNER_CASE)
@@ -473,15 +509,48 @@ def part_a():
     st, b = call("PUT", f"{BASE}/personal/mine-1", {"definition": mine_def, "baseVersion": 1}, actor=OWNER)
     check("8 a current baseVersion updates it (v2)", st == 200 and b.get("version") == 2, b)
     st, run = call("GET", f"{BASE}/personal/mine-1/widgets/mine-inr?version=2", actor=OWNER)
-    _, direct = call("POST", "/portfolio/api/reports/run", report_def(f"Mine {SUF}", mine_def["widgets"][0]),
-                     actor=OWNER)
-    check("8 a personal widget run equals /reports/run as the owner", st == 200 and run.get("readAs") == OWNER
-          and same_result(run.get("result"), direct), f"{canon(run)[:200]} || {canon(direct)[:200]}")
+    st_d, direct = call("POST", "/portfolio/api/reports/run", report_def(f"Mine {SUF}", mine_def["widgets"][0]),
+                        actor=OWNER)
+    check("8 a personal widget run is STATED and equals /reports/run as the owner (200): 5,000,000 INR, the owner's "
+          "own deal alone", st == 200 and st_d == 200 and run.get("state") == "STATED" and run.get("readAs") == OWNER
+          and same_result(run.get("result"), direct) and (run.get("result") or {}).get("rows") == [[5_000_000]]
+          and (run.get("result") or {}).get("currencies", {}).get("amount") == "INR",
+          f"{canon(run)[:200]} || {canon(direct)[:200]}")
     st, b = call("GET", f"{BASE}/personal/mine-1/widgets/mine-inr?version=1", actor=OWNER)
     check("8 a personal widget run at an old version is 409 DASHBOARD_DEFINITION_MOVED",
           st == 409 and "DASHBOARD_DEFINITION_MOVED" in msg(b), f"{st} {msg(b)[:160]}")
     st, b = call("PUT", f"{BASE}/personal/svc-1", {"definition": mine_def}, actor=SVC)
-    check("8 the declared SERVICE principal's PUT is 403", st == 403, f"{st} {msg(b)[:160]}")
+    check("8 the declared SERVICE principal's PUT is 403 for its kind", st == 403 and "SERVICE" in msg(b),
+          f"{st} {msg(b)[:160]}")
+    # u5e-backend-1: a delete and a fresh save restart the version at 1; the definition's sha256 tells them apart.
+    def_a = dash(f"A {SUF}", [kpi("w1", "PIPELINE", "requestedAmount", "SUM", "amount", [inr, flt])])
+    def_b = dash(f"B {SUF}", [kpi("w1", "DECISIONS", "*", "COUNT", "n", [flt])])
+    st, xa = call("PUT", f"{BASE}/personal/mine-x", {"definition": def_a}, actor=OWNER)
+    sha_a = (xa or {}).get("definitionSha256")
+    st2, _ = call("DELETE", f"{BASE}/personal/mine-x?version=1&sha={q(sha_a or '')}", actor=OWNER)
+    st3, xb = call("PUT", f"{BASE}/personal/mine-x", {"definition": def_b}, actor=OWNER)
+    sha_b = (xb or {}).get("definitionSha256")
+    check("8 replaced: A saved, deleted, and B saved again under the same key restarts at v1 with another sha256",
+          st == 200 and st2 == 200 and st3 == 200 and xb.get("version") == 1 and sha_a and sha_b and sha_a != sha_b,
+          (st, st2, st3, xa, xb))
+    st, b = call("GET", f"{BASE}/personal/mine-x/widgets/w1?version=1&sha={q(sha_a or '')}", actor=OWNER)
+    check("8 replaced: a stale page's widget run (v1, A's sha256) is 409 DASHBOARD_DEFINITION_MOVED, never B's widget",
+          st == 409 and "DASHBOARD_DEFINITION_MOVED" in msg(b), f"{st} {msg(b)[:200]}")
+    st, b = call("GET", f"{BASE}/personal/mine-x/widgets/w1?version=1&sha={q(sha_b or '')}", actor=OWNER)
+    check("8 replaced: with B's sha256 it is 200 (B's widget)", st == 200 and b.get("state") == "STATED"
+          and (b.get("definition") or {}).get("dataset") == "DECISIONS", f"{st} {canon(b)[:200]}")
+    st, b = call("PUT", f"{BASE}/personal/mine-x", {"definition": dash(f"A2 {SUF}", def_a["widgets"]),
+                                                    "baseVersion": 1, "baseSha256": sha_a}, actor=OWNER)
+    _, g = call("GET", f"{BASE}/personal/mine-x", actor=OWNER)
+    check("8 replaced: a stale page's save (v1, A's sha256) is 409 PERSONAL_DASHBOARD_MOVED and B stands at v1",
+          st == 409 and "PERSONAL_DASHBOARD_MOVED" in msg(b) and g.get("version") == 1
+          and g.get("definitionSha256") == sha_b, f"{st} {msg(b)[:200]} {g.get('version')}")
+    st, b = call("DELETE", f"{BASE}/personal/mine-x?version=1&sha={q(sha_a or '')}", actor=OWNER)
+    _, lst_x = call("GET", f"{BASE}/personal", actor=OWNER)
+    check("8 replaced: a stale page's delete (v1, A's sha256) is 409 and B is still listed",
+          st == 409 and "PERSONAL_DASHBOARD_MOVED" in msg(b) and any(i.get("key") == "mine-x" for i in lst_x or []),
+          f"{st} {msg(b)[:200]}")
+    must(*call("DELETE", f"{BASE}/personal/mine-x?version=1&sha={q(sha_b or '')}", actor=OWNER), "delete mine-x")
     for i in range(2, 21):
         must(*call("PUT", f"{BASE}/personal/probe-{i}", {"definition": mine_def}, actor=OWNER), f"probe {i}")
     st, b = call("PUT", f"{BASE}/personal/probe-21", {"definition": mine_def}, actor=OWNER)
@@ -502,7 +571,8 @@ def part_a():
     for t in ts:
         t.join()
     _, b = call("GET", f"{BASE}/personal", actor=OWNER)
-    check("8 two concurrent creates of one key: one 200, one 409, never a 500, one row",
+    check("8 SQLite smoke check (it does NOT prove the KeyedLock: the single writer serialises it; the PostgreSQL "
+          "case is a follow-up): two concurrent creates of one key give one 200, one 409, never a 500, one row",
           sorted(results) == [200, 409] and [i.get("key") for i in b].count("race-1") == 1, (results, b))
     st, b = call("DELETE", f"{BASE}/personal/mine-1?version=2", actor=RM2)
     check("8 a delete by another person is 404", st == 404, f"{st} {msg(b)[:160]}")
@@ -525,10 +595,12 @@ def part_a():
     check("8b the owner saves the server's shared payload under a new key as their own (v1)",
           st == 200 and b.get("version") == 1, f"{st} {msg(b)[:200]}")
     st, run = call("GET", f"{BASE}/personal/{q(key)}-copy/widgets/pipeline-inr?version=1", actor=OWNER)
-    _, direct = call("POST", "/portfolio/api/reports/run", report_def(sv.get("title"), w_kpi), actor=OWNER)
-    check("8b the copy's widget runs as its owner, equal to /reports/run by the owner",
-          st == 200 and run.get("readAs") == OWNER and run.get("scope") == "OWN_BOOK"
-          and same_result(run.get("result"), direct), f"{canon(run)[:200]} || {canon(direct)[:200]}")
+    st_d, direct = call("POST", "/portfolio/api/reports/run", report_def(sv.get("title"), w_kpi), actor=OWNER)
+    check("8b the copy's widget runs as its owner, STATED and equal to /reports/run by the owner (200): 5,000,000 "
+          "INR, the owner's deal alone", st == 200 and st_d == 200 and run.get("state") == "STATED"
+          and run.get("readAs") == OWNER and run.get("scope") == "OWN_BOOK"
+          and same_result(run.get("result"), direct) and (run.get("result") or {}).get("rows") == [[5_000_000]],
+          f"{canon(run)[:200]} || {canon(direct)[:200]}")
     check("8b the shared record is unchanged by the copy", dash_records() == shared_before)
     call("DELETE", f"{BASE}/personal/{q(key)}-copy?version=1", actor=OWNER)
 
@@ -606,7 +678,22 @@ def part_b():
         publish("two-lines", good)
         publish("two-lines", good, jurisdiction="IN-RBI")
         publish("svc-made", good, maker=SVC)
-        held = {"struct-fault": "DASHBOARD_DEFINITION_INVALID", "ref-fault": "DASHBOARD_DEFINITION_INVALID",
+        publish("svc-checked", good, checker=SVC)
+        case_same = publish("case-same", good)
+        con = sqlite3.connect(cdb, timeout=30)
+        try:
+            con.execute("update master_records set checker = upper(maker) where id = ?", (case_same["id"],))
+            con.commit()
+        finally:
+            con.close()
+        # The ordinary path admits an unbound money aggregate: config sees no dataset (the binding is portfolio's, Q2),
+        # so the read-time hold is the only guard for a shared record.
+        st, ub = submit("unbound-money", dash("Private dashboard", [dict(w_p, filters=[flt]), w_t]))
+        check("10 config admits a KPI SUM(requestedAmount) with no currency filter at submit (200)", st == 200, ub)
+        st, ub2 = approve(ub["id"]) if st == 200 else (None, None)
+        check("10 ...and at approval (200), so only the read can hold it", st == 200, ub2)
+        held = {"unbound-money": "DASHBOARD_DEFINITION_INVALID", "svc-checked": "DASHBOARD_NOT_PERSON_APPROVED",
+                "case-same": "DASHBOARD_NOT_PERSON_APPROVED","struct-fault": "DASHBOARD_DEFINITION_INVALID", "ref-fault": "DASHBOARD_DEFINITION_INVALID",
                 "text-number": "DASHBOARD_DEFINITION_INVALID",
                 "not-global": "DASHBOARD_NOT_GLOBAL", "two-lines": "DASHBOARD_RECORD_AMBIGUOUS",
                 "svc-made": "DASHBOARD_NOT_PERSON_APPROVED"}
@@ -622,6 +709,11 @@ def part_b():
             check(f"10 {k}: the list shows it HELD with its reason",
                   (items.get(k) or {}).get("state") == "HELD" and code in str((items.get(k) or {}).get("reason")),
                   items.get(k))
+        st, b = call("GET", f"{BASE}/shared/unbound-money", actor=AUTHOR)
+        unb = [msg(b)] + [msg(widget_run("unbound-money", wid, AUTHOR)[1]) for wid in ("pipe", "tasks")]
+        unb.append(str((items.get("unbound-money") or {}).get("reason")))
+        check("10 unbound-money: GET, each widget run and the list's reason name DASHBOARD_WIDGET_CURRENCY_UNBOUND",
+              all("DASHBOARD_WIDGET_CURRENCY_UNBOUND" in m for m in unb), [m[:160] for m in unb])
         check("10 ok-dash is ACTIVE in the same list", (items.get("ok-dash") or {}).get("state") == "ACTIVE", items)
         ev1 = len(executed("PIPELINE")) + len(executed("TASKS_SLA"))
         check("10 no REPORT_EXECUTED was written for a held record", ev1 == ev0, (ev0, ev1))
@@ -696,7 +788,10 @@ def run(_provider):
     if os.environ.get("HELIX_DASHBOARD_UI") == "1":
         print("== 12. browser suite ==")
         browser_suite()
-    if os.environ.get("HELIX_DASHBOARD_SKIP_PRIVATE") != "1":
+    if os.environ.get("HELIX_DASHBOARD_SKIP_PRIVATE") == "1":
+        print("== B. SKIPPED (HELIX_DASHBOARD_SKIP_PRIVATE=1): §10-§11 NOT RUN ==")
+        check("part B ran (§10 held at read, §11 outages)", False, "skipped by HELIX_DASHBOARD_SKIP_PRIVATE")
+    else:
         gw = H.GW
         try:
             part_b()
