@@ -313,8 +313,11 @@ public class IndividualBureauService {
     }
 
     /**
-     * The ACTIVE CONSENT_RECORD this report may be asked under: its subject the person, for the block's purpose, GIVEN,
-     * given no later than now, naming this counterparty. Read strictly (an outage is 502). The latest such record wins.
+     * The ACTIVE CONSENT_RECORD this report may be asked under: the LATEST record (highest id) whose subject is the
+     * person, for the block's purpose, naming this counterparty and given no later than now — whatever its status. Consent
+     * stands only when that latest record is GIVEN: a withdrawal recorded under any key (a new version of the same key, or
+     * a later key) means no consent, whatever earlier records say; a GIVEN record later than a withdrawn one restores it.
+     * Read strictly (an outage is 502).
      */
     private ConfigMasters.Rec consentOf(String personRef, String cpRef, String purpose) {
         ConfigMasters.Read r = config.listActive(DataProtection.CONSENT);
@@ -322,22 +325,31 @@ public class IndividualBureauService {
             throw new ApiException(HttpStatus.BAD_GATEWAY, "INDIVIDUAL_BUREAU_CONSENT_UNREADABLE: " + DataProtection.CONSENT
                     + " could not be read (" + r.reason() + "); nothing was sent or written");
         }
-        Instant now = Instant.now();
+        ConfigMasters.Rec latest = latestConsent(r.records(), personRef, purpose, cpRef, Instant.now());
+        if (latest == null || !"GIVEN".equals(DataProtection.consentStatus(latest.payload()))) {
+            throw ApiException.conflict("INDIVIDUAL_BUREAU_NO_CONSENT: no active consent of " + personRef + " for "
+                    + purpose + " naming " + cpRef + " is recorded" + (latest == null ? "" : " (the latest record, "
+                    + latest.recordKey() + ", is withdrawn)") + "; nothing was sent or written");
+        }
+        return latest;
+    }
+
+    /**
+     * U4 lane e: the latest ACTIVE consent record (highest id) for this person, purpose and counterparty, given no later
+     * than {@code now}, GIVEN or WITHDRAWN; null when there is none. One rule for the door and the derived bureauScore.
+     */
+    static ConfigMasters.Rec latestConsent(List<ConfigMasters.Rec> records, String personRef, String purpose, String cpRef,
+                                           Instant now) {
         ConfigMasters.Rec best = null;
-        for (ConfigMasters.Rec rec : r.records()) {
+        for (ConfigMasters.Rec rec : records == null ? List.<ConfigMasters.Rec>of() : records) {
             Map<String, Object> p = rec.payload();
             if (p == null) continue;
             if (!personRef.equals(str(p.get("subjectRef")))) continue;
             if (!purpose.equals(str(p.get("purpose")))) continue;
             if (!cpRef.equals(str(p.get("counterpartyRef")))) continue;
-            if (!"GIVEN".equals(DataProtection.consentStatus(p))) continue;
             Instant given = DataProtection.instant(p.get("givenAt"));
             if (given == null || given.isAfter(now)) continue;
-            if (best == null || (rec.id() != null && best.id() != null && rec.id() > best.id())) best = rec;
-        }
-        if (best == null) {
-            throw ApiException.conflict("INDIVIDUAL_BUREAU_NO_CONSENT: no active consent of " + personRef + " for "
-                    + purpose + " naming " + cpRef + " is recorded; nothing was sent or written");
+            if (best == null || (rec.id() != null && (best.id() == null || rec.id() > best.id()))) best = rec;
         }
         return best;
     }

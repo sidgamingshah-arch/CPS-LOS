@@ -877,6 +877,13 @@ public class IndividualService {
         if (!p.getReference().equals(String.valueOf(cp.get("subjectRef")).strip())) return null;
         if (!reads.purpose().equals(String.valueOf(cp.get("purpose")).strip())) return null;
         if (!c.getCounterpartyRef().equals(String.valueOf(cp.get("counterpartyRef")).strip())) return null;
+        // U4 lane e: the LATEST consent record for the person, purpose and counterparty must be GIVEN too (a withdrawal
+        // recorded under another key is not overlooked); the pinned-key test above stays (Decision 22).
+        com.helix.common.privacy.ConfigMasters.Rec latest = IndividualBureauService.latestConsent(reads.consents(),
+                p.getReference(), reads.purpose(), c.getCounterpartyRef(), java.time.Instant.now());
+        if (latest == null || !"GIVEN".equals(com.helix.common.privacy.DataProtection.consentStatus(latest.payload()))) {
+            return null;
+        }
         return score;
     }
 
