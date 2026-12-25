@@ -18,8 +18,11 @@ all twelve *_SERVICE_URLs pinned), driven through its gateway.
   7. a suspension authored after assignment leaves the request REQUESTED and reads agencyNow AGENCY_SUSPENDED;
   8. the next-agency proposal: deterministic, never an ineligible agency, writes nothing;
  11. figures of record (collaterals, reports, findings, observations, the application, its locks) byte-identical;
+  9. the analyse link: a mismatch 409 before any file read, the request's kind used, requestId + reanalyse 400, a
+     match RECEIVED, a second 409, two in parallel link one, a re-analysis carries the link, the issuer signal, the
+     shape without requestId unchanged; and (§6) a cancel and an analyse of one request in parallel: one wins;
  and last, with config-service stopped, a request is 502 and writes nothing.
- (§9 / §10, the analyse link and its rows-present migration proof, belong to Tier 2 item 9.)
+ (§10, the rows-present proof of V106.542, runs scripts/e2e_flyway_migration.py over a cut-populated store.)
 
 Run:  python3 scripts/e2e_vendor_empanelment.py        (needs the jars: mvn -DskipTests clean package)
 """
@@ -370,6 +373,114 @@ def run():
         check("§11 collaterals, reports, findings, observations, the application and its locks are byte-identical "
               "across every request / cancel act on the deal", figures(main) == fig0,
               "")
+
+        # ------------------------------------------------------------ §9 the analyse link
+        print("\n-- §9 the analyse link --")
+        orig = F.STACK.url("origination")
+        lk = F.make_app(F.make_party("VendorLink"), "TERM_LOAN", 1_000_000, tenor=36)
+        lc = collateral(lk)
+        val = ("VALUATION REPORT\nName of the valuer: Agency Plain Valuers\nDate of valuation: 15-10-2026\n"
+               "Fair market value: BHD 450000\nRealisable value: BHD 400000\n")
+        other_val = val.replace("Agency Plain Valuers", "Some Other Valuers")
+
+        def up(name, text):
+            return must(*H.upload(orig, lk, name, text.encode(), declared="OTHER", actor="rm.user"), f"upload {name}")
+
+        def analyse(body, actor="credit.ops"):
+            return g("POST", f"/origination/api/applications/{lk}/third-party-reports", body, actor=actor)
+
+        rq = must(*request(lk, {"reportKind": "VALUATION", "agencyKey": "AGENCY_PLAIN", "collateralId": lc}), "rq")
+        doc = up("valuation_agency_plain.txt", val)
+        st_q, qdoc = H.upload(orig, lk, "infected.txt", ("X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-"
+                                                         "TEST-FILE!$H+H*").encode(), declared="OTHER", actor="rm.user")
+        nrep = count("third_party_reports")
+        for label, body in (("a stated kind other than the request's", {"documentId": doc["id"], "collateralId": lc,
+                                                                        "reportKind": "STOCK_AUDIT",
+                                                                        "requestId": rq["id"]}),
+                            ("no collateral where the request names one", {"documentId": doc["id"],
+                                                                           "requestId": rq["id"]}),
+                            ("a quarantined file and a mismatched kind (the mismatch answers, not the quarantine)",
+                             {"documentId": (qdoc or {}).get("id"), "collateralId": lc, "reportKind": "INSPECTION",
+                              "requestId": rq["id"]})):
+            st, b = analyse(body)
+            check(f"§9 {label}: 409 REPORT_REQUEST_MISMATCH", st == 409 and "REPORT_REQUEST_MISMATCH" in msg(b),
+                  f"{st} {msg(b)[:240]}")
+        st, b = g("POST", f"/origination/api/applications/{main}/third-party-reports",
+                  {"documentId": must(*H.upload(orig, main, "valuation_main.txt", val.encode(), declared="OTHER",
+                                                actor="rm.user"), "upload on main")["id"], "requestId": rq["id"]},
+                  actor="credit.ops")
+        check("§9 a request of another application is 409 REPORT_REQUEST_MISMATCH",
+              st == 409 and "REPORT_REQUEST_MISMATCH" in msg(b), f"{st} {msg(b)[:240]}")
+        st, b = analyse({"documentId": doc["id"], "collateralId": lc, "requestId": rq["id"], "reanalyse": True})
+        check("§9 requestId with reanalyse is 400", st == 400, f"{st} {msg(b)[:200]}")
+        check("§9 ...and none of those wrote a report", count("third_party_reports") == nrep, "")
+        st, rp = analyse({"documentId": doc["id"], "collateralId": lc, "requestId": rq["id"]})
+        st2, rv = g("GET", f"/origination/api/report-requests/{rq['id']}", actor="credit.ops")
+        check("§9 a matching analysis with no reportKind takes the request's kind, links the report and makes the "
+              "request RECEIVED", st == 200 and rp.get("reportKind") == "VALUATION" and rp.get("requestId") == rq["id"]
+              and rv.get("status") == "RECEIVED" and rv.get("reportId") == rp.get("id"),
+              f"{st} {json.dumps(rp)[:200]} {json.dumps(rv)[:200]}")
+        check("§9 the issuer matches the assigned agency: no issuer signal",
+              bool(rp.get("issuer")) and not any("issuer differs" in x for x in rp.get("signals") or []), json.dumps(rp.get("signals"))[:300])
+        doc2 = up("valuation_second.txt", val + "Note: second copy\n")
+        st, b = analyse({"documentId": doc2["id"], "collateralId": lc, "requestId": rq["id"]})
+        check("§9 a second analysis naming a RECEIVED request is 409 REPORT_REQUEST_NOT_OPEN",
+              st == 409 and "REPORT_REQUEST_NOT_OPEN" in msg(b), f"{st} {msg(b)[:200]}")
+        st, re_ = analyse({"documentId": doc["id"], "collateralId": lc, "reanalyse": True})
+        st2, rv = g("GET", f"/origination/api/report-requests/{rq['id']}", actor="credit.ops")
+        check("§9 a re-analysis of the linked file (no requestId) carries the link: the request stays RECEIVED and "
+              "names the new report", st == 200 and re_.get("id") != rp.get("id") and re_.get("requestId") == rq["id"]
+              and rv.get("status") == "RECEIVED" and rv.get("reportId") == re_.get("id"), f"{st} {json.dumps(rv)[:240]}")
+        with F.db("origination") as db:
+            linked = db.execute("SELECT request_id FROM third_party_reports WHERE id = ?", (re_.get("id"),)).fetchone()
+        check("§9 the new report row stores request_id", linked and linked[0] == rq["id"], str(linked))
+
+        rq2 = must(*request(lk, {"reportKind": "VALUATION", "agencyKey": "AGENCY_PLAIN", "collateralId": lc}), "rq2")
+        sdoc = up("valuation_other.txt", other_val)
+        st, sr = analyse({"documentId": sdoc["id"], "collateralId": lc, "requestId": rq2["id"]})
+        f_with = [f.get("fieldKey") for f in (sr or {}).get("findings") or []]
+        check("§9 an issuer other than the assigned agency adds the signal (advisory, the report still made)",
+              st == 200 and bool(sr.get("issuer")) and any("issuer differs from the assigned agency AGENCY_PLAIN" in x
+                                                           for x in sr.get("signals") or []),
+              f"{st} issuer={sr.get('issuer')} {json.dumps(sr.get('signals'))[:300]}")
+        plain_doc = up("valuation_plain.txt", other_val + " ")
+        st, pr = analyse({"documentId": plain_doc["id"], "collateralId": lc, "reportKind": "VALUATION"})
+        check("§9 ...the findings equal an unlinked analysis of the same text",
+              st == 200 and [f.get("fieldKey") for f in pr.get("findings") or []] == f_with, f"{f_with}")
+        check("§9 analyse without requestId returns the report shape as before (no requestId key)",
+              st == 200 and "requestId" not in pr, json.dumps(sorted(pr))[:300])
+
+        print("\n-- §9 / §6 races on one request --")
+        for label, other_act in (("two analyses", "analyse"), ("a cancel and an analysis", "cancel")):
+            rq3 = must(*request(lk, {"reportKind": "INSPECTION", "agencyKey": "AGENCY_PLAIN", "collateralId": lc}),
+                       "rq3")
+            d1 = up(f"inspection_{other_act}_1.txt", "INSPECTION REPORT\nObservations:\n1. Stock stored well.\n")
+            d2 = up(f"inspection_{other_act}_2.txt", "INSPECTION REPORT\nObservations:\n1. Stock stored well!\n")
+            out, barrier = {}, threading.Barrier(2)
+
+            def a1():
+                barrier.wait()
+                out["a1"] = analyse({"documentId": d1["id"], "collateralId": lc, "requestId": rq3["id"]})
+
+            def a2():
+                barrier.wait()
+                out["a2"] = (analyse({"documentId": d2["id"], "collateralId": lc, "requestId": rq3["id"]})
+                             if other_act == "analyse" else cancel(rq3["id"], "instruction withdrawn"))
+
+            ts = [threading.Thread(target=a1), threading.Thread(target=a2)]
+            [t.start() for t in ts]
+            [t.join(timeout=180) for t in ts]
+            codes = sorted(v[0] for v in out.values())
+            _, rv = g("GET", f"/origination/api/report-requests/{rq3['id']}", actor="credit.ops")
+            with F.db("origination") as db:
+                n_linked = db.execute("SELECT count(*) FROM third_party_reports WHERE request_id = ?",
+                                      (rq3["id"],)).fetchone()[0]
+            ok = codes == [200, 409] and ((rv.get("status") == "RECEIVED" and n_linked == 1 and rv.get("reportId"))
+                                          or (rv.get("status") == "CANCELLED" and n_linked == 0))
+            check(f"§9 {label} on one request in parallel: exactly one wins, and the request ends RECEIVED with one "
+                  "report or CANCELLED with none", ok, f"{codes} {rv.get('status')} linked={n_linked}")
+            if rv.get("status") == "REQUESTED":
+                cancel(rq3["id"], "cleanup after the race")
 
         # ------------------------------------------------------------ last: config stopped
         print("\n-- last: config-service stopped --")

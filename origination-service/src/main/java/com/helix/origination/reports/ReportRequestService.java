@@ -252,6 +252,95 @@ public class ReportRequestService {
     }
 
     /** The lock key a request's acts share: its counterparty, else its application (read as a scalar). */
+    // ================================================================ the analyse link (Tier 2 item 9)
+
+    /**
+     * What an analysis links to: a REQUESTED request named by {@code requestId}, or (carried) the request a re-analysed
+     * report was linked to. {@code lockKey} is the request's own scalar key, read before the transaction.
+     */
+    public record Link(Long requestId, String lockKey, String kind, String agencyKey, String agencyName, boolean carried,
+                       Long previousReportId) {
+    }
+
+    /**
+     * The checks an analysis naming {@code requestId} passes BEFORE any read of the file: the request exists (404),
+     * is on this application, of this kind and for this collateral (409 REPORT_REQUEST_MISMATCH naming the field), and
+     * is REQUESTED (409 REPORT_REQUEST_NOT_OPEN). {@code requestId} with {@code reanalyse} is 400.
+     */
+    public Link precheck(String ref, Long requestId, String statedKind, Long collateralId, Boolean reanalyse) {
+        if (Boolean.TRUE.equals(reanalyse)) {
+            throw ApiException.badRequest("requestId and reanalyse are not stated together: a re-analysis carries the "
+                    + "link of the report it supersedes");
+        }
+        ThirdPartyReportRequest r = requests.findById(requestId)
+                .orElseThrow(() -> ApiException.notFound("No report request #" + requestId));
+        if (!ref.equals(r.getApplicationReference())) {
+            throw mismatch(requestId, "applicationReference", r.getApplicationReference(), ref);
+        }
+        if (statedKind != null && !statedKind.equals(r.getReportKind())) {
+            throw mismatch(requestId, "reportKind", r.getReportKind(), statedKind);
+        }
+        if (!Objects.equals(r.getCollateralId(), collateralId)) {
+            throw mismatch(requestId, "collateralId", r.getCollateralId() == null ? "none (the deal)"
+                    : String.valueOf(r.getCollateralId()), collateralId == null ? "none (the deal)"
+                    : String.valueOf(collateralId));
+        }
+        if (!ThirdPartyReportRequest.REQUESTED.equals(r.getStatus())) {
+            throw notOpen(r);
+        }
+        return new Link(r.getId(), lockKeyOf(r), r.getReportKind(), r.getAgencyKey(), r.getAgencyName(), false, null);
+    }
+
+    /** The link a re-analysis carries: the request the superseded report was linked to, or null. */
+    public Link carried(List<Long> earlierRequestIds, List<Long> earlierReportIds) {
+        for (int i = 0; i < earlierRequestIds.size(); i++) {
+            Long rid = earlierRequestIds.get(i);
+            if (rid == null) continue;
+            ThirdPartyReportRequest r = requests.findById(rid).orElse(null);
+            if (r == null) continue;
+            return new Link(r.getId(), lockKeyOf(r), r.getReportKind(), r.getAgencyKey(), r.getAgencyName(), true,
+                    earlierReportIds.get(i));
+        }
+        return null;
+    }
+
+    /** The FIRST statement of the analyse transaction when it links: the request lock, then the request re-read. */
+    public void lockAndRecheck(Link link) {
+        keyedLock.lock(LOCK, link.lockKey());
+        ThirdPartyReportRequest r = requests.findById(link.requestId())
+                .orElseThrow(() -> ApiException.notFound("No report request #" + link.requestId()));
+        if (!link.carried() && !ThirdPartyReportRequest.REQUESTED.equals(r.getStatus())) throw notOpen(r);
+        if (link.carried() && !(ThirdPartyReportRequest.RECEIVED.equals(r.getStatus())
+                && Objects.equals(r.getReportId(), link.previousReportId()))) {
+            throw ApiException.conflict("REPORT_REQUEST_MOVED: report request #" + r.getId() + " no longer names report #"
+                    + link.previousReportId() + "; nothing was persisted");
+        }
+    }
+
+    /** In the analyse transaction, after the report is saved: the request is RECEIVED and names it. */
+    public void received(Link link, Long reportId, String who) {
+        ThirdPartyReportRequest r = requests.findById(link.requestId()).orElseThrow();
+        r.setStatus(ThirdPartyReportRequest.RECEIVED);
+        r.setReportId(reportId);
+        ThirdPartyReportRequest saved = requests.save(r);
+        Map<String, Object> d = detail(saved);
+        d.put("reportId", reportId);
+        if (link.carried()) d.put("previousReportId", link.previousReportId());
+        audit.human(who, "REPORT_REQUEST_RECEIVED", "Application", r.getApplicationReference(),
+                (link.carried() ? "Report request #" + r.getId() + " now names the re-analysed report #"
+                        : "Report request #" + r.getId() + " was received as report #") + reportId, d);
+    }
+
+    private static ApiException mismatch(Long id, String field, String request, String analyse) {
+        return ApiException.conflict("REPORT_REQUEST_MISMATCH: report request #" + id + " is for " + field + " "
+                + request + ", the analysis states " + analyse + "; nothing was read or persisted");
+    }
+
+    private static ApiException notOpen(ThirdPartyReportRequest r) {
+        return ApiException.conflict("REPORT_REQUEST_NOT_OPEN: report request #" + r.getId() + " is " + r.getStatus()
+                + "; only a REQUESTED request receives a report");
+    }
+
     static String lockKeyOf(ThirdPartyReportRequest r) {
         return r.getCounterpartyRef() == null || r.getCounterpartyRef().isBlank()
                 ? "application|" + r.getApplicationReference() : r.getCounterpartyRef();
