@@ -236,11 +236,11 @@ views; seed or pack; the purpose register; review before use; evidence under G3;
 > REQUEST identifiers only) is refused on every generic hub door (409 `EXTERNAL_DATA_PERSON_BUREAU_DOOR`), on real-time
 > screening, as a scorecard input and as an ID&V domain. `POST /counterparty/api/individuals/{ref}/bureau` needs a
 > person holding `individual-maintain` and `external-data-fetch`, the policy's `consumerBureau` block (absent as
-> shipped: 409), an active role on the counterparty and a GIVEN `CONSENT_RECORD` for its purpose and that counterparty,
-> read strictly (502); it sends the clear ID only, is attributed to its call and re-checked under
+> shipped: 409), an active role on the counterparty and, for its purpose and that counterparty, a latest `CONSENT_RECORD`
+> that is GIVEN (a withdrawn latest record, under any key, is no consent), read strictly (502); it sends the clear ID only, is attributed to its call and re-checked under
 > `KeyedLock("individual-bureau")`. The hub record is withheld (`PERSON_FACTS`) and its evidence sits under the guarded
 > DMS subject `ExternalDataPerson`. The only derived fact is `bureauScore` (unstale, within `validForDays`, the pinned
-> consent still given). Both tables are G3 categories; no retention rule ships (`e2e_india_adapters_2`).
+> consent and the latest consent record still given). Both tables are G3 categories; no retention rule ships (`e2e_india_adapters_2`).
 
 **docs/DEPLOYMENT-HA-DR.md** (the brief's anchors at `cd91fc72`):
 
@@ -255,3 +255,120 @@ views; seed or pack; the purpose register; review before use; evidence under G3;
 > | Person credit-bureau report (consented, derived `bureauScore` only) | counterparty `individual/IndividualBureauService`, hub `fetchOfPerson` | API; screens a follow-up | `e2e_india_adapters_2` |
 
 **Timeout tuple:** none (the suite fits the default 900 s).
+
+## 10. Round 2 — integration review
+
+The integrator's review of `b77c682b` (2026-12-25) confirmed eighteen findings and refuted two. Every confirmed finding
+is fixed on the branch, one commit per finding or tight group. Each suite finding adds the case that would have caught
+it, proved by a mutation (the table below).
+
+**Merges.** `origin/product/base` `d94c71d7` (`a7b26aed`) and U3e `ceb0de13` (`3ab0ffcd`). Both were re-fetched before
+the final regression and neither had moved, so there was no second merge.
+
+### Findings and changes
+
+| Finding | Change | Commit | Proof |
+|---|---|---|---|
+| u4e-backend-2 (consent: a withdrawal under a second key was ignored) | `IndividualBureauService.latestConsent`: of the ACTIVE CONSENT_RECORDs for the person, purpose and counterparty with `givenAt` no later than now, the highest id is the latest, whatever its status. The door asks only when that record is GIVEN, and pins it. `bureauScore` keeps the pinned-key test (Decision 22) and also requires the latest record to be GIVEN | `22b68051` | §11 person E (E1 given, E2 given then withdrawn: 409, nothing sent, no row); §18 A2 cycle (given 748, withdrawn absent, given again 748). Mutations R1, R2, S6 |
+| u4e-backend-1 + suites-docs-8 (`rl` / `cat` / `r` read as optional) | read with `required=true`, as U3e's closed-table rule says; Mappings II states it | `323a77a0` | shapes_2 `absent_code` per shape (§3, §4, §5, §13, §20), plus `no_record_no_ref`, `sparse`, `empty_cases`, `snt_no_scale`, `empty_lists`; an unknown mode now raises. Mutations R8, R9, R10 |
+| u4e-backend-6 + suites-docs-5 / -6 / -7 (§15, §17, §20 unwritten) | §15 STALE on dedicated person S (stub delay 3 s, provider timeout 10 000 ms, a parallel identity PUT that must return 200 before the delay ends); §17 rows present at the floor `V109.500` booted to the head `V109.560`; §20 person screening through `SYNTH_PERSON_SANCTIONS_WIRE_1` and its canonical twin, with a run-only `screening` block, restored in finally | `b3ca1279` | Mutations R4 (fingerprint re-check), R7 (`DEFAULT ''`), S8 (identifier-type arm) |
+| suites-docs-3 (no config-down case) | §11 warms the RBAC directory, stops the private config-service (suite-side `restart_config`), asks, and expects 502, nothing sent, no row; config comes back and the policy is re-verified | `b3ca1279` | Mutation S1 |
+| suites-docs-2 (A and B had the same report) | shapes_2 `ok_b` (655, no overdue amount or currency) and `EXPECTED_FACTS_B`; §14 compares A's GET with the literal; §18 A 748, B 655 | `b3ca1279` | Mutation S2 |
+| suites-docs-12 (the latest-check rule never decided anything) | §18: B's latest check is a fresh NO_RECORD (absent, the earlier 655 not read); a twin NO_HISTORY answer with a score for person NH (absent) | `b3ca1279` | Mutations R6, S3 |
+| suites-docs-4 (erasure verdicts not compared; no anonymisation) | §16 asserts A's two categories exactly {`REFUSED_PURPOSE_ACTIVE`} with no row lacking a verdict; d-privacy-1 anonymises a closed-relationship person through the hub (dpo.officer proposes, dpo.checker approves; the three individual retention rules shortened for the run and restored, also in finally) and reads the store; the suite now boots all nine services, since the hub proposes only on a complete assessment | `b3ca1279` | Mutation S4 |
+| suites-docs-1 (the connector-kind and emits branches never ran) | after §11: IN_CONSUMER_BUREAU requires `report.unemitted` → (a) a new mapped provider 400, (b) WIRE2_E2E_CB's blocker, (c) the ask refused before a byte leaves; §7b drifts LITIGATION to FACTS (the domain gate refuses a FACTS SCREENING_RT, as the suite prints) | `b3ca1279`, `ef1b7014` (table example) | Mutations S9, S10 |
+| suites-docs-9 (docs sections missing) | INDIVIDUALS.md §15; INTEGRATIONS §2d-P row and the personFacts paragraph | `61eed964` | — |
+| u4e-backend-4 (provider text could echo the PAN) | the not-STATED branch writes only the hub's outcome code and the call uid (`lastCallUid`) to the NOT_PERFORMED event and the 502 | `330e15ca` | shapes_2 `reject_echo` (422 echoing `qry.panNumber`, person R): the PAN absent from the response and from every `audit_events` detail and summary; the event names outcome and call uid. Mutations R3, S5 |
+| u4e-backend-5 + suites-docs-15 item 1 (fence read `personDoor`) | `if (d.personFacts()) throw personBureauDoor(d);`; §5's hunk text now matches | `4bf95d12` | Mutation R5 (no case can observe the change itself; the fence's test is what R5 removes) |
+| u4e-backend-7 (seeder re-validated delivered records) | `seed()` returns first when `masters.delivered(type, key, null)` | `327f0997` | §7 restarts config during the SCREENING_RT drift and asserts no "REF_SANCTIONS_WIRE is refused by its validator" line. **The first version of this check was vacuous**: health answers before Spring's startup runners, so the log was read before the seeder ran and the check passed with the guard removed (S7 first run: 317/0). `2ae47f09` makes `restart_config` wait for the schema self-check line, written after the seeders, and requires it. S7 then fails as it should (316/1) |
+| suites-docs-11 (searches narrower than claimed) | §22 scans every text column of every table of the private counterparty.db for every probe person's clear PAN, case-insensitively, with the `reject_echo` call row as the one stated exception; rv / hist / panel searched; every audit event's detail parsed for a `score` key or a 748 / 655 value | `b3ca1279` | Mutations R3, S5 |
+| suites-docs-14 (the generic fetch carried no identifiers) | after §11 routes the domain: a generic fetch with `{panNumber}` and the domain's /facts are 409 `EXTERNAL_DATA_PERSON_BUREAU_DOOR`, zero stub hits, no call row | `b3ca1279` | Mutation R5 fails this case too (it lands a record: 1 hit, 1 call) |
+| suites-docs-10 (`bad_url` could not fail) | the exact planted URL kept in `LAST_PLANTED`; the check is case-insensitive | `b3ca1279` | Mutation S11 |
+| suites-docs-15 items 2-4 | Decision 17 and Q10 corrected (`panNumber` and `personName` are identifiers; only `nationality` needed the widening; no mapping sends `screenName`); the `run_regression.py` description and the suite docstring cover §1–§22 and no longer name a decision service | `b3ca1279`, `f4268be5` | — |
+| u4e-backend-8 (mutations unlisted) | the twenty listed below with their result; this round's own sixteen besides | this commit | — |
+
+**Refuted, no change.**
+- u4e-backend-3 (window from the recorded date, not the provider's as-of) is now owner question Q12.
+- u4e-suites-docs-13 (a re-grant of the same key revives an earlier check) is now owner question Q13.
+
+**Decision 24 is right.** `erasureVerdict` refuses a row whose purpose is live before it reads any retention rule, so
+a live relationship's rows read `REFUSED_PURPOSE_ACTIVE`. `NO_RULE` is the retention-sweep preview's category status,
+not an erasure row's verdict. §16 now asserts the exact set.
+
+**Found while proving, recorded as facts.**
+- A future `givenAt` is refused 400 at the CONSENT_RECORD gate, so the door's own future-`givenAt` rule cannot be
+  reached through the governed API. §11 asserts the 400, and the rule stays as defence in depth (§7).
+- The 502 of an unusable bureau answer names SOURCE_UNAVAILABLE, the hub's outcome when no provider in the order gave a
+  usable answer. The call-log row names INVALID_RESPONSE and the path, so the path checks read the call log.
+- The screening connector does not keep `lists` on the hit record, so §20 compares hits without it.
+- **Harness lesson.** A mutation run must rebuild every module the previous mutation changed. Restoring the source of
+  a counterparty mutation does not rebuild its jar, so the next config-only mutation ran with the earlier mutated
+  counterparty (S7's first run showed S6's consent failures). The script now rebuilds after every restore, and
+  S7, S14 and S15 were re-run clean.
+
+### Mutation proofs
+
+Each one: the line changed, the module rebuilt (a helix-common change with `clean`), `e2e_india_adapters_2` run on its
+private stack, the line restored and rebuilt. `git status` was clean after the last run. The unmutated suite is
+317 passed, 0 failed.
+
+**The brief's twenty:**
+
+| # | Brief mutation | Run | Result | Check that failed |
+|---|---|---|---|---|
+| 1 | unknown `st` read as PENDING | R13 | 313/4 | LITIGATION bad_status: INVALID_RESPONSE, metered; the canonical twin answers |
+| 2 | sanctions score above 1 accepted | R11 | 314/3 | sanctions bad_score: NOT_PERFORMED, no hit opened |
+| 3 | `res.cd 04` read as clean | not run | — | expected: §5 `no_record` (screening NOT_PERFORMED, never clean) |
+| 4 | sentiment rescaled | R12 | 314/3 | NEWS bad_scale: INVALID_RESPONSE, metered |
+| 5 | H1's Spec check dropped | not run as one change; each arm of `problem(code, Spec)` removed separately: S8, S9, S10 | caught | the arms' cases (§20, the required-fact drift (a)–(c), §7b); the hub's own call of the check is expected to fail §7's "refused before any byte leaves" |
+| 6 | the personFacts test dropped from the fence | R5 (and round 1's M1) | 314/3 | the generic fetch is 409 PERSON_BUREAU_DOOR; with identifiers it landed a record (1 hit, 1 call) |
+| 7 | the full subject sent from `fetchOfPerson` | not run | — | expected: §12 "the wire request is {hdr, qry} with qry exactly [panNumber]" |
+| 8 | the name put into the request | not run | — | expected: the same §12 check, and the name / date-of-birth byte search |
+| 9 | `data` left in the withheld view | S12 | 315/2 | the record view and the counterparty's history state withheld with no data |
+| 10 | evidence under `ExternalData` | round 1, M2 | 212/2 | the evidence subject is ExternalDataPerson; an unentitled reader is 403 |
+| 11 | the consent read skipped (its GIVEN test) | round 1 M3; this round S6 | 313/4 | a withdrawn consent: 409 NO_CONSENT (got 200); every refusal: zero hits, no row; the second-key case |
+| 12 | the policy read's strictness skipped | S1 | 316/1 | config down: 502, never 409 NOT_CONFIGURED |
+| 13 | facts from the CURRENT hub record | S2 | 316/1 | A's GET states A's own facts, not B's |
+| 14 | facts from `record.data` | not run as worded; S12 leaks the record's data into the hub view and is caught | — | expected: §12 "on the store … its data equals the check row's facts" and the withheld-view check |
+| 15 | the unique `call_uid` index dropped (both lines) | S16 | 311/6 | one call cannot carry two rows (the copy landed and became A's latest check: A's facts and bureauScore then fail) |
+| 16 | the fingerprint re-check dropped | R4 | 315/2 | 409 INDIVIDUAL_BUREAU_STALE (got 200); no check row, no RECORDED event |
+| 17 | `bureauScore` past `validForDays` | S13 | 316/1 | at an asOf past validForDays it is absent |
+| 18 | `subject_kind DEFAULT ''` (both lines) | R7 | 316/1 | subject_kind NULL on every copied row (got '') |
+| 19 | the domain seeded without personFacts | S14 | 192/57 | /domains lists personFacts; every generic door 409; the run ends early |
+| 20 | a provider seeded approved true | S15 | 307/10 | the validator refuses it (an approved provider needs a baseUrl), so the seeded stub, routing and references are absent; their ships-unapproved checks fail |
+
+**This round's own:**
+
+| Run | Change | Result | Check that failed |
+|---|---|---|---|
+| R1 | `latestConsent` picks among GIVEN records only | 314/3 | E's latest withdrawn: 409 NO_CONSENT (got 200); A's bureauScore absent under the withdrawn A2 |
+| R2 | `bureauScore` without the latest-record test | 316/1 | A's bureauScore absent while A2 is withdrawn |
+| R3 | the hub's reason text back in `why` | 308/9 | no audit event holds the clear PAN; the event names outcome and call uid; the whole-store PAN scan; the 502 quotes no path |
+| R6 | `bureauScore` reads the first FOUND check, not the latest | 316/1 | B's latest is NO_RECORD: absent (an earlier 655 not read) |
+| R8 / R9 / R10 | `rl` / `cat` / `r` back to optional | 313/4, 314/3, 314/3 | that shape's absent_code case (and person sanctions for `r`) |
+| S3 | the SCORED test dropped | 316/1 | a NO_HISTORY file with a score states no bureauScore |
+| S4 | repAnon `data` → `dat` | 315/2 | the erasure approval (500), and the report row's data anonymised |
+| S5 | `" asked on " + clear` appended to `why` | 309/8 | every refusal quotes no PAN; the audit and store scans |
+| S7 | the seeder's delivered guard removed | 316/1 (after `2ae47f09`; 317/0 before) | the config restart logs no validator line for REF_SANCTIONS_WIRE |
+| S8 | the identifier-type arm removed | 290/3, run ended | REF_PERSON_SANCTIONS_WIRE absent; §20's WIRE2_E2E_PS refused at submit |
+| S9 | the required-emits loop removed | 314/3 | the required-fact drift (a), (b), (c) |
+| S10 | the connector-kind test removed | 316/1 | WIRE2_E2E_LIT names the mismatch and is not callable |
+| S11 | the news URL refusal echoes the URL | 316/1 | NEWS bad_url quotes neither the planted value nor any fixture value |
+
+Not run: the docs-14 variant that threads the request's identifiers into the fence. R5 removes the test outright,
+which is strictly weaker, and is caught by that case.
+
+### Counts
+
+All checks ran on `2ae47f09`, the tip with both merges, built with the Java 21 compiler release.
+
+| Check | Result |
+|---|---|
+| `mvn -DskipTests -Dmaven.compiler.release=21 clean package` | rc 0; `javap` on the deployed counterparty jar's helix-common shows `ExternalDataWires.problem(String, ExternalDataDomains$Spec)` |
+| full `scripts/run_regression.py` on a fresh `HELIX_DATA_DIR` | **PASS: 263 suites, 21,753 checks passed, 0 failed**, 5,230 s; report `regression-reports/20261225T163857.md` / `.json` |
+| reference: product/base `20261225T093652` | 261 suites, 21,200 passed |
+| the targeted suites in that run | `e2e_india_adapters_2` 317/0 (106 s, under 900 s, so no timeout entry), `e2e_india_adapters_1` 236/0, `e2e_connector_hub` 99/0, `e2e_data_sources_config` 81/0, `e2e_individuals` 84/0, `e2e_individuals_privacy` 121/0, `e2e_individuals_screening` 102/0, `e2e_individuals_ekyc_config` 25/0, `e2e_eligibility` 34/0, `e2e_base_posture` 31/0, `e2e_aa_consent` 226/0 |
+| static checks | `check_migration_parity` rc 0, `airgap_check` rc 0, `check_client_content` rc 0 (hard), `check_http_client_timeouts`, `check_pinned_supply_chain`, `check_masters_catalogue` and `gen_http_client_inventory --check` all rc 0 |
+
+The two extra suites over the reference are this lane's and U3e's own. `e2e_india_adapters_2` grew from 214 checks to
+317 this round.
