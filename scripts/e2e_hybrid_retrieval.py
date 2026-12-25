@@ -1570,10 +1570,12 @@ def case_topk(stack, provider, fx, tag):
           " blocks tie exactly on BM25 score, both inside the top K",
           len(full) > k and len(pair) == 2 and raw[pair[0]] == raw[pair[1]] and all(i in want for i in pair),
           (len(full), pair, want))
-    _, body, _ = record_answer(stack, provider, fxt, "DEAL_DOCUMENTS", Q_DEAL, "cited")
+    _, body, rec = record_answer(stack, provider, fxt, "DEAL_DOCUMENTS", Q_DEAL, "cited")
     ids = c.ids(body.get("passages"))
-    check(f"top-K [{tag}]: the passages are exactly the twin's rank(...top {k}), {k} of them, and no hybrid block",
-          ids == want and len(ids) == k and "hybrid" not in body, (ids, want, hybrid_of(body)))
+    check(f"top-K [{tag}]: the passages are exactly the twin's rank(...top {k}), {k} of them, and no hybrid block in"
+          " the response, the persisted row or the audit detail",
+          ids == want and len(ids) == k and hybrid_of(body) is None and not has_key(rec, "hybrid"),
+          (ids, want, hybrid_of(body), has_key(rec, "hybrid")))
     check(f"top-K [{tag}]: the tied pair is in ascending id order", len(pair) == 2 and pair[0] in ids and pair[1] in ids
           and ids.index(pair[0]) + 1 == ids.index(pair[1]), (pair, ids))
 
