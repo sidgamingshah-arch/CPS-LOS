@@ -280,7 +280,15 @@ round-1 suite; the `unit.ho` presence checks would add to them, but that is not 
 ### 10.3 Counts
 
 - **`e2e_unit_scoped_reads` alone** on the final build: **248 passed, 0 failed** (round 1: 170). NOTE lines: §5.
-- **Full regression:** pending (running at the time of this commit; filled in by the next commit).
+- **Full regression** (`regression-reports/20261225T172800.{md,json}`): **263 suites, 21,686 passed, 0 failed**, overall
+  PASS, 5,374 s, every suite green at the first pass (no rerun needed; `e2e_channel_intake_safeguards` 83/0,
+  `e2e_unit_scoped_reads` 248/0, the module suites green). Run on the merged tree `392a86e` built clean, from a clean
+  stack: `stop-all.sh` and the three modules stopped, a fresh `HELIX_DATA_DIR` (the modules' `aicam/`, `finextract/`,
+  `autoscoring/` folders created by the boot), `HELIX_DATA_DIR` exported. The report's header names `dfcb651f`
+  because it reads the SHA when it is written; `dfcb651` is `392a86e` plus the handoff draft only (docs). Against the
+  product/base reference `20261225T150144` (262 suites, 21,436): this lane adds one suite (248 checks); the other
+  2 more are `e2e_auto_decision_approve` (253 there, 255 here), a suite this lane does not touch; every other suite's
+  count is equal.
 - **Base posture** `e2e_base_posture --live` on the regression's fresh store: 31 passed, 0 failed.
 - **Frontend:** `tsc` 0, `vite build` 0; selftests case, work, nomenclature, workbench, lint, screens, session, export,
   i18n, rtl all 0; `ui-contract-lint --strict` 0 violations on Deals, Opportunities, OpportunityUnitBook, ReportBuilder,
