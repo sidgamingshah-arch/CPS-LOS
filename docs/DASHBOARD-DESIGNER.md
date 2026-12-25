@@ -3,7 +3,9 @@
 A dashboard is a set of KPI, TABLE and BAR widgets over the governed report datasets (Theme M). Every widget is
 read **as its reader**: the server resolves the signed-in person's report scope and runs the widget's definition
 through the same `ReportEngine` that `POST /portfolio/api/reports/run` uses, for that person. A dashboard never
-widens what a person may read, never adds two currencies, and never writes a figure of record.
+widens what a person may read, never adds two currencies of a field that declares its currency, and never writes a
+figure of record. (EXPOSURE_BOOK `ead`, `rwa` and `capitalRequired` and RATING_BOOK `ead` declare no currency field
+today, so a dashboard over them is not bound: see "The one-currency binding".)
 
 Two kinds of dashboard:
 
@@ -61,6 +63,17 @@ to one currency, or it is refused `DASHBOARD_WIDGET_CURRENCY_UNBOUND`:
 
 Where the engine still cannot settle a currency (`MIXED` / `NOT_STATED`), the cell is null and the screen reads
 **Not stated**.
+
+**The exception.** The binding applies only to a field that DECLARES its currency field in the dataset catalogue
+(`FieldSpec.money`). EXPOSURE_BOOK `ead`, `rwa` and `capitalRequired` and RATING_BOOK `ead` are declared as plain
+metrics with no currency field, so a widget summing them is not bound and can add two currencies, exactly as
+`/reports/run` does over them today. Declaring them is a change to the report datasets (portfolio `reports/`), the
+owner's open question Q7 in `docs/handoff/u5-lane-e.md`; until it is decided, do not build a money dashboard over
+those fields.
+
+The screen shows a currency only where a field declares it: the card head names the currency an `EQ` filter binds a
+non-COUNT money measure to, and a `PER_ROW` cell takes its currency from the dimension column the measure's field
+declares — never from a column or filter whose name merely contains "currency".
 
 ## Runs as the reader
 
