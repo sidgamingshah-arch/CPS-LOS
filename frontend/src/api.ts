@@ -2453,6 +2453,33 @@ export const portal = {
   },
 };
 
+// U3a: the bank's own application page (the first-party channel PORTAL). Anonymous like the RFI portal (callAnon:
+// no Authorization, no X-Actor). The applicant's tracking code travels ONLY in request bodies, never in a URL; the
+// check answer goes in X-Captcha-Token.
+export type PortalApplicationForm = {
+  jurisdictions: string[]; facilityTypes: string[]; facilityTypeEntry: "LIST" | "FREE_TEXT" | "NONE_TAKEN";
+  facilityTypeNote?: string; segments: string[]; requiredDocuments: string[]; maxDocuments: number;
+  maxDocumentBytes: number; captcha: { required: boolean; provider: string };
+};
+export type PortalApplicationView = {
+  applicationRef: string; status: string; documentsRequired: string[];
+  documents: { declaredType: string | null; status: string }[]; receivedAt: string | null;
+};
+export type PortalApplicationDocument = { fileName: string; declaredType: string; contentType: string; contentBase64: string };
+export const portalApplication = {
+  form: () => callAnon<PortalApplicationForm>("/origination/api/portal/applications/form", "GET"),
+  captcha: (token: string) =>
+    callAnon<PortalCaptcha>("/origination/api/portal/applications/captcha", "POST", { token }),
+  submit: (body: Record<string, unknown>, captchaToken?: string) =>
+    callAnon<PortalApplicationView>("/origination/api/portal/applications", "POST", body, captchaHeader(captchaToken)),
+  status: (token: string) =>
+    callAnon<PortalApplicationView>("/origination/api/portal/applications/status", "POST", { token }),
+  /** Tier 2: a document still required, sent later (the code in the body, the check answer in the header). */
+  moreDocuments: (token: string, documents: PortalApplicationDocument[], captchaToken?: string) =>
+    callAnon<PortalApplicationView>("/origination/api/portal/applications/more-documents", "POST", { token, documents },
+      captchaHeader(captchaToken)),
+};
+
 // ---- post-sanction facility amendments (DoA-routed) ----
 export const amendments = {
   propose: (ref: string, body: any, actor: string) =>
@@ -4535,6 +4562,8 @@ export const inboundMail = {
 // Every read here is person-only (channel-intake-review); a channel's own API client cannot reach any of them.
 export const channelIntake = {
   register: (actor: string) => call<any[]>("/origination/api/intake", "GET", undefined, actor),
+  /** U3a: the bank's view of its own application page (a person holding channel-intake-review). */
+  portalPosture: (actor: string) => call<any>("/origination/api/channel-intake/portal-posture", "GET", undefined, actor),
   verdict: (ref: string, actor: string) =>
     call<any>(`/origination/api/applications/${encodeURIComponent(ref)}/intake`, "GET", undefined, actor),
   duplicates: (ref: string, actor: string) =>

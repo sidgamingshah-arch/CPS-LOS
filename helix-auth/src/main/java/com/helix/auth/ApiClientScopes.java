@@ -56,6 +56,8 @@ public final class ApiClientScopes {
      */
     public static final List<String> INTERNAL_ONLY = List.of(
             "* /config/api/auth/**",
+            // U3a: the bank's view of its own application page (a person's read; never a channel's receipt scope)
+            "* /origination/api/channel-intake/**",
             "* /config/api/api-clients",
             "* /config/api/api-clients/**",
             "* /config/api/access-report",

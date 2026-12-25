@@ -351,6 +351,7 @@ function NewDealModal({ cps, cpLoading, initialCp, onClose, onCreated }: {
           <PolicyField policy={policy} name="sourceChannel" label="Channel" error={errs.sourceChannel ?? null}
             hint="How the request reached the bank. A channel's own deliveries arrive through the intake, not this form.">
             <CodeSelect domain="CHANNEL" value={f.sourceChannel} placeholder="Select…" ariaLabel={term("Channel")}
+              filter={(code) => code !== "PORTAL"}
               onChange={(v) => set({ sourceChannel: v })} />
           </PolicyField>
           <PolicyField policy={policy} name="branchCode" label={branchLabel} error={errs.branchCode ?? null}

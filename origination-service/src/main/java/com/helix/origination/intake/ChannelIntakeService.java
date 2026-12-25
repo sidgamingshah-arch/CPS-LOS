@@ -78,6 +78,8 @@ import java.util.regex.Pattern;
 public class ChannelIntakeService {
 
     public static final String DOC_TYPE_LOCK = com.helix.common.db.KeyedLock.register("channel-intake-doc-type");
+    /** U3a Tier 2: one applicant's later documents, keyed by the PORTAL external ref (the code's digest). */
+    public static final String PORTAL_DOCS_LOCK = com.helix.common.db.KeyedLock.register("portal-application-documents");
     public static final Pattern REF = Pattern.compile("[A-Za-z0-9._~-]{1,120}");
     public static final Set<String> ENVELOPE_KEYS = Set.of("source", "vendor", "idempotencyKey", "payloadVersion", "payload");
 
@@ -152,6 +154,29 @@ public class ChannelIntakeService {
         if (channel == null || !channel.matches("[A-Z0-9_]{2,40}")) {
             throw ApiException.badRequest("vendor must be the channel code (2-40 capital letters, digits or '_')");
         }
+        // U3a: the first-party channel is delivered only by the bank's own page, in-process. Refused before the policy
+        // is read, so an API client learns nothing about PORTAL's state.
+        if (ChannelIntakePolicy.isFirstParty(channel)) {
+            throw ApiException.forbiddenAutonomy("PORTAL_FIRST_PARTY_ONLY: the " + channel + " channel is the bank's"
+                    + " own application page; no API client delivers on it");
+        }
+        return admitted(body, channel, principal);
+    }
+
+    /**
+     * U3a: the bank's own application page delivers here, in-process, as {@link ChannelIntakePolicy#FIRST_PARTY_PRINCIPAL}
+     * (the portal door, never reachable from HTTP). Every intake step runs as for a channel's API client.
+     */
+    IntakeAnswer intakeFirstParty(JsonNode body) {
+        String channel = body == null ? null : text(body.get("vendor"));
+        if (!ChannelIntakePolicy.isFirstParty(channel)) {
+            throw new IllegalStateException("the first-party intake takes only the PORTAL channel");
+        }
+        // The constant, never the spelling that reached here: the policy read and the stored channel stay PORTAL.
+        return admitted(body, ChannelIntakePolicy.PORTAL, ChannelIntakePolicy.FIRST_PARTY_PRINCIPAL);
+    }
+
+    private IntakeAnswer admitted(JsonNode body, String channel, String principal) {
         ChannelIntakePolicy policy = policy(channel);
         if (!policy.admits(principal)) {
             throw ApiException.forbiddenAutonomy("'" + principal + "' is not a principal of the " + channel
@@ -376,8 +401,137 @@ public class ChannelIntakeService {
         if (!ch.matches("[A-Z0-9_]{2,40}") || externalRef == null || !REF.matcher(externalRef).matches()) {
             throw ApiException.notFound(NOT_FOUND);
         }
+        // U3a: a first-party receipt is read only by the bank's own page: an API client gets the unknown-ref words.
+        if (ChannelIntakePolicy.isFirstParty(ch)) throw ApiException.notFound(NOT_FOUND);
         ChannelIntakePolicy policy = policyOrNull(ch);
         if (policy == null || !policy.admits(principal)) throw ApiException.notFound(NOT_FOUND);
+        return receiptView(ch, externalRef, policy);
+    }
+
+    /**
+     * U3a: the bank's own page reads its applicant's receipt, as the channel receipt is read: the PORTAL policy must be
+     * held (valid) and must name the first-party principal; {@code intakeEnabled} is not required. Otherwise, and for an
+     * unknown ref, {@link #NOT_FOUND}.
+     */
+    Map<String, Object> receiptFirstParty(String externalRef) {
+        if (externalRef == null || !REF.matcher(externalRef).matches()) throw ApiException.notFound(NOT_FOUND);
+        ChannelIntakePolicy policy = policyOrNull(ChannelIntakePolicy.PORTAL);
+        if (policy == null || !policy.admits(ChannelIntakePolicy.FIRST_PARTY_PRINCIPAL)) {
+            throw ApiException.notFound(NOT_FOUND);
+        }
+        return receiptView(ChannelIntakePolicy.PORTAL, externalRef, policy);
+    }
+
+    /**
+     * U3a Tier 2: the applicant sends a missing document later. The governed OCR language list is read BEFORE the
+     * transaction (U2C-6); the transaction's first statement takes {@code PORTAL_DOCS_LOCK/externalRef} and
+     * {@code DOC_TYPE_LOCK/applicationRef} together ({@code lockAll}), so parallel sends are serialised, the cap holds,
+     * and a bank person's type correction of the same row neither overwrites an append nor is overwritten by one. Accepted only while the application is still at INTAKE and
+     * reads INFORMATION_REQUIRED; each declared type must be one still required; held plus new stay within
+     * {@code maxDocuments}. Each document is stored through the intake's own E1 path and appended to the row with
+     * {@code receivedLater: true}. Every refusal writes nothing.
+     */
+    Map<String, Object> moreDocumentsFirstParty(String externalRef, List<IntakeDocument> sent) {
+        if (externalRef == null || !REF.matcher(externalRef).matches()) throw ApiException.notFound(NOT_FOUND);
+        ChannelIntakePolicy policy = policyOrNull(ChannelIntakePolicy.PORTAL);
+        if (policy == null || !policy.admits(ChannelIntakePolicy.FIRST_PARTY_PRINCIPAL)) {
+            throw ApiException.notFound(NOT_FOUND);
+        }
+        List<IntakeDocument> docs = sent == null ? List.of() : sent;
+        if (docs.isEmpty()) throw ApiException.badRequest("PORTAL_DOCUMENTS_EMPTY: Choose at least one document to send");
+        if (docs.size() > policy.maxDocuments()) {
+            throw ApiException.conflict("PORTAL_DOCUMENT_CAP: At most " + policy.maxDocuments()
+                    + " documents can be held for one application");
+        }
+        Set<String> types = new LinkedHashSet<>(Arrays.stream(Enums.DocumentType.values()).map(Enum::name).toList());
+        List<byte[]> bytes = new ArrayList<>();
+        List<com.helix.origination.service.TextExtractionService.FileRef> files = new ArrayList<>();
+        for (int i = 0; i < docs.size(); i++) {
+            IntakeDocument d = docs.get(i);
+            String at = "documents[" + i + "]";
+            if (d == null) throw ApiException.badRequest(at + " is empty");
+            require(d.fileName(), at + ".fileName");
+            if (d.fileName().strip().length() > 200) throw ApiException.badRequest(at + ".fileName must be at most 200 characters");
+            require(d.declaredType(), at + ".declaredType");
+            if (!types.contains(d.declaredType().strip().toUpperCase(Locale.ROOT))) {
+                throw ApiException.badRequest(at + ".declaredType '" + d.declaredType() + "' is not a document type");
+            }
+            require(d.contentBase64(), at + ".contentBase64");
+            byte[] b;
+            try {
+                b = Base64.getDecoder().decode(d.contentBase64().strip());
+            } catch (IllegalArgumentException e) {
+                throw ApiException.badRequest(at + ".contentBase64 is not base64");
+            }
+            if (b.length == 0) throw ApiException.badRequest(at + " is empty");
+            if (b.length > policy.maxDocumentBytes()) {
+                throw ApiException.badRequest(at + " is " + b.length + " bytes; the most this page takes is "
+                        + policy.maxDocumentBytes());
+            }
+            bytes.add(b);
+            files.add(new com.helix.origination.service.TextExtractionService.FileRef(d.fileName().strip(), d.contentType()));
+        }
+        com.helix.origination.service.TextExtractionService.OcrLanguagesRead ocr;
+        try {
+            ocr = origination.ocrLanguagesBeforeUpload(files);
+        } catch (ApiException e) {
+            throw new ApiException(HttpStatus.BAD_GATEWAY, "The documents could not be received just now; nothing"
+                    + " was applied — send them again later");
+        }
+        // The application ref is fixed once the row exists. It is read first, outside the write, so that the write can
+        // take BOTH keys as its first statement: this applicant's later-documents key and the bank's type-correction
+        // key on the application (correctDocumentType rewrites the same documents column under DOC_TYPE_LOCK).
+        String appRef = tx.execute(s -> intakes.findByChannelAndExternalRef(ChannelIntakePolicy.PORTAL, externalRef)
+                .map(ChannelIntake::getApplicationRef).orElse(null));
+        if (appRef == null) throw ApiException.notFound(NOT_FOUND);
+        ChannelIntake saved = tx.execute(s -> {
+            keyedLock.lockAll(List.of(new com.helix.common.db.KeyedLock.Key(PORTAL_DOCS_LOCK, externalRef),
+                    new com.helix.common.db.KeyedLock.Key(DOC_TYPE_LOCK, appRef)));   // first statement
+            ChannelIntake row = intakes.findByChannelAndExternalRef(ChannelIntakePolicy.PORTAL, externalRef).orElse(null);
+            if (row == null || !appRef.equals(row.getApplicationRef())) throw ApiException.notFound(NOT_FOUND);
+            LoanApplication app = applications.findByReference(row.getApplicationRef()).orElse(null);
+            Map<String, Object> view = channelView(row, app, policy);
+            if (app == null || !Enums.ApplicationStatus.INTAKE.name().equals(app.getStatus())
+                    || !INFORMATION_REQUIRED.equals(view.get("status"))) {
+                throw ApiException.conflict("PORTAL_DOCUMENTS_NOT_EXPECTED: No further documents are expected for"
+                        + " this application");
+            }
+            @SuppressWarnings("unchecked")
+            List<String> missing = (List<String>) view.get("documentsRequired");
+            for (int i = 0; i < docs.size(); i++) {
+                String t = docs.get(i).declaredType().strip().toUpperCase(Locale.ROOT);
+                if (missing == null || !missing.contains(t)) {
+                    throw ApiException.badRequest("PORTAL_DOCUMENT_NOT_REQUIRED: documents[" + i + "] is a "
+                            + t + "; only a document type still required can be sent");
+                }
+            }
+            List<Map<String, Object>> held = new ArrayList<>(row.getDocuments() == null ? List.of() : row.getDocuments());
+            if (held.size() + docs.size() > policy.maxDocuments()) {
+                throw ApiException.conflict("PORTAL_DOCUMENT_CAP: At most " + policy.maxDocuments()
+                        + " documents can be held for one application");
+            }
+            for (int i = 0; i < docs.size(); i++) {
+                IntakeDocument d = docs.get(i);
+                Document doc = origination.uploadDocumentFromIntake(app.getReference(), d.fileName().strip(),
+                        d.contentType(), bytes.get(i), d.declaredType(), ChannelIntakePolicy.FIRST_PARTY_PRINCIPAL, ocr);
+                boolean refused = refusalOf(doc.getStoredDocId()) != null;
+                Map<String, Object> m = new LinkedHashMap<>();
+                m.put("documentId", doc.getId());
+                m.put("storedDocId", doc.getStoredDocId());
+                m.put("declaredType", d.declaredType().strip().toUpperCase(Locale.ROOT));
+                m.put("classifiedType", doc.getClassifiedType());
+                m.put("verdict", refused ? DOC_NOT_ACCEPTED : DOC_RECEIVED);
+                m.put("receivedLater", true);
+                held.add(m);
+            }
+            row.setDocuments(held);
+            return intakes.saveAndFlush(row);
+        });
+        LoanApplication app = tx.execute(s -> applications.findByReference(saved.getApplicationRef()).orElse(null));
+        return channelView(saved, app, policy);
+    }
+
+    private Map<String, Object> receiptView(String ch, String externalRef, ChannelIntakePolicy policy) {
         ChannelIntake row = tx.execute(s -> intakes.findByChannelAndExternalRef(ch, externalRef).orElse(null));
         if (row == null) throw ApiException.notFound(NOT_FOUND);
         LoanApplication app = tx.execute(s -> applications.findByReference(row.getApplicationRef()).orElse(null));
@@ -724,7 +878,7 @@ public class ChannelIntakeService {
         return p;
     }
 
-    private ChannelIntakePolicy policyOrNull(String channel) {
+    ChannelIntakePolicy policyOrNull(String channel) {
         List<MasterRecordDto> recs = masters.listActiveStrict(ChannelIntakePolicy.TYPE);   // 502 on an outage
         for (MasterRecordDto r : recs) {
             if (r.recordKey() == null || !r.recordKey().equals(channel)) continue;

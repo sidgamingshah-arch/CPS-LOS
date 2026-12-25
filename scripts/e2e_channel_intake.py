@@ -458,8 +458,8 @@ def main():
     seeded_fp = (active("FIELD_POLICY", "COUNTERPARTY_ONBOARDING") or {}).get("payload")
     print("== 0. shipped state ==")
     values = ((active("CODE_VALUE", "CHANNEL") or {}).get("payload") or {}).get("values") or []
-    check("CODE_VALUE/CHANNEL is seeded BRANCH · ONLINE · PARTNER · API, in that order",
-          [v.get("code") for v in values] == ["BRANCH", "ONLINE", "PARTNER", "API"], values)
+    check("CODE_VALUE/CHANNEL is seeded BRANCH · ONLINE · PARTNER · API · PORTAL, in that order",
+          [v.get("code") for v in values] == ["BRANCH", "ONLINE", "PARTNER", "API", "PORTAL"], values)
     # Review fix a-testhonesty-9: the seed's `default: true` is what CodeSelect reads (as the wire's isDefault) to
     # pre-select a person's channel; without it a New-deal form opens with no channel and the deal is stored unstated.
     check("…BRANCH is its first value and its ONLY default (the seed's `default: true`)",

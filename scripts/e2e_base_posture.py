@@ -376,7 +376,7 @@ def run(_provider=None):
             return check(f"{label}: off (no record {type_}/{key} — the switch cannot be read)", False)
         return check(f"{label}: off", off(payload), payload)
 
-    for ch in ("ONLINE", "PARTNER", "API"):
+    for ch in ("ONLINE", "PARTNER", "API", "PORTAL"):
         switch(f"CHANNEL_INTAKE_POLICY/{ch} intake and instant decision", "CHANNEL_INTAKE_POLICY", ch,
                lambda p: p.get("intakeEnabled") is False and p.get("instantDecision") is False
                and not p.get("principals"))
