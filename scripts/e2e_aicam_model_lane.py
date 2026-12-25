@@ -433,9 +433,13 @@ def _part_c(suite, canary, made):
         # recorded none, so the run must be "failed" (the worker settles "partial" when some section completed).
         check(f"C1 the sections finishing without a model call are exactly {sorted(EXPECTED_NO_MODEL)}",
               drafted_without_model == sorted(EXPECTED_NO_MODEL), drafted_without_model)
-        check("C1 the run is " + ("failed" if not EXPECTED_NO_MODEL else "partial") + ", with every other section failed",
+        # Every other section is "failed" (its draft was refused) or "skipped" (the plan skipped it before any draft:
+        # a CPS-only section or a conditional section with no document); none "complete" and none left running.
+        check("C1 the run is " + ("failed" if not EXPECTED_NO_MODEL else "partial") + ", with every other section "
+              "failed or skipped by the plan",
               bool(failed) and run.get("status") == ("failed" if not EXPECTED_NO_MODEL else "partial")
-              and all(s.get("status") == "failed" for s in secs if s.get("section_code") not in EXPECTED_NO_MODEL),
+              and all(s.get("status") in ("failed", "skipped") for s in secs
+                      if s.get("section_code") not in EXPECTED_NO_MODEL),
               f"{run.get('status')} {[(s.get('section_code'), s.get('status')) for s in secs][:12]}")
         errs = {s.get("section_code"): s.get("error") or "" for s in failed}
         check("C1 every failed section job's error names CAM_LLM_EGRESS_ALLOWED_HOSTS and the refused host",

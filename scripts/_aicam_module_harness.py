@@ -154,6 +154,8 @@ class Module:
                     inodes.add(link[8:-1])
         ports = set()
         for table in ("/proc/net/tcp", "/proc/net/tcp6"):
+            if table.endswith("6") and not os.path.exists(table):
+                continue  # a kernel with no IPv6 has no tcp6 table (tcp itself must be readable)
             with open(table, encoding="ascii") as f:
                 for line in f.readlines()[1:]:
                     cols = line.split()
