@@ -214,6 +214,12 @@ def restart_config(stack, while_down=None):
 SEEDERS_DONE = "schema self-check [config-service]"
 
 
+def mask_of(v):
+    """The hub's own mask (ExternalDataHub.mask): all stars below 7 characters, else stars (at most 20) + the last 3."""
+    n = len(v)
+    return "*" * n if n < 7 else "*" * min(n - 3, 20) + v[n - 3:]
+
+
 def config_log(stack):
     try:
         with open(os.path.join(stack.log_dir, "config.log"), errors="replace") as f:
@@ -486,6 +492,21 @@ def tier1(stack, stub, w, cps):
           list(req.keys()) == ["contract", "requestId", "domain", "providerCode", "licenceReference", "requestedAt", "subject"]
           and list((req.get("subject") or {}).keys()) == ["cpsReference", "legalName", "registrationNo", "cin", "pan",
                                                           "gstin", "country"], str(list(req.keys())))
+    # round 4 (u4e-r3-2a): a canonical provider's 422 echoing the subject's GSTIN (which holds the PAN) and CIN — the hub
+    # masks the longest value first, so no part of either is left in clear around the PAN's mask
+    stub.set(lit[1][1], mode="reject_echo_ids")
+    try:
+        s, b = w.fetch(cpB["id"], "LITIGATION", lit[1][0])
+        row = max(w.calls(lit[1][0]), key=lambda c: c.get("id") or 0, default={})
+    finally:
+        stub.set(lit[1][1], mode="ok")
+    rm = str(row.get("message"))
+    gst, cin = cpB.get("gstin"), cpB.get("cin")
+    check("reject_echo_ids: the REJECTED call row holds the 422, the hub's mask of cpB's GSTIN and of its CIN, and "
+          "neither clear value (case-insensitive)", row.get("outcome") == "REJECTED" and "422" in rm
+          and bool(gst) and bool(cin) and mask_of(gst) in rm and mask_of(cin) in rm
+          and gst.lower() not in rm.lower() and cin.lower() not in rm.lower()
+          and cpB.get("pan", "").lower() not in rm.lower(), rm[:240])
     named = {c for c, p in w.hub.providers().items() if "wireMapping" in p}
     check("no canonical probe view carries a wireMapping key (and every mapped probe's does)",
           not any(c.startswith("WIRE2C_") for c in named) and {lit[0][0], news[0][0], san[0][0]} <= named,
@@ -947,11 +968,11 @@ def tier2(stack, stub, w, cps, ctx):
     P.link(cpA, R)
     P.consent("W2-CONSENT-R", R, cpA)
     stub.set(m[1], mode="reject_echo", reference=f"SYN2-CBR-{uuid.uuid4().hex[:6]}")
-    s, b = P.ask(R, cpA)
+    s_r, b_r = P.ask(R, cpA)        # R's own answer, kept apart: the down_echo block below asks for DE
     last = max(w.calls(m[0]), key=lambda c: c.get("id") or 0, default={})
     ctx["reject_echo_call"] = last.get("callUid")
     check("reject_echo: the provider's 422 is 502 INDIVIDUAL_BUREAU_NOT_PERFORMED naming REJECTED_BY_PROVIDER",
-          s == 502 and "REJECTED_BY_PROVIDER" in msg(b), f"{s} {msg(b)[:240]}")
+          s_r == 502 and "REJECTED_BY_PROVIDER" in msg(b_r), f"{s_r} {msg(b_r)[:240]}")
     rmsg = str(last.get("message"))
     check("...the reject_echo call row keeps the provider's diagnosis (the 422 and its 'invalid PAN' text) with the PAN "
           "masked, never clear (case-insensitive)", "422" in rmsg and "invalid PAN" in rmsg
@@ -978,7 +999,25 @@ def tier2(stack, stub, w, cps, ctx):
                    (f"%{dlast.get('callUid')}%",))
     check("...the hub's EXTERNAL_DATA_PROVIDER_UNAVAILABLE event for that call names the 503 and holds no PAN",
           len(unav) == 1 and "503" in unav[0][0] and DE["pan"].lower() not in unav[0][0].lower(), str(unav)[:240])
-    check("...the response does not carry the clear PAN", R["pan"].lower() not in msg(b).lower(), msg(b)[:200])
+    # round 4 (u4e-r3-2b): a plain-text 503 with the PAN across the 240-character cut — masked before the cut, so no
+    # 4+ character prefix of the PAN reaches the call row or the hub's UNAVAILABLE event
+    DL = P.register("Wire Two Person Down Long")
+    P.link(cpA, DL)
+    P.consent("W2-CONSENT-DL", DL, cpA)
+    stub.set(m[1], mode="down_echo_long", reference=f"SYN2-CBL2-{uuid.uuid4().hex[:6]}")
+    s_l, b_l = P.ask(DL, cpA)
+    llast = max(w.calls(m[0]), key=lambda c: c.get("id") or 0, default={})
+    lmsg = str(llast.get("message"))
+    lunav = db_rows(stack, "SELECT coalesce(summary,'') || ' ' || coalesce(detail,'') FROM audit_events WHERE "
+                           "event_type = 'EXTERNAL_DATA_PROVIDER_UNAVAILABLE' AND detail LIKE ?",
+                    (f"%{llast.get('callUid')}%",))
+    prefixes = [DL["pan"][:k].lower() for k in range(4, len(DL["pan"]) + 1)]
+    ltxt = lmsg + " " + (lunav[0][0] if lunav else "")
+    check("down_echo_long: 502 NOT_PERFORMED; the call row and the UNAVAILABLE event hold 'bureau busy' and no 4+ "
+          "character prefix of the PAN (case-insensitive)", s_l == 502 and len(lunav) == 1 and "bureau busy" in lmsg
+          and "bureau busy" in lunav[0][0] and not any(x in ltxt.lower() for x in prefixes), f"{s_l} {ltxt[:300]}")
+    check("...R's own response does not carry R's clear PAN (case-insensitive)", R["pan"].lower() not in msg(b_r).lower(),
+          msg(b_r)[:200])
     whole = db_rows(stack, "SELECT count(*) FROM audit_events WHERE lower(coalesce(detail,'') || ' ' || coalesce(summary,''))"
                            " LIKE ?", (f"%{R['pan'].lower()}%",))
     check("...no audit event anywhere (detail or summary, case-insensitive) holds the clear PAN", whole[0][0] == 0, str(whole))
