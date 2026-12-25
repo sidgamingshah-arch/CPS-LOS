@@ -159,8 +159,11 @@ AUTOSCORING_LLM_BASE_URL=https://llm.bank.internal/v1 \
 AUTOSCORING_LLM_MODEL=<the server's model name> \
 AUTOSCORING_LLM_MODEL_LABEL=local-gpu-a \
 AUTOSCORING_LLM_EGRESS_ALLOWED_HOSTS=llm.bank.internal \
-bash cps-run.sh
+bash cps-run.sh start
 ```
+
+This lane is `cps-run.sh` only: the container image (`docker/Dockerfile.autoscoring`) still
+accepts fixture / anthropic / none and exits on any other value (an owner follow-up).
 
 - **Egress.** The client calls only a host on `AUTOSCORING_LLM_EGRESS_ALLOWED_HOSTS`
   (exact match, never a suffix; loopback by default), checked at start-up and
