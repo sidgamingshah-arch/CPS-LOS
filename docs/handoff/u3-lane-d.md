@@ -59,7 +59,8 @@ Both lines carry every one, with the same version and description (`check_migrat
   `customer_handle_index`) and `aa_consent_events` (`ux_aa_consent_event_seq (consent_id, seq)`). New tables, so they
   need no rows-present proof.
 - counterparty `V109.491__u3d_call_aa_consent_ref.sql`: `external_data_calls.aa_consent_ref`, nullable, with an index.
-- origination `V106.490__u3d_record_aa_consent_ref.sql`: `financial_data_records.aa_consent_ref`, nullable.
+- origination `V106.490__u3d_record_aa_consent_ref.sql`: `external_data_records.aa_consent_ref`, nullable (`varchar(40)`
+  on SQLite, `text` on the PostgreSQL twin).
 
 The two ADD COLUMNs touch tables that hold rows, and §J proves them over populated floor stores: each table is built
 at the floor version, filled, then migrated, and every prior column of every row stays byte-identical. Config has no
@@ -348,6 +349,14 @@ and in `approve`, after `:183` (`com.helix.common.committee.CommitteeMeetingPoli
 **§7**, one row for the jobs table:
 
 > | AA consent sweep (U3 d) | counterparty | cron `0 37 3 * * *` (`helix.counterparty.aa-consent-sweep.cron`) | SAFE: `ScheduledSweepRunner` (`ClusterLock.runIfFree` `counterparty-service.aa-consent-sweep`); each consent moved under its `aa-consent` `ref/` key, idempotently (a terminal consent gets no second event) |
+
+**Upgrade step for an existing deployment** (CLAUDE.md bullet and the release notes; also `docs/AA-CONSENT.md` §6):
+
+> Before upgrading, list the `EXTERNAL_DATA_DOMAIN` records whose `landingConnector` is not `AA` and whose
+> `identifiers` include `consentHandle`, and re-author each without it (one maker-checker edit per record). After the
+> upgrade such a record fails the registry's re-validation on every read: it is skipped with a WARN only, and its
+> domain stops being served. The same holds for a record keyed `AA` whose connector is not `AA`, and for any record
+> declaring `sourceSystem` `ACCOUNT_AGGREGATOR` whose connector is not `AA`.
 
 **`PromptNormaliser.PREFIXES`**: the AA consent reference is built by `String.format("AAC-%d", id)`, which
 `e2e_llm_cassette`'s grep for `"<PFX>-" +` cannot see. No AA reference reaches a prompt in this lane (no model call;

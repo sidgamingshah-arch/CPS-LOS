@@ -86,6 +86,10 @@ fiTypes, dataRange {from, to}}` follows it. A consent handle on any other domain
 `AA_CONSENT_HANDLE_NOT_FOR_DOMAIN`, nothing sent. The same rule holds in configuration: an `EXTERNAL_DATA_DOMAIN`
 record whose `landingConnector` is not `AA` may not list `consentHandle` among its identifiers (400 at submit, in a
 bulk and at approval: "a consent handle is sent only to the Account Aggregator that issued it, under its consent").
+Nor can the AA domain be re-pointed: a record keyed `AA` must keep the `AA` connector, and a record of any other key
+may not declare `sourceSystem` `ACCOUNT_AGGREGATOR` (400 at submit, in a bulk and at approval). The hub's
+counterparty-side fetch refuses the AA domain, or any Account Aggregator source, as well (400 `AA_CONSENT_REQUIRED`,
+nothing sent): AA data is fetched only through origination's consent-checked door.
 
 ## 4. The answer check
 
@@ -120,6 +124,12 @@ Data → Processing purposes:
 1. `CREDIT_APPRAISAL`: insert `AA_CONSENTS`, `AA_STATEMENTS` directly after `DOCUMENT_TRANSLATIONS`.
 2. `LOAN_MONITORING`: insert `AA_CONSENTS`, `AA_STATEMENTS` directly after `DEAL_DOCUMENTS`.
 3. A second person approves each. The result equals a fresh deployment's payload byte for byte (`e2e_aa_consent` §K).
+
+**Before upgrading**, list the `EXTERNAL_DATA_DOMAIN` records whose `landingConnector` is not `AA` and whose
+`identifiers` include `consentHandle` (Master Data → External data domains), and re-author each without it, one
+maker-checker edit per record. Do the same for a record keyed `AA` whose connector is not `AA`, and for a record whose
+`sourceSystem` is `ACCOUNT_AGGREGATOR` and whose connector is not `AA`. After the upgrade the registry re-validates every
+record on each read, so such a record is skipped with only a WARN in the log and its domain is no longer served.
 
 Until then the categories are declared and retained (`RETENTION_RULE/AA_CONSENTS`, `/AA_STATEMENTS`), but the purposes
 register does not name them. To switch AA fetching on: approve an `AA_CONSENT_POLICY/DEFAULT` with `active: true`
