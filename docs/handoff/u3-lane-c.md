@@ -391,3 +391,118 @@ suite ran with the same counts as the re-runs above.
 
 **Nothing needs an approval nobody can give.** The branch is pushed and is not merged anywhere; the merge into
 product/base is the integrator's.
+
+
+## 11. Round 3 — integration review
+
+The integrator's round-3 review verified round 2 at `e53cc8b` and accepted 18 of its 24 confirmed findings as they
+stand. It raised one product gap (N6), one suite case that could not detect its defect (N4), and five places where a
+case proved less than the handoff said (N1, N2, N3, N5) or less than the brief asked (c-io-1). Each is fixed below,
+and none needed a migration. The 10.2 rows for these items are corrected in place, each marked *Corrected in round
+3*, and so are the `run_regression.py` descriptions of the four suites.
+
+**The merge.** `origin/product/base` at `d94c71d7` (U3 lane d) was merged as `8322ebb`; it had no conflict. It brought:
+- the Account Aggregator consent flow;
+- `scripts/e2e_aa_consent.py`, registered in `run_regression.py`;
+- counterparty migrations V109.490 / V109.491 and origination V106.490, each with its PostgreSQL twin;
+- lane d's handoff and its regression report `20261225T093652`.
+
+The merged list holds 265 suites with no duplicate name. This merge commit carries the `Co-Authored-By` trailer.
+
+### 11.1 Changes
+
+| Item | Commit | Change and proof |
+|---|---|---|
+| **N6** (product) | `cb3b035` | **The gap.** A hub 400 or 404 was read as NOT_STATED, so a scan deleted an OPEN external signal. The hub answers 400 when its NEWS / LITIGATION `EXTERNAL_DATA_DOMAIN` record is not served (retired, scoped, or skipped on read) and 404 when it does not hold the counterparty. **The fix.** `PortfolioUpstreamClient.externalFacts` now answers either one as `{state: REFUSED, reason}`. `EwsService.evaluate` maps that to NOT_EVALUATED `HUB_REFUSED` for that domain only; unlike an outage, the later triggers are still read. `carriedForward` carries `HUB_REFUSED` beside `HUB_UNAVAILABLE` and `TRIGGER_HELD`. Only a read the hub answered (a 200) replaces a prior row, whether it states a record or "nothing has landed". The hub's own 400 / 404 answers are unchanged, because risk's BUREAU inputs read them too. The invariant is now stated in INTEGRATIONS, in §1 item 3 and in the §9 CLAUDE.md bullet. **A defect found on the way.** The first run threw a 500 from `carriedForward`: `Set.of(...).contains(null)` throws, and an EVALUATED check has no reason code. The guard is in the same commit. **Proof** (`9bda0a7`, private stage G, after the held scan): two `HubProxy` modes, and `Proxy.fault` now receives the full request path. `refused` answers the NEWS facts read 400 in the hub's own message shape. NEWS is then `HUB_REFUSED`, quoting the message. LITIGATION is still EVALUATED, and both facts reads reached the hub. The kept row has the same id, OPEN and HIGH; it is named under `externalCarriedForward` with `HUB_REFUSED`, is not among the run's signals, and is on the trail. `nocp` answers every facts read 404, and both checks are then `HUB_REFUSED` with every carried reason `HUB_REFUSED`. The SUBJECT_NOT_COUNTERPARTY scan that follows still drops the row. |
+| **N4** | `5b45db0` | The under-floor party now sits under a 1e11 INR total: 60,000,000,000.01 / 20,000,000,000.00 / 19,999,999,999.99. The last share is 19.99999999999 %, which a scale-10 division rounds up to 20.0000000000. The existing checks are unchanged: the at-floor party is a candidate, the under-floor one is not. |
+| **N3** | `5b45db0` | cp_u's landed `counterpartyValueBy` has the keys `{CUSTOMER: {INR, USD}, SUPPLIER: {INR}}`, with CUSTOMER.USD 50,000,000 and SUPPLIER.INR 800,000,000. CUSTOMER.INR equals the landed CUSTOMER / INR parties' values added as floats in their listed order, as the connector adds them. |
+| **N1** | `9bda0a7` | `internal_oracle` states (type, severity, source, score, rationale, proposedAction) from the cut's formulas. Scores are rounded as `build()` rounds them. The `%.1f` / `%.2f` text uses the exact binary value, rounded HALF_UP, as Java formats it. `internal_fields()` reads the same six fields from the scan. Every oracle comparison (C, D, and the private healthy, config-down and hub-down runs) uses them. The rationale is compared only on the deterministic lane: the suite reads C's EWS_SCAN `llmDrafted`. The check that DAYS_PAST_DUE HIGH is present is kept. |
+| **N2** | `9bda0a7` | C keeps `ref`'s pre-case ECL row. In H, after the stored-row checks: NEWS is set back to no lookback, `ref` is scanned, and a fixture check requires exactly one OPEN HIGH `EXTERNAL_ADVERSE_NEWS` row. Then `POST /ecl` runs. The new row's stage, pd12m, pdLifetime, lgd, ead, macroOverlay, ecl, iracClass, iracProvision, reportedProvision and stagingBasis equal the pre-case row's; every key must be present. |
+| **N5** | `1035b44` | A generates the proposal with `{"format": "FULL_CAM"}`, keeps every version's version, markdown, html and sections, and requires the markdown to render `## Industry outlook (advisory)` (a fixture check). F compares the same read byte for byte (canon), beside `figures_of_record`. |
+| **c-io-1** | `1035b44` | **Oracle.** A builds an oracle of the cut's `facts()` as (label, source) pairs in its order. It reads the profile, and the industry view with the profile's own sector, jurisdiction and segment, as the narrative does. A asserts that `facts0`'s (marker, label, source) equals `("P<i>", label, source)` over it, with at least three facts. **Re-draft.** After F, every note is switched off; `retire()` is now idempotent, so `main`'s `finally` submits nothing twice. The narrative is then drafted again: its facts equal `facts0` byte for byte, its `factsSha256` equals the first draft's, and under `--private` the recorded user prompt equals the pre-note prompt byte for byte. |
+| descriptions | `cc84489` | The four suites' `run_regression.py` descriptions name the round-3 cases. |
+
+### 11.2 Round-3 mutation proofs
+
+Each mutation was planted, the named suite run against the rebuilt service, and then the file and the service
+restored. Every rebuild of a service that held a mutant was `clean`, because N3a lives in helix-common. The runner is
+the scratch script `mutations3.py`.
+
+| Id | Mutation | Suite | Result | First failing check |
+|---|---|---|---|---|
+| N6a | N6: HUB_REFUSED dropped from carriedForward's set | `e2e_external_ews` | 154 / 3 | ...the prior EXTERNAL_ADVERSE_NEWS row is carried untouched (same id, OPEN, HIGH) |
+| N6b | N6: a hub 400 / 404 mapped back to NOT_STATED | `e2e_external_ews` | 153 / 4 | the hub refuses the NEWS facts read (400, its domain record not served): NOT_EVALUATED HUB_REFUSED quoting it |
+| N1a | N1: the DAYS_PAST_DUE score 0.75 | `e2e_external_ews` | 151 / 6 | the DPD-45 deal (disabled): its internal signals equal the oracle, DAYS_PAST_DUE HIGH among them |
+| N2a | N2: the ECL stages STAGE_2 while an OPEN HIGH EWS signal is held | `e2e_external_ews` | 156 / 1 | an ECL re-run with that signal OPEN: stage, PDs, LGD, EAD, overlay, ECL, IRAC and staging basis equal the pre-case row's (only its id and time differ) |
+| N4a | N4: the round-1 comparison (share divided at scale 10, then compared) | `e2e_gst_value_chain` | 103 / 1 | a party at exactly 20 % of its relation's listed value is a candidate; one a minor unit under is not |
+| N3a | N3: every party's value summed under INR (helix-common, built clean into origination) | `e2e_gst_value_chain` | 103 / 1 | a record listing two currencies sums its value per relation PER CURRENCY (USD never added into INR) |
+| N5a | N5: the served industry outlook section changes once a note is quoted | `e2e_industry_outlook` | 57 / 1 | ...and the proposal versions' text (markdown, html, sections), the industry outlook section included, are byte-identical |
+| c-io-1a | c-io-1: Sector EWS before Book concentration in facts() | `e2e_industry_outlook` | 57 / 1 | the narrative's facts before any note are exactly the cut's facts(), in its order (marker, label, source) |
+
+**N5a** is two edits. In decision-service, the industry view sets a flag once it quotes a note, and the proposal
+versions read then serves detached copies whose industry outlook section carries an added line. Only F's new
+proposal-text check fails, while `figures_of_record` still passes, which is what the item asked to show. The first
+attempt failed to build because the static flag sat under the method's `@GetMapping` annotation. The runner then
+re-ran N5a alone with the flag moved, and that is the row above.
+
+**R2**, the round-2 mutation that clears the internal signals when an external trigger is read, is still caught by
+the six-field comparison. N1 left the oracle non-empty (DAYS_PAST_DUE HIGH is a fixture check), so clearing the
+internal signals cannot equal it. R2 was not re-run in round 3.
+
+
+### 11.3 Follow-ups named in the review (not reopened)
+
+- **u3c-ews-2:** no `nomeasure` scan runs with `lookbackDays` set, so the lookback branch's "no items"
+  `MEASURE_NOT_STATED` (`EwsService`, the `data.items` read) is not planted.
+- **c-vc-1:** the BORROWER_PROFILE-unreadable branch, symmetric to the SCF_PROGRAMME one, is not planted.
+- **c-vc-2 / suite-9:** the counterparty count is book-wide, so it relies on the regression running serially, which
+  it does.
+- **c-vc-4, an owner design note:** the share is aggregated per GSTIN. A GSTIN is state-wise, so one trading entity
+  with several state GSTINs (one PAN) is compared per GSTIN, never as one party.
+- **Q-c7** stays the owner's decision (10.3). Q-c8 is accepted.
+
+### 11.4 Verification
+
+**Build.** `mvn -DskipTests clean package -Dmaven.compiler.release=21` on the merge (`9d7513d`): BUILD SUCCESS. The
+stack was then started fresh in a new data directory. `e2e_base_posture --live`: 31 passed, 0 failed.
+`check_masters_catalogue`: OK.
+
+**Re-runs on the round-3 code** (before the clean build; every suite exit 0):
+
+| Suite | Passed | Failed |
+|---|---|---|
+| e2e_external_ews | 157 | 0 |
+| e2e_industry_outlook | 58 | 0 |
+| e2e_industry_outlook_private | 62 | 0 |
+| e2e_gst_value_chain | 104 | 0 |
+| e2e_ews_data_gap | 45 | 0 |
+| e2e_account_conduct | 31 | 0 |
+| e2e_monitoring | 17 | 0 |
+| e2e_notifications | 20 | 0 |
+| e2e_exceptions | 19 | 0 |
+| e2e_copilot_broad | 109 | 0 |
+| e2e_company_intelligence | 49 | 0 |
+| e2e_smoke | 549 | 0 |
+| e2e_auto_decisioning | 77 | 0 |
+| e2e_auto_decision_approve | 253 | 0 |
+
+**Full regression on the merge** (`scripts/run_regression.py`, git `9d7513d`): **265 suites, 21,581 passed, 0 failed,
+4,737 s, Overall PASS**. The report is in `regression-reports/20261225T153301.md` / `.json`.
+
+**Comparison with product/base** (`20261225T093652` at `fbbfb684`: 261 suites, 21,200 passed, 0 failed):
+
+- Every one of the 261 reference suites ran with its reference count, including e2e_aa_consent (226) and
+  e2e_connector_hub (99).
+- The only differences are this lane's four suites, which product/base does not run. Each is above its round-2 count:
+
+  | Suite | Round 2 | Round 3 |
+  |---|---|---|
+  | e2e_external_ews | 148 | 157 |
+  | e2e_industry_outlook | 54 | 58 |
+  | e2e_industry_outlook_private | 57 | 62 |
+  | e2e_gst_value_chain | 103 | 104 |
+
+- 21,200 + 157 + 58 + 62 + 104 = 21,581.
+
+**Nothing needs an approval nobody can give.** The branch is pushed and is not merged anywhere; the merge into
+product/base is the integrator's.
