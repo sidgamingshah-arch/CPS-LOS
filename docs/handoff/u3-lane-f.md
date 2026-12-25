@@ -16,7 +16,7 @@ Branch `claude/ubi-u3-f-hindi-documents`, cut `669c599ab6e6dfa735ebf189ab1c3793f
 | 6 | config `seed/HindiDocumentsSeeder.java` (new, `@Order(49)`), `i18n/doc-clause-text-hi.json` (new) | LANGUAGE/hi (Hindi, हिन्दी, ltr, DEVANAGARI), eleven `hi:<clauseKey>` texts (illustrative, Western digits, the ar variants / requires / placeholders) and DOCUMENT_LANGUAGE/hi (SANCTION_LETTER, Devanagari title / labels / footer). All are `active: false`. Seeding is absent-only, and each record is validated before `seedIfAbsent`. |
 | 7 | `frontend/src/pages/DocGen.tsx` | `secondDirection(doc, lang)` reads the pinned direction (anything but `ltr` reads rtl). The three `dir="rtl"` literals are now `dir={secondDir}`. The hint text is byte-identical. |
 | 8 | `scripts/e2e_hindi_documents.py` (new), `run_regression.py`, `e2e_base_posture.py` | 88 assertions: seeds, refusals, Arabic golden, Hindi off and on, 2b, surgery, print face, charges English only, fallbacks, figures of record, and every probe restored. Registered after `e2e_charges_schedule`. Base posture also checks that DOCUMENT_LANGUAGE/hi is inactive. |
-| 9a | `frontend/src/studio.css` | Two `@font-face` blocks (400 / 700, Devanagari range) after the Arabic block, and `html[data-skin="studio"] [lang="hi"]` with DM Sans first. The family is not added to `--font-sans`. |
+| 9a | `frontend/src/studio.css` | Two `@font-face` blocks (400 / 700, Devanagari range) after the Arabic block, and `html[data-skin="studio"] [lang="hi"]` with DM Sans first. The family is not added to `--font-sans`. It styles every `lang="hi"` element: the DocGen clause titles and editor, and Hindi's own name in the account menu. Round 2 (u3f-ui-1): `ui.tsx` `frameDoc` copies the bundled script faces into the DocGen preview frame. |
 | 9b | `frontend/e2e/hindi_docs_ui.mjs` (new) | 11 checks on the `--ui-fixture` / `--ui-restore` fixture: the preview's `div[lang=hi][dir=ltr]` columns (none rtl), the on-screen Hindi titles and their face stack, the editor and title field lang=hi dir=ltr, the shell ltr, and the restore. |
 | Docs | `docs/ARABIC-RTL.md` §5, §5a (new), §7, §8; `docs/DEPLOYMENT-AIR-GAPPED.md` Fonts row; `docs/UI-CONTRACT.md` 10A.5 | The face rule, Hindi shipped inactive, the pinned direction, isolation, charges English, the activation order, and the account-menu side effect. |
 | SBOM | `sbom/` | Regenerated with `build_sbom.py --skip-maven`. See §6 for the AI-BOM hash. |
@@ -111,3 +111,38 @@ In the same bullet's sub-bullet "**Fonts.**", append:
 > a print face is added to `PrintFaces`, the decision-service pom includes and the manifest together
 
 Nothing else: no HA-DR row (no lock, job or in-JVM state beyond `PrintFonts`' read-only per-face CSS cache, which is derived from the jar), no `requireGlobal` line, and no `PromptNormaliser.PREFIXES` entry.
+
+## Round 2 — integration review
+
+The integration review ran at `a02be7ba`. Its seven CONFIRMED / PLAUSIBLE findings were all fixed. One finding is one
+commit, except where the integrator grouped them. Each fix is proved by a mutation: the product was made wrong, the
+case failed, and the product was restored.
+
+| Finding | Change (commit) | Proof |
+|---|---|---|
+| u3f-server-2 + u3f-test-1 (pinned direction / script untested) | `e2e_hindi_documents` §6b (`1318972`). A fresh Hindi draft is generated. Then DOCUMENT_LANGUAGE/hi is retired and LANGUAGE/hi is moved to rtl TAMIL, which 2b allows with no active DOCUMENT_LANGUAGE/hi. An English edit re-renders the draft. The suite asserts `<div lang="hi" dir="ltr">` with no `dir="rtl"`, `documentTexts.hi` still ltr / DEVANAGARI, and a print with exactly the two manifest Devanagari faces. The finally restores LANGUAGE/hi first, then DOCUMENT_LANGUAGE/hi. | **R2a**: `renderBilingual` reads the LANGUAGE master's current direction → 99/1 (the §6b re-render check). **R2b**: `PrintService` passes the master's current script → 99/1 (§6b print: 503 `PRINT_FONT_UNAVAILABLE: the TAMIL print face …`). |
+| u3f-server-3 (upgrade trap) | `LanguageMasterValidator.documentLanguage` (`5d7f0eb`): the face check is skipped only for a retirement (`active:false`) of a record that is ACTIVE now. Every other payload keeps it, so the zx / zw / zv needles are unchanged. ARABIC-RTL §5a states the case and its remedy (`94b1ff6`). | **Upgrade proof** on private config-service boots (OS-assigned ports, fresh stores). The cut's jar plants LANGUAGE/zu (rtl, LATIN), the eleven `zu:` texts and an ACTIVE DOCUMENT_LANGUAGE/zu (all 200); then this lane's jar boots on the same store. Before the fix (`8f1cb16`'s validator): the retirement is 400 for its face, retiring LANGUAGE/zu is 400 "retire DOCUMENT_LANGUAGE/zu first", and so is a relabel. That is the trap. With the fix: the retirement is 200, then retiring LANGUAGE/zu is 200, and re-activation is still 400. This is a recorded proof, not an automated case. config-service has no JUnit runner, the state cannot be reached through today's API on a fresh store, and the proof needs the cut's jar. |
+| u3f-server-4 (where the face applies) | UI-CONTRACT 10A.5 and ARABIC-RTL §5a now name every `lang="hi"` element, the menu's own name included (`94b1ff6`). No code. | Docs only. The optional menu-label assertion was not added. |
+| u3f-ui-1 (face never reached the preview) | **Option A** (`c1daaef`). `ui.tsx` `frameDoc` copies the bundled `@font-face` rules for each script the document marks (`lang="ar"` / `lang="hi"`), each `url()` resolved against its own stylesheet, plus `[lang]` family rules with DM Sans first. A document marking neither gets a byte-identical frame. `hindi_docs_ui` checks inside the frame: the computed family and a face whose status is loaded, with no `load()` call (polled from the runner, because the frame is sandboxed with no scripts and its timers never fire). | **Mutation**: `scriptFaceCss` returns "" → `hindi_docs_ui` 11/2 (both frame checks). `arabic_docs_ui` 35/0 and `arabic_rtl_ui` 27/0 after the change. `rtl_ltr_parity` is exit 2, NOT RUN: its fixture deal exists only on the database it was captured on, as in the reference. It could not be proved unchanged here; by construction an English (ltr) preview's frame is byte-identical, because `scriptFaceCss` returns "" for a document marking no `ar` / `hi`. An Arabic preview's frame now carries the Arabic face too, which is the brief's purpose. Option B was not needed. |
+| u3f-test-4 (fallback detail unpinned) | `fallback_detail` in §8 and §9a (`1318972`): the newest `DOCUMENT_LANGUAGE_FALLBACK`'s detail keys are exactly documentId / language / missingClauses / templateKey, with language hi and missingClauses `["charges_schedule"]` / `["validity"]`. | **R2c**: an unconditional `fb.put("reason", …)` → 98/2 (both). |
+| u3f-test-5 (charges probe scope, no §0 check) | The docstring now says what the probe matches (TERM_LOAN × LARGE_CORPORATE, the closest the `when` grammar allows; the Arabic deal is MID_CORPORATE). §0 calls `retire_charges()` first and checks that neither `CHARGE_SCHEDULE/ZZ_HI_FEE` nor `TAX_RATE/ZZ_HI_TAX` is in force (`1318972`). | Run green (both §0 checks pass). The leftover case is cleared by the retire that precedes the check. |
+
+Refuted by the integrator, with no action: u3f-server-1, u3f-test-2, u3f-test-3.
+
+`ui.tsx` is on the common brief's no-edit list. It was edited at `frameDoc` only, because the integrator chose
+Option A for u3f-ui-1, which names that function. The anchor text is `function frameDoc(html: string): string {`: the new
+`SCRIPT_FACES` / `scriptFaceCss` sit directly above it, and its `style` line gains `${scriptFaceCss(html, font)}`
+before `</style>`.
+
+**Merge.** `origin/product/base` `0e5bdbc1` (U2 lane a: org placement in DoA routing, helix-common `org/`) was
+merged `--no-ff` (`3db4492`). It merged cleanly: `check_migration_parity` OK, `check_client_content` 0 hits, and
+`e2e_hindi_documents` still registered.
+
+**Counts after round 2.**
+- `e2e_hindi_documents` 100/0.
+- `hindi_docs_ui` 13/0, `arabic_docs_ui` 35/0, `arabic_rtl_ui` 27/0, `browser_smoke` 86/0; `rtl_ltr_parity` NOT RUN (exit 2).
+- Clean build OK (`-Dmaven.compiler.release=21`).
+- Fresh store: `e2e_base_posture --live` 32/0, then the full regression, run alone on `3db4492` (this lane merged with `0e5bdbc1`): **Overall PASS, 259 suites, 20,898 assertions passed, 0 failed, 99.5 min** (sum of suite times). Round 1 had 257 / 20,721. The +2 suites are the merged base's `e2e_org_routing` (109) and `e2e_org_rollups` (52), and `e2e_hindi_documents` grew to 100. Neighbour suites: `e2e_bilingual_documents` 114/0.
+- Browser suites on the merged code (Vite :5173, the same store, after the regression): `hindi_docs_ui` 13/0, `arabic_docs_ui` 35/0, `ui_contract_sweep` exit 0 (pageFailed 0), `ui_chains` 129/0.
+- Static: `check_migration_parity` OK and `check_client_content` 0 hits after the merge; strict ui-contract lint on `ui.tsx` 0 violations; `tsc`, `vite build`, and the i18n / screens / lint / rtl selftests green.
+
