@@ -601,6 +601,8 @@ SEED = {"enabled": False, "mode": "SHADOW", "illustrative": True,
         "features": ["POLICY_LIBRARY", "DECISION_MEMORY", "DEAL_DOCUMENTS"],
         "maxEmbedPerQuestion": 2000,
         "note": "Illustrative values, off as shipped. A bank switches it on by maker-checker after reviewing SHADOW results."}
+K_NOTE = "SYNTHETIC planted note that must never reach a log line"
+
 # The suite's working policy: the seed switched on, with a similarity floor the decision-memory fixture reaches (its
 # passages carry a long entry header that dilutes the concept overlap).
 FLOOR = 0.25
@@ -1309,7 +1311,7 @@ def case_c_to_l(stack, provider, proxy, fx, stack_a_results, stack_a_syn):
         for tag, field, over in (("k 0", "fusion.k", {"fusion.k": 0}), ("bm25 weight 0", "fusion.weights.bm25",
                                                                          {"fusion.weights.bm25": 0})):
             db(stack, "config.db", "UPDATE master_records SET status='ACTIVE', payload=? WHERE id=?",
-               (json.dumps(working("ON", **over)), gid), write=True)
+               (json.dumps(working("ON", note=K_NOTE, **over)), gid), write=True)
             for h in k_ask("HYBRID_POLICY_INVALID", f" ({tag})"):
                 check(f"K [{tag}]: the INVALID reason names {field}", field in h.get("reason", ""), h.get("reason"))
     finally:
@@ -1325,6 +1327,15 @@ def case_c_to_l(stack, provider, proxy, fx, stack_a_results, stack_a_syn):
         list(k_ask("HYBRID_POLICY_UNREADABLE"))
     finally:
         proxy.broken = False
+    # u5d-suite-8: each failure is a WARN in decision-service's own log, naming the field; the payload is not echoed.
+    dlog = open(os.path.join(stack.log_dir, "decision.log"), errors="replace").read()
+    inv = [l for l in dlog.splitlines() if "HYBRID_POLICY_INVALID:" in l]
+    check("K decision.log carries a HYBRID_POLICY_INVALID: WARN naming fusion.k and one naming fusion.weights.bm25",
+          any("fusion.k" in l for l in inv) and any("fusion.weights.bm25" in l for l in inv)
+          and all("WARN" in l for l in inv), inv[:2])
+    unr = [l for l in dlog.splitlines() if "HYBRID_POLICY_UNREADABLE:" in l]
+    check("K decision.log carries a HYBRID_POLICY_UNREADABLE: WARN", unr and all("WARN" in l for l in unr), unr[:1])
+    check("K ...and never the planted record's note text (the payload is not logged)", K_NOTE not in dlog, "")
     st, rec = submit(stack, pol, jurisdiction="IN-RBI")
     st2, ap = H.approve_master(stack, (rec or {}).get("id"))
     _, b, _ = record_answer(stack, provider, fx, "POLICY_LIBRARY", Q_POLICY, "cited")
