@@ -8,7 +8,7 @@ last people who could undo a mistake.
 
 ## 1. The act
 
-A change is one of three kinds, recorded as a `user_changes` row (`UC-<id>`):
+A change is one of three kinds, recorded as a `user_admin_changes` row (its reference is the row's number):
 
 | Kind | What it does when approved | Example |
 |---|---|---|

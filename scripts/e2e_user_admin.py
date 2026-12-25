@@ -562,6 +562,8 @@ api_ok = call("POST", f"/config/api/masters/records/{rec['id']}/approve", actor=
 check("F0 an API client owned by the leaver is registered", api_ok)
 st, rd, _ = call("GET", f"{U}/{FR}/leaver-readiness", actor=ADMIN)
 secs = {s["key"]: s for s in (rd or {}).get("sections", [])}
+for _k in ("rmOfRecord", "tasks", "reports", "apiClients"):
+    secs.setdefault(_k, {"key": _k, "source": None, "items": []})  # a missing section fails F1, never a crash
 check("F1 the readiness names every blocker with its source",
       st == 200 and rd["ready"] is False
       and any(i["ref"] == cp["reference"] for i in secs["rmOfRecord"]["items"])
