@@ -39,6 +39,9 @@ Oldest first, on the cut `669c599a`:
 - `6f9197d` U3a Tier 2: later documents, the bank's posture read, rate-limit case
 - `127be20` U3a: the posture names OFF before a missing principal
 - `1bf96f1` U3a: review fixes — more-documents takes the type-correction lock, the page keeps its state
+- `02215f5` U3a: handoff draft (verification pending)
+- `2f832ca` U3a: the portal's external ref is built by format, as lane d's reference is
+- `5afbdb7` U3a: the posture card stays off for a reader the register refuses
 - This handoff, the last commit on the branch.
 
 No fix commit was named by the integrator; none was merged.
@@ -50,7 +53,71 @@ records go in the existing `ChannelIntakeSeeder`).
 
 ## 4. Verification
 
-__VERIFICATION__
+All on JDK 21 (`-Dmaven.compiler.release=21` on the command line only).
+
+**Build and unit tests.** `mvn -DskipTests clean package`: OK (twice: once before the mutation stack, once after the
+mutations and before the regression stack, so no mutated bytes could survive). Gateway and helix-auth unit tests
+(`mvn -q -pl gateway-service,helix-auth -am test`): OK; `PortalPathTest` 4/0, `PathNormalFormScopeTest` 6/0.
+
+**Fresh stack** (`HELIX_DATA_DIR=/home/user/helix-data-u3a-reg`, `bash scripts/run-all.sh`, seeders settled):
+- `e2e_base_posture --live` first, on the untouched stack: **32 passed, 0 failed** (reference 31; +1 is the PORTAL
+  record in the CHANNEL_INTAKE_POLICY loop).
+- `python3 scripts/run_regression.py`, alone on that stack: **257 suites, 20,743 passed, 1 failed, 5,920 s**, at
+  `02215f5` (reference: 256 suites, 20,639 passed, 0 failed). +1 suite and +104 assertions are
+  `e2e_portal_application`.
+  - The one failure was this lane's: `e2e_llm_cassette` 14/1, "every one of the 45 generator prefixes is governed by
+    the normaliser" — the `"PA-" +` external-ref generator. Fixed in `2f832ca` (built with `String.format`, as lane
+    d builds `AAC-`; the ref never reaches a prompt) and re-run alone: **15 passed, 0 failed**;
+    `e2e_portal_application` re-run alone after it: **104 passed, 0 failed**. So the branch tip is 257 suites,
+    20,744 passed, 0 failed by those two re-runs; the full regression was not repeated.
+- The lane's own and neighbouring suites in that run: `e2e_portal_application` 104/0, `e2e_channel_intake` 144/0,
+  `e2e_channel_intake_safeguards` 83/0, `e2e_channel_instant_decision` 131/0, `e2e_channel_decision_safeguards` 42/0,
+  `e2e_customer_portal` 63/0, `e2e_security_extras` 86/0, `e2e_smoke` 549/0.
+
+**Frontend.** `npm ci`, `npx tsc --noEmit -p .`, `npx vite build`: OK. `ui-contract-lint --strict` on
+`PortalApplication.tsx`, `App.tsx`, `Deals.tsx`, `ChannelIntake.tsx`: 0 violations. Every selftest passed (case,
+export, i18n, lint, nomenclature, rtl, screens, session, work, workbench). Against `npm run dev` and the regression
+stack: `browser_smoke` 86/0; `ui_contract_sweep` 2,945 assertions, 0 failed (re-run after the last fix);
+`ui_chains` 129 pass, 0 fail, 4 skip (the suite's own skips); `channel_intake_ui` **58/0** — its first run was 57/1:
+a reader without `channel-intake-review` saw two refusal notices (the new posture card's and the register's); fixed in
+`5afbdb7` (a refused posture read drops the card) and re-run; `portal_application_ui` (stack-free) **36/0**
+(minimum 25). Browser suites are not in `run_regression.py`. `rtl_ltr_parity` was not run (exits 2 on this
+environment, as on the cut).
+
+**Static guards.** `check_migration_parity`, `check_http_client_timeouts`, `check_pinned_supply_chain`,
+`check_masters_catalogue`, `airgap_check` (23 checks), `gen_http_client_inventory --check`: all pass.
+`check_client_content.py` (base mode, hard): 0 hits; the commit-message check: 0 hits.
+
+**Not run:** `e2e_postgres_profile` (the lane adds no migration; the integrator runs it once after the merge).
+
+### Mutation proofs
+
+Each planted alone in the source, the affected modules rebuilt and their shared services restarted (a rebuilt jar is
+never left under its running JVM), `e2e_portal_application` run, then reverted, rebuilt and restarted. Every one
+failed the suite; the check named is the first that failed.
+
+| # | Line reverted (guard removed) | Where | Check that failed |
+|---|---|---|---|
+| 1 | `if (ChannelIntakePolicy.isFirstParty(channel))` → `if (false)` before `PORTAL_FIRST_PARTY_ONLY` | origination `ChannelIntakeService.intake` | A4 "an API client delivering vendor PORTAL is 403 PORTAL_FIRST_PARTY_ONLY" (OFF and ON) |
+| 2 | `captchaGate.getObject().check(token, answer)` skipped | `PortalApplicationService` | B3 "no answer: 400 CAPTCHA_REQUIRED", malformed / wrong / other code's / spent answer, and "nothing was written by any refusal" |
+| 3 | the first-party branch of the dedup loop → `if (false)` | counterparty `ChannelIntakeService` | B10 "typing an existing obligor's identifiers is a NEW prospect", "two obligors sharing the typed set: … never AMBIGUOUS" |
+| 4 | the unadopted rule → `if (false && …)` | the same | B11 "an ONLINE delivery with the first set links to the ONE real obligor (not AMBIGUOUS)" |
+| 5 | the unadopted rule moved into `notLinkable` | the same | B6 / B7 "one application and one prospect were made" (a retry made a second prospect) and the register's `SELF_ASSERTED_UNADOPTED` |
+| 6 | the prefix widened to `/origination/api/portal/` | gateway `isPortalApplicationPath` | B1 "`/origination/api/portal/xyz`, `…/applicationsX`, `%61pplications` are 401 token-less (outside the prefix)" |
+| 7 | the prefix test → `return false` | the same | B1 "the form read is 200 token-less", the non-normal-path 400s, B3's CAPTCHA codes |
+| 8 | the page puts the code in the status URL | `api.ts` `portalApplication.status` | browser "status sends the code in the BODY, never the URL" |
+| 9 | the PORTAL `instantDecision` rule → `if (false)` | helix-common `ChannelIntakePolicy.problems` | A2 "the validator refuses PORTAL with an instant decision (400, naming the rule)" |
+| 10 | `!fromIntake &&` dropped from `PORTAL_CHANNEL_RESERVED` | `OriginationService.createApplication` | B4 "a forged X-Actor and a garbage bearer are stripped: 200 RECEIVED" (every portal submit refused 400) |
+| 11 | `payloadDiffers()` → the replay view returned | `PortalApplicationService.submit` | B6 "the same code with another body is 409 INTAKE_PAYLOAD_DIFFERS", "carries none of the replay view's keys" |
+| 12 | the PORTAL `schemes` rule → `if (false)` | helix-common `ChannelIntakePolicy.problems` | A2 "the validator refuses PORTAL with a scheme tag" |
+| 13 | `rest.isEmpty() → false` kept for the application prefix | gateway `isNormalPortalPath` | A3 / A5 / B3 / B4: the exact submit path gets "Malformed portal path" 400 instead of its own answer |
+| 14 | the "type still required" check → `if (false)` | origination `moreDocumentsFirstParty` | B14 "a type not missing is 400 PORTAL_DOCUMENT_NOT_REQUIRED, nothing written" |
+| 15 | the INFORMATION_REQUIRED check → `|| false` | the same | B14 "once RECEIVED, a further upload is 409 PORTAL_DOCUMENTS_NOT_EXPECTED" |
+| E | the page's edit-generation check on the check answer removed | `PortalApplication.tsx` | browser section E "an edit while a send is in flight is never sent stale" |
+
+**Not provable here:** the more-documents `lockAll` (R1). On SQLite KeyedLock is a no-op beside the single writer, so
+removing either key changes no observable result; the PostgreSQL two-instance case is a follow-up (§7).
+
 
 ## 5. Independent review
 
@@ -168,4 +235,8 @@ Until then a slow submit can be cut at 120 s; the applicant's retry with the sam
 `jurisdictions`; the page's posture (`PortalApplicationService.posture`) reads only a record with no record-level
 jurisdiction and ignores any other, so a jurisdiction-carrying PORTAL record can never open the page.
 
-**`PromptNormaliser.PREFIXES`:** none (no prompt site; `PA-` never reaches a prompt).
+**`PromptNormaliser.PREFIXES`:** none needed. The `PA-` external ref is built with `String.format("PA-%s", …)`
+(`PortalApplicationService.externalRef`) and never reaches a prompt (the page adds no model call; the existing
+`doc-classify` call sees only the file name and declared type). If the integrator prefers a literal, `PREFIXES` needs
+`PA` (between `"OWB"` and `"RC"` on the existing last line, no re-wrap); note the ref's hex is lower case, which the
+normaliser's `[A-Z0-9_]` token never matches.
