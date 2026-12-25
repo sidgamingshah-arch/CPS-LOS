@@ -292,7 +292,27 @@ round-1 suite; the `unit.ho` presence checks would add to them, but that is not 
 - **Base posture** `e2e_base_posture --live` on the regression's fresh store: 31 passed, 0 failed.
 - **Frontend:** `tsc` 0, `vite build` 0; selftests case, work, nomenclature, workbench, lint, screens, session, export,
   i18n, rtl all 0; `ui-contract-lint --strict` 0 violations on Deals, Opportunities, OpportunityUnitBook, ReportBuilder,
-  DecisionMemory; the stack-free unit-book case 7 passed, 0 failed; `browser_smoke` and `ui_contract_sweep` pending (run on the regression stack after it).
+  DecisionMemory; the stack-free unit-book case 8 passed, 0 failed (after N1, §10.4); on a clean stack after the regression (fresh
+  store, seeded by `e2e/contract_fixtures.mjs`), with N1 and N2 in place: `browser_smoke` exit 0 (86 passed, 0 failed,
+  0 page errors, 0 non-benign console errors), `ui_contract_sweep` exit 0 (`failed` 0, `failuresById` empty), and
+  `e2e_unit_scoped_reads` alone again 248 passed, 0 failed.
 - **Static guards:** `check_client_content` and the commit-message deny grep before every push (zero hits).
 
 Nothing in round 2 needs an approval nobody was there to give. No migration, lock, sweep or in-JVM state was added.
+
+### 10.4 The verifier's two optional items (both taken)
+
+After the regression report was committed, the integrator's verifier found everything else in round 2 fixed and
+offered two small items. Both are done; neither touches Java, so the regression's build is unchanged.
+
+- **N1: the unit book stays hidden while a re-read is in flight.** `useAsync` keeps the last answer while the next
+  read is pending, so after an actor switch the previous reader's book showed until the new answer arrived. The card
+  now renders only when `!book.error && !book.loading`, and the loading line shows on every read. Proof: the
+  stack-free case holds the second actor's answer back and checks that neither the first obligor nor the card is on
+  the page meanwhile (8 passed, 0 failed). Mutation: the old condition back (`!book.error && b`) fails that one check
+  (7 passed, 1 failed); restored.
+- **N2: the A / A2 memory snapshot drops the search's own counts.** It used to drop `total` / `count` / `returned` /
+  `tookMs`, which the search answer does not carry; it now drops `matched` and `shown`, the search's whole-scope
+  counts, which other suites on the shared stack can move. This loosens a check that could fail for a reason outside
+  the lane, so there is no mutation that should make it fail; the results compared are unchanged. Suite alone after
+  it: 248 passed, 0 failed.

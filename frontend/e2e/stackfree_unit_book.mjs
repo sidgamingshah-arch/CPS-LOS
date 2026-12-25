@@ -7,7 +7,8 @@
  *   The first actor's unit book answers 200 with one obligor; the actor is then changed in the same mount (as the
  *   shell's actor selector does) and the second actor's read is refused 403. useAsync keeps the last answer after a
  *   failed re-read, so the screen must not render it: the refusal is shown, the first actor's obligor and the
- *   "Unit book (" card are not. While the first read is in flight, a loading line is shown.
+ *   "Unit book (" card are not. While the first read is in flight, a loading line is shown; while the second
+ *   actor's read is in flight, the first actor's book is hidden too (integration review N1).
  *
  *   node e2e/stackfree_unit_book.mjs
  */
@@ -30,9 +31,11 @@ try {
   R.section("A. a refusal after an actor switch hides the previous reader's book");
   const context = await browser.newContext();
   let release; const gate = new Promise((r) => { release = r; });
+  let release2; const gate2 = new Promise((r) => { release2 = r; });
   const log = await fakeGateway(context, async (req) => {
     if (req.path !== "/decision/api/opportunities/unit-book") return;
     if (req.actor === FIRST) { await gate; return { status: 200, json: book }; }
+    await gate2;
     return { status: 403, json: { status: 403, message: `${SECOND} may not read a unit book: it needs opportunity-own-unit, which a bank grants through the ACTION_ROLE master (no role holds it as shipped)` } };
   });
   const page = await context.newPage();
@@ -45,6 +48,11 @@ try {
   await until(page, (n) => document.body.innerText.includes(n), OBLIGOR);
   R.check("the first actor's unit book is shown (its obligor and the card)", (await page.getByText("Unit book (1 obligor)").count()) === 1);
   await page.click("#as-second");
+  await until(page, () => !!document.querySelector(".loading-state"));
+  const inFlight = await page.evaluate(() => document.body.innerText);
+  R.check("while the second actor's read is in flight, the first actor's book is hidden (N1)",
+    !inFlight.includes(OBLIGOR) && !inFlight.includes("Unit book ("), inFlight.slice(0, 500));
+  release2();
   await until(page, () => !!document.querySelector("[data-refusal]"));
   await page.waitForTimeout(250);
   const text = await page.evaluate(() => document.body.innerText);
@@ -60,4 +68,4 @@ try {
   await browser?.close().catch(() => {});
   await vite.close();
 }
-process.exit(R.done(7) ? 0 : 1);
+process.exit(R.done(8) ? 0 : 1);

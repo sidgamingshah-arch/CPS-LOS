@@ -47,9 +47,10 @@ export default function OpportunityUnitBook() {
   return (
     <div className="stack">
       {book.error && <RefusalNotice message={book.error} />}
-      {book.loading && !b && <LoadingState label="Reading the unit book" rows={2} />}
-      {/* useAsync keeps the last answer after a failed re-read: never show a previous reader's book under a refusal. */}
-      {!book.error && b && (
+      {book.loading && <LoadingState label="Reading the unit book" rows={2} />}
+      {/* useAsync keeps the last answer while a re-read is in flight and after a failed one: never show a previous
+          reader's book under a refusal or while the next reader's read is out. */}
+      {!book.error && !book.loading && b && (
         <Card title={`Unit book (${b.bookSize} obligor${b.bookSize === 1 ? "" : "s"})`} sub={b.basis}
           right={<DeterministicBadge label={`SCORE · ${b.policy?.source}`} />}>
           <div className="stack">

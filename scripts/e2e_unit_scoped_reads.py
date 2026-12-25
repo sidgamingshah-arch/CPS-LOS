@@ -467,8 +467,8 @@ def run(scratch):
             st, b = search(who, limit=500)
             body = dict(b) if isinstance(b, dict) else {"_": b}
             body["results"] = sorted(canon(r) for r in (b or {}).get("results", []) if r.get("entryKey") in IN | OUT)
-            for k in ("total", "count", "returned", "tookMs"):
-                body.pop(k, None)        # whole-scope counts / timing
+            for k in ("matched", "shown"):
+                body.pop(k, None)        # the search's whole-scope counts (the shared stack's), not the fixture's
             out[f"memory {who}"] = (st, canon(body))
             bodies[f"memory {who}"] = b if isinstance(b, dict) else {}
         return out, bodies
