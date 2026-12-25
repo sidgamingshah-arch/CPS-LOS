@@ -8,8 +8,10 @@ Week U3, lane f: Hindi customer documents, through the gateway.
   --ui-fixture / --ui-restore  for frontend/e2e/hindi_docs_ui.mjs (a Hindi bilingual DRAFT; the restore retires it all).
 
 The suite (every probe retired in a strict finally):
-  0. Before: a Hindi-preferring deal (LARGE_CORPORATE, so the §8 charges probe matches it alone) and an Arabic one
-     (through arabic_letter, the capture's helper); the figures of record; the Hindi deal's English letter as baseline.
+  0. Before: no ZZ_HI_* charges probe in force (a leftover is retired first); a Hindi-preferring deal (LARGE_CORPORATE:
+     the §8 probe schedule is scoped to TERM_LOAN × LARGE_CORPORATE, the closest the when grammar allows; the suite's
+     Arabic deal is MID_CORPORATE) and an Arabic one (through arabic_letter, the capture's helper); the figures of
+     record; the Hindi deal's English letter as baseline.
   1. Seeds: LANGUAGE/hi (ltr, DEVANAGARI, inactive); exactly 11 hi: texts, illustrative and inactive, with the ar: / en:
      requires lists and placeholder sets; no hi:charges_schedule; DOCUMENT_LANGUAGE/hi inactive listing SANCTION_LETTER;
      no UI_TRANSLATION hi:*; the active LANGUAGE set still {ar, en}.
@@ -23,6 +25,8 @@ The suite (every probe retired in a strict finally):
      no fallback. A LANGUAGE/hi edit to a faceless script or to rtl is 400 naming DOCUMENT_LANGUAGE/hi.
   6. Surgery: an English edit marks the hi text stale (confirm 409), a Devanagari edit clears it; the re-render keeps
      dir="ltr" on hi and dir="rtl" on the §3 Arabic document; a second person confirms; Word / Excel / CSV 409.
+ 6b. Pinned: a fresh Hindi draft, then DOCUMENT_LANGUAGE/hi retired and LANGUAGE/hi moved to rtl TAMIL; an English
+     edit re-renders it still ltr with documentTexts.hi ltr / DEVANAGARI, and its print embeds the Devanagari faces.
   7. Print: two Devanagari faces decoding to the manifest sha256 with the Devanagari range, the [lang="hi"] rule, no
      Arabic face, the nonce CSP first with font-src data:, <html lang="en">, no remote URL, no font data stored.
   8. Charges stay English: DOCUMENT_LANGUAGE/hi listing a charges template is 400; a template that gains
@@ -372,6 +376,63 @@ def section_surgery(on, ar_raw):
     return cf
 
 
+def section_pinned(ref_hi, dl_hi):
+    """§6b: the direction and script are read from the DOCUMENT, never the LANGUAGE master. A Hindi draft is
+    generated, then the master is moved (DOCUMENT_LANGUAGE/hi retired, so 2b allows LANGUAGE/hi to rtl TAMIL); an
+    English clause edit re-renders the draft and its print still embeds the Devanagari face."""
+    print("== 6b. The pinned direction and script survive a moved LANGUAGE record ==")
+    d2 = letter(ref_hi, "a fresh Hindi draft (§6b)")
+    check("§6b: the fresh draft is bilingual [en, hi]", d2.get("languages") == ["en", "hi"], d2.get("languageNote"))
+    try:
+        author("DOCUMENT_LANGUAGE", "hi", dict(dl_hi, active=False))
+        st, b = submit("LANGUAGE", "hi", dict(SHIPPED_LANGUAGE_HI, active=True, direction="rtl", script="TAMIL"))
+        ok = st == 200 and isinstance(b, dict) and b.get("id")
+        if ok:
+            st, b = call("POST", f"/config/api/masters/records/{b['id']}/approve", {}, actor=CHECKER)
+        cur = record("LANGUAGE", "hi")
+        check("§6b: with no ACTIVE DOCUMENT_LANGUAGE/hi, LANGUAGE/hi may move to rtl TAMIL (2b guards an active one only)",
+              bool(cur) and cur["payload"].get("direction") == "rtl" and cur["payload"].get("script") == "TAMIL",
+              (st, msg(b)[:200] if not isinstance(b, dict) else b.get("status")))
+        e = must(*call("POST", f"/decision/api/docs/{d2['id']}/clauses/sanction_summary/edit",
+                       {"text": "The Lender is pleased to sanction the facilities set out below."}, actor="cad.officer"),
+                 "§6b English edit (re-render)")
+        html = e.get("html") or ""
+        check("§6b: the re-rendered draft keeps <div lang=\"hi\" dir=\"ltr\"> and no dir=\"rtl\" (pinned, not the master)",
+              '<div lang="hi" dir="ltr">' in html and 'dir="rtl"' not in html, "")
+        texts = ((e.get("variables") or {}).get("documentTexts") or {}).get("hi") or {}
+        check("§6b: variables.documentTexts.hi still pins ltr / DEVANAGARI",
+              texts.get("direction") == "ltr" and texts.get("script") == "DEVANAGARI",
+              {k: texts.get(k) for k in ("direction", "script")})
+        st, page = print_text(f"/decision/api/docs/{d2['id']}/print")
+        with open(MANIFEST, encoding="utf-8") as f:
+            sha = {x["file"]: x["sha256"] for x in json.load(f)["files"]}
+        faces = re.findall(r"@font-face\{font-family:'IBM Plex Sans Devanagari';font-weight:(400|700);[^}]*?"
+                           r"base64,([A-Za-z0-9+/=]+)\)", page)
+        got = {w: hashlib.sha256(base64.b64decode(x)).hexdigest() for w, x in faces}
+        check("§6b: its print is 200 with the two Devanagari faces of the manifest (the pinned script, not TAMIL)",
+              st == 200 and got == {"400": sha["ibm-plex-sans-devanagari-devanagari-400-normal.woff2"],
+                                    "700": sha["ibm-plex-sans-devanagari-devanagari-700-normal.woff2"]}
+              and page.count("@font-face") == 2, (st, sorted(got), page[:160] if st != 200 else ""))
+    finally:
+        # LANGUAGE first: DOCUMENT_LANGUAGE/hi cannot be re-activated while LANGUAGE/hi is rtl TAMIL (the face rule).
+        set_record("LANGUAGE", "hi", dict(SHIPPED_LANGUAGE_HI, active=True))
+        set_record("DOCUMENT_LANGUAGE", "hi", dict(dl_hi, active=True))
+    check("§6b: LANGUAGE/hi and DOCUMENT_LANGUAGE/hi are back on (ltr DEVANAGARI)",
+          record("LANGUAGE", "hi")["payload"] == dict(SHIPPED_LANGUAGE_HI, active=True)
+          and record("DOCUMENT_LANGUAGE", "hi")["payload"].get("active") is True, "")
+
+
+def fallback_detail(ref, label, missing):
+    """The newest DOCUMENT_LANGUAGE_FALLBACK's detail is the cut's shape: `reason` is added only on the faceless path."""
+    evs = audit_of("decision", "Application", ref, "DOCUMENT_LANGUAGE_FALLBACK")
+    ev = max(evs, key=lambda x: x.get("id") or 0) if evs else {}
+    det = ev.get("detail") or {}
+    check(f"{label}: the fallback detail is exactly documentId / language / missingClauses / templateKey (no reason)",
+          sorted(det) == ["documentId", "language", "missingClauses", "templateKey"], sorted(det))
+    check(f"{label}: ...language hi, missingClauses {missing}",
+          det.get("language") == "hi" and det.get("missingClauses") == missing, det)
+
+
 def section_print(doc):
     print("== 7. Print: the Devanagari face under the CSP ==")
     st, page = print_text(f"/decision/api/docs/{doc['id']}/print")
@@ -422,6 +483,7 @@ def section_charges(ref_hi, dl_hi):
     note = str(g.get("languageNote"))
     check("languageNote names hi and charges_schedule", "hi" in note and "charges_schedule" in note, note)
     check("DOCUMENT_LANGUAGE_FALLBACK is stamped", fallbacks(ref_hi) == fb0 + 1, (fb0, fallbacks(ref_hi)))
+    fallback_detail(ref_hi, "§8 charges fallback", ["charges_schedule"])
     check("chargesFingerprint is set", bool(g.get("chargesFingerprint")), sorted(g))
     author("DOCUMENT_LANGUAGE", "hi", dict(late, active=False))
     off = must(*generate(ref_hi, LATE_TEMPLATE), "generate the late charges template (Hindi off)")
@@ -444,6 +506,7 @@ def section_fallbacks(cp_hi, ref_hi, baseline, hi):
         check("languageNote names hi and the clause", "hi" in str(fb.get("languageNote"))
               and "validity" in str(fb.get("languageNote")), fb.get("languageNote"))
         check("DOCUMENT_LANGUAGE_FALLBACK is stamped", fallbacks(ref_hi) == fb0 + 1, (fb0, fallbacks(ref_hi)))
+        fallback_detail(ref_hi, "§9a missing-clause fallback", ["validity"])
     finally:
         author("DOC_CLAUSE_TEXT", "hi:validity", dict(hi["validity"], active=True))
     set_preference(cp_hi, "zw")
@@ -493,6 +556,10 @@ def run(_provider):
     cp_hi = dl_hi = hi = ar_shipped = None
     try:
         print("== 0. Before ==")
+        retire_charges()  # a leftover from a killed run is cleared here, before §8 relies on it
+        for t, k in ((SCHED, SCHED_KEY), (TAX, TAX_KEY)):
+            r = record(t, k)
+            check(f"§0: no probe {t}/{k} is in force", not r or (r.get("payload") or {}).get("active") is False, r)
         cp_hi, ref_hi = hi_deal("Hindi Letter")
         baseline = doc_shape(letter(ref_hi, "letter (baseline)"))
         ar_shipped = activate_document_language_ar()
@@ -508,6 +575,7 @@ def run(_provider):
         section_arabic(ar_out, ar_raw)
         on = section_opt_in(cp_hi, ref_hi, baseline, hi, dl_hi)
         confirmed = section_surgery(on, ar_raw)
+        section_pinned(ref_hi, dl_hi)
         section_print(confirmed)
         section_charges(ref_hi, dl_hi)
         section_fallbacks(cp_hi, ref_hi, baseline, hi)
