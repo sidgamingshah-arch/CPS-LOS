@@ -69,7 +69,7 @@ XD = "/api/external-data"
 AC = "/api/aa-consents"
 SUF = uuid.uuid4().hex[:6].upper()
 CLEAR = f"clear.{SUF.lower()}@aa-suite"          # the customer's AA handle: must never be read back in clear
-TODAY = dt.date.today()
+TODAY = dt.datetime.now(dt.timezone.utc).date()   # the server decides dates in UTC (AaConsentState.today())
 SEEN = []                                          # every response body read, for the CLEAR sweep
 
 # every body any helper reads (the suite's call(), the hub helpers, the fixture) joins the sweep
@@ -108,6 +108,8 @@ def _sample(domain, subject, mode):
             d.pop("accountType", None)
         elif v == "unmapped":
             d["accountType"] = "LOAN_ACCOUNT"
+        elif v == "fi_other":
+            d["fiType"] = "TERM_DEPOSIT"
     return d
 
 
@@ -172,6 +174,19 @@ def same_shape(old, day):
     return day.isoformat()
 
 
+def shifted(old, days):
+    """A stored instant moved `days` back, written in its own stored representation (epoch millis or text)."""
+    if isinstance(old, (int, float)):
+        return int(old - days * 86400 * 1000)
+    s = str(old)
+    iso = s.replace(" ", "T").replace("Z", "+00:00")
+    d = dt.datetime.fromisoformat(iso) - dt.timedelta(days=days)
+    out = d.isoformat(sep=s[10] if len(s) > 10 else "T")
+    if s.endswith("Z") and out.endswith("+00:00"):
+        out = out[:-6] + "Z"
+    return out
+
+
 # ---------------------------------------------------------------- the suite
 
 def run(stack, stub):
@@ -202,6 +217,21 @@ def run(stack, stub):
     before_master = {c["reference"]: D3.master_snapshot(stack, c["id"]) for c in (cp1, cp2)}
     before_app = H.canon(call(orig, "GET", f"/api/applications/{app1}")[1])
     before_screen = H.canon(call(cp_url, "GET", f"/api/counterparties/{cp1['id']}/screening", actor="compliance.officer")[1])
+    FIG = {}
+
+    def figures_unchanged(tag):
+        """Round 2 (u3d-th-9): the figures of record compared after every section, not only at the end."""
+        diffs = []
+        if not all(D3.master_snapshot(stack, c["id"]) == before_master[c["reference"]] for c in (cp1, cp2)):
+            diffs.append("counterparty master")
+        if H.canon(call(orig, "GET", f"/api/applications/{app1}")[1]) != before_app:
+            diffs.append("application")
+        if H.canon(call(cp_url, "GET", f"/api/counterparties/{cp1['id']}/screening", actor="compliance.officer")[1]) != before_screen:
+            diffs.append("screening")
+        if "gstn" in FIG and H.canon(call(orig, "GET", f"{XD}/records/{FIG['gstn'][0]}")[1]) != FIG["gstn"][1]:
+            diffs.append("GSTN record")
+        check(f"{tag} (end of section) the figures of record are byte-identical (master, application, screening"
+              + (", GSTN record" if "gstn" in FIG else "") + ")", not diffs, str(diffs))
 
     # ============================================================== A
     print("\n-- A. the policy: ILLUSTRATIVE and OFF as shipped; the validator; maker != checker --")
@@ -344,13 +374,16 @@ def run(stack, stub):
     print("\n-- D. the gate refuses; the stub receives nothing --")
     hits0 = len(stub.hits())
 
-    provoked = []   # the gate's own refusals (a consent handle on another domain is refused before the gate)
+    provoked = {}   # per counterparty: the gate's own refusals (a handle on another domain is refused before the gate)
+    call_max0 = max([c.get("id") or 0 for c in hub.calls()] or [0])
 
-    def refused(label, s, b, code, status=409):
+    def refused(label, s, b, code, status=409, cp=None):
         if code != "AA_CONSENT_HANDLE_NOT_FOR_DOMAIN":
-            provoked.append(code)
-        check(f"D {label} -> {status} {code}, nothing sent", s == status and code in msg(b) and len(stub.hits()) == hits0,
-              f"{s} {msg(b)[:240]} hits {len(stub.hits())}/{hits0}")
+            provoked.setdefault((cp or cp1)["reference"], []).append(code)
+        new_calls = [c for c in hub.calls() if (c.get("id") or 0) > call_max0]
+        check(f"D {label} -> {status} {code}, nothing sent, no call-log row", s == status and code in msg(b)
+              and len(stub.hits()) == hits0 and not new_calls,
+              f"{s} {msg(b)[:240]} hits {len(stub.hits())}/{hits0} new calls {msg(new_calls)[:200]}")
 
     s, b = hub.ofetch(cp1["reference"], "AA")
     refused("no consent", s, b, "AA_CONSENT_REQUIRED")
@@ -422,13 +455,71 @@ def run(stack, stub):
     refused("a consent handle typed on an MCA fetch", s, b, "AA_CONSENT_HANDLE_NOT_FOR_DOMAIN", 400)
     s, b = hub.ofetch(cp1["reference"], "GSTN", {"consentHandle": "AAH-TYPED-ON-GSTN"})
     refused("a consent handle typed on a GSTN fetch", s, b, "AA_CONSENT_HANDLE_NOT_FOR_DOMAIN", 400)
-    refusals = [e for e in H.audit(stack, "counterparty", "Counterparty", cp1["reference"]) if e.get("eventType") == "AA_FETCH_REFUSED"]
-    SEEN.append(json.dumps(refusals))
-    audited = sorted(str((e.get("detail") or {}).get("code")) for e in refusals)
-    check(f"D every one of the {len(provoked)} gate refusals is audited AA_FETCH_REFUSED, naming its own code",
-          len(provoked) >= 10 and audited == sorted(provoked), f"audited {audited} provoked {sorted(provoked)}")
+    # Round 2 (u3d-th-1): the CONSENT_RECORD moved under a live consent refuses, and leaves the consent as it was
+    for label, change in [("states data categories without AA_STATEMENTS", {"dataCategories": ["COUNTERPARTY_IDENTIFIERS"]}),
+                          ("names another subject", {"subjectRef": cp2["reference"], "counterpartyRef": cp2["reference"]})]:
+        k_mv = f"CNS-MV{len(provoked.get(cp1['reference'], []))}-{SUF}"
+        c_mv = AAC.live_consent(cfg, cp_url, cp1["reference"], reg, customer=CLEAR, record_key=k_mv)
+        AAC.govern(cfg, "CONSENT_RECORD", k_mv, dict(AAC.consent_record_payload(cfg, k_mv), **change))
+        s, b = hub.ofetch(cp1["reference"], "AA", {"consentRef": c_mv["reference"]})
+        refused(f"the CONSENT_RECORD now {label}", s, b, "AA_CONSENT_RECORD_MISMATCH")
+        v = call(cp_url, "GET", f"{AC}/{c_mv['reference']}", actor=reg)[1]
+        check("D ...the consent stays ACTIVE with no new event (a person decides what follows)",
+              v.get("status") == "ACTIVE" and len(v.get("events") or []) == 1, msg(v.get("events")))
+    # the processing purpose deactivated after registration
+    k_lm = f"CNS-LMF-{SUF}"
+    AAC.consent_record(cfg, k_lm, cp1["reference"], purpose="LOAN_MONITORING")
+    s, c_lm = AAC.register(cp_url, AAC.consent_body(cp1["reference"], k_lm, purpose_code="AA_LOAN_MONITORING",
+                                                    customer=CLEAR), reg)
+    check("D (fixture) a live consent under the LOAN_MONITORING purpose", s == 200, f"{s} {msg(c_lm)[:200]}")
+    lm = call(cfg, "GET", "/api/masters/PROCESSING_PURPOSE/LOAN_MONITORING")[1].get("payload")
+    try:
+        AAC.govern(cfg, "PROCESSING_PURPOSE", "LOAN_MONITORING", dict(lm, active=False))
+        s, b = hub.ofetch(cp1["reference"], "AA", {"consentRef": c_lm["reference"]})
+        refused("the PROCESSING_PURPOSE deactivated after registration", s, b, "AA_PURPOSE_NOT_ACTIVE")
+    finally:
+        AAC.govern(cfg, "PROCESSING_PURPOSE", "LOAN_MONITORING", lm)
+    # the counterparty's relationship ended (planted, as section H does)
+    cp4 = D3.make_cp(stack, "AA Consent Closed Relationship Pvt Ltd")
+    c_cl = AAC.live_consent(cfg, cp_url, cp4["reference"], reg, customer=CLEAR)
+    n = st_.x("counterparty", "UPDATE counterparties SET lifecycle_status = 'CLOSED' WHERE reference = ?", (cp4["reference"],))
+    s, b = hub.ofetch(cp4["reference"], "AA", {"consentRef": c_cl["reference"]})
+    refused("a CLOSED counterparty's live consent", s, b, "AA_COUNTERPARTY_NOT_LIVE", cp=cp4)
+    n_c = st_.consents()
+    k_cl2 = f"CNS-CL2-{SUF}"
+    AAC.consent_record(cfg, k_cl2, cp4["reference"])
+    s, b = AAC.register(cp_url, AAC.consent_body(cp4["reference"], k_cl2, customer=CLEAR), reg)
+    check("D ...and a new consent for it is 409 AA_COUNTERPARTY_NOT_LIVE, the register unchanged",
+          n == 1 and s == 409 and "AA_COUNTERPARTY_NOT_LIVE" in msg(b) and st_.consents() == n_c, f"{n} {s} {msg(b)[:200]}")
+    # an ambiguous identification
+    s, b = hub.ofetch(cp1["reference"], "AA", {"consentRef": c1["reference"], "consentHandle": c_p["consentHandle"]})
+    refused("a consentRef and another consent's handle", s, b, "AA_CONSENT_AMBIGUOUS", 400)
+    twin = f"AAH-TWIN-{SUF}"
+    AAC.live_consent(cfg, cp_url, cp1["reference"], reg, provider="AA_ALPHA", customer=CLEAR, handle=twin)
+    AAC.live_consent(cfg, cp_url, cp1["reference"], reg, provider="AA_BETA", customer=CLEAR, handle=twin)
+    s, b = hub.ofetch(cp1["reference"], "AA", {"consentHandle": twin})
+    refused("a handle two AAs issued, named with no provider", s, b, "AA_CONSENT_AMBIGUOUS", 400)
+    check("D ...the message names neither consent", "AAC-" not in msg(b), msg(b)[:240])
+    d_calls = [c for c in hub.calls() if (c.get("id") or 0) > call_max0]
+    check("D no call row was written in section D, so none is metered or carries a request digest (no quota used)",
+          not d_calls, msg(d_calls)[:300])
+    for who, cpx in ((cp1["reference"], cp1), (cp4["reference"], cp4)):
+        refusals = [e for e in H.audit(stack, "counterparty", "Counterparty", who) if e.get("eventType") == "AA_FETCH_REFUSED"]
+        SEEN.append(json.dumps(refusals))
+        audited = sorted(str((e.get("detail") or {}).get("code")) for e in refusals)
+        mine = sorted(provoked.get(who, []))
+        check(f"D every one of the {len(mine)} gate refusals of {who} is audited AA_FETCH_REFUSED, naming its own code",
+              len(mine) >= (10 if cpx is cp1 else 1) and audited == mine, f"audited {audited} provoked {mine}")
+    expected = {"AA_CONSENT_REQUIRED", "AA_CONSENT_NOT_REGISTERED", "AA_CONSENT_OTHER_COUNTERPARTY", "AA_CONSENT_NOT_LIVE",
+                "AA_CONSENT_PROVIDER_MISMATCH", "AA_CONSENT_FI_TYPE_NOT_COVERED", "AA_FI_TYPE_NOT_LANDABLE",
+                "AA_CONSENT_RANGE_NOT_COVERED", "AA_CONSENT_POLICY_OFF", "AA_CONSENT_RECORD_WITHDRAWN",
+                "AA_CONSENT_RECORD_MISMATCH", "AA_PURPOSE_NOT_ACTIVE", "AA_COUNTERPARTY_NOT_LIVE", "AA_CONSENT_AMBIGUOUS"}
+    got = {c for v in provoked.values() for c in v}
+    check("D every refusal code the gate implements was provoked (the list is the suite's, not the audit's)",
+          expected <= got, f"missing {sorted(expected - got)}")
 
     # ============================================================== E
+    figures_unchanged("D")
     print("\n-- E. the gate admits --")
     # the FIRST admitted AA fetch is the private counterparty JVM's first quota reservation (no MCA / GSTN before it)
     s, b = hub.ofetch(cp1["reference"], "AA", {"consentRef": c1["reference"], "applicationRef": app1})
@@ -449,6 +540,10 @@ def run(stack, stub):
     check("E the landed record names the consent", a.get("aaConsentRef") == c1["reference"], msg(a)[:300])
     row = next((c for c in hub.calls(providerCode="AA_ALPHA") if c.get("outcome") == "OK"), {})
     check("E the call row names the consent", row.get("aaConsentRef") == c1["reference"], msg(row)[:300])
+    first_hit = stub.hits("aaalpha")[-1] if stub.hits("aaalpha") else {}
+    check("E (u3d-th-10) the counted request digest is the sha256 of the bytes the AA received (fiRequest included)",
+          row.get("requestSha256") and row.get("requestSha256") == first_hit.get("sha256"),
+          f"{row.get('requestSha256')} vs {first_hit.get('sha256')}")
     n_hits = len(stub.hits("aaalpha"))
     s, b = hub.ofetch(cp1["reference"], "AA", {"consentRef": c1["reference"], "applicationRef": app1})
     check("E a second fetch without force goes to the hub (no SERVED_FROM_RECORD for AA) and is counted",
@@ -461,16 +556,77 @@ def run(stack, stub):
           s == 409 and "AA_CONSENT_FREQUENCY_EXHAUSTED" in msg(b) and len(stub.hits("aaalpha")) == n_hits
           and rows and rows[0].get("aaConsentRef") == c1["reference"] and fetches(cp_url, c1, reg).get("used") == 2,
           f"{s} {msg(b)[:200]}")
+    # Round 2 (u3d-th-3): the window's LENGTH — c1's two counted rows moved back in the private store
+    def shift_calls(ref, days):
+        rows = st_.q("counterparty", "SELECT id, started_at FROM external_data_calls WHERE aa_consent_ref = ? "
+                                     "AND request_sha256 IS NOT NULL", (ref,))
+        for rid, old in rows:
+            st_.x("counterparty", "UPDATE external_data_calls SET started_at = ? WHERE id = ?", (shifted(old, days), rid))
+        return len(rows)
+    n_sh = shift_calls(c1["reference"], 10)
+    s, b = hub.ofetch(cp1["reference"], "AA", {"consentRef": c1["reference"]})
+    wf = fetches(cp_url, c1, reg).get("windowFrom")
+    month_ago = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=31)
+    check("E (u3d-th-3) the two requests moved 10 days back still count against {MONTH, 2}: 409, the window a month long",
+          n_sh == 2 and s == 409 and "AA_CONSENT_FREQUENCY_EXHAUSTED" in msg(b) and wf
+          and abs((dt.datetime.fromisoformat(wf.replace("Z", "+00:00")) - month_ago).total_seconds()) < 3 * 86400,
+          f"{n_sh} {s} {wf} {msg(b)[:160]}")
+    shift_calls(c1["reference"], 22)
+    n_hits = len(stub.hits("aaalpha"))
+    s, b = hub.ofetch(cp1["reference"], "AA", {"consentRef": c1["reference"]})
+    # admitted = sent and answered; the stub's statement is the same one, so it lands as a DUPLICATE of the record
+    check("E ...moved 32 days back they leave the window: the next request is admitted and sent", s == 200
+          and b.get("outcome") in ("LANDED", "DUPLICATE") and len(stub.hits("aaalpha")) == n_hits + 1,
+          f"{s} {b.get('outcome')} {msg(b)[:200]}")
+    # Round 2 (u3d-th-1 e): a fetch that names the REGISTERED handle, not the consentRef, is admitted on that consent
+    c_h = AAC.live_consent(cfg, cp_url, cp1["reference"], reg, provider="AA_ALPHA", customer=CLEAR)
+    s, b = hub.ofetch(cp1["reference"], "AA", {"consentHandle": c_h["consentHandle"]})
+    hh = stub.hits("aaalpha")[-1]["body"] if stub.hits("aaalpha") else {}
+    check("E a fetch by the registered consent handle LANDS on that consent, the handle on the wire",
+          s == 200 and b.get("outcome") == "LANDED" and (hh.get("subject") or {}).get("consentHandle") == c_h["consentHandle"]
+          and ((b.get("record") or {}).get("aaConsentRef")) == c_h["reference"], f"{s} {msg(b)[:240]}")
+    # Round 2 (u3d-th-2): a request that left (or may have left) counts, whatever came back
+    for i, (mode, label) in enumerate([("down", "an AA answering 503"), ("slow", "an AA that times out"),
+                                       ("no_record", "an AA answering NO_RECORD")]):
+        code = f"AA_CNT{i}"
+        prefix = f"aacnt{i}"
+        hub.put_provider(code, "AA", prefix, timeout=1500)
+        c_n = AAC.live_consent(cfg, cp_url, cp1["reference"], reg, provider=code, customer=CLEAR,
+                               frequency={"unit": "DAY", "value": 1})
+        stub.set(prefix, mode=mode)
+        try:
+            s, b = hub.ofetch(cp1["reference"], "AA", {"consentRef": c_n["reference"]})
+        finally:
+            stub.set(prefix, mode="ok")
+        rows_n = [c for c in hub.calls(providerCode=code)]
+        r0 = rows_n[0] if rows_n else {}
+        # an outage is NOT_STATED; a NO_RECORD answer is a stated absence, landed (call row outcome NO_RECORD)
+        stated = (b.get("state") == "NOT_STATED" if mode != "no_record"
+                  else b.get("state") == "STATED" and (rows_n[0] if rows_n else {}).get("outcome") == "NO_RECORD")
+        check(f"E {label}: answered {b.get('state')}, one call row naming the consent, a request digest, counted",
+              s == 200 and stated and len(rows_n) == 1 and r0.get("aaConsentRef") == c_n["reference"]
+              and r0.get("requestSha256") and (mode == "no_record" or r0.get("metered") is False)
+              and fetches(cp_url, c_n, reg).get("used") == 1, f"{s} {msg(b)[:200]} {msg(rows_n)[:300]}")
+        h_n = len(stub.hits(prefix))
+        s, b = hub.ofetch(cp1["reference"], "AA", {"consentRef": c_n["reference"]})
+        check(f"E ...so the next request under {{DAY, 1}} is 409 AA_CONSENT_FREQUENCY_EXHAUSTED, nothing sent",
+              s == 409 and "AA_CONSENT_FREQUENCY_EXHAUSTED" in msg(b) and len(stub.hits(prefix)) == h_n,
+              f"{s} {msg(b)[:200]}")
     # GSTN now (after the first AA reservation): the record of record §I and §J compare
     s, g = hub.ofetch(cp1["reference"], "GSTN", {"applicationRef": app1})
     gstn = (g or {}).get("record") or {}
     check("E (fixture) a GSTN record lands for the same deal", s == 200 and gstn.get("id"), f"{s} {msg(g)[:200]}")
     before_gstn = H.canon(call(orig, "GET", f"{XD}/records/{gstn.get('id')}")[1])
+    FIG["gstn"] = (gstn.get("id"), before_gstn)
     c_once = AAC.live_consent(cfg, cp_url, cp1["reference"], reg, provider="AA_ONCE", customer=CLEAR, fetch_type="ONETIME")
     s1, _ = hub.ofetch(cp1["reference"], "AA", {"consentRef": c_once["reference"]})
     s2, b2 = hub.ofetch(cp1["reference"], "AA", {"consentRef": c_once["reference"]})
     check("E ONETIME: the first request is sent, the second refused", s1 == 200 and s2 == 409
           and "AA_CONSENT_FREQUENCY_EXHAUSTED" in msg(b2) and len(stub.hits("aaonce")) == 1, f"{s1} {s2} {msg(b2)[:200]}")
+    shift_calls(c_once["reference"], 365)
+    s3, b3 = hub.ofetch(cp1["reference"], "AA", {"consentRef": c_once["reference"]})
+    check("E ...and its one request moved a year back still counts: ONETIME is over the consent's whole life",
+          s3 == 409 and "AA_CONSENT_FREQUENCY_EXHAUSTED" in msg(b3) and len(stub.hits("aaonce")) == 1, f"{s3} {msg(b3)[:200]}")
     c_q = AAC.live_consent(cfg, cp_url, cp1["reference"], reg, provider="AA_QUOTA", customer=CLEAR,
                            frequency={"unit": "DAY", "value": 4})
     s1, _ = hub.ofetch(cp1["reference"], "AA", {"consentRef": c_q["reference"]})
@@ -495,6 +651,7 @@ def run(stack, stub):
           and all("AA_CONSENT_FREQUENCY_EXHAUSTED" in msg(o[1]) for o in outs if o[0] == 409), f"{codes} {len(stub.hits('aarace'))}")
 
     # ============================================================== F
+    figures_unchanged("E")
     print("\n-- F. the answer must be within the consent --")
     c_out = AAC.live_consent(cfg, cp_url, cp1["reference"], reg, provider="AA_OUT", customer=CLEAR,
                              frequency={"unit": "DAY", "value": 4})
@@ -524,12 +681,28 @@ def run(stack, stub):
         VARIANT["mode"] = None
     check("F an answer whose account type the policy does not map is outside too", s == 200
           and b.get("outcome") == "AA_ANSWER_OUTSIDE_CONSENT" and st_.records(cp1["reference"]) == rec0, f"{s} {msg(b)[:200]}")
+    # Round 2 (u3d-th-10): an answer STATING an FI type outside the requested ones (a TERM_DEPOSIT statement under a
+    # DEPOSIT-only request) is outside too
+    c_out3 = AAC.live_consent(cfg, cp_url, cp1["reference"], reg, provider="AA_OUT", customer=CLEAR,
+                              frequency={"unit": "DAY", "value": 1})
+    rec0 = st_.records(cp1["reference"])
+    VARIANT["mode"] = "fi_other"
+    try:
+        s, b = hub.ofetch(cp1["reference"], "AA", {"consentRef": c_out3["reference"]})
+    finally:
+        VARIANT["mode"] = None
+    row3 = next(iter(hub.calls(providerCode="AA_OUT")), {})
+    check("F an answer stating FI type TERM_DEPOSIT under a DEPOSIT-only request: OUTSIDE_CONSENT, NOT_STATED, nothing lands",
+          s == 200 and b.get("state") == "NOT_STATED" and b.get("outcome") == "AA_ANSWER_OUTSIDE_CONSENT"
+          and row3.get("outcome") == "OUTSIDE_CONSENT" and row3.get("aaConsentRef") == c_out3["reference"]
+          and st_.records(cp1["reference"]) == rec0, f"{s} {msg(b)[:240]} {msg(row3)[:200]}")
     outside_ev = [e for e in H.audit(stack, "counterparty", "AaConsent", c_out["reference"])
                   if e.get("eventType") == "AA_ANSWER_OUTSIDE_CONSENT"]
     check("F ...each audited AA_ANSWER_OUTSIDE_CONSENT (SYSTEM)", len(outside_ev) == 4
           and all(e.get("actorType") == "SYSTEM" for e in outside_ev), str(len(outside_ev)))
 
     # ============================================================== G
+    figures_unchanged("F")
     print("\n-- G. transitions --")
     c_g = AAC.live_consent(cfg, cp_url, cp1["reference"], reg, customer=CLEAR)
     n_ev, h_ev, ev_rows = st_.events_hash()
@@ -592,6 +765,7 @@ def run(stack, stub):
     H.call(cp_url, "POST", "/api/governance/rbac/cache/invalidate", actor="config.admin")
 
     # ============================================================== K
+    figures_unchanged("G")
     print("\n-- K. the running-bank procedure: the purposes gain the two categories by a maker-checker edit --")
     fresh = {k: call(cfg, "GET", f"/api/masters/PROCESSING_PURPOSE/{k}")[1].get("payload") for k in ("CREDIT_APPRAISAL", "LOAN_MONITORING")}
     check("K (non-vacuity) the fresh purposes name AA_CONSENTS then AA_STATEMENTS, directly after DOCUMENT_TRANSLATIONS / DEAL_DOCUMENTS",
@@ -650,10 +824,25 @@ def run(stack, stub):
           and st_.events_hash()[0] == ev1, f"{s} {msg(b)[:200]} {ev0} {ev1}")
 
     # ============================================================== B' (review round)
+    figures_unchanged("L")
     print("\n-- B'. the register is read one counterparty at a time; a long customer handle never reaches the pattern --")
     s, b = call(cp_url, "GET", AC, actor=reg)
     check("B' the consent list without counterpartyRef is 400 (never a bank-wide list of consent handles)",
           s == 400 and "counterpartyRef is required" in msg(b), f"{s} {msg(b)[:200]}")
+    # Round 2 (u3d-th-8): the read gate — a named person holding external-data-fetch or aa-consent-manage
+    lpath, dpath = f"{AC}?counterpartyRef={H.q(cp1['reference'])}", f"{AC}/{c1['reference']}"
+    for label, actor, code in [("no X-Actor", None, 400), ("an AI agent (holding CREDIT_OPS too)", "ai.aa.agent", 403),
+                               ("a person holding neither action (CREDIT_ADMIN)", "credit.admin.aa", 403)]:
+        s1, b1 = call(cp_url, "GET", lpath, actor=actor)
+        s2, b2 = call(cp_url, "GET", dpath, actor=actor)
+        check(f"B' {label} reading the list and a consent -> {code} both", s1 == code and s2 == code,
+              f"{s1} {s2} {msg(b1)[:120]} {msg(b2)[:120]}")
+    s1, b1 = call(cp_url, "GET", lpath, actor="analyst.user")
+    s2, b2 = call(cp_url, "GET", dpath, actor="analyst.user")
+    check("B' an analyst (external-data-fetch only) reads both, the customer handle masked only",
+          s1 == 200 and s2 == 200 and isinstance(b1, list) and b1 and all("customerHandle" not in x for x in b1)
+          and "customerHandle" not in b2 and b2.get("customerHandleMasked") and CLEAR not in msg(b1) + msg(b2),
+          f"{s1} {s2} {msg(b2)[:200]}")
     long_clear = ("x" * 130) + "@aa-suite"
     n0 = st_.consents()
     rk_long = f"CNS-LONG-{SUF}"
@@ -738,6 +927,9 @@ def run(stack, stub):
     check("M the counterparty-side fetch never runs an AA domain (400 AA_CONSENT_REQUIRED, nothing sent)",
           s == 400 and "AA_CONSENT_REQUIRED" in msg(b) and len(stub.hits()) == h0, f"{s} {msg(b)[:200]}")
 
+    # ============================================================== N
+    section_n(cfg, cp_url, cp1, reg)
+
     # ============================================================== H
     print("\n-- H. personal data --")
     inv_c = call(cp_url, "GET", "/api/data-protection/inventory", actor="dpo.officer")[1]
@@ -784,6 +976,7 @@ def run(stack, stub):
           ro and all(r.get("verdict") == "REFUSED_OBLIGATION" and "credit-file" in (r.get("reason") or "") for r in ro), msg(ro))
 
     # ============================================================== C' — the sweep, last over the reads
+    figures_unchanged("H")
     print("\n-- C. the sweep: the clear customer handle is read back nowhere --")
     for svc in ("config", "counterparty", "origination"):
         SEEN.append(json.dumps(call(stack.url(svc), "GET", "/api/audit?limit=1000", actor=None)[1]))
@@ -1016,6 +1209,81 @@ def first_record(db):
         return f"{XD}/records/{con.execute('SELECT id FROM external_data_records ORDER BY id LIMIT 1').fetchone()[0]}"
     finally:
         con.close()
+
+
+def section_n(cfg, cp_url, cp1, reg):
+    """Round 2 (u3d-th-6): origination's own re-check (FinancialDataService), with the hub out of the way. A private
+    origination is booted against a FAKE hub (aa_handover_stub, OS-assigned port, every *_SERVICE_URL pinned by the
+    harness, COUNTERPARTY_SERVICE_URL overridden to the fake). The fake hands over (1) a genuine handover captured from
+    the real hub (the control: it lands), (2) the same with no aaConsent block, (3) the same with the consent's dataFrom
+    a day after the statement's periodFrom. (2) and (3) are 409 AA_ANSWER_OUTSIDE_CONSENT, audited on origination's
+    trail, and external_data_records is unchanged."""
+    import aa_handover_stub as AHS
+    print("\n-- N. origination re-checks a handover against the consent itself (a fake hub hands over what the hub never would) --")
+    c_n = AAC.live_consent(cfg, cp_url, cp1["reference"], reg, provider="AA_ALPHA", customer=CLEAR)
+    req = urllib.request.Request(cp_url + "/api/external-data/retrieve", method="POST",
+                                 data=json.dumps({"counterpartyRef": cp1["reference"], "domain": "AA",
+                                                  "consentRef": c_n["reference"]}).encode())
+    for k, v in (("Content-Type", "application/json"), ("X-Actor", reg), ("X-Caller-Service", "origination-service")):
+        req.add_header(k, v)
+    with urllib.request.urlopen(req, timeout=60) as r:
+        genuine = json.loads(r.read().decode())
+    blk = genuine.get("aaConsent") or {}
+    data = ((genuine.get("payload") or {}).get("data")) or {}
+    check("N (fixture) the real hub hands over a RETRIEVED AA answer with its aaConsent terms and a statement period",
+          genuine.get("outcome") == "RETRIEVED" and blk.get("dataFrom") and data.get("periodFrom"), msg(genuine)[:300])
+    fake = AHS.Stub()
+    per = {"origination": {"COUNTERPARTY_SERVICE_URL": fake.base}}
+    st2 = H.Stack(["origination"], {}, "aa-consent-n-" + uuid.uuid4().hex[:4], per_service_env=per)
+    try:
+        st2.start()
+        orig2 = st2.url("origination")
+        db = os.path.join(st2.data_dir, "origination.db")
+
+        def records():
+            con = sqlite3.connect(db)
+            try:
+                return [list(r) for r in con.execute("SELECT * FROM external_data_records ORDER BY id")]
+            finally:
+                con.close()
+
+        def outside_events():
+            ev = call(orig2, "GET", "/api/audit?eventType=AA_ANSWER_OUTSIDE_CONSENT&limit=1000", actor=None)[1] or []
+            ev = ev.get("content", ev) if isinstance(ev, dict) else ev
+            return sorted((e for e in ev if e.get("eventType") == "AA_ANSWER_OUTSIDE_CONSENT"), key=lambda e: e.get("id") or 0)
+
+        path = f"{XD}/counterparties/{cp1['reference']}/AA/fetch"
+        rec0, ev0 = records(), len(outside_events())
+        no_block = {k: v for k, v in genuine.items() if k != "aaConsent"}
+        late = dict(genuine)
+        late_from = (dt.date.fromisoformat(str(data["periodFrom"])[:10]) + dt.timedelta(days=1)).isoformat()
+        late["aaConsent"] = dict(blk, dataFrom=late_from)
+        for label, answer in (("with no aaConsent block", no_block),
+                              (f"whose consent dataFrom ({late_from}) is after the statement's periodFrom", late)):
+            fake.answer(answer)
+            h0 = len(fake.hits())
+            s, b = call(orig2, "POST", path, {"consentRef": c_n["reference"]}, actor="analyst.user")
+            evs = outside_events()
+            check(f"N a RETRIEVED handover {label}: 409 AA_ANSWER_OUTSIDE_CONSENT, nothing landed",
+                  s == 409 and "AA_ANSWER_OUTSIDE_CONSENT" in msg(b) and len(fake.hits()) == h0 + 1
+                  and records() == rec0, f"{s} {msg(b)[:240]}")
+            check("N ...audited AA_ANSWER_OUTSIDE_CONSENT on origination's own trail, naming the person",
+                  len(evs) == ev0 + 1 and evs[-1].get("actor") == "analyst.user"
+                  and evs[-1].get("subjectId") == cp1["reference"], msg(evs[-1:])[:300])
+            ev0 = len(evs)
+        fake.answer(genuine)
+        s, b = call(orig2, "POST", path, {"consentRef": c_n["reference"]}, actor="analyst.user")
+        check("N (control) the genuine handover through the same fake hub lands: the refusals are the re-check's",
+              s == 200 and b.get("outcome") == "LANDED" and len(records()) == len(rec0) + 1
+              and len(outside_events()) == ev0, f"{s} {msg(b)[:240]}")
+    except Exception as e:  # noqa: BLE001
+        import traceback
+        traceback.print_exc()
+        check("N the private origination against the fake hub ran", False, f"{type(e).__name__}: {e} (logs {st2.log_dir})")
+    finally:
+        st2.stop()
+        shutil.rmtree(st2.data_dir, ignore_errors=True)
+        fake.stop()
 
 
 def main():
