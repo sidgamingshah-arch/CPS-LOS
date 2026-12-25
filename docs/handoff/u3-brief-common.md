@@ -371,3 +371,59 @@ Your lane's brief is `docs/handoff/u3-brief-<x>.md`. Read it in full before you 
 
 - "U3 single owners", row f: the `PrintService.java` call is at `:391-393` (the `faceCss()` argument on `:392`; `:390` is blank), not `:390-392`. Corrected.
 - "Co-edited files", `e2e_base_posture.py`: lane f also edits the docstring's LANGUAGE line (`:26`), which states the same posture as the `:327` check. Added; lane a's `:379` is far away.
+
+
+## Addendum: lane b (own-unit reads)
+
+The integrator appends this section at the end of this brief, so that no line above it moves. It is the revision that `:10` promised. It says what in this brief does not apply to lane b, or applies differently. Lane b's own brief is `docs/handoff/u3-brief-b.md`; where the two differ, its "Differences from the common brief" section and this addendum win over the text above, for lane b only. The other U3 lanes ignore this section.
+
+**Lane b at a glance.**
+
+| Lane | Branch | Scope | Services | Block | Suites | Depends on |
+|---|---|---|---|---|---|---|
+| b | `claude/ubi-u3-b-unit-reads` | An `-own-unit` read scope on report datasets, the decision memory, a new read-only unit book and a new deal list "in unit"; every action ships with no role | helix-common (four enum constants, one new class), portfolio, decision, origination; config only re-embeds helix-common | 470–479: none (portfolio `V1.470`–`479`, decision `V99.8.470`–`479`, origination `V106.470`–`479` all unused) | `e2e_unit_scoped_reads` | U2 lane a (on its cut), U1 lane f |
+
+1. **The cut is different.** Lane b's `<cut>` is `product/base` at `cd91fc72` ("Week U2 lane a: org placement in routing and org rollups"), plus the docs-only commit that adds the week U4 briefs. It INCLUDES U2 lane a. Lanes a, c, d, e and f were cut from `669c599a`, before U2 lane a merged.
+   - Beside lane b: U2 lane d and U3 lanes a, c, d, e and f (cut earlier), and U4 lanes a, b, c, d and f (cut from the same `<cut>` as lane b). Lane b never fetches, merges or cherry-picks any of their branches.
+   - The U4 lanes' anchors, where they share a file with lane b, are in `docs/handoff/u4-brief-common.md` ("Co-edited files"). Read that table as well as this brief's.
+2. **U2 lane a's files are merged code for lane b.** "Files off limits" (`:114-124`) lists them as "read them, never edit them" because U2 lane a was running. For lane b:
+   - it consumes `OrgUnits`, `OrgPlacement`, `OrgStructurePolicy`, `ReportSourceClient.orgSnapshot` and `OrgRollupDatasets`, and edits none of them;
+   - it edits `ThemeMDatasets.java` at ONE line only (`:91`, the `USERS_SLA` scope rule, Tier 3);
+   - it never edits `DealSelector`, `DoaRouter`, `StageWhen`, the workflow pool code, `DoaMatrixValidator`, the amendment services, `DecisionService.java`, `ConfigService.java`, decision `UpstreamClient.java` or `OrgStructureValidator.java`.
+3. **Floors, re-measured at `cd91fc72` on both lines.** They are those at `:48`: config `V2.290`, counterparty `V109.390`, decision `V99.8.450`, limit `V2.410`, origination `V106.390`, portfolio `V1.281`, risk `V109.120`, workflow `V1.310`, copilot `V1.120`. U2 lane a added no migration, so "U2 lane a adds workflow `V1.400` beside you" (`:48`) did not happen.
+4. **Block and seeder.** Block 470–479 (`:47`, `:201`) is **unused on every service**: lane b writes no migration. The open item at `:209` and `:363` (a later lane b PR needing a block above lane c's) is therefore moot. `@Order(45)` (`:219`) is **unused**: lane b adds no seeder. Its four ACTION_ROLE records come from the existing `MasterSeeder` loop (`MasterSeeder.java:949-953`). Both are stated unused in its handoff §3, and are lost.
+5. **Lane b adds ProtectedActions.** The `ProtectedAction.java` row (`:161`) says no other U3 or U2 lane adds an action this week. Lane b adds up to four, each with no role, at the enum's END: after `ORG_BRANCH_REASSIGN("org-branch-reassign", Set.of("CREDIT_HEAD", "RM_HEAD"));` (`ProtectedAction.java:478`, whose `;` becomes `,`). Each action ships only with the item that reads it.
+   - Its neighbours are lane d's `AA_CONSENT_MANAGE` after `:306`, and the U4 lanes at `:239`, `:312`, `:332-333`, `:437` and `:472`.
+   - U4 lane c's hunk after `ISLAMIC_TERM_CONFIRM` (`:472`) leaves `:473-477` (the `ORG_BRANCH_REASSIGN` javadoc) unchanged between them.
+   - No other lane edits the enum's last line.
+   - Each action needs a line in lane b's own `config/base-posture/in-force.d/u3-b.json`.
+6. **`run_regression.py`.** The anchors in the co-edited files row (`:157`) were measured at `669c599a`. On lane b's cut every anchor below `:146` is **+2** (U2 lane a added `e2e_org_routing` and `e2e_org_rollups` at `:147-148`). Lane b adds one entry directly after `("e2e_org_rollups", …)` (`:148`). The nearest neighbour is U4 lane f at `:156-157`. `e2e_lifecycle_rekyc` stays LAST.
+7. **Lane b's co-edit rows.** These add to the "Co-edited files" table (line numbers at `cd91fc72`; match on the text):
+
+   | File | Lane b's anchors | Neighbours |
+   |---|---|---|
+   | `frontend/src/api.ts` | `unitBook` after `book:` in `opportunities` (`:791`); `inUnit` after `list:` in `origination` (`:929`) (both Tier 2) | U3 e `:811`, U3 d `:833-836`, U3 a `:2414-2431`; U4 c after `:911` (`:912-928` unchanged between) |
+   | `frontend/src/pages/Deals.tsx` (Tier 2) | a new import line after `:8`, `:57`, `:58-64`, `:148`, after the channel `Notice` `:163-167` | U3 a at `:353` only |
+   | `frontend/src/pages/Opportunities.tsx` (Tier 2) | one import after `} from "../ui";` (`:18`), the `Tabs` list (`:221`), one render line after `:225` | U3 c after `:157`. If U3 c adds an import after `:18` too, keep both lines (the order does not matter) |
+   | `frontend/src/pages/ReportBuilder.tsx` | `:324` only | none |
+   | `frontend/src/pages/DecisionMemory.tsx` | `:29-33` only | none |
+   | portfolio `reports/` | `ReportScope.java`, `ReportScopeResolver.java` (`resolve`, `:31-66`), `ScopeRule.java` (`admits`, `:14-29`), `ReportEngine.java` (`:143`, `:150-160`), `ThemeMDatasets.java:91` (Tier 3); `api/ReportsController.java` one `put` after `out.put("scope", scope.kind());` (`:261`) | none |
+   | decision `service/DecisionMemoryScope.java` | the `Scope` record and `resolve` | none |
+   | `docs/INTEGRATIONS.md` | one sentence after "`scope: OWN_BOOK`)." (`:864`) | U4 b before `:846`; the U3 lanes at `:254`–`:434` |
+
+8. **What lane b does NOT edit,** although `:134` reserved it: `OpportunityService.java` (the unit book is a new class in the same package that calls the package-private `score(...)` and `actionView(...)`, so U3 lane c's hunks meet no lane b line) and `OriginationController.java` (the deal list is a new `ApplicationUnitListController`, `GET /api/applications/in-unit`). New routes: `/origination/api/applications/in-unit` and `/decision/api/opportunities/unit-book`.
+9. **No screen, no client, no language group.** Lane b adds no registered screen, no named HTTP client (so `docs/HTTP-CLIENT-INVENTORY.md` stays as on its cut and `--check` passes) and no `ar:` namespace. Its new texts stay English. It does not touch `screen-loaders.ts`, `workbenches.ts`, `case-stages.ts` or the nav pins.
+10. **Integrator's files.** `CLAUDE.md`: one proposed bullet after "**Report datasets read owners, within the reader's scope, in one currency**" (`CLAUDE.md:1271`), plus any in-place sentences, in handoff §9. `docs/FEATURE-COVERAGE.md` (owned by U3 lane c this week): proposed rows only. No `requireGlobal` line, no HA-DR row (no lock namespace, sweep or in-JVM state).
+11. **Merge and PR.** The merge order (`:301`) stays d, e, c, a, f. **Lane b merges last, after f**, if it is ready. After merging it, the integrator runs:
+    - `e2e_unit_scoped_reads`;
+    - `e2e_org_rollups`, `e2e_org_routing`, `e2e_reporting_exports`, `e2e_decision_memory`, `e2e_rm_opportunities`, `e2e_base_posture`;
+    - the frontend gates (`browser_smoke.mjs`, `ui_contract_sweep.mjs`, `ui_chains.mjs`), because `Deals.tsx`, `Opportunities.tsx`, `ReportBuilder.tsx` and `DecisionMemory.tsx` change.
+
+    With no migration and no seeder, it may join the U3 PR or land in its own later PR (`:326`); nothing depends on which. The U4 integration branch is cut only after U3, lane b included if it has landed.
+12. **The session prompt for lane b** names the same fields as `:328-336`:
+    - `<cut>` (the full SHA of `cd91fc72` + the briefs commit);
+    - the branch `claude/ubi-u3-b-unit-reads`;
+    - the briefs: this one, `docs/handoff/u3-brief-b.md` and, for the shared files, `docs/handoff/u4-brief-common.md`;
+    - **the reference green count measured on lane b's own cut**, which differs from the other U3 lanes' (it includes U2 lane a's two suites);
+    - the commit trailer;
+    - the usual reminder.

@@ -195,6 +195,16 @@ public class ExposureNormEscalation {
     /** {@link #apply} lifting only onto DOA levels that apply to the deal ({@code facts} null: unscoped levels only). */
     public Outcome apply(DoaRouter.Routing base, Map<String, Object> normsSection, RulePackDto doaPack,
                          com.helix.common.policy.DealSelector.Facts facts) {
+        return apply(base, normsSection, doaPack, facts, null);
+    }
+
+    /**
+     * U2a (a-routing-2): {@link #apply} where the lifted authority's committee terms come from a scoped level only
+     * when the deal is in its scope and in its band (the facts' amount, and {@code grade}); otherwise from the first
+     * unscoped level naming it ({@link DoaRouter#termsLevel}). A pack with no scoped level lifts exactly as before.
+     */
+    public Outcome apply(DoaRouter.Routing base, Map<String, Object> normsSection, RulePackDto doaPack,
+                         com.helix.common.policy.DealSelector.Facts facts, String grade) {
         Map<String, Object> esc = breachSummary(normsSection);
         List<String> breached = (List<String>) esc.get("breached");
         String required = (String) esc.get("requiredByNorms");
@@ -206,7 +216,7 @@ public class ExposureNormEscalation {
             lifted = Authorities.rank(required) > Authorities.rank(base.requiredAuthority());
             if (lifted) {
                 note = "; exposure-norm breach (" + HumanText.list(breached) + ") -> escalated to " + required;
-                out = router.liftTo(base, required, note, doaPack, facts);
+                out = router.liftTo(base, required, note, doaPack, facts, facts == null ? null : facts.amount(), grade);
             } else {
                 note = "; exposure-norm breach (" + HumanText.list(breached) + ") requires " + required + ", met by "
                         + base.requiredAuthority();

@@ -54,6 +54,30 @@ public class ReportSourceClient {
         };
     }
 
+    /** U2a: the org masters' reader (helix-common {@code OrgUnits}); present wherever config-service's URL is set. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private org.springframework.beans.factory.ObjectProvider<com.helix.common.org.OrgUnits> orgUnits;
+
+    /**
+     * U2a: one strict read of the org masters for {@code dataset} (ORG_STRUCTURE/DEFAULT and the ACTIVE ORG_UNIT records),
+     * or a 502 naming the dataset, config-service and why — never an empty tree.
+     */
+    public com.helix.common.org.OrgUnits.Snapshot orgSnapshot(String dataset) {
+        com.helix.common.org.OrgUnits reader = orgUnits == null ? null : orgUnits.getIfAvailable();
+        if (reader == null) {
+            throw new ApiException(HttpStatus.BAD_GATEWAY, dataset + " is unavailable: no org-master reader is "
+                    + "configured (config-service's URL is not set). Refusing to report zero rows.");
+        }
+        try {
+            return reader.snapshotStrict();
+        } catch (Exception e) {
+            String reason = com.helix.common.org.OrgUnits.reasonOf(e);
+            log.warn("report source config for {} unavailable ({})", dataset, reason);
+            throw new ApiException(HttpStatus.BAD_GATEWAY, dataset + " is unavailable: " + reason
+                    + ". Refusing to report zero rows.");
+        }
+    }
+
     /** A list read, strict: the rows, or a 502 naming {@code dataset}, the service and why. */
     @SuppressWarnings("unchecked")
     public List<Map<String, Object>> list(String dataset, String svc, String uri, Object... vars) {
