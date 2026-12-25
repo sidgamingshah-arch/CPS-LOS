@@ -32,7 +32,8 @@ Assertions besides the declarations:
   * the seeded identity policy lists PASSPORT first;
   * every switch CLAUDE.md says ships OFF is off, each read from its own record through the API: CHANNEL_INTAKE_POLICY,
     OPPORTUNITY_SCORING valueChainLeads.enabled, idExpiryReminders, kycSignOffGate (absent), LOGIN_POLICY step-up,
-    no CBS_ENDPOINT, ELIGIBILITY_POLICY inactive. A switch that cannot be read is a FAIL, never a pass;
+    HYBRID_RETRIEVAL/DEFAULT enabled, AI_GOVERNANCE/retrieval-embedding enabled, no CBS_ENDPOINT, ELIGIBILITY_POLICY
+    inactive. A switch that cannot be read is a FAIL, never a pass;
   * no seeded payload matches a deny pattern of scripts/client_content_policy.json.
 
 The seeded records are enumerated from config-service's SQLite store ($HELIX_DATA_DIR/config.db, read-only); a store
@@ -391,6 +392,10 @@ def run(_provider=None):
            lambda p: "kycSignOffGate" not in p)
     switch("LOGIN_POLICY step-up", "LOGIN_POLICY", "DEFAULT",
            lambda p: isinstance(p.get("stepUp"), dict) and p["stepUp"].get("enabled") is False)
+    # U5 lane d: hybrid retrieval ships OFF on both keys (the policy record and its own AI capability)
+    switch("HYBRID_RETRIEVAL/DEFAULT enabled", "HYBRID_RETRIEVAL", "DEFAULT", lambda p: p.get("enabled") is False)
+    switch("AI_GOVERNANCE/retrieval-embedding enabled", "AI_GOVERNANCE", "retrieval-embedding",
+           lambda p: p.get("enabled") is False)
     st, cbs = call("GET", "/config/api/masters/CBS_ENDPOINT")
     if LIVE:
         check("no CBS_ENDPOINT record (CBS delivery off)", st == 200 and cbs == [], (st, cbs))
