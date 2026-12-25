@@ -167,6 +167,12 @@ public class ExternalDataHub {
         directory.require(who, ProtectedAction.EXTERNAL_DATA_FETCH);
         Spec domain = domain(domainRaw);
         personScreeningFence(domain, personDoor);
+        // Week U3 (lane d, round 2): an Account Aggregator domain is fetched only through retrieve, under its consent
+        // gate; it never reaches run(..., null) from here, whatever its record says
+        if (ExternalData.Domain.AA.name().equals(domain.code()) || domain.source() == com.helix.common.ingest.SourceSystem.ACCOUNT_AGGREGATOR) {
+            throw ApiException.badRequest("AA_CONSENT_REQUIRED: Account Aggregator data is fetched only under a registered "
+                    + "consent, through POST /origination/api/external-data/counterparties/{ref}/AA/fetch; nothing was sent");
+        }
         if (domain.owner() != ExternalData.Owner.COUNTERPARTY) {
             throw ApiException.badRequest("EXTERNAL_DATA_OWNED_ELSEWHERE: " + domain.label() + " lands in origination-service"
                     + " beside the spread — fetch it with POST /origination/api/external-data/counterparties/{ref}/"

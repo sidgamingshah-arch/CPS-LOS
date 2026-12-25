@@ -696,6 +696,47 @@ def run(stack, stub):
     call(cfg, "POST", f"/api/masters/records/{pid}/reject?comment=e2e-aa-consent-probe", actor="config.checker")
     aa = (call(cfg, "GET", f"/api/masters/{DT}/AA")[1] or {}).get("payload") or {}
     check("M the AA record still names consentHandle (its own identifier)", "consentHandle" in (aa.get("identifiers") or []), msg(aa))
+    # Round 2 (u3d-gate-1): the AA record cannot be re-pointed at another connector, and no other record may declare
+    # Account Aggregator as its source; either would let an AA request leave without the consent gate.
+    aa_facts = dict(aa, landingConnector="FACTS", owner="COUNTERPARTY", identifiers=["pan"],
+                    facts=[{"key": "balance", "path": "statement.balance", "type": "TEXT", "required": True, "label": "Balance"}])
+    other_aa = dict(facts, identifiers=["cin"], sourceSystem="ACCOUNT_AGGREGATOR", label="Suite AA-as-FACTS")
+    cases2 = [("the AA record re-pointed at FACTS", "AA", aa_facts, "record key AA is the Account Aggregator domain"),
+              ("a new FACTS record declaring sourceSystem ACCOUNT_AGGREGATOR", f"AA_FACTS_{SUF}", other_aa,
+               "lands only through the AA connector")]
+    n_rec = st_.q("config", "SELECT count(*) FROM master_records WHERE master_type = ?", (DT,))[0][0]
+    for label, key, payload, text in cases2:
+        s, b = D3.submit_master(cfg, DT, key, payload)
+        check(f"M submit refuses {label} (400, naming the rule)", s == 400 and text in msg(b), f"{s} {msg(b)[:200]}")
+        s, b = call(cfg, "POST", f"/api/masters/{DT}/bulk", [{"recordKey": key, "payload": payload}], actor="config.admin")
+        check(f"M a bulk row of {label} is refused (400)", s == 400, f"{s} {msg(b)[:200]}")
+    check("M ...nothing was stored by those refusals",
+          st_.q("config", "SELECT count(*) FROM master_records WHERE master_type = ?", (DT,))[0][0] == n_rec, "")
+    # at approval: a valid resubmission of each, the planted payload under it, approval refused, the record PENDING
+    for label, key, valid, planted, text in [("the AA record", "AA", dict(aa, note="e2e_aa_consent round 2"), aa_facts,
+                                              "record key AA is the Account Aggregator domain"),
+                                             ("the AA_FACTS record", f"AA_FACTS_{SUF}", dict(other_aa, sourceSystem="CORPORATE_REGISTRY"),
+                                              other_aa, "lands only through the AA connector")]:
+        s, pend = D3.submit_master(cfg, DT, key, valid)
+        pid = (pend or {}).get("id")
+        n = st_.x("config", "UPDATE master_records SET payload = ? WHERE id = ? AND status = 'PENDING_APPROVAL'",
+                  (json.dumps(planted), pid)) if pid else 0
+        s2, b2 = D3.approve(cfg, pend) if pid else (None, None)
+        check(f"M approval of {label} with the planted payload is refused (400), the record stays PENDING",
+              s == 200 and n == 1 and s2 == 400 and text in msg(b2)
+              and st_.q("config", "SELECT status FROM master_records WHERE id = ?", (pid,))[0][0] == "PENDING_APPROVAL",
+              f"{s} {n} {s2} {msg(b2)[:200]}")
+        if pid:
+            call(cfg, "POST", f"/api/masters/records/{pid}/reject?comment=e2e-aa-consent-probe", actor="config.checker")
+    doms = call(cp_url, "GET", "/api/external-data/domains", actor=reg)[1] or []
+    aa_view = next((d for d in doms if d.get("domain") == "AA"), {})
+    check("M the registry still serves AA through its own AA connector, owned by origination",
+          aa_view.get("landingConnector") == "AA" and aa_view.get("owner") == "ORIGINATION"
+          and not any(d.get("domain") == f"AA_FACTS_{SUF}" for d in doms), msg(aa_view)[:300])
+    h0 = len(stub.hits())
+    s, b = hub.fetch(cp1["id"], "AA", {})
+    check("M the counterparty-side fetch never runs an AA domain (400 AA_CONSENT_REQUIRED, nothing sent)",
+          s == 400 and "AA_CONSENT_REQUIRED" in msg(b) and len(stub.hits()) == h0, f"{s} {msg(b)[:200]}")
 
     # ============================================================== H
     print("\n-- H. personal data --")
