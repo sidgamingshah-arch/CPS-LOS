@@ -23,7 +23,13 @@ Through the gateway (HELIX_GATEWAY, default the integrated stack), with the exte
   F  lookbackDays: a news trigger counting only items within its window (an undated item counted and said so).
   G  The hub unavailable (a private portfolio-service whose counterparty-service is a fault proxy): every external
      trigger is NOT_EVALUATED HUB_UNAVAILABLE, the scan still answers, its internal signals unchanged.
-  H  Safety contract: rating, pricing, capital, decisions, limits, status and the booked exposure byte-identical.
+  H  Safety contract: rating, pricing, capital, decisions, limits, status, the booked exposure and its ECL byte-identical.
+
+  Round 2 (the integration review): an independent oracle of the internal rules on a DPD-45 fixture (C, D, and the
+  private config-down / hub-down runs); the oracle over the hub's facts refuses a missing measure; litigation NO_RECORD;
+  an amber-only trigger at four suits; four more gate refusals; the lookback edges (N = 30, 2, 1); F2 jurisdiction copies
+  of a run-unique trigger; in G the proxy modes nofresh / nomeasure / noresult and the carry-forward of a prior external
+  signal across HUB_UNAVAILABLE, EWS_TRIGGERS_UNREADABLE and TRIGGER_HELD (replaced by a superseding record).
 
 Run:  python3 scripts/e2e_external_ews.py
 """

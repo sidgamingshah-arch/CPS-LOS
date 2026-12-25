@@ -27,6 +27,13 @@ Through the gateway (HELIX_GATEWAY, default the integrated stack). Every note is
      it (403); a draft with a figure in no fact ABSTAINS; a note with an instruction-like line is quoted verbatim in the
      view, stays inside its fence in the prompt, and a draft echoing it is withheld.
 
+  Round 2 (the integration review): A books the sector's deal and generates its credit proposal before any note (the
+  figures of record taken there), checks the view's key set against the cut's and its bookConcentration / ews against
+  portfolio's re-reads, and drafts the narrative before any note (no INDUSTRY_OUTLOOK fact; under --private no Industry
+  note fence); D keeps A's facts first; a note on another sector; five more gate refusals; G cites the note's own fact
+  (`cite_label:`); E's held note is no fact of the private narrative. scripts/e2e_industry_outlook_private.py runs this
+  suite with --private in the regression.
+
 Run:  python3 scripts/e2e_industry_outlook.py
 """
 import datetime as dt
@@ -50,6 +57,10 @@ from _knowledge_harness import call, canon, check, must, q  # noqa: E402
 SUF = K.SUF
 TYPE = "INDUSTRY_OUTLOOK"
 SECTOR = f"OUTLOOK_TEST_{SUF}"
+OTHER = f"OUTLOOK_OTHER_{SUF}"
+# the industry view's keys at the cut, before U3 lane c added industryOutlook
+CUT_KEYS = {"sector", "jurisdiction", "segment", "bookConcentration", "ews", "bookPeers", "aiCamGuide", "aiCamPeers",
+            "statement", "advisory", "readAt"}
 CI = "/decision/api/company-intel"
 MAKER, CHECKER = "config.admin", "config.checker"
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -81,9 +92,20 @@ def listed():
     return [r for r in (b if st == 200 and isinstance(b, list) else []) if (r.get("payload") or {}).get("sector") == SECTOR]
 
 
-def industry(jur="IN-RBI"):
-    st, b = call("GET", f"{CI}/industry/{q(SECTOR)}?jurisdiction={jur}", actor="credit.officer", timeout=300)
-    return must(st, b, f"industry view {SECTOR} {jur}")
+def industry(jur="IN-RBI", sector=SECTOR, segment=None):
+    seg = f"&segment={q(segment)}" if segment else ""
+    st, b = call("GET", f"{CI}/industry/{q(sector)}?jurisdiction={jur}{seg}", actor="credit.officer", timeout=300)
+    return must(st, b, f"industry view {sector} {jur}")
+
+
+def narrative(cp, include=True):
+    st, nr = call("POST", f"{CI}/{cp['reference']}/narrative?includeIndustry={'true' if include else 'false'}",
+                  actor="credit.officer", timeout=300)
+    return must(st, nr, f"narrative includeIndustry={include}")
+
+
+def outlook_facts(nr):
+    return [f for f in nr.get("facts") or [] if str(f.get("source", "")).startswith(f"/config/api/masters/{TYPE}")]
 
 
 def body(_provider):
@@ -92,11 +114,50 @@ def body(_provider):
 
     print("\n-- A. none ships: NOT_STATED --")
     check("no INDUSTRY_OUTLOOK note is held for this run's sector", not listed(), canon(listed())[:200])
-    v0 = industry()
+    cp = K.make_cp("IndOutlook", "rm.user", sector=SECTOR)
+    ref = K.make_deal(cp)
+    must(*call("POST", f"/portfolio/api/portfolio/exposures/{ref}/register", {"daysPastDue": 0}, actor="credit.ops"),
+         "book the sector's deal")
+    must(*call("POST", f"/decision/api/decisions/{ref}/credit-proposal/generate", {}, actor="credit.officer"), "credit proposal")
+    fig0 = K.figures_of_record(ref)
+    check("fixture: the deal carries a credit proposal version before any note exists",
+          fig0.get("proposals") not in (canon([]), None), canon(fig0.get("proposals")))
+    v0 = industry(segment="MID_CORPORATE")
     s0 = v0.get("industryOutlook") or {}
     check("the industry view's industryOutlook is NOT_STATED with the reason, naming the sector and jurisdiction",
           s0.get("status") == "NOT_STATED" and SECTOR in (s0.get("reason") or "") and "IN-RBI" in (s0.get("reason") or "")
           and "notes" not in s0, canon(s0))
+    check("the view's key set is the cut's plus industryOutlook, nothing else", set(v0) == CUT_KEYS | {"industryOutlook"},
+          canon(sorted(set(v0) ^ (CUT_KEYS | {"industryOutlook"}))))
+    _, conc = call("GET", "/portfolio/api/portfolio/concentration?jurisdiction=IN-RBI")
+    line = next((x for x in (conc or {}).get("sector") or [] if SECTOR in (x.get("key"), x.get("label"))), None)
+    bc = v0.get("bookConcentration") or {}
+    check("bookConcentration quotes portfolio's concentration line for the sector verbatim, with its source",
+          line is not None and bc.get("status") == "READ" and canon(bc.get("line")) == canon(line)
+          and bc.get("currency") == conc.get("currency") and bc.get("totalExposure") == conc.get("totalExposure")
+          and "/concentration" in (bc.get("source") or ""), canon(bc)[:400])
+    _, exps = call("GET", "/portfolio/api/portfolio/exposures")
+    _, watch = call("GET", "/portfolio/api/portfolio/ews/watchlist")
+    mine = [e for e in exps or [] if e.get("sector") == SECTOR]
+    refs = {e.get("applicationReference") for e in mine}
+    sev = {}
+    for w in watch or []:
+        if w.get("applicationReference") in refs:
+            sev[w.get("severity")] = sev.get(w.get("severity"), 0) + 1
+    ew = v0.get("ews") or {}
+    check("ews counts the sector's booked exposures and their watchlist signals as portfolio re-reads them",
+          ew.get("status") == "READ" and ew.get("bookedExposures") == len(mine) == 1
+          and (ew.get("signalsBySeverity") or {}) == sev and "/watchlist" in (ew.get("source") or ""), canon(ew)[:400])
+    n_a = len(_provider.since(0)) if _provider else 0
+    if _provider:
+        _provider.set("cited")
+    nr0 = narrative(cp)
+    facts0 = nr0.get("facts") or []
+    check("the narrative before any note: no fact cites INDUSTRY_OUTLOOK (NOT_STATED adds nothing)",
+          not outlook_facts(nr0) and not [f for f in facts0 if "Industry note" in str(f.get("label"))], canon(facts0)[:400])
+    if _provider:
+        user0 = ((_provider.since(n_a) or [{}])[-1]).get("user", "")
+        check("...and the model's prompt carries no Industry note fence", user0 and "Industry note" not in user0, "")
 
     print("\n-- B. the gate refuses a malformed note at submit --")
     good = note("Input costs ease", "Coking coal prices fell over the quarter.", "Bank research desk", d(10))
@@ -111,6 +172,11 @@ def body(_provider):
         ("an unknown key", {**good, "score": 7}, "score"),
         ("a sector that is not a code", {**good, "sector": "steel and metals"}, "sector"),
         ("a headline over its cap", {**good, "headline": "H" * 201}, "headline"),
+        ("a text over its cap", {**good, "text": "T" * 4001}, "text"),
+        ("a source over its cap", {**good, "source": "S" * 301}, "source"),
+        ("markup in the headline", {**good, "headline": "<i>Costs</i> ease"}, "headline"),
+        ("markup in the source", {**good, "source": "<a href=x>desk</a>"}, "source"),
+        ("a review date that is not a date", {**good, "reviewBy": "soon"}, "reviewBy"),
     ]
     for i, (what, payload, word) in enumerate(bad):
         key = f"IOBAD{i}_{SUF}"
@@ -146,6 +212,9 @@ def body(_provider):
     govern(codes["in"], n_in, "IN-RBI")
     govern(codes["ae"], n_ae, "AE-CBUAE")
     govern(codes["off"], n_off)
+    codes["sec"] = f"IOSEC_{SUF}"
+    n_sec = note("Another sector", "A note about a different sector.", "Bank research desk", d(3), sector=OTHER)
+    govern(codes["sec"], n_sec)
     v1 = industry()
     s1 = v1.get("industryOutlook") or {}
     notes = s1.get("notes") or []
@@ -167,17 +236,20 @@ def body(_provider):
           and by.get(codes["in"], {}).get("reviewOverdue") is False, "")
     check("the AE-CBUAE note and the switched-off note are not quoted under IN-RBI",
           codes["ae"] not in by and codes["off"] not in by, "")
+    check("a note on another sector is not quoted for this one", codes["sec"] not in by, "")
+    vo = (industry(sector=OTHER).get("industryOutlook") or {}).get("notes") or []
+    check("...and is quoted in its own sector's view (alone)", [n.get("noteCode") for n in vo] == [codes["sec"]],
+          canon([n.get("noteCode") for n in vo]))
     ae = (industry("AE-CBUAE").get("industryOutlook") or {}).get("notes") or []
     check("...under AE-CBUAE the AE note and the global notes are quoted, never the IN-RBI one",
           {n["noteCode"] for n in ae} == {codes["ae"], codes["new"], codes["old"]}, canon([n["noteCode"] for n in ae]))
 
     print("\n-- D. the narrative's facts --")
-    cp = K.make_cp("IndOutlook", "rm.user", sector=SECTOR)
-    ref = K.make_deal(cp)
-    fig0 = K.figures_of_record(ref)
-    st, nr = call("POST", f"{CI}/{cp['reference']}/narrative?includeIndustry=true", actor="credit.officer", timeout=300)
-    must(st, nr, "narrative with the industry view")
+    nr = narrative(cp)
     facts = [f for f in nr.get("facts") or [] if f.get("source", "").startswith(f"/config/api/masters/{TYPE}/")]
+    check("the facts before the notes are the facts of the narrative drafted before any note, unchanged and first",
+          canon((nr.get("facts") or [])[:len(facts0)]) == canon(facts0)
+          and len(nr.get("facts") or []) == len(facts0) + len(facts), "")
     check("one fact per quoted note, each citing /config/api/masters/INDUSTRY_OUTLOOK/<code>",
           sorted(f["source"].rsplit("/", 1)[1] for f in facts) == sorted([codes["new"], codes["in"], codes["old"]]),
           canon(facts)[:500])
@@ -211,6 +283,13 @@ def body(_provider):
         st, b = call("POST", f"{CI}/narratives/{(nd or {}).get('id')}/review", {"decision": "CONFIRM", "note": "ok"},
                      actor="credit.officer")
         check("...the requester still cannot review their own narrative (403)", st == 403, f"{st} {b}")
+        _provider.set(f"cite_label:Industry note {codes['new']}")
+        st, nc = call("POST", f"{CI}/{cp['reference']}/narrative?includeIndustry=true", actor="credit.officer", timeout=300)
+        fact_new = next((f for f in nc.get("facts") or [] if str(f.get("source", "")).endswith("/" + codes["new"])), {})
+        cites = [c for x in nc.get("narrative") or [] for c in x.get("citations") or []]
+        check("a draft citing the note's own fact is DRAFTED, its citation naming that note's fact",
+              st == 200 and nc.get("mode") == "DRAFTED" and fact_new and cites
+              and all(canon(c) == canon(fact_new) for c in cites), canon({k: nc.get(k) for k in ("mode", "narrative")})[:500])
         _provider.set("wrongfigure")
         st, nw = call("POST", f"{CI}/{cp['reference']}/narrative?includeIndustry=true", actor="credit.officer", timeout=300)
         check("a draft stating a figure that is in no fact ABSTAINS and is not shown",
@@ -233,7 +312,7 @@ def body(_provider):
         _provider.set("cited")
 
     print("\n-- E. config unreadable / a record past its grammar (private decision-service) --")
-    private_case(codes)
+    private_case(codes, cp)
 
     print("\n-- F. read-only --")
     before = canon(listed())
@@ -243,7 +322,8 @@ def body(_provider):
           and (_provider or canon(v2.get("industryOutlook")) == canon(v1.get("industryOutlook"))), "")  # G adds a note
     check("...the reads change no master record", canon(listed()) == before, "")
     check("a deal of the sector: its figures of record, decisions, covenants, proposal versions and limits are "
-          "byte-identical around the notes, the reads and the narratives", K.figures_of_record(ref) == fig0, "")
+          "byte-identical around the notes, the reads and the narratives (taken before the first note)",
+          K.figures_of_record(ref) == fig0, "")
 
 
 def config_proxy(upstream, mode):
@@ -303,7 +383,17 @@ def private_get(port, path):
         return e.code, {"raw": e.read().decode()[:300]}
 
 
-def private_case(codes):
+def private_post(port, path):
+    req = urllib.request.Request(f"http://127.0.0.1:{port}{path}", method="POST", data=b"")
+    req.add_header("X-Actor", "credit.officer")
+    try:
+        with urllib.request.urlopen(req, timeout=300) as r:
+            return r.status, json.loads(r.read())
+    except urllib.error.HTTPError as e:
+        return e.code, {"raw": e.read().decode()[:300]}
+
+
+def private_case(codes, cp):
     jar = os.path.join(ROOT, "decision-service", "target", "decision-service.jar")
     if K.GW != "http://localhost:8080" or not os.path.exists(jar):
         print("  NOTE  the config-outage case boots a private decision-service beside the shared stack; skipped here")
@@ -355,6 +445,11 @@ def private_case(codes):
         check("...and is never quoted; the other notes still are",
               s.get("status") == "READ" and codes["new"] not in [n.get("noteCode") for n in s.get("notes") or []]
               and {n.get("noteCode") for n in s.get("notes") or []} == {codes["in"], codes["old"]}, canon(s)[:400])
+        st, nr = private_post(port, f"/api/company-intel/{q(cp['reference'])}/narrative?includeIndustry=true")
+        cited = sorted(str(f.get("source", "")).rsplit("/", 1)[1] for f in (nr or {}).get("facts") or []
+                       if str(f.get("source", "")).startswith(f"/config/api/masters/{TYPE}/"))
+        check("...and the held note is no fact of the narrative; the quoted ones are",
+              st == 200 and cited == sorted([codes["in"], codes["old"]]), f"{st} {canon(cited)}")
     finally:
         proc.send_signal(signal.SIGTERM)
         try:

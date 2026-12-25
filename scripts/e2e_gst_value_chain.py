@@ -26,6 +26,13 @@ period). The OPPORTUNITY_SCORING policy is changed by maker-checker and restored
      GSTN listed unreadable; a GSTN-only name is 502 VALUE_CHAIN_SOURCE_UNAVAILABLE (never a silent 409).
   H  Nothing contacts anyone and nothing of record moves: the counterparty records are byte-identical.
 
+  Round 2 (the integration review): the share edges on a fifth counterparty (exactly 20 %, a minor unit under, a USD
+  party, a party in two period rows); a record listing no parties NOT_STATED; every invalid entry's call-log reason, plus
+  a 14-character GSTIN, a character outside the alphabet, a blank legal name and no taxable value; an RM head's own
+  proposal 403 naming the proposer and a second RM head approving; in G a supply-chain programme list / view unreadable
+  (SCF_PROGRAMME row, spoke 502, byte-identical with no sources stated); H compares the whole counterparty records, the
+  counterparty count and a deal's figures of record; the provider retirement asserted.
+
 Run:  python3 scripts/e2e_gst_value_chain.py
 """
 import copy
