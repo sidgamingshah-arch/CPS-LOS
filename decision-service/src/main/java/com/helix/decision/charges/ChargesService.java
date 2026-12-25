@@ -64,6 +64,9 @@ import java.util.TreeMap;
 @Service
 public class ChargesService {
 
+    /** U4c: the basis charged on the facility's guarantee cover of record. */
+    static final String COVER_BASIS = "PERCENT_OF_COVER";
+
     /** Every waiver write's lock: {@code <ref>/<facilityRef>/<chargeCode>}. */
     public static final String LOCK = KeyedLock.register("charge-waiver");
 
@@ -136,6 +139,21 @@ public class ChargesService {
 
         List<FacilityViewDto> facilities = new ArrayList<>(env.facilities() == null ? List.of() : env.facilities());
         facilities.sort(Comparator.comparingInt(FacilityViewDto::ordinal));
+        // U4c: the covers are read (strictly, once) only when a PERCENT_OF_COVER schedule is in force; else no read.
+        Map<Long, com.helix.decision.client.UpstreamClient.GuaranteeCoverDto> covers = new LinkedHashMap<>();
+        boolean coverBasis = false;
+        for (Map<String, Object> row : schedules.values()) {
+            Map<String, Object> p = payload(row);
+            if (ChargeSchedulePolicy.inForce(p) && COVER_BASIS.equals(String.valueOf(p.get("basis")))) coverBasis = true;
+        }
+        if (coverBasis) {
+            for (var c : upstream.guaranteeCovers(reference)) {
+                if (c.facilityId() == null) continue;
+                // the cover of record wins; an excluded cover stands only for a facility with none of record
+                if (c.excludedReason() == null) covers.put(c.facilityId(), c);
+                else covers.putIfAbsent(c.facilityId(), c);
+            }
+        }
         List<Line> lines = new ArrayList<>();
         for (FacilityViewDto f : facilities) {
             DealSelector.Facts facts = DealSelector.Facts.of(jur, segment,
@@ -146,7 +164,14 @@ public class ChargesService {
                 if (!ChargeSchedulePolicy.inForce(payload)) continue;   // a retired record: no line, no fall-back
                 Object when = payload.get("when");
                 if (when instanceof Map<?, ?> w && !DealSelector.matches(castMap(w), facts)) continue;
-                lines.add(line(reference, f, e.getKey(), row, payload, taxes, jur, segment, deal));
+                com.helix.decision.client.UpstreamClient.GuaranteeCoverDto cover = null;
+                if (COVER_BASIS.equals(String.valueOf(payload.get("basis")))) {
+                    // U4c: a line only for a facility whose cover of record is under the schedule's scheme
+                    cover = covers.get(f.id());
+                    if (cover == null || cover.schemeCode() == null
+                            || !cover.schemeCode().equals(String.valueOf(payload.get("guaranteeScheme")))) continue;
+                }
+                lines.add(line(reference, f, e.getKey(), row, payload, taxes, jur, segment, deal, cover));
             }
         }
         return new Computed(reference, jur, segment, lines, waiverState(deal));
@@ -154,11 +179,15 @@ public class ChargesService {
 
     private Line line(String reference, FacilityViewDto f, String code, Map<String, Object> row,
                       Map<String, Object> payload, Map<String, Map<String, Object>> taxes, String jur, String segment,
-                      List<ChargeWaiver> deal) {
+                      List<ChargeWaiver> deal, com.helix.decision.client.UpstreamClient.GuaranteeCoverDto cover) {
         // The envelope's amount is a primitive: an absent amount arrives as 0, and origination refuses a facility amount
         // that is not positive, so 0 (or less) is a facility that states no amount (FACILITY_AMOUNT_NOT_STATED).
         BigDecimal amount = f.amount() > 0 ? BigDecimal.valueOf(f.amount()) : null;
         String currency = blankToNull(f.currency());
+        if (cover != null) {   // U4c: a PERCENT_OF_COVER line is on the cover's own amount and currency
+            amount = cover.amount() != null && cover.amount().signum() > 0 ? cover.amount() : null;
+            currency = blankToNull(cover.currency());
+        }
         Integer schedVersion = version(row);
         String schedJur = blankToNull(row.get("jurisdiction") == null ? null : String.valueOf(row.get("jurisdiction")));
         String taxCode = text(payload.get("taxCode"));
@@ -168,7 +197,8 @@ public class ChargesService {
         String taxJur = taxRow == null ? null
                 : blankToNull(taxRow.get("jurisdiction") == null ? null : String.valueOf(taxRow.get("jurisdiction")));
         String fingerprint = fingerprint(f.reference(), amount, currency, f.facilityType(), segment, jur,
-                code + "@" + schedVersion + "@" + (schedJur == null ? "" : schedJur),
+                code + "@" + schedVersion + "@" + (schedJur == null ? "" : schedJur)
+                        + (cover == null ? "" : "|cover:" + cover.id() + "@" + cover.schemeVersion()),
                 taxCode == null ? "-" : exempt ? ChargeSchedulePolicy.TAX_EXEMPT
                         : taxCode + "@" + taxVersion + "@" + (taxJur == null ? "" : taxJur));
         boolean waivable = Boolean.TRUE.equals(payload.get("waivable"));
@@ -193,6 +223,16 @@ public class ChargesService {
         BigDecimal taxRate = null;
         String status = r.status();
         String reason = r.reason();
+        if (cover != null && cover.excludedReason() != null) {
+            // U4c: the facility's confirmed cover is no longer of record; the fee on it is not stated, never dropped
+            status = "NOT_STATED";
+            reason = "GUARANTEE_COVER_NOT_OF_RECORD: cover #" + cover.id() + " under scheme " + cover.schemeCode()
+                    + " is not counted (" + cover.excludedReason() + "), so the fee on it is not stated; propose and"
+                    + " confirm the cover again";
+        } else if (cover != null && !r.stated() && amount == null) {
+            reason = "GUARANTEE_COVER_AMOUNT_NOT_STATED: guarantee cover #" + cover.id() + " states no amount above 0,"
+                    + " so no charge is stated on it";
+        }
         boolean rateInForce = taxRow != null && ChargeSchedulePolicy.inForce(payload(taxRow));
         String taxBasis = exempt ? "EXEMPT" : rateInForce ? "TAX_RATE" : "NOT_STATED";
         if (rateInForce) taxRate = ChargeSchedulePolicy.money(payload(taxRow).get("rate"));
@@ -302,7 +342,10 @@ public class ChargesService {
         out.put("source", SOURCE.replace("{ref}", c.reference()));
         out.put("note", "Computed per main-line facility from the governed CHARGE_SCHEDULE and TAX_RATE masters"
                 + " (HALF_UP in the facility's currency). A percent or slab charge is on the facility's current deal"
-                + " amount, not the limit tree. Charges are not part of the price of record.");
+                + " amount, not the limit tree. Charges are not part of the price of record."
+                // U4c (u4c-backend-7): only when a line is on a cover, so every other deal's note is byte-identical.
+                + (c.lines().stream().anyMatch(l -> COVER_BASIS.equals(l.basis()))
+                ? " A PERCENT_OF_COVER charge is on the facility's confirmed guarantee cover amount of record." : ""));
         return out;
     }
 
@@ -317,7 +360,8 @@ public class ChargesService {
         m.put("label", l.label());
         m.put("basis", l.basis());
         // the amount a percent / slab charge is on: the facility's current deal amount (origination), not the limit tree
-        m.put("amountBasis", "FLAT".equals(l.basis()) ? null : "FACILITY_DEAL_AMOUNT");
+        m.put("amountBasis", "FLAT".equals(l.basis()) ? null
+                : COVER_BASIS.equals(l.basis()) ? "GUARANTEE_COVER_AMOUNT" : "FACILITY_DEAL_AMOUNT");
         Map<String, Object> sched = new LinkedHashMap<>();
         sched.put("code", l.chargeCode());
         sched.put("version", l.scheduleVersion());

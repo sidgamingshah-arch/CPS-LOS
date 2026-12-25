@@ -359,6 +359,13 @@ public enum ProtectedAction {
     REPORT_OBSERVATION_CLOSE("report-observation-close",
             Set.of("CREDIT_OPS", "CREDIT_OFFICER", "CAD_OPS", "CAD_HEAD", "CREDIT_HEAD", "RISK_OFFICER", "PORTFOLIO")),
     /**
+     * Assign a third-party report request (valuation, stock audit, inspection) to an agency empanelled on the request
+     * date, and cancel one (U4 lane c, origination {@code /api/applications/{ref}/report-requests}). A HARD gate,
+     * person-only. The RM of the deal is deliberately absent: rotation keeps the valuer's choice away from the deal's
+     * owner. A request moves no collateral, report, finding or application.
+     */
+    REPORT_REQUEST_ASSIGN("report-request-assign", Set.of("CREDIT_OPS", "CAD_OPS")),
+    /**
      * Verify (or reject) a machine translation of a deal document (E3, origination {@code /api/doc-intel}): a named
      * person compares it with the original side by side and records the outcome. Never the person who requested the
      * translation (403). A SOFT gate ({@link ActorDirectory#requireRecognised}) narrowed to the roles that read deal
@@ -497,6 +504,17 @@ public enum ProtectedAction {
      * Confirm an entered Islamic contract term (Theme T6). A HUMAN principal, never the person who entered it.
      */
     ISLAMIC_TERM_CONFIRM("islamic-term-confirm", Set.of("CREDIT_OFFICER", "CREDIT_HEAD")),
+    /**
+     * Propose a governed guarantee scheme's cover on a facility (U4 lane c, {@code GUARANTEE_SCHEME}), from a served
+     * document of the application. A HUMAN principal; the cover counts only once a different person confirms it
+     * ({@link #GUARANTEE_COVER_CONFIRM}), and it moves LGD only on a fresh rating under an LGD_MAP that declares
+     * {@code guarantee_cover}.
+     */
+    GUARANTEE_COVER_PROPOSE("guarantee-cover-propose", Set.of("RM", "CREDIT_OPS")),
+    /**
+     * Confirm a proposed guarantee cover (U4 lane c). A HUMAN principal, never the person who proposed it.
+     */
+    GUARANTEE_COVER_CONFIRM("guarantee-cover-confirm", Set.of("CREDIT_OFFICER", "CREDIT_HEAD")),
     /**
      * Reassign a deal's branch or a counterparty's home branch to another ACTIVE branch-level org unit, with a reason
      * (org hierarchy I, week U1). A HUMAN principal; the RM of record is unaffected, and nothing reads a branch for

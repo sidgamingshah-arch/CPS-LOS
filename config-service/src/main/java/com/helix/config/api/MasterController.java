@@ -133,6 +133,8 @@ public class MasterController {
         // Theme Q: SERVICING_POLICY (schedule methods / caps, the servicing amendment switches — only a built type may be
         // enabled — the settlement waivers, never PRINCIPAL, and the quote's day count, fee and window).
         com.helix.common.facility.ServicingPolicy.validate(masterType, recordKey, payload);
+        com.helix.common.facility.GuaranteeSchemePolicy.validate(masterType, recordKey, payload);   // U4c: GUARANTEE_SCHEME
+        com.helix.common.facility.AgencyPanelPolicy.validate(masterType, recordKey, payload);   // U4c: agency empanelment
         // U1 lane c: PROJECTION_VALIDATION_POLICY (closed keys, every line's class has a tolerance, no duplicate line).
         com.helix.common.policy.ProjectionValidationPolicy.validate(masterType, recordKey, payload);
         com.helix.common.dms.esign.EsignProviderPolicy.validate(masterType, recordKey, payload);   // U4 lane b

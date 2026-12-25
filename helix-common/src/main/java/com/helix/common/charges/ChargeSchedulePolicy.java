@@ -31,6 +31,8 @@ import java.util.regex.Pattern;
  *  "currency": "INR",
  *  "amount": 25000,                         (FLAT only, above 0)
  *  "rate": 0.01,                            (PERCENT_OF_LIMIT only, 0 &lt; rate &lt;= 1)
+ *                                           (U4c: PERCENT_OF_COVER too, with "guaranteeScheme": "&lt;scheme code&gt;":
+ *                                            rate x the facility's guarantee cover of record under that scheme)
  *  "slabMode": "WHOLE_AMOUNT" | "MARGINAL", (SLAB only)
  *  "slabs": [{"upTo": 10000000, "rate": 0.01}, {"upTo": null, "amount": 50000}],   (SLAB only)
  *  "min": 5000, "max": 500000, "taxCode": "GST" | "EXEMPT", "waivable": false,
@@ -60,22 +62,25 @@ public final class ChargeSchedulePolicy {
     /** The {@code taxCode} of a charge that carries no tax: tax 0 with basis EXEMPT. Never a TAX_RATE key. */
     public static final String TAX_EXEMPT = "EXEMPT";
 
-    public static final Set<String> BASES = Set.of("FLAT", "PERCENT_OF_LIMIT", "SLAB");
+    public static final Set<String> BASES = Set.of("FLAT", "PERCENT_OF_LIMIT", "SLAB", "PERCENT_OF_COVER");   // U4c: the cover
     public static final Set<String> FREQUENCIES = Set.of("ONE_TIME");
     public static final Set<String> SLAB_MODES = Set.of("WHOLE_AMOUNT", "MARGINAL");
 
     private static final Pattern CODE = Pattern.compile("[A-Z][A-Z0-9_]{1,39}");
     private static final Pattern CCY = Pattern.compile("[A-Z]{3}");
+    private static final Pattern GUARANTEE_SCHEME_CODE = Pattern.compile("[A-Z][A-Z0-9_]{2,39}");   // U4c
 
     private static final Set<String> TAX_KEYS = Set.of("label", "rate", "illustrative", "active");
     private static final Set<String> SCHEDULE_KEYS = Set.of("label", "basis", "frequency", "currency", "amount", "rate",
-            "slabMode", "slabs", "min", "max", "taxCode", "waivable", "when", "illustrative", "active");
+            "slabMode", "slabs", "min", "max", "taxCode", "waivable", "when", "illustrative", "active",
+            "guaranteeScheme");   // U4c: required with PERCENT_OF_COVER, refused with any other basis
     private static final Set<String> SLAB_KEYS = Set.of("upTo", "rate", "amount");
     /** The basis-specific fields: each basis needs its own and refuses the others'. */
     private static final Map<String, Set<String>> BASIS_FIELDS = Map.of(
             "FLAT", Set.of("amount"),
             "PERCENT_OF_LIMIT", Set.of("rate"),
-            "SLAB", Set.of("slabMode", "slabs"));
+            "SLAB", Set.of("slabMode", "slabs"),
+            "PERCENT_OF_COVER", Set.of("rate"));   // U4c: rate x the facility's guarantee cover of record
 
     private ChargeSchedulePolicy() {
     }
@@ -202,7 +207,10 @@ public final class ChargeSchedulePolicy {
                 for (String f : new TreeSet<>(e.getValue())) {
                     boolean own = e.getKey().equals(basis);
                     if (own && !payload.containsKey(f)) out.add(f + " is required for basis " + basis);
-                    if (!own && payload.containsKey(f)) {
+                    // U4c: a field shared by two bases (rate) is refused only when the schedule's OWN basis does not
+                    // list it; the refusal stays one line per owning basis.
+                    boolean ownLists = BASIS_FIELDS.getOrDefault(basis, Set.of()).contains(f);
+                    if (!own && !ownLists && payload.containsKey(f)) {
                         out.add(f + " belongs to basis " + e.getKey() + " and may not be stated for basis " + basis);
                     }
                 }
@@ -216,7 +224,7 @@ public final class ChargeSchedulePolicy {
                         if (a != null) charged.add(Map.entry("amount", a));
                     }
                 }
-                case "PERCENT_OF_LIMIT" -> {
+                case "PERCENT_OF_LIMIT", "PERCENT_OF_COVER" -> {
                     if (payload.containsKey("rate")) {
                         BigDecimal r = decimal(payload, "rate", out, true);
                         if (r != null && (r.signum() <= 0 || r.compareTo(BigDecimal.ONE) > 0)) {
@@ -229,6 +237,20 @@ public final class ChargeSchedulePolicy {
                     money = true;   // a SLAB schedule is money-bearing, whatever its slabs state
                 }
             }
+        }
+
+        // U4c: the scheme whose cover a PERCENT_OF_COVER schedule charges on (the charge is the schedule's, never the
+        // scheme's); refused on any other basis.
+        if ("PERCENT_OF_COVER".equals(basis)) {
+            Object gs = payload.get("guaranteeScheme");
+            if (gs == null) {
+                out.add("guaranteeScheme is required for basis PERCENT_OF_COVER: the GUARANTEE_SCHEME whose cover is "
+                        + "charged");
+            } else if (!(gs instanceof String gss) || !GUARANTEE_SCHEME_CODE.matcher(gss).matches()) {
+                out.add("guaranteeScheme must be a GUARANTEE_SCHEME code ([A-Z][A-Z0-9_]{2,39})");
+            }
+        } else if (basis != null && payload.containsKey("guaranteeScheme")) {
+            out.add("guaranteeScheme belongs to basis PERCENT_OF_COVER and may not be stated for basis " + basis);
         }
 
         BigDecimal min = null, max = null;
