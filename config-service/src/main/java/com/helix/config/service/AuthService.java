@@ -180,11 +180,7 @@ public class AuthService {
         sessions.register(fresh, changed.getUsername(), com.helix.config.security.SessionRegistry.PASSWORD_CHANGE);
         String freshJti = SessionToken.check(secret, fresh, issuer, audience).claims().tokenId();
         revocations.revoke(token, "system.config-service");
-        for (com.helix.config.entity.AuthSession s : sessionRows.findBySubjectIgnoreCaseAndEndedAtIsNullAndExpiresAtAfterOrderByIdAsc(
-                changed.getActorKey(), java.time.Instant.now())) {
-            if (s.getJti().equals(freshJti)) continue;
-            sessions.end(s.getJti(), changed.getUsername(), changed.getActorKey(), "PASSWORD_CHANGED");
-        }
+        sessions.endAllExcept(changed.getUsername(), changed.getActorKey(), freshJti, "PASSWORD_CHANGED");
         return new LoginResult(fresh, changed.getActorKey(), changed.getDisplayName(), ttl, rolesFor(changed.getActorKey()));
     }
 

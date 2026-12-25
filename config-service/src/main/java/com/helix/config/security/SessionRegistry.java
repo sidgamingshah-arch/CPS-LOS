@@ -89,6 +89,23 @@ public class SessionRegistry {
     }
 
     /**
+     * U4 lane d: ends every live registered session of {@code subject} except {@code keepJti}, in ONE transaction under
+     * {@code login}/{@link #loginKey} (the password change): either every other session is ended or none is.
+     */
+    public java.util.List<String> endAllExcept(String username, String subject, String keepJti, String reason) {
+        return tx.execute(st -> {
+            keyedLock.lock("login", loginKey(username));
+            java.util.List<String> ended = new java.util.ArrayList<>();
+            for (AuthSession s : sessions.findBySubjectIgnoreCaseAndEndedAtIsNullAndExpiresAtAfterOrderByIdAsc(subject, Instant.now())) {
+                if (s.getJti().equals(keepJti)) continue;
+                endOne(s.getJti(), s.getSubject(), LoginSecurityService.SYSTEM_ACTOR, reason);
+                ended.add(s.getJti());
+            }
+            return ended;
+        });
+    }
+
+    /**
      * U4 lane d: ends every live registered session of {@code subject} inside the CALLER's transaction, which must
      * already hold {@code login}/{@link #loginKey} (the leaver approval's {@code lockAll}). Returns the jtis ended.
      */
