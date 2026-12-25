@@ -59,6 +59,11 @@ DOMAINS = ("mca", "cibil", "crilc", "gstn", "aa", "litigation", "rating", "news"
 # (`external_data_stub.EXTRA[code] = lambda subject, mode: {...}`).
 THEME_U = ("screening_rt", "bh_cr_registry", "bh_credit_bureau", "bh_ekyc")
 EXTRA = {}
+# U3 lane e: synthetic provider WIRE shapes (scripts/external_data_wire_shapes.py registers them). A provider registered
+# with path /wire/<shape> is reached at POST /<prefix>/wire/<shape> and answered by
+# `WIRE[shape](request_json, mode, version, reference) -> (status, dict | bytes)`; down / slow / reject / invalid / eicar
+# apply as on the canonical route, every other mode is the shape's own.
+WIRE = {}
 EICAR = "X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*"
 
 
@@ -262,6 +267,46 @@ class Stub:
                     stub.reset()
                     return self._send(200, {"ok": True})
                 parts = [p for p in self.path.split("?", 1)[0].split("/") if p]
+                if len(parts) >= 3 and parts[-2] == "wire" and parts[-1] in WIRE:
+                    prefix = "/".join(parts[:-2])
+                    shape = parts[-1]
+                    try:
+                        req = json.loads(body.decode() or "{}")
+                    except ValueError:
+                        req = {}
+                    rec = {"prefix": prefix, "domain": "wire:" + shape, "path": self.path,
+                           "sha256": hashlib.sha256(body).hexdigest(), "bytes": len(body), "body": req,
+                           "raw": body.decode("utf-8", "replace")}
+
+                    def wsend(status, raw, ctype="application/json"):
+                        # the sha256 of the EXACT bytes answered, so a suite can compare the hub's evidence with them
+                        with stub.lock:
+                            rec["response_sha256"] = hashlib.sha256(raw).hexdigest()
+                            rec["response_status"] = status
+                        return self._send(status, raw=raw, ctype=ctype)
+                    with stub.lock:
+                        stub.records.append(rec)
+                        mode = stub.modes.get(prefix, "ok")
+                        version = stub.versions.get(prefix, 1)
+                        delay = stub.delays.get(prefix, 0.0)
+                        reference = stub.references.get(prefix)
+                    if delay > 0:
+                        time.sleep(delay)
+                    if mode == "down":
+                        return wsend(503, json.dumps({"message": "provider maintenance window (contract stub)"}).encode())
+                    if mode == "reject":
+                        return wsend(422, json.dumps({"message": "subject not found: the identifier sent is not on the provider's register"}).encode())
+                    if mode == "invalid":
+                        return wsend(200, b"<html>gateway error page</html>", ctype="text/html")
+                    if mode == "slow":
+                        time.sleep(8)
+                    status, out = WIRE[shape](req, mode, version, reference)
+                    if isinstance(out, (bytes, bytearray)):
+                        return wsend(status, bytes(out))
+                    text = json.dumps(out)
+                    if mode == "eicar":
+                        text = text.replace(EICAR.replace("\\", "\\\\"), EICAR)
+                    return wsend(status, text.encode())
                 if len(parts) < 3 or parts[-2] != "v1" or parts[-1] not in DOMAINS + THEME_U + tuple(EXTRA):
                     return self._send(404, {"message": "no such provider path: " + self.path})
                 prefix = "/".join(parts[:-2])

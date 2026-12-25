@@ -239,8 +239,9 @@ against an UNMAPPED grade).
 ONE hub calls every external data provider a bank licenses: counterparty-service `/api/external-data`. **No real
 provider is reachable or licensed from this repository.** `scripts/external_data_stub.py` is a multi-domain
 **contract stub** (127.0.0.1, an OS-assigned port; a "provider" is a path prefix on it with its own mode) that
-`e2e_connector_hub` and `e2e_report_intelligence` drive. The shipped registry records are placeholders (`STUB_<DOMAIN>`),
-**not approved and not connected**; nothing shipped can be called.
+`e2e_connector_hub` and `e2e_report_intelligence` drive. The shipped registry records are placeholders — one
+`STUB_<DOMAIN>` canonical-contract stub per domain and four `REF_*_WIRE` synthetic wire references (§2d-W) — **not
+approved and not connected**; nothing shipped can be called.
 
 | Domain | Data | Canonical source | Lands in | Any one identifier the request needs |
 |---|---|---|---|---|
@@ -251,7 +252,7 @@ provider is reachable or licensed from this repository.** `scripts/external_data
 | `RATING` | external ratings (agency, instrument, rating, outlook, action) | `RATING_AGENCY` | counterparty | `legalName` |
 | `NEWS` | news / adverse media (headline, publisher, sentiment) | `NEWS_MEDIA` | counterparty | `legalName` |
 | `GSTN` | GST returns per period (GSTR-3B turnover, filed / due dates) | `GST_TAX` | **origination** | `gstin` |
-| `AA` | Account Aggregator bank statement (another bank's account, under consent) | `ACCOUNT_AGGREGATOR` (new) | **origination** | `consentHandle` |
+| `AA` | Account Aggregator bank statement (another bank's account, under consent), only inside a registered live consent | `ACCOUNT_AGGREGATOR` (new) | **origination** | `consentHandle` (from the registered consent) |
 
 **Why GSTN and AA land in origination-service, not portfolio-service.** Both are underwriting inputs read against the
 borrower's financials at appraisal — GST turnover and the other bank's credits against the spread's revenue — and
@@ -260,6 +261,18 @@ the bank's OWN account conduct (core banking, §2b); an AA statement is the borr
 hub still makes the call (registry, approval, quota, egress, metering, evidence) and hands the answer to origination
 (`POST /counterparty/api/external-data/retrieve`, the person's X-Actor passed through), which maps it with the SAME
 shared connector (`helix-common` `FinancialDataConnectors`) and lands it through its own `IngestionGuard`.
+
+**An AA fetch runs only inside a registered, live consent** (week U3 lane d, `docs/AA-CONSENT.md`). The consent is a
+record of counterparty-service (`/counterparty/api/aa-consents`: the AA's consent handle, the customer's AA handle
+encrypted and shown masked, the purpose, FI types, data range, validity and fetch frequency, pinned to an approved
+`CONSENT_RECORD` of the counterparty), registered by a person holding `aa-consent-manage` while the governed
+`AA_CONSENT_POLICY/DEFAULT` is in force (it ships OFF). A fetch names it by `consentRef` (a free-typed `consentHandle`
+that is not registered is 409 `AA_CONSENT_NOT_REGISTERED`, nothing sent); the hub's gate checks the counterparty, the
+policy, the `CONSENT_RECORD` (withdrawn revokes the consent), the status and validity, the provider, the FI types and
+the range, then counts the request against the consent's frequency under the consent's lock together with the
+quota's. The request carries `fiRequest` and a minimised subject; an answer outside the consent (period, handle, FI
+type) is not handed over (`OUTSIDE_CONSENT`, NOT_STATED), and origination re-checks the terms handed with it. A consent
+handle on any other domain's fetch is 400 `AA_CONSENT_HANDLE_NOT_FOR_DOMAIN`.
 
 **Governed configuration (Master Data, maker-checker; `ExternalDataMasterValidator` at submit and at approval):**
 
@@ -288,7 +301,17 @@ provider's own timeout; the sha256 of the exact bytes is on the call log):
 { "contract": "helix.external-data.request/1", "requestId": "<uuid>", "domain": "MCA", "providerCode": "MCA_X",
   "licenceReference": "LIC-…", "requestedAt": "2026-12-04T10:00:00Z",
   "subject": { "cpsReference": "CP-…", "legalName": "…", "registrationNo": "…", "cin": "…", "pan": "…",
-               "gstin": "…", "consentHandle": "…", "country": "IN" } }       // only the identifiers CPS holds
+               "gstin": "…", "country": "IN" } }       // only the identifiers CPS holds
+```
+
+An Account Aggregator request (domain `AA`) carries a minimised subject and the consent's terms, directly after it:
+
+```jsonc
+{ "contract": "helix.external-data.request/1", "requestId": "<uuid>", "domain": "AA", "providerCode": "AA_X",
+  "licenceReference": "LIC-…", "requestedAt": "2026-12-04T10:00:00Z",
+  "subject": { "cpsReference": "CP-…", "consentHandle": "…", "country": "IN" },
+  "fiRequest": { "consentHandle": "…", "fiTypes": ["DEPOSIT"],
+                 "dataRange": { "from": "2025-11-01", "to": "2026-12-04" } } }   // within the registered consent
 ```
 
 **The answer** (200; anything else is not a record):
@@ -357,7 +380,8 @@ domain and the masked identifier) — fetch it on the counterparty's registered 
 master's own identifiers leaves both columns NULL and reads as before. A screening answer's landing key longer than the
 connector's column is hashed, never truncated, and a repeat of a superseded answer lands under the CURRENT record's key. An unknown
 domain is 400 `EXTERNAL_DATA_DOMAIN_UNKNOWN`; the registry unreadable is 502. Shipped (illustrative, each with an
-unapproved stub provider): `SCREENING_RT` (global), `BH_CR_REGISTRY`, `BH_CREDIT_BUREAU`, `BH_EKYC` (BH-CBB).
+unapproved stub provider): `SCREENING_RT` (global), `BH_CR_REGISTRY`, `BH_CREDIT_BUREAU`, `BH_EKYC` (BH-CBB). PAN_VERIFY and CKYC
+(IN-RBI) are an overlay content file, not applied on base ([JURISDICTION-PACK-IN-RBI.md](JURISDICTION-PACK-IN-RBI.md)).
 
 - **Real-time screening** — `POST /counterparty/api/external-data/counterparties/{id}/screening/realtime
   {domain?, providerCode?, applicationRef?, identifiers?}` (a person holding the fetch role): the answer (`data.screenedName`,
@@ -397,6 +421,71 @@ A request identifier is never served from a stored record. Every hub rule holds 
 DATA egress channel, quota, evidence in the DMS before parsing, routing fallback on an outage, and a 4xx stopping the
 chain. A new ID type's online check is four maker-checker records and no code (`docs/INDIVIDUALS.md` §10,
 `e2e_individuals_ekyc_config`).
+
+#### 2d-W. Provider wire mappings (U3 lane e)
+
+**What is code and what is configuration.** A source stays configuration (§2d-U: a domain, a provider and a routing
+record). A provider whose API does not speak the canonical `helix.external-data.request/1` /
+`helix.external-data.response/1` contract needs a **wire mapping**: code in the closed helix-common catalogue
+`com.helix.common.ingest.wire.ExternalDataWires`. A mapping builds the provider's own request from the hub's canonical
+one, and turns the provider's answer back into the canonical response map that the existing domain connector already
+reads. The `EXTERNAL_DATA_PROVIDER` record **selects** a mapping by code (`payload.wireMapping`). With no
+`wireMapping`, the provider speaks the canonical contract, byte for byte as before. A mapping adds no domain, no
+connector, no HTTP client, no egress channel and no lock. Every hub rule holds unchanged.
+`GET /counterparty/api/external-data/wire-mappings` lists the catalogue.
+
+**The four shipped mappings are SYNTHETIC.** Every shape is invented, and no real provider's schema, host or licence is
+in the repository. Each states `synthetic: true`, adapter version 1 and wire version "1".
+
+| Code | Domain | Sends | Needs one of |
+|---|---|---|---|
+| `SYNTH_REGISTRY_WIRE_1` | MCA | `cin`, `registrationNo` | `cin`, `registrationNo` |
+| `SYNTH_COMMERCIAL_BUREAU_WIRE_1` | CIBIL | `pan`, `cin` | `pan`, `cin` |
+| `SYNTH_CRILC_WIRE_1` | CRILC | `pan`, `cin` | `pan`, `cin` |
+| `SYNTH_GST_RETURNS_WIRE_1` | GSTN | `gstin` | `gstin` |
+
+How the synthetic envelope is read:
+
+- **Request.** `{hdr{ver, msgId = the hub's requestId, ts}, qry{…}}`. `qry` holds only the mapping's declared keys
+  that the subject states. The counterparty's other identifiers, its name, its reference, its country and the licence
+  reference are never sent. The call row's `requestSha256` is the hash of those exact bytes.
+- **Answer.** `res.cd` `00` is FOUND and `04` NO_RECORD; any other code is unusable. `res.ref` is required and becomes
+  `providerReference`, so the D3 idempotency key stays `XDATA/<domain>/<provider>/<res.ref>`. `res.asOn` (dd-MM-yyyy)
+  is required and becomes the ISO `asOf`. `hdr.msgId` must be this request's id.
+- **Translation.** Code tables are closed. A closed-table code the shape reads is required: absent or unknown, it is unusable (INVALID_RESPONSE, metered, the next provider tried). An optional amount, whole number or Y/N flag left out is absent from the canonical data, never 0 or false. Dates use a strict pattern. Amounts are
+  JSON numbers, never negative or scaled: a stated `body.unit` other than `1` is unusable (Q4). GSTN periods `MMyyyy`
+  become yyyy-MM. Each mapping emits exactly the field vocabulary its canonical connector reads.
+
+**How a bank adds a real one.** A real provider's adapter is a new entry in the catalogue, written on base. It may be
+written only from a specification the bank is licensed to have published (open question Q1 in
+`docs/handoff/u3-lane-e.md`). It carries `synthetic: false` and its own suite on a stub. The provider record then
+names its code through the ordinary maker-checker path, together with the DATA-channel host approval. There is no
+credential field: authentication is open question Q2.
+
+**Refusals.** A record the validator refuses is never stored, so no provider ever names it. Each read-time refusal
+is recorded as a call-log row and an audit event, and nothing is sent. An unusable 200 was sent and answered: it is
+metered and recorded the same way, and the chain moves on.
+
+| When | Answer |
+|---|---|
+| At submit or approval (`ExternalDataMasterValidator`): an unknown code, another domain's code, a non-text, blank or padded value, an explicit null, any code on an AA provider | 400 naming the codes this release ships for the domain |
+| At read time: a stored record naming a mapping this release does not ship, or one for another domain | 409 `EXTERNAL_DATA_WIRE_MAPPING_UNKNOWN` (outcome NOT_APPROVED, unmetered). The provider stays listed with the blocker "wire mapping … is not one this release ships" |
+| The subject states none of the mapping's `requiresOneOf` (reachable only where a bank has widened the domain's identifiers) | 409 `EXTERNAL_DATA_WIRE_SUBJECT_INCOMPLETE` (SUBJECT_INCOMPLETE, unmetered). The message names the keys, never a value |
+| A 200 the mapping cannot read: a wrong envelope or version, another request's `msgId`, an unknown or absent code, a bad date, no `res.ref`, a scaled unit | INVALID_RESPONSE, metered like every 200. The warning names the mapping and the field path, never a value. Routing falls back to the next provider |
+
+An HTTP 4xx still stops the chain as REJECTED_BY_PROVIDER. Evidence comes first: the WIRE bytes go into the DMS before
+any translation, and a quarantined answer is never translated and lands nothing.
+
+**Provenance.** The call row and the counterparty-side record (`wire_mapping`, counterparty V109.500) state
+`wireMapping` as `<code>@<adapterVersion>`. So do the landing and `EXTERNAL_DATA_FETCHED` audit details and the
+hand-over provenance. Records written before V109.500, and every canonical provider's records, state nothing: the key
+is absent, never a default. GSTN is handed to origination with the canonical payload. Origination is unchanged and
+stores nothing new, so there the mapping is stated on the hub's call row, and `evidenceSha256` is the wire bytes' sha.
+
+**Reference seeds.** `REF_MCA_WIRE`, `REF_BUREAU_WIRE`, `REF_CRILC_WIRE` and `REF_GSTN_WIRE` ship global, unapproved,
+`illustrative: true`, with `baseUrl ""`, `host ""` and no licence. No routing is seeded. `config/overlays/india-wire-reference/`
+(stage `uat`) appends them to the routing orders with `list-add`, keeping whatever order the bank holds.
+`e2e_india_adapters_1`.
 
 ### 2e. A sales channel's application → origination / counterparty / decision (Theme I + H.7, W3 lane a)
 

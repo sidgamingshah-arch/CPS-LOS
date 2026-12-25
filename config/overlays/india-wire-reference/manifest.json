@@ -1,0 +1,83 @@
+{
+  "contract": "helix.overlay/1",
+  "name": "india-wire-reference",
+  "description": "U3 lane e reference posture (docs/INTEGRATIONS.md §2d-W): appends each synthetic wire reference provider (REF_MCA_WIRE, REF_BUREAU_WIRE, REF_CRILC_WIRE, REF_GSTN_WIRE) to the end of its domain's governed EXTERNAL_DATA_ROUTING order, keeping whatever order the bank holds. Applying it changes nothing callable: every reference provider stays unapproved and unconnected. UAT only; base never applies it.",
+  "illustrative": true,
+  "steps": [
+    {
+      "id": "routing-mca",
+      "kind": "master-patch",
+      "type": "EXTERNAL_DATA_ROUTING",
+      "recordKey": "MCA",
+      "stages": [
+        "uat"
+      ],
+      "ops": [
+        {
+          "op": "list-add",
+          "path": "/order",
+          "value": "REF_MCA_WIRE"
+        }
+      ],
+      "comment": "UAT reference posture: the unapproved, unconnected synthetic REF_MCA_WIRE is appended to the MCA order (it stays uncallable)"
+    },
+    {
+      "id": "routing-cibil",
+      "kind": "master-patch",
+      "type": "EXTERNAL_DATA_ROUTING",
+      "recordKey": "CIBIL",
+      "stages": [
+        "uat"
+      ],
+      "ops": [
+        {
+          "op": "list-add",
+          "path": "/order",
+          "value": "REF_BUREAU_WIRE"
+        }
+      ],
+      "comment": "UAT reference posture: the unapproved, unconnected synthetic REF_BUREAU_WIRE is appended to the CIBIL order (it stays uncallable)"
+    },
+    {
+      "id": "routing-crilc",
+      "kind": "master-patch",
+      "type": "EXTERNAL_DATA_ROUTING",
+      "recordKey": "CRILC",
+      "stages": [
+        "uat"
+      ],
+      "ops": [
+        {
+          "op": "list-add",
+          "path": "/order",
+          "value": "REF_CRILC_WIRE"
+        }
+      ],
+      "comment": "UAT reference posture: the unapproved, unconnected synthetic REF_CRILC_WIRE is appended to the CRILC order (it stays uncallable)"
+    },
+    {
+      "id": "routing-gstn",
+      "kind": "master-patch",
+      "type": "EXTERNAL_DATA_ROUTING",
+      "recordKey": "GSTN",
+      "stages": [
+        "uat"
+      ],
+      "ops": [
+        {
+          "op": "list-add",
+          "path": "/order",
+          "value": "REF_GSTN_WIRE"
+        }
+      ],
+      "comment": "UAT reference posture: the unapproved, unconnected synthetic REF_GSTN_WIRE is appended to the GSTN order (it stays uncallable)"
+    },
+    {
+      "id": "approve-routing",
+      "kind": "master-approve",
+      "stages": [
+        "uat"
+      ]
+    }
+  ]
+}

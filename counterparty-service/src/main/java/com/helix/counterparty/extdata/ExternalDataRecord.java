@@ -89,6 +89,14 @@ public class ExternalDataRecord {
     @Column(length = 120)
     private String subjectMasked;
 
+    /**
+     * U3 lane e: the wire mapping this record's call went through, {@code <code>@<adapterVersion>} (the bare code when the
+     * provider record names one this release does not ship), else null (the canonical contract). Column
+     * {@code wire_mapping} (counterparty V109.500).
+     */
+    @Column(name = "wire_mapping", length = 80)
+    private String wireMapping;
+
     @Column(length = 64)
     private String evidenceSha256;
 
