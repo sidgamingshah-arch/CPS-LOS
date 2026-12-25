@@ -117,7 +117,8 @@ is the hub's DUPLICATE, not a fresh landing, so the check now expects the 409 an
 `b6eef46f` fixes; it passes after the merge.
 
 **Co-edited hunks (anchor text).**
-- `ExternalDataHub.java`: `personScreeningFence` — one `if (domain.personFacts())` test before its existing test;
+- `ExternalDataHub.java`: `personScreeningFence` — one `if (d.personFacts()) { throw personBureauDoor(d); }` test after
+  its existing personScreening test (it reads the domain alone, never `personDoor`; round 2, u4e-backend-5);
   `factsOfRecord` — the personFacts 409 as its first check; the record build — `rec.setSubjectKind(...)` after
   `rec.setWireMapping(...)`; `storeEvidence` — the subject chosen by `personFacts`; `recordView` — the withheld branch
   before the data puts; the new `fetchOfPerson` method after `fetch`. No `fetch`, `subject()`, `requestBody` or
@@ -137,10 +138,12 @@ is the hub's DUPLICATE, not a fresh landing, so the check now expects the 409 an
 
 Decisions 1–16 of the brief stand as written. In addition (each the conservative reading):
 
-17. **What a mapping may send.** The brief's "sends ⊆ the domain's identifiers" would refuse every person mapping,
-    whose keys (`panNumber`, `screenName`) are declared identifier TYPES of the domain, not counterparty identifiers.
-    The rule is: every key sent is an identifier or a declared identifier type of the ACTIVE domain record. Nothing
-    else may be sent.
+17. **What a mapping may send** (corrected in round 2, u4e-suites-docs-15). The brief's "sends ⊆ the domain's
+    identifiers" holds for every mapping but one: `panNumber` (IN_CONSUMER_BUREAU) and `personName`
+    (SCREENING_RT_PERSON) are plain identifiers of their domains, and no mapping sends `screenName`. Only
+    SYNTH_PERSON_SANCTIONS_WIRE_1's `nationality`, a declared identifier TYPE of SCREENING_RT_PERSON and not one of its
+    identifiers, needed the widening. The rule is: every key sent is an identifier or a declared identifier type of the
+    ACTIVE domain record; nothing else may be sent. §20 now proves the person-sanctions mapping through it.
 18. **A stated sentiment needs its scale.** A news item stating a sentiment without `sntScale` is unusable, never read
     on an assumed scale.
 19. **`scr.sc` is required** on a sanctions hit, and the hit lists are required on a FOUND answer: an absent list is
@@ -178,17 +181,24 @@ optional key (absent as shipped, so the shipped record is byte-identical); the G
 - **Tier 5 (item 14, screens): CUT.** API only. A follow-up adds the "Bureau report" fold on the person's screen
   (`frontend/src/pages/Individuals*`), the withheld note on the hub record view, and the five mappings in the Data
   connectors fold; with a browser suite.
-- **Suite sections not written:** §15 (STALE: an identity correction during the call refuses the record — the guard
-  is built, the case needs a delayed stub answer and a concurrent PUT), §17 (rows present: a store at the post-U3
-  floor `V109.500` booted to `V109.560`, `subject_kind` NULL on every existing row), §20 (person screening through
-  `SCREENING_RT_PERSON` on the individuals screening door). §18's identity correction does prove a stale check no
-  longer states `bureauScore`.
-- **Cases the suite does not exercise** (from the test-honesty review; each guard is in code, none is proved by a
-  case): the `person_sanctions_v1` shape (no §20); the stub's `eicar` (quarantined evidence) and `notfound` modes on
-  the bureau door; consent latest-wins across several records, a future `givenAt`, and the consent read's 502; the
-  door's `NO_CHECK_FOR_ID_TYPE` and `ANONYMISED` refusals; a `providerCode` on the request; the erasure verdict is
-  printed and asserted present, not compared with an expected verdict. The suite's probe master records (actors,
-  providers) are left on its private stack, which it deletes.
+- **Suite sections not written:** none since round 2. §15 (STALE under a delayed stub answer and a parallel identity
+  correction), §17 (rows present: a store at the floor `V109.500` booted to `V109.560`, `subject_kind` NULL on every
+  copied row) and §20 (person screening through `SYNTH_PERSON_SANCTIONS_WIRE_1`) are written (u4e-backend-6).
+- **Cases the suite still does not exercise:** the consent read's 502 (`INDIVIDUAL_BUREAU_CONSENT_UNREADABLE`, a
+  consent register too large for one `listActive` read), and the door's own future-`givenAt` rule. The CONSENT_RECORD
+  gate refuses a future `givenAt` with 400 before it can be recorded, so the door's rule is unreachable through the
+  governed API. The suite asserts that 400 and says so; the door keeps its rule as defence in depth. Every other case
+  the round-1 test-honesty review listed is now a case: `person_sanctions_v1`, eicar, notfound, consent latest-wins
+  across keys, `NO_CHECK_FOR_ID_TYPE`, `ANONYMISED`, a `providerCode` on the request, and the exact erasure verdicts.
+  The suite's probe master records (actors, providers) are left on its private stack, which it deletes.
+- **Hub follow-ups (not this lane, u4e-backend-4).** Two hub-level copies of provider text remain:
+  - `external_data_calls.message` keeps the provider's own text for every domain. The `reject_echo` call row holds
+    the echoed PAN, and it is the one stated exception in the suite's whole-store PAN scan (§22).
+  - The hub's 5xx `EXTERNAL_DATA_PROVIDER_UNAVAILABLE` audit summary carries the provider's text
+    (`ExternalDataHub.java:1036-1045`).
+
+  A follow-up should keep only the hub's outcome code there, as the person door now does, or mask a declared
+  identifier's value before storing either.
 - **Seeder types written** (`IndiaAdaptersSeeder`): `EXTERNAL_DATA_DOMAIN` (1), `EXTERNAL_DATA_PROVIDER` (6),
   `EXTERNAL_DATA_ROUTING` (1). No new master type.
 
@@ -197,10 +207,18 @@ optional key (absent as shipped, so the shipped record is byte-identical); the G
 Q1–Q9 of the brief stand unchanged (retention; matching keys; who reads a report; existing person data in generic
 views; seed or pack; the purpose register; review before use; evidence under G3; configured person domains). Added:
 
-- **Q10.** Should a mapping be allowed to send a declared identifier TYPE of the domain (Decision 17), or must a bank's
-  person domain list the key as a plain identifier too?
+- **Q10.** Should a mapping be allowed to send a declared identifier TYPE of the domain that is not one of its
+  identifiers (Decision 17; today only the person-sanctions mapping's `nationality`), or must a bank's person domain
+  list such a key as a plain identifier too?
 - **Q11.** When a person's bureau answer repeats a report already on record (the hub's DUPLICATE), should the door
   record a new check pointing at the old report (dated now), or keep refusing as built (Decision 27)?
+- **Q12.** A report's validity window (`validForDays`, for `bureauScore` and the GET's `expired`) runs from the UTC
+  date the check was recorded, not the provider's as-of. Should a report whose provider as-of already predates the
+  window be refused at the door, or read as expired? As built, it is neither (u4e-backend-3, refuted as a defect).
+- **Q13.** G3 records a withdrawal as a new version of the same consent key, and `bureauScore` reads the key's current
+  version. So a re-grant of that key (a third version, GIVEN) revives a check recorded before the withdrawal. Should a
+  check recorded under a version that was later withdrawn stay dead after the re-grant, so that only a fresh ask
+  restores the fact? (u4e-suites-docs-13, refuted as a defect.)
 
 ## 9. Proposed text for the files the integrator edits
 
