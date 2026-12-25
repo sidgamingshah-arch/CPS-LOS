@@ -210,7 +210,8 @@ prospect the bank adopts":
 >   pins to PORTAL. PORTAL never takes an instant decision, a scheme or a customer ref, and no API client or person
 >   delivers, reads or labels as it (`PORTAL_FIRST_PARTY_ONLY`, `PORTAL_CHANNEL_RESERVED`). An identifier the applicant
 >   typed never links (`SELF_ASSERTED_IDENTIFIER`: always a new prospect), and an unadopted portal prospect never takes
->   another channel's link (`SELF_ASSERTED_UNADOPTED`). A missing document is sent later only while the application is
+>   another channel's link (`SELF_ASSERTED_UNADOPTED`), nor a CRM pull's (`pull-borrower` / `pull-batch` set it aside
+>   as an advisory candidate). A missing document is sent later only while the application is INTAKE and reads
 >   INFORMATION_REQUIRED, only a type still required, within the cap, under `KeyedLock`
 >   `portal-application-documents` + `channel-intake-doc-type`. The bank reads the page's state at
 >   `GET /origination/api/channel-intake/portal-posture` (`channel-intake-review`, a person). `e2e_portal_application`,
@@ -240,3 +241,98 @@ jurisdiction and ignores any other, so a jurisdiction-carrying PORTAL record can
 `doc-classify` call sees only the file name and declared type). If the integrator prefers a literal, `PREFIXES` needs
 `PA` (between `"OWB"` and `"RC"` on the existing last line, no re-wrap); note the ref's hex is lower case, which the
 normaliser's `[A-Z0-9_]` token never matches.
+
+## 10. Round 2 — integration review (review at `0d6ee9e2`)
+
+Every finding was fixed on `claude/ubi-u3-a-customer-portal`, one commit per finding or tight group. Each suite
+finding has a case that fails under a planted mutation and passes when restored. Two findings were refuted. The
+branch merged `origin/product/base` twice: `3c0195e4` at `b44da1f` (no conflicts), then `d94c71d7` (U3 lane d) at
+`f210b2e` (no conflicts), as the later trigger asked, because the final regression had not started.
+`e2e_portal_application` stays after `e2e_channel_decision_safeguards`, and `e2e_lifecycle_rekyc` stays last.
+
+### 10.1 Findings and their changes
+
+| Finding | Commit | Change | Proof |
+|---|---|---|---|
+| u3a-backend-1 (`portal` / `Portal` / ` Portal ` passed the reserved-channel guard) | `407057f` | `ChannelIntakePolicy.isFirstParty` is `PORTAL.equalsIgnoreCase(channel.strip())`, as `admits` compares. `intakeFirstParty` passes the `PORTAL` constant. | A4: a person's create with `portal` or ` Portal ` is 400 `PORTAL_CHANNEL_RESERVED`, PORTAL ON and OFF, nothing written. HTTP deliveries with vendor `portal` / `Portal` are 400 (vendor shape), and ` PORTAL ` is 403 `PORTAL_FIRST_PARTY_ONLY`. Mutation M21. |
+| u3a-backend-2 (the CRM pull auto-linked an unadopted portal prospect) | `a62af2f` | `CrmObligorPullService`: every dedup match that is a first-party prospect with a blank `intakeAdoptedBy` is set aside. It is named `<ref> SELF_ASSERTED_UNADOPTED` in the result message and in the `CRM_BORROWER_PULLED` detail (`notLinkedSelfAsserted`, present only when non-empty). The pull proceeds as if that match were absent. INTEGRATIONS §2e names it. | B4c: an applicant types a CRM borrower's name and registration number. The pull creates the bank's own prospect and names the portal prospect as an advisory candidate. The portal prospect and its CRM read are byte-identical, and a re-pull is idempotent. Mutation M22. |
+| u3a-backend-3 (staff wording on the more-documents door) | `cf3f6b6` | `PortalApplicationService.moreDocumentsRefusal`: a 400 passes through. So do a 409 `PORTAL_DOCUMENTS_NOT_EXPECTED` / `PORTAL_DOCUMENT_CAP`. Every other refusal (a policy that moved between the reads, a 403) is the closed sentence, logged at info. An upstream 5xx is 502. | `PortalMoreDocumentsRefusalTest` (JUnit + Mockito, 4 tests). Under the bare `throw e;` two fail (`aPolicyThatMovedBetweenTheReadsIsTheClosedSentence`, `aForbiddenFromTheIntakeIsTheClosedSentence`); restored, 4/0. |
+| u3a-suites-ui-docs-1 (status's reduced step 2 had no case) | `2f23325` | B5b. (a) PORTAL OFF with the principal kept: status by the code is 200 and equals the earlier view, while the form and a submit are 409 CLOSED. (b) A record naming no principal: status is 404, the same body as an unknown code. Then the policy is restored and the form reads 200. | M23 fails (b) (200, not 404). M24 fails (a) (404, not the view). |
+| u3a-suites-ui-docs-2 (the unadopted exclusion tested only beside another match) | `2f23325` | B11b: the unadopted portal prospect is the ONLY holder of the identifiers that an ONLINE delivery then sends. | M25 fails two checks: the delivery linked to it, and the register lost `SELF_ASSERTED_UNADOPTED`. |
+| u3a-suites-ui-docs-3 (no check that the code is stored or logged nowhere) | `2f23325` | B17: every tracking code the run drew is searched in the private origination and gateway logs (four), the private audit for the application, the stored application, the private register, and the shared prospect and its audit. It runs with a control check that the search reads text. | M27 (`log.info("portal submit {}", token)`) fails it, naming `origination.log`. |
+| u3a-suites-ui-docs-5 (the strip inferred from a 200) | `2f23325` | An echo upstream behind a private ENFORCED gateway. The `X-E2E-Probe` header arriving is the control; `X-Actor` and `Authorization` must be absent upstream. B4's check is relabelled "the submit succeeds with a forged X-Actor and a garbage bearer". | M29 (the `h.remove("Authorization")` line deleted) fails it: `authorization` was forwarded. |
+| u3a-suites-ui-docs-6 (B13 read stores that never held the deal) | `2f23325` | B13 reads the private origination's `GET /api/applications/{app4}`: status INTAKE, statusBasis ORIGINATION. | M28 (the suite reads `HLX-0000-XXXXXX`) fails it (404); the old risk / decision reads passed for any ref. |
+| u3a-suites-ui-docs-7 (only the top-level body keys were checked) | `4e1d31d` | `portal_application_ui.mjs` holds the door's CUSTOMER / APPLICATION / DOCUMENT key sets. It asserts the body uses only them, with `legalName` and `requestedAmount` present. Its fake door refuses an unknown nested key with 400 `PORTAL_FIELD_UNKNOWN`, as the real one does. | Adding `scheme: "X"` to the page's application block: 10 passed, 1 failed (the refused submit never reaches the receipt); restored, 37/0. |
+| u3a-suites-ui-docs-8 (PORTAL absent from New deal, and the chip, unasserted) | `11f3fa9` | `channel_intake_ui.mjs` §1 reads the CHANNEL codes (they hold PORTAL) and asserts New deal offers ONLINE / PARTNER / API, never PORTAL. §3 answers the register read (`page.route`) with one extra PORTAL row: its Resolved as reads "Self-asserted identity", and a non-PORTAL row's never does. | Deals filter deleted: 61/1 (`["","BRANCH","ONLINE","PARTNER","API","PORTAL"]`). Chip deleted: 61/1 ("New prospect"). Restored, 62/0. |
+| u3a-suites-ui-docs-9 (the INTAKE leg of more-documents had no case) | `2f23325` | The private origination boots with `HELIX_ORIGINATION_STATUS_PATCH_MODE=ADMIN` (its security mode is none). B14 PATCHes the deal to SPREADING. Status still reads INFORMATION_REQUIRED, and a KYC_ID sent now is 409 `PORTAL_DOCUMENTS_NOT_EXPECTED` with nothing written. The finding said KYC_CDD, which is not an application status (the PATCH answers 400 naming the statuses). SPREADING is the one after INTAKE. | M26 (INTAKE condition deleted) fails it: the document was RECEIVED. |
+| u3a-suites-ui-docs-10 (INTEGRATIONS §2e) | `22d1072` | "The doors" names `POST …/more-documents {token, documents}` (`X-Captcha-Token`). A new bullet states its conditions: INTAKE and INFORMATION_REQUIRED, a type still required (400 `PORTAL_DOCUMENT_NOT_REQUIRED`), else 409 `PORTAL_DOCUMENTS_NOT_EXPECTED`, the cap 409 `PORTAL_DOCUMENT_CAP`, and an unknown code 404. The customer-reference line now says that only an instant decision and a scheme are the validator's (400 at submit and approval). A customer reference is refused by the door's closed body (400 `PORTAL_FIELD_UNKNOWN`) and by counterparty-service's resolve (400). | No mutation needed (documentation). |
+
+Refuted, no change:
+
+- **u3a-suites-ui-docs-4.** The claim: B1's non-normal-path checks assert only 400, so a deleted gateway block would
+  be masked by origination's own firewall. The portal branch runs on the raw path before StripPrefix, which rebuilds
+  the path from its non-empty segments. With the block deleted, `GET {PREFIX}//form` is forwarded as the normal form
+  and answered 200, so B1's `st == 400` fails and the named mutation is caught. Pinning the refusal's message in
+  all five cases would be optional; it was not added.
+- **u3a-suites-ui-docs-11.** The claim: the token-less prefix also reaches helix-common's RFI `PortalController`
+  with the token `applications`. Brief item 5 prescribes the prefix subtree. Those paths reach `PortalService`,
+  which refuses the unknown token with a 404 before any write, and the RFI captcha reads `context(token)` before it
+  mints. Nothing is exposed today; what remains is a hypothetical future change.
+
+Fixed along the way: B4c's CRM read compared a 404 body that carries a timestamp, so it could never equal itself. It
+now compares the status and the body without its timestamp.
+
+### 10.2 Mutation table (round 2)
+
+Each mutation was planted, rebuilt and restarted, then the suite was run and the mutation reverted (`git status` clean
+each time). Runner: the round-1 `mutate.py` (it restarts the module's own service, so no jar is rebuilt under a
+running JVM).
+
+| # | Mutation | Where | Caught by | Result |
+|---|---|---|---|---|
+| M21 | `isFirstParty` case-sensitive again (`PORTAL.equals(channel)`) | helix-common `ChannelIntakePolicy` | A4 person-create spellings, PORTAL OFF and ON | 6 FAIL |
+| M22 | the CRM pull's set-aside filter off | counterparty `CrmObligorPullService` | B4c | 3 FAIL (linked, message, byte-identical) |
+| M23 | `receiptFirstParty`'s principal guard deleted | origination `ChannelIntakeService` | B5b (b) | 1 FAIL (200, not 404) |
+| M24 | `|| !policy.intakeEnabled()` added to that guard | the same | B5b (a) | 1 FAIL (404, not the view) |
+| M25 | the unadopted exclusion only when `inScope` already holds a match | counterparty `ChannelIntakeService` | B11b | 2 FAIL |
+| M26 | the INTAKE condition of more-documents deleted | origination `ChannelIntakeService` | B14 INTAKE leg | 1 FAIL |
+| M27 | `log.info("portal submit {}", token)` in `submit` | origination `PortalApplicationService` | B17 | 1 FAIL (`origination.log`) |
+| M28 | B13 reads `HLX-0000-XXXXXX` | `e2e_portal_application.py` (suite) | B13 | 1 FAIL (404) |
+| M29 | `h.remove("Authorization")` deleted on the portal branch | gateway `AuthGlobalFilter` | B1 echo | 1 FAIL (`authorization` forwarded) |
+| B3 | bare `throw e;` in more-documents | origination `PortalApplicationService` | `PortalMoreDocumentsRefusalTest` | 2 of 4 fail |
+| B7 | `scheme: "X"` in the page's application block | `PortalApplication.tsx` | `portal_application_ui` | 1 FAIL |
+| B8a | Deals' `filter={(code) => code !== "PORTAL"}` deleted | `Deals.tsx` | `channel_intake_ui` §1 | 1 FAIL |
+| B8b | the Self-asserted identity chip deleted | `ChannelIntake.tsx` | `channel_intake_ui` §3 | 1 FAIL |
+
+Under M21 the delivery spellings still refuse. The HTTP door strips and shape-checks the vendor (`[A-Z0-9_]{2,40}`)
+before `isFirstParty` sees it, so `portal` / `Portal` are 400 on shape, and ` PORTAL ` reaches the guard already
+`PORTAL`. The person-create spellings are the cases that single out the fix.
+
+### 10.3 Counts
+
+On a fresh clean build (`mvn -DskipTests clean package -Dmaven.compiler.release=21`), with seeders settled, on the
+tip merged with `3c0195e4`:
+
+| Run | Result |
+|---|---|
+| `e2e_base_posture --live`, untouched stack (and again after the `d94c71d7` merge and a fresh clean build) | 32 passed, 0 failed (both) |
+| `e2e_portal_application` | 135 passed, 0 failed (104 in round 1) |
+| `e2e_channel_intake` | 144 / 0 |
+| `e2e_channel_intake_safeguards` | 83 / 0 |
+| `e2e_channel_instant_decision` | 131 / 0 |
+| `e2e_channel_decision_safeguards` | 42 / 0 |
+| `e2e_crm_obligor` | 37 / 0 |
+| `e2e_deployment_defaults` | 208 / 0 |
+| `mvn -q -pl origination-service,gateway-service,helix-auth -am test -Dmaven.compiler.release=21` | 6 classes, 31 tests, 0 failures, 0 errors |
+| `portal_application_ui` (stack-free) | 37 / 0 |
+| `channel_intake_ui` | 62 / 0 (58 in round 1) |
+
+Full regression on the tip merged with `d94c71d7`, fresh clean build, fresh stack: REGRESSION_PENDING
+
+### 10.4 Follow-up
+
+- **u3a-backend-2 follow-up (no code, outside this lane).** The CRM pull still auto-links a CRM borrower onto an
+  existing counterparty on a NAME-only dedup match. That is pre-existing behaviour: a name is a weaker key than an
+  identifier, and the intake resolve never links on a name (`CHANNEL_DUPLICATE`). The owner should decide whether the
+  CRM pull should auto-link on a name-only match at all, or set such a match aside as an advisory candidate, as it now
+  does for an unadopted portal prospect.
