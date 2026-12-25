@@ -227,6 +227,17 @@ public final class ExternalDataDomains {
         if (builtIn == null && !FACTS.equals(connector) && !SCREENING.equals(connector)) {
             throw bad("payload.landingConnector must be one of " + names(ExternalData.Domain.values()) + ", FACTS or SCREENING");
         }
+        // Week U3 (lane d, round 2): Account Aggregator data leaves the bank only under a registered consent, through the
+        // AA connector the consent gate guards. The AA key cannot be re-pointed at another connector, and no other
+        // record may declare Account Aggregator as its source.
+        if (ExternalData.Domain.AA.name().equals(key) && builtIn != ExternalData.Domain.AA) {
+            throw bad("the record key AA is the Account Aggregator domain: it lands only through its own AA connector, "
+                    + "under a registered consent");
+        }
+        if (source == SourceSystem.ACCOUNT_AGGREGATOR && builtIn != ExternalData.Domain.AA) {
+            throw bad("Account Aggregator data lands only through the AA connector, under a registered consent; "
+                    + "a " + connector + " domain cannot declare sourceSystem ACCOUNT_AGGREGATOR");
+        }
         if (builtIn != null) {
             if (!builtIn.name().equals(key)) {
                 throw bad("the built-in " + builtIn.name() + " connector lands only the " + builtIn.name()
@@ -303,6 +314,11 @@ public final class ExternalDataDomains {
             }
             if (k.equals("cpsReference")) throw bad("payload.identifiers cannot rely on cpsReference: a provider does not know it");
             if (identifiers.contains(k)) throw bad("payload.identifiers lists '" + k + "' twice");
+            // U3 lane d: a consent handle belongs to the Account Aggregator that issued it, under its consent
+            if ("consentHandle".equals(k) && !ExternalData.Domain.AA.name().equals(connector)) {
+                throw bad("payload.identifiers cannot name consentHandle: a consent handle is sent only to the "
+                        + "Account Aggregator that issued it, under its consent");
+            }
             identifiers.add(k);
         }
         // ---- path
