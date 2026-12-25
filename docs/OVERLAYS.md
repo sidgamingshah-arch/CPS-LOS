@@ -6,12 +6,13 @@ overlay tool applies it through the same governed public APIs. It makes nobody m
 own role under their own identity, and the server enforces every rule it enforces for a screen. The tool reads ahead
 so that a refusal is named before anything is written.
 
-There is one format and one tool. Overlays have two homes:
+There is one format and one tool. Overlays have three homes:
 
 | Home | What lives there |
 |---|---|
 | `config/overlays/<name>/manifest.json` on base | a generic overlay, for example `config/overlays/demo/` (the demo posture, [DEMO-POSTURE.md](DEMO-POSTURE.md)) |
 | `client/<name>/overlay/manifest.json` on that client's branch only | a client overlay; the content it applies sits under `client/<name>/overlay/content/` |
+| `config/jurisdiction-packs/<jurisdiction>/<name>/manifest.json` on base | a jurisdiction pack's overlay, for example `config/jurisdiction-packs/IN-RBI/identity-domains/`; content, never applied by a seeder |
 
 The synthetic proof fixture is `scripts/fixtures/overlay_synthetic/manifest.json`, applied by
 `scripts/e2e_overlay_applier.py`.
