@@ -679,7 +679,8 @@ public class UpstreamClient {
     public record LoanApplicationRefDto(String reference, String counterpartyRef,
                                         String counterpartyName, String status,
                                         String createdAt, Double requestedAmount, String currency,
-                                        String statusBasis, Long statusDecisionId, String statusAttributedTo) {
+                                        String statusBasis, Long statusDecisionId, String statusAttributedTo,
+                                        String branchCode) {
     }
 
     /**

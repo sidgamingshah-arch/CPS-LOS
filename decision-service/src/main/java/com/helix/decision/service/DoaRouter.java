@@ -86,6 +86,22 @@ public class DoaRouter {
                     + ") -> lifted to " + ladder.requiredAuthority() + " (a scoped level may only raise the authority)";
             out = liftTo(scoped, ladder.requiredAuthority(), note, doaPack, null);
         }
+        // U2a (a-routing-4): at the SAME committee-class authority, a scoped committee may not be smaller than the
+        // ladder's: the quorum is raised to the ladder level's (config refuses such a draft; this holds for a pack
+        // activated before that check). Recorded only when it raises, so every other scoped basis is unchanged.
+        Integer quorumRaisedFrom = null;
+        if (!lifted && Authorities.isCommitteeClass(scoped.requiredAuthority())
+                && scoped.requiredAuthority().equalsIgnoreCase(ladder.requiredAuthority())) {
+            int ladderQuorum = ladder.committee() ? ladder.quorum() : 0;
+            int scopedQuorum = scoped.committee() ? scoped.quorum() : 0;
+            if (ladderQuorum > scopedQuorum) {
+                quorumRaisedFrom = scopedQuorum;
+                out = new Routing(scoped.requiredAuthority(), scoped.ruleApplied() + "; the scoped committee's quorum "
+                        + scopedQuorum + " is below the unscoped ladder's " + ladderQuorum + " for the same authority"
+                        + " -> raised to " + ladderQuorum + " (a scoped level may only raise)", true, ladderQuorum,
+                        scoped.committeeLabel(), scoped.composition());
+            }
+        }
         Map<String, Object> basis = new java.util.LinkedHashMap<>();
         basis.put("scope", scopeOf(tier.matchedLevel()));
         basis.put("scopedAuthority", scoped.requiredAuthority());
@@ -93,6 +109,10 @@ public class DoaRouter {
         basis.put("ladderAuthority", ladder.requiredAuthority());
         basis.put("ladderRule", ladder.ruleApplied());
         basis.put("lifted", lifted);
+        if (quorumRaisedFrom != null) {
+            basis.put("quorumRaisedFrom", quorumRaisedFrom);
+            basis.put("quorumRaisedTo", out.quorum());
+        }
         basis.put("requiredAuthority", out.requiredAuthority());
         basis.put("rule", SCOPED_LEVEL_RULE);
         return new Resolution(out, basis);
@@ -113,6 +133,9 @@ public class DoaRouter {
     private static Map<String, Object> scopeOf(Map<String, Object> level) {
         Map<String, Object> out = new java.util.LinkedHashMap<>();
         for (String k : com.helix.common.policy.DealSelector.keys()) {
+            if (level.containsKey(k)) out.put(k, level.get(k));
+        }
+        for (String k : com.helix.common.policy.DealSelector.orgKeys()) {   // U2a: after the existing keys
             if (level.containsKey(k)) out.put(k, level.get(k));
         }
         return out;
@@ -165,17 +188,21 @@ public class DoaRouter {
         // committee now takes the floor the committee-class invariant applies ({@link #committeeQuorum}:
         // max(2, declared, committee_default_quorum)), for every caller of route(). A level declaring no
         // committee is untouched: single approver, quorum 1.
+        //
+        // U2a (a-routing-2): the terms come from a level that APPLIES to this deal. When the deal stays at the matched
+        // level's authority and that level is scoped, they are that level's own. Otherwise they are the first level
+        // naming the authority that is unscoped, or scoped and both in scope and in band for this amount and grade
+        // ({@link #termsLevel}); for a pack with no scoped level that is the first level naming it, as before.
         boolean committee = false;
         int quorum = 1;
         Map<String, Object> resolved = matchedLevel;
-        for (Map<String, Object> level : levels) {
-            if (!applies(level, facts)) continue;
-            if (finalAuthority.equalsIgnoreCase(String.valueOf(level.get("authority")))) {
-                committee = boolVal(level.get("committee"));
-                quorum = committee ? committeeQuorum(level, payload) : 1;
-                resolved = level;   // the escalated tier's level, when escalation changed the authority
-                break;
-            }
+        Map<String, Object> terms = matchedLevel != null && finalAuthority.equals(base)
+                && com.helix.common.policy.DealSelector.declaresAny(matchedLevel)
+                ? matchedLevel : termsLevel(levels, finalAuthority, facts, amount, finalGrade);
+        if (terms != null) {
+            committee = boolVal(terms.get("committee"));
+            quorum = committee ? committeeQuorum(terms, payload) : 1;
+            resolved = terms;   // the escalated tier's level, when escalation changed the authority
         }
         String committeeLabel = resolved == null ? null : str(resolved.get("committee_label"));
         String composition = resolved == null ? null : str(resolved.get("composition"));
@@ -200,27 +227,59 @@ public class DoaRouter {
      * lifted authority is used only when the deal is in its scope; with {@code facts} null only unscoped levels are
      * considered, exactly as before scoped levels existed.
      */
-    @SuppressWarnings("unchecked")
     public Routing liftTo(Routing base, String authority, String reason, RulePackDto doaPack,
                           com.helix.common.policy.DealSelector.Facts facts) {
+        return liftTo(base, authority, reason, doaPack, facts, facts == null ? null : facts.amount(), null);
+    }
+
+    /**
+     * U2a (a-routing-2): {@link #liftTo} where a scoped level for the lifted authority supplies the terms only when the
+     * deal is in its scope AND in its band ({@code max_amount} admits {@code amount}, {@code min_grade} admits
+     * {@code grade}); otherwise the first unscoped level naming the authority does ({@link #termsLevel}). A null
+     * amount or grade admits no scoped level. For a pack with no scoped level this is {@link #liftTo} as before.
+     */
+    @SuppressWarnings("unchecked")
+    public Routing liftTo(Routing base, String authority, String reason, RulePackDto doaPack,
+                          com.helix.common.policy.DealSelector.Facts facts, Double amount, String grade) {
         Map<String, Object> payload = doaPack == null || doaPack.payload() == null ? Map.of() : doaPack.payload();
         Object rawLevels = payload.get("levels");
         List<Map<String, Object>> levels = rawLevels instanceof List<?> l ? (List<Map<String, Object>>) l : List.of();
         boolean committee = false;
         int quorum = 1;
-        Map<String, Object> resolved = null;
-        for (Map<String, Object> level : levels) {
-            if (level != null && applies(level, facts)
-                    && authority.equalsIgnoreCase(String.valueOf(level.get("authority")))) {
-                committee = boolVal(level.get("committee"));
-                quorum = committee ? committeeQuorum(level, payload) : 1;
-                resolved = level;
-                break;
-            }
+        Map<String, Object> resolved = termsLevel(levels, authority, facts, amount, grade);
+        if (resolved != null) {
+            committee = boolVal(resolved.get("committee"));
+            quorum = committee ? committeeQuorum(resolved, payload) : 1;
         }
         return new Routing(authority, base.ruleApplied() + reason, committee, quorum,
                 resolved == null ? null : str(resolved.get("committee_label")),
                 resolved == null ? null : str(resolved.get("composition")));
+    }
+
+    /**
+     * U2a: the level whose committee terms (flag, quorum, label, composition) an authority takes for this deal: the
+     * first level, in pack order, naming {@code authority} that is either unscoped, or scoped, in scope
+     * ({@link #applies}) and in band ({@link #inBand}). A scoped level the deal is outside of, by scope or by band,
+     * never supplies the terms of a route it did not decide. With no scoped level this is the first level naming the
+     * authority, exactly as before.
+     */
+    static Map<String, Object> termsLevel(List<Map<String, Object>> levels, String authority,
+                                          com.helix.common.policy.DealSelector.Facts facts, Double amount,
+                                          String grade) {
+        for (Map<String, Object> level : levels) {
+            if (level == null || !authority.equalsIgnoreCase(String.valueOf(level.get("authority")))) continue;
+            if (!com.helix.common.policy.DealSelector.declaresAny(level)) return level;
+            if (applies(level, facts) && inBand(level, amount, grade)) return level;
+        }
+        return null;
+    }
+
+    /** Whether a level's {@code max_amount} admits the amount and its {@code min_grade} the grade (null: no). */
+    static boolean inBand(Map<String, Object> level, Double amount, String grade) {
+        if (amount == null || grade == null || !(level.get("max_amount") instanceof Number max)) return false;
+        Object minGrade = level.get("min_grade");
+        return amount <= max.doubleValue() && minGrade != null
+                && Authorities.gradeIndex(grade) <= Authorities.gradeIndex(String.valueOf(minGrade));
     }
 
     /** Whether the pack declares any scoped level (a caller reads the deal's facts only then). */
@@ -230,6 +289,20 @@ public class DoaRouter {
         if (!(raw instanceof List<?> l)) return false;
         for (Object o : l) {
             if (o instanceof Map<?, ?> m && com.helix.common.policy.DealSelector.declaresAny((Map<String, Object>) m)) return true;
+        }
+        return false;
+    }
+
+    /**
+     * U2a: whether the pack declares a level scoped by org unit ({@code orgUnits} / {@code orgLevels}); a caller reads
+     * the deal's placement only then, so a pack with none makes no org read and meets no org outage.
+     */
+    @SuppressWarnings("unchecked")
+    public static boolean hasOrgScopedLevels(RulePackDto doaPack) {
+        Object raw = doaPack == null || doaPack.payload() == null ? null : doaPack.payload().get("levels");
+        if (!(raw instanceof List<?> l)) return false;
+        for (Object o : l) {
+            if (o instanceof Map<?, ?> m && com.helix.common.policy.DealSelector.declaresOrg((Map<String, Object>) m)) return true;
         }
         return false;
     }
@@ -245,6 +318,9 @@ public class DoaRouter {
         if (!com.helix.common.policy.DealSelector.declaresAny(level)) return "";
         StringBuilder b = new StringBuilder(" [scoped level");
         for (String k : com.helix.common.policy.DealSelector.keys()) {
+            if (level.containsKey(k)) b.append("; ").append(k).append(" ").append(scopeValue(level.get(k)));
+        }
+        for (String k : com.helix.common.policy.DealSelector.orgKeys()) {   // U2a: after the existing keys
             if (level.containsKey(k)) b.append("; ").append(k).append(" ").append(scopeValue(level.get(k)));
         }
         return b.append("]").toString();
@@ -312,14 +388,25 @@ public class DoaRouter {
         Map<String, Object> p = payload == null ? Map.of() : payload;
         Object rawLevels = p.get("levels");
         List<Map<String, Object>> levels = rawLevels instanceof List<?> l ? (List<Map<String, Object>>) l : List.of();
-        Map<String, Object> declaredLevel = null;
-        for (Map<String, Object> level : levels) {
-            if (level != null && routing.requiredAuthority().equalsIgnoreCase(String.valueOf(level.get("authority")))) {
-                declaredLevel = level;
-                break;
+        // U2a (a-routing-1): a routing already in committee mode had its quorum derived from the level that decided
+        // it ({@link #tier} / {@link #liftTo} / {@link #resolve}), already floored: it is kept, only floored again by
+        // the pack default. Only a committee-class authority whose level declared no committee looks a level up, and
+        // then only the first UNSCOPED level naming it, never a scoped level that may not apply to this deal. For a
+        // pack with no scoped level both give exactly the quorum they gave before.
+        int quorum;
+        if (routing.committee()) {
+            quorum = Math.max(routing.quorum(), committeeQuorum(null, p));
+        } else {
+            Map<String, Object> declaredLevel = null;
+            for (Map<String, Object> level : levels) {
+                if (level != null && !com.helix.common.policy.DealSelector.declaresAny(level)
+                        && routing.requiredAuthority().equalsIgnoreCase(String.valueOf(level.get("authority")))) {
+                    declaredLevel = level;
+                    break;
+                }
             }
+            quorum = committeeQuorum(declaredLevel, p);
         }
-        int quorum = committeeQuorum(declaredLevel, p);
         if (routing.committee() && routing.quorum() == quorum) {
             return routing;   // the pack already declared it exactly this strongly
         }
