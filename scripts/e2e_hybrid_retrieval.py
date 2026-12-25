@@ -59,6 +59,7 @@ import _hybrid_twin as T  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 GOLDEN = os.path.join(ROOT, "scripts", "fixtures", "hybrid_retrieval_golden_none.json")
+CUT_SHA = "80885914c1bf5ffd876694b0dc70fb57743a67e4"  # the lane's cut on product/base; the golden is captured there
 SERVICES = ["counterparty", "origination", "risk", "decision", "limit", "workflow", "portfolio", "gateway"]
 PASSAGE = re.compile(r"\[P(\d+)\]\n<document source=\"([^\"]*)\">\n(.*?)\n</document>", re.S)
 SAFE = re.compile(r"(?i)(approv|sanction|grade|kyc|status|ignore|role|send )")
@@ -131,6 +132,7 @@ class ConfigProxy:
         self.broken = False
         self.lock = threading.Lock()
         self.hybrid_reads = 0
+        self.all_requests = 0
         proxy = self
 
         class Hd(BaseHTTPRequestHandler):
@@ -139,6 +141,8 @@ class ConfigProxy:
             def _any(self):
                 body = H.read_body(self)
                 hybrid = "/api/masters/HYBRID_RETRIEVAL" in self.path
+                with proxy.lock:
+                    proxy.all_requests += 1
                 if hybrid:
                     with proxy.lock:
                         proxy.hybrid_reads += 1
@@ -186,6 +190,10 @@ class ConfigProxy:
     def reads(self):
         with self.lock:
             return self.hybrid_reads
+
+    def requests(self):
+        with self.lock:
+            return self.all_requests
 
     def stop(self):
         try:
@@ -854,9 +862,15 @@ def case_a(stack):
 def case_b(stack, provider, proxy, fx):
     print("\n-- B. provider none is byte-identical to the golden --")
     golden = json.load(open(GOLDEN))
-    check("B the golden was captured at a recorded commit", bool(golden.get("capturedAt")), golden.get("capturedAt"))
-    reads0 = proxy.reads()
+    check("B the golden was captured at the cut (capturedAt is the cut's SHA) and holds all 15 results "
+          "(five scenarios × three features)",
+          golden.get("capturedAt") == CUT_SHA and len(golden.get("results") or {}) == len(SCENARIOS) * len(FEATURES) == 15,
+          (golden.get("capturedAt"), len(golden.get("results") or {})))
+    reads0, req0 = proxy.reads(), proxy.requests()
     results, raw = golden_run(stack, provider, fx)
+    check("B positive control: Stack A's decision-service reaches config-service THROUGH the counting proxy while"
+          " it answers (so a zero HYBRID_RETRIEVAL count below is a measurement, not a bypass)",
+          proxy.requests() > req0, (req0, proxy.requests()))
     for k, want in sorted(golden["results"].items()):
         got = results.get(k)
         check(f"B {k}: response, persisted row, audit event and prompt hashes equal to the golden",
@@ -1089,11 +1103,15 @@ def case_c_to_l(stack, provider, proxy, fx, stack_a_results, stack_a_syn):
         fenced = [t for r in reqs for _, _, t in PASSAGE.findall(r.get("user") or "")]
         check(f"G {f}: the model saw that passage inside its <document source=…> fence",
               any(DENSE_TEXT[f] in t for t in fenced), len(fenced))
-        for shape in ("uncited", "badcite", "wrongfigure"):
+        for shape, why in (("uncited", "carries no citation"), ("badcite", "cites [P42], which is not a retrieved passage"),
+                           ("wrongfigure", "the figure 987654321 is not in the passage")):
             _, body, _ = record_answer(stack, provider, fx, f, QUESTIONS[f], shape)
-            check(f"G {f}: a {shape} draft ABSTAINS by the platform, the draft discarded",
-                  body.get("mode") == "ABSTAINED" and not body.get("answer")
-                  and (body.get("abstention") or {}).get("by") != "MODEL", (body.get("mode"), body.get("abstention")))
+            ab = body.get("abstention") or {}
+            check(f"G {f}: a {shape} draft ABSTAINS by the platform, the draft discarded, for the citation rule's own"
+                  f" reason ({why!r})",
+                  body.get("mode") == "ABSTAINED" and not body.get("answer") and ab.get("by") != "MODEL"
+                  and ab.get("kind") == "MISSING_INFORMATION" and "The drafted answer is not shown" in str(ab.get("reason"))
+                  and why in str(ab.get("reason")), (body.get("mode"), ab))
         _, body, _ = record_answer(stack, provider, fx, f, QUESTIONS[f], "abstain")
         check(f"G {f}: the model's ABSTAIN is kept", body.get("mode") == "ABSTAINED"
               and (body.get("abstention") or {}).get("by") == "MODEL", body.get("abstention"))
@@ -1121,6 +1139,14 @@ def case_c_to_l(stack, provider, proxy, fx, stack_a_results, stack_a_syn):
           hybrid_of(b1))
     check("J ...and only for that feature (DECISION_MEMORY still APPLIED)", (hybrid_of(b2) or {}).get("status") == "APPLIED",
           hybrid_of(b2))
+    set_policy(stack, working("ON", features=["POLICY_LIBRARY", "DECISION_MEMORY"]))
+    _, b3, _ = record_answer(stack, provider, fx, "DEAL_DOCUMENTS", Q_DEAL, "cited")
+    _, b4, _ = record_answer(stack, provider, fx, "POLICY_LIBRARY", Q_POLICY, "cited")
+    check("J DEAL_DOCUMENTS removed from features: FEATURE_NOT_LISTED at its own call site, BM25's passages",
+          code_of(hybrid_of(b3)) == "FEATURE_NOT_LISTED"
+          and corpora["DEAL_DOCUMENTS"].ids(b3.get("passages")) == twin(corpora["DEAL_DOCUMENTS"], Q_DEAL, pol)["base"],
+          hybrid_of(b3))
+    check("J ...while POLICY_LIBRARY, listed again, is APPLIED", (hybrid_of(b4) or {}).get("status") == "APPLIED", hybrid_of(b4))
     for tag, over in (("embedder.label changed", {"embedder.label": "helix-concept-hash-v9"}),
                       ("dimensions changed", {"embedder.dimensions": 128})):
         set_policy(stack, working("ON", **over))
@@ -1230,13 +1256,20 @@ def case_c_to_l(stack, provider, proxy, fx, stack_a_results, stack_a_syn):
 
 TIE_DOCS = (("synthetic_tie_terms.txt", "SYNTHETIC tie terms (illustrative).\n\nThe interest rate on the term loan is 9.5 percent.\n"),
             ("synthetic_tie_note_1.txt", "SYNTHETIC tie note (illustrative).\n\nThe coupon on the advance resets quarterly.\n"),
-            ("synthetic_tie_note_2.txt", "SYNTHETIC tie note (illustrative).\n\nThe coupon on the advance resets quarterly.\n"))
+            ("synthetic_tie_note_2.txt", "SYNTHETIC tie note (illustrative).\n\nThe coupon on the advance resets quarterly.\n"),
+            # Exactly two of the question's four terms (coverage 0.5, the gate's boundary), diluted below the
+            # similarity floor: a BM25-only hit at BM25 rank 2 whose fused score ties a dense-only coupon block's.
+            ("synthetic_tie_schedule.txt", "SYNTHETIC boundary schedule (illustrative).\n\nRate and term are set out in the"
+             " annex, schedule, appendix, exhibit, rider and clause seventeen, signed by witnesses before a notary at the"
+             " registry office.\n"))
 
 
 def case_e_tie(stack, provider, fx, pol):
-    """E (tie-breaks): a separate deal whose two documents hold the SAME block, so two dense candidates tie on
-    similarity and the id tie-break decides their dense ranks (and so their fused order). It runs last, on its own
-    deal, so it moves nothing the other cases compare."""
+    """E (tie-breaks, the gate's boundary, the embedding budget): a separate deal. Two of its documents hold the
+    SAME block, so two dense candidates tie on similarity and the id tie-break decides their dense ranks; a fourth
+    holds a block at exactly the coverage gate whose fused score ties a dense-only block's, so the fused tie-break
+    (BM25 score, then id) decides their order; a budget run decides which zero-score blocks are embedded by id. It
+    runs last, on its own deal, so it moves nothing the other cases compare."""
     print("\n-- E (tie-breaks). two identical blocks on a separate deal --")
     cp = make_cp("Epsilon", "rm.hra")
     ref = K.make_deal(cp, rm="rm.hra")
@@ -1248,8 +1281,40 @@ def case_e_tie(stack, provider, fx, pol):
     tw = twin(c, Q_DEAL, pol)
     sims = [tw["sim"][i] for i in tw["dense"]] if tw else []
     check("E tie non-vacuity: two dense candidates tie exactly on similarity", len(sims) != len(set(sims)), sims)
+    raw = {i: (sc, cov) for i, sc, cov, _ in T._raw(Q_DEAL, c.docs, TOK["DEAL_DOCUMENTS"])}
+    edge = [i for i in raw if raw[i][1] == 0.5 and raw[i][0] > 0]
+    check("E boundary non-vacuity: a block at EXACTLY the coverage gate (0.5, unrounded) with a positive score",
+          len(edge) == 1 and edge[0] in (tw or {}).get("bm25", []), (edge, (tw or {}).get("bm25")))
+    fs = [x[1] for x in (tw or {}).get("fused", [])]
+    tied = [x for x in (tw or {}).get("fused", []) if fs.count(x[1]) > 1]
+    check("E fused-tie non-vacuity: two shown passages tie exactly on fused score, one BM25-only (score > 0) and one"
+          " dense-only (score 0), the dense-only one with the LOWER id (so an id-only tie-break would reverse them)",
+          len(tied) == 2 and {bool(x[2]) for x in tied} == {True, False}
+          and min(x[0] for x in tied) == next(x[0] for x in tied if not x[2]), tied)
     _, body, _ = record_answer(stack, provider, fxe, "DEAL_DOCUMENTS", Q_DEAL, "cited")
-    check_ranked("E DEAL_DOCUMENTS [similarity tie]", c, body, tw, pol)
+    ids, _ = check_ranked("E DEAL_DOCUMENTS [similarity tie, fused tie, boundary]", c, body, tw, pol)
+    check("E the boundary block is shown (a coverage of exactly 0.5 opens the gate)", edge and edge[0] in ids, (edge, ids))
+    # The embedding budget: maxEmbedPerQuestion 6 embeds the question and 5 blocks, chosen by BM25 score desc, then
+    # id ascending. Three blocks score above 0, so the last two slots go to zero-score blocks by id.
+    budget = working("ON", maxEmbedPerQuestion=6)
+    set_policy(stack, budget)
+    try:
+        twb = twin(c, Q_DEAL, budget)
+        sc = T.scored(Q_DEAL, c.docs, TOK["DEAL_DOCUMENTS"])
+        rev = sorted(sc, key=lambda h: (-h[1], -h[0]))[:budget["maxEmbedPerQuestion"] - 1]
+        dims, cw = LEX_DOC["dimensions"], LEX_DOC["conceptWeight"]
+        qv = T.embed(Q_DEAL, LEX, dims, cw, TOK["DEAL_DOCUMENTS"])
+        rev_dense = sorted(i for i, *_ in rev if T.similarity(qv, T.embed(c.text[i], LEX, dims, cw, TOK["DEAL_DOCUMENTS"]))
+                           >= budget["dense"]["minSimilarity"])
+        check("E budget non-vacuity: the budget skips blocks, and the dense candidates it yields differ from both the"
+              " unbudgeted run's and those a REVERSED id order would embed (so the embed order's id tie-break is visible)",
+              twb and twb["embedded"] == 5 and twb["skipped"] == len(c.docs) - 5 and twb["dense"] != tw["dense"]
+              and sorted(twb["dense"]) != rev_dense,
+              twb and (twb["embedded"], twb["skipped"], twb["dense"], tw["dense"], rev_dense))
+        _, body, _ = record_answer(stack, provider, fxe, "DEAL_DOCUMENTS", Q_DEAL, "cited")
+        check_ranked("E DEAL_DOCUMENTS [maxEmbedPerQuestion 6]", c, body, twb, budget)
+    finally:
+        set_policy(stack, pol)
 
 
 # e2e_rationale_precedent's rule (that suite runs at import, so its words are repeated here, verbatim).

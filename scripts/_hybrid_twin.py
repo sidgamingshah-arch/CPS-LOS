@@ -78,8 +78,8 @@ def rnd(v):
     return math.floor(v * 10000.0 + 0.5) / 10000.0
 
 
-def scored(question, docs, tok=terms):
-    """[(id, score, coverage, matched)] for every doc, in input order (ungated, unsorted, rounded)."""
+def _raw(question, docs, tok=terms):
+    """[(id, score, coverage, matched)] for every doc, in input order: ungated, unsorted and UNROUNDED."""
     q = query_terms(question, tok)
     if not q or not docs:
         return []
@@ -107,12 +107,19 @@ def scored(question, docs, tok=terms):
             idf = math.log(1 + (n - dft + 0.5) / (dft + 0.5))
             score += idf * (c * (K1 + 1)) / (c + K1 * (1 - B + B * ln[i] / avg))
         cov = len(matched) / len(q)
-        out.append((i, rnd(score), rnd(cov), matched))
+        out.append((i, score, cov, matched))
     return out
 
 
+def scored(question, docs, tok=terms):
+    """Every doc's BM25 hit (score and coverage rounded to 4 dp, as the service shows them), ungated, in input order."""
+    return [(i, rnd(s), rnd(c), m) for i, s, c, m in _raw(question, docs, tok)]
+
+
 def rank(question, docs, k, tok=terms):
-    hits = [h for h in scored(question, docs, tok) if h[1] > 0 and h[2] >= MIN_COVERAGE]
+    """The gated ranking. The gate is decided on the UNROUNDED score and coverage (PolicyRetrieval.bm25), the hits
+    carry the rounded values and are sorted on them."""
+    hits = [(i, rnd(s), rnd(c), m) for i, s, c, m in _raw(question, docs, tok) if s > 0 and c >= MIN_COVERAGE]
     hits.sort(key=lambda h: (-h[1], h[0]))
     return hits[:k]
 
