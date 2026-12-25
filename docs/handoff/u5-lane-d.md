@@ -22,7 +22,7 @@ unchanged: if no passage holds half the question's words, it abstains exactly as
 |---|---|---|
 | 1 Golden from `<cut>` | `scripts/fixtures/hybrid_retrieval_golden_none.json` (commit `91817d2`, before any product edit) | 15 results (5 scenarios × 3 features): response, persisted row, audit event and normalised prompt hashes; `capturedAt` = the cut SHA; capture refuses to overwrite without `--force` |
 | 2 Grammar | helix-common `retrieval/HybridRetrievalPolicy.java`; config `AiMeasurementMasterValidator` (one `else if` after the EVAL branch) | Closed payload at every level; `mode` SHADOW / ON; `embedder.kind` BUNDLED only (HTTP and `dense.timeBudgetSeconds` refused as not built); label regex; dimensions 8–4096; RRF `k` 1–1000; `weights.bm25` > 0 (dense never opens the gate), `weights.dense` ≥ 0; `minSimilarity` (0, 1]; depth 6–500; `maxEmbedPerQuestion` 1–20000; `features` ⊆ the three, no repeats; `note` ≤ 500; `requireGlobal` (for the integrator's §9 lines) |
-| 3 Seed, catalogue, posture | config `seed/HybridRetrievalSeeder.java` (`@Order(59)`); `Masters.tsx` entry after EVAL_ACCEPTANCE; round 2: `config/base-posture/in-force.d/u5-d.json` | `HYBRID_RETRIEVAL/DEFAULT`, global, `enabled:false`, `illustrative:true`, mode SHADOW; the seeder runs `problems` first and seeds only if absent; not declared in base posture (illustrative and off). Round 2: the seeded AI_GOVERNANCE record `retrieval-embedding` (enabled false) is declared in `u5-d.json` |
+| 3 Seed, catalogue, posture | config `seed/HybridRetrievalSeeder.java` (`@Order(59)`); `Masters.tsx` entry after EVAL_ACCEPTANCE | `HYBRID_RETRIEVAL/DEFAULT`, global, `enabled:false`, `illustrative:true`, mode SHADOW; the seeder runs `problems` first and seeds only if absent; not declared in base posture (illustrative and off). Round 2: the seeded AI_GOVERNANCE record `retrieval-embedding` (enabled false) is SHIPPED_OFF, so it is not declared either (see the round-2 note on `u5-d.json`) |
 | 4 Policy read | decision `retrieval/HybridRetrievalPolicyClient.java` (named client `decision.hybrid-retrieval.config`) | Read / NOT_STATED / NOT_GLOBAL / INVALID / UNREADABLE, each labelled `HYBRID_POLICY_*`; WARN on INVALID / UNREADABLE; fail-soft (BM25 only, answered 200) |
 | 5 Embedders | decision `retrieval/RetrievalEmbedder`, `ConceptHashEmbedder`, `RetrievalEmbedders`; resource `retrieval/concept-lexicon-v1.json` (64 concepts, sha256 `582eb61f…1032`) | `helix.retrieval.embedding.provider` = `none` (shipped) or `bundled`; `http` refuses to boot `RETRIEVAL_EMBEDDING_PROVIDER_NOT_BUILT`, anything else `RETRIEVAL_EMBEDDING_PROVIDER_UNKNOWN`; the lexicon is pinned by sha256 (`RETRIEVAL_EMBEDDER_RESOURCE_MISMATCH` / `_INVALID` / `_MISSING`); `helix-concept-hash/1`, 256 dimensions, deterministic, no weights trained |
 | 6 Engine | `PolicyRetrieval` (`rank` now loops over a private `bm25()`, the gate decided on the unrounded values as before; new public `scored`); decision `retrieval/HybridRetrieval.java` | `none` → `PolicyRetrieval.rank`, nothing read; then the `retrieval-embedding` capability (off or unreadable → exactly `PolicyRetrieval.rank`, no block, no policy read); else the gated BM25 list first (empty → GATE_CLOSED, nothing embedded), then the policy label / HYBRID_DISABLED / FEATURE_NOT_LISTED / EMBEDDER_NOT_GOVERNED, then embed (BM25 score desc, id asc, up to the budget), dense list (similarity desc, id asc, floor, depth), RRF (BM25 term first; fused desc, BM25 score desc, id asc; a fused 0 dropped; cut at the feature's K); SHADOW shows BM25's list and states what fusion would have shown; `retrievedBy` follows gate membership (round 2) |
@@ -229,7 +229,8 @@ Taken on this branch, each the more conservative choice:
     their records and resolved views are unchanged; false for this one). `MasterSeeder` seeds the AI_GOVERNANCE record
     with that default, and `AiGovernanceClient.resolveFrom` / `flag` and the config `AiGovernanceController`'s resolved
     fallback use it when no record governs the capability. Case C0 reads the seeded record (`enabled: false`) and the
-    resolved view (only this capability off). The record is declared in `config/base-posture/in-force.d/u5-d.json`.
+    resolved view (only this capability off). `e2e_base_posture` classes the record SHIPPED_OFF, so it is NOT declared in `in-force.d` (a declaration may name
+    only an in-force seed; `u5-d.json` was added, failed `--live` as stale, and was removed).
   - **Fail-closed.** `retrieval-embedding` is on the default `helix.ai-governance.fail-closed-capabilities`, so with
     AI_GOVERNANCE unreadable and no snapshot held it reads OFF, and an exception inside the read is OFF too. Case H's
     fail-closed step: decision's governance cache invalidated, AI_GOVERNANCE answering 503, every answer is BM25 with no
@@ -340,8 +341,9 @@ cache sentences follow with Tier 2):
 
 **`e2e_base_posture.py`** switch list: the shipped-OFF line `HYBRID_RETRIEVAL/DEFAULT enabled false`.
 
-The AI_GOVERNANCE record `retrieval-embedding` (enabled false) is already declared, in
-`config/base-posture/in-force.d/u5-d.json`.
+The AI_GOVERNANCE record `retrieval-embedding` (enabled false) is SHIPPED_OFF and needs no `in-force.d` entry. A
+shipped-OFF switch line for `e2e_base_posture.py` (beside the `HYBRID_RETRIEVAL` one): `AI_GOVERNANCE/retrieval-embedding
+enabled false`.
 
 **`docs/DEPLOYMENT-HA-DR.md`:** no row. There is no KeyedLock namespace this week, because `retrieval-embedding`
 ships with Tier 2 item 15.
@@ -350,3 +352,60 @@ ships with Tier 2 item 15.
 vector store in the platform" stays true.
 
 **1800 s timeout set:** not needed. The suite measured 103 s inside the regression (98–137 s across runs), under the 900 s default.
+
+## Round 2 — integration review
+
+The integrator reviewed `92ea275b` against the reference (product/base report 20261225T031019 at `3bced540`: 260
+suites, 20,973 passed, 0 failed). `origin/product/base` at `3c0195e4` was merged first (`b46a8c9`). Each finding below
+was fixed in its own commit, or is answered with the reason it was judged wrong.
+
+### The findings, their changes and proofs
+
+| Finding | Change (commit) | Proof |
+|---|---|---|
+| D23 / Q-d5: build the separate capability | `AiCapability.RETRIEVAL_EMBEDDING` (`retrieval-embedding`), `defaultEnabled()` false, used by `MasterSeeder`, `AiGovernanceClient.resolveFrom` / `flag` and `AiGovernanceController`'s fallback; on the default fail-closed list; the three lambdas read it; the engine checks it right after `none`, before any policy read (`202d980`) | C0 (seeded off, golden UN-stripped, zero policy reads); H both ways, rows untouched, the fail-closed outage; C now `HYBRID_DISABLED`. Mutations R1, R2 |
+| `u5-d.json` base-posture declaration | added in `202d980`, removed in a later commit: the record ships `enabled:false`, which `e2e_base_posture` classes SHIPPED_OFF, and a declaration naming no in-force seed fails `--live` as stale | `--live` 30 / 1 with it ("every declaration matches an in-force seed"), 31 / 0 without. This is the one point where the instruction was not followed literally; the format's rule (README: "A lane adds ONLY its own file, listing every seed it adds that is in force") decides it |
+| u5d-core-5: `retrievedBy` by gate membership | BOTH or BM25 for any gated passage, DENSE (and `denseOnly`) only for an ungated one (`d35dc13`) | E's depth case: candidateDepth 6, eight gated blocks, the BM25-rank-7 block the most similar, shown BOTH, `bm25Rank` null, coverage 0.5, not counted. Mutation R3 |
+| u5d-suite-3: the depth cut is visible | same commit | non-vacuity: 8 dense candidates over the floor unbounded, 6 at depth 6; the fused list differs with and without the cut. Mutation R4 (gated list read at topK) |
+| u5d-suite-2: top K and the BM25 id tie-break | a separate deal with nine gated blocks, two byte-identical; provider none (Stack A) and bundled with retrieval OFF (Stack B) (`82ab3ac`) | ids == `T.rank(...6)`, `len == 6`, `len(T.rank(…500)) = 9 > 6`, the tied pair adjacent in ascending id order. Mutations R5 (no k cut), R6 (reversed id tie-break) |
+| approval gate | case A plants a PENDING_APPROVAL row (`fusion.weights.bm25: 0`, maker `config.admin`) (`257e340`) | `config.checker`'s approval is 400 naming the field, the row stays PENDING_APPROVAL, the rows equal the snapshot once it is deleted. Mutation R7 (the approval gate skips HYBRID_RETRIEVAL; removing `aiMeasurement.validate` itself would also break submit, so the approval-only variant is the honest test) |
+| u5d-suite-4: the ledger | from before C to after L (`c35ca5f`) | decision's model-call rows (84) equal the drafting requests (84), every new row a drafting capability's; during every ask the provider saw only drafting capabilities. Uploads make origination's own extraction requests (`doc-extract`, `spreading-extract`), which land in origination's ledger, so the per-ask window is used. Mutation R8 (a row per embedding) |
+| u5d-suite-5: SHADOW never reaches the model | case D (`92bb89d`) | the drafted prompt's hash equals C's; `cite:<DENSE_TEXT>` abstains by the MODEL ("was not sent"), the text in no fenced passage. Mutation R9 (the fused list fed to the prompt) |
+| u5d-suite-6: boot refusals, the label, the committed AI-BOM | case N; `e2e_airgap_check` compares the AI-BOM label with the lexicon's and the seeded label, and the COMMITTED `sbom/helix-ai-bom.json` embedders with a fresh render; `sbom/` regenerated (`cf623fb`) | N: `http` and `bogus` each exit non-zero naming `RETRIEVAL_EMBEDDING_PROVIDER_NOT_BUILT` / `_UNKNOWN`; airgap 87 / 0. Mutation R10 (`http` resolves to `none`: the boot runs to the 240 s timeout) |
+| u5d-suite-8: the WARN lines | case K reads `decision.log` (`85657b7`) | a `HYBRID_POLICY_INVALID:` WARN naming `fusion.k`, one naming `fusion.weights.bm25`, a `HYBRID_POLICY_UNREADABLE:` WARN; the planted note text absent. Mutation R11 |
+| u5d-suite-9: the row check | `rec.get('row') is not None and hybrid_of(row) == h` (in `202d980`) | case C passes with the strict check |
+| u5d-suite-10 | §5 now says "one hunk after the no-learning check; no import hunk" | — |
+| u5d-docs-http-outside-governed-client | `docs/HYBRID-RETRIEVAL.md` §1 three keys, §3 the step and a pointer to §5, §5 a model embedder through `GovernedLlmClient` (`f53fffd`); §7 here agrees | — |
+| u5d-core-2 + d23-byte-identical | D23 rewritten to say exactly what holds (§6); item 9 corrected (the note renders for every non-null status) | — |
+| u5d-core-4 | §1 item 7 reworded: which capability it reads, and why it is fail-closed | — |
+| minSimilarity | §1 item 2 now `(0, 1]` | — |
+| golden rule | D24, the suite's docstring | `grep -n "lane f\|re-captur" docs/handoff/u5-lane-d.md` finds D24 |
+| Q-d1, Q-d2 | not built; each keeps one sentence in §8 on what would change | — |
+
+**Refuted, no action:** u5d-core-1, d23-capability-not-separate (superseded: the capability is now separate),
+suite-1, core-3, as the review itself concluded.
+
+### Mutations (round 2)
+
+Each changed one guarding line, rebuilt the module it touched, ran the whole suite, then restored the line and rebuilt
+that module again. A first pass rebuilt only the mutated module, so R6's decision change leaked into R7's run and R7's
+config change into R8–R11's (extra A / top-K failures); R7–R11 were re-run with the restore build, and those runs are
+the ones below.
+
+| Mutation | Line changed | Expected | Failed cases | Caught |
+|---|---|---|---|---|
+| R1 | the three lambdas read the drafted-answer capability again | C0, H | C, C0, H (17 checks) | yes |
+| R2 | `retrieval-embedding` dropped from the fail-closed default | H | H (the outage answers APPLIED) | yes |
+| R3 | `retrievedBy` from the BM25 candidate list again | E | E (the rank-7 block DENSE, denseOnly 1) | yes |
+| R4 | the gated list read at topK instead of `GATED_DEPTH` | E | E | yes |
+| R5 | `PolicyRetrieval.rank` returns every hit (no k cut) | top-K | top-K on both stacks (9 shown) | yes |
+| R6 | the BM25 id tie-break reversed | top-K | top-K (the tied pair 18 before 4) | yes |
+| R7 | the approval gate skips HYBRID_RETRIEVAL | A | A (approved 200, the row not PENDING) | yes |
+| R8 | a ledger row per embedding | ledger | ledger (`retrieval-embedding` rows) | yes |
+| R9 | SHADOW returns the fused list to the prompt | D | D (passages, prompt hash, the dense citation drafted) | yes |
+| R10 | `http` resolves to `none` | N | N (the boot does not exit) | yes |
+| R11 | the policy client's WARN lines removed | K | K (no INVALID / UNREADABLE lines) | yes |
+
+### Counts
+
+COUNTS_PENDING
