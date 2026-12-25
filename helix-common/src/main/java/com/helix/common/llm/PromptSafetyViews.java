@@ -420,7 +420,9 @@ final class PromptSafetyViews {
      * first character, else from the second, third or fourth), or null. Then, for each of the four alignments,
      * from the first later start (4, 8, … characters on) whose 16-character window decodes to UTF-8: a glue of
      * four or more characters in front of the payload. That is one full decode per alignment at most; the window
-     * checks are linear. (A crafted glue whose own window decodes first still hides what follows it.)
+     * checks are linear. (A crafted glue whose own window decodes first still hides what follows it.) Last, an
+     * unpadded run is retried without its last 1 to 3 characters (glue after the payload). A decoding whose tail is
+     * not UTF-8 keeps its longest valid prefix of at least 12 bytes ({@link #utf8Lead}).
      */
     private static String run(String run, int pad, boolean url) {
         String first = aligned(run, pad, url);
@@ -442,6 +444,14 @@ final class PromptSafetyViews {
                     return dec;
                 }
                 break; // once per alignment
+            }
+        }
+        // Glue AFTER the payload ("…YW4u" + "x"): the run is 1 mod 4 at the payload's own alignment, or decodes to a
+        // tail that is not text. Retry without its last 1 to 3 characters (unpadded runs only).
+        for (int d = 1; d <= 3 && pad == 0 && run.length() - d >= 16; d++) {
+            String dec = aligned(run.substring(0, run.length() - d), 0, url);
+            if (dec != null) {
+                return dec;
             }
         }
         return null;
@@ -517,7 +527,7 @@ final class PromptSafetyViews {
 
     private static String decode(Base64.Decoder decoder, String r) {
         try {
-            String dec = utf8(decoder.decode(r));
+            String dec = utf8Lead(decoder.decode(r));
             return dec != null && readable(dec) ? dec : null;
         } catch (IllegalArgumentException e) {
             return null;
@@ -542,7 +552,7 @@ final class PromptSafetyViews {
             } catch (IllegalArgumentException e) {
                 continue;
             }
-            String dec = utf8(bytes);
+            String dec = utf8Lead(bytes);
             if (dec != null && readable(dec)) {
                 return dec;
             }
@@ -670,6 +680,24 @@ final class PromptSafetyViews {
         } catch (CharacterCodingException e) {
             return null;
         }
+    }
+
+    /**
+     * The bytes as UTF-8, or, when they are not, their longest valid prefix if it is at least 12 bytes (a payload
+     * followed by glued characters that decode to junk); else null. One pass: the decoder stops at the first error.
+     */
+    private static String utf8Lead(byte[] bytes) {
+        CharsetDecoder d = StandardCharsets.UTF_8.newDecoder()
+                .onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT);
+        ByteBuffer in = ByteBuffer.wrap(bytes);
+        java.nio.CharBuffer out = java.nio.CharBuffer.allocate(bytes.length);
+        java.nio.charset.CoderResult r = d.decode(in, out, true);
+        if (!r.isError()) {
+            d.flush(out);
+            return out.flip().toString();
+        }
+        return in.position() >= 12 ? out.flip().toString() : null;
     }
 
     /** At least 90% letters, marks, numbers, punctuation or spaces, and at least one space. */
