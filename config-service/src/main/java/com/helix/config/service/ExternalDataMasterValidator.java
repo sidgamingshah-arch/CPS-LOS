@@ -129,7 +129,7 @@ public class ExternalDataMasterValidator {
                 throw bad(PROVIDER, key, "payload.wireMapping, when stated, must be the code of a wire mapping (leave it out for "
                         + "the canonical contract); " + offered);
             }
-            String why = com.helix.common.ingest.wire.ExternalDataWires.problem(w, domain);
+            String why = com.helix.common.ingest.wire.ExternalDataWires.problem(w, governedSpec(domain));
             if (why != null) throw bad(PROVIDER, key, "payload.wireMapping: " + why + "; " + offered);
         }
         String baseUrl = blank(p.get("baseUrl")) ? null : String.valueOf(p.get("baseUrl")).trim();
@@ -263,6 +263,15 @@ public class ExternalDataMasterValidator {
                 throw bad(BUREAU_INPUT, key, "payload.fact '" + fact + "' is " + f.type() + ": a scorecard factor reads a NUMBER");
             }
         }
+    }
+
+    /**
+     * U4 lane e: the ACTIVE EXTERNAL_DATA_DOMAIN record of a code, parsed (the record {@link #governedDomains()} already
+     * found valid), so a wire mapping is checked against what the domain's record states now.
+     */
+    private ExternalDataDomains.Spec governedSpec(String domain) {
+        MasterRecord rec = masters.active(DOMAIN, domain);
+        return ExternalDataDomains.parse(domain, rec.getPayload(), rec.getVersion(), null, null);
     }
 
     /** The ACTIVE EXTERNAL_DATA_DOMAIN record keys, in key order (a domain the hub serves). */

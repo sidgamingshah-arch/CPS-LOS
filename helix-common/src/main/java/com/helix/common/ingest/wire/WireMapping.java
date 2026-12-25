@@ -45,4 +45,24 @@ public interface WireMapping {
      * {@link com.helix.common.ingest.ExternalData.InvalidResponse}.
      */
     Map<String, Object> toCanonical(Map<String, Object> wire, WireAnswerContext c);
+
+    /**
+     * U4 lane e: the landing connector this mapping's canonical answer is read by. For a built-in (D3) domain it is the
+     * domain's own connector, of the same name. A mapping on a CONFIGURED domain (an {@code EXTERNAL_DATA_DOMAIN} record
+     * landing through {@code SCREENING} or {@code FACTS}) MUST override it with that kind; the catalogue refuses to load
+     * otherwise, and the domain's ACTIVE record must say the same ({@link ExternalDataWires#problem(String,
+     * com.helix.common.ingest.ExternalDataDomains.Spec)}).
+     */
+    default String connector() {
+        return domain();
+    }
+
+    /**
+     * U4 lane e: the canonical {@code data} paths a {@code FACTS} mapping states (dotted, as a FACTS domain's facts name
+     * them). Every REQUIRED governed fact of the domain must be among them; an optional one left out is absent, never 0.
+     * Empty for every other kind.
+     */
+    default List<String> emits() {
+        return List.of();
+    }
 }

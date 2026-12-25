@@ -432,7 +432,7 @@ public class ExternalDataHub {
             // ---- U3 lane e: a provider that names a wire mapping — re-checked on every read, so a release that drops
             // a mapping refuses here — and the mapping's own identifiers (keys named, never values); nothing is sent
             if (p.wireMapping() != null) {
-                String wireProblem = com.helix.common.ingest.wire.ExternalDataWires.problem(p.wireMapping(), domain.code());
+                String wireProblem = com.helix.common.ingest.wire.ExternalDataWires.problem(p.wireMapping(), domain);
                 if (wireProblem != null) {
                     refuse(a, "NOT_APPROVED", "provider " + code + "'s " + wireProblem + "; nothing was sent");
                     lastRefusalCode = "EXTERNAL_DATA_WIRE_MAPPING_UNKNOWN";

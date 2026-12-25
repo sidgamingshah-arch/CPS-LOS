@@ -69,6 +69,7 @@ public class ExternalDataViews {
             if (!p.connected()) blockers.add("not connected (no endpoint)");
             if (p.licenceExpired(today)) blockers.add("licence expired on " + p.licenceValidUntil());
             if (p.wireMapping() != null && com.helix.common.ingest.wire.ExternalDataWires.problem(p.wireMapping(), p.domain()) != null) blockers.add("wire mapping " + p.wireMapping() + " is not one this release ships");
+            else if (p.wireMapping() != null && spec != null && com.helix.common.ingest.wire.ExternalDataWires.problem(p.wireMapping(), spec) != null) blockers.add(com.helix.common.ingest.wire.ExternalDataWires.problem(p.wireMapping(), spec));
             Map<String, Object> eg = new LinkedHashMap<>();
             if (p.connected()) {
                 String urlHost = ExternalDataHub.hostOf(p.endpoint(spec));

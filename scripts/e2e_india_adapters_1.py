@@ -226,8 +226,10 @@ def run(stack, stub, cps):
     print("\n-- 1. the catalogue --")
     s, cat = H.call(cp_url, "GET", f"{XD}/wire-mappings")
     by = {m.get("code"): m for m in cat or []}
-    check("GET /wire-mappings lists exactly the four synthetic mappings, in catalogue order",
-          s == 200 and [m.get("code") for m in cat] == [CODES["MCA"], CODES["CIBIL"], CODES["CRILC"], CODES["GSTN"]],
+    # U4 lane e: later mappings follow these four in the catalogue, so the four are checked as the catalogue's first
+    # entries, in order, with their U3 fields unchanged (below), not as the whole list
+    check("GET /wire-mappings lists the four U3 synthetic mappings first, in catalogue order",
+          s == 200 and [m.get("code") for m in cat][:4] == [CODES["MCA"], CODES["CIBIL"], CODES["CRILC"], CODES["GSTN"]],
           f"{s} {msg(cat)[:300]}")
     for d, code in CODES.items():
         m = by.get(code) or {}
