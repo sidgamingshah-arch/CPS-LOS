@@ -501,6 +501,31 @@ public class UpstreamClient {
         }
     }
 
+    /** U4c: one guarantee cover of record (a CONFIRMED cover on a facility still on the deal, amount and currency as is). */
+    @com.fasterxml.jackson.annotation.JsonIgnoreProperties(ignoreUnknown = true)
+    public record GuaranteeCoverDto(Long id, Long facilityId, String facilityRef, String schemeCode, Integer schemeVersion,
+                                    java.math.BigDecimal amount, String currency) {
+    }
+
+    @com.fasterxml.jackson.annotation.JsonIgnoreProperties(ignoreUnknown = true)
+    public record GuaranteeCoversDto(String applicationReference, List<GuaranteeCoverDto> coversOfRecord) {
+    }
+
+    /**
+     * U4c: the deal's guarantee covers of record, read STRICTLY (an outage is 502, never "no cover"), only when a
+     * PERCENT_OF_COVER charge schedule is in force.
+     */
+    public List<GuaranteeCoverDto> guaranteeCovers(String reference) {
+        try {
+            GuaranteeCoversDto out = origination.get().uri("/api/applications/{ref}/guarantee-covers", reference)
+                    .retrieve().body(GuaranteeCoversDto.class);
+            if (out == null) throw new IllegalStateException("an empty answer");
+            return out.coversOfRecord() == null ? List.of() : out.coversOfRecord();
+        } catch (Exception e) {
+            throw readFailure("origination-service", "guarantee covers for " + reference, e);
+        }
+    }
+
     public RiskSummaryDto riskSummaryOrNull(String reference) {
         try {
             return risk.get().uri("/api/risk/{ref}", reference).retrieve().body(RiskSummaryDto.class);

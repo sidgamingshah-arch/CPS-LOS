@@ -63,6 +63,8 @@ public final class ChargeEngine {
         BigDecimal computed = switch (basis) {
             case "FLAT" -> ChargeSchedulePolicy.money(schedule.get("amount"));
             case "PERCENT_OF_LIMIT" -> amount.multiply(ChargeSchedulePolicy.money(schedule.get("rate")));
+            // U4c: the amount the caller passes is the facility's guarantee cover of record under the schedule's scheme
+            case "PERCENT_OF_COVER" -> amount.multiply(ChargeSchedulePolicy.money(schedule.get("rate")));
             default -> slab((List<Map<String, Object>>) schedule.get("slabs"),
                     String.valueOf(schedule.get("slabMode")), amount);
         };

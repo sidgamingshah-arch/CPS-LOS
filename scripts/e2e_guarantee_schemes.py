@@ -19,6 +19,9 @@ counts every `/guarantee-covers` request and, on a switch, answers 503 for that 
  11. strictness: the covers read failing makes `POST /rate` 502 and adds no rating row;
  12. figures of record across every cover act (rating rows, capital, pricing, collaterals, facilities, spread, locks,
      exposure norms, status) byte-identical;
+ 13. the fee through the charges schedule (PERCENT_OF_COVER): the validator, a line = rate x cover amount only for a
+     facility covered under the schedule's scheme, a waiver STALE once the cover is superseded, and no cover read by
+     decision-service while no such schedule is in force;
  and last, with config-service stopped, a proposal is 502 and writes nothing.
 
 Run:  python3 scripts/e2e_guarantee_schemes.py        (needs the jars: mvn -DskipTests clean package)
@@ -251,7 +254,8 @@ def record_of(ref):
 
 def run():
     proxy = Proxy()
-    stack = F.boot("guarantee-schemes", per_service_env={"risk": {"ORIGINATION_SERVICE_URL": proxy.url}})
+    stack = F.boot("guarantee-schemes", per_service_env={"risk": {"ORIGINATION_SERVICE_URL": proxy.url},
+                                                           "decision": {"ORIGINATION_SERVICE_URL": proxy.url}})
     proxy.stack = stack
     F.bind(stack, check)
     try:
@@ -667,6 +671,78 @@ def run():
         for label, s in steps:
             check(f"§12 after {label}: rating rows, capital, pricing, collaterals, facilities, spread, locks, "
                   f"exposure norms and status byte-identical", s == snap, "")
+
+        # ------------------------------------------------------------ §13 the fee through the charges schedule
+        print("\n-- §13 the guarantee fee: PERCENT_OF_COVER --")
+        fee_deal = unsecured_app("GuarFee")
+        fsrc2 = source(fee_deal)
+        fprim = primary(fee_deal)
+        fcov = cover_of(fee_deal, fprim, "S60", fsrc2)
+        uncovered = add_facility(fee_deal, 200_000)
+        other_cov = add_facility(fee_deal, 300_000)
+        cover_of(fee_deal, other_cov, "S50", fsrc2)
+        reads = proxy.reads()
+        st, ch0 = g("GET", f"/decision/api/charges/{fee_deal}", actor="credit.ops")
+        check("§13 with no PERCENT_OF_COVER schedule in force, the charges read makes ZERO cover reads",
+              st == 200 and proxy.reads() == reads, f"{st} {msg(ch0)[:200]} reads {reads} -> {proxy.reads()}")
+
+        def fee(**over):
+            p = {"label": "Guarantee fee (e2e)", "basis": "PERCENT_OF_COVER", "frequency": "ONE_TIME", "rate": 0.01,
+                 "guaranteeScheme": "S60", "taxCode": "EXEMPT", "waivable": True, "illustrative": True,
+                 "active": True}
+            p.update(over)
+            return {k: v for k, v in p.items() if v is not None}
+
+        for label, payload, needle in (
+                ("PERCENT_OF_COVER without guaranteeScheme", fee(guaranteeScheme=None), "guaranteeScheme is required"),
+                ("guaranteeScheme on PERCENT_OF_LIMIT", fee(basis="PERCENT_OF_LIMIT"),
+                 "guaranteeScheme belongs to basis PERCENT_OF_COVER"),
+                ("a malformed guaranteeScheme", fee(guaranteeScheme="s6"), "guaranteeScheme must be"),
+                ("PERCENT_OF_COVER without rate", fee(rate=None), "rate is required for basis PERCENT_OF_COVER")):
+            st, b = master_in("CHARGE_SCHEDULE", "GUARANTEE_FEE_PROBE", payload, approve=False)
+            check(f"§13 a CHARGE_SCHEDULE with {label} is 400", st == 400 and needle in msg(b), f"{st} {msg(b)[:260]}")
+        st, b = master_in("CHARGE_SCHEDULE", "GUARANTEE_FEE_PROBE",
+                          {"label": "Flat probe", "basis": "FLAT", "frequency": "ONE_TIME", "currency": "BHD",
+                           "amount": 100, "rate": 0.01, "taxCode": "EXEMPT", "active": True}, approve=False)
+        check("§13 a FLAT schedule stating rate is refused one line per owning basis (PERCENT_OF_COVER and "
+              "PERCENT_OF_LIMIT)", st == 400 and "belongs to basis PERCENT_OF_LIMIT" in msg(b)
+              and "belongs to basis PERCENT_OF_COVER" in msg(b), f"{st} {msg(b)[:300]}")
+        for label, payload in (("PERCENT_OF_LIMIT", {"label": "Limit probe", "basis": "PERCENT_OF_LIMIT",
+                                                      "frequency": "ONE_TIME", "rate": 0.01, "taxCode": "EXEMPT",
+                                                      "active": False}),
+                               ("PERCENT_OF_COVER", fee(active=False))):
+            st, b = master_in("CHARGE_SCHEDULE", "RATE_PROBE_" + label[-5:], payload, approve=False)
+            check(f"§13 rate is accepted on {label}", st == 200, f"{st} {msg(b)[:240]}")
+        must(*master_in("CHARGE_SCHEDULE", "GUARANTEE_FEE", fee()), "the guarantee fee schedule")
+        reads = proxy.reads()
+        st, ch = g("GET", f"/decision/api/charges/{fee_deal}", actor="credit.ops")
+        lines = [l for l in (ch or {}).get("lines") or [] if l.get("chargeCode") == "GUARANTEE_FEE"]
+        want = (Decimal("0.01") * d(fcov["amount"])).quantize(Decimal("0.001"), rounding=ROUND_HALF_UP)
+        ln = lines[0] if lines else {}
+        check("§13 the charges read makes exactly one cover read", st == 200 and proxy.reads() == reads + 1,
+              f"{st} {reads} -> {proxy.reads()}")
+        check(f"§13 the covered facility's line = 0.01 x {fcov['amount']} = {want} BHD, on the cover amount",
+              len(lines) == 1 and d(ln.get("gross")) == want and ln.get("amountBasis") == "GUARANTEE_COVER_AMOUNT"
+              and ln.get("currency") == "BHD", json.dumps(lines)[:500])
+        check("§13 an uncovered facility, and a facility covered under another scheme, give no guarantee-fee line",
+              not any(l.get("facilityId") in (uncovered, other_cov) for l in lines), json.dumps(lines)[:300])
+        st, w = g("POST", f"/decision/api/charges/{fee_deal}/waivers",
+                  {"facilityRef": ln.get("facilityRef"), "chargeCode": "GUARANTEE_FEE", "amount": 1000,
+                   "reason": "Concession on the guarantee fee"}, actor="rm.user")
+        must(st, w, "propose the waiver")
+        must(*g("POST", f"/decision/api/charges/waivers/{w['id']}/approve", {"reason": "Agreed"},
+                actor="credit.officer"), "approve the waiver")
+        st, ch1 = g("GET", f"/decision/api/charges/{fee_deal}", actor="credit.ops")
+        l1 = next((l for l in (ch1 or {}).get("lines") or [] if l.get("chargeCode") == "GUARANTEE_FEE"), {})
+        check("§13 the approved waiver APPLIES to the line", (l1.get("waiver") or {}).get("state") == "APPLIED",
+              json.dumps(l1)[:300])
+        cover_of(fee_deal, fprim, "S60", fsrc2)   # a newer cover supersedes the one the waiver was approved on
+        st, ch2 = g("GET", f"/decision/api/charges/{fee_deal}", actor="credit.ops")
+        l2 = next((l for l in (ch2 or {}).get("lines") or [] if l.get("chargeCode") == "GUARANTEE_FEE"), {})
+        check("§13 once the cover is superseded, the waiver reads STALE and is not applied",
+              (l2.get("waiver") or {}).get("state") == "STALE" and d(l2.get("net")) == d(l2.get("gross")),
+              json.dumps(l2)[:300])
+        must(*master_in("CHARGE_SCHEDULE", "GUARANTEE_FEE", fee(active=False)), "retire the guarantee fee")
 
         # ------------------------------------------------------------ last: config-service stopped
         print("\n-- last: config-service stopped --")
