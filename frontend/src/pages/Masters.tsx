@@ -170,6 +170,8 @@ const TYPES: MasterType[] = [
     note: "A provider is called only when its record is approved and its host is on the data egress allow-list." },
   { key: "EXTERNAL_DATA_ROUTING", label: "External data routing", family: "Initiation, KYC & Screening",
     note: "The order in which providers are tried for each domain." },
+  { key: "AA_CONSENT_POLICY", label: "Account Aggregator consent policy", family: "Initiation, KYC & Screening",
+    note: "The purposes, FI types, fetch frequency and validity an Account Aggregator consent may state; off as shipped." },
   { key: "OPPORTUNITY_SCORING", label: "Opportunity scoring", family: "Pricing & Funding",
     note: "Weights behind the relationship manager's next-best-action list." },
   { key: "LOGIN_POLICY", label: "Sign-in policy", family: "Workflow & RBAC",

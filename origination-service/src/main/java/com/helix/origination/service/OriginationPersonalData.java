@@ -46,6 +46,23 @@ public class OriginationPersonalData implements PersonalDataCatalog {
                 "(SELECT a.status FROM loan_applications a WHERE a.reference = document_translations.application_ref) IN ('DECLINED', 'WITHDRAWN')",
                 "(SELECT a.counterparty_ref FROM loan_applications a WHERE a.reference = document_translations.application_ref)",
                 trMatch, true, "Advisory machine translations (E3); derived from the documents, never of record");
-        return List.of(docs, tr);
+        // Week U3 (lane d): Account Aggregator statements landed beside the spread. The summary repeats the account
+        // identifier (fipName / accountRef), so it is cleared with the data; only a DECLINED / WITHDRAWN application's
+        // statements are ever eligible, and a record with no application never is.
+        Map<String, String> aaAnon = new LinkedHashMap<>();
+        aaAnon.put("data", "{\"anonymised\":true}");
+        aaAnon.put("summary", "{\"anonymised\":true}");
+        Map<String, String> aaMatch = new LinkedHashMap<>();
+        aaMatch.put("COUNTERPARTY_REF", "counterparty_ref = ?");
+        aaMatch.put("APPLICATION_REF", "application_ref = ?");
+        Category aa = new Category(DataProtectionSeeds.AA_STATEMENTS, "Account Aggregator statements",
+                "external_data_records", "id", "domain = 'AA'",
+                List.of("counterparty_ref", "application_ref", "provider_code", "provider_reference", "as_of", "fetched_at",
+                        "aa_consent_ref", "summary", "data"), aaAnon, "fetched_at",
+                "(SELECT a.status FROM loan_applications a WHERE a.reference = external_data_records.application_ref) IN ('DECLINED', 'WITHDRAWN')",
+                "counterparty_ref", aaMatch, false,
+                "Statements of the borrower's accounts at other banks, delivered by an Account Aggregator under the "
+                        + "customer's consent (the AA consent named); the record's reference, provider and dates stay");
+        return List.of(docs, tr, aa);
     }
 }
