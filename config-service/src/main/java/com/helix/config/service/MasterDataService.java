@@ -110,6 +110,16 @@ public class MasterDataService {
         com.helix.common.lang.OcrLanguages.requireGlobal(masterType, recordKey, jurisdiction);
         // U2f: COMMITTEE_MEETING_POLICY is one global record (400 for a jurisdiction; decision reads only the global).
         com.helix.common.committee.CommitteeMeetingPolicy.requireGlobal(masterType, recordKey, jurisdiction);
+        // U3d: AA_CONSENT_POLICY is one global record (400 for a jurisdiction; the reader refuses a scoped one as NOT_GLOBAL).
+        com.helix.common.ingest.AaConsentPolicy.requireGlobal(masterType, recordKey, jurisdiction);
+        // U4a: a FILING_ENDPOINT / CHARGE_FILING_RULE is one global record naming its jurisdictions (400 for a jurisdiction).
+        com.helix.common.filing.FilingEndpointPolicy.requireGlobal(masterType, recordKey, jurisdiction);
+        com.helix.common.filing.ChargeFilingRulePolicy.requireGlobal(masterType, recordKey, jurisdiction);
+        // U4b: an ESIGN_PROVIDER and the ESIGN_POLICY are the same in every jurisdiction (400 for a jurisdiction).
+        com.helix.common.dms.esign.EsignProviderPolicy.requireGlobal(masterType, recordKey, jurisdiction);
+        com.helix.common.dms.esign.EsignPolicy.requireGlobal(masterType, recordKey, jurisdiction);
+        // U5d: HYBRID_RETRIEVAL is one global record (400 for a jurisdiction; the reader would label it NOT_GLOBAL).
+        com.helix.common.retrieval.HybridRetrievalPolicy.requireGlobal(masterType, recordKey, jurisdiction);
         // Normalise blank → null so a record's stored jurisdiction matches the scope it
         // was versioned under (the IsNull helpers treat blank as the default line).
         String jur = normaliseJurisdiction(jurisdiction);
@@ -181,6 +191,12 @@ public class MasterDataService {
         com.helix.common.llm.NarrativeMetricTerms.requireGlobal(m.getMasterType(), m.getRecordKey(), m.getJurisdiction());
         com.helix.common.lang.OcrLanguages.requireGlobal(m.getMasterType(), m.getRecordKey(), m.getJurisdiction());
         com.helix.common.committee.CommitteeMeetingPolicy.requireGlobal(m.getMasterType(), m.getRecordKey(), m.getJurisdiction());
+        com.helix.common.ingest.AaConsentPolicy.requireGlobal(m.getMasterType(), m.getRecordKey(), m.getJurisdiction());
+        com.helix.common.filing.FilingEndpointPolicy.requireGlobal(m.getMasterType(), m.getRecordKey(), m.getJurisdiction());
+        com.helix.common.filing.ChargeFilingRulePolicy.requireGlobal(m.getMasterType(), m.getRecordKey(), m.getJurisdiction());
+        com.helix.common.dms.esign.EsignProviderPolicy.requireGlobal(m.getMasterType(), m.getRecordKey(), m.getJurisdiction());
+        com.helix.common.dms.esign.EsignPolicy.requireGlobal(m.getMasterType(), m.getRecordKey(), m.getJurisdiction());
+        com.helix.common.retrieval.HybridRetrievalPolicy.requireGlobal(m.getMasterType(), m.getRecordKey(), m.getJurisdiction());
         // U1f (G1): the org rules (one ACTIVE root, a parent exactly one level up, no retiring a unit with ACTIVE children
         // or one an ACTIVE ACTOR_ROLE names) are check-then-act across records, like LANGUAGE's above: the controller's gate
         // read them before this lock, so two approvals at once (retire a zone, approve a region under it) could both pass.

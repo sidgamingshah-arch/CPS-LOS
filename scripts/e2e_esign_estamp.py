@@ -6,8 +6,9 @@ U4 lane b — the e-sign adapter (decision `esign/`, docs/INTEGRATIONS.md §2i),
 What this suite proves (sections as docs/handoff/u4-brief-b.md item 11 numbers them):
   0. Shipped posture: ESIGN_POLICY/DEFAULT illustrative and disabled, no provider; readiness says legal review is
      required; a request is 409 ESIGN_DISABLED with nothing sent or written; the sweep does nothing.
-  1. Validators at submit AND approve (a planted payload): every bad provider / policy shape is 400; the
-     jurisdiction lines (JURONLY / JURBOTH) are planted on throwaway keys only.
+  1. Validators at submit AND approve (a planted payload): every bad provider / policy shape is 400; a jurisdiction
+     on either type is 400 at submit, in a bulk and at approval (one global record); the jurisdiction lines
+     (JURONLY / JURBOTH) are planted underneath the API on throwaway keys only, for [2].
   2. Two keys: unapproved, off the ESIGN channel (LOCALNAME / OFFSITE), an expired licence, ESTAMP only, not global,
      ambiguous, and a host approved only on the BROKER channel — each 409 before a byte leaves, audited.
   3. Person rules: X-Actor, a SERVICE principal, the action, a document no longer CONFIRMED, the template, no
@@ -372,15 +373,50 @@ def run():
         st, b = plant_and_approve("ESIGN_POLICY", "DEFAULT", policy(enabled=False), policy(**change))
         check(f"[1] ...and 400 again at approve when planted, naming it", st == 400 and names in msg(b),
               f"{st} {msg(b)[:200]}")
-    jur = {}
-    for key, glob in (("JURONLY", False), ("JURBOTH", True)):
-        if glob:
-            must(*master("ESIGN_PROVIDER", key, base_p), f"{key} global line")
-        st, b = master_j("ESIGN_PROVIDER", key, base_p, "IN-RBI")
-        jur[key] = st
-        check(f"[1] {key}: a jurisdiction line is stored (no requireGlobal yet) or refused 400 by requireGlobal "
-              f"(it landed); saw {st}", st == 200 or (st == 400 and "jurisdiction" in msg(b).lower()),
+    # both types are one global record (MasterDataService requireGlobal): a jurisdiction is 400 at submit, in a bulk
+    # and at approval, and nothing scoped is stored
+    def plant(sql, args):
+        with sqlite3.connect(os.path.join(STACK.data_dir, "config.db"), timeout=30) as db:
+            return db.execute(sql, args).rowcount
+
+    def scoped_rows():
+        with sqlite3.connect(os.path.join(STACK.data_dir, "config.db"), timeout=30) as db:
+            return db.execute("SELECT count(*) FROM master_records WHERE master_type IN ('ESIGN_PROVIDER', "
+                              "'ESIGN_POLICY') AND jurisdiction IS NOT NULL AND jurisdiction <> ''").fetchone()[0]
+
+    for mtype, key, pl in (("ESIGN_PROVIDER", "JURPROV", base_p), ("ESIGN_POLICY", "DEFAULT", policy(enabled=False))):
+        st, b = master_j(mtype, key, pl, "IN-RBI")
+        check(f"[1] {mtype} with jurisdiction IN-RBI is 400 at submit, naming it (one global record)",
+              st == 400 and "IN-RBI" in msg(b) and "jurisdiction" in msg(b).lower(), f"{st} {msg(b)[:200]}")
+        st, b = g("POST", f"/config/api/masters/{mtype}/bulk",
+                  [{"recordKey": key, "jurisdiction": "IN-RBI", "payload": pl}], actor="config.admin")
+        check(f"[1] ...{mtype} as a bulk row with a jurisdiction is 400", st == 400 and "IN-RBI" in msg(b),
               f"{st} {msg(b)[:200]}")
+        st, rec = master(mtype, key, pl, approve=False)
+        n = plant("UPDATE master_records SET jurisdiction = 'IN-RBI' WHERE id = ? AND status = 'PENDING_APPROVAL'",
+                  ((rec or {}).get("id"),))
+        st2, b2 = g("POST", f"/config/api/masters/records/{(rec or {}).get('id')}/approve", actor="config.checker")
+        left = [r for r in records(mtype) if r.get("id") == (rec or {}).get("id")]
+        with sqlite3.connect(os.path.join(STACK.data_dir, "config.db"), timeout=30) as db:
+            status = db.execute("SELECT status FROM master_records WHERE id = ?", ((rec or {}).get("id"),)).fetchone()
+        check(f"[1] ...and a PENDING {mtype} given a jurisdiction underneath the API is 400 at approval, still PENDING",
+              st == 200 and n == 1 and st2 == 400 and "IN-RBI" in msg(b2) and not left
+              and status and status[0] == "PENDING_APPROVAL", f"{st} {n} {st2} {msg(b2)[:200]} {status}")
+        plant("UPDATE master_records SET jurisdiction = NULL WHERE id = ?", ((rec or {}).get("id"),))
+        g("POST", f"/config/api/masters/records/{(rec or {}).get('id')}/reject", {"reason": "e2e: scoped probe"},
+          actor="config.checker")
+    check("[1] no ESIGN_PROVIDER / ESIGN_POLICY row carries a jurisdiction", scoped_rows() == 0, str(scoped_rows()))
+    # the registry's own refusal of a scoped line ([2]) stays proven: the lines a deployment could have stored before the
+    # guard are planted underneath the API, on throwaway keys only
+    must(*master("ESIGN_PROVIDER", "JURONLY", base_p), "JURONLY line")
+    n1 = plant("UPDATE master_records SET jurisdiction = 'IN-RBI' WHERE master_type = 'ESIGN_PROVIDER' "
+               "AND record_key = 'JURONLY' AND status = 'ACTIVE'", ())
+    must(*master("ESIGN_PROVIDER", "JURBOTH", base_p), "JURBOTH line v1")
+    must(*master("ESIGN_PROVIDER", "JURBOTH", base_p), "JURBOTH global line v2")
+    n2 = plant("UPDATE master_records SET status = 'ACTIVE', jurisdiction = 'IN-RBI' WHERE master_type = "
+               "'ESIGN_PROVIDER' AND record_key = 'JURBOTH' AND version = 1 AND status = 'INACTIVE'", ())
+    check("[1] planted: JURONLY's one ACTIVE line is scoped; JURBOTH holds a global and a scoped ACTIVE line",
+          n1 == 1 and n2 == 1, f"{n1} {n2}")
     check("[1] the stub saw nothing", stub_calls() == 0, str(stub_calls()))
 
     # ---------------------------------------------------------------- 2
@@ -395,10 +431,8 @@ def run():
     cases = [("UNAPPR", "ESIGN_PROVIDER_NOT_APPROVED"), ("LOCALNAME", "ESIGN_PROVIDER_EGRESS_REFUSED"),
              ("OFFSITE", "ESIGN_PROVIDER_EGRESS_REFUSED"), ("EXPIRED", "ESIGN_PROVIDER_LICENCE_EXPIRED"),
              ("STAMPONLY", "ESIGN_PROVIDER_NOT_CAPABLE")]
-    if jur.get("JURONLY") == 200:
-        cases.append(("JURONLY", "ESIGN_RECORD_NOT_GLOBAL"))
-    if jur.get("JURBOTH") == 200:
-        cases.append(("JURBOTH", "RECORD_AMBIGUOUS"))
+    cases.append(("JURONLY", "ESIGN_RECORD_NOT_GLOBAL"))
+    cases.append(("JURBOTH", "RECORD_AMBIGUOUS"))
     for code, want in cases:
         before = len(audit_by_type("ESIGN_REFUSED")) + len(audit_by_type("ESIGN_EGRESS_REFUSED"))
         st, b = request(d0["exec"], d0["execDoc"], code=code)

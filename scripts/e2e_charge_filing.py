@@ -16,7 +16,8 @@ second loopback address is not. `scripts/charge_filing_stub.py` answers per key 
 request. Backoff is driven with a 5 s base and run-now (the timer is set to an hour), never by waiting.
 
 Sections:
-  1. the records' schemas (400 at submit, in bulk, at approval of a payload broken after submit; maker = checker)
+  1. the records' schemas (400 at submit, in bulk, at approval of a payload broken after submit; maker = checker;
+     a jurisdiction 400 at submit, in bulk and at approval: one global record per code)
   2. prepare refusals, each writing nothing (actor, kind, role, body, collateral, decision, CAD case, a withdrawn
      application, the instrument, origination / counterparty down)
   3. prepare: the payload quoted field by field, its pin, the governed 17-day deadline and its work item, one live
@@ -449,6 +450,30 @@ def run(stack, stub, outside):
     st, r = H.approve_master(stack, same["id"], actor=MAKER)
     check("1e maker = checker is refused 403", st == 403, f"{st} {msg(r)[:200]}")
     H.call(cfg, "POST", f"/api/masters/records/{same['id']}/reject", {"reason": "e2e"}, actor=CHECKER)
+    # one global record per code: a jurisdiction is 400 at submit, in bulk and at approval (requireGlobal)
+    jur_bad = []
+    for mtype, pl in (("FILING_ENDPOINT", good_ep), ("CHARGE_FILING_RULE", good_rule)):
+        st, r = submit(mtype, "JUR_SCOPED", pl, jurisdiction=JUR)
+        if st != 400 or JUR not in msg(r) or "global" not in msg(r):
+            jur_bad.append(f"{mtype} submit: {st} {msg(r)[:120]}")
+        st, r = H.call(cfg, "POST", f"/api/masters/{mtype}/bulk",
+                       [{"recordKey": "JUR_SCOPED", "jurisdiction": JUR, "payload": pl}], actor=MAKER)
+        if st != 400 or JUR not in msg(r):
+            jur_bad.append(f"{mtype} bulk: {st} {msg(r)[:120]}")
+        planted = must(*submit(mtype, "JUR_PLANTED", pl), f"submit {mtype}/JUR_PLANTED")
+        sql(cdb, "update master_records set jurisdiction = ? where id = ?", (JUR, planted["id"]))
+        st, r = H.approve_master(stack, planted["id"], actor=CHECKER)
+        if st != 400 or JUR not in msg(r) or record_status(planted["id"]) != "PENDING_APPROVAL":
+            jur_bad.append(f"{mtype} approve (jurisdiction planted): {st} {msg(r)[:120]} "
+                           f"{record_status(planted['id'])}")
+        sql(cdb, "update master_records set jurisdiction = NULL where id = ?", (planted["id"],))
+        H.call(cfg, "POST", f"/api/masters/records/{planted['id']}/reject", {"reason": "e2e"}, actor=CHECKER)
+    scoped = sql(cdb, "select count(*) from master_records where master_type in ('FILING_ENDPOINT', "
+                      "'CHARGE_FILING_RULE') and jurisdiction is not null and jurisdiction <> ''", fetch=True)[0][0]
+    check("1g FILING_ENDPOINT and CHARGE_FILING_RULE are one global record each: submitted with jurisdiction IN-RBI is "
+          "400 naming it, in bulk 400, and a PENDING record given a jurisdiction underneath the API is 400 at approval "
+          "(still PENDING_APPROVAL); no scoped row is stored", not jur_bad and scoped == 0,
+          "; ".join(jur_bad) + f" scoped={scoped}")
     st, act = H.call(cfg, "GET", "/api/masters/FILING_ENDPOINT")
     st2, act2 = H.call(cfg, "GET", "/api/masters/CHARGE_FILING_RULE")
     check("1f nothing ships and nothing refused became ACTIVE: no FILING_ENDPOINT, no CHARGE_FILING_RULE",

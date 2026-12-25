@@ -37,7 +37,7 @@ Cases (see docs/HYBRID-RETRIEVAL.md and docs/handoff/u5-brief-d.md item 10):
      OFF is the golden byte for byte with no policy read; AI_GOVERNANCE unreadable is BM25 (fail-closed)
   J  governance labels: FEATURE_NOT_LISTED, EMBEDDER_NOT_GOVERNED (label, dimensions)
   K  policy read failures (planted in config.db): NOT_STATED, NOT_GLOBAL, INVALID (k 0, bm25 0), UNREADABLE; each a
-     WARN in decision.log, the payload not logged
+     WARN in decision.log, the payload not logged; a scoped record is 400 at submit, in a bulk and at approval
   L  scope and in-force rules hold for dense (own book, rejected / superseded versions, a quarantined document)
   M  nothing of record moves; the ledger holds one model-call row per drafting request and none per embedding; the
      top-K case again under bundled with retrieval OFF
@@ -1346,18 +1346,37 @@ def case_c_to_l(stack, provider, proxy, fx, stack_a_results, stack_a_syn):
     unr = [l for l in dlog.splitlines() if "HYBRID_POLICY_UNREADABLE:" in l]
     check("K decision.log carries a HYBRID_POLICY_UNREADABLE: WARN", unr and all("WARN" in l for l in unr), unr[:1])
     check("K ...and never the planted record's note text (the payload is not logged)", K_NOTE not in dlog, "")
+    # HYBRID_RETRIEVAL is one global record (MasterDataService requireGlobal): a scoped record is 400 at submit, in a
+    # bulk and at approval, and nothing is stored
+    rows0 = db(stack, "config.db", "SELECT * FROM master_records WHERE master_type='HYBRID_RETRIEVAL' ORDER BY id")
     st, rec = submit(stack, pol, jurisdiction="IN-RBI")
-    st2, ap = H.approve_master(stack, (rec or {}).get("id"))
+    st_b, rb = H.call(stack.url("config"), "POST", "/api/masters/HYBRID_RETRIEVAL/bulk",
+                      [{"recordKey": "DEFAULT", "jurisdiction": "IN-RBI", "payload": pol}], actor="config.admin")
+    rows1 = db(stack, "config.db", "SELECT * FROM master_records WHERE master_type='HYBRID_RETRIEVAL' ORDER BY id")
     _, b, _ = record_answer(stack, provider, fx, "POLICY_LIBRARY", Q_POLICY, "cited")
     h = hybrid_of(b) or {}
-    check("K the gap, stated: a scoped record approved through maker-checker while the global one is ACTIVE is accepted"
-          " and never read (the answer carries the global record's id)",
-          st == 200 and st2 == 200 and (h.get("policy") or {}).get("recordId") == gid, (st, st2, h.get("policy"), gid))
-    n = db(stack, "config.db", "UPDATE master_records SET status='INACTIVE' WHERE master_type='HYBRID_RETRIEVAL'"
-           " AND jurisdiction='IN-RBI'", write=True)
+    check("K a scoped record is refused: 400 at submit naming the jurisdiction, 400 in a bulk, no row stored, and the "
+          "answer still carries the global record's id",
+          st == 400 and "IN-RBI" in json.dumps(rec) and "global" in json.dumps(rec) and st_b == 400
+          and rows1 == rows0 and (h.get("policy") or {}).get("recordId") == gid,
+          (st, str(rec)[:200], st_b, str(rb)[:200], len(rows0), len(rows1), h.get("policy"), gid))
+    st, pend = submit(stack, pol)
+    pid = (pend or {}).get("id")
+    n = db(stack, "config.db", "UPDATE master_records SET jurisdiction='IN-RBI' WHERE id=? AND status='PENDING_APPROVAL'",
+           (pid,), write=True)
+    st2, ap = H.approve_master(stack, pid)
+    still = db(stack, "config.db", "SELECT status FROM master_records WHERE id=?", (pid,))
+    db(stack, "config.db", "UPDATE master_records SET jurisdiction=NULL WHERE id=?", (pid,), write=True)
+    H.call(stack.url("config"), "POST", f"/api/masters/records/{pid}/reject?comment=e2e-hybrid-scoped",
+           actor="config.checker")
     g_after = db(stack, "config.db", "SELECT * FROM master_records WHERE id=?", (gid,))
-    check("K ...the scoped line is set INACTIVE underneath the API and the global row is unchanged",
-          n >= 1 and g_after == [r for r in snap if r["id"] == gid], (n, g_after))
+    scoped = db(stack, "config.db", "SELECT id FROM master_records WHERE master_type='HYBRID_RETRIEVAL'"
+                " AND jurisdiction IS NOT NULL AND jurisdiction <> ''")
+    check("K ...and a PENDING record given a jurisdiction underneath the API is 400 at approval, still PENDING; no "
+          "scoped row remains and the global row is unchanged",
+          st == 200 and n == 1 and st2 == 400 and "IN-RBI" in json.dumps(ap) and still
+          and still[0]["status"] == "PENDING_APPROVAL" and not scoped and g_after == [r for r in snap if r["id"] == gid],
+          (st, n, st2, str(ap)[:200], still, scoped, g_after))
 
     print("\n-- L. scope and in-force rules hold for dense --")
     set_policy(stack, pol)

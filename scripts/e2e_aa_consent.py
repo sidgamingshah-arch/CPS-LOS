@@ -6,7 +6,8 @@ multi-domain CONTRACT STUB (scripts/external_data_stub.py, unedited: AA answers 
 at run time). No real Account Aggregator is reachable; every handle and customer handle here is synthetic.
 
   A. the policy: AA_CONSENT_POLICY ships ILLUSTRATIVE and OFF; the validator refuses each bad payload at submit, in a
-     bulk and at approval; maker != checker; the fixture turns it on.
+     bulk and at approval; a jurisdiction-scoped record is 400 at submit, in a bulk and at approval (one global record,
+     nothing scoped stored); maker != checker; the fixture turns it on.
   B. registration refusals, nothing stored: X-Actor 400, AI agent 403, ANALYST 403, unknown counterparty 404, policy
      OFF 409, provider not AA 409, each term problem 400 (the customer handle never echoed), each CONSENT_RECORD
      failure 409, a duplicate handle 409.
@@ -268,6 +269,35 @@ def run(stack, stub):
               and st_.q("config", "SELECT status FROM master_records WHERE id = ?", (pid,))[0][0] == "PENDING_APPROVAL",
               f"{n} {s} {msg(b)[:200]}")
     call(cfg, "POST", f"/api/masters/records/{pid}/reject?comment=e2e-aa-consent-probe", actor="config.checker")
+    # the policy is ONE global record: a jurisdiction is refused at submit, in a bulk and at approval (requireGlobal)
+    def scoped_rows():
+        return st_.q("config", "SELECT count(*) FROM master_records WHERE master_type = ? AND jurisdiction IS NOT NULL "
+                               "AND jurisdiction <> ''", (AAC.POLICY_TYPE,))[0][0]
+
+    n_rows = st_.q("config", "SELECT count(*) FROM master_records WHERE master_type = ?", (AAC.POLICY_TYPE,))[0][0]
+    s, b = call(cfg, "POST", f"/api/masters/{AAC.POLICY_TYPE}",
+                {"recordKey": "DEFAULT", "jurisdiction": "IN-RBI", "payload": dict(shipped)}, actor="config.admin")
+    check("A a jurisdiction-scoped AA_CONSENT_POLICY is 400 at submit, naming the jurisdiction (one global record)",
+          s == 400 and "IN-RBI" in msg(b) and "global" in msg(b), f"{s} {msg(b)[:200]}")
+    s, b = call(cfg, "POST", f"/api/masters/{AAC.POLICY_TYPE}/bulk",
+                [{"recordKey": "DEFAULT", "jurisdiction": "IN-RBI", "payload": dict(shipped)}], actor="config.admin")
+    check("A ...and a bulk row carrying a jurisdiction is 400", s == 400 and "IN-RBI" in msg(b), f"{s} {msg(b)[:200]}")
+    s, pend = D3.submit_master(cfg, AAC.POLICY_TYPE, "DEFAULT", dict(shipped))
+    pid = (pend or {}).get("id")
+    n = st_.x("config", "UPDATE master_records SET jurisdiction = 'IN-RBI' WHERE id = ? AND status = 'PENDING_APPROVAL'",
+              (pid,))
+    s2, b2 = D3.approve(cfg, pend)
+    still = st_.q("config", "SELECT status FROM master_records WHERE id = ?", (pid,))
+    check("A ...and at approval a PENDING record given a jurisdiction underneath the API is 400, still PENDING",
+          s == 200 and n == 1 and s2 == 400 and "IN-RBI" in msg(b2) and still and still[0][0] == "PENDING_APPROVAL",
+          f"{s} {n} {s2} {msg(b2)[:200]} {still}")
+    st_.x("config", "UPDATE master_records SET jurisdiction = NULL WHERE id = ?", (pid,))
+    call(cfg, "POST", f"/api/masters/records/{pid}/reject?comment=e2e-aa-consent-scoped", actor="config.checker")
+    check("A ...nothing scoped was stored: no AA_CONSENT_POLICY row carries a jurisdiction, one probe row only (rejected),"
+          " and the policy read is still the shipped one",
+          scoped_rows() == 0 and st_.q("config", "SELECT count(*) FROM master_records WHERE master_type = ?",
+                                       (AAC.POLICY_TYPE,))[0][0] == n_rows + 1 and AAC.policy(cfg) == shipped,
+          f"scoped={scoped_rows()}")
     s, rec = D3.submit_master(cfg, AAC.POLICY_TYPE, "DEFAULT", dict(shipped, active=True))
     s2, _ = D3.approve(cfg, rec, checker="config.admin")
     check("A the policy is maker-checker: its maker cannot approve it (403, segregation of duties)", s == 200 and s2 == 403, f"{s} {s2}")
