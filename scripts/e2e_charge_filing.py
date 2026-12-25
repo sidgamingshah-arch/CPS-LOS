@@ -302,7 +302,7 @@ def run(stack, stub, outside):
                "payload": {"displayName": DUAL, "roles": ["CAD_OPS", "LEGAL"]}}, actor="config.admin"), "ACTOR_ROLE dual")
     must(*H.approve_master(stack, rec["id"], actor="config.checker"), "approve ACTOR_ROLE dual")
     C.instr = {}
-    A, cpA, colsA = deal("A", extra_collaterals=22)
+    A, cpA, colsA = deal("A", extra_collaterals=32)
     B, cpB, colsB = deal("B", decided=False, cad=False)
     Cd, cpC, colsC = deal("C", cad=False)
     prim = next(c for c in colsA if str(c.get("description") or "").startswith("Primary collateral"))
@@ -810,8 +810,9 @@ def run(stack, stub, outside):
     cref, _ = fresh("REGISTERED", "refused connection")
     for m, (r_, _) in modes.items():
         if filing(r_)["status"] in ("PENDING", "QUEUED"):
-            plant_filing(r_, next_attempt_at="'2999-01-01T00:00:00Z'")
+            plant_filing(r_, next_attempt_at="32503680000000")
     port = stub.port
+    C.first_stub_posts = stub.received()
     stub.stop()
     run_now()
     x = filing(cref)
@@ -823,13 +824,202 @@ def run(stack, stub, outside):
     check("8h a registry that refuses the connection: CONNECTION_FAILED with backoff, REGISTERED once it listens",
           x["status"] == "PENDING" and "CONNECTION_FAILED" in (x["lastReason"] or "") and y["status"] == "REGISTERED",
           f"{x['status']} {x['lastReason'][:100]} -> {y['status']}")
-    return C, stub2
+    stub = stub2
+    C.stubs = [stub2]
 
+    # ------------------------------------------------------------------ 9. requeue
+    print("\n== 9. requeue: a person's act, the same key and bytes ==")
+    rq = lambda ref_, actor="cad.maker", reason="the registry has fixed its intake; filing again": d_call(  # noqa: E731
+        "POST", f"/api/charge-filings/{ref_}/requeue", {"reason": reason} if reason is not None else {}, actor=actor)
+    errs = []
+    for label, actor, reason, code in (("no X-Actor", None, "x", 400), ("no reason", "cad.maker", None, 400),
+                                       ("a SERVICE principal", "system.batch", "x", 403),
+                                       ("no role (an RM)", "rm.user", "x", 403),
+                                       ("no OPERATE role (legal)", APPROVER, "x", 403)):
+        st, r = rq(C.failed, actor=actor, reason=reason)
+        if st != code:
+            errs.append(f"{label}: {st} {msg(r)[:120]}")
+    st, r = rq(C.f1)
+    check("9a requeue gates: X-Actor 400, reason 400, SERVICE / no role / no operate role 403; a REGISTERED filing 409 "
+          "CHARGE_FILING_NOT_REQUEUEABLE", not errs and st == 409 and "CHARGE_FILING_NOT_REQUEUEABLE" in msg(r),
+          "; ".join(errs) + f" {st} {msg(r)[:160]}")
+    old_posts = outside.received(key=C.failed) + [x for x in C.first_stub_posts if x["headers"].get(
+        "idempotency-key") == C.failed]
+    st, r = rq(C.failed)
+    run_now()
+    x = filing(C.failed)
+    new_posts = stub.received(key=C.failed)
+    check("9b a FAILED filing requeued by a person: attempts reset, posted again with the SAME key and bytes, REGISTERED",
+          st == 200 and x["status"] == "REGISTERED" and x["requeuedBy"] == "cad.maker" and len(new_posts) == 1
+          and new_posts[0]["sha256"] == x["payloadSha256"] and all(p["sha256"] == x["payloadSha256"] for p in old_posts)
+          and "CHARGE_FILING_REQUEUED" in audit_types(C.failed), f"{st} {x['status']} {len(new_posts)}")
+    e400 = modes["E400"][0]
+    stub.set_mode(by_key={e400: "REGISTERED"})
+    rq(e400)
+    run_now()
+    check("9c a REFUSED filing requeued: REGISTERED", filing(e400)["status"] == "REGISTERED", filing(e400)["lastReason"])
 
-def run_rest(stack, C, stub, outside):
-    """Sections 9-14 (split from run so the restarted stub is passed on)."""
-    # placeholder: filled below
-    return C
+    # ------------------------------------------------------------------ 10. the record re-read on every claim
+    print("\n== 10. the record re-read on every claim ==")
+
+    def ep_row(code):
+        rows = sql(cdb, "select id, payload, jurisdiction from master_records where master_type = 'FILING_ENDPOINT' "
+                        "and record_key = ? and status = 'ACTIVE'", (code,), fetch=True)
+        return rows[0] if rows else None
+
+    pinned = fresh("FAIL500:1", "pinned")[0]
+    pinned2 = fresh("FAIL500:1", "pinned-2")[0]
+    run_now()
+    check("10a two filings pinned to SIR_MAIN by their first post (500 then retry)",
+          filing(pinned)["endpointCode"] == "SIR_MAIN" and filing(pinned2)["endpointCode"] == "SIR_MAIN"
+          and filing(pinned)["status"] == "PENDING", f"{filing(pinned)['status']} {filing(pinned)['endpointCode']}")
+    approved("FILING_ENDPOINT", "SIR_TWO", ep_payload(stub.base + "/registry/second", "127.0.0.1", SIR))
+    amb = fresh("REGISTERED", "ambiguous")[0]
+    due_now(pinned)
+    run_now()
+    a = filing(amb)
+    p_ = filing(pinned)
+    check("10b two valid records cover the registry: an unpinned filing is HELD ENDPOINT_AMBIGUOUS, nothing sent",
+          a["status"] == "HELD" and "ENDPOINT_AMBIGUOUS" in (a["lastReason"] or "") and not stub.received(key=amb),
+          a["lastReason"])
+    check("10c ...a pinned filing re-posts to ITS endpoint only: REGISTERED via SIR_MAIN",
+          p_["status"] == "REGISTERED" and {r_["headers"].get("x-helix-endpoint") for r_ in stub.received(key=pinned)}
+          == {"SIR_MAIN"}, f"{p_['status']} {p_['lastReason']}")
+    sir2 = ep_row("SIR_TWO")
+    sql(cdb, "update master_records set status = 'RETIRED' where id = ?", (sir2[0],))
+    run_now()
+    check("10d SIR_TWO retired: the held filing resolves to SIR_MAIN and is REGISTERED",
+          filing(amb)["status"] == "REGISTERED", filing(amb)["lastReason"])
+    main_ = ep_row("SIR_MAIN")
+    main_pl = json.loads(main_[1])
+    sql(cdb, "update master_records set payload = ? where id = ?", (json.dumps(dict(main_pl, enabled=False)), main_[0]))
+    due_now(pinned2)
+    run_now()
+    x = filing(pinned2)
+    check("10e the pinned record switched off (enabled false): HELD ENDPOINT_DISABLED, nothing sent",
+          x["status"] == "HELD" and "ENDPOINT_DISABLED" in (x["lastReason"] or "")
+          and len(stub.received(key=pinned2)) == 1, x["lastReason"])
+    sql(cdb, "update master_records set payload = ? where id = ?", (json.dumps(dict(main_pl, ackMode="ASYNC")), main_[0]))
+    run_now()
+    x = filing(pinned2)
+    check("10f the record's payload broken in the store (ackMode ASYNC): HELD RECORD_INVALID, never routed around",
+          x["status"] == "HELD" and "RECORD_INVALID" in (x["lastReason"] or "") and len(stub.received(key=pinned2)) == 1,
+          x["lastReason"])
+    sql(cdb, "update master_records set payload = ?, jurisdiction = 'IN-RBI' where id = ?", (main_[1], main_[0]))
+    run_now()
+    x = filing(pinned2)
+    check("10g the record stored with a jurisdiction: HELD RECORD_AMBIGUOUS", x["status"] == "HELD"
+          and "RECORD_AMBIGUOUS" in (x["lastReason"] or "") and len(stub.received(key=pinned2)) == 1, x["lastReason"])
+    sql(cdb, "update master_records set jurisdiction = NULL where id = ?", (main_[0],))
+    run_now()
+    check("10h the record restored: the held filing is REGISTERED", filing(pinned2)["status"] == "REGISTERED",
+          filing(pinned2)["lastReason"])
+    down = fresh("REGISTERED", "config down")[0]
+    unavailable_before = len(by_type("CHARGE_FILING_REGISTRY_UNAVAILABLE"))
+    stop_svc("config")
+    st_run, _ = run_now()
+    x = filing(down)
+    st_cov, _ = coverage(A)
+    st_prep, r_prep = prepare(A, C.free[0]["id"])
+    start_svc("config")
+    check("10i config down mid-pass: nothing sent, the filing unchanged (QUEUED), CHARGE_FILING_REGISTRY_UNAVAILABLE",
+          x["status"] == "QUEUED" and not stub.received(key=down)
+          and len(by_type("CHARGE_FILING_REGISTRY_UNAVAILABLE")) == unavailable_before + 1, f"{st_run} {x['status']}")
+    check("10j ...coverage 502 and prepare 502 (CHARGE_FILING_RULES_UNAVAILABLE), never a guess", st_cov == 502
+          and st_prep == 502 and "CHARGE_FILING_RULES_UNAVAILABLE" in msg(r_prep), f"{st_cov} {st_prep} {msg(r_prep)[:160]}")
+    run_now()
+    check("10k config back: delivered", filing(down)["status"] == "REGISTERED", filing(down)["lastReason"])
+
+    # ------------------------------------------------------------------ 11. a lost answer
+    print("\n== 11. a lost answer: decision killed during a slow post ==")
+    main_ = ep_row("SIR_MAIN")
+    slow_pl = dict(json.loads(main_[1]), timeoutMs=30000)
+    approved("FILING_ENDPOINT", "SIR_MAIN", slow_pl)
+    lost = fresh("SLOW:25000", "lost answer")[0]
+    th = threading.Thread(target=run_now, daemon=True)
+    th.start()
+    t0 = time.time()
+    while not stub.received(key=lost) and time.time() - t0 < 60:
+        time.sleep(0.2)
+    kill_svc("decision")
+    start_svc("decision")
+    x = filing(lost)
+    check("11a decision killed while the post waited: the attempt row stays IN_FLIGHT",
+          outcomes(x) == [(1, "IN_FLIGHT")], str(outcomes(x)))
+    stub.set_mode(by_key={lost: "REGISTERED"})
+    run_now()
+    check("11b within the lease nothing is re-posted", len(stub.received(key=lost)) == 1 and outcomes(filing(lost))
+          == [(1, "IN_FLIGHT")], str(outcomes(filing(lost))))
+    due_now(lost)
+    run_now()
+    x = filing(lost)
+    posts = stub.received(key=lost)
+    check("11c the lease past: attempt 1 OUTCOME_UNKNOWN, posted again with the same key and bytes, REGISTERED",
+          [o for _, o in outcomes(x)] == ["OUTCOME_UNKNOWN", "REGISTERED"] and x["status"] == "REGISTERED"
+          and len(posts) == 2 and len({p["sha256"] for p in posts}) == 1, str(outcomes(x)))
+    approved("FILING_ENDPOINT", "SIR_MAIN", dict(slow_pl, timeoutMs=2000))
+
+    # ------------------------------------------------------------------ 12. the deadline
+    print("\n== 12. the deadline ==")
+    late_created = TODAY - datetime.timedelta(days=30)
+    od = must(*prepare(A, C.free.pop(0)["id"], created=late_created), "prepare overdue")
+    run_now()
+    run_now()
+    x = filing(od["reference"])
+    check("12a a charge created 30 days ago, still PREPARED: OVERDUE with the days overdue, ONE CHARGE_FILING_OVERDUE "
+          "notice across passes", x["deadline"]["state"] == "OVERDUE" and x["deadline"]["daysOverdue"] == 30 - RULE_DAYS
+          and len(notices("CHARGE_FILING_OVERDUE", od["reference"])) == 1, H.canon(x["deadline"]))
+    crd = filing(C.cr1)["deadline"]
+    check("12b no rule for the companies registry: DEADLINE_NOT_GOVERNED, no due date, no work item",
+          crd["basis"] == "DEADLINE_NOT_GOVERNED" and crd["dueDate"] is None and tasks_of(C.cr1) == [], H.canon(crd))
+    approved("CHARGE_FILING_RULE", "SIR_IN_VEH", rule_payload(daysFromCreation=9, collateralTypes=["VEHICLE"]))
+    vf = must(*prepare(A, vehicle["id"]), "prepare the vehicle")
+    check("12c two rules cover the vehicle (17 and 9 days): RULE_AMBIGUOUS, no due date, never the shorter",
+          vf["deadline"]["basis"] == "RULE_AMBIGUOUS" and vf["deadline"]["dueDate"] is None, H.canon(vf["deadline"]))
+    lr, _ = fresh("REGISTERED", "registered late", created=late_created)
+    run_now()
+    st, cov = coverage(A)
+    states = {l_["reference"]: l_["deadlineState"] for l_ in (cov or {}).get("filings") or []}
+    check("12d delivered after its due date: REGISTERED_LATE", states.get(lr) == "REGISTERED_LATE", str(states.get(lr)))
+    rr, _ = fresh("REJECTED", "rejected late", created=late_created)
+    run_now()
+    st, cov = coverage(A)
+    states = {l_["reference"]: l_["deadlineState"] for l_ in (cov or {}).get("filings") or []}
+    check("12e rejected by the registry and past due: still OVERDUE (the charge is not filed)",
+          filing(rr)["status"] == "REJECTED_BY_REGISTRY" and states.get(rr) == "OVERDUE", str(states.get(rr)))
+    st, req = d_call("GET", f"/api/charge-filings/required/{A}")
+    lines = (req or {}).get("required") or []
+    check("12f the required-filings read: every collateral a rule covers, with the latest filing's state or "
+          "NOT_PREPARED", st == 200 and lines and {l_["state"] for l_ in lines} >= {"REGISTERED", "NOT_PREPARED"}
+          and req.get("chargorLegalForm") == "PUBLIC_LTD", H.canon(req)[:400])
+
+    # ------------------------------------------------------------------ 13. notices
+    print("\n== 13. notices ==")
+    one_each = {r_: len(notices("CHARGE_FILING_FAILED", r_)) for r_ in (modes["E400"][0], modes["EICAR"][0],
+                                                                         modes["REJECTED"][0], rr)}
+    check("13a one CHARGE_FILING_FAILED notice per failure state (REFUSED, ANSWER_QUARANTINED, REJECTED_BY_REGISTRY)",
+          all(v == 1 for v in one_each.values()), str(one_each))
+    fails = notices("CHARGE_FILING_FAILED") + notices("CHARGE_FILING_OVERDUE")
+    check("13b no applicant leg on any of them, and no chargor name in their variables",
+          fails and all(not n.get("applicant_outcome") or n["applicant_outcome"] in ("NOT_APPLICABLE", "NOT_STATED", "NOT_ROUTED")
+                        for n in fails) and all(cpA["legalName"] not in str(n.get("vars")) for n in fails),
+          str([(n.get("applicant_outcome")) for n in fails][:5]))
+    seeded = [H.call(cfg, "GET", f"/api/masters/{t}/{k}")[0] for t in ("EMAIL_TEMPLATE", "NOTIFICATION_ROUTE")
+              for k in ("CHARGE_FILING_FAILED", "CHARGE_FILING_OVERDUE")]
+    check("13c the seeded templates and routes are in force", seeded == [200] * 4, str(seeded))
+
+    # ------------------------------------------------------------------ 14. the safety contract
+    print("\n== 14. the safety contract ==")
+    AFTER = snapshot()
+    moved = [k for k in BEFORE if BEFORE[k] != AFTER.get(k)]
+    check("14a every figure of record byte-identical: applications, facilities, collaterals, decisions, CAD cases, "
+          "rating / pricing / capital / spread / limits, exposures and ECL", not moved, str(moved))
+    atts = by_type("CHARGE_FILING_ATTEMPTED")
+    check("14b the sweep's events are SYSTEM as system.charge-filing; people's acts HUMAN",
+          atts and all(e.get("actorType") == "SYSTEM" and e.get("actor") == "system.charge-filing" for e in atts)
+          and all(e.get("actorType") == "HUMAN" for e in by_type("CHARGE_FILING_PREPARED") + by_type(
+              "CHARGE_FILING_APPROVED") + by_type("CHARGE_FILING_REQUEUED")), str(atts[:1]))
+    return C, stub
 
 
 def main():
@@ -846,7 +1036,6 @@ def main():
         stack.start()
         C, stub2 = run(stack, stub, outside)
         stubs.append(stub2)
-        run_rest(stack, C, stub2, outside)
     except Abort as a:
         check(f"the suite ran to completion (aborted at: {a})", False, "")
     except Exception as e:  # noqa: BLE001

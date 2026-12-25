@@ -109,6 +109,9 @@ class FilingStub:
                 self.send_response(status)
                 self.send_header("Content-Type", ctype)
                 self.send_header("Content-Length", str(len(body)))
+                # one request per connection: a stopped stub never answers again over a kept-alive connection
+                self.send_header("Connection", "close")
+                self.close_connection = True
                 for k, v in (extra or {}).items():
                     self.send_header(k, v)
                 self.end_headers()
