@@ -15,8 +15,15 @@ import com.helix.common.web.ApiException;
 import com.helix.common.web.UpstreamErrors;
 import com.helix.common.workflow.TaskClient;
 import com.helix.decision.entity.CreditDecision;
+import com.helix.decision.entity.EsignRequest;
+import com.helix.decision.entity.ExecutionPackage;
+import com.helix.decision.entity.GeneratedDocument;
+import com.helix.decision.esign.EsignService;
 import com.helix.decision.repo.CadCaseRepository;
 import com.helix.decision.repo.CreditDecisionRepository;
+import com.helix.decision.repo.EsignRequestRepository;
+import com.helix.decision.repo.ExecutionPackageRepository;
+import com.helix.decision.repo.GeneratedDocumentRepository;
 import com.helix.decision.service.PersonGate;
 import com.helix.decision.service.RepaymentScheduleEngine;
 import org.springframework.beans.factory.ObjectProvider;
@@ -70,6 +77,12 @@ public class ChargeFilingService {
     private final PersonGate personGate;
     private final ObjectProvider<TaskClient> tasks;
     private final TransactionTemplate tx;
+    private final EsignRequestRepository esignRequests;
+    private final GeneratedDocumentRepository generatedDocs;
+    private final ExecutionPackageRepository executionPackages;
+
+    /** The DMS subject type of an e-signed artefact: {@code EsignService} stores it under its e-sign request's ref. */
+    static final String ESIGN_SIGNED_SUBJECT = "EsignSigned";
 
     public ChargeFilingService(ChargeFilingRepository filings, ChargeFilingAttemptRepository attempts,
                                ChargeFilingReads reads, FilingEndpointRegistry registry, ChargeFilingRuleReader rules,
@@ -77,7 +90,9 @@ public class ChargeFilingService {
                                CadCaseRepository cadCases, DocumentStoreService dms, AuditService audit,
                                KeyedLock keyedLock, ObjectMapper mapper, ActorDirectory directory,
                                PersonGate personGate, ObjectProvider<TaskClient> tasks,
-                               PlatformTransactionManager txm) {
+                               PlatformTransactionManager txm, EsignRequestRepository esignRequests,
+                               GeneratedDocumentRepository generatedDocs,
+                               ExecutionPackageRepository executionPackages) {
         this.filings = filings;
         this.attempts = attempts;
         this.reads = reads;
@@ -94,6 +109,9 @@ public class ChargeFilingService {
         this.personGate = personGate;
         this.tasks = tasks;
         this.tx = new TransactionTemplate(txm);
+        this.esignRequests = esignRequests;
+        this.generatedDocs = generatedDocs;
+        this.executionPackages = executionPackages;
     }
 
     /** What the person states when preparing a filing. */
@@ -310,6 +328,26 @@ public class ChargeFilingService {
         return null;
     }
 
+    /**
+     * An e-signed instrument is stored under its e-sign request ({@code EsignSigned} / the request's ref), not under the
+     * deal. It is the deal's only when that request, read in-process, is COMPLETED and recorded THIS document (id and
+     * sha256) as its signed artefact, and both its generated document and its execution package name the deal. An
+     * unknown request, another deal's request or any other document under the request is false (the caller's 409).
+     */
+    private boolean esignedInstrumentOfDeal(StoredDocument meta, Long instrumentId, String ref) {
+        if (!ESIGN_SIGNED_SUBJECT.equals(meta.getSubjectType()) || meta.getSubjectRef() == null) return false;
+        EsignRequest r = esignRequests.findByRequestRef(meta.getSubjectRef()).orElse(null);
+        if (r == null || !EsignService.COMPLETED.equals(r.getStatus()) || !instrumentId.equals(r.getSignedDocumentId())
+                || r.getSignedSha256() == null || !r.getSignedSha256().equalsIgnoreCase(meta.getSha256())) {
+            return false;
+        }
+        GeneratedDocument g = generatedDocs.findById(r.getGeneratedDocumentId()).orElse(null);
+        if (g == null || !ref.equals(g.getApplicationReference())) return false;
+        ExecutionPackage p = r.getExecutionRef() == null ? null
+                : executionPackages.findByExecRef(r.getExecutionRef()).orElse(null);
+        return p != null && ref.equals(p.getSubjectRef());
+    }
+
     /** Steps 3-5: the remote reads (strict, 502), the instrument (DMS) and the deadline (strict rule read). */
     private Facts gather(String ref, Long collateralId, String kind, String filingKind, LocalDate createdOn,
                          BigDecimal amount, String currency, Long instrumentId) {
@@ -352,7 +390,8 @@ public class ChargeFilingService {
                     + " is not served (" + notServed + ")");
         }
         StoredDocument meta = dms.metadata(instrumentId);
-        if (meta == null || !ref.equals(meta.getSubjectRef()) || SUBJECT.equals(meta.getSubjectType())) {
+        if (meta == null || SUBJECT.equals(meta.getSubjectType())
+                || !(ref.equals(meta.getSubjectRef()) || esignedInstrumentOfDeal(meta, instrumentId, ref))) {
             throw ApiException.conflict("CHARGE_FILING_INSTRUMENT_NOT_THE_DEALS: document " + instrumentId
                     + " is not an instrument of deal " + ref + " (a filing's own payload or answer is never one)");
         }

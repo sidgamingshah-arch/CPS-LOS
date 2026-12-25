@@ -41,6 +41,10 @@ Sections:
      the trail SYSTEM for the sweep, HUMAN for people
  15. the scheduled sweep (round 2): decision restarted with a 3 s interval; the overdue-only clause of hasWork wakes a
      tick, which records the notice; a queued filing is delivered with no run-now
+ 16. an e-signed instrument (the e-sign adapter on scripts/esign_provider_stub.py): the deal's own COMPLETED e-sign
+     artefact (EsignSigned, stored under its request) is accepted at prepare and approval; another deal's artefact, the
+     signing copy, an EsignSigned document the request did not record, an unknown request, and a request whose
+     execution package or generated document names another deal (planted) are each 409 NOT_THE_DEALS, writing nothing
 
 Every abort is a FAIL; never a vacuous pass.
 """
@@ -58,6 +62,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _ai_safety_harness as H  # noqa: E402
 from charge_filing_stub import FilingStub, EICAR  # noqa: E402
+import esign_provider_stub as ES  # noqa: E402
 
 NAME = "e2e_charge_filing"
 R = H.Results()
@@ -129,7 +134,7 @@ def sha(b):
     return hashlib.sha256(b if isinstance(b, bytes) else b.encode("utf-8")).hexdigest()
 
 
-def run(stack, stub, outside):
+def run(stack, stub, outside, esign):
     C = Ctx()
     cfg, dec, orig, cpty, risk, lim, por, wf = (stack.url(s) for s in (
         "config", "decision", "origination", "counterparty", "risk", "limit", "portfolio", "workflow"))
@@ -1355,6 +1360,101 @@ def run(stack, stub, outside):
         time.sleep(1)
     check("15b a queued filing is delivered by the schedule alone: REGISTERED, posted once",
           filing(sq)["status"] == "REGISTERED" and len(stub.received(key=sq)) == 1, filing(sq)["lastReason"])
+
+    # ------------------------------------------------------------------ 16. an e-signed instrument
+    print("\n== 16. an e-signed instrument: the e-sign adapter's signed artefact of the deal ==")
+    host = esign.base.split("://", 1)[1].split(":")[0]
+    approved("ESIGN_POLICY", "DEFAULT", {
+        "enabled": True, "illustrative": True, "templates": ["FACILITY_AGREEMENT"],
+        "methods": ["REMOTE_ONE_TIME_CODE"], "maxSigners": 4, "maxAttempts": 3, "maxAnswerBytes": 65536,
+        "maxArtefactBytes": 10485760, "stamp": {"enabled": False, "articles": [], "stampBeforeSign": []},
+        "note": "e2e: enabled on a private stack only"})
+    approved("ESIGN_PROVIDER", "CFSTUB", {
+        "active": True, "approved": True, "label": "Illustrative e-sign provider (contract stub)",
+        "contract": "helix.esign/1", "baseUrl": esign.base, "host": host,
+        "licenceReference": "ILLUSTRATIVE-LICENCE", "licenceExpiry": "2099-12-31", "capabilities": ["ESIGN"],
+        "methods": ["REMOTE_ONE_TIME_CODE"], "illustrative": True})
+
+    def esigned(ref_):
+        """A FACILITY_AGREEMENT generated and confirmed for `ref_`, e-signed through the adapter: the completed view."""
+        d = must(*d_call("POST", f"/api/docs/applications/{ref_}/generate",
+                         {"templateKey": "FACILITY_AGREEMENT", "variables": {}}, actor="cad.officer"), f"generate {ref_}")
+        must(*d_call("POST", f"/api/docs/{d['id']}/confirm", {"comment": "ok"}, actor="credit.officer"),
+             f"confirm {ref_}")
+        pkg = must(*d_call("POST", "/api/execution/packages",
+                           {"subjectRef": ref_, "documents": [{"docRef": str(d["id"])}]}, actor="cad.officer"),
+                   f"package {ref_}")
+        er = pkg["executionPackage"]["execRef"]
+        ed = pkg["documents"][0]["document"]["id"]
+        for name, side in (("Bank Authorised Officer", "INTERNAL"), ("Borrower Managing Director", "CUSTOMER")):
+            must(*d_call("POST", f"/api/execution/packages/{er}/documents/{ed}/signatories",
+                         {"name": name, "role": "DIRECTOR", "side": side}, actor="cad.officer"), f"signatory {ref_}")
+        esign.set("accept")
+        v = must(*d_call("POST", "/api/esign/requests", {"executionRef": er, "executionDocumentId": ed,
+                                                          "providerCode": "CFSTUB", "method": "REMOTE_ONE_TIME_CODE"},
+                         actor="cad.maker"), f"e-sign request {ref_}")
+        esign.set("complete")
+        try:
+            return must(*d_call("POST", f"/api/esign/requests/{v['requestRef']}/refresh", actor="cad.maker"),
+                        f"e-sign refresh {ref_}"), er, d["id"]
+        finally:
+            esign.set("accept")
+
+    def meta(doc_id):
+        return must(*d_call("GET", f"/api/documents/{doc_id}/meta"), f"meta {doc_id}")
+
+    rA, erA, genA = esigned(A)
+    rC, erC, genC = esigned(Cd)
+    mA, mC = meta(rA.get("signedDocumentId")), meta(rC.get("signedDocumentId"))
+    check("16a non-vacuity: a FACILITY_AGREEMENT of deal A and one of deal C each e-signed (COMPLETED); each signed "
+          "artefact is an EsignSigned document stored under its own request, never under the deal",
+          rA.get("status") == "COMPLETED" and rC.get("status") == "COMPLETED"
+          and mA.get("subjectType") == "EsignSigned" and mA.get("subjectRef") == rA.get("requestRef") != A
+          and mC.get("subjectType") == "EsignSigned" and mC.get("subjectRef") == rC.get("requestRef") != Cd
+          and mA.get("sha256") == rA.get("signedSha256"),
+          f"{rA.get('status')} {rC.get('status')} {H.canon(mA)[:200]} {H.canon(mC)[:200]}")
+    col_ok = C.free.pop(0)
+    f_e = must(*prepare(A, col_ok["id"], instrument=rA["signedDocumentId"]), "prepare on A's e-signed instrument")
+    q_e = must(*approve(f_e["reference"]), "approve the e-signed filing")
+    check("16b deal A's own e-signed artefact is accepted as its charge-filing instrument: PREPARED with the artefact "
+          "and its sha256 pinned as the DMS states them, and approval (which re-checks the instrument) QUEUES it",
+          f_e.get("status") == "PREPARED" and f_e.get("instrumentDocumentId") == rA["signedDocumentId"]
+          and f_e.get("instrumentSha256") == mA.get("sha256") and q_e.get("status") == "QUEUED",
+          f"{f_e.get('status')} {f_e.get('instrumentDocumentId')} {q_e.get('status')}")
+    col_no = C.free.pop(0)
+    rows_e = len(filings_of())
+    prep_e = len(by_type("CHARGE_FILING_PREPARED"))
+    refused_e = []
+
+    def not_the_deals(label, instrument):
+        st, r = prepare(A, col_no["id"], instrument=instrument)
+        if st != 409 or "CHARGE_FILING_INSTRUMENT_NOT_THE_DEALS" not in msg(r):
+            refused_e.append(f"{label}: {st} {msg(r)[:160]}")
+
+    not_the_deals("deal C's e-signed artefact", rC["signedDocumentId"])
+    not_the_deals("A's request's signing copy (EsignSource)", rA.get("sourceDocumentId"))
+    stray = upload_instrument(A, "A copy of the signed agreement, uploaded by hand.", name="stray-signed.txt")["id"]
+    sql(ddb, "update stored_document set subject_type = 'EsignSigned', subject_ref = ? where id = ?",
+        (rA["requestRef"], stray))
+    not_the_deals("an EsignSigned document under A's request that the request did not record (planted)", stray)
+    sql(ddb, "update stored_document set subject_ref = '999999999' where id = ?", (stray,))
+    not_the_deals("an EsignSigned document naming an unknown e-sign request (planted)", stray)
+    sql(ddb, "update execution_packages set subject_ref = ? where exec_ref = ?", (Cd, erA))
+    not_the_deals("A's artefact while its execution package names deal C (planted, then restored)", rA["signedDocumentId"])
+    sql(ddb, "update execution_packages set subject_ref = ? where exec_ref = ?", (A, erA))
+    sql(ddb, "update generated_documents set application_reference = ? where id = ?", (Cd, genA))
+    not_the_deals("A's artefact while its generated document names deal C (planted, then restored)",
+                  rA["signedDocumentId"])
+    sql(ddb, "update generated_documents set application_reference = ? where id = ?", (A, genA))
+    check("16c each is 409 CHARGE_FILING_INSTRUMENT_NOT_THE_DEALS: another deal's artefact, the signing copy, an "
+          "EsignSigned document the request did not record, an unknown request, the request's package or generated "
+          "document naming another deal", not refused_e, "; ".join(refused_e))
+    check("16c ...and none wrote a filing row or a CHARGE_FILING_PREPARED event",
+          len(filings_of()) == rows_e and len(by_type("CHARGE_FILING_PREPARED")) == prep_e,
+          f"{len(filings_of())} vs {rows_e}")
+    f_ok = must(*prepare(A, col_no["id"], instrument=rA["signedDocumentId"]), "prepare after the plants are restored")
+    check("16d with the plants restored, the same artefact is accepted again for another charge of A",
+          f_ok.get("status") == "PREPARED", f_ok.get("status"))
     return C, stub
 
 
@@ -1363,14 +1463,18 @@ def main():
     bind, url_host = H.second_loopback()
     stub = FilingStub("127.0.0.1").start()
     outside = FilingStub(bind, url_host=url_host).start()
+    esign = ES.Stub()
     per = {"decision": {"HELIX_FILING_EGRESS_ALLOWED_HOSTS": "127.0.0.1",
-                        "HELIX_DECISION_CHARGE_FILING_SWEEP_INTERVAL_MS": "3600000"}}
+                        "HELIX_DECISION_CHARGE_FILING_SWEEP_INTERVAL_MS": "3600000",
+                        # section 16: the e-sign adapter on its stub; its refresh timer never fires (refresh is driven)
+                        "HELIX_ESIGN_EGRESS_ALLOWED_HOSTS": "127.0.0.1",
+                        "HELIX_ESIGN_REFRESH_SWEEP_SECONDS": "86400"}}
     stack = H.Stack(["counterparty", "origination", "risk", "decision", "limit", "workflow", "portfolio"],
                     {"HELIX_LLM_PROVIDER": "none"}, "charge-filing", per_service_env=per)
-    stubs = [stub, outside]
+    stubs = [stub, outside, esign]
     try:
         stack.start()
-        C, stub2 = run(stack, stub, outside)
+        C, stub2 = run(stack, stub, outside, esign)
         stubs.append(stub2)
     except Abort as a:
         check(f"the suite ran to completion (aborted at: {a})", False, "")
