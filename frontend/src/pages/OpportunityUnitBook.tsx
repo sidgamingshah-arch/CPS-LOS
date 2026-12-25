@@ -8,7 +8,7 @@ import { useState } from "react";
 import { opportunities } from "../api";
 import { useApp } from "../app-context";
 import {
-  Button, Card, DataTable, DeterministicBadge, EmptyState, Notice, Panel, RefusalNotice, StatusChip, ValueView,
+  Button, Card, DataTable, DeterministicBadge, EmptyState, LoadingState, Notice, Panel, RefusalNotice, StatusChip, ValueView,
   useAsync, type Col,
 } from "../ui";
 
@@ -47,7 +47,9 @@ export default function OpportunityUnitBook() {
   return (
     <div className="stack">
       {book.error && <RefusalNotice message={book.error} />}
-      {b && (
+      {book.loading && !b && <LoadingState label="Reading the unit book" rows={2} />}
+      {/* useAsync keeps the last answer after a failed re-read: never show a previous reader's book under a refusal. */}
+      {!book.error && b && (
         <Card title={`Unit book (${b.bookSize} obligor${b.bookSize === 1 ? "" : "s"})`} sub={b.basis}
           right={<DeterministicBadge label={`SCORE · ${b.policy?.source}`} />}>
           <div className="stack">
