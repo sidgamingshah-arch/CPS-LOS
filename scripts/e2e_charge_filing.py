@@ -839,8 +839,11 @@ def run(stack, stub, outside):
         st, r = rq(C.failed, actor=actor, reason=reason)
         if st != code:
             errs.append(f"{label}: {st} {msg(r)[:120]}")
+    st_rj, r_rj = rq(modes["REJECTED"][0])
+    if st_rj != 409:
+        errs.append(f"a REJECTED_BY_REGISTRY filing: {st_rj} {msg(r_rj)[:120]}")
     st, r = rq(C.f1)
-    check("9a requeue gates: X-Actor 400, reason 400, SERVICE / no role / no operate role 403; a REGISTERED filing 409 "
+    check("9a requeue gates: X-Actor 400, reason 400, SERVICE / no role / no operate role 403; a REJECTED_BY_REGISTRY and a REGISTERED filing 409 "
           "CHARGE_FILING_NOT_REQUEUEABLE", not errs and st == 409 and "CHARGE_FILING_NOT_REQUEUEABLE" in msg(r),
           "; ".join(errs) + f" {st} {msg(r)[:160]}")
     old_posts = outside.received(key=C.failed) + [x for x in C.first_stub_posts if x["headers"].get(
