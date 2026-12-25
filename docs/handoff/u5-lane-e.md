@@ -66,7 +66,7 @@ All on a fresh `HELIX_DATA_DIR`, JDK 21 (`-Dmaven.compiler.release=21` on the co
 | `dashboard_designer_ui.mjs` stack-free / `--stack` | **19 / 0** and **10 / 0** |
 | `ui_contract_sweep.mjs`, `browser_smoke.mjs` | exit 0 (M1 passes with the `nav-baseline.json` additions) |
 | `e2e_base_posture.py --live` (fresh stack, seeders settled) | **31 passed, 0 failed** |
-| full `run_regression.py` (report `regression-reports/20261225T040622.md`, not committed) | see below: **259 suites, 20,825 passed, 0 failed** after reruns |
+| full `run_regression.py` (report `regression-reports/20261225T040622.md`, as run, before the reruns) | see below: **259 suites, 20,825 passed, 0 failed** after reruns |
 | `ui_contract_sweep.mjs`, `browser_smoke.mjs`, `ui_chains.mjs` after the regression | exit 0, exit 0 (0 non-benign console errors), exit 0 |
 
 **Mutation proofs** (each applied, built, run, reverted; Java ones on the shared stack with the mutated service
