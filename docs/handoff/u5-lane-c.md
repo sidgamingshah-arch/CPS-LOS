@@ -84,12 +84,13 @@ unfinished (212 suites OK) and not resumed, as the integrator asked.
   (14 files), masters catalogue (96 seeded), the client-content check (base mode, 0 hits), the commit-message deny
   check (no hit) — all OK.
 
-**Measured `--ai` run** (`docs/handoff/u5-lane-c-perf/`, commit `f1456ea`; a 4-CPU VM, JDK 21.0.13.1, `-Xms1g -Xmx1g`,
-PostgreSQL 16.16, durable commits): PASS on every gate. Classic p95 nominal / peak: INTERACTIVE_READ 231 / 233 ms,
-TRANSACTION_WRITE 193 / 215 ms, HEAVY_COMPUTE 188 / 199 ms. AI overhead p90 / p95: AI_DRAFT 238 / 305 ms nominal,
-232 / 268 ms peak; AI_COPILOT 293 / 293 ms nominal, 385 / 390 ms peak. Zero fallbacks; the ledger agreed (commentary
-46 answered / 39 samples, copilot 40 / 35, rag 40 / 36, translation 42 / 37); the responder was honest; the AI deals'
-figures were unchanged. Since that run the run path changed only in external mode (review finding 1).
+**Measured `--ai` run** (`docs/handoff/u5-lane-c-perf/`, re-made after round 2 at commit `3b32162`, the shared stack
+stopped; a 4-CPU VM, JDK 21.0.13.1, `-Xms1g -Xmx1g`, PostgreSQL 16.16, durable commits): PASS on every gate. Classic
+p95 nominal / peak: INTERACTIVE_READ 161 / 201 ms, TRANSACTION_WRITE 153 / 176 ms, HEAVY_COMPUTE 132 / 176 ms. AI
+overhead p90 / p95: AI_DRAFT 140 / 250 ms nominal, 209 / 224 ms peak; AI_COPILOT 194 / 216 ms nominal, 376 / 398 ms
+peak. Zero fallbacks; the ledger agreed (commentary 46 answered / 39 samples, copilot 42 / 37, rag 40 / 36,
+translation 42 / 37); the responder was honest; the AI deals' figures were unchanged. A first attempt beside the
+running shared stack did not boot (portfolio-service took 135 s) and measured nothing.
 
 **Mutation proofs** (each broken on purpose, each CAUGHT, each restored): the label sent as the model name; the name
 left in an error; the raw body not scrubbed; the per-call host check dropped; `urlopen` used in `_open`; a suffix /

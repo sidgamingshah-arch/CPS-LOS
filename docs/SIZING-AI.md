@@ -21,17 +21,17 @@ OpenAI-compatible responder that holds each call for `ttftMs + completion tokens
 fixed number of slots, and answers text that is labelled as not a model's. Overhead = the request's latency minus
 that modelled time. A call that fell back to the deterministic path is never counted as a sample.
 
-From the committed reference run `docs/handoff/u5-lane-c-perf/report.md` (commit `f1456ea`; host: a 4-CPU Linux VM;
+From the committed reference run `docs/handoff/u5-lane-c-perf/report.md` (commit `3b32162`, after the round-2 fixes; host: a 4-CPU Linux VM;
 JVM 21.0.13.1 at `-Xms1g -Xmx1g`; private PostgreSQL 16 with durable commits; **synthetic responder profile**: ttft
 300 ms, 40 tokens/s per sequence, 8 slots, label `perf-responder` — not a model and not any hardware). Nominal is
 2 AI virtual users beside 4 classic ones, peak 6 beside 12, 60 s each:
 
 | Capability | Modelled call ms | Overhead p50 / p95 ms, nominal | Overhead p50 / p95 ms, peak | Bound (p90 / p95) ms |
 |---|---|---|---|---|
-| `rag-narrative` | 3300 | 80 / 134 | 100 / 143 | 3000 (AI_DRAFT) |
-| `commentary` | 5300 | 193 / 312 | 202 / 311 | 3000 (AI_DRAFT) |
-| `translation` | 1300 | 81 / 130 | 71 / 119 | 3000 (AI_DRAFT) |
-| `copilot` | 3300 | 231 / 293 | 259 / 390 | 5000 (AI_COPILOT) |
+| `rag-narrative` | 3300 | 65 / 94 | 91 / 141 | 3000 (AI_DRAFT) |
+| `commentary` | 5300 | 119 / 257 | 195 / 250 | 3000 (AI_DRAFT) |
+| `translation` | 1300 | 47 / 111 | 62 / 105 | 3000 (AI_DRAFT) |
+| `copilot` | 3300 | 155 / 216 | 255 / 398 | 5000 (AI_COPILOT) |
 
 Every answer was model-drafted (0 fallbacks), the ledger recorded at least one ANSWERED model call per sample, and
 the AI deals' figures of record were byte-identical after the run. The classic classes stayed within their bounds

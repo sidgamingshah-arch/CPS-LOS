@@ -1,10 +1,10 @@
 {
   "label": "A reference measurement on this host, not a production capacity claim.",
   "build": {
-    "commit": "f1456ead5e5bca967fe02e273118479a59707501",
+    "commit": "3b32162f955857e6737aaeea21c1f54ef49a6342",
     "dirty": false
   },
-  "at": "2026-12-24T19:21:37+00:00",
+  "at": "2026-12-25T16:33:23+00:00",
   "host": {
     "node": "vm",
     "platform": "Linux-6.18.44-fc-v5705-x86_64-with-glibc2.39",
@@ -45,7 +45,7 @@
         "notification-templates": 1
       },
       "reconnects": 0,
-      "lastResyncAt": "2026-12-24T19:16:34.151301049Z"
+      "lastResyncAt": "2026-12-25T16:28:42.629107504Z"
     },
     "migrationParity": {
       "ok": true,
@@ -249,84 +249,84 @@
       "durationSeconds": 60,
       "warmupSeconds": 15,
       "statuses": {
-        "200": 2869
+        "200": 3836
       },
       "errors": [],
       "connectionErrors": 0,
       "endpoints": {
         "case-view": {
-          "samples": 360,
-          "p50Ms": 152.0,
-          "p90Ms": 243.6,
-          "p95Ms": 271.1
+          "samples": 481,
+          "p50Ms": 121.1,
+          "p90Ms": 173.9,
+          "p95Ms": 182.4
         },
         "risk-summary": {
-          "samples": 358,
-          "p50Ms": 24.2,
-          "p90Ms": 48.1,
-          "p95Ms": 58.7
+          "samples": 479,
+          "p50Ms": 15.8,
+          "p90Ms": 29.9,
+          "p95Ms": 37.9
         },
         "application": {
-          "samples": 358,
-          "p50Ms": 14.7,
-          "p90Ms": 34.8,
-          "p95Ms": 43.3
+          "samples": 477,
+          "p50Ms": 9.9,
+          "p90Ms": 20.8,
+          "p95Ms": 28.1
         },
         "create-application": {
-          "samples": 360,
-          "p50Ms": 121.8,
-          "p90Ms": 192.2,
-          "p95Ms": 222.7
+          "samples": 480,
+          "p50Ms": 87.3,
+          "p90Ms": 152.3,
+          "p95Ms": 171.6
         },
         "add-facility": {
-          "samples": 358,
-          "p50Ms": 42.0,
-          "p90Ms": 77.3,
-          "p95Ms": 96.1
+          "samples": 479,
+          "p50Ms": 29.6,
+          "p90Ms": 57.0,
+          "p95Ms": 66.9
         },
         "rate": {
-          "samples": 358,
-          "p50Ms": 101.8,
-          "p90Ms": 171.1,
-          "p95Ms": 196.1
+          "samples": 480,
+          "p50Ms": 87.3,
+          "p90Ms": 130.6,
+          "p95Ms": 143.6
         },
         "capital": {
-          "samples": 358,
-          "p50Ms": 63.8,
-          "p90Ms": 109.5,
-          "p95Ms": 133.3
+          "samples": 480,
+          "p50Ms": 43.6,
+          "p90Ms": 80.2,
+          "p95Ms": 92.3
         },
         "pricing": {
-          "samples": 359,
-          "p50Ms": 92.2,
-          "p90Ms": 169.7,
-          "p95Ms": 197.9
+          "samples": 480,
+          "p50Ms": 71.1,
+          "p90Ms": 117.6,
+          "p95Ms": 133.1
         }
       },
       "classes": {
         "INTERACTIVE_READ": {
-          "samples": 1076,
-          "throughputPerSecond": 17.93,
-          "p50Ms": 28.9,
-          "p90Ms": 192.4,
-          "p95Ms": 231.3,
-          "maxMs": 358.4
+          "samples": 1437,
+          "throughputPerSecond": 23.95,
+          "p50Ms": 18.7,
+          "p90Ms": 140.6,
+          "p95Ms": 161.3,
+          "maxMs": 263.3
         },
         "TRANSACTION_WRITE": {
-          "samples": 718,
-          "throughputPerSecond": 11.97,
-          "p50Ms": 73.9,
-          "p90Ms": 164.9,
-          "p95Ms": 193.4,
-          "maxMs": 334.6
+          "samples": 959,
+          "throughputPerSecond": 15.98,
+          "p50Ms": 53.0,
+          "p90Ms": 129.8,
+          "p95Ms": 152.8,
+          "maxMs": 220.7
         },
         "HEAVY_COMPUTE": {
-          "samples": 1075,
-          "throughputPerSecond": 17.92,
-          "p50Ms": 84.0,
-          "p90Ms": 159.3,
-          "p95Ms": 187.8,
-          "maxMs": 359.4
+          "samples": 1440,
+          "throughputPerSecond": 24.0,
+          "p50Ms": 68.4,
+          "p90Ms": 115.2,
+          "p95Ms": 132.5,
+          "maxMs": 281.1
         }
       }
     },
@@ -335,84 +335,84 @@
       "durationSeconds": 60,
       "warmupSeconds": 10,
       "statuses": {
-        "200": 7090
+        "200": 8286
       },
       "errors": [],
       "connectionErrors": 0,
       "endpoints": {
         "case-view": {
-          "samples": 889,
-          "p50Ms": 180.8,
-          "p90Ms": 250.8,
-          "p95Ms": 278.2
+          "samples": 1037,
+          "p50Ms": 153.2,
+          "p90Ms": 218.1,
+          "p95Ms": 236.9
         },
         "risk-summary": {
-          "samples": 887,
-          "p50Ms": 30.9,
-          "p90Ms": 53.5,
-          "p95Ms": 62.0
+          "samples": 1037,
+          "p50Ms": 26.4,
+          "p90Ms": 49.8,
+          "p95Ms": 56.5
         },
         "application": {
-          "samples": 887,
-          "p50Ms": 18.7,
-          "p90Ms": 40.2,
-          "p95Ms": 51.3
+          "samples": 1034,
+          "p50Ms": 16.6,
+          "p90Ms": 33.7,
+          "p95Ms": 40.8
         },
         "create-application": {
-          "samples": 884,
-          "p50Ms": 147.4,
-          "p90Ms": 214.9,
-          "p95Ms": 237.8
+          "samples": 1034,
+          "p50Ms": 119.7,
+          "p90Ms": 176.2,
+          "p95Ms": 197.2
         },
         "add-facility": {
-          "samples": 885,
-          "p50Ms": 52.0,
-          "p90Ms": 83.0,
-          "p95Ms": 96.7
+          "samples": 1035,
+          "p50Ms": 43.4,
+          "p90Ms": 72.5,
+          "p95Ms": 83.2
         },
         "rate": {
-          "samples": 887,
-          "p50Ms": 136.5,
-          "p90Ms": 196.1,
-          "p95Ms": 215.9
+          "samples": 1036,
+          "p50Ms": 120.1,
+          "p90Ms": 172.5,
+          "p95Ms": 190.0
         },
         "capital": {
-          "samples": 886,
-          "p50Ms": 80.4,
-          "p90Ms": 123.7,
-          "p95Ms": 141.7
+          "samples": 1037,
+          "p50Ms": 71.8,
+          "p90Ms": 111.4,
+          "p95Ms": 128.9
         },
         "pricing": {
-          "samples": 885,
-          "p50Ms": 130.0,
-          "p90Ms": 186.9,
-          "p95Ms": 205.8
+          "samples": 1036,
+          "p50Ms": 112.6,
+          "p90Ms": 160.4,
+          "p95Ms": 177.1
         }
       },
       "classes": {
         "INTERACTIVE_READ": {
-          "samples": 2663,
-          "throughputPerSecond": 44.38,
-          "p50Ms": 36.1,
-          "p90Ms": 205.4,
-          "p95Ms": 232.6,
-          "maxMs": 375.7
+          "samples": 3108,
+          "throughputPerSecond": 51.8,
+          "p50Ms": 31.2,
+          "p90Ms": 177.3,
+          "p95Ms": 201.0,
+          "maxMs": 302.0
         },
         "TRANSACTION_WRITE": {
-          "samples": 1769,
-          "throughputPerSecond": 29.48,
-          "p50Ms": 92.4,
-          "p90Ms": 187.8,
-          "p95Ms": 214.9,
-          "maxMs": 318.3
+          "samples": 2069,
+          "throughputPerSecond": 34.48,
+          "p50Ms": 74.5,
+          "p90Ms": 156.9,
+          "p95Ms": 176.2,
+          "maxMs": 373.0
         },
         "HEAVY_COMPUTE": {
-          "samples": 2658,
-          "throughputPerSecond": 44.3,
-          "p50Ms": 117.9,
-          "p90Ms": 179.0,
-          "p95Ms": 199.2,
-          "maxMs": 375.7
+          "samples": 3109,
+          "throughputPerSecond": 51.82,
+          "p50Ms": 101.7,
+          "p90Ms": 156.9,
+          "p95Ms": 175.7,
+          "maxMs": 286.0
         }
       }
     }
@@ -423,60 +423,60 @@
       "level": "nominal",
       "class": "INTERACTIVE_READ",
       "percentile": 90,
-      "valueMs": 192.41829599991433,
+      "valueMs": 140.56585599973914,
       "boundMs": 2000,
       "ok": true,
-      "detail": "p90 192 ms vs 2000 ms"
+      "detail": "p90 141 ms vs 2000 ms"
     },
     {
       "gate": "LATENCY",
       "level": "nominal",
       "class": "INTERACTIVE_READ",
       "percentile": 95,
-      "valueMs": 231.25545100015188,
+      "valueMs": 161.28497999943647,
       "boundMs": 2000,
       "ok": true,
-      "detail": "p95 231 ms vs 2000 ms"
+      "detail": "p95 161 ms vs 2000 ms"
     },
     {
       "gate": "LATENCY",
       "level": "nominal",
       "class": "TRANSACTION_WRITE",
       "percentile": 90,
-      "valueMs": 164.93200100012473,
+      "valueMs": 129.78214499980822,
       "boundMs": 3000,
       "ok": true,
-      "detail": "p90 165 ms vs 3000 ms"
+      "detail": "p90 130 ms vs 3000 ms"
     },
     {
       "gate": "LATENCY",
       "level": "nominal",
       "class": "TRANSACTION_WRITE",
       "percentile": 95,
-      "valueMs": 193.41993500006538,
+      "valueMs": 152.8149839996331,
       "boundMs": 3000,
       "ok": true,
-      "detail": "p95 193 ms vs 3000 ms"
+      "detail": "p95 153 ms vs 3000 ms"
     },
     {
       "gate": "LATENCY",
       "level": "nominal",
       "class": "HEAVY_COMPUTE",
       "percentile": 90,
-      "valueMs": 159.2990369999825,
+      "valueMs": 115.22574799982976,
       "boundMs": 5000,
       "ok": true,
-      "detail": "p90 159 ms vs 5000 ms"
+      "detail": "p90 115 ms vs 5000 ms"
     },
     {
       "gate": "LATENCY",
       "level": "nominal",
       "class": "HEAVY_COMPUTE",
       "percentile": 95,
-      "valueMs": 187.83286799998677,
+      "valueMs": 132.4599789995773,
       "boundMs": 5000,
       "ok": true,
-      "detail": "p95 188 ms vs 5000 ms"
+      "detail": "p95 132 ms vs 5000 ms"
     },
     {
       "gate": "NO_5XX",
@@ -495,60 +495,60 @@
       "level": "peak",
       "class": "INTERACTIVE_READ",
       "percentile": 90,
-      "valueMs": 205.41562200014596,
+      "valueMs": 177.32817199976125,
       "boundMs": 2000,
       "ok": true,
-      "detail": "p90 205 ms vs 2000 ms"
+      "detail": "p90 177 ms vs 2000 ms"
     },
     {
       "gate": "LATENCY",
       "level": "peak",
       "class": "INTERACTIVE_READ",
       "percentile": 95,
-      "valueMs": 232.64626700006374,
+      "valueMs": 200.98161399982928,
       "boundMs": 2000,
       "ok": true,
-      "detail": "p95 233 ms vs 2000 ms"
+      "detail": "p95 201 ms vs 2000 ms"
     },
     {
       "gate": "LATENCY",
       "level": "peak",
       "class": "TRANSACTION_WRITE",
       "percentile": 90,
-      "valueMs": 187.76461499987818,
+      "valueMs": 156.92859299997508,
       "boundMs": 3000,
       "ok": true,
-      "detail": "p90 188 ms vs 3000 ms"
+      "detail": "p90 157 ms vs 3000 ms"
     },
     {
       "gate": "LATENCY",
       "level": "peak",
       "class": "TRANSACTION_WRITE",
       "percentile": 95,
-      "valueMs": 214.89840000003824,
+      "valueMs": 176.21627100015758,
       "boundMs": 3000,
       "ok": true,
-      "detail": "p95 215 ms vs 3000 ms"
+      "detail": "p95 176 ms vs 3000 ms"
     },
     {
       "gate": "LATENCY",
       "level": "peak",
       "class": "HEAVY_COMPUTE",
       "percentile": 90,
-      "valueMs": 178.9895939998587,
+      "valueMs": 156.87159700064512,
       "boundMs": 5000,
       "ok": true,
-      "detail": "p90 179 ms vs 5000 ms"
+      "detail": "p90 157 ms vs 5000 ms"
     },
     {
       "gate": "LATENCY",
       "level": "peak",
       "class": "HEAVY_COMPUTE",
       "percentile": 95,
-      "valueMs": 199.16534000003594,
+      "valueMs": 175.66383800021868,
       "boundMs": 5000,
       "ok": true,
-      "detail": "p95 199 ms vs 5000 ms"
+      "detail": "p95 176 ms vs 5000 ms"
     },
     {
       "gate": "NO_5XX",
@@ -573,70 +573,70 @@
       "level": "peak/nominal",
       "class": "INTERACTIVE_READ",
       "percentile": 95,
-      "ratio": 1.006,
+      "ratio": 1.246,
       "bound": 2.0,
       "ok": true,
-      "detail": "p95 233 ms / max(231, 50) ms = 1.01 vs 2.0"
+      "detail": "p95 201 ms / max(161, 50) ms = 1.25 vs 2.0"
     },
     {
       "gate": "DEGRADATION",
       "level": "peak/nominal",
       "class": "TRANSACTION_WRITE",
       "percentile": 95,
-      "ratio": 1.111,
+      "ratio": 1.153,
       "bound": 2.0,
       "ok": true,
-      "detail": "p95 215 ms / max(193, 50) ms = 1.11 vs 2.0"
+      "detail": "p95 176 ms / max(153, 50) ms = 1.15 vs 2.0"
     },
     {
       "gate": "DEGRADATION",
       "level": "peak/nominal",
       "class": "HEAVY_COMPUTE",
       "percentile": 95,
-      "ratio": 1.06,
+      "ratio": 1.326,
       "bound": 2.0,
       "ok": true,
-      "detail": "p95 199 ms / max(188, 50) ms = 1.06 vs 2.0"
+      "detail": "p95 176 ms / max(132, 50) ms = 1.33 vs 2.0"
     },
     {
       "gate": "AI_LATENCY",
       "level": "nominal",
       "class": "AI_DRAFT",
       "percentile": 90,
-      "valueMs": 238.38712300012048,
+      "valueMs": 139.54232499982027,
       "boundMs": 3000,
       "ok": true,
-      "detail": "overhead p90 238 ms vs 3000 ms"
+      "detail": "overhead p90 140 ms vs 3000 ms"
     },
     {
       "gate": "AI_LATENCY",
       "level": "nominal",
       "class": "AI_DRAFT",
       "percentile": 95,
-      "valueMs": 304.5332319999943,
+      "valueMs": 249.72314899987396,
       "boundMs": 3000,
       "ok": true,
-      "detail": "overhead p95 305 ms vs 3000 ms"
+      "detail": "overhead p95 250 ms vs 3000 ms"
     },
     {
       "gate": "AI_LATENCY",
       "level": "nominal",
       "class": "AI_COPILOT",
       "percentile": 90,
-      "valueMs": 292.795962000082,
+      "valueMs": 193.57125599999563,
       "boundMs": 5000,
       "ok": true,
-      "detail": "overhead p90 293 ms vs 5000 ms"
+      "detail": "overhead p90 194 ms vs 5000 ms"
     },
     {
       "gate": "AI_LATENCY",
       "level": "nominal",
       "class": "AI_COPILOT",
       "percentile": 95,
-      "valueMs": 292.795962000082,
+      "valueMs": 215.98587600074097,
       "boundMs": 5000,
       "ok": true,
-      "detail": "overhead p95 293 ms vs 5000 ms"
+      "detail": "overhead p95 216 ms vs 5000 ms"
     },
     {
       "gate": "AI_MODEL_DRAFTED",
@@ -661,40 +661,40 @@
       "level": "peak",
       "class": "AI_DRAFT",
       "percentile": 90,
-      "valueMs": 231.72246600001927,
+      "valueMs": 208.97877199986397,
       "boundMs": 3000,
       "ok": true,
-      "detail": "overhead p90 232 ms vs 3000 ms"
+      "detail": "overhead p90 209 ms vs 3000 ms"
     },
     {
       "gate": "AI_LATENCY",
       "level": "peak",
       "class": "AI_DRAFT",
       "percentile": 95,
-      "valueMs": 268.1984760001342,
+      "valueMs": 224.1677019994313,
       "boundMs": 3000,
       "ok": true,
-      "detail": "overhead p95 268 ms vs 3000 ms"
+      "detail": "overhead p95 224 ms vs 3000 ms"
     },
     {
       "gate": "AI_LATENCY",
       "level": "peak",
       "class": "AI_COPILOT",
       "percentile": 90,
-      "valueMs": 384.7338039999613,
+      "valueMs": 375.4990090003048,
       "boundMs": 5000,
       "ok": true,
-      "detail": "overhead p90 385 ms vs 5000 ms"
+      "detail": "overhead p90 375 ms vs 5000 ms"
     },
     {
       "gate": "AI_LATENCY",
       "level": "peak",
       "class": "AI_COPILOT",
       "percentile": 95,
-      "valueMs": 389.70996499979265,
+      "valueMs": 398.3255499999359,
       "boundMs": 5000,
       "ok": true,
-      "detail": "overhead p95 390 ms vs 5000 ms"
+      "detail": "overhead p95 398 ms vs 5000 ms"
     },
     {
       "gate": "AI_MODEL_DRAFTED",
@@ -726,7 +726,7 @@
       "level": "after",
       "capability": "copilot",
       "ok": true,
-      "detail": "40 answered model calls in the window vs 35 samples"
+      "detail": "42 answered model calls in the window vs 37 samples"
     },
     {
       "gate": "AI_LEDGER",
@@ -756,12 +756,12 @@
     }
   ],
   "degradationPeakOverNominal": {
-    "INTERACTIVE_READ p90": 1.07,
-    "INTERACTIVE_READ p95": 1.01,
-    "TRANSACTION_WRITE p90": 1.14,
-    "TRANSACTION_WRITE p95": 1.11,
-    "HEAVY_COMPUTE p90": 1.12,
-    "HEAVY_COMPUTE p95": 1.06
+    "INTERACTIVE_READ p90": 1.26,
+    "INTERACTIVE_READ p95": 1.25,
+    "TRANSACTION_WRITE p90": 1.21,
+    "TRANSACTION_WRITE p95": 1.15,
+    "HEAVY_COMPUTE p90": 1.36,
+    "HEAVY_COMPUTE p95": 1.33
   },
   "correctness": {
     "ok": true,
@@ -790,40 +790,40 @@
         "level": "nominal",
         "class": "AI_DRAFT",
         "percentile": 90,
-        "valueMs": 238.38712300012048,
+        "valueMs": 139.54232499982027,
         "boundMs": 3000,
         "ok": true,
-        "detail": "overhead p90 238 ms vs 3000 ms"
+        "detail": "overhead p90 140 ms vs 3000 ms"
       },
       {
         "gate": "AI_LATENCY",
         "level": "nominal",
         "class": "AI_DRAFT",
         "percentile": 95,
-        "valueMs": 304.5332319999943,
+        "valueMs": 249.72314899987396,
         "boundMs": 3000,
         "ok": true,
-        "detail": "overhead p95 305 ms vs 3000 ms"
+        "detail": "overhead p95 250 ms vs 3000 ms"
       },
       {
         "gate": "AI_LATENCY",
         "level": "nominal",
         "class": "AI_COPILOT",
         "percentile": 90,
-        "valueMs": 292.795962000082,
+        "valueMs": 193.57125599999563,
         "boundMs": 5000,
         "ok": true,
-        "detail": "overhead p90 293 ms vs 5000 ms"
+        "detail": "overhead p90 194 ms vs 5000 ms"
       },
       {
         "gate": "AI_LATENCY",
         "level": "nominal",
         "class": "AI_COPILOT",
         "percentile": 95,
-        "valueMs": 292.795962000082,
+        "valueMs": 215.98587600074097,
         "boundMs": 5000,
         "ok": true,
-        "detail": "overhead p95 293 ms vs 5000 ms"
+        "detail": "overhead p95 216 ms vs 5000 ms"
       },
       {
         "gate": "AI_MODEL_DRAFTED",
@@ -848,40 +848,40 @@
         "level": "peak",
         "class": "AI_DRAFT",
         "percentile": 90,
-        "valueMs": 231.72246600001927,
+        "valueMs": 208.97877199986397,
         "boundMs": 3000,
         "ok": true,
-        "detail": "overhead p90 232 ms vs 3000 ms"
+        "detail": "overhead p90 209 ms vs 3000 ms"
       },
       {
         "gate": "AI_LATENCY",
         "level": "peak",
         "class": "AI_DRAFT",
         "percentile": 95,
-        "valueMs": 268.1984760001342,
+        "valueMs": 224.1677019994313,
         "boundMs": 3000,
         "ok": true,
-        "detail": "overhead p95 268 ms vs 3000 ms"
+        "detail": "overhead p95 224 ms vs 3000 ms"
       },
       {
         "gate": "AI_LATENCY",
         "level": "peak",
         "class": "AI_COPILOT",
         "percentile": 90,
-        "valueMs": 384.7338039999613,
+        "valueMs": 375.4990090003048,
         "boundMs": 5000,
         "ok": true,
-        "detail": "overhead p90 385 ms vs 5000 ms"
+        "detail": "overhead p90 375 ms vs 5000 ms"
       },
       {
         "gate": "AI_LATENCY",
         "level": "peak",
         "class": "AI_COPILOT",
         "percentile": 95,
-        "valueMs": 389.70996499979265,
+        "valueMs": 398.3255499999359,
         "boundMs": 5000,
         "ok": true,
-        "detail": "overhead p95 390 ms vs 5000 ms"
+        "detail": "overhead p95 398 ms vs 5000 ms"
       },
       {
         "gate": "AI_MODEL_DRAFTED",
@@ -913,7 +913,7 @@
         "level": "after",
         "capability": "copilot",
         "ok": true,
-        "detail": "40 answered model calls in the window vs 35 samples"
+        "detail": "42 answered model calls in the window vs 37 samples"
       },
       {
         "gate": "AI_LEDGER",
@@ -946,7 +946,7 @@
       "nominal": {
         "concurrency": 2,
         "statuses": {
-          "200": 34
+          "200": 36
         },
         "connectionErrors": 0,
         "errors": [],
@@ -955,29 +955,29 @@
             "samples": 26,
             "fallbacks": 0,
             "latencyMs": {
-              "p50": 3397.8,
-              "p90": 5538.4,
-              "p95": 5604.5
+              "p50": 3369.4,
+              "p90": 5439.5,
+              "p95": 5549.7
             },
             "overheadMs": {
-              "p50": 105.9,
-              "p90": 238.4,
-              "p95": 304.5
+              "p50": 80.1,
+              "p90": 139.5,
+              "p95": 249.7
             },
             "overheadBoundMs": 3000
           },
           "AI_COPILOT": {
-            "samples": 8,
+            "samples": 10,
             "fallbacks": 0,
             "latencyMs": {
-              "p50": 3531.1,
-              "p90": 3592.8,
-              "p95": 3592.8
+              "p50": 3455.3,
+              "p90": 3493.6,
+              "p95": 3516.0
             },
             "overheadMs": {
-              "p50": 231.1,
-              "p90": 292.8,
-              "p95": 292.8
+              "p50": 155.3,
+              "p90": 193.6,
+              "p95": 216.0
             },
             "overheadBoundMs": 5000
           }
@@ -988,14 +988,14 @@
             "samples": 8,
             "fallbacks": 0,
             "latencyMs": {
-              "p50": 3380.4,
-              "p90": 3434.1,
-              "p95": 3434.1
+              "p50": 3365.4,
+              "p90": 3393.6,
+              "p95": 3393.6
             },
             "overheadMs": {
-              "p50": 80.4,
-              "p90": 134.1,
-              "p95": 134.1
+              "p50": 65.4,
+              "p90": 93.6,
+              "p95": 93.6
             },
             "modelledMs": 3300.0
           },
@@ -1004,14 +1004,14 @@
             "samples": 10,
             "fallbacks": 0,
             "latencyMs": {
-              "p50": 5493.2,
-              "p90": 5604.5,
-              "p95": 5611.5
+              "p50": 5419.0,
+              "p90": 5549.7,
+              "p95": 5556.6
             },
             "overheadMs": {
-              "p50": 193.2,
-              "p90": 304.5,
-              "p95": 311.5
+              "p50": 119.0,
+              "p90": 249.7,
+              "p95": 256.6
             },
             "modelledMs": 5300.0
           },
@@ -1020,30 +1020,30 @@
             "samples": 8,
             "fallbacks": 0,
             "latencyMs": {
-              "p50": 1381.0,
-              "p90": 1429.6,
-              "p95": 1429.6
+              "p50": 1347.1,
+              "p90": 1410.9,
+              "p95": 1410.9
             },
             "overheadMs": {
-              "p50": 81.0,
-              "p90": 129.6,
-              "p95": 129.6
+              "p50": 47.1,
+              "p90": 110.9,
+              "p95": 110.9
             },
             "modelledMs": 1300.0
           },
           "copilot": {
             "capability": "copilot",
-            "samples": 8,
+            "samples": 10,
             "fallbacks": 0,
             "latencyMs": {
-              "p50": 3531.1,
-              "p90": 3592.8,
-              "p95": 3592.8
+              "p50": 3455.3,
+              "p90": 3493.6,
+              "p95": 3516.0
             },
             "overheadMs": {
-              "p50": 231.1,
-              "p90": 292.8,
-              "p95": 292.8
+              "p50": 155.3,
+              "p90": 193.6,
+              "p95": 216.0
             },
             "modelledMs": 3300.0
           }
@@ -1061,14 +1061,14 @@
             "samples": 86,
             "fallbacks": 0,
             "latencyMs": {
-              "p50": 3400.3,
-              "p90": 5531.7,
-              "p95": 5568.2
+              "p50": 3391.4,
+              "p90": 5509.0,
+              "p95": 5524.2
             },
             "overheadMs": {
-              "p50": 101.8,
-              "p90": 231.7,
-              "p95": 268.2
+              "p50": 93.5,
+              "p90": 209.0,
+              "p95": 224.2
             },
             "overheadBoundMs": 3000
           },
@@ -1076,14 +1076,14 @@
             "samples": 27,
             "fallbacks": 0,
             "latencyMs": {
-              "p50": 3558.9,
-              "p90": 3684.7,
-              "p95": 3689.7
+              "p50": 3554.6,
+              "p90": 3675.5,
+              "p95": 3698.3
             },
             "overheadMs": {
-              "p50": 258.9,
-              "p90": 384.7,
-              "p95": 389.7
+              "p50": 254.6,
+              "p90": 375.5,
+              "p95": 398.3
             },
             "overheadBoundMs": 5000
           }
@@ -1094,14 +1094,14 @@
             "samples": 28,
             "fallbacks": 0,
             "latencyMs": {
-              "p50": 3400.3,
-              "p90": 3441.2,
-              "p95": 3442.8
+              "p50": 3391.4,
+              "p90": 3435.2,
+              "p95": 3440.7
             },
             "overheadMs": {
-              "p50": 100.3,
-              "p90": 141.2,
-              "p95": 142.8
+              "p50": 91.4,
+              "p90": 135.2,
+              "p95": 140.7
             },
             "modelledMs": 3300.0
           },
@@ -1110,14 +1110,14 @@
             "samples": 29,
             "fallbacks": 0,
             "latencyMs": {
-              "p50": 5501.5,
-              "p90": 5581.9,
-              "p95": 5611.2
+              "p50": 5495.2,
+              "p90": 5537.5,
+              "p95": 5549.9
             },
             "overheadMs": {
-              "p50": 201.5,
-              "p90": 281.9,
-              "p95": 311.2
+              "p50": 195.2,
+              "p90": 237.5,
+              "p95": 249.9
             },
             "modelledMs": 5300.0
           },
@@ -1126,14 +1126,14 @@
             "samples": 29,
             "fallbacks": 0,
             "latencyMs": {
-              "p50": 1370.5,
-              "p90": 1417.9,
-              "p95": 1418.9
+              "p50": 1361.9,
+              "p90": 1401.7,
+              "p95": 1405.0
             },
             "overheadMs": {
-              "p50": 70.5,
-              "p90": 117.9,
-              "p95": 118.9
+              "p50": 61.9,
+              "p90": 101.7,
+              "p95": 105.0
             },
             "modelledMs": 1300.0
           },
@@ -1142,14 +1142,14 @@
             "samples": 27,
             "fallbacks": 0,
             "latencyMs": {
-              "p50": 3558.9,
-              "p90": 3684.7,
-              "p95": 3689.7
+              "p50": 3554.6,
+              "p90": 3675.5,
+              "p95": 3698.3
             },
             "overheadMs": {
-              "p50": 258.9,
-              "p90": 384.7,
-              "p95": 389.7
+              "p50": 254.6,
+              "p90": 375.5,
+              "p95": 398.3
             },
             "modelledMs": 3300.0
           }
@@ -1157,8 +1157,8 @@
       }
     },
     "peakOverNominal": {
-      "AI_DRAFT p95": 0.99,
-      "AI_COPILOT p95": 1.03
+      "AI_DRAFT p95": 1.0,
+      "AI_COPILOT p95": 1.05
     },
     "ledger": {
       "rag-narrative": {
@@ -1171,9 +1171,9 @@
           "ANSWERED": 40
         },
         "latencyMs": {
-          "p50": 3324,
-          "p90": 3339,
-          "p95": 3354
+          "p50": 3321,
+          "p90": 3336,
+          "p95": 3343
         },
         "promptTokens": {
           "p50": 638,
@@ -1199,9 +1199,9 @@
           "ANSWERED": 46
         },
         "latencyMs": {
-          "p50": 5328,
-          "p90": 5348,
-          "p95": 5353
+          "p50": 5326,
+          "p90": 5344,
+          "p95": 5348
         },
         "promptTokens": {
           "p50": 681,
@@ -1227,9 +1227,9 @@
           "ANSWERED": 42
         },
         "latencyMs": {
-          "p50": 1325,
-          "p90": 1349,
-          "p95": 1381
+          "p50": 1323,
+          "p90": 1340,
+          "p95": 1348
         },
         "promptTokens": {
           "p50": 455,
@@ -1248,26 +1248,26 @@
       "copilot": {
         "readable": true,
         "service": "copilot",
-        "rows": 40,
-        "answered": 40,
-        "modelCalls": 40,
+        "rows": 42,
+        "answered": 42,
+        "modelCalls": 42,
         "outcomes": {
-          "ANSWERED": 40
+          "ANSWERED": 42
         },
         "latencyMs": {
-          "p50": 3341,
-          "p90": 3368,
-          "p95": 3377
+          "p50": 3331,
+          "p90": 3361,
+          "p95": 3371
         },
         "promptTokens": {
           "p50": 497,
           "p95": 497,
-          "sum": 19880
+          "sum": 20874
         },
         "completionTokens": {
           "p50": 132,
           "p95": 132,
-          "sum": 5280
+          "sum": 5544
         },
         "modelLabels": [
           "perf-responder"
@@ -1277,16 +1277,16 @@
     "responder": {
       "label": "a SYNTHETIC latency profile of the load-suite responder: not a model, not a measurement of any model or hardware",
       "tokens": "token counts are an estimate (prompt characters / 4, completion words), not a tokenizer's count",
-      "calls": 168,
+      "calls": 170,
       "capabilities": {
         "commentary": {
           "calls": 46,
           "heldMs": {
-            "p50": 5302.8,
-            "p90": 5308.9,
-            "p95": 5311.5
+            "p50": 5302.4,
+            "p90": 5309.5,
+            "p95": 5316.1
           },
-          "heldMinMs": 5300.3,
+          "heldMinMs": 5300.2,
           "promptChars": {
             "p50": 2723,
             "p95": 2723
@@ -1294,25 +1294,25 @@
           "completionTokensEstimate": 9752
         },
         "copilot": {
-          "calls": 40,
+          "calls": 42,
           "heldMs": {
-            "p50": 3302.6,
-            "p90": 3315.0,
-            "p95": 3317.8
+            "p50": 3304.2,
+            "p90": 3309.7,
+            "p95": 3312.2
           },
-          "heldMinMs": 3300.2,
+          "heldMinMs": 3300.3,
           "promptChars": {
             "p50": 1988,
             "p95": 1988
           },
-          "completionTokensEstimate": 5280
+          "completionTokensEstimate": 5544
         },
         "rag-narrative": {
           "calls": 40,
           "heldMs": {
-            "p50": 3303.1,
-            "p90": 3311.6,
-            "p95": 3314.0
+            "p50": 3303.6,
+            "p90": 3307.2,
+            "p95": 3311.1
           },
           "heldMinMs": 3300.2,
           "promptChars": {
@@ -1324,9 +1324,9 @@
         "translation": {
           "calls": 42,
           "heldMs": {
-            "p50": 1302.4,
-            "p90": 1307.5,
-            "p95": 1308.9
+            "p50": 1302.9,
+            "p90": 1309.3,
+            "p95": 1311.3
           },
           "heldMinMs": 1300.2,
           "promptChars": {
