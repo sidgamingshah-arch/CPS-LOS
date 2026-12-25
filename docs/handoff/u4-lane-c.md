@@ -59,9 +59,9 @@ f8cde10 a received report links to its request (Tier 2 item 9, origination V106.
 | `e2e_vendor_empanelment` | **80 passed, 0 failed** (private stack) |
 | Rows-present proof for V106.542 | `python3 scripts/e2e_flyway_migration.py --service origination-service --version 106.542 --base <copy>`: **25 passed, 0 failed**. Ids and every column of every row stayed byte-identical, `request_id` is NULL, and `idx_tpr_request` exists. See the store note under the table. |
 | `e2e_base_posture --live` | On the untouched fresh stack: **31 passed, 0 failed**. With `u4-c.json` removed it fails; that proof is guarantee §14, run as part of the suite. |
-| Full regression | Fresh `HELIX_DATA_DIR`, `run-all.sh`: **REGRESSION_RESULT**. The reference is `a2b8c7a4`: 256 suites, 20,639 assertions passed, 0 failed. |
+| Full regression | Fresh `HELIX_DATA_DIR`, `run-all.sh`: **PASS: 260 suites, 20,984 assertions passed, 0 failed, 6,124.6 s** (report `regression-reports/20261225T035614.md`, source `c20198a`, which is code-identical to `6380dee`). That is the reference plus four suites and 345 assertions: this lane's two suites (`e2e_guarantee_schemes` 111 / 0, `e2e_vendor_empanelment` 80 / 0) and lane a's. `e2e_base_posture` 31 / 0 and `e2e_postgres_profile` 142 / 0 inside the run. `e2e_channel_intake_safeguards` (83 / 0) and `ui_chains` passed first time, with no rerun needed. The reference is `a2b8c7a4`: 256 suites, 20,639 assertions passed, 0 failed. |
 | Static guards | `check_migration_parity` OK; `check_http_client_timeouts` OK; `check_pinned_supply_chain` OK; `check_masters_catalogue` OK (96 seeded types); `airgap_check` 23 / 0; `gen_http_client_inventory --check` up to date; `check_client_content` 0 (hard, before every push); the commit-message check clean every time. |
-| Frontend (`Masters.tsx`, one entry) | `npm ci`, `tsc --noEmit` OK, `vite build` OK; `ui-contract-lint --strict src/pages/Masters.tsx` 0 violations; every `*:selftest` (rtl, i18n, case, workbench, screens, lint) exit 0. BROWSER_RESULT |
+| Frontend (`Masters.tsx`, one entry) | `npm ci`, `tsc --noEmit` OK, `vite build` OK; `ui-contract-lint --strict src/pages/Masters.tsx` 0 violations; every `*:selftest` (rtl, i18n, case, workbench, screens, lint) exit 0. Browser suites against Vite on the regression's stack: `browser_smoke` 86 passed / 0 failed with 0 page errors; `ui_contract_sweep` 2,945 assertions over 90 routes, 0 failed; `ui_chains` 129 passed, 0 failed, 4 skipped (the sweep's own unseeded subjects). |
 
 **The store for the rows-present proof.** The brief asked for a data directory that the cut's `e2e_report_intelligence`
 populated. I used a store migrated by the cut's own jar (`0e5bdbc1`, head V106.390), with three `third_party_reports`
@@ -82,8 +82,8 @@ Each was applied to the working tree, built, run, reverted, and followed by a cl
 
 - **The `KeyedLock` and the partial unique index.** On the private SQLite stacks (pool 1) `KeyedLock` is a no-op and the
   single writer serialises the two requests anyway. The race checks (guarantee §2, vendor §5 and §9 / §6) therefore
-  cannot fail when the lock is removed. The proof belongs to `e2e_postgres_profile` (pool > 1), which I did not run;
-  it is the integrator's merged check in the common brief. The sequential refusals (`GUARANTEE_COVER_PENDING`,
+  cannot fail when the lock is removed. `e2e_postgres_profile` ran green in the regression (142 / 0, so both migration lines match), but it
+  does not race these two locks. A two-instance race on them is a follow-up, for the integrator's merged check. The sequential refusals (`GUARANTEE_COVER_PENDING`,
   `REPORT_REQUEST_OPEN`) are asserted with their codes.
 - **The other brief mutations**, not run for time: absent block treated as `coveredLgd` 0; counting another currency;
   dropping the `min(coveredLgd, base)` cap; recomputing LGD on override; swallowing the covers-read failure; skipping
