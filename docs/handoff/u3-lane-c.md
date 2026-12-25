@@ -255,3 +255,139 @@ key is unchanged.
 **`requireGlobal`:** none (`INDUSTRY_OUTLOOK` and the external triggers may be scoped by jurisdiction).
 
 **`PromptNormaliser.PREFIXES`:** none (no new reference generator reaches a prompt).
+
+## 10. Round 2 — integration review
+
+The integrator's round-2 review of `6f31585` had 24 findings, after merging duplicates. Three were refuted. Every confirmed
+finding is fixed on this branch. The commits below follow the brief's rule of one commit per finding or tight group.
+
+`origin/product/base` (`3c0195e4`) was merged in as `b900092` before the final regression. That merge commit carries
+no `Co-Authored-By` trailer, because git wrote it with its default message. It was not rewritten: the branch is
+pushed, and history is never force-pushed. `tradingParties` still reads an absent `counterparties` list as absent
+(null), so a wire-mapped GSTN record with no party list reads NOT_STATED, not "no parties". GST case C2 asserts this
+(`cp_plain`).
+
+### 10.1 Product changes
+
+| Finding | Commit | Change |
+|---|---|---|
+| **u3c-ews-1** (high / medium) | `5a78ce1` | `EwsService.scanRun` reads the exposure's prior signals first and defers the delete until after rule 6. Prior `EXTERNAL_DATA` rows are carried forward across an outage, but never across a superseding record. The carried rows are: all of them when the trigger list is unreadable (`EWS_TRIGGERS_UNREADABLE`); otherwise those whose trigger's check is `HUB_UNAVAILABLE` or `TRIGGER_HELD`. Carried rows are left untouched (id, status, disposition, rationale) and are not added to the run's `signals`. The run and the `EWS_SCAN` detail name them under `externalCarriedForward: [{trigger, signalId, reason}]`, a key that is present only when non-empty, so as-shipped output is byte-identical. `SUBJECT_NOT_COUNTERPARTY` and `RECORD_STALE` drop the prior row as before. |
+| **u3c-ews-5** | `5a78ce1` | Each `externalNotEvaluated` entry, and each `ratiosNotEvaluated` entry (U1e's, for the same F7 reason), is a `LinkedHashMap` (trigger / rule, state, reason), never a `Map.of`. |
+| **c-vc-1** | `767b562` | Only when the policy states `sources`, an unreadable `BORROWER_PROFILE` or SCF programme list becomes a `sourcesNotRead` row: `state NOT_STATED`, the upstream's reason, and `unreadable` unless the read was a 404. All failed programme views of one counterparty become ONE `SCF_PROGRAMME` row naming the scfRefs. `proposeLead`'s existing loop then answers 502 `VALUE_CHAIN_SOURCE_UNAVAILABLE` for a name found in no readable source. With `sources` absent the view and the 409 are byte-identical (no key). |
+| **c-vc-4, c-vc-5** | `76ab0d5` | `GstnValueChain` aggregates before comparing. The key is (relation, currency, upper-cased GSTIN), and each aggregate keeps the summed value, min `periodFrom`, max `periodTo` and the first legal name. The share is per aggregate, compared with the floor by exact cross-multiplication (`v × 100 ≥ total × floor`), and rounded (scale 2, HALF_UP) only for the evidence text, which states the period span. A zero relation total with no floor keeps the party, with the evidence "share not stated (the listed … taxable value is 0)". |
+| **u3c-ews-3** | `63daf9f` | `ExternalIntelligenceSeeder` asks `masters.delivered(...)` first and returns at debug level, so it validates only a record it is about to insert (the LanguageSeeder pattern). A bank that retired or re-pointed a domain no longer gets a misleading boot ERROR. Per the review, no e2e was added. |
+
+### 10.2 Suite changes
+
+| Finding | Commit | Case added |
+|---|---|---|
+| u3c-ews-1 (proof) | `1d0d508` | `e2e_external_ews` G, private. The case raises an OPEN HIGH `EXTERNAL_ADVERSE_NEWS` row, then scans three times: hub down, config down (every external row carried) and the news trigger held (`TRIGGER_HELD`). After each scan the row is still there with the same id, OPEN and HIGH. It is absent from the run's `signals`, and the run and the `EWS_SCAN` trail name it under `externalCarriedForward`. A `SUBJECT_NOT_COUNTERPARTY` scan then drops it. |
+| u3c-ews-6 / suite-3 | `1d0d508` | DPD-45 fixtures `ref_d`, on the shared stack and in the private stack. `internal_oracle()` re-derives the cut's DPD, leverage, DSCR and grade rules independently. Its inputs are the exposure's DPD, origination's `credit-inputs`, and `EWS_TRIGGER` read last record per key, with the 4.0 / 1.1 / 30 / 90 fallbacks used while config is down. The oracle must be non-empty (DAYS_PAST_DUE HIGH). It is compared field for field (type, severity, source, score, rationale, proposedAction) in C and D and in the private config-down and hub-down runs. |
+| u3c-ews-2 / suite-2 | `1d0d508` | Private `HubProxy` modes. `nofresh` with NEWS breaching gives one HIGH signal with NOT_STATED in its rationale; `nofresh` with LIT clean is `RECORD_STALE`. `nomeasure` gives `MEASURE_NOT_STATED` with no value. `noresult` gives `RESULT_NOT_STATED`. `oracle()` refuses a missing measure; NO_RECORD reads as 0. |
+| u3c-suite-1 | `1d0d508` | E: a litigation NO_RECORD (summary `{cases: 0, pending: 0}`) is EVALUATED at 0, with no band and no signal. |
+| u3c-ews-7 | `1d0d508` | F2: copies of a run-unique external trigger. A disabled IN-RBI copy listed before the enabled global record wins (no check, no signal). An enabled AE-CBUAE copy with a stricter band is not read for an IN-RBI deal. All copies are switched off in `finally`. |
+| u3c-ews-8 | `1d0d508` | `booked()` runs the ECL. `state()` carries the latest ECL row (stage, amount, PD, LGD; timestamps dropped). H re-runs it with the HIGH external signal OPEN and compares. |
+| u3c-suite-12 | `1d0d508` | D: four pending suits under thresholds `{amber: '>=1'}` read value ≥ 3 and severities `['MEDIUM']`. |
+| u3c-suite-13 | `1d0d508`, `ea4b966` | The EWS gate refuses `'3'`, `'>=-1'`, `'>=1234567890'` and a 1001-character description. The outlook gate refuses text over 4000 characters, a source over 300, markup in the headline or source, and `reviewBy: 'soon'`. Each refusal is 400 naming the field, with nothing stored. |
+| u3c-suite-14 | `1d0d508` | F: lookback edges, items dated today−(N−1) and today−N for N = 30, 2 and 1 (counts 3 / 2 / 1). |
+| c-io-1 / suite-4 | `ea4b966` | A, before any note: the deal is booked and a credit proposal generated. The industry view's key set is the cut's set plus `industryOutlook`. `bookConcentration` and `ews` equal the portfolio re-reads. No outlook fact appears, and under `--private` the prompt holds no `Industry note` fence. D: `facts[:len(facts0)] == facts0`, and the note facts are exactly the appended tail. |
+| u3c-suite-5 | `ea4b966` | C: a note on another sector is governed. It is not among SECTOR's notes or D's fact sources, and that sector's own view quotes only it. |
+| c-io-2 / suite-6 | `ea4b966` | The `_knowledge_harness` provider gains a `cite_label:<text>` shape, which cites the passage whose fence label holds the text. G asserts `DRAFTED` and a sentence citing the note's own fact. The wrong-figure and hostile cases are kept. |
+| c-io-3 / suite-15 | `ea4b966` | E (private): a narrative with `includeIndustry=true` holds the governed notes' facts and never the held note's. F: `fig0` is taken in A from a real proposal (versions non-empty) and compared with `SECTOR_OUTLOOK`. |
+| u3c-suite-7 | `e0019d7` | A USD customer is the sole USD party, so it is 100 % within its currency and a candidate. `counterpartyValueBy.CUSTOMER` holds both currencies. The INR shares are unchanged. |
+| c-vc-2 / suite-9 | `e0019d7` | A deal of cp_a has its `figures_of_record` compared. The count of counterparties with the run suffix is unchanged after the RM head's approval and at H. No party name becomes a counterparty. Every counterparty record and profile is compared in full (`canon`). |
+| c-vc-4 / c-vc-5 / suite-8 | `e0019d7` | A supplier in two half-year rows clears the floor only when the rows are aggregated. Its evidence names 2025-04 – 2026-03. A customer sits at exactly 20 % (a candidate). One sits a minor unit under the floor of a large total and is not a candidate. The "50 %" label now reads 40 %. |
+| c-vc-1 (proof) | `e0019d7` | G, private: the policy lists `[BORROWER_PROFILE, SCF_PROGRAMME]` and cp_a has a programme with a spoke. The proxy returns 503 first for `/api/scf/programs`, then for the programme view. Each time the response has an `SCF_PROGRAMME` row with `unreadable: true` and the fault text, and the spoke is 502 `VALUE_CHAIN_SOURCE_UNAVAILABLE`. With no sources stated there is no `sourcesNotRead` key and the 409 is unchanged. |
+| c-vc-3 / suite-10 | `e0019d7` | `rm.head` proposes c2 and its own approval is 403 naming the proposer. A second seeded RM_HEAD approves it. The RM's check is relabelled "an RM (no value-chain-lead-approve) cannot approve (403)". |
+| c-vc-6 / suite-16 | `e0019d7` | Every invalid-entry plant asserts the hub call log's `INVALID_RESPONSE` and a message naming the planted field. New plants: a 14-character GSTIN, a GSTIN with `#`, a blank legalName and no taxableValue. |
+| u3c-suite-11 | `e0019d7` | The test provider's retirement is asserted (its ACTIVE record states approved false). |
+| u3c-suite-18 | `ea4b966` | `run_regression.py`'s descriptions of the three suites list every case they run, with the private ones marked. |
+
+The new private industry cases (E, G) run in the regression whenever the jars are built, through the new entry
+`e2e_industry_outlook_private`. It is a `runpy` wrapper that passes `--private`, because `run_regression` launches a
+suite with no arguments. The EWS and GST private stages already run that way. The regression list now holds 264 suites, counting those the base merge brought in.
+
+### 10.3 Refuted, and owner questions
+
+- **u3c-ews-4, u3c-suite-17, u3c-suite-19:** no change, for the integrator's reasons. A band is authored by a maker and
+  approved by a different checker. The private stages run whenever the jars are built. The trail's external entries
+  are fixed-field maps.
+- **Q-c8:** accepted as built; c-vc-1 extends it.
+- **Q-c7, follow-up:** `proposeLead` does not refuse a GST party that a counterparty already holds by GSTIN. The list
+  hides such a party, but a direct POST of its name is accepted, as for a known name before this lane. This is kept as
+  the brief's item 12 d states it ("unchanged in kind"), and the owner may still answer it.
+
+### 10.4 Mutation proofs
+
+Each mutation makes the product wrong, runs the named suite against a rebuilt service, records the checks that fail,
+and then restores the file (`git checkout --`) and the service. The runner is the scratch script `mutations2.py`, and
+its output is reproduced here.
+
+| Id | Mutation | Suite | Result | First failing check |
+|---|---|---|---|---|
+| R1 | u3c-ews-1: the unconditional delete restored (no carry-forward) | `e2e_external_ews` | 145 / 3 | the hub down: the prior EXTERNAL_ADVERSE_NEWS row is carried forward untouched (same id, OPEN, HIGH) |
+| R2 | u3c-ews-6: rule 6 clears the internal signals when an external trigger is read | `e2e_external_ews` | 142 / 6 | the DPD-45 deal (enabled, nothing landed): its internal signals are unchanged and equal the oracle |
+| R3 | u3c-ews-2: an unstated freshness read as fresh (only STALE is stale) | `e2e_external_ews` | 147 / 1 | a record stating no freshness and clean: NOT_EVALUATED RECORD_STALE (an unstated freshness is not FRESH) |
+| R4 | u3c-ews-2: a missing measure read as 0 | `e2e_external_ews` | 146 / 2 | a FOUND record whose summary states no count: both NOT_EVALUATED MEASURE_NOT_STATED, no signal (never 0) |
+| R5 | suite-1: NO_RECORD read through its summary | `e2e_external_ews` | 146 / 2 | a litigation NO_RECORD: EVALUATED at 0 (a stated zero, not its summary), no band, no signal |
+| R6 | suite-12: an absent red band inherits the seed's >=3 | `e2e_external_ews` | 147 / 1 | ...and four suits (past what the seeded red band would call red) still raise MEDIUM amber: no red is inherited from the seed |
+| R8 | suite-14: the window starts N days back (today-N counted) | `e2e_external_ews` | 146 / 2 | lookbackDays 30 over items dated today, yesterday, today-29 and today-30: 3 counted (the window is today and the 29 day(s) before it; today-30 is outside) |
+| R9 | u3c-ews-7: the jurisdiction-wins guard dropped | `e2e_external_ews` | 147 / 1 | the deal's own jurisdiction's copy wins over the global record: switched off there, the trigger is not read for the IN-RBI deal (no check, no signal) |
+| R10 | u3c-ews-7: another jurisdiction's record read | `e2e_external_ews` | 147 / 1 | another jurisdiction's copy (AE-CBUAE, amber >=10) is not read for an IN-RBI deal: the global bands apply |
+| R7 | suite-13: the band's operator optional | `e2e_external_ews` | 147 / 1 | a band with no operator ('3'): 400 naming amber |
+| G1 | c-vc-1: an unreadable programme list / view not stated | `e2e_gst_value_chain` | 100 / 3 | the supply-chain programmes unreadable (sources stated): an SCF_PROGRAMME row, NOT_STATED, unreadable, with the upstream's reason; the view still 200 |
+| G2 | suite-7: totals per relation only (currencies added) | `e2e_gst_value_chain` | 99 / 4 | a party at exactly 20 % of its relation's listed value is a candidate; one a minor unit under is not |
+| G3 | c-vc-5: the floor compared strictly (> floor) | `e2e_gst_value_chain` | 101 / 2 | a party at exactly 20 % of its relation's listed value is a candidate; one a minor unit under is not |
+| G4 | c-vc-5: the floor compared on the share rounded to two places | `e2e_gst_value_chain` | 102 / 1 | a party at exactly 20 % of its relation's listed value is a candidate; one a minor unit under is not |
+| G5 | c-vc-4: each period row compared on its own | `e2e_gst_value_chain` | 102 / 1 | a party listed in two period rows is one party: 200 of 800 (25 %) over both periods, though each row is 12.5 % |
+| G7 | c-vc-3: the proposer may decide their own lead | `e2e_gst_value_chain` | 101 / 2 | ...that head, an approver, cannot approve their own proposal: 403 naming the proposer |
+| I1 | c-io-1: a fact added for a NOT_STATED outlook | `e2e_industry_outlook` | 52 / 2 | the narrative before any note: no fact cites INDUSTRY_OUTLOOK (NOT_STATED adds nothing) |
+| I2 | suite-5: the sector clause dropped | `e2e_industry_outlook` | 47 / 7 | three notes quoted, newest source date first (new, IN-RBI, old) |
+| I3 | c-io-3: a held note made a fact of the narrative | `e2e_industry_outlook` | 53 / 1 | ...and the held note is no fact of the narrative; the quoted ones are |
+| I4 | c-io-1: a key added to the industry view | `e2e_industry_outlook` | 53 / 1 | the view's key set is the cut's plus industryOutlook, nothing else |
+| I5 | c-io-2: a citation names the fact before the one cited | `e2e_industry_outlook_private` | 56 / 1 | a draft citing the note's own fact is DRAFTED, its citation naming that note's fact |
+| G6 | c-vc-6: a blank legal name accepted | `e2e_gst_value_chain` | 103 / 0 | — (survived; see below) |
+| G6b | c-vc-6: a blank legal name accepted (in the hub) | `e2e_gst_value_chain` | 102 / 1 | ...the hub's call log records INVALID_RESPONSE naming the field (legalName) |
+
+The "Result" column is the named suite's count with the mutant in place (passed / failed). R5 applies two edits at
+once: the NO_RECORD branch is read through its summary both in the measure read and in the result switch (`R5b`).
+
+**G6 survived, and the survival was a targeting error, not a gap in the suite.** The `legalName` rule lives in the
+shared library (`FinancialDataConnectors`), and two services run it. The hub (counterparty-service) runs it first and
+writes the `INVALID_RESPONSE` call-log row that the suite asserts; origination runs it again when it lands the record.
+G6 was rebuilt into origination only, so the hub still refused the blank name and the suite stayed green. G6b plants
+the same edit in the hub's build and fails the suite on that call-log check.
+
+After the run, every service that held a mutant was rebuilt from clean sources (`clean`, because one mutant was in
+helix-common) and restarted, and the ten suites below were re-run. The final regression then ran on a fresh
+`clean package`.
+
+
+### 10.5 Verification
+
+**Build.** `mvn -DskipTests -Dmaven.compiler.release=21 clean package`: BUILD SUCCESS. It ran on the merged tip, and
+again after the mutation proofs, so that no mutant jar survives.
+
+**Suites the review named**, re-run on the restored stack after the mutation proofs:
+
+| Suite | Passed / failed |
+|---|---|
+| `e2e_external_ews` | 148 / 0 (its private stage G ran) |
+| `e2e_industry_outlook` | 54 / 0 (its private stage E ran) |
+| `e2e_industry_outlook_private` | 57 / 0 (scripted provider, case G) |
+| `e2e_gst_value_chain` | 103 / 0 (its private stage G ran) |
+| `e2e_ews_data_gap` | 45 / 0 |
+| `e2e_account_conduct` | 31 / 0 |
+| `e2e_company_intelligence` | 49 / 0 |
+| `e2e_rm_opportunities` | 47 / 0 |
+| `e2e_auto_decisioning` | 77 / 0 |
+| `e2e_auto_decision_approve` | 253 / 0 |
+| `check_masters_catalogue.py` | OK (95 seeded types, 3 authored-only, 2 excluded, 108 catalogue entries) |
+
+**Full regression** (`python3 scripts/run_regression.py`, run alone on a fresh `HELIX_DATA_DIR` with
+`bash scripts/run-all.sh`, after `e2e_base_posture --live` 31 / 0, at `ea4b966`): **264 suites, 21,335 assertions
+passed, 0 failed, 5,505 s, Overall PASS**. The report is in `regression-reports/20261225T065240.md` / `.json`. Every
+suite ran with the same counts as the re-runs above.
+
+**Nothing needs an approval nobody can give.** The branch is pushed and is not merged anywhere; the merge into
+product/base is the integrator's.
