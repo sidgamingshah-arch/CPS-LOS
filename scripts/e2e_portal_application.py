@@ -120,8 +120,13 @@ def http_headers(base, method, path, headers=None, timeout=60):
         return e.code, e.read().decode(), dict(e.headers.items())
 
 
+DRAWN = []   # every tracking code the suite drew (round 2: none may appear in a log, an audit trail or a record)
+
+
 def token():
-    return base64.urlsafe_b64encode(secrets.token_bytes(32)).decode().rstrip("=")
+    t = base64.urlsafe_b64encode(secrets.token_bytes(32)).decode().rstrip("=")
+    DRAWN.append(t)
+    return t
 
 
 def one_sentence(b):
@@ -230,7 +235,10 @@ class Private:
         urls = {H.URL_ENV[s]: f"http://localhost:{p}" for s, p in SHARED.items()}
         urls["ORIGINATION_SERVICE_URL"] = self.orig   # its own URL points at itself, never the shared one
         oenv = dict(env, **urls, SERVER_PORT=str(self.orig_port), HELIX_DATA_DIR=self.data,
-                    HELIX_PORTAL_CAPTCHA_PROVIDER="builtin")
+                    HELIX_PORTAL_CAPTCHA_PROVIDER="builtin",
+                    # B14 moves one application past INTAKE (a fixture PATCH). ADMIN boots only with security mode
+                    # none, this private boot's default (the STATUS_PATCH_FENCE), as e2e_case_view's private boot does.
+                    HELIX_ORIGINATION_STATUS_PATCH_MODE="ADMIN")
         self.procs.append(subprocess.Popen(
             ["java", "-jar", str(ROOT / "origination-service" / "target" / "origination-service.jar")],
             env=oenv, stdout=open(os.path.join(self.data, "origination.log"), "w"), stderr=subprocess.STDOUT))
@@ -240,11 +248,11 @@ class Private:
         ok_g = H.wait_health(self.gw_port, timeout=300)
         return ok_o and ok_g
 
-    def gateway(self, port, log, **extra):
-        """A private ENFORCED gateway: /origination to the private service, every other route dead."""
+    def gateway(self, port, log, orig_url=None, **extra):
+        """A private ENFORCED gateway: /origination to the private service (or orig_url), every other route dead."""
         dead = "http://127.0.0.1:1"
         gurls = {v: dead for v in H.URL_ENV.values()}
-        gurls["ORIGINATION_SERVICE_URL"] = self.orig
+        gurls["ORIGINATION_SERVICE_URL"] = orig_url or self.orig
         genv = dict(self.env, **gurls, SERVER_PORT=str(port), HELIX_AUTH_MODE="ENFORCED",
                     HELIX_AUTH_ALLOW_DEV_SECRET="true", HELIX_GATEWAY_RESPONSE_TIMEOUT="600s", **extra)
         self.procs.append(subprocess.Popen(
@@ -258,7 +266,32 @@ class Private:
                      HELIX_GATEWAY_LIMITS_RATE_REFILL_PER_SECOND="0.01")
         return f"http://127.0.0.1:{port}" if H.wait_health(port, timeout=300) else None
 
+    def echo_gateway(self):
+        """Round 2 (u3a-suites-ui-docs-5): a private ENFORCED gateway whose /origination route is a local echo that
+        answers every request with the headers it received, so what the portal branch strips can be observed."""
+        import http.server
+
+        class Echo(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                data = json.dumps({k: v for k, v in self.headers.items()}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def log_message(self, *a):
+                pass
+
+        self.echo = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Echo)
+        threading.Thread(target=self.echo.serve_forever, daemon=True).start()
+        port = H.free_port()
+        self.gateway(port, "gateway-echo.log", orig_url=f"http://127.0.0.1:{self.echo.server_address[1]}")
+        return f"http://127.0.0.1:{port}" if H.wait_health(port, timeout=300) else None
+
     def stop(self):
+        if getattr(self, "echo", None):
+            self.echo.shutdown()
         for p in self.procs:
             p.terminate()
         for p in self.procs:
@@ -503,6 +536,17 @@ def part_b(priv, fixture, before):
                    ("/origination/api/portal/applicationsX", "POST"), ("/origination/api/applications", "POST")):
         st, b = gw(m, raw, {} if m == "POST" else None)
         check(f"{m} {raw} is 401 token-less (outside the prefix)", st == 401, f"{st} {b}")
+    echo = priv.echo_gateway()
+    check("(fixture) the echo gateway is up", bool(echo))
+    if echo:
+        st, hd = http(echo, "GET", f"{PREFIX}/form", headers={"X-Actor": "e2e.forged",
+                                                             "Authorization": "Bearer garbage.not.a.token",
+                                                             "X-E2E-Probe": "1"})
+        seen = {k.lower(): v for k, v in (hd or {}).items()} if isinstance(hd, dict) else {}
+        check("the portal branch forwards the request (a probe header reaches the upstream: the control)",
+              st == 200 and seen.get("x-e2e-probe") == "1", f"{st} {hd}")
+        check("…and strips the caller's X-Actor and Authorization before it reaches origination",
+              "x-actor" not in seen and "authorization" not in seen, sorted(seen))
 
     print("== B3. the CAPTCHA (nothing written) ==")
     c0 = pcounts()
@@ -544,7 +588,7 @@ def part_b(priv, fixture, before):
     tok4 = token()
     b4 = body(tok4, f"Portal Looms {RUN} Pvt Ltd", registrationNo=f"U17110GJ2019PTC{RUN[-6:]}")
     st, v = submit(b4, {"X-Actor": "e2e.forged", "Authorization": "Bearer garbage.not.a.token"})
-    check("a forged X-Actor and a garbage bearer are stripped: 200 RECEIVED", st == 200
+    check("the submit succeeds with a forged X-Actor and a garbage bearer: 200 RECEIVED", st == 200
           and (v or {}).get("status") == "RECEIVED", f"{st} {v}")
     if st != 200:
         must(st, v, "the happy-path submission")
@@ -604,10 +648,11 @@ def part_b(priv, fixture, before):
           f"{st} {pull}")
     check("…its message names the portal prospect as SELF_ASSERTED_UNADOPTED (an advisory candidate)",
           f"{cpc_ref} SELF_ASSERTED_UNADOPTED" in str((pull or {}).get("message", "")), (pull or {}).get("message"))
-    check("…the portal prospect and its CRM read are byte-identical",
+    crm_after = call("GET", f"/counterparty/api/counterparties/{cpc.get('id')}/crm", actor=RM)
+    check("…the portal prospect and its CRM read are byte-identical (a 404 compared without its timestamp)",
           json.dumps(CI.cp_by_ref(cpc_ref), sort_keys=True) == snap_c
-          and call("GET", f"/counterparty/api/counterparties/{cpc.get('id')}/crm", actor=RM) == crm_before,
-          f"{crm_before}")
+          and crm_after[0] == crm_before[0] and CI.no_ts(crm_after[1]) == CI.no_ts(crm_before[1]),
+          f"{crm_before} | {crm_after}")
     st, pull2 = call("POST", "/counterparty/api/initiation/ingest/crm/pull-borrower", {"crmId": crm_id}, actor=RM)
     check("a second pull is the idempotent re-pull of the NEW prospect",
           st == 200 and (pull2 or {}).get("created") is False
@@ -626,6 +671,26 @@ def part_b(priv, fixture, before):
     check("an unknown code and a malformed one give identical 404 bodies",
           st == 404 and st2 == 404 and CI.no_ts(u) == CI.no_ts(m)
           and msg(u).startswith("PORTAL_APPLICATION_NOT_FOUND: "), f"{st} {u} | {st2} {m}")
+
+    print("== B5b. status outlives the intake switch; a record not naming the principal closes it (round 2) ==")
+    CI.put_master("CHANNEL_INTAKE_POLICY", PORTAL, portal_policy(enabled=False), "e2e portal: OFF, principal kept")
+    st, s5b = gw("POST", f"{PREFIX}/status", {"token": tok4})
+    check("with intake switched OFF (the principal still named), status by the code is still the same view",
+          st == 200 and s5b == v, f"{st} {s5b}")
+    st, f5b = gw("GET", f"{PREFIX}/form")
+    st2, n5b = gw("POST", PREFIX, body(token(), f"Off Switch {RUN} Ltd"), {"X-Captcha-Token": "x:1"})
+    check("…while the form and a submit are 409 PORTAL_APPLICATIONS_CLOSED",
+          st == 409 and msg(f5b).startswith("PORTAL_APPLICATIONS_CLOSED: ") and st2 == 409
+          and msg(n5b).startswith("PORTAL_APPLICATIONS_CLOSED: "), f"{st} {f5b} | {st2} {n5b}")
+    CI.put_master("CHANNEL_INTAKE_POLICY", PORTAL, portal_policy(enabled=False, principals=()),
+                  "e2e portal: OFF, no principal")
+    st, s5c = gw("POST", f"{PREFIX}/status", {"token": tok4})
+    st2, u5c = gw("POST", f"{PREFIX}/status", {"token": token()})
+    check("with the principal no longer named, status by the code is the unknown-code 404 (the same body)",
+          st == 404 and st2 == 404 and CI.no_ts(s5c) == CI.no_ts(u5c), f"{st} {s5c} | {st2} {u5c}")
+    CI.put_master("CHANNEL_INTAKE_POLICY", PORTAL, portal_policy(), "e2e portal: enable again")
+    st, f5d = gw("GET", f"{PREFIX}/form")
+    check("…PORTAL enabled again: the form reads 200", st == 200, f"{st} {f5d}")
 
     print("== B6. replay ==")
     c0 = pcounts()
@@ -750,6 +815,22 @@ def part_b(priv, fixture, before):
     st, b = more(tok14, [doc("kyc_9.txt", "KYC_ID", CI.EICAR)])
     check("over the cap is 409 PORTAL_DOCUMENT_CAP", st == 409 and msg(b).startswith("PORTAL_DOCUMENT_CAP: "),
           f"{st} {msg(b)}")
+    # The INTAKE leg (round 2, u3a-suites-ui-docs-9): once the bank moves the deal on, the view can still read
+    # INFORMATION_REQUIRED, so the application's status is the guard that decides.
+    tok14b = token()
+    st, v14b = submit(body(tok14b, f"Moved On {RUN} Ltd", docs=[fin_doc()]))
+    app14b = must(st, v14b, "the moved-on case's application")["applicationRef"]
+    st, b = po("PATCH", f"/api/applications/{app14b}/status", {"status": "SPREADING"})
+    check("(fixture) the bank moves the application to SPREADING", st == 200 and (b or {}).get("status") == "SPREADING",
+          f"{st} {b}")
+    st, s14b = gw("POST", f"{PREFIX}/status", {"token": tok14b})
+    check("…status by its code still reads INFORMATION_REQUIRED (so the INTAKE leg is the one deciding)",
+          st == 200 and (s14b or {}).get("status") == "INFORMATION_REQUIRED", f"{st} {s14b}")
+    c14b, h14b = pcounts(), held(app14b)
+    st, b = more(tok14b, [kyc_doc()])
+    check("…a KYC_ID sent now is 409 PORTAL_DOCUMENTS_NOT_EXPECTED, nothing written",
+          st == 409 and msg(b).startswith("PORTAL_DOCUMENTS_NOT_EXPECTED: ") and pcounts() == c14b
+          and held(app14b) == h14b, f"{st} {msg(b)}")
 
     print("== B10. a self-asserted identifier never links ==")
     reg1, pan1 = f"U24110MH2010PTC{RUN[-6:]}", f"AAACP{RUN[-4:]}Q"
@@ -801,6 +882,27 @@ def part_b(priv, fixture, before):
     check("…its register reads SELF_ASSERTED_UNADOPTED for the portal prospect",
           f"{p1_ref} SELF_ASSERTED_UNADOPTED" in w11, w11)
 
+    print("== B11b. the unadopted portal prospect as the ONLY holder of the identifiers (round 2) ==")
+    reg3, pan3 = f"U24330MH2012PTC{RUN[-6:]}", f"AAACS{RUN[-4:]}K"
+    st, v11b = submit(body(token(), f"Sole Holder Dyes {RUN} Ltd", registrationNo=reg3, pan=pan3))
+    row11b = register_row((v11b or {}).get("applicationRef")) or {}
+    p3_ref = row11b.get("counterpartyRef")
+    check("an applicant types a set no obligor holds: a NEW, unadopted portal prospect",
+          st == 200 and row11b.get("matchKind") == "NEW_PROSPECT" and bool(p3_ref), f"{st} {row11b}")
+    snap3 = json.dumps(CI.cp_by_ref(p3_ref), sort_keys=True)
+    st, d11b = CI.deliver(CI.envelope("ONLINE", f"ON-{RUN}-P11B", CI.customer(f"Sole Holder Dyes {RUN} Ltd",
+                                                                            registrationNo=reg3, pan=pan3)),
+                          token=tok_on)
+    reg11b = CI.must(*call("GET", "/origination/api/intake", actor=REVIEWER), "the shared register")
+    r11b = [r for r in reg11b if r.get("externalRef") == f"ON-{RUN}-P11B"]
+    w11b = " | ".join((r11b[0].get("warnings") or []) if r11b else [])
+    check("an ONLINE delivery with that set is a NEW prospect, never linked to the portal prospect",
+          st == 200 and r11b and r11b[0].get("matchKind") == "NEW_PROSPECT"
+          and r11b[0].get("counterpartyRef") not in (None, p3_ref), f"{st} {msg(d11b)} {r11b}")
+    check("…its register reads SELF_ASSERTED_UNADOPTED for the portal prospect",
+          f"{p3_ref} SELF_ASSERTED_UNADOPTED" in w11b, w11b)
+    check("…the portal prospect is byte-identical", json.dumps(CI.cp_by_ref(p3_ref), sort_keys=True) == snap3)
+
     print("== B12. adoption ==")
     p1 = CI.cp_by_ref(p1_ref) or {}
     st, b = call("POST", f"/counterparty/api/initiation/intake/{p1.get('id')}/adopt",
@@ -820,12 +922,14 @@ def part_b(priv, fixture, before):
     check("the fixture deal's figures are byte-identical across Parts A and B", figures(fixture) == before)
     check("the B10 obligors are byte-identical after B11's linking delivery and B12's adoption",
           {r: json.dumps(CI.cp_by_ref(r), sort_keys=True) for r in obligor_snap} == obligor_snap)
-    st, rk = call("GET", f"/risk/api/risk/{app4}", actor=RM)
-    check("the portal application has no rating and no price (risk states none)",
-          st in (200, 404) and (st == 404 or not ((rk or {}).get("rating") or (rk or {}).get("pricing"))),
-          f"{st} {str(rk)[:300]}")
-    st, hist = call("GET", f"/decision/api/decisions/{app4}/history", actor=RM)
-    check("…and no decision (decision states an empty history)", st == 200 and hist == [], f"{st} {hist}")
+    # Round 2 (u3a-suites-ui-docs-6): the shared risk and decision services never see a private application, so a
+    # read of app4 there could not fail. What the page could move is the application's own status: it stays INTAKE,
+    # derived by origination (no lifecycle event reached it). The fixture check above is the control: it requires the
+    # fixture's rating and pricing to be stated.
+    st, a13 = po("GET", f"/api/applications/{app4}")
+    check("the portal application is still INTAKE on the origination's own basis (nothing rated, priced or decided it)",
+          st == 200 and (a13 or {}).get("status") == "INTAKE" and a13.get("statusBasis") == "ORIGINATION",
+          f"{st} {(a13 or {}).get('status')} {(a13 or {}).get('statusBasis')}")
 
     print("== B16. the anonymous door is rate-limited ==")
     lim = priv.limited_gateway()
@@ -838,6 +942,26 @@ def part_b(priv, fixture, before):
           st6 == 429 and (b6 or {}).get("code") == "RATE_LIMITED" and bool(msg(b6)), f"{st6} {b6}")
     st, b, hdrs = http_headers(lim, "GET", f"{PREFIX}/form")
     check("…with Retry-After", st == 429 and any(k.lower() == "retry-after" for k in hdrs), f"{st} {hdrs}")
+
+    print("== B17. no tracking code is stored, logged or echoed (round 2, u3a-suites-ui-docs-3) ==")
+    texts = {}
+    for name in ("origination.log", "gateway.log", "gateway-limited.log", "gateway-echo.log"):
+        path = os.path.join(priv.data, name)
+        if os.path.exists(path):
+            texts[name] = open(path, errors="ignore").read()
+    texts["private audit of the application"] = json.dumps(
+        must(*po("GET", f"/api/audit/subject?type=Application&id={app4}"), "audit"))
+    texts["the stored application"] = json.dumps(must(*po("GET", f"/api/applications/{app4}"), "stored app"))
+    texts["the private register"] = json.dumps(must(*po("GET", "/api/intake", actor=REVIEWER), "register"))
+    texts["the shared prospect"] = json.dumps(CI.cp_by_ref(cp4["reference"]))
+    texts["the shared prospect's audit"] = json.dumps(must(*call(
+        "GET", f"/counterparty/api/audit/subject?type=Counterparty&id={cp4['reference']}", actor=RM), "cp audit"))
+    check("(control) the private origination's log and the audit trails were read",
+          "origination.log" in texts and len(texts["origination.log"]) > 1000
+          and "CHANNEL_INTAKE_ACCEPTED" in texts["private audit of the application"], sorted(texts))
+    leaks = sorted({name for name, t in texts.items() for tok in DRAWN if tok in t})
+    check(f"none of the {len(DRAWN)} tracking codes drawn appears in any of {len(texts)} logs, trails or records",
+          not leaks, leaks)
 
 
 if __name__ == "__main__":
