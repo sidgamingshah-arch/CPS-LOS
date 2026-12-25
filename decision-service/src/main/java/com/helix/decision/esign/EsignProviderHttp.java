@@ -3,13 +3,18 @@ package com.helix.decision.esign;
 import com.helix.common.http.HelixRestClients;
 import org.springframework.stereotype.Component;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
-import java.io.InputStream;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.ByteBuffer;
 import java.time.Duration;
+import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
+import java.util.concurrent.Flow;
 
 /**
  * U4 lane b: the ONE outbound call to an e-sign / e-stamp provider. It is reached only after {@link EsignService} has
@@ -41,7 +46,7 @@ public class EsignProviderHttp {
                 .header("Idempotency-Key", idempotencyKey)
                 .POST(HttpRequest.BodyPublishers.ofByteArray(json))
                 .build();
-        return read(HelixRestClients.send(http, req, HttpResponse.BodyHandlers.ofInputStream()), cap);
+        return exchange(req, cap);
     }
 
     public Answer get(String url, long cap) throws IOException, InterruptedException {
@@ -49,16 +54,72 @@ public class EsignProviderHttp {
                 .timeout(EXCHANGE)
                 .GET()
                 .build();
-        return read(HelixRestClients.send(http, req, HttpResponse.BodyHandlers.ofInputStream()), cap);
+        return exchange(req, cap);
     }
 
-    private static Answer read(HttpResponse<InputStream> r, long cap) throws IOException {
+    /**
+     * The body is collected INSIDE the exchange by {@link Bounded}, so {@link HelixRestClients#send}'s deadline covers
+     * it: a provider that sends its headers and then stalls the body times out at {@link #EXCHANGE}, never blocks.
+     */
+    private Answer exchange(HttpRequest req, long cap) throws IOException, InterruptedException {
         int limit = (int) Math.min(Integer.MAX_VALUE - 8, Math.max(0, cap));
+        HttpResponse<byte[]> r = HelixRestClients.send(http, req, info -> new Bounded(limit));
         String ct = r.headers().firstValue("Content-Type").orElse(null);
-        try (InputStream in = r.body()) {
-            byte[] b = in == null ? new byte[0] : in.readNBytes(limit + 1);
-            if (b.length > limit) return new Answer(r.statusCode(), new byte[0], true, ct);
-            return new Answer(r.statusCode(), b, false, ct);
+        byte[] b = r.body() == null ? new byte[0] : r.body();
+        if (b.length > limit) return new Answer(r.statusCode(), new byte[0], true, ct);
+        return new Answer(r.statusCode(), b, false, ct);
+    }
+
+    /**
+     * Collects at most {@code max + 1} bytes and then cancels the stream, so an oversized answer is never read into
+     * memory whole (portfolio's {@code CbsHttp.Bounded}, copied: one owner per module).
+     */
+    static final class Bounded implements HttpResponse.BodySubscriber<byte[]> {
+        private final int max;
+        private final ByteArrayOutputStream buf = new ByteArrayOutputStream();
+        private final CompletableFuture<byte[]> result = new CompletableFuture<>();
+        private Flow.Subscription subscription;
+
+        Bounded(int max) {
+            this.max = max;
+        }
+
+        @Override
+        public CompletionStage<byte[]> getBody() {
+            return result;
+        }
+
+        @Override
+        public void onSubscribe(Flow.Subscription s) {
+            this.subscription = s;
+            s.request(Long.MAX_VALUE);
+        }
+
+        @Override
+        public void onNext(List<ByteBuffer> items) {
+            if (result.isDone()) return;
+            for (ByteBuffer bb : items) {
+                int room = max + 1 - buf.size();
+                int n = Math.min(room, bb.remaining());
+                byte[] chunk = new byte[n];
+                bb.get(chunk);
+                buf.write(chunk, 0, n);
+                if (buf.size() > max) {
+                    subscription.cancel();
+                    result.complete(buf.toByteArray());
+                    return;
+                }
+            }
+        }
+
+        @Override
+        public void onError(Throwable t) {
+            result.completeExceptionally(t);
+        }
+
+        @Override
+        public void onComplete() {
+            result.complete(buf.toByteArray());
         }
     }
 }
