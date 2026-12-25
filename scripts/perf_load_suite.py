@@ -909,8 +909,24 @@ def ai_selftest(ok, shipped, golden):
     ok("ai_gates: 1 ms over the bound fails AI_LATENCY p95", g[("AI_LATENCY", 95)]["ok"] is False
        and g[("AI_LATENCY", 90)]["ok"] is True)
     g = G(ai, lv([10] * 3, fallbacks=1), good_ledger, stats, figs)
-    ok("ai_gates: a fallback fails AI_MODEL_DRAFTED (and was never a sample)",
-       g[("AI_MODEL_DRAFTED", None)]["ok"] is False and len(lv([10] * 3, fallbacks=1)["nominal"]["overhead"]["AI_DRAFT"]) == 3)
+    ok("ai_gates: a fallback fails AI_MODEL_DRAFTED", g[("AI_MODEL_DRAFTED", None)]["ok"] is False)
+    rag = {"key": "rag", "class": "AI_DRAFT"}
+
+    def fresh():
+        return {"samples": {"AI_DRAFT": []}, "overhead": {"AI_DRAFT": []}, "byEndpoint": {"rag": []},
+                "overheadByEndpoint": {"rag": []}, "fallbacks": {"rag": 0}, "statuses": {}, "errors": []}
+    acc = fresh()
+    record_ai_answer(acc, rag, "SAMPLE", 200, {"llmDrafted": True}, 400.0, 300.0, False, "a")
+    record_ai_answer(acc, rag, "FALLBACK", 200, {"llmDrafted": False}, 20.0, 300.0, False, "a")
+    ok("record_ai_answer (the measured loop's own accounting): a FALLBACK 200 is counted and never a sample",
+       acc["fallbacks"]["rag"] == 1 and len(acc["samples"]["AI_DRAFT"]) == len(acc["overhead"]["AI_DRAFT"])
+       == len(acc["byEndpoint"]["rag"]) == 1 and acc["overhead"]["AI_DRAFT"] == [100.0] and acc["statuses"] == {200: 2})
+    acc = fresh()
+    record_ai_answer(acc, rag, "SAMPLE", 200, {"llmDrafted": True}, 400.0, 300.0, True, "a")
+    record_ai_answer(acc, rag, "ERROR", 502, {"message": "m"}, 5.0, 300.0, True, "a")
+    ok("record_ai_answer: in external mode a SAMPLE records no overhead; an ERROR is an error, never a sample",
+       acc["overhead"]["AI_DRAFT"] == [] and len(acc["samples"]["AI_DRAFT"]) == 1 and acc["statuses"] == {200: 1, 502: 1}
+       and acc["errors"] == [{"endpoint": "rag", "status": 502, "actor": "a", "message": "m"}])
     g = G(ai, lv([]), {"rag-narrative": {"readable": True, "answered": 0, "outcomes": {}}}, stats, figs)
     ok("ai_gates: an AI class with no sample fails AI_LATENCY and AI_MODEL_DRAFTED (never passes on nothing)",
        g[("AI_LATENCY", 90)]["ok"] is False and g[("AI_MODEL_DRAFTED", None)]["ok"] is False)
@@ -1253,6 +1269,24 @@ def external_model_problems(url, egress_host, label):
     return out
 
 
+def record_ai_answer(ares, e, kind, st, b, ms, modelled_ms, external, actor):
+    """One measured AI answer into the level's accounting (the caller holds the lock). A SAMPLE is a latency sample
+    (and, with the responder, an overhead one); a FALLBACK is counted, never a sample; anything else is an error."""
+    ares["statuses"][st] = ares["statuses"].get(st, 0) + 1
+    if kind == "SAMPLE":
+        ares["samples"][e["class"]].append(ms)
+        ares["byEndpoint"][e["key"]].append(ms)
+        if not external:
+            ov = ms - modelled_ms
+            ares["overhead"][e["class"]].append(ov)
+            ares["overheadByEndpoint"][e["key"]].append(ov)
+    elif kind == "FALLBACK":
+        ares["fallbacks"][e["key"]] += 1   # a fallback is counted, never a sample
+    elif len(ares["errors"]) < 20:
+        ares["errors"].append({"endpoint": e["key"], "status": st, "actor": actor,
+                               "message": str((b or {}).get("message") if isinstance(b, dict) else b)[:300]})
+
+
 def ai_request(e, ref):
     """(method, path, body, actor) of one AI endpoint on one deal: {ref} in the path and in every body string."""
     def sub(v):
@@ -1493,20 +1527,7 @@ def run(args):
                         if time.time() >= measure_from:
                             kind = classify_ai_answer(st, b, e["drafted"])
                             with lock:
-                                ares["statuses"][st] = ares["statuses"].get(st, 0) + 1
-                                if kind == "SAMPLE":
-                                    ares["samples"][e["class"]].append(ms)
-                                    ares["byEndpoint"][e["key"]].append(ms)
-                                    if not external:
-                                        ov = ms - modelled[e["key"]]
-                                        ares["overhead"][e["class"]].append(ov)
-                                        ares["overheadByEndpoint"][e["key"]].append(ov)
-                                elif kind == "FALLBACK":
-                                    ares["fallbacks"][e["key"]] += 1   # a fallback is counted, never a sample
-                                elif len(ares["errors"]) < 20:
-                                    ares["errors"].append({"endpoint": e["key"], "status": st, "actor": actor,
-                                                           "message": str((b or {}).get("message") if isinstance(b, dict)
-                                                                          else b)[:300]})
+                                record_ai_answer(ares, e, kind, st, b, ms, modelled[e["key"]], external, actor)
                         n += 1
 
                 ai_threads = [threading.Thread(target=ai_loop, args=(i,), daemon=True)
