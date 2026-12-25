@@ -702,6 +702,14 @@ aggregations, the CAP workflow, and emits the canonical outbound feeds to ERM / 
   `source: BUREAU` reads a bureau fact of record through `SCORECARD_BUREAU_INPUT` (INPUTS_MISSING 409 when not STATED /
   NO_RECORD / STALE; pinned in `scoreBreakdown.bureauInputs`; only a NEW rate reads). BH-CBB (Bahrain, BHD) ships
   illustrative, unsigned and inactive (`docs/JURISDICTION-PACK-BH-CBB.md`). `e2e_data_sources_config`, `e2e_bahrain_pack`.
+- **The IN-RBI pack review is content; nothing in it is in force** (U2d, `config/jurisdiction-packs/IN-RBI/`,
+  `docs/JURISDICTION-PACK-IN-RBI.md`). `pack-review.json` states every regulatory leaf of the seeded IN-RBI packs once:
+  with its RBI source (a verbatim quote from rbi.org.in, its figure in the quote), or NOT_STATED, or BANK_SUPPLIED. It
+  never holds a figure from memory. A sourced change is a `pack-patch` in the `pack-revisions` overlay. Applied, it
+  drafts an UNSIGNED, INACTIVE version over the seeded v1, which stays in force until a policy signer and a different
+  model-risk signer sign the draft. No overlay step signs. PAN_VERIFY and CKYC are the `identity-domains` overlay, not
+  seeds: IN-RBI only, the identity policy's PAN pattern, unapproved and unconnected stubs, minimal facts, no Aadhaar.
+  An unapplied base is byte-identical. `e2e_in_rbi_pack`, `e2e_pan_ckyc_domains`.
 - **A third-party report finding is a quote on a page, and only a person other than the analyst confirms it** (E2,
   origination `reports/`). The deterministic `ReportTextParser` always runs; a model (`report-extract`, pages fenced with
   `PromptFence.document`) only LOCATES findings — one is kept only if its quote is on the cited page and the parser reads

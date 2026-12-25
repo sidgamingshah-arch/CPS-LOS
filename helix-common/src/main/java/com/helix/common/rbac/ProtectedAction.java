@@ -311,6 +311,12 @@ public enum ProtectedAction {
      */
     EXTERNAL_DATA_QUOTA_OVERRIDE("external-data-quota-override", Set.of("CREDIT_ADMIN", "CREDIT_HEAD", "CRO")),
     /**
+     * Week U3 (lane d): register an Account Aggregator consent for a counterparty (its terms, within the governed
+     * AA_CONSENT_POLICY, resting on an approved CONSENT_RECORD) and pause, resume or revoke it, with a reason. A HARD
+     * gate and person-only; an AA fetch happens only inside a registered live consent.
+     */
+    AA_CONSENT_MANAGE("aa-consent-manage", Set.of("RM", "CREDIT_OPS", "COMPLIANCE")),
+    /**
      * Operate the core-banking write-back outbox (Theme Q, portfolio-service {@code /api/cbs}): read the delivery rows,
      * their attempts and the coverage, and requeue a REFUSED / FAILED / ANSWER_QUARANTINED delivery with a reason
      * (person-only). Nothing it does writes a figure, a batch or a status of record.
