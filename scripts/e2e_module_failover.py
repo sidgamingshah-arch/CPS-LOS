@@ -511,11 +511,22 @@ def section_front():
             try:
                 sk.sendall(head + body)
                 got = b""
-                while b"\r\n\r\n" not in got:
-                    part = sk.recv(65536)
-                    if not part:
-                        break
-                    got += part
+                sk.settimeout(wait)
+                try:
+                    while True:         # to EOF: a refusal always closes, so its whole body arrives first
+                        part = sk.recv(65536)
+                        if not part:
+                            break
+                        got += part
+                        head_end = got.find(b"\r\n\r\n")
+                        if head_end >= 0 and b"connection: close" not in got[:head_end].lower():
+                            # an answer that keeps the connection: read exactly its Content-Length
+                            cl = next((int(x.split(b":", 1)[1]) for x in got[:head_end].split(b"\r\n")
+                                       if x.lower().startswith(b"content-length:")), 0)
+                            if len(got) >= head_end + 4 + cl:
+                                break
+                except socket.timeout:
+                    pass
                 return got.split(b"\r\n", 1)[0], got, time.time() - t0
             finally:
                 sk.close()
