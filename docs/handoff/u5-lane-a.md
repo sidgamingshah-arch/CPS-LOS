@@ -51,13 +51,17 @@ Section 5 of the drill checks that the images, `deploy/aws` and `deploy/k8s` sta
 | `e80c0f6` | round 2: a lock file the standby cannot open or write exits 71 in one line (u5a-deploy-docs-6) |
 | `4c6aade` | round 2: operator guide and override corrections (u5a-guard-front-2, -deploy-docs-2/3/4/7/9, -tests-6) |
 | `b35f464` | merge product/base at `6dd3a81b` |
-| (next) | round 2 handoff, then the regression report |
+| `398f319` | round 2 handoff §10 (the final regression ran at this commit) |
+| (this) | the round-2 regression report and its counts |
 
 ## 3. Migrations
 
 None, on either line. Block 580–589 is unused (lost). `@Order(56)` is unused. No seeder, master, Java, frontend or migration file was touched.
 
 ## 4. Verification
+
+*Round 1's runs, at `cc94112f6607` over the `d94c71d7` merge. The final regression and lane checks (round 2, over
+the `6dd3a81b` merge) are in §10.*
 
 **Build and stack.** `mvn -DskipTests -Dmaven.compiler.release=21 clean package`: exit 0 (JDK 21). The frontend was built with `npm ci && npm run build`. A FRESH `HELIX_DATA_DIR`, then `bash scripts/run-all.sh`, then a wait for the seeders. A first regression started on that stack was stopped within seconds (it would have outlived the tool's 2 h limit), so the stack was stopped and restarted on another fresh directory, and everything below ran on that one.
 
@@ -350,3 +354,14 @@ mutations caught:
 | `check_pinned_supply_chain.py`, `check_client_content.py` | exit 0 |
 | `py_compile` of the guard, the front and the drill | ok |
 | `git merge-tree` with each U5 lane's current tip (b `36545ab9`, c `adac24ae`, d `e0b97242`, e `95c5bc64`, f `3ed914a1`) and U4 lane f (`929b0da5`) | clean (exit 0) for each. Lanes b and f had moved past the tips the review named (`462bad3b`, `fe8d8746`); their current tips were checked |
+
+**Final regression** (round 2; a fresh `HELIX_DATA_DIR`, `run-all.sh`, the base posture first:
+`e2e_base_posture --live` **31 / 0**; then `run_regression.py` alone on the stack, started 2026-12-25T20:57:38Z,
+source `398f31920436`): **263 suites, 21,664 passed, 0 failed, 5,833 s (97 min), Overall PASS**. The reference is
+`20261225T150144` at `089c258d`: 262 suites, 21,436 passed, 0 failed. The difference is exactly this lane's suite
+(`e2e_module_failover`, 227 / 0, 111.6 s) and the one check `fd312574` added to `e2e_projection_validation` (55
+against the report's 54); every other suite's count is identical. No suite was re-run. `e2e_postgres_profile` 142 / 0.
+`e2e_lifecycle_rekyc` ran last. Report: `regression-reports/20261225T205738.md` and `.json`. The stack was stopped
+afterwards.
+
+**Nothing is left for the owner's approval** in round 2: no step needed one.
