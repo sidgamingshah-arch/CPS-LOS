@@ -205,8 +205,9 @@ def body(_provider):
               party(g_s2, s2, "SUPPLIER", 400_000_000), party(gstin(18), cp_m["legalName"], "SUPPLIER", 200_000_000)],
         g_m: [party(gstin(16), f"Mismatch Customer {SUF}", "CUSTOMER", 900_000_000)],
         g_x: [party(broken(gstin(17)), f"Broken Customer {SUF}", "CUSTOMER", 900_000_000)],
-        g_u: [party(gstin(60), u_big, "CUSTOMER", 600_000_000.01), party(gstin(61), u_at, "CUSTOMER", 200_000_000.00),
-              party(gstin(62), u_under, "CUSTOMER", 199_999_999.99),
+        # a 1e11 total, so a share a minor unit under the floor (19.99999999999 %) would round INTO it at scale 10
+        g_u: [party(gstin(60), u_big, "CUSTOMER", 60_000_000_000.01), party(gstin(61), u_at, "CUSTOMER", 20_000_000_000.00),
+              party(gstin(62), u_under, "CUSTOMER", 19_999_999_999.99),
               party(gstin(63), u_usd, "CUSTOMER", 50_000_000, currency="USD"),
               party(gstin(64), u_two, "SUPPLIER", 100_000_000, period=("2025-04", "2025-09")),
               party(gstin(64), u_two, "SUPPLIER", 100_000_000, period=("2025-10", "2026-03")),
@@ -269,6 +270,17 @@ def body(_provider):
               summ.get("counterpartiesListed") == {"CUSTOMER": 3, "SUPPLIER": 3}
               and summ.get("counterpartyValueBy") == {"CUSTOMER": {"INR": 1_000_000_000}, "SUPPLIER": {"INR": 1_000_000_000}},
               canon({k: summ.get(k) for k in ("counterpartiesListed", "counterpartyValueBy")}))
+        rec_u = gstn_record(cp_u)
+        vb_u = (rec_u.get("summary") or {}).get("counterpartyValueBy") or {}
+        landed_u = (rec_u.get("data") or {}).get("counterparties") or []
+        cust_inr = 0.0
+        for p_ in landed_u:                    # the connector adds doubles in the listed order: so does the oracle
+            if p_.get("relation") == "CUSTOMER" and p_.get("currency") == "INR":
+                cust_inr += p_["taxableValue"]
+        check("a record listing two currencies sums its value per relation PER CURRENCY (USD never added into INR)",
+              {k: sorted(v) for k, v in vb_u.items()} == {"CUSTOMER": ["INR", "USD"], "SUPPLIER": ["INR"]}
+              and vb_u["CUSTOMER"]["USD"] == 50_000_000 and vb_u["SUPPLIER"]["INR"] == 800_000_000
+              and vb_u["CUSTOMER"]["INR"] == cust_inr, canon(vb_u) + f" vs CUSTOMER.INR {cust_inr}")
         rec_p = gstn_record(cp_plain)
         data_p, summ_p = rec_p.get("data") or {}, rec_p.get("summary") or {}
         check("an answer with no trading parties lands with canon keys exactly {gstin, legalName, status, returns}",
