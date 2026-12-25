@@ -163,7 +163,7 @@ cell is a K id).
 | E3, E5 | Doc-pinned under KE3: the controller's duties, the body size admitted up to the gateway's largest limit among them. |
 | E4 | KE3 (timeout and X-Forwarded-For). |
 | E6 | KE4. |
-| D1, D2, D7 | No chart meaning: the database, its parameters and the keys are the bank's (§5). |
+| D1, D2, D7 | No chart meaning: the database, its parameters and the keys are the bank's (§5, "The bank's database"). |
 | D3 | KD2. |
 | D4 | KD3. |
 | D5 | KD4. |
@@ -177,6 +177,13 @@ cell is a K id).
 
 - **The ingress controller's TLS, timeouts, header hygiene and WAF** are controller-specific. KE3 states them; the
   bank configures them, and the lint cannot see that it did.
+- **The bank's database.** The chart names only its host; the database itself is the bank's to provision, and §3
+  step 4's collation and connection floor are not all it needs. The AWS reference states the rest as D1, D2 and D7:
+  - (D1) PostgreSQL 16 with high availability and backups, encrypted at rest, and not publicly reachable;
+  - (D2) server-side TLS required (the services ask `sslmode=require`; the server must refuse a plain connection),
+    `max_locks_per_transaction` at least 256 for the limit EOD batch (`docs/DEPLOYMENT-HA-DR.md` §4; the default 64 fails
+    the batch once the book has more trees than the lock table holds), and `max_connections` at least KD5's floor;
+  - (D7) encryption under the bank's own keys, and the database's logs retained for at least 90 days.
 - **NetworkPolicy is inert without an enforcing CNI**, and the kubelet's probes rely on the CNI admitting node-local
   traffic. The consequence is serious: on Kubernetes the three modules' `X-Actor` trust rests on NetworkPolicy
   **alone**. FinExtract and Auto-scoring check no peer at all in embedded mode, and AI CAM trusts every address in
