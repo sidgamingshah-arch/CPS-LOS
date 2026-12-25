@@ -109,7 +109,14 @@ python module_front.py --listen 0.0.0.0:8093 --module autoscoring \
   identifier). The state goes to `--status-file` (`helix.module-front-status/1`: module, state `SERVING` / `NONE` /
   `TWO_SERVING`, since, selected, each backend's url / healthy / latest probe / consecutive / last change) and one
   stderr line per change (`MODULE_FRONT_SELECTED <backend>`, `MODULE_FRONT_NONE`, `MODULE_FRONT_TWO_SERVING`).
-  `--probe-status <file>` exits 0 only while the state is `SERVING` and the file is fresh.
+  `--probe-status <file>` exits 0 only while the state is `SERVING` and the file is fresh; it names no copy (the
+  status file's `selected` does).
+- **Exit codes.** **78** `MODULE_FRONT_CONFIG_INVALID` (one line, nothing listens): `--listen`, `--module` or
+  `--health-path` missing; a `--listen` that is not host:port, a `--health-path` not starting with `/`, a
+  `--health-host` that is not a host name; fewer than two `--backend`; a backend that is not plain `http://host:port`
+  (no path, query, fragment or user information) or is named twice; a `--health-json` that is not key=value; an
+  `--interval`, `--connect-timeout`, `--read-timeout`, `--body-min-rate` or `--body-grace` that is not positive;
+  `--rise`, `--fall` or `--max-connections` below 1. **71** when it cannot listen on `--listen`. **0** on SIGTERM.
 - **Egress.** The front connects only to its configured backends, on the module's own network: an internal relay,
   not an egress path. It needs no air-gap allow-list entry.
 
@@ -136,11 +143,13 @@ only by a few probes, which overlap the standby's settle and boot.
 | decision, AI CAM | `AiCamClient` | 502 "AI CAM refused to …" quoting the front's message; nothing is drafted in its place | 502 naming AI CAM as unreachable; nothing drafted |
 
 Every caller fails soft or refuses with a 502; none writes a figure. The wording differs between the two failure
-shapes, and origination's 503 path omits the fallback hint (a finding, reported in the handoff §5, not changed here:
-Java is outside this lane).
+shapes, and origination's 503 path omits the fallback hint (a finding, recorded in the handoff
+`docs/handoff/u5-lane-a.md` §5 "The Java clients", with the owner question §8 Q2; not changed here: Java is outside
+this lane).
 
-The drill reads risk's status before, during and after a takeover with no restart and no configuration change.
-The other three rows are read from the clients' code (handoff `docs/handoff/u5-lane-a.md` §5).
+Only the first row is the drill's: it reads risk's status before, during and after a takeover with no restart and no
+configuration change. The other four rows, the Auto-scoring answers row included, are read from the clients' code
+(the same handoff subsection, with each client's `file:line`).
 
 ## 2. Topology per runtime
 
@@ -158,8 +167,10 @@ network replaced, its environment and volumes emptied, `restart: unless-stopped`
 callers' name and port hold. It needs Docker Compose
 2.24.4 or later. `docker-compose.yml` is unchanged; the file is never named `docker-compose.override.yml` (which
 Compose would load on its own). AI CAM's front is on aicam-net's pinned subnet, so `CAM_CPS_TRUSTED_CLIENTS` is
-unchanged; both AI CAM copies read the one signing secret on the store. Compose does not restart an unhealthy
-container: a hung active is a runbook step (below).
+unchanged; both AI CAM copies read the one signing secret on the store by construction (the secret file is on the
+store, `docker/Dockerfile.aicam:72`), not proven by a drill (§3). Compose does not restart an unhealthy container: a
+hung active is a runbook step (below). The front shares the module's default image tag (`<project>-<m>`), so
+`--build` is required whenever HA is switched on or off (§4).
 
 **Kubernetes (lane b's chart; a mapping, nothing built here).** The chart runs every module at ONE replica with
 `Recreate`. Active / passive there would map as: the Service is the front (it routes only to ready pods); readiness is
@@ -182,12 +193,15 @@ one POSIX write lock on the lock file at every 50 ms sample; `PRAGMA integrity_c
 kill to the first acknowledged write is printed as an observation; the RTO stays **Not stated** until measured in a
 deployment.
 
-Not proven:
+Proven for Auto-scoring and FinExtract only. Not proven:
 1. The lock across hosts, on EFS or any network file system (open question).
 2. A host or power loss: Auto-scoring runs SQLite with `synchronous = NORMAL`, so a committed transaction survives a
    process death, not necessarily a power loss.
 3. A runtime that kills only AI CAM's supervisor: the lock is held by the supervisor, and its ten children would keep
    writing. Supported only where the runtime kills the whole process tree (a container, a pod).
+4. AI CAM's takeover. Its drill (tier 3) was cut, so the reuse of the signing secret, the survival of a memo write and
+   the integrity of its stores after a takeover are not proven. The override ships the AI CAM pair; treat it as
+   unproven until that drill runs.
 
 ## 4. Runbooks
 
@@ -195,9 +209,18 @@ Not proven:
 `modules/finextract/cps-run.sh start`). It binds only OS-assigned ports and never touches the shared modules.
 
 **A hung active** (the front answers 503 `MODULE_UNAVAILABLE`, the copy is up but its health fails). The standby
-cannot take over: the hung process still holds the lock. On compose, kill the active by hand
-(`docker compose -f docker-compose.yml -f docker-compose.module-ha.yml kill <m>-a`); the standby takes over, and
-`restart: unless-stopped` brings the killed copy back as the new standby.
+cannot take over: the hung process still holds the lock. On compose:
+1. Name the active copy from the front's status file, never by assuming `-a` (after one takeover it is `-b`):
+   `docker compose -f docker-compose.yml -f docker-compose.module-ha.yml exec <m> cat /tmp/module-front.status`; the
+   host in `selected` is the copy's service name. (The store history's last line names it only by its container's
+   host name, under Compose the container id, and its pid.)
+2. Restart it: `docker compose -f docker-compose.yml -f docker-compose.module-ha.yml restart <active>` (SIGTERM, then
+   SIGKILL after the stop timeout, then a fresh start). The standby takes over; the restarted copy comes back as the
+   new standby once the other holds the lock. `kill <active>` followed by `start <active>` does the same.
+
+Never `kill` or `stop` alone: Docker treats both as a manual stop, so `restart: unless-stopped` does NOT bring the copy
+back, and the pair runs with no standby. `unless-stopped` brings back only a copy whose process dies inside the
+container (a crash, an OOM kill).
 
 **`MODULE_TWO_INSTANCES_SERVING`.** Two copies answer at once: they are not sharing one store under one lock. Stop
 one copy at once, then check that both mount the same volume at `/data` and that the file system serves POSIX locks.
@@ -205,6 +228,17 @@ Check the store with `PRAGMA integrity_check` before starting the second copy ag
 
 **Which copy is active.** `.helix-single-writer.history` on the store (the last line's `pid` and `host`), the copies'
 state files, or the front's status file (`selected`).
+
+**Turn HA off.** Stop and remove the pair first, then start the base file:
+1. `docker compose -f docker-compose.yml -f docker-compose.module-ha.yml down` (every service), or
+   `docker compose -f docker-compose.yml -f docker-compose.module-ha.yml rm -sf <m>-a <m>-b` (one module). Never `-v`:
+   the stores are the named volumes.
+2. `docker compose up -d --build`.
+
+Without step 1, `<m>-a` / `<m>-b` keep running as orphans (Compose only warns), one of them holding the store's lock:
+the single copy waits 180 s, exits 75 `MODULE_STORE_HELD` and, with no restart policy, stays down. Without `--build`,
+`<m>` reuses the `<project>-<m>` tag, which holds the front image, and exits 78 for want of `--listen`. Both fail
+closed and lose nothing; `--build` is equally required when turning HA on.
 
 **Restore.** Unchanged: the volume's backup (HA-DR §8). Stop both copies first; restore; start one copy, then the
 other.

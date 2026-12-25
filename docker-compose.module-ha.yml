@@ -9,11 +9,18 @@
 #   * <m>-a and <m>-b: two copies of the module's own image and CMD on the SAME store volume, both in the single-
 #     writer guard's standby mode (HELIX_SINGLE_WRITER_MODE=standby). Whichever holds the store's lock runs the
 #     module; the other waits on the lock, does not listen, and takes over when the first one's process dies.
-#     `restart: unless-stopped` brings a killed active back as the new standby. Each copy's health check is the
-#     image's own HEALTHCHECK wrapped in the guard's --probe (a live standby is healthy as a standby).
+#     `restart: unless-stopped` brings back a copy whose process dies (a crash, an OOM kill); a copy stopped with
+#     `docker kill` or `docker stop` stays stopped (to replace a hung active, `restart` it: docs/MODULE-HA.md §4). Each
+#     copy's health check is the image's own HEALTHCHECK wrapped in the guard's --probe (a live standby is healthy as
+#     a standby). The AI CAM pair's takeover is NOT proven by a drill (its tier-3 drill was cut); the Auto-scoring and
+#     FinExtract pairs are (scripts/e2e_module_failover.py).
 #   * <m> itself becomes the health-gated front (docker/Dockerfile.module-front): it keeps the service name and port
 #     the callers already use (http://<m>:<port>), mounts NO volume, and forwards every request to the ONE copy whose
-#     health answer passes; it refuses (503) when none or two answer.
+#     health answer passes; it refuses (503) when none or two answer. FinExtract's front runs --fall 5: an upload's
+#     analysis holds FinExtract's event loop, so its health answer can stall for seconds while it serves.
+#   * The front shares the module's default image tag (<project>-<m>: neither carries an image: line), so --build is
+#     required whenever HA is switched on or off. To turn HA off, first `down` this pair of files (or `rm -sf <m>-a
+#     <m>-b`, never -v), then `docker compose up -d --build` (docs/MODULE-HA.md §4).
 #   * Every service stays on its module's own internal network only, publishes no port, and keeps no-new-privileges.
 #     AI CAM's front sits on aicam-net's pinned subnet, so CAM_CPS_TRUSTED_CLIENTS is unchanged and trusts it.
 #
