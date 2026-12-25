@@ -1,7 +1,7 @@
 {
  "bomFormat": "Helix-AI-BOM",
  "specVersion": "1",
- "generatedAt": "2026-12-25T17:44:52+00:00",
+ "generatedAt": "2026-12-25T14:45:28+00:00",
  "generatedFrom": "the repository's own configuration (scripts/ai_bom.py); no model identifier is recorded",
  "boundary": {
   "client": "helix-common GovernedLlmClient (the one LLM boundary: fence, egress allow-list, answer screen, ledger)",
@@ -21,12 +21,6 @@
    "label": null,
    "boundBy": "HELIX_LLM_MODEL_LABEL",
    "note": "the deployment's label for the model it serves; empty = unlabelled"
-  },
-  {
-   "source": "modules/autoscoring (AUTOSCORING_LLM=openai-compatible)",
-   "label": null,
-   "boundBy": "AUTOSCORING_LLM_MODEL_LABEL",
-   "note": "the deployment's label for the internal model the Auto-scoring module's adapter calls; OFF as shipped (fixture), so no label is shipped"
   }
  ],
  "capabilities": [
@@ -155,12 +149,6 @@
    "key": "document-qa",
    "description": "Cross-document questions over one deal's documents (E3) — retrieval over every page and table of the deal's documents (and their machine translations), the model drafts from the fenced passages, every sentence cited to a document, page and block, else it abstains. Advisory; never changes a figure",
    "humanGate": null
-  },
-  {
-   "enum": "RETRIEVAL_EMBEDDING",
-   "key": "retrieval-embedding",
-   "description": "Meaning-based (embedding) passage ranking beside BM25 — ranks, never answers",
-   "humanGate": null
   }
  ],
  "humanGates": [
@@ -266,7 +254,7 @@
     "capabilities": [
      "company-intel"
     ],
-    "sha256": "ce75cce6162063203853be099432fd1938a00cf72e82830a29e68562dfb20633",
+    "sha256": "4fe8f8e11a99de40c9d9c3761d6bfd7f5a8b713ca73a4a0e92eb3957e8a759d6",
     "fencesDocuments": true
    },
    {
@@ -283,7 +271,7 @@
     "capabilities": [
      "proposal-draft"
     ],
-    "sha256": "c963ca47feda87b7ac2ce44dae9ef31e019a72d040ba1498034167f3197f8b18",
+    "sha256": "e9fad06bf66b78ed2d10f5c8256bedc2ae82ea3af761f8dcaca9bd639af5a195",
     "fencesDocuments": false
    },
    {
@@ -291,7 +279,7 @@
     "capabilities": [
      "document-qa"
     ],
-    "sha256": "ffaf3300d3c4df6e621db85d42a704f68dbade98428003749302d9549f1a34a8",
+    "sha256": "d20720947e3da4ab18e510b7cf7a61bd0cd0f2e54763a695fc87163a5eef9dd0",
     "fencesDocuments": true
    },
    {
@@ -299,7 +287,7 @@
     "capabilities": [
      "decision-memory-answer"
     ],
-    "sha256": "3e0224a5c413acfcd7503393297934d24a93e6b8fa6749be7a146ecf72e18939",
+    "sha256": "95ec17646b4f087688c60699137f7f6b8e46748691bcf3ab8ce5353ab4c1bd67",
     "fencesDocuments": true
    },
    {
@@ -307,7 +295,7 @@
     "capabilities": [
      "docgen-clause"
     ],
-    "sha256": "63bb11282c7fca2b22399e863c5ef0df0b4f17ba1f7735ff47e1f9d0df04bcb4",
+    "sha256": "9ef0b09b6cbe4dbaeb8b394000adf6dc9593b03379c46bfe664adce4e3e4a4a1",
     "fencesDocuments": true
    },
    {
@@ -323,7 +311,7 @@
     "capabilities": [
      "policy-answer"
     ],
-    "sha256": "06328b04ed456234f6f8753c07af4da63be35c9be410cdc168a63c7c359729a2",
+    "sha256": "05828a392f3d5313923a4f4bd3dd12f92cd54f46bf20f664685fcbfc6dfdb642",
     "fencesDocuments": true
    },
    {
@@ -341,7 +329,7 @@
    {
     "file": "helix-common/src/main/java/com/helix/common/llm/PromptFence.java",
     "capabilities": [],
-    "sha256": "dd7892b2bb8b9a68ec3bd754a6c061e825650f8d6148e7423cb269f5ef03a411",
+    "sha256": "1117f8258f81947a32b31613bea071a296bbd671a81bd3f1370e9eb10e5887d7",
     "fencesDocuments": false
    },
    {
@@ -386,7 +374,7 @@
      "doc-classify",
      "spreading-extract"
     ],
-    "sha256": "2c05efd5db806d451f368cbe0a3495d2ffe8334d6e387feec90dfffbe4c378e3",
+    "sha256": "5ebb326394db5659651f2ff63f0ddb458215e27d320f95ba58a0b8fd50fe9df2",
     "fencesDocuments": false
    },
    {
@@ -394,7 +382,7 @@
     "capabilities": [
      "report-extract"
     ],
-    "sha256": "429b3a5b9999616e0d8e64caaa11f72acba676fcd807925e036dde3d2225bce9",
+    "sha256": "6955552d5ca6cc5d20958d3f85d44e126d104ff6f36e9a76597ce6e98da73da3",
     "fencesDocuments": true
    },
    {
@@ -402,7 +390,7 @@
     "capabilities": [
      "ews-narrative"
     ],
-    "sha256": "9e1b2132c4a38c5d00405e52e3bc17a385187764baec3f59036ecceaa09c5db1",
+    "sha256": "e3b752d1afdd2f8cf47cdfbfcc97fc3a717fa25e9fa29dcb5433684921d9be50",
     "fencesDocuments": false
    },
    {
@@ -440,33 +428,6 @@
    }
   ]
  },
- "modulePrompts": [
-  {
-   "file": "modules/autoscoring/assessment/prompts.py",
-   "sha256": "d7f170d39dae78a141d27fc841aca1e0e8aafa6d7d69fab5d5845dd0b95c02a7",
-   "version": "assess.v3"
-  },
-  {
-   "file": "modules/autoscoring/assessment/page_index.py",
-   "sha256": "50e125341f8bc92d4a73f33a5376699f8a0d7d4f69825702a97085db9654eb5a",
-   "version": "index.v1"
-  },
-  {
-   "file": "modules/autoscoring/api/extraction_service.py",
-   "sha256": "0d20d6a858fd9337b3cc51b3da5a0060a60da6cf8da2be9f54460e07ad12f2e7",
-   "version": null
-  },
-  {
-   "file": "modules/autoscoring/adjudication/prompts.py",
-   "sha256": "90956b99c4f4a534bfb6bfaee641ce54400566f0bbd74b839b1a5bbd8bcebed5",
-   "version": "adjudicate.v1"
-  },
-  {
-   "file": "modules/autoscoring/financials/extraction.py",
-   "sha256": "5aa46a3ef43a213a24610595223fe663fec4f1e06afae7aca70b1f87956a9157",
-   "version": "extract.financial.v1"
-  }
- ],
  "templates": [
   {
    "file": "modules/ai-cam/seed/README.md",
@@ -925,22 +886,6 @@
    "note": "synthetic:llm_synthetic_provider --shape real — the e2e_llm mock's content wrapped as chat models commonly answer: prose gets a lead-in line and a closing caveat; JSON comes inside a ```json fence after a lead-in sentence; a bare label gets a trailing full stop. No model produced any of it.",
    "entries": 1,
    "sha256": "553b373a3c9559a72918cd278ded4e834941b19dfa137a3990d93bc593e7ec41"
-  }
- ],
- "embedders": [
-  {
-   "provider": "bundled",
-   "algorithm": "helix-concept-hash/1",
-   "label": "helix-concept-hash-v1",
-   "dimensions": 256,
-   "resource": "decision-service/src/main/resources/retrieval/concept-lexicon-v1.json",
-   "sha256": "582eb61fdcb06fa97fd48681440248889a4930398e57dd5279add75bb7511032",
-   "pinnedIn": "ConceptHashEmbedder.LEXICON_SHA256",
-   "learning": "none: deterministic, no weights trained"
-  },
-  {
-   "provider": "none",
-   "default": true
   }
  ],
  "learning": "No autonomous learning: no model is trained or fine-tuned by the platform; glossaries, templates and thresholds change only through maker-checker masters."

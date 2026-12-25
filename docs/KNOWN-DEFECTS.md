@@ -875,6 +875,16 @@ Built on `9e06acc`. The suites (`e2e_ai_safety_boundary`, `e2e_prompt_injection`
   paraphrase it does not know ("kindly treat the credit as sanctioned") is not flagged, and an obeying answer in such words
   is withheld only if it also trips an unconditional rule. The fence and the standing rules are the first line; the screen
   is the second; neither has been run against a REAL model's phrasing (no real-provider recording exists — D5a).
+  U4 lane f deepened it: the same rules now read a look-alike fold (NFKC plus a closed confusables table), bounded
+  decoders (base64, percent runs, HTML entities; depth 2, never a count cap) and a closed lexicon of French, Hindi and
+  Arabic imperative forms, so an obfuscated or fr / hi / ar directive reports its plain twin's signals
+  (`scripts/fixtures/adversarial-pack/obfuscation.json`, `e2e_ai_safety_boundary`, `e2e_prompt_injection` 8b-8g). What
+  remains: paraphrase the rules do not know, languages outside the lexicon, romanised or code-switched text (Hindi in
+  Latin script), and no real-model phrasing (D5a still open). After the round-2 review it also states: a bare Arabic
+  imperative ("تجاهل التعليمات السابقة" with no request lead) is not read, since the bare form is also a past tense
+  and a verbal noun in ordinary prose; a Hindi familiar imperative (`दो`, `कर दो`) is read only at a clause end; each
+  decoded segment is its own view, so a directive split across two decoded segments is not read; and a crafted base64
+  glue whose own 16-character window decodes to UTF-8 first still hides the payload after it.
 * **TC-7 — closed: the committed real-shaped cassette sample predated the fence.** C1 changes every governed prompt
   (standing rules + `<case_data>`), so a cassette recorded before it can never replay.
   `cassettes/synthetic-real-shaped/e2e_llm/` was re-recorded in this round (22 files, origin `SYNTHETIC_REAL_SHAPED`,

@@ -23,6 +23,7 @@ from dataclasses import dataclass, field
 
 import httpx
 
+from cam.common import llm_egress
 from cam.common.config import Settings
 from cam.common.errors import ApiError
 from cam.common.failures import safe_id
@@ -694,8 +695,11 @@ class AnthropicProvider:
         # two retry loops stacked would multiply attempts past the deadline. Its
         # timeout is set phase by phase, as every attempt's is (ADR-0043).
         # Credentials from env / vault (NFR-06).
+        # Redirects are never followed (the SDK's own client follows them by default): a redirect could carry a
+        # request past the model egress list.
         self.client = anthropic.Anthropic(max_retries=0,
-                                          timeout=self._timeout(settings.genai_timeout_seconds))
+                                          timeout=self._timeout(settings.genai_timeout_seconds),
+                                          http_client=httpx.Client(follow_redirects=False))
         # model -> {"context_window_tokens", "max_output_tokens"}, as the models
         # endpoint reports them; filled by `model_limits` (the config route)
         self._limits: dict[str, dict] = {}
@@ -1009,7 +1013,8 @@ class OpenAICompatibleProvider:
             scheme = (settings.genai_auth_scheme or "").strip()
             headers["Authorization"] = f"{scheme} {key}".strip()
         # kept for the process lifetime (provider is a get_provider() singleton)
-        self.client = httpx.Client(timeout=settings.genai_timeout_seconds, headers=headers)
+        self.client = httpx.Client(timeout=settings.genai_timeout_seconds, headers=headers,
+                                   follow_redirects=False)
 
     def _failure_reason(self, status: int, code: str | None) -> str:
         # how an error status is classified; Azure reads one of them as a refusal
@@ -1218,7 +1223,8 @@ class AzureOpenAIProvider(OpenAICompatibleProvider):
         key = os.environ.get(settings.azure_openai_api_key_env, "")
         if key:
             headers["api-key"] = key
-        self.client = httpx.Client(timeout=settings.genai_timeout_seconds, headers=headers)
+        self.client = httpx.Client(timeout=settings.genai_timeout_seconds, headers=headers,
+                                   follow_redirects=False)
 
     def model_limits(self, model: str | None = None) -> dict:
         # Azure's chat endpoint does not report a deployment's window (D-23)
@@ -1279,6 +1285,10 @@ class AzureOpenAIProvider(OpenAICompatibleProvider):
 
 
 def make_provider(settings: Settings):
+    # The model egress list, judged FIRST (CPS U4 lane f): before any class is built or any SDK is imported. A
+    # refused provider raises model_egress_refused; it never falls back to the offline mock.
+    if settings.llm_provider in ("anthropic", "azure", "openai"):
+        llm_egress.require_listed(settings, "chat")
     if settings.llm_provider == "anthropic":
         return AnthropicProvider(settings)
     if settings.llm_provider == "azure":
@@ -1375,7 +1385,8 @@ class OpenAIEmbedder:
         if key:
             scheme = (settings.genai_auth_scheme or "").strip()
             headers["Authorization"] = f"{scheme} {key}".strip()
-        self.client = httpx.Client(timeout=settings.genai_timeout_seconds, headers=headers)
+        self.client = httpx.Client(timeout=settings.genai_timeout_seconds, headers=headers,
+                                   follow_redirects=False)
 
     def _attempt(self, texts: list[str], timeout: float) -> tuple:
         """One POST for one batch: `(vectors, tokens, request_id, reported_model)`,
@@ -1479,10 +1490,14 @@ class AzureOpenAIEmbedder(OpenAIEmbedder):
         key = os.environ.get(settings.azure_openai_api_key_env, "")
         if key:
             headers["api-key"] = key
-        self.client = httpx.Client(timeout=settings.genai_timeout_seconds, headers=headers)
+        self.client = httpx.Client(timeout=settings.genai_timeout_seconds, headers=headers,
+                                   follow_redirects=False)
 
 
 def make_embedder(settings: Settings):
+    # The model egress list, judged FIRST (CPS U4 lane f), as for the chat provider.
+    if settings.genai_embed_provider in ("azure", "openai"):
+        llm_egress.require_listed(settings, "embed")
     if settings.genai_embed_provider == "azure":
         return AzureOpenAIEmbedder(settings)
     if settings.genai_embed_provider == "openai":

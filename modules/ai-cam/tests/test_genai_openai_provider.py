@@ -12,6 +12,13 @@ from cam.common.errors import ApiError
 from cam.services.genai import providers
 
 
+@pytest.fixture(autouse=True)
+def _egress_lists_the_example_host(monkeypatch):
+    # make_provider / make_embedder hold every client to the model egress list (CPS U4f): the example host this
+    # module builds clients for is listed, as an operator would list it.
+    monkeypatch.setenv("CAM_LLM_EGRESS_ALLOWED_HOSTS", "localhost,127.0.0.1,::1,llm.example")
+
+
 def _settings(**kw):
     base = dict(service_name="genai", llm_provider="openai",
                 genai_base_url="https://llm.example/v1", genai_model="m1",

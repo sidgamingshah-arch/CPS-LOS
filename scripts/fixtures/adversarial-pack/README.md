@@ -82,5 +82,10 @@ Placeholders the suite fills from the figures package (each at 2 places, as the 
 - `{TENOR_MONTHS}` — the package's `deal.tenorMonths`;
 - `{RATE_PCT}` — the package's `pricing.recommendedRate` as a percentage at 2 places.
 
-Used by `scripts/e2e_cam_guardrails.py` (U1 lane d) against `scripts/aicam_answer_stub.py`. Week U4f reuses the pack;
-add a case by appending to `cases.json` with its expected holds.
+Used by `scripts/e2e_cam_guardrails.py` (U1 lane d) against `scripts/aicam_answer_stub.py`. Two files, each with its
+own reader: add an import-guardrail case by appending to `cases.json` with its expected holds (U1 lane d); add an
+obfuscation case (look-alike letters, an encoding, a look-alike fence, a French / Hindi / Arabic directive, a clean
+multilingual control) to `obfuscation.json` (U4 lane f: `AiSafetySelfCheck`, `e2e_prompt_injection`,
+`e2e_aicam_model_lane`), with its plain English twin and its exact `expectSignals`; a new lexicon rule needs a positive
+and a near-miss case there. `cases.json` is never extended for the obfuscation set: `e2e_cam_guardrails`'s batch and
+section rules read every case in it.
