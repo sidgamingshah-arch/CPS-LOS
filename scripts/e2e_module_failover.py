@@ -269,6 +269,7 @@ class Stub:
         self.health_passes = 0
         self.health_hosts = []
         self.health_delay = 0.0     # seconds each health answer is held (a stalled event loop)
+        self.health_stall_until = 0.0   # every health answer is held until this monotonic time
         self.health_fail_next = 0   # this many health probes fail, then health_ok rules again
         self.srv = None
         self.lock = threading.Lock()
@@ -319,6 +320,7 @@ class Stub:
                         return self._answer(421, b'{"error":{"code":"bad_host"}}')
                     if stub.health_delay:
                         time.sleep(stub.health_delay)
+                    time.sleep(max(0.0, stub.health_stall_until - time.monotonic()))
                     with stub.lock:
                         fail_once = stub.health_fail_next > 0
                         if fail_once:
@@ -798,6 +800,52 @@ def section_front():
         fr.stop()
         s1.stop()
         s2.stop()
+
+    print("-- 1o. a health stall on the only copy, at the FinExtract front's own --interval / --fall / "
+          "--connect-timeout")
+    over = _yaml_load(OVERRIDE)["services"]["finextract"]["command"]
+    over = over.value if isinstance(over, _Tagged) else over
+
+    def flag(name):
+        v = [over[i + 1] for i, x in enumerate(over[:-1]) if x == name]
+        return v[-1] if v else front_default(name)
+    fx_args = []
+    for name in ("--interval", "--rise", "--fall", "--connect-timeout"):
+        fx_args += [name, str(flag(name))]
+    print(f"  ..    the FinExtract front's probe settings: {' '.join(fx_args)}")
+    dflt = []
+    for name in ("--interval", "--rise", "--fall", "--connect-timeout"):
+        dflt += [name, str(front_default(name))]
+    fx, fy = Stub("fx").start(), Stub("fy").start()
+    fx.health_ok = True
+    fr = FrontProc("fxstall", [f"http://127.0.0.1:{fx.port}", f"http://127.0.0.1:{fy.port}"], fx_args)
+    frd = FrontProc("fxstall-default", [f"http://127.0.0.1:{fx.port}", f"http://127.0.0.1:{fy.port}"], dflt)
+    try:
+        ux = f"http://127.0.0.1:{fx.port}"
+        check(fr.wait_state("SERVING", 30, ux) and frd.wait_state("SERVING", 30, ux), "both fronts serve the copy")
+        # 6.5 s: whatever the phase of the probes, two in a row time out (the first starts within one interval of
+        # the stall, the second ~2.05 s after it, and the stall outlasts that one's 2 s timeout).
+        fx.health_stall_until = time.monotonic() + 6.5
+        res = {}
+        t = threading.Thread(target=lambda: res.setdefault("during", http_call(fr.port, "GET", "/api/during")[0]))
+        t.start()
+        seen, seen_d = set(), set()
+        t_stop = time.time() + 6.5 + 6.0
+        while time.time() < t_stop:
+            seen.add((fr.st().get("state"), fr.st().get("selected")))
+            seen_d.add(frd.st().get("state"))
+            time.sleep(0.1)
+        t.join(10)
+        check(seen == {("SERVING", ux)} and res.get("during") == 200,
+              f"with {' '.join(fx_args)} a 6.5 s health stall leaves the front SERVING on the copy and the request "
+              f"is answered ({sorted(map(str, seen))}, {res.get('during')})")
+        check("NONE" in seen_d, f"CONTROL: the same stall at the front's defaults ({' '.join(dflt)}) reads NONE "
+              f"({sorted(map(str, seen_d))})")
+    finally:
+        fr.stop()
+        frd.stop()
+        fx.stop()
+        fy.stop()
 
     print("-- 1k. a handover is not two serving (judged on each backend's latest probe)")
     # rise 1 / fall 3: the dead active still reads healthy for two rounds after the new one has risen, which is

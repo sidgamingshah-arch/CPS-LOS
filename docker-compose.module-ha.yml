@@ -29,7 +29,7 @@ services:
     build: !override { context: ., dockerfile: docker/Dockerfile.module-front }
     environment: !reset {}
     volumes: !reset []
-    command: !override ["--listen", "0.0.0.0:8091", "--module", "finextract", "--backend", "http://finextract-a:8091", "--backend", "http://finextract-b:8091", "--health-path", "/health", "--health-host", "finextract", "--health-json", "module=finextract"]
+    command: !override ["--listen", "0.0.0.0:8091", "--module", "finextract", "--backend", "http://finextract-a:8091", "--backend", "http://finextract-b:8091", "--health-path", "/health", "--health-host", "finextract", "--health-json", "module=finextract", "--fall", "5"]
     networks: !override [finextract-net]
     restart: unless-stopped
     init: true

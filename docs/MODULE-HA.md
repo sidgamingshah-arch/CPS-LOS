@@ -107,8 +107,16 @@ python module_front.py --listen 0.0.0.0:8093 --module autoscoring \
 ### What a caller sees
 
 The callers keep their address and change nothing. During the gap between the active's death and the standby's first
-answer the front answers 502 (an in-flight request) or 503 `MODULE_UNAVAILABLE`, which every caller already treats as
-an absent module:
+answer the front answers 502 or 503 `MODULE_UNAVAILABLE`, which every caller already treats as an absent module. A
+502 is one of two things: a request the dead copy may or may not have applied (it was sent; the message says so), or
+a connection the dead copy refused while it was still selected during `--fall`, which was never sent ("the request
+was not sent").
+
+When the health answer is slower than `--connect-timeout` for `--fall` probes in a row, the front deselects the only
+copy although it is serving, and callers see 503 `MODULE_UNAVAILABLE` until `--rise` probes pass again. FinExtract's
+front runs `--fall 5`, because an upload's analysis holds FinExtract's event loop (its health cannot answer meanwhile);
+a dead copy still fails its probe at once (refused, or its name no longer resolves), so this delays its deselection
+only by a few probes, which overlap the standby's settle and boot.
 
 | Caller | Client | A front 503 | A refused connection |
 |---|---|---|---|
