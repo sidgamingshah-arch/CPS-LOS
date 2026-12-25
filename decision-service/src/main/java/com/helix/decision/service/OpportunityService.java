@@ -703,7 +703,9 @@ public class OpportunityService {
     /**
      * The names a counterparty's value-chain data states, by relation, with where each is stated — from the sources the
      * policy lists (U3 lane c: {@code valueChainLeads.sources}; none stated = the borrower profile and supply-chain
-     * programmes, as before). A GSTN source that did not READ is added to {@code sourceStates} with its reason, when given.
+     * programmes, as before). A GSTN source that did not READ is added to {@code sourceStates} with its reason, when given;
+     * when the policy states its sources, so is a borrower profile or programme read that failed (round 2, c-vc-1) — with
+     * no sources stated nothing is added, so that answer is byte-identical.
      */
     private Map<String, Map<String, String>> valueChainNames(JsonNode cp, Policy policy, Set<String> knownGstins,
                                                              List<Map<String, Object>> sourceStates) {
@@ -715,6 +717,12 @@ public class OpportunityService {
         List<String> sources = policy.leadSources();
         Read prof = sources.contains(OpportunityScoringPolicy.BORROWER_PROFILE)
                 ? reads.get(Upstream.COUNTERPARTY, "/api/counterparties/{id}/profile", id) : null;
+        boolean stated = policy.statedSources() != null && sourceStates != null;
+        if (stated && prof != null && !prof.ok()) {
+            sourceStates.add(notRead(ref, OpportunityScoringPolicy.BORROWER_PROFILE,
+                    (prof.notFound() ? "the borrower profile was not found: " : "the borrower profile could not be read: ")
+                            + prof.reason(), !prof.notFound()));
+        }
         if (prof != null && prof.ok()) {
             for (JsonNode n : prof.body().path("profile").path("keyCustomers")) {
                 if (!n.asText().isBlank()) out.get("CUSTOMER").putIfAbsent(n.asText().strip(), "key customer in the borrower profile ("
@@ -727,17 +735,35 @@ public class OpportunityService {
         }
         Read progs = sources.contains(OpportunityScoringPolicy.SCF_PROGRAMME)
                 ? reads.get(Upstream.ORIGINATION, "/api/scf/programs?anchorRef={r}", ref) : null;
+        if (stated && progs != null && !progs.ok()) {
+            sourceStates.add(notRead(ref, OpportunityScoringPolicy.SCF_PROGRAMME,
+                    (progs.notFound() ? "the supply-chain programmes were not found: " : "the supply-chain programmes could not be read: ")
+                            + progs.reason(), !progs.notFound()));
+        }
         if (progs != null && progs.ok() && progs.body().isArray()) {
+            List<String> failed = new ArrayList<>();
+            boolean failedUnreadable = false;
+            String failedReason = null;
             for (JsonNode p : progs.body()) {
                 String scfRef = MemoryText.text(p, "scfRef");
                 String rel = "VENDOR".equals(MemoryText.text(p, "programType")) ? "SUPPLIER" : "CUSTOMER";
                 Read view = reads.get(Upstream.ORIGINATION, "/api/scf/programs/{r}", scfRef);
-                if (!view.ok()) continue;
+                if (!view.ok()) {
+                    failed.add(scfRef);
+                    failedUnreadable |= !view.notFound();
+                    if (failedReason == null) failedReason = view.reason();
+                    continue;
+                }
                 for (JsonNode s : view.body().path("spokes")) {
                     String name = MemoryText.text(s, "spokeName");
                     if (name != null && !name.isBlank()) out.get(rel).putIfAbsent(name.strip(), "spoke of supply-chain programme "
                             + scfRef + " (" + view.source() + ")");
                 }
+            }
+            if (stated && !failed.isEmpty()) {
+                // one row per counterparty, naming every programme that could not be read
+                sourceStates.add(notRead(ref, OpportunityScoringPolicy.SCF_PROGRAMME, "supply-chain programme(s) "
+                        + String.join(", ", failed) + " could not be read: " + failedReason, failedUnreadable));
             }
         }
         if (sources.contains(OpportunityScoringPolicy.GSTN)) {
@@ -748,6 +774,16 @@ public class OpportunityService {
             if (sourceStates != null && !"READ".equals(g.state())) sourceStates.add(g.view(ref));
         }
         return out;
+    }
+
+    private static Map<String, Object> notRead(String ref, String source, String reason, boolean unreadable) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("sourceCounterpartyRef", ref);
+        m.put("source", source);
+        m.put("state", "NOT_STATED");
+        m.put("reason", reason);
+        if (unreadable) m.put("unreadable", true);
+        return m;
     }
 
     public Map<String, Object> leads(String rm, String actorHeader) {
