@@ -322,10 +322,13 @@ public class PortalApplicationService {
         }
     }
 
-    /** The external ref: a one-way digest of the code, never the code. */
+    /**
+     * The external ref: a one-way digest of the code, never the code. Built by format: it never reaches a prompt (the
+     * page calls no model of its own), so it needs no PromptNormaliser prefix (handoff §9).
+     */
     static String externalRef(String token) {
         String hex = ChannelIntakeService.sha256((REF_DOMAIN + token).getBytes(StandardCharsets.UTF_8));
-        return "PA-" + hex.substring(0, 32);
+        return String.format("PA-%s", hex.substring(0, 32));
     }
 
     /** The body must be an object holding only {@code allowed} keys, with a well-formed {@code token}. */
