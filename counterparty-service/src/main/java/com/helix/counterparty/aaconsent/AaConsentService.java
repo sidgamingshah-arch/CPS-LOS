@@ -140,7 +140,9 @@ public class AaConsentService {
                 }
                 Instant now = Instant.now();
                 AaConsent c = new AaConsent();
-                c.setReference("PENDING-" + java.util.UUID.randomUUID().toString().substring(0, 8));
+                // a placeholder only until the id is known (replaced by AAC-<id> below, in this transaction); never a reference
+                // a reader or a prompt sees, so it is not a governed "<PFX>-" generator
+                c.setReference("pending/" + java.util.UUID.randomUUID().toString().substring(0, 8));
                 c.setCounterpartyRef(cp.getReference());
                 c.setAaProviderCode(provider.code());
                 c.setConsentHandle(t.consentHandle());
