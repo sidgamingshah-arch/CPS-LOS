@@ -20,7 +20,6 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
-import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -49,6 +48,8 @@ import java.util.Objects;
  */
 @Service
 public class IndividualBureauService {
+
+    private static final org.slf4j.Logger LOG = org.slf4j.LoggerFactory.getLogger(IndividualBureauService.class);
 
     public static final String BUREAU = KeyedLock.register("individual-bureau");
 
@@ -159,8 +160,10 @@ public class IndividualBureauService {
         m.put("resultStatus", c.getResultStatus());
         m.put("facts", c.getFacts());
         m.put("stale", currentFingerprint == null || !Objects.equals(currentFingerprint, c.getIdentityFingerprint()));
-        m.put("expired", validForDays == null ? null
-                : now.isAfter(c.getRecordedAt().plus(Duration.ofDays(validForDays))));
+        // the date rule the derived bureauScore uses: valid through the recorded day + validForDays (UTC)
+        m.put("expired", validForDays == null || c.getRecordedAt() == null ? null
+                : now.atZone(java.time.ZoneOffset.UTC).toLocalDate()
+                        .isAfter(c.getRecordedAt().atZone(java.time.ZoneOffset.UTC).toLocalDate().plusDays(validForDays)));
         m.put("requestedBy", c.getRequestedBy());
         m.put("recordedAt", c.getRecordedAt() == null ? null : c.getRecordedAt().toString());
         return m;
@@ -221,7 +224,10 @@ public class IndividualBureauService {
         String unattributable = null;
         ExternalDataCall call = null;
         if (!"LANDED".equals(outcome)) {
-            unattributable = "the hub answered " + outcome + ", not a record landed by this call";
+            unattributable = "the hub answered " + outcome + ", not a record landed by this call"
+                    + ("DUPLICATE".equals(outcome) ? " (the provider repeated the report already on record, same reference"
+                    + " and bytes; a check is recorded only from a report this call landed, so ask again once the provider"
+                    + " issues a new report)" : "");
         } else if (recordId == null || callUid == null) {
             unattributable = "the hub's answer names no record and call";
         } else {
@@ -347,7 +353,9 @@ public class IndividualBureauService {
                     IndividualService.detail("domain", domain, "counterpartyRef", cpRef, "code", code,
                             "reason", why == null ? null : why.length() > 500 ? why.substring(0, 500) : why)));
         } catch (RuntimeException e) {
-            // the refusal itself stands; a trail write that fails never turns it into a success
+            // the refusal itself stands; a trail write that fails never turns it into a success, and is never silent
+            LOG.warn("INDIVIDUAL_BUREAU_NOT_PERFORMED for {} on {} ({}) could not be written to the trail: {}",
+                    ref, cpRef, code, e.getMessage());
         }
     }
 }

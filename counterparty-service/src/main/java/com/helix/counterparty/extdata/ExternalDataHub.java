@@ -201,6 +201,7 @@ public class ExternalDataHub {
             throw ApiException.badRequest("counterpartyRef is required");
         }
         Spec domain = domain(req.domain());
+        if (domain.personFacts()) throw personBureauDoor(domain); // U4 lane e: never through the generic retrieve
         if (domain.owner() != ExternalData.Owner.ORIGINATION) {
             throw ApiException.badRequest("EXTERNAL_DATA_OWNED_ELSEWHERE: " + domain.label() + " lands in counterparty-service;"
                     + " fetch it with POST /counterparty/api/external-data/counterparties/{id}/" + domain.code() + "/fetch");

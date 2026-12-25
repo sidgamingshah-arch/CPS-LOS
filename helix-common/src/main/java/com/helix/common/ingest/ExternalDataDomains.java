@@ -417,6 +417,10 @@ public final class ExternalDataDomains {
             if (served) {
                 throw bad("a personFacts domain is asked afresh for each person: payload.freshness.servedFromRecord must be false");
             }
+            if (owner != ExternalData.Owner.COUNTERPARTY) {
+                throw bad("a personFacts domain is asked only through counterparty-service's individuals bureau door:"
+                        + " payload.owner must be COUNTERPARTY");
+            }
             for (String k : identifiers) {
                 IdentifierType t = types.stream().filter(x -> x.key().equals(k)).findFirst().orElse(null);
                 if (t == null || !"REQUEST".equals(t.source())) {

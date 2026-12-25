@@ -124,11 +124,6 @@ def hits_of(stack, cp_id):
     return H.call(stack.url("counterparty"), "GET", f"/api/counterparties/{cp_id}/screening")[1] or []
 
 
-def hit_key(h):
-    return (h.get("listSource"), h.get("matchedName") or h.get("name"), float(h.get("score") or h.get("matchScore") or 0),
-            h.get("riskLevel") or h.get("risk"), h.get("disposition"))
-
-
 def unusable(stack, w, cp, shape, mode, mapped, twin, domain, label=None):
     """One unusable mapped answer: INVALID_RESPONSE, metered, the path + the code, never a value; the twin answers."""
     code, prefix = mapped
@@ -204,15 +199,16 @@ def tier1(stack, stub, w, cps):
         s, b = D3.submit_master(cfg, "EXTERNAL_DATA_PROVIDER", "WIRE2_BAD", payload)
         check(f"{label}: 400 at submit, naming the reason", s == 400 and needle in msg(b), f"{s} {msg(b)[:240]}")
     s, rec = D3.submit_master(cfg, "EXTERNAL_DATA_PROVIDER", "WIRE2_E2E_LIT0", w.payload("WIRE2_E2E_LIT0", "litigation_v1", "w2lit0"))
-    s_self, _ = D3.approve(cfg, rec, checker="config.admin")
+    s_self, b_self = D3.approve(cfg, rec, checker="config.admin")
     s2, a2 = D3.approve(cfg, rec)
     w.probes.add("WIRE2_E2E_LIT0")
-    check("a valid mapped LITIGATION provider: accepted, self-approval refused, a second person approves",
-          s == 200 and s_self in (400, 403, 409) and s2 == 200 and ((a2 or {}).get("payload") or {}).get("wireMapping")
+    check("a valid mapped LITIGATION provider: accepted, self-approval refused 403 by the maker-checker rule, "
+          "a second person approves",
+          s == 200 and s_self == 403 and s2 == 200 and ((a2 or {}).get("payload") or {}).get("wireMapping")
           == CODE["litigation_v1"], f"{s} {s_self} {s2}")
     _, pend = H.call(cfg, "GET", "/api/masters/queue/pending")
     left = [p for p in pend or [] if str(p.get("recordKey")).startswith("WIRE2_")]
-    check("nothing is left pending", left == [], msg(left)[:200])
+    check("nothing is left pending (the pending queue read)", isinstance(pend, list) and left == [], msg(left)[:200])
 
     print("\n-- 3. litigation: mapped and canonical twin, one fixture --")
     m, t, d = w.pair("litigation_v1", "LIT")
@@ -294,7 +290,7 @@ def tier1(stack, stub, w, cps):
                                                                "providerReference", "batchRef", "idempotencyKey",
                                                                "screeningRef", "reference", "aiRationale", "externalRecordId")}
     check("the OPEN hit equals the twin's (list, name, score, risk, fields, disposition)",
-          len(new_m) == 1 and strip(new_m[0]) == strip(new_t[0]) and new_m[0].get("disposition") == "OPEN",
+          len(new_m) == 1 and len(new_t) == 1 and strip(new_m[0]) == strip(new_t[0]) and new_m[0].get("disposition") == "OPEN",
           str([(k, (new_m[0] if new_m else {}).get(k), (new_t[0] if new_t else {}).get(k))
                for k in set(strip(new_m[0] if new_m else {})) | set(strip(new_t[0] if new_t else {}))
                if strip(new_m[0] if new_m else {}).get(k) != strip(new_t[0] if new_t else {}).get(k)]))
@@ -333,7 +329,10 @@ def tier1(stack, stub, w, cps):
                                   ("SCREENING_RT", san, lambda p: w.screen(cpC["id"], p))):
         code, prefix = mm
         stub.set(prefix, mode="ok", reference=f"SYN2-MIN-{uuid.uuid4().hex[:6]}")
+        h0 = len(stub.hits(prefix))
         s, b = fetch(code)
+        check(f"{label}: the minimisation call was answered 200 and reached the stub once",
+              s == 200 and len(stub.hits(prefix)) == h0 + 1, f"{s} {msg(b)[:200]}")
         hit = (stub.hits(prefix) or [{}])[-1]
         raw = (hit.get("raw") or "").encode()
         req = hit.get("body") or {}
@@ -343,7 +342,7 @@ def tier1(stack, stub, w, cps):
         leaks += ["cpsReference"] if cpC["reference"].encode() in raw else []
         check(f"{label}: the PAN, CIN, registration number, GSTIN and reference appear nowhere in the bytes",
               raw and not leaks, f"leaked {leaks}")
-        row = next((c for c in w.calls(code) if c.get("requestSha256")), {})
+        row = max((c for c in w.calls(code) if c.get("requestSha256")), key=lambda c: c.get("id") or 0, default={})
         check(f"{label}: the call's requestSha256 is the stub's sha",
               row.get("requestSha256") == hit.get("sha256") == hashlib.sha256(raw).hexdigest(), "")
 
@@ -390,8 +389,9 @@ def tier1(stack, stub, w, cps):
           and list((req.get("subject") or {}).keys()) == ["cpsReference", "legalName", "registrationNo", "cin", "pan",
                                                           "gstin", "country"], str(list(req.keys())))
     named = {c for c, p in w.hub.providers().items() if "wireMapping" in p}
-    check("no canonical probe view carries a wireMapping key",
-          not any(c.startswith("WIRE2C_") for c in named), str(sorted(named)))
+    check("no canonical probe view carries a wireMapping key (and every mapped probe's does)",
+          not any(c.startswith("WIRE2C_") for c in named) and {lit[0][0], news[0][0], san[0][0]} <= named,
+          str(sorted(named)))
     return {"lit": lit, "news": news, "san": san}
 
 
@@ -457,7 +457,9 @@ class People:
         return H.call(self.cp, "GET", f"{IND}/{person['ref']}/bureau?counterpartyId={cp['id']}", actor=actor)
 
     def row(self, person):
-        _, b = H.call(self.cp, "GET", f"{IND}/{person['ref']}", actor="compliance.officer")
+        st, b = H.call(self.cp, "GET", f"{IND}/{person['ref']}", actor="compliance.officer")
+        if st != 200:
+            raise RuntimeError(f"read {person['ref']}: {st}")
         b = dict(b or {})
         for k in ("roles", "idv", "updatedAt"):
             b.pop(k, None)
@@ -553,13 +555,13 @@ def tier2(stack, stub, w, cps, ctx):
     s, b = P.ask(A, cpA)
     check("before the block: 409 INDIVIDUAL_BUREAU_NOT_CONFIGURED, nothing sent", s == 409
           and "INDIVIDUAL_BUREAU_NOT_CONFIGURED" in msg(b) and len(stub.hits()) == n0, f"{s} {msg(b)[:200]}")
+    ctx["policy_restore"] = base          # set BEFORE the submit: any failure after it is restored in finally
     s, rec = D3.submit_master(cfg, POLICY, "DEFAULT", with_bureau(base))
     s_self, _ = D3.approve(cfg, rec, checker="config.admin")
     s2, a2 = D3.approve(cfg, rec)
-    ctx["policy_restore"] = base
     after = ((a2 or {}).get("payload") or {})
     check("a valid block: accepted, self-approval refused, a second person approves",
-          s == 200 and s_self in (400, 403, 409) and s2 == 200 and "consumerBureau" in after, f"{s} {s_self} {s2}")
+          s == 200 and s_self == 403 and s2 == 200 and "consumerBureau" in after, f"{s} {s_self} {s2}")
     check("...the policy's other keys are byte-identical",
           H.canon({k: v for k, v in after.items() if k != "consumerBureau"}) == H.canon(base), "")
 
@@ -588,11 +590,18 @@ def tier2(stack, stub, w, cps, ctx):
     s, b = H.call(cp_url, "POST", f"{IND}/{A['ref']}/bureau", {"counterpartyId": cpA["id"]}, actor=None)
     refused("no X-Actor", s, b, None, 400)
     s, b = P.ask(A, cpA, actor="w2.service")
-    refused("a SERVICE principal", s, b, None, 403)
+    refused("a SERVICE principal (person-only)", s, b, "SERVICE", 403)
+    D3.seed_actor(cfg, "w2.agent", "Wire2 AI agent (suite)", ["AI_AGENT"])
+    s, b = P.ask(A, cpA, actor="w2.agent")
+    refused("an AI agent", s, b, None, 403)
+    for who in ("w2.service", "w2.agent", "w2.noindiv"):
+        s, b = P.checks(A, cpA, actor=who)
+        refused(f"the GET as {who}", s, b, None, 403)
     s, b = P.ask(A, cpA, actor="w2.noindiv")
-    refused("a person without individual-maintain", s, b, None, 403)
+    refused("a person without individual-maintain", s, b, "individual-maintain", 403)
     s, b = P.ask(A, cpA, actor="w2.nofetch")
-    refused("a person holding individual-maintain but not external-data-fetch (the hub's own refusal)", s, b, None, 403)
+    refused("a person holding individual-maintain but not external-data-fetch (the hub's own refusal)", s, b,
+            "external-data-fetch", 403)
     s, b = P.ask(C, cpA)
     refused("a person with no role on the counterparty", s, b, "INDIVIDUAL_BUREAU_NO_ROLE", 409)
     D = P.register("Wire Two Person Delta")
@@ -621,6 +630,15 @@ def tier2(stack, stub, w, cps, ctx):
     check("...it pins the consent key and version, and states stale false / expired false",
           chk.get("consentKey") == "W2-CONSENT-A" and isinstance(chk.get("consentVersion"), int)
           and chk.get("stale") is False and chk.get("expired") is False, msg(chk)[:300])
+    s_l, lst0 = P.checks(A, cpA)
+    check("the answer and the GET carry the masked ID only, never the clear PAN; requestedBy is the asker",
+          A["pan"] not in msg(chk) and s_l == 200 and A["pan"] not in msg(lst0)
+          and chk.get("subjectMasked") not in (None, A["pan"]) and chk.get("requestedBy") == "analyst.user", "")
+    cl = db_rows(stack, "SELECT count(*) FROM external_data_calls WHERE request_body LIKE ? OR subject_masked = ?",
+                 (f"%{A['pan']}%", A["pan"])) if "request_body" in [c[1] for c in db_rows(
+                     stack, "PRAGMA table_info(external_data_calls)")] else db_rows(
+                     stack, "SELECT count(*) FROM external_data_calls WHERE subject_masked = ?", (A["pan"],))
+    check("the call log holds no clear PAN", cl and cl[0][0] == 0, str(cl))
     hit = (stub.hits(m[1]) or [{}])[-1]
     raw = (hit.get("raw") or "").encode()
     req = hit.get("body") or {}
@@ -637,7 +655,7 @@ def tier2(stack, stub, w, cps, ctx):
           s == 200 and rv.get("withheld") == "PERSON_FACTS" and not ({"data", "summary", "warnings"} & set(rv)), msg(rv)[:300])
     s, hist = H.call(cp_url, "GET", f"{XD}/counterparties/{cpA['id']}/history")
     mine = [r for r in (hist if isinstance(hist, list) else (hist or {}).get("records") or []) if r.get("id") == rid]
-    check("...and so does the counterparty's history", all(r.get("withheld") == "PERSON_FACTS" and "data" not in r
+    check("...and so does the counterparty's history", len(mine) == 1 and all(r.get("withheld") == "PERSON_FACTS" and "data" not in r
                                                             for r in mine), msg(mine)[:200])
     db = db_rows(stack, "SELECT subject_kind, data, evidence_stored_doc_id FROM external_data_records WHERE id = ?", (rid,))
     check("on the store the record is subject_kind INDIVIDUAL and its data equals the check row's facts",
@@ -649,35 +667,42 @@ def tier2(stack, stub, w, cps, ctx):
     check("a person without individual-maintain / individual-idv-verify reading it is 403", s == 403, f"{s} {msg(b)[:160]}")
     s, b = H.call(cp_url, "GET", f"/api/documents/{doc}/integrity", actor="compliance.officer")
     check("...a person holding individual-idv-verify reads it", s == 200, f"{s} {msg(b)[:160]}")
+    dup, dup_err = True, ""
+    con = sqlite3.connect(os.path.join(stack.data_dir, "counterparty.db"), timeout=10)
     try:
-        con = sqlite3.connect(os.path.join(stack.data_dir, "counterparty.db"))
         con.execute("INSERT INTO individual_bureau_checks (individual_id, individual_ref, counterparty_id, counterparty_ref,"
                     " domain, hub_record_id, call_uid, result_status, requested_by, recorded_at)"
                     " SELECT individual_id, individual_ref, counterparty_id, counterparty_ref, domain, hub_record_id, call_uid,"
                     " result_status, requested_by, recorded_at FROM individual_bureau_checks WHERE id = ?", (chk.get("id"),))
         con.commit()
-        dup = True
-    except sqlite3.IntegrityError:
-        dup = False
+    except sqlite3.IntegrityError as e:
+        dup, dup_err = False, str(e)
     finally:
         con.close()
-    check("one call cannot carry two rows (the unique call_uid index refuses a copy)", dup is False, "")
+    check("one call cannot carry two rows (the unique call_uid index refuses a copy)",
+          dup is False and "call_uid" in dup_err, dup_err)
     evs = H.audit(stack, "counterparty", "Individual", A["ref"])
     rec_ev = [e for e in evs if e.get("eventType") == "INDIVIDUAL_BUREAU_RECORDED"]
     check("the trail holds INDIVIDUAL_BUREAU_RECORDED (HUMAN)", len(rec_ev) == 1 and rec_ev[0].get("actorType") == "HUMAN", "")
     trail = msg(evs) + msg(H.audit(stack, "counterparty", "Counterparty", cpA["reference"]))
-    check("no audit detail holds the clear PAN or the score value", A["pan"] not in trail and '"score": 748' not in trail
-          and "748" not in msg(rec_ev), "")
+    whole = db_rows(stack, "SELECT count(*) FROM audit_events WHERE coalesce(detail,'') || coalesce(summary,'') LIKE ?",
+                    (f"%{A['pan']}%",)) if "summary" in [c[1] for c in db_rows(stack, "PRAGMA table_info(audit_events)")] \
+        else db_rows(stack, "SELECT count(*) FROM audit_events WHERE coalesce(detail,'') LIKE ?", (f"%{A['pan']}%",))
+    check("no audit event anywhere holds the clear PAN, and none on the person holds the score, name or date of birth",
+          evs and A["pan"] not in trail and whole[0][0] == 0 and "748" not in msg(rec_ev)
+          and A["name"] not in msg(evs) and A["dob"] not in msg(evs), str(whole))
     ctx["A"], ctx["B"], ctx["D"], ctx["A_check"] = A, B, D, chk
 
     print("\n-- 13. unusable answers --")
     for mode in ("score_out_of_range", "no_history_with_score", "bad_status"):
         stub.set(m[1], mode=mode, reference=f"SYN2-CBX-{uuid.uuid4().hex[:6]}")
         r0 = db_rows(stack, "SELECT count(*) FROM individual_bureau_checks")[0][0]
+        np = lambda: [e for e in H.audit(stack, "counterparty", "Individual", B["ref"])
+                      if e.get("eventType") == "INDIVIDUAL_BUREAU_NOT_PERFORMED"]
+        e0 = len(np())
         s, b = P.ask(B, cpA)
-        ev = [e for e in H.audit(stack, "counterparty", "Individual", B["ref"]) if e.get("eventType") == "INDIVIDUAL_BUREAU_NOT_PERFORMED"]
-        check(f"{mode}: 502 INDIVIDUAL_BUREAU_NOT_PERFORMED, audited, no row",
-              s == 502 and "INDIVIDUAL_BUREAU_NOT_PERFORMED" in msg(b) and ev
+        check(f"{mode}: 502 INDIVIDUAL_BUREAU_NOT_PERFORMED, audited once, no row",
+              s == 502 and "INDIVIDUAL_BUREAU_NOT_PERFORMED" in msg(b) and len(np()) == e0 + 1
               and db_rows(stack, "SELECT count(*) FROM individual_bureau_checks")[0][0] == r0, f"{s} {msg(b)[:240]}")
         pl = W2.planted("consumer_bureau_v1", mode)
         check(f"{mode}: the refusal quotes no planted value and no PAN", (pl is None or str(pl) not in msg(b))
@@ -686,20 +711,28 @@ def tier2(stack, stub, w, cps, ctx):
     s, b = P.ask(B, cpA)
     check("no_record: a NO_RECORD check that states no facts", s == 200 and b.get("resultStatus") == "NO_RECORD"
           and not b.get("facts"), f"{s} {msg(b)[:240]}")
+    r0 = db_rows(stack, "SELECT count(*) FROM individual_bureau_checks")[0][0]
+    s, b = P.ask(B, cpA)
+    check("asking again with the provider's reference unchanged lands a fresh check (the wire answer echoes this "
+          "request's id, so it is never the hub's DUPLICATE)", s == 200 and b.get("resultStatus") == "NO_RECORD"
+          and db_rows(stack, "SELECT count(*) FROM individual_bureau_checks")[0][0] == r0 + 1, f"{s} {msg(b)[:240]}")
     stub.set(m[1], mode="ok")
 
     print("\n-- 14. two people, one counterparty --")
     stub.set(m[1], mode="ok", reference=f"SYN2-CBB-{uuid.uuid4().hex[:6]}")
     s, b = P.ask(B, cpA)
     check("B's report lands", s == 200 and b.get("resultStatus") == "FOUND", f"{s} {msg(b)[:200]}")
-    st = db_rows(stack, "SELECT record_state FROM external_data_records WHERE id = ?", (ctx["A_check"]["hubRecordId"],))
-    check("B's record supersedes A's hub record", st and st[0][0] == "SUPERSEDED", str(st))
+    st = dict(db_rows(stack, "SELECT id, record_state FROM external_data_records WHERE id IN (?, ?)",
+                      (ctx["A_check"]["hubRecordId"], b.get("hubRecordId"))))
+    check("B's FOUND record is the CURRENT one on the domain and A's hub record is SUPERSEDED (the hub keeps one current "
+          "record per counterparty and domain; each check row keeps its own facts)",
+          st.get(b.get("hubRecordId")) == "CURRENT" and st.get(ctx["A_check"]["hubRecordId"]) == "SUPERSEDED", str(st))
     s, lst = P.checks(A, cpA)
     a_now = ((lst or {}).get("checks") or [{}])[0]
     check("A's GET still states A's own facts, unchanged", s == 200 and a_now.get("id") == ctx["A_check"]["id"]
           and a_now.get("facts") == ctx["A_check"]["facts"], f"{s} {msg(a_now)[:200]}")
     check("every probe person's register row is unchanged by the bureau calls",
-          all(P.row(x) == reg0[x["ref"]] for x in (A, B)), "")
+          all(reg0[x["ref"]] != H.canon({}) and P.row(x) == reg0[x["ref"]] for x in (A, B)), "")
 
     print("\n-- 16. G3 --")
     _, inv = H.call(cp_url, "GET", "/api/data-protection/inventory")
@@ -736,21 +769,24 @@ def tier3(stack, stub, w, cps, ctx):
 
     s, f = facts()
     check("A's latest check states bureauScore 748; B's latest (FOUND, SCORED) states it too", s == 200
-          and f.get(A["ref"], {}).get("bureauScore") == 748, f"{s} {msg(f)[:300]}")
+          and f.get(A["ref"], {}).get("bureauScore") == 748 and f.get(B["ref"], {}).get("bureauScore") == 748,
+          f"{s} {msg(f)[:300]}")
     check("a person with no check states none", "bureauScore" not in f.get(D["ref"], {"bureauScore": 1}), "")
     s, f = facts("2099-01-01")
-    check("at an asOf past validForDays it is absent", s == 200 and "bureauScore" not in f.get(A["ref"], {}), msg(f)[:200])
+    check("at an asOf past validForDays it is absent", s == 200 and A["ref"] in f and "bureauScore" not in f[A["ref"]], msg(f)[:200])
     P.consent("W2-CONSENT-A", A, cpA, withdrawn="2026-03-01")
     s, f = facts()
-    check("after A's consent is withdrawn it is absent for A", s == 200 and "bureauScore" not in f.get(A["ref"], {}), "")
+    check("after A's consent is withdrawn it is absent for A", s == 200 and A["ref"] in f and "bureauScore" not in f[A["ref"]], "")
     P.consent("W2-CONSENT-A", A, cpA)
     s, f = facts()
     check("...and back when the consent is given again", s == 200 and f.get(A["ref"], {}).get("bureauScore") == 748, "")
     s, b = H.call(w.cp, "PUT", f"{IND}/{A['ref']}", {"idExpiry": "2037-01-31", "reason": "card renewed (suite)"},
                   actor="rm.user")
     s2, f = facts()
-    check("after an identity correction it is absent (the check is stale)", s == 200 and s2 == 200
-          and "bureauScore" not in f.get(A["ref"], {}), f"{s} {msg(b)[:160]}")
+    _, lst = P.checks(A, cpA)
+    check("after an identity correction it is absent, and the GET reads the check stale: true", s == 200 and s2 == 200
+          and A["ref"] in f and "bureauScore" not in f[A["ref"]]
+          and ((lst or {}).get("checks") or [{}])[0].get("stale") is True, f"{s} {msg(b)[:160]}")
     pol = {"label": "Probe bureau-score eligibility (suite)", "priority": 1, "scope": {"schemes": ["W2_PROBE_SCHEME"]},
            "rules": [{"id": "KP_SCORE", "label": "Key person bureau score at least 650", "severity": "HARD",
                       "applies": "KEY_PERSON", "fact": "bureauScore", "op": "GTE", "value": 650,
@@ -759,7 +795,9 @@ def tier3(stack, stub, w, cps, ctx):
     check("an ELIGIBILITY_POLICY draft with a person rule on bureauScore passes the gate (bureauScore is a PERSON_FACT)",
           s == 200, f"{s} {msg(b)[:240]}")
     if s == 200:
-        H.call(w.cfg, "POST", f"/api/masters/records/{b.get('id')}/reject", {"reason": "suite probe"}, actor="config.checker")
+        rs, _ = H.call(w.cfg, "POST", f"/api/masters/records/{b.get('id')}/reject", {"reason": "suite probe"},
+                       actor="config.checker")
+        check("...and the probe draft is rejected, nothing left pending", rs == 200, f"{rs}")
     bad = dict(pol, rules=[dict(pol["rules"][0], fact="bureauScoreX")])
     s, b = D3.submit_master(w.cfg, "ELIGIBILITY_POLICY", "W2_PROBE_BAD", bad)
     check("...while an unknown person fact is still 400", s == 400, f"{s} {msg(b)[:200]}")
@@ -771,13 +809,17 @@ def tier4(stack, stub, w, cps, ctx):
     for code in ("REF_LITIGATION_WIRE", "REF_NEWS_WIRE", "REF_SANCTIONS_WIRE", "REF_CONSUMER_BUREAU_WIRE",
                  "REF_PERSON_SANCTIONS_WIRE"):
         v = prov.get(code) or {}
-        check(f"{code}: approved false, connected false, callable false, illustrative",
-              v.get("approved") is False and v.get("connected") is False and v.get("callable") is False, msg(v)[:200])
+        raw_rec = ((H.call(w.cfg, "GET", f"/api/masters/EXTERNAL_DATA_PROVIDER/{code}")[1] or {}).get("payload") or {})
+        check(f"{code}: approved false, connected false, callable false, illustrative, no endpoint",
+              v.get("approved") is False and v.get("connected") is False and v.get("callable") is False
+              and raw_rec.get("illustrative") is True and raw_rec.get("baseUrl") == "" and raw_rec.get("host") == "",
+              msg(v)[:200])
     n0 = len(stub.hits())
+    q0 = (w.hub.providers().get("REF_LITIGATION_WIRE") or {}).get("usage")
     s, b = w.fetch(cps[2]["id"], "LITIGATION", "REF_LITIGATION_WIRE")
-    att = ((b or {}).get("attempts") or [{}])[0] if isinstance(b, dict) else {}
+    q1 = (w.hub.providers().get("REF_LITIGATION_WIRE") or {}).get("usage")
     check("an explicit fetch on REF_LITIGATION_WIRE is refused NOT_APPROVED, unmetered, nothing sent",
-          s == 409 and "NOT_APPROVED" in msg(b) and len(stub.hits()) == n0, f"{s} {msg(b)[:200]}")
+          s == 409 and "NOT_APPROVED" in msg(b) and len(stub.hits()) == n0 and q0 == q1, f"{s} {msg(b)[:200]} {q0} {q1}")
 
 
 def switch_off(w, routing):
@@ -835,6 +877,11 @@ def main():
                 except Exception as e:  # noqa: BLE001
                     print(f"  (restore {CB} routing: {e})")
             switch_off(w, routing)
+        pol_now = (H.call(w.cfg, "GET", f"/api/masters/{POLICY}/DEFAULT")[1] or {}).get("payload") or {}
+        check("finally: the identity policy carries no consumerBureau block again, and IN_CONSUMER_BUREAU's routing is "
+              "the seeded one", "consumerBureau" not in pol_now
+              and H.canon((H.call(w.cfg, "GET", f"/api/masters/EXTERNAL_DATA_ROUTING/{CB}")[1] or {}).get("payload"))
+              == H.canon(cb_routing), "")
         print("\n-- 21. nothing of record moves --")
         check("the counterparty master is byte-identical for every counterparty",
               all(D3.master_snapshot(stack, cid) == s for cid, s in snaps.items()), "")

@@ -12,7 +12,7 @@ CREATE TABLE individual_bureau_checks (id integer, individual_id bigint not null
     provider_code varchar(80), hub_record_id bigint not null, call_uid varchar(80) not null, evidence_sha256 varchar(64),
     evidence_stored_doc_id bigint, as_of date,
     subject_masked varchar(120), identity_fingerprint varchar(64), consent_key varchar(120), consent_version integer,
-    result_status varchar(20) not null, facts varchar(4000), requested_by varchar(120) not null,
+    result_status varchar(20) not null, facts varchar(60000), requested_by varchar(120) not null,
     recorded_at timestamp not null, primary key (id));
 CREATE INDEX ix_individual_bureau_checks_person on individual_bureau_checks (individual_id, counterparty_id, id);
 CREATE UNIQUE INDEX ux_individual_bureau_checks_call on individual_bureau_checks (call_uid);

@@ -86,9 +86,9 @@ public class IndividualBureauCheck {
     @Column(name = "result_status", nullable = false, length = 20)
     private String resultStatus;
 
-    /** The landed record's facts, copied; NULL once G3 anonymises the row. */
+    /** The landed record's facts, copied; {@code {}} once G3 anonymises the row. Sized as the hub record's data. */
     @Convert(converter = JsonAttributeConverters.MapConverter.class)
-    @Column(length = 4000)
+    @Column(length = 60000)
     private Map<String, Object> facts;
 
     @Column(name = "requested_by", nullable = false, length = 120)
