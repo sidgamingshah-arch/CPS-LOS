@@ -104,6 +104,53 @@ def narrative(cp, include=True):
     return must(st, nr, f"narrative includeIndustry={include}")
 
 
+def proposal_versions(ref):
+    st, vs = call("GET", f"/decision/api/decisions/{ref}/credit-proposal/versions", actor="credit.officer")
+    must(st, vs, "proposal versions")
+    return [{k: v.get(k) for k in ("version", "markdown", "html", "sections")} for v in vs or []]
+
+
+def facts_oracle(cp):
+    """The cut's CompanyIntelService.facts() as (label, source) pairs, in its order, from the profile and the industry
+    view the narrative reads (the profile's own sector, jurisdiction and segment); no industry note (A, before any)."""
+    st, p = call("GET", f"{CI}/{cp['reference']}", actor="credit.officer", timeout=300)
+    p = must(st, p, "company profile")
+    rd = lambda s: isinstance(s, dict) and s.get("status") == "READ"  # noqa: E731
+    out = [("Company", p["company"].get("source"))]
+    pr = p.get("profile") or {}
+    if rd(pr) and isinstance(pr.get("facts"), dict) and pr["facts"]:
+        out.append(("Borrower profile", pr.get("source")))
+    for key, label, field, typ in (("ownership", "Ownership", "nodes", list), ("group", "Group", "group", dict),
+                                   ("screening", "Screening", "hits", list), ("externalRatings", "External ratings", "ratings", list)):
+        s = p.get(key) or {}
+        if rd(s) and isinstance(s.get(field), typ):
+            out.append((label, s.get("source")))
+    lit = p.get("litigation") or {}
+    if rd(lit) and lit.get("statedInProfile") is not None:
+        out.append(("Litigation", lit.get("profileSource") or lit.get("source")))
+    named = (p.get("valueChain") or {}).get("named") or {}
+    if rd(named):
+        out.append(("Value chain", named.get("source")))
+    pj = p.get("projects") or {}
+    if rd(pj) and isinstance(pj.get("projects"), list):
+        for pm in pj["projects"]:
+            if isinstance(pm, dict):
+                out.append((f"Project {pm.get('applicationReference')}", pm.get("source")))
+    if p.get("sector"):
+        ind = industry(jur=p.get("jurisdiction"), sector=p["sector"], segment=p.get("segment"))
+        conc = ind.get("bookConcentration") or {}
+        if rd(conc) and isinstance(conc.get("line"), dict):
+            out.append(("Book concentration", conc.get("source")))
+        if rd(ind.get("ews")):
+            out.append(("Sector EWS", ind["ews"].get("source")))
+        g = ind.get("aiCamGuide") or {}
+        if rd(g) and isinstance(g.get("guides"), list):
+            for gm in g["guides"]:
+                if isinstance(gm, dict) and str(gm.get("overview") or "").strip():
+                    out.append((f"Sector guide {gm.get('name')} v{gm.get('versionNo')}", g.get("source")))
+    return out
+
+
 def outlook_facts(nr):
     return [f for f in nr.get("facts") or [] if str(f.get("source", "")).startswith(f"/config/api/masters/{TYPE}")]
 
@@ -118,10 +165,16 @@ def body(_provider):
     ref = K.make_deal(cp)
     must(*call("POST", f"/portfolio/api/portfolio/exposures/{ref}/register", {"daysPastDue": 0}, actor="credit.ops"),
          "book the sector's deal")
-    must(*call("POST", f"/decision/api/decisions/{ref}/credit-proposal/generate", {}, actor="credit.officer"), "credit proposal")
+    # FULL_CAM: its sections list industry_outlook (the segment's STANDARD format has none)
+    must(*call("POST", f"/decision/api/decisions/{ref}/credit-proposal/generate", {"format": "FULL_CAM"},
+               actor="credit.officer"), "credit proposal")
     fig0 = K.figures_of_record(ref)
     check("fixture: the deal carries a credit proposal version before any note exists",
           fig0.get("proposals") not in (canon([]), None), canon(fig0.get("proposals")))
+    props0 = proposal_versions(ref)
+    check("fixture: that version renders the industry outlook section (## Industry outlook (advisory))",
+          bool(props0) and all("## Industry outlook (advisory)" in (v.get("markdown") or "") for v in props0),
+          canon([(v.get("version"), (v.get("markdown") or "")[:80]) for v in props0]))
     v0 = industry(segment="MID_CORPORATE")
     s0 = v0.get("industryOutlook") or {}
     check("the industry view's industryOutlook is NOT_STATED with the reason, naming the sector and jurisdiction",
@@ -153,6 +206,11 @@ def body(_provider):
         _provider.set("cited")
     nr0 = narrative(cp)
     facts0 = nr0.get("facts") or []
+    want0 = facts_oracle(cp)
+    check("the narrative's facts before any note are exactly the cut's facts(), in its order (marker, label, source)",
+          [(f.get("marker"), f.get("label"), f.get("source")) for f in facts0]
+          == [(f"P{i + 1}", lab, src) for i, (lab, src) in enumerate(want0)] and len(want0) >= 3,
+          canon([(f.get("label"), f.get("source")) for f in facts0]) + " vs " + canon(want0))
     check("the narrative before any note: no fact cites INDUSTRY_OUTLOOK (NOT_STATED adds nothing)",
           not outlook_facts(nr0) and not [f for f in facts0 if "Industry note" in str(f.get("label"))], canon(facts0)[:400])
     if _provider:
@@ -324,6 +382,18 @@ def body(_provider):
     check("a deal of the sector: its figures of record, decisions, covenants, proposal versions and limits are "
           "byte-identical around the notes, the reads and the narratives (taken before the first note)",
           K.figures_of_record(ref) == fig0, "")
+    check("...and the proposal versions' text (markdown, html, sections), the industry outlook section included, are "
+          "byte-identical", canon(proposal_versions(ref)) == canon(props0), "")
+    # c-io-1: with every note switched off, the narrative is the pre-note narrative again, byte for byte
+    retire()
+    n_f = len(_provider.since(0)) if _provider else 0
+    nr9 = narrative(cp)
+    check("every note switched off: the narrative's facts equal the pre-note facts byte for byte, and so does factsSha256",
+          canon(nr9.get("facts")) == canon(facts0) and nr9.get("factsSha256") == nr0.get("factsSha256"),
+          canon([(f.get("label"), f.get("source")) for f in nr9.get("facts") or []]))
+    if _provider:
+        user9 = ((_provider.since(n_f) or [{}])[-1]).get("user", "")
+        check("...and the model's prompt equals the pre-note prompt byte for byte", user9 == user0, "")
 
 
 def config_proxy(upstream, mode):
@@ -460,10 +530,15 @@ def private_case(codes, cp):
         shutil.rmtree(data_dir, ignore_errors=True)
 
 
+RETIRED = set()
+
+
 def retire():
+    """Switch every test note off, once: main's finally calls it again, and a second version is never submitted."""
     for key, jur, payload in WRITTEN:
-        if payload.get("active") is False:
+        if payload.get("active") is False or (key, jur) in RETIRED:
             continue
+        RETIRED.add((key, jur))
         try:
             rec = must(*submit(key, {**payload, "active": False}, jur), f"retire {key}")
             must(*call("POST", f"/config/api/masters/records/{rec['id']}/approve", actor=CHECKER), f"approve retire {key}")
