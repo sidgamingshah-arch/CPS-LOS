@@ -163,8 +163,13 @@ def planted(shape, mode):
             "amount_no_currency": "45000000", "wrong_request": LAST_PLANTED.get(shape)}.get(mode)
 
 
+# The declared scales a refusal names as what it accepts ("a scale other than -1..1"): vocabulary, not a fixture value.
+VOCABULARY = {"-1..1", "0-1"}
+
+
 def fixture_values(shape):
-    """Every scalar leaf of the wire fixture of four or more characters (what a refusal message must never quote)."""
+    """Every scalar leaf of the wire fixture of four or more characters (what a refusal message must never quote),
+    less the declared scales in VOCABULARY."""
     out = set()
 
     def walk(o):
@@ -177,7 +182,7 @@ def fixture_values(shape):
         elif o is not None and not isinstance(o, bool) and len(str(o)) >= 4:
             out.add(str(o))
     walk(WIRE_BODY[shape])
-    return out
+    return out - VOCABULARY
 
 
 def _at(body, path):

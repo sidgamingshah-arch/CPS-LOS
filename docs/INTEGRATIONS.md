@@ -485,6 +485,28 @@ stores nothing new, so there the mapping is stated on the hub's call row, and `e
 (stage `uat`) appends them to the routing orders with `list-add`, keeping whatever order the bank holds.
 `e2e_india_adapters_1`.
 
+**Mappings II (U4 lane e).** Five more SYNTHETIC mappings join the catalogue after the first four:
+`SYNTH_LITIGATION_WIRE_1` (LITIGATION), `SYNTH_NEWS_WIRE_1` (NEWS), `SYNTH_SANCTIONS_WIRE_1` (SCREENING_RT, sends
+`legalName`), `SYNTH_CONSUMER_BUREAU_WIRE_1` (FACTS on `IN_CONSUMER_BUREAU`, sends `panNumber`) and
+`SYNTH_PERSON_SANCTIONS_WIRE_1` (SCREENING_RT_PERSON, sends `personName` + `nationality`, requires `personName`).
+Each states its `connector`: a built-in domain's mapping is its domain's own connector and emits nothing; a configured
+domain's is `SCREENING` or `FACTS`, and a FACTS mapping lists the canonical paths it `emits`.
+
+| Check (`ExternalDataWires.problem(code, domain)`, at submit, at approval and on every read) | Refusal |
+|---|---|
+| Any mapping sending a date-of-birth key (`dob`, or a key containing `birth`) | the mapping is not built: it never ships |
+| The domain's connector is not the mapping's (a sanctions mapping on a FACTS domain's provider) | 400 at submit; at read time the blocker, not callable |
+| A `requiresOneOf` key is not one of the domain's identifiers | as above |
+| A sent key is neither one of the domain's identifiers nor a declared identifier type (`nationality` is a type, not an identifier) | as above |
+| A FACTS domain's required fact path is not in the mapping's `emits` | as above |
+
+So a domain edited after its provider was approved (its identifiers changed) refuses the mapped call before any byte
+leaves (`EXTERNAL_DATA_WIRE_MAPPING_UNKNOWN`, the mismatch sentence, the providers view's blocker), and a restored
+domain makes it callable again. A sanctions or person-screening answer the mapping cannot read is INVALID_RESPONSE and
+the screening is NOT_PERFORMED (never clear, no hit opened, `SCREENING_REALTIME_NOT_PERFORMED` on the trail); an empty
+hit list is a stated NO_MATCH. A stated sentiment needs its scale (`-1..1`, never converted); a screening score is
+`0-1`. `e2e_india_adapters_2`.
+
 ### 2e. A sales channel's application → origination / counterparty / decision (Theme I + H.7, W3 lane a)
 
 A bank's online journey, a partner or an API consumer delivers a loan application through ONE canonical connector.
