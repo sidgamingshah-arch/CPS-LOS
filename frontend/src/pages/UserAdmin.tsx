@@ -14,16 +14,31 @@
  * every rule; this screen only explains them before the click. Nothing here is AI output.
  */
 import { useState } from "react";
-import { userAdmin } from "../api";
+import { fmt, userAdmin } from "../api";
 import { useApp } from "../app-context";
 import {
   Button, Card, DataTable, GateButton, KeyValue, Modal, Notice, PageHeader, StatusChip, Tabs, ValueView, humanizeKey,
-  plainText, useAction, useAsync,
+  plainText, useAction, useAsync, type RunOpts,
 } from "../ui";
 
 const TABS = [{ key: "people", label: "People" }, { key: "changes", label: "Changes" }];
-const when = (v: unknown) => (v ? String(v).replace("T", " ").replace(/\.\d+Z$/, "Z") : "");
+const when = (v: unknown) => (v ? fmt.dateTime(String(v)) : "");
 const list = (v: unknown) => ((v as string[] | undefined) ?? []).map(humanizeKey).join(", ") || "None";
+
+/**
+ * The server's own sentence for a 409 / 400 (LEAVER_BLOCKED, ROLE_STILL_EXERCISED, USER_CHANGE_STALE, …), kept until
+ * the next act succeeds and shown in the Refused notice — never the generic "Already decided" copy.
+ */
+function useServerSentence() {
+  const [said, setSaid] = useState<string | null>(null);
+  const wrap = <T,>(o: RunOpts<T>): RunOpts<T> => ({
+    ...o,
+    conflict: (m: string) => m,
+    onError: (e: any) => { setSaid(e?.status === 409 || e?.status === 400 ? String(e?.message ?? "") : null); o.onError?.(e); },
+    onDone: (r: T) => { setSaid(null); o.onDone?.(r); },
+  });
+  return { said, wrap };
+}
 
 export default function UserAdmin() {
   const [tab, setTab] = useState("people");
@@ -48,6 +63,7 @@ function useGates() {
 function PeopleTab() {
   const { actor, isAdmin, notAdmin } = useGates();
   const act = useAction();
+  const { said, wrap } = useServerSentence();
   const people = useAsync<any>(() => userAdmin.people(actor), [actor]);
   const voc = useAsync<any>(() => userAdmin.vocabulary(actor), [actor]);
   const v = voc.data;
@@ -73,7 +89,7 @@ function PeopleTab() {
     roles: parseRoles(i?.roles), login: !!i?.login, reason: String(i?.reason ?? "").trim(),
     ...(i?.orgUnit ? { orgUnit: String(i.orgUnit) } : {}),
     ...(i?.supervisor ? { hierarchy: { supervisor: String(i.supervisor) } } : {}),
-  }, actor), {
+  }, actor), wrap({
     confirm: { title: "Propose a new joiner", confirmLabel: "Propose",
       body: "The change waits for a second access administrator. On approval the person's roles are written and, with "
         + "a sign-in, a one-time initial password is shown to the approver.",
@@ -87,7 +103,7 @@ function PeopleTab() {
         reasonField,
       ] },
     success: (r: any) => `Change ${r.changeRef} proposed`, reload: people.reload,
-  });
+  }));
   const move = (p: any) => act.run((i) => {
     const body: Record<string, unknown> = { kind: "MOVER", actorKey: p.actorKey, reason: String(i?.reason ?? "").trim() };
     const rs = parseRoles(i?.roles);
@@ -97,7 +113,7 @@ function PeopleTab() {
     // A mover never clears a supervisor (the server refuses hierarchy: null): "Unchanged" sends nothing.
     if (i?.supervisor && String(i.supervisor) !== String(p.supervisor ?? "")) body.hierarchy = { supervisor: String(i.supervisor) };
     return userAdmin.propose(body, actor);
-  }, {
+  }, wrap({
     confirm: { title: `Move ${p.actorKey}`, confirmLabel: "Propose",
       body: "Only what you change is proposed. A move that takes RM away waits until the person's book and transfers are moved.",
       fields: [
@@ -111,15 +127,15 @@ function PeopleTab() {
         reasonField,
       ] },
     success: (r: any) => `Change ${r.changeRef} proposed`, reload: people.reload,
-  });
+  }));
   const leave = (p: any) => act.run((i) => userAdmin.propose({ kind: "LEAVER", actorKey: p.actorKey,
-    reason: String(i?.reason ?? "").trim() }, actor), {
+    reason: String(i?.reason ?? "").trim() }, actor), wrap({
     confirm: { title: `${p.actorKey} leaves`, confirmLabel: "Propose", tone: "danger",
       body: "On approval every role is removed, the sign-in is disabled and every registered session ends. The approval "
         + "is refused while the person still holds work (their book, open tasks, reports, pools, API clients, pending approvals).",
       fields: [reasonField] },
     success: (r: any) => `Change ${r.changeRef} proposed`, reload: people.reload,
-  });
+  }));
   const blockedFor = (p: any) => !isAdmin ? notAdmin
     : p.actorKey === actor ? "Nobody changes their own access."
       : p.pendingChange ? `Change ${p.pendingChange.changeRef} is already pending for this person.` : null;
@@ -143,7 +159,7 @@ function PeopleTab() {
           ["Sign-ins", people.data.builtInLogins ? "Built-in, managed by this act" : "Owned by the identity provider"],
         ]} />
       )}
-      {act.refusal && <Notice kind="err" title="Refused">{act.refusal}</Notice>}
+      {(act.refusal || said) && <Notice kind="err" title="Refused"><span data-refused>{act.refusal ?? said}</span></Notice>}
       <DataTable id="user-admin-people" rows={rows} loading={people.loading} rowKey={(r: any) => String(r.actorKey)}
         columns={[
           { key: "actorKey", header: "User key", nowrap: true },
@@ -170,6 +186,7 @@ function PeopleTab() {
 function ChangesTab({ onCredential }: { onCredential: (c: any) => void }) {
   const { actor, isAdmin, notAdmin } = useGates();
   const act = useAction();
+  const { said, wrap } = useServerSentence();
   const [selected, setSelected] = useState<string | null>(null);
   const changes = useAsync<any[]>(() => userAdmin.changes(actor), [actor]);
   const detail = useAsync<any>(() => (selected ? userAdmin.change(selected, actor) : Promise.resolve(null)), [selected, actor]);
@@ -178,7 +195,7 @@ function ChangesTab({ onCredential }: { onCredential: (c: any) => void }) {
   const decideBlock = (ch: any) => !isAdmin ? notAdmin
     : ch.proposedBy === actor ? "You proposed this change: a different access administrator decides it."
       : ch.actorKey === actor ? "This change is about you: nobody decides a change to their own access." : null;
-  const approve = (ch: any) => act.run((i) => userAdmin.approve(ch.changeRef, String(i?.comment ?? "").trim(), actor), {
+  const approve = (ch: any) => act.run((i) => userAdmin.approve(ch.changeRef, String(i?.comment ?? "").trim(), actor), wrap({
     confirm: { title: `Approve change ${ch.changeRef}`, confirmLabel: "Approve",
       body: ch.kind === "JOINER" && ch.proposed?.login
         ? "The person's records are written and a one-time initial password is shown to you, once. Hand it over in person."
@@ -186,19 +203,19 @@ function ChangesTab({ onCredential }: { onCredential: (c: any) => void }) {
       fields: [{ name: "comment", label: "Comment", kind: "textarea" }] },
     success: `Change ${ch.changeRef} applied`, reload,
     onDone: (r: any) => { if (r?.credential) onCredential(r.credential); },
-  });
-  const reject = (ch: any) => act.run((i) => userAdmin.reject(ch.changeRef, String(i?.comment ?? "").trim(), actor), {
+  }));
+  const reject = (ch: any) => act.run((i) => userAdmin.reject(ch.changeRef, String(i?.comment ?? "").trim(), actor), wrap({
     confirm: { title: `Reject change ${ch.changeRef}`, confirmLabel: "Reject", body: "Nothing changes for the person.",
       fields: [{ name: "comment", label: "Comment", kind: "textarea", required: true,
         validate: (x) => (String(x ?? "").trim().length < 10 ? "At least 10 characters" : null) }] },
     success: `Change ${ch.changeRef} rejected`, reload,
-  });
-  const withdraw = (ch: any) => act.run((i) => userAdmin.withdraw(ch.changeRef, String(i?.reason ?? "").trim(), actor), {
+  }));
+  const withdraw = (ch: any) => act.run((i) => userAdmin.withdraw(ch.changeRef, String(i?.reason ?? "").trim(), actor), wrap({
     confirm: { title: `Withdraw change ${ch.changeRef}`, confirmLabel: "Withdraw", body: "Nothing changes for the person.",
       fields: [{ name: "reason", label: "Reason", kind: "textarea", required: true,
         validate: (x) => (String(x ?? "").trim().length < 10 ? "At least 10 characters" : null) }] },
     success: `Change ${ch.changeRef} withdrawn`, reload,
-  });
+  }));
   const after = c?.proposed ?? {};
   const before = c?.before ?? {};
   return (
@@ -220,7 +237,7 @@ function ChangesTab({ onCredential }: { onCredential: (c: any) => void }) {
       {selected && (
         <Card title={`Change ${selected}`} sub={c ? `${humanizeKey(c.kind)} of ${c.actorKey} — ${plainText(c.reason ?? "")}` : undefined}>
           {detail.error && <Notice kind="err" title="Couldn't read the change">{detail.error}</Notice>}
-          {act.refusal && <Notice kind="err" title="Refused">{act.refusal}</Notice>}
+          {(act.refusal || said) && <Notice kind="err" title="Refused"><span data-refused>{act.refusal ?? said}</span></Notice>}
           {c && (
             <>
               <KeyValue items={[
@@ -283,8 +300,8 @@ function CredentialDialog({ credential, onClose }: { credential: any; onClose: (
     try { await navigator.clipboard.writeText(String(credential.initialPassword ?? "")); setCopied(true); } catch { setCopied(false); }
   };
   return (
-    <Modal title="One-time initial password" onClose={onClose}
-      sub="Shown once, to you. Hand it to the person in person; it is never shown again.">
+    <Modal title="One-time initial password" onClose={onClose} dismissable={false}
+      sub="Shown once, to you. Hand it to the person in person. Once you close this it is not shown again: a lost one needs a new change.">
       <div data-one-time-credential>
         <KeyValue items={[
           ["User name", credential.username],

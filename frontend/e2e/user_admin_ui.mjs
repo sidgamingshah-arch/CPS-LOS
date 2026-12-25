@@ -4,12 +4,12 @@
  *   1. An access administrator opens User Administration: one page header, the tabs, the people table, no raw JSON.
  *   2. Proposes a joiner through the dialog (the reason is asked). The Changes row is PENDING, and the proposer's
  *      Approve gate states the segregation-of-duties reason before any click.
- *   3. The second administrator approves: the one-time credential dialog shows it once; after closing it and opening
- *      the change again, the credential is nowhere on the page.
- *   4. The joiner signs in with it (typing a user name that is no demo persona): the set-password dialog is mandatory,
- *      and the app opens after it.
+ *   3. The second administrator approves: the one-time credential dialog shows it once; Escape and the scrim do not
+ *      close it; after closing it and opening the change again, the credential is nowhere on the page.
+ *   4. The joiner signs in with it (typing a user name that is no demo persona): the set-password dialog is mandatory
+ *      (a weak password, and one containing the user name, are refused in it), and the app opens after it.
  *   5. A leaver of a person who is still an RM of record: the readiness panel names the section and its source, and
- *      Approve shows the server's LEAVER_BLOCKED sentence.
+ *      Approve shows the server's LEAVER_BLOCKED sentence in the Refused notice.
  *   6. COMPLIANCE sees People and no usable proposal gate.
  * Every person it creates (ua-ui<run>.*) ends as a leaver.
  * Usage: node e2e/user_admin_ui.mjs [screenshot dir]   (Vite on :5173, gateway on :8080)
@@ -67,7 +67,10 @@ try {
   ok("1 one page header on the screen", await admin.locator(".content .page-header").count() === 1);
   ok("1 the People and Changes tabs", (await admin.getByRole("tab").allInnerTexts()).join("|").includes("People")
     && (await admin.getByRole("tab").allInnerTexts()).join("|").includes("Changes"));
-  ok("1 the people table lists config.admin", (await admin.locator(".content").innerText()).includes("config.checker"));
+  // Round 2 (docs-17): the rows themselves, the reader's own included — not a name anywhere on the page.
+  const cellOf = (k) => admin.locator(`tr:has(td:text-is("${k}"))`);
+  ok("1 the people table's rows include config.admin (the reader) and config.checker",
+    (await cellOf("config.admin").count()) >= 1 && (await cellOf("config.checker").count()) >= 1);
   ok("1 no raw JSON on the screen", await noRawJson(admin));
   await shot(admin, "01-people");
 
@@ -109,6 +112,14 @@ try {
   initialPassword = (await chk.locator("[data-initial-password]").innerText()).trim();
   ok("3 the one-time credential dialog shows the initial password", initialPassword.length >= 16, initialPassword.length);
   await shot(chk, "03-credential");
+  // Round 2 (docs-7): the dialog is not dismissable — Escape and the scrim do nothing; only the button closes it.
+  await chk.keyboard.press("Escape");
+  await chk.waitForTimeout(400);
+  const scrim = chk.locator(".qc-scrim").first();
+  if (await scrim.count()) await scrim.click({ position: { x: 5, y: 5 }, force: true });
+  await chk.waitForTimeout(400);
+  ok("3 Escape and a click on the scrim leave the credential dialog open",
+    (await chk.locator("[data-one-time-credential]").count()) === 1 && (await chk.locator(".qc-close").count()) === 0);
   await chk.getByRole("button", { name: "I have handed it over" }).click();
   await chk.waitForSelector("[data-one-time-credential]", { state: "detached", timeout: 10000 });
   await chk.locator("tr", { hasText: J }).first().click();
@@ -132,6 +143,16 @@ try {
   await shot(jp, "04a-weak");
   ok("4 a weak password is refused in the dialog", (await jp.locator("[data-set-password] [role=alert]").count()) > 0,
     (await jp.locator("body").innerText()).slice(0, 600));
+  // Round 2 (docs-8): a strong password containing the user name is refused by the SERVER; the dialog stays.
+  const withKey = `Xy-${J}-2026!`;
+  await pw.nth(1).fill(withKey);
+  await pw.nth(2).fill(withKey);
+  await jp.locator('[data-set-password] button:has-text("Set password")').click();
+  await jp.waitForTimeout(1500);
+  const alert4b = (await jp.locator("[data-set-password] [role=alert]").allInnerTexts()).join(" ");
+  ok("4b a password containing the user name is refused in the dialog, which stays open over no app",
+    alert4b.includes("must not contain your username") && (await jp.locator("[data-set-password]").count()) === 1
+      && (await jp.locator(".topbar").count()) === 0, alert4b);
   await pw.nth(1).fill(NEW);
   await pw.nth(2).fill(NEW);
   await jp.locator('[data-set-password] button:has-text("Set password")').click();
@@ -160,7 +181,10 @@ try {
   await chk.locator(`${DLG} button:has-text("Approve")`).last().click();
   await chk.waitForTimeout(2500);
   const body5 = await chk.locator("body").innerText();
-  ok("5 Approve shows the server's LEAVER_BLOCKED sentence", body5.includes("LEAVER_BLOCKED"), body5.slice(0, 300));
+  // Round 2 (docs-6): the server's own sentence in the Refused notice, never the generic "Already decided" copy.
+  const refused5 = (await chk.locator("[data-refused]").allInnerTexts()).join(" ").trim();
+  ok("5 Approve shows the server's LEAVER_BLOCKED sentence in the Refused notice, no 'Already decided'",
+    refused5.startsWith("LEAVER_BLOCKED") && !body5.includes("Already decided"), refused5.slice(0, 300) || body5.slice(0, 300));
   await shot(chk, "05-leaver-blocked");
   // clear the blocker with its own act and let the leaver through
   const res = await api("POST", "/counterparty/api/initiation/ownership/reassign-book",
