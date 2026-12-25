@@ -749,6 +749,34 @@ def _banned(t, file, n, action):
                                 "the chart's metadata, another file or a template string")
 
 
+def _gateway_size_limits(gy):
+    """The byte limits under helix.gateway.limits.size: max-bytes and every entry under routes (a literal
+    integer or a ${VAR:<digits>} placeholder's default; the routes map binds to Map<String, Long>, so a literal
+    is legal). Returns (sizes, unreadable keys)."""
+    want, stack, sizes, unread = ("helix", "gateway", "limits", "size"), [], [], []
+    for ln in gy.split("\n"):
+        body = ln.split(" #", 1)[0].rstrip() if not ln.lstrip().startswith("#") else ""
+        if not body.strip():
+            continue
+        m = re.match(r"^( *)([A-Za-z0-9_.-]+):(?:\s+(.*))?$", body)
+        if not m:
+            continue
+        ind, key, val = len(m.group(1)), m.group(2), (m.group(3) or "").strip()
+        while stack and stack[-1][0] >= ind:
+            stack.pop()
+        path = tuple(k for _, k in stack)
+        if path == want and key == "max-bytes" or path == want + ("routes",):
+            name = key if path == want else "routes." + key
+            v = re.fullmatch(r"\$\{[A-Z0-9_]+:(\d+)\}|(\d+)", val.strip("'\""))
+            if v:
+                sizes.append(int(v.group(1) or v.group(2)))
+            else:
+                unread.append(name)
+        if not val:
+            stack.append((ind, key))
+    return sizes, unread
+
+
 def read_template(t, rel, raw):
     file = f"{CHART}/templates/{rel}"
     spec = TEMPLATES[rel]
@@ -1256,7 +1284,11 @@ def check(t):
         if duty not in row:
             t.f("KE3", DOC, 0, f"the KE3 row must state the controller's duty on {duty}")
     # the body size: nothing in front of the gateway may refuse a body the gateway accepts on any route
-    sizes = [int(x) for x in re.findall(r"\$\{HELIX_GATEWAY_LIMITS_SIZE_[A-Z_]*:(\d+)\}", gy)]
+    sizes, unread = _gateway_size_limits(gy)
+    for u in unread:
+        t.f("KE3", "gateway-service/src/main/resources/application.yml", 0,
+            f"helix.gateway.limits.size.{u} is not a whole number of bytes or a placeholder with one as its "
+            f"default: the controller's body limit cannot be pinned to it")
     largest = -(-max(sizes or [0]) // (1024 * 1024))
     m = re.search(r"bodies up to [^*]*\*\*(\d+) MiB\*\*", row)
     if not sizes or not m or int(m.group(1)) != largest:
@@ -1890,6 +1922,11 @@ EXTRA_PLANTS = [
      _rename_entry("copilot-service", "helix-deployment-copilot")),
     ("KE3", "the X-Forwarded-For duty dropped", _sub(DOC, _XFF_CLAUSE, "")),
     ("KE3", "the body-size duty at the default limit", _sub(DOC, "**72 MiB**", "**50 MiB**")),
+    ("KE3", "a literal route body limit above the row's figure", _sub(
+        "gateway-service/src/main/resources/application.yml",
+        "          autoscoring-module: ${HELIX_GATEWAY_LIMITS_SIZE_AUTOSCORING_BYTES:75497472}\n",
+        "          autoscoring-module: ${HELIX_GATEWAY_LIMITS_SIZE_AUTOSCORING_BYTES:75497472}\n"
+        "          finextract-module: 104857600\n")),
     ("KE3", "the TLS 1.2 duty dropped", _sub(DOC, " (TLS 1.2 or higher only, no redirect)", " (no redirect)")),
     ("KD4", "an active / passive AWS catalogue", _json(AWS_CAT_FILE, lambda d: d["services"]["aicam"].update(
         {"desiredCount": 2}))),
