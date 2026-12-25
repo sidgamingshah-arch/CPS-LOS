@@ -36,7 +36,10 @@ Sections:
  12. the deadline: OVERDUE with ONE notice, DEADLINE_NOT_GOVERNED (no work item), RULE_AMBIGUOUS (never the shorter),
      REGISTERED_LATE, a registry-rejected charge still OVERDUE; the required-filings read
  13. notices: one CHARGE_FILING_FAILED per failure state, no applicant leg; the seeded templates and routes
- 14. the safety contract: every figure of record byte-identical; the trail SYSTEM for the sweep, HUMAN for people
+ 14. the safety contract: every figure of record byte-identical (the CAD case views with their checklist items too);
+     the trail SYSTEM for the sweep, HUMAN for people
+ 15. the scheduled sweep (round 2): decision restarted with a 3 s interval; the overdue-only clause of hasWork wakes a
+     tick, which records the notice; a queued filing is delivered with no run-now
 
 Every abort is a FAIL; never a vacuous pass.
 """
@@ -45,6 +48,7 @@ import datetime
 import hashlib
 import json
 import os
+import re
 import sqlite3
 import sys
 import threading
@@ -64,6 +68,7 @@ PREPARER = "cad.maker"          # CAD_OPS
 PREPARER2 = "credit.ops"        # CREDIT_OPS
 APPROVER = "legal.counsel"      # LEGAL
 DUAL = "cf.dual.holder"         # CAD_OPS + LEGAL, granted by the suite: the four-eyes rule itself
+BOT = "ops.bot"                 # DECLARED principalKind SERVICE with CAD_OPS + LEGAL: refused by KIND, never by role
 SIR = "SECURITY_INTEREST_REGISTRY"
 CR = "COMPANIES_REGISTRY"
 JUR = "IN-RBI"
@@ -169,6 +174,11 @@ def run(stack, stub, outside):
         st, r = H.call(wf, "GET", f"/api/tasks/subject?type=ChargeFiling&ref={H.q(fref)}", actor="cad.maker")
         return [t for t in (r or []) if isinstance(t, dict) and t.get("taskType") == "CHARGE_FILING_DUE"] \
             if st == 200 else None
+
+    def ep_row(code):
+        rows = sql(cdb, "select id, payload, jurisdiction from master_records where master_type = 'FILING_ENDPOINT' "
+                        "and record_key = ? and status = 'ACTIVE' order by id", (code,), fetch=True)
+        return rows[0] if rows else None
 
     def plant_filing(fref, **cols):
         for k, v in cols.items():
@@ -301,8 +311,12 @@ def run(stack, stub, outside):
     rec = must(*H.call(cfg, "POST", "/api/masters/ACTOR_ROLE", {"recordKey": DUAL, "jurisdiction": None,
                "payload": {"displayName": DUAL, "roles": ["CAD_OPS", "LEGAL"]}}, actor="config.admin"), "ACTOR_ROLE dual")
     must(*H.approve_master(stack, rec["id"], actor="config.checker"), "approve ACTOR_ROLE dual")
+    rec = must(*H.call(cfg, "POST", "/api/masters/ACTOR_ROLE", {"recordKey": BOT, "jurisdiction": None,
+               "payload": {"displayName": BOT, "roles": ["CAD_OPS", "LEGAL"], "principalKind": "SERVICE"}},
+               actor="config.admin"), "ACTOR_ROLE declared service")
+    must(*H.approve_master(stack, rec["id"], actor="config.checker"), "approve ACTOR_ROLE declared service")
     C.instr = {}
-    A, cpA, colsA = deal("A", extra_collaterals=32)
+    A, cpA, colsA = deal("A", extra_collaterals=44)
     B, cpB, colsB = deal("B", decided=False, cad=False)
     Cd, cpC, colsC = deal("C", cad=False)
     prim = next(c for c in colsA if str(c.get("description") or "").startswith("Primary collateral"))
@@ -321,6 +335,33 @@ def run(stack, stub, outside):
     check("0a three deals: A and C decided (A with a CAD case), B undecided; instruments in decision's DMS",
           all(C.instr.values()) and len(C.free) >= 20, f"{C.instr} free={len(C.free)}")
 
+    def cad_views(ref_):
+        # the case WITH its checklist items: GET /api/cad/cases lists the case rows only
+        out = {}
+        for c in (H.call(dec, "GET", f"/api/cad/cases?applicationRef={H.q(ref_)}")[1] or []):
+            if isinstance(c, dict) and c.get("applicationRef") == ref_ and c.get("id") is not None:
+                out[f"cadview:{ref_}:{c['id']}"] = H.canon(H.call(dec, "GET", f"/api/cad/cases/{c['id']}")[1])
+        return out
+
+    def expected_payload(fref, f_, oc_, created_, filer=None, amount="25000000.00", instrument=None):
+        cp_ = must(*H.call(cpty, "GET", f"/api/counterparties/{cpA['id']}"), "cp read")
+        app_ = must(*H.call(orig, "GET", f"/api/applications/{A}"), "app read")
+        asset_ = {"collateralId": oc_["id"]}
+        for k in ("collateralType", "description", "location", "registryAssetId", "chargeRanking"):
+            if oc_.get(k) is not None:
+                asset_[k] = oc_[k]
+        out = {"contract": "helix.charge-filing/1", "filingKey": fref, "registryKind": SIR, "filingKind": "CREATION",
+               "jurisdiction": app_["jurisdiction"]}
+        if filer is not None:
+            out["filerReference"] = filer
+        out.update({"chargor": {"counterpartyRef": cpA["reference"], "legalName": cp_["legalName"],
+                                "legalForm": cp_["legalForm"], "registrationIdentifier": cp_["registrationNo"]},
+                    "asset": asset_,
+                    "charge": {"createdOn": created_.isoformat(), "securedAmount": amount, "currency": "INR",
+                               "instrument": {"documentId": instrument or C.instr[A], "sha256": f_["instrumentSha256"]}},
+                    "applicationRef": A})
+        return out
+
     def snapshot():
         out = {}
         for ref_ in (A, B, Cd):
@@ -329,6 +370,7 @@ def run(stack, stub, outside):
             out[f"col:{ref_}"] = H.canon(H.call(orig, "GET", f"/api/applications/{ref_}/collaterals")[1])
             out[f"dec:{ref_}"] = H.canon(H.call(dec, "GET", f"/api/decisions/{ref_}/history")[1])
             out[f"cad:{ref_}"] = H.canon([c for c in (H.call(dec, "GET", "/api/cad/cases")[1] or []) if isinstance(c, dict) and c.get("applicationRef") == ref_])
+            out.update(cad_views(ref_))
             out[f"fig:{ref_}"] = H.canon(H.figures_of_record(stack, ref_))
             out[f"exp:{ref_}"] = H.canon(H.call(por, "GET", f"/api/portfolio/exposures/{ref_}")[1])
             out[f"ecl:{ref_}"] = H.canon(H.call(por, "GET", f"/api/portfolio/exposures/{ref_}/ecl/latest")[1])
@@ -358,6 +400,16 @@ def run(stack, stub, outside):
             bad1.append(f"{label}: {st}")
     check("1a every FILING_ENDPOINT rule is 400 at submit (ASYNC, MODIFICATION, a credential-shaped key, no "
           "jurisdiction, host mismatch, timeout, attempts, kind, scheme)", not bad1, "; ".join(bad1))
+    addr = []
+    for url, host, needle in (("http://registry.example.com/x", "registry.example.com", "must use https"),
+                              ("https://u:p@registry.bank.example/x", "registry.bank.example", "user name or password"),
+                              ("https://registry.bank.example/x?q=1", "registry.bank.example", "query string"),
+                              ("https://registry.bank.example/x#f", "registry.bank.example", "fragment")):
+        st, r = submit("FILING_ENDPOINT", "BAD_EP", dict(good_ep, endpoint=url, host=host))
+        if st != 400 or needle not in msg(r):
+            addr.append(f"{url}: {st} {msg(r)[:120]}")
+    check("1a' the address rules, each the only problem: plain http to a non-loopback host, a user name / password, a "
+          "query string and a fragment are 400 naming the rule", not addr, "; ".join(addr))
     st, r = submit("FILING_ENDPOINT", "BAD_EP", bad_eps["ASYNC"])
     check("1a ...ASYNC names FILING_ACK_MODE_NOT_BUILT, MODIFICATION names FILING_KIND_NOT_BUILT",
           "FILING_ACK_MODE_NOT_BUILT" in msg(r)
@@ -422,6 +474,8 @@ def run(stack, stub, outside):
     refused("no X-Actor", d_call("POST", "/api/charge-filings", good, actor=None), 400)
     refused("blank X-Actor", d_call("POST", "/api/charge-filings", good, actor="  "), 400)
     refused("a SERVICE principal", d_call("POST", "/api/charge-filings", good, actor="system.batch"), 403)
+    refused("a principal DECLARED SERVICE under an ordinary name, holding CAD_OPS", d_call(
+        "POST", "/api/charge-filings", good, actor=BOT), 403, "SERVICE principal")
     refused("no role (an RM)", d_call("POST", "/api/charge-filings", good, actor="rm.user"), 403)
     for label, over in (("unknown registry kind", {"registryKind": "LAND_REGISTRY"}),
                         ("future creation date", {"chargeCreatedOn": (TODAY + datetime.timedelta(days=2)).isoformat()}),
@@ -548,11 +602,14 @@ def run(stack, stub, outside):
         st, r = approve(C.f1, actor=actor)
         if st != code:
             errs.append(f"{label}: {st} {msg(r)[:120]}")
+    st, r = approve(C.f1, actor=BOT)
+    if st != 403 or "SERVICE principal" not in msg(r):
+        errs.append(f"a principal DECLARED SERVICE holding LEGAL: {st} {msg(r)[:120]}")
     dual_col = C.free.pop(0)
     fd = must(*prepare(A, dual_col["id"], actor=DUAL), "prepare by the dual holder")
     st, r = approve(fd["reference"], actor=DUAL)
     st2, r2 = d_call("POST", f"/api/charge-filings/{fd['reference']}/reject", {"reason": "x"}, actor=DUAL)
-    check("4a approve: X-Actor 400, SERVICE 403, no role 403; a preparer who also holds an approving role is 403 on "
+    check("4a approve: X-Actor 400, SERVICE 403 (by name and DECLARED), no role 403; a preparer who also holds an approving role is 403 on "
           "approve and on reject, naming the four eyes",
           not errs and st == 403 and "another person approves it" in msg(r) and st2 == 403
           and filing(fd["reference"])["status"] == "PREPARED", "; ".join(errs) + f" {st} {msg(r)[:160]} {st2}")
@@ -586,6 +643,7 @@ def run(stack, stub, outside):
                  {"registryAssetId": "CF-C2-" + H.uuid.uuid4().hex[:8].upper()}, actor="analyst.user"), "rebind C")
     BEFORE[f"col:{Cd}"] = H.canon(H.call(orig, "GET", f"/api/applications/{Cd}/collaterals")[1])
     BEFORE[f"cad:{Cd}"] = H.canon([c for c in (H.call(dec, "GET", "/api/cad/cases")[1] or []) if isinstance(c, dict) and c.get("applicationRef") == Cd])
+    BEFORE.update(cad_views(Cd))
     st, r = approve(fc["reference"])
     check("4c deal C: the registry asset id rebound after prepare -> approve 409 CHARGE_FILING_INPUTS_MOVED, nothing "
           "queued", st == 409 and "CHARGE_FILING_INPUTS_MOVED" in msg(r)
@@ -599,13 +657,21 @@ def run(stack, stub, outside):
             ("reject without reason", "reject", {}, APPROVER, 400),
             ("reject by a SERVICE principal", "reject", {"reason": "x"}, "system.batch", 403),
             ("reject by the preparer", "reject", {"reason": "x"}, wp, 403),
+            ("reject by another preparer with no approving role", "reject", {"reason": "x"}, other, 403),
+            ("reject by an RM", "reject", {"reason": "x"}, "rm.user", 403),
+            ("reject by a principal DECLARED SERVICE holding LEGAL", "reject", {"reason": "x"}, BOT, 403),
             ("withdraw by another person", "withdraw", {"reason": "x"}, other, 403),
             ("withdraw without X-Actor", "withdraw", {"reason": "x"}, None, 400)):
         st, r = d_call("POST", f"/api/charge-filings/{C.race['reference']}/{path}", body, actor=actor)
-        if st != code:
+        needle = {"reject by another preparer with no approving role": "charge-filing-approve",
+                  "reject by an RM": "charge-filing-approve",
+                  "reject by a principal DECLARED SERVICE holding LEGAL": "SERVICE principal"}.get(label)
+        if st != code or (needle and needle not in msg(r)):
             rerrs.append(f"{label}: {st} {msg(r)[:120]}")
-    check("4d reject / withdraw gates: reason 400, SERVICE 403, the preparer cannot reject, only the preparer "
-          "withdraws, X-Actor 400", not rerrs, "; ".join(rerrs))
+    check("4d reject / withdraw gates: reason 400, SERVICE 403 (by name and DECLARED), the preparer cannot reject, "
+          "reject needs charge-filing-approve (another preparer, an RM 403 naming it), only the preparer withdraws, "
+          "X-Actor 400; the filing still PREPARED", not rerrs and filing(C.race["reference"])["status"] == "PREPARED",
+          "; ".join(rerrs))
     race_ref = C.race["reference"]
     st, r = d_call("POST", f"/api/charge-filings/{race_ref}/reject",
                    {"reason": "the instrument is not served; re-file with the stamped deed"}, actor=APPROVER)
@@ -707,6 +773,18 @@ def run(stack, stub, outside):
           f["status"] == "REGISTERED" and f["endpointCode"] == "CR_OUT" and len(outside.received(key=C.cr1)) == 1,
           f"{f['status']} {f['lastReason']}")
 
+    cr_prev = ep_payload(outside.base + "/filings", outside.url_host, CR)
+    approved("FILING_ENDPOINT", "CR_OUT", ep_payload(f"http://localhost:{stub.port}/filings", "localhost", CR))
+    lh = queued(A, C.free.pop(0)["id"], kind=CR, label="CR filing to localhost")["reference"]
+    run_now()
+    f = filing(lh)
+    check("6f the boot list HELIX_FILING_EGRESS_ALLOWED_HOSTS=127.0.0.1 is the one read: an endpoint on localhost "
+          "(loopback, in the default list, on no FILING record) is HELD FILING_EGRESS_REFUSED naming localhost, no "
+          "byte at either stub", f["status"] == "HELD" and "FILING_EGRESS_REFUSED" in (f["lastReason"] or "")
+          and "localhost" in (f["lastReason"] or "") and not stub.received(key=lh) and not outside.received(key=lh),
+          f"{f['status']} {f['lastReason']}")
+    approved("FILING_ENDPOINT", "CR_OUT", cr_prev)
+
     # ------------------------------------------------------------------ 7. delivered (the security-interest registry)
     print("\n== 7. an approved, enabled endpoint on the channel: delivered ==")
     approved("FILING_ENDPOINT", "SIR_MAIN", ep_payload(stub.base + "/registry/filings", "127.0.0.1", SIR))
@@ -754,6 +832,23 @@ def run(stack, stub, outside):
     for mode in ("REJECTED", "RECEIVED", "ECHO", "NOREF", "FAIL500:2", "FAIL500:9", "E400", "E302", "SLOW:4000",
                  "EICAR", "OVERSIZED", "GARBLED", "BADSTATUS"):
         modes[mode] = fresh(mode, mode)
+    # 3c': a filing prepared once SIR_MAIN resolves, on a collateral that states a location: every quoted field
+    rj_ref, rj_col = modes["REJECTED"]
+    rj = filing(rj_ref)
+    st, raw_rj = H.call(dec, "GET", f"/api/documents/{rj['payloadDocumentId']}", actor=PREPARER, raw=True)
+    pl_rj = json.loads((raw_rj.encode("utf-8") if isinstance(raw_rj, str) else raw_rj) or b"{}")
+    oc_rj = next(c for c in must(*H.call(orig, "GET", f"/api/applications/{A}/collaterals"), "cols")
+                 if c["id"] == rj_col["id"])
+    sir_main = json.loads(ep_row("SIR_MAIN")[1])
+    exp_rj = expected_payload(rj_ref, rj, oc_rj, TODAY - datetime.timedelta(days=3), filer=sir_main["filerReference"])
+    check("3c' a filing prepared once SIR_MAIN resolves, on a collateral with a location: every field equals the "
+          "owners' reads and the SIR_MAIN record, field by field and in key order (filerReference after jurisdiction)",
+          pl_rj == exp_rj and list(pl_rj.keys()) == list(exp_rj.keys()),
+          H.canon(pl_rj)[:600] + " vs " + H.canon(exp_rj)[:600])
+    check("3c' ...the location and the filer reference are quoted, non-null: 'Plot n, Industrial Estate' and "
+          "FILER-E2E-01", re.fullmatch(r"Plot \d+, Industrial Estate", str(pl_rj.get("asset", {}).get("location")))
+          is not None and pl_rj.get("filerReference") == "FILER-E2E-01" and sir_main["filerReference"] == "FILER-E2E-01",
+          H.canon(pl_rj.get("asset")) + " " + str(pl_rj.get("filerReference")))
     run_now()
     S = {m: filing(r_) for m, (r_, _) in modes.items()}
     rej = S["REJECTED"]
@@ -782,9 +877,14 @@ def run(stack, stub, outside):
           and S["E302"]["status"] == "REFUSED" and "FILING_REDIRECT_NOT_FOLLOWED" in S["E302"]["lastReason"],
           f"{S['E400']['lastReason']} | {S['E302']['lastReason']}")
     eq = S["EICAR"]
-    check("8e EICAR: ANSWER_QUARANTINED, nothing parsed, the evidence kept",
-          eq["status"] == "ANSWER_QUARANTINED" and (eq.get("attemptHistory") or [{}])[-1].get("evidenceDocId")
-          and eq["registryReference"] is None, H.canon(eq)[:300])
+    eq_last = (eq.get("attemptHistory") or [{}])[-1]
+    check("8e EICAR inside a well-formed REGISTERED ack: ANSWER_QUARANTINED, nothing parsed (no registry reference, no "
+          "registration date, no CHARGE_FILING_REGISTERED), the evidence kept, the attempt ANSWER_QUARANTINED, its "
+          "work item still live",
+          eq["status"] == "ANSWER_QUARANTINED" and eq_last.get("evidenceDocId") and eq["registryReference"] is None
+          and eq.get("registeredOn") is None and eq_last.get("outcome") == "ANSWER_QUARANTINED"
+          and "CHARGE_FILING_REGISTERED" not in audit_types(modes["EICAR"][0])
+          and task_live((tasks_of(modes["EICAR"][0]) or [None])[0]), H.canon(eq)[:300])
 
     def backoff_of(x):
         a_ = (x.get("attemptHistory") or [{}])[-1]
@@ -844,6 +944,7 @@ def run(stack, stub, outside):
     errs = []
     for label, actor, reason, code in (("no X-Actor", None, "x", 400), ("no reason", "cad.maker", None, 400),
                                        ("a SERVICE principal", "system.batch", "x", 403),
+                                       ("a principal DECLARED SERVICE holding CAD_OPS", BOT, "x", 403),
                                        ("no role (an RM)", "rm.user", "x", 403),
                                        ("no OPERATE role (legal)", APPROVER, "x", 403)):
         st, r = rq(C.failed, actor=actor, reason=reason)
@@ -853,7 +954,7 @@ def run(stack, stub, outside):
     if st_rj != 409:
         errs.append(f"a REJECTED_BY_REGISTRY filing: {st_rj} {msg(r_rj)[:120]}")
     st, r = rq(C.f1)
-    check("9a requeue gates: X-Actor 400, reason 400, SERVICE / no role / no operate role 403; a REJECTED_BY_REGISTRY and a REGISTERED filing 409 "
+    check("9a requeue gates: X-Actor 400, reason 400, SERVICE (by name and DECLARED) / no role / no operate role 403; a REJECTED_BY_REGISTRY and a REGISTERED filing 409 "
           "CHARGE_FILING_NOT_REQUEUEABLE", not errs and st == 409 and "CHARGE_FILING_NOT_REQUEUEABLE" in msg(r),
           "; ".join(errs) + f" {st} {msg(r)[:160]}")
     old_posts = outside.received(key=C.failed) + [x for x in C.first_stub_posts if x["headers"].get(
@@ -883,11 +984,6 @@ def run(stack, stub, outside):
 
     # ------------------------------------------------------------------ 10. the record re-read on every claim
     print("\n== 10. the record re-read on every claim ==")
-
-    def ep_row(code):
-        rows = sql(cdb, "select id, payload, jurisdiction from master_records where master_type = 'FILING_ENDPOINT' "
-                        "and record_key = ? and status = 'ACTIVE'", (code,), fetch=True)
-        return rows[0] if rows else None
 
     pinned = fresh("FAIL500:1", "pinned")[0]
     pinned2 = fresh("FAIL500:1", "pinned-2")[0]
@@ -937,19 +1033,55 @@ def run(stack, stub, outside):
     run_now()
     check("10h the record restored: the held filing is REGISTERED", filing(pinned2)["status"] == "REGISTERED",
           filing(pinned2)["lastReason"])
+    mcols = [r_[1] for r_ in sql(cdb, "pragma table_info(master_records)", fetch=True) if r_[1] != "id"]
+    dup_pl = json.dumps(dict(json.loads(ep_row("SIR_MAIN")[1]), endpoint=stub.base + "/registry/duplicate"))
+    sel = ", ".join("?" if c_ == "payload" else ("version + 1" if c_ == "version" else ("NULL" if c_ == "jurisdiction"
+                                                                                        else f'"{c_}"')) for c_ in mcols)
+    sql(cdb, f"insert into master_records ({', '.join(chr(34) + c_ + chr(34) for c_ in mcols)}) select {sel} from "
+             "master_records where id = ?", (dup_pl, ep_row("SIR_MAIN")[0]))
+    dup_ids = [r_[0] for r_ in sql(cdb, "select id from master_records where master_type = 'FILING_ENDPOINT' and "
+                                        "record_key = 'SIR_MAIN' and status = 'ACTIVE' order by id", fetch=True)]
+    twin = fresh("REGISTERED", "two ACTIVE lines")[0]
+    run_now()
+    x = filing(twin)
+    check("10g' two ACTIVE SIR_MAIN lines (a second default line planted in the store): HELD RECORD_AMBIGUOUS naming "
+          "both, nothing sent", len(dup_ids) == 2 and x["status"] == "HELD" and "RECORD_AMBIGUOUS" in (x["lastReason"] or "")
+          and "2 ACTIVE FILING_ENDPOINT records share the code 'SIR_MAIN'" in (x["lastReason"] or "")
+          and not stub.received(key=twin), f"{dup_ids} {x['status']} {x['lastReason']}")
+    sql(cdb, "delete from master_records where id = ?", (dup_ids[-1],))
+    run_now()
+    check("10g' ...the planted line removed: REGISTERED via SIR_MAIN", filing(twin)["status"] == "REGISTERED",
+          filing(twin)["lastReason"])
     down = fresh("REGISTERED", "config down")[0]
+    od_outage = must(*prepare(A, C.free.pop(0)["id"], created=TODAY - datetime.timedelta(days=30)),
+                     "prepare an overdue filing before the outage")["reference"]
+
+    def due_task_count():
+        wdb = os.path.join(stack.data_dir, "workflow.db")
+        return sql(wdb, "select count(*) from work_items where task_type = 'CHARGE_FILING_DUE'", fetch=True)[0][0]
+
+    rows_10j = sql(ddb, "select count(*) from charge_filings", fetch=True)[0][0]
+    prep_10j = len(by_type("CHARGE_FILING_PREPARED"))
+    tasks_10j = due_task_count()
     unavailable_before = len(by_type("CHARGE_FILING_REGISTRY_UNAVAILABLE"))
     stop_svc("config")
     st_run, _ = run_now()
     x = filing(down)
     st_cov, _ = coverage(A)
     st_prep, r_prep = prepare(A, C.free[0]["id"])
+    overdue_in_outage = notices("CHARGE_FILING_OVERDUE", od_outage)
     start_svc("config")
     check("10i config down mid-pass: nothing sent, the filing unchanged (QUEUED), CHARGE_FILING_REGISTRY_UNAVAILABLE",
           x["status"] == "QUEUED" and not stub.received(key=down)
           and len(by_type("CHARGE_FILING_REGISTRY_UNAVAILABLE")) == unavailable_before + 1, f"{st_run} {x['status']}")
+    check("10i ...the deadline pass still ran in the outage: the overdue filing's CHARGE_FILING_OVERDUE notice recorded",
+          len(overdue_in_outage) == 1, str(len(overdue_in_outage)))
     check("10j ...coverage 502 and prepare 502 (CHARGE_FILING_RULES_UNAVAILABLE), never a guess", st_cov == 502
           and st_prep == 502 and "CHARGE_FILING_RULES_UNAVAILABLE" in msg(r_prep), f"{st_cov} {st_prep} {msg(r_prep)[:160]}")
+    check("10j ...and the 502 prepare wrote nothing: no row, no CHARGE_FILING_PREPARED, no CHARGE_FILING_DUE item",
+          sql(ddb, "select count(*) from charge_filings", fetch=True)[0][0] == rows_10j
+          and len(by_type("CHARGE_FILING_PREPARED")) == prep_10j and due_task_count() == tasks_10j,
+          f"{rows_10j} {prep_10j} {tasks_10j}")
     run_now()
     check("10k config back: delivered", filing(down)["status"] == "REGISTERED", filing(down)["lastReason"])
 
@@ -980,6 +1112,46 @@ def run(stack, stub, outside):
     check("11c the lease past: attempt 1 OUTCOME_UNKNOWN, posted again with the same key and bytes, REGISTERED",
           [o for _, o in outcomes(x)] == ["OUTCOME_UNKNOWN", "REGISTERED"] and x["status"] == "REGISTERED"
           and len(posts) == 2 and len({p["sha256"] for p in posts}) == 1, str(outcomes(x)))
+
+    def during_post(fref, plant):
+        th_ = threading.Thread(target=run_now, daemon=True)
+        th_.start()
+        t0_ = time.time()
+        while not stub.received(key=fref) and time.time() - t0_ < 60:
+            time.sleep(0.1)
+        plant()
+        th_.join(timeout=180)
+
+    lt = fresh("SLOW:8000", "late answer")[0]
+    during_post(lt, lambda: sql(ddb, "update charge_filing_attempts set outcome = 'OUTCOME_UNKNOWN' where outcome = "
+                                     "'IN_FLIGHT' and filing_id = (select id from charge_filings where reference = ?)",
+                                (lt,)))
+    x = filing(lt)
+    la = (x.get("attemptHistory") or [{}])[-1]
+    late_ev = [e for e in H.audit(stack, "decision", "ChargeFiling", lt) if e.get("eventType") == "CHARGE_FILING_LATE_ANSWER"]
+    check("11d a REGISTERED answer arriving after its attempt was recorded OUTCOME_UNKNOWN: the outcome stands, the "
+          "answer is on the row as LATE_ANSWER REGISTERED, under lateAnswers (decisive), never applied (not REGISTERED, "
+          "no registry reference), ONE CHARGE_FILING_LATE_ANSWER",
+          la.get("outcome") == "OUTCOME_UNKNOWN" and str(la.get("reason") or "").startswith("LATE_ANSWER REGISTERED")
+          and [(l_["answer"], l_["decisive"]) for l_ in x.get("lateAnswers") or []] == [("REGISTERED", True)]
+          and x["status"] != "REGISTERED" and x["registryReference"] is None and len(late_ev) == 1,
+          f"{x['status']} {H.canon(la)[:300]} {x.get('lateAnswers')} {len(late_ev)}")
+    dc = fresh("SLOW:8000", "decided meanwhile")[0]
+    during_post(dc, lambda: sql(ddb, "update charge_filings set status = 'REJECTED_BY_REGISTRY', live_key = NULL "
+                                     "where reference = ?", (dc,)))
+    x = filing(dc)
+    da = (x.get("attemptHistory") or [{}])[-1]
+    att_ev = [e for e in H.audit(stack, "decision", "ChargeFiling", dc) if e.get("eventType") == "CHARGE_FILING_ATTEMPTED"]
+    check("11d' an answer to a filing decided meanwhile (REJECTED_BY_REGISTRY, live key released): the status stands, "
+          "no registry reference, the row says it had already been decided, not a late answer, the attempt event "
+          "statusUnchanged",
+          x["status"] == "REJECTED_BY_REGISTRY" and x["registryReference"] is None
+          and "had already been decided" in str(da.get("reason") or "") and not x.get("lateAnswers")
+          and att_ev and '"statusUnchanged": true' in json.dumps(att_ev[-1]).replace("True", "true"),
+          f"{x['status']} {H.canon(da)[:300]} {H.canon(att_ev[-1:])[:300]}")
+    stub.set_mode(by_key={lt: "REGISTERED", dc: "REGISTERED"})
+    for r_ in (lt, dc):
+        plant_filing(r_, next_attempt_at="32503680000000")
     approved("FILING_ENDPOINT", "SIR_MAIN", dict(slow_pl, timeoutMs=2000))
 
     # ------------------------------------------------------------------ 12. the deadline
@@ -995,6 +1167,33 @@ def run(stack, stub, outside):
     crd = filing(C.cr1)["deadline"]
     check("12b no rule for the companies registry: DEADLINE_NOT_GOVERNED, no due date, no work item",
           crd["basis"] == "DEADLINE_NOT_GOVERNED" and crd["dueDate"] is None and tasks_of(C.cr1) == [], H.canon(crd))
+    rcols = [r_[1] for r_ in sql(cdb, "pragma table_info(master_records)", fetch=True) if r_[1] != "id"]
+    rsel = ", ".join("?" if c_ in ("payload", "record_key") else ("'IN-RBI'" if c_ == "jurisdiction" else f'"{c_}"')
+                     for c_ in rcols)
+    sir_rule_id = sql(cdb, "select id from master_records where master_type = 'CHARGE_FILING_RULE' and record_key = "
+                           "'SIR_IN_CO' and status = 'ACTIVE'", fetch=True)[0][0]
+    order = [c_ for c_ in rcols if c_ in ("payload", "record_key")]
+    args = tuple({"payload": json.dumps(rule_payload(registryKind=CR)), "record_key": "CR_ON_JUR"}[c_] for c_ in order)
+    sql(cdb, f"insert into master_records ({', '.join(chr(34) + c_ + chr(34) for c_ in rcols)}) select {rsel} from "
+             "master_records where id = ?", args + (sir_rule_id,))
+    rows_r = sql(ddb, "select count(*) from charge_filings", fetch=True)[0][0]
+    prep_r = len(by_type("CHARGE_FILING_PREPARED"))
+    wdb = os.path.join(stack.data_dir, "workflow.db")
+    tasks_r = sql(wdb, "select count(*) from work_items where task_type = 'CHARGE_FILING_DUE'", fetch=True)[0][0]
+    st, r = prepare(A, C.free[0]["id"], kind=CR)
+    check("12b' a CHARGE_FILING_RULE the reader cannot use (stored on jurisdiction IN-RBI) that says it covers a CR "
+          "filing: prepare 409 CHARGE_FILING_RULE_NOT_USABLE naming it, nothing written (never DEADLINE_NOT_GOVERNED)",
+          st == 409 and "CHARGE_FILING_RULE_NOT_USABLE" in msg(r) and "CR_ON_JUR" in msg(r)
+          and sql(ddb, "select count(*) from charge_filings", fetch=True)[0][0] == rows_r
+          and len(by_type("CHARGE_FILING_PREPARED")) == prep_r
+          and sql(wdb, "select count(*) from work_items where task_type = 'CHARGE_FILING_DUE'", fetch=True)[0][0]
+          == tasks_r, f"{st} {msg(r)[:240]}")
+    sp = must(*prepare(A, C.free.pop(0)["id"]), "a SIR prepare beside the unusable CR rule")
+    check("12b' ...a SIR filing the unusable record does not cover is prepared on its RULE",
+          sp["deadline"]["basis"] == "RULE" and sp["deadline"]["ruleKey"] == "SIR_IN_CO", H.canon(sp["deadline"]))
+    must(*d_call("POST", f"/api/charge-filings/{sp['reference']}/withdraw", {"reason": "probe"}, actor=PREPARER),
+         "withdraw the SIR probe")
+    sql(cdb, "delete from master_records where master_type = 'CHARGE_FILING_RULE' and record_key = 'CR_ON_JUR'")
     approved("CHARGE_FILING_RULE", "SIR_IN_VEH", rule_payload(daysFromCreation=9, collateralTypes=["VEHICLE"]))
     vf = must(*prepare(A, vehicle["id"]), "prepare the vehicle")
     check("12c two rules cover the vehicle (17 and 9 days): RULE_AMBIGUOUS, no due date, never the shorter",
@@ -1016,9 +1215,26 @@ def run(stack, stub, outside):
           str(len(notices("CHARGE_FILING_OVERDUE", rr))))
     st, req = d_call("GET", f"/api/charge-filings/required/{A}")
     lines = (req or {}).get("required") or []
-    check("12f the required-filings read: every collateral a rule covers, with the latest filing's state or "
-          "NOT_PREPARED", st == 200 and lines and {l_["state"] for l_ in lines} >= {"REGISTERED", "NOT_PREPARED"}
-          and req.get("chargorLegalForm") == "PUBLIC_LTD", H.canon(req)[:400])
+    cols_now = must(*H.call(orig, "GET", f"/api/applications/{A}/collaterals"), "deal A's collaterals")
+
+    def sir_state(col_id):
+        rows_ = sql(ddb, "select status, live_key from charge_filings where application_ref = ? and collateral_id = ? "
+                         "and registry_kind = ? and filing_kind = 'CREATION' order by id", (A, col_id, SIR), fetch=True)
+        live_ = [r_[0] for r_ in rows_ if r_[1] is not None]
+        return live_[-1] if live_ else (rows_[-1][0] if rows_ else "NOT_PREPARED")
+
+    # SIR_IN_CO states no collateralTypes: every collateral of the PUBLIC_LTD chargor; SIR_IN_VEH the vehicle only
+    expected = {(c["id"], "SIR_IN_CO"): sir_state(c["id"]) for c in cols_now}
+    expected[(vehicle["id"], "SIR_IN_VEH")] = sir_state(vehicle["id"])
+    got_req = {(l_["collateralId"], l_["ruleKey"]): l_["state"] for l_ in lines}
+    check("12f the required-filings read is exactly the authored rules x deal A's collaterals (every collateral under "
+          "SIR_IN_CO, the vehicle alone under SIR_IN_VEH, no COMPANIES_REGISTRY line), each with the live filing's "
+          "state, else the last one's, else NOT_PREPARED",
+          st == 200 and got_req == expected and len(lines) == len(expected)
+          and all(l_["registryKind"] == SIR for l_ in lines) and req.get("chargorLegalForm") == "PUBLIC_LTD"
+          and {v for v in got_req.values()} >= {"REGISTERED", "NOT_PREPARED"},
+          f"extra={sorted(set(got_req) - set(expected))[:5]} missing={sorted(set(expected) - set(got_req))[:5]} "
+          f"diff={[(k, got_req.get(k), v) for k, v in expected.items() if got_req.get(k) != v][:5]}")
 
     # ------------------------------------------------------------------ 13. notices
     print("\n== 13. notices ==")
@@ -1026,6 +1242,10 @@ def run(stack, stub, outside):
                                                                          C.failed)}
     check("13a one CHARGE_FILING_FAILED notice per failure state (REFUSED, REJECTED_BY_REGISTRY, FAILED; ANSWER_QUARANTINED in 9d)",
           all(v == 1 for v in one_each.values()), str(one_each))
+    t0 = time.time()
+    while time.time() - t0 < 90 and any(n.get("status") != "ENQUEUED" for n in notices("CHARGE_FILING_FAILED")
+                                        + notices("CHARGE_FILING_OVERDUE")):
+        time.sleep(2)   # the 10i notice, recorded while config was down, is delivered by the notice sweep
     fails = notices("CHARGE_FILING_FAILED") + notices("CHARGE_FILING_OVERDUE")
     check("13b no applicant leg on any of them, and no chargor name in their variables",
           fails and all(n.get("applicant_outcome") in ("NOT_APPLICABLE", "NOT_STATED", "NOT_ROUTED")
@@ -1034,13 +1254,38 @@ def run(stack, stub, outside):
     seeded = [H.call(cfg, "GET", f"/api/masters/{t}/{k}")[0] for t in ("EMAIL_TEMPLATE", "NOTIFICATION_ROUTE")
               for k in ("CHARGE_FILING_FAILED", "CHARGE_FILING_OVERDUE")]
     check("13c the seeded templates and routes are in force", seeded == [200] * 4, str(seeded))
+    bad13 = []
+    for k in ("CHARGE_FILING_FAILED", "CHARGE_FILING_OVERDUE"):
+        route = (H.call(cfg, "GET", f"/api/masters/NOTIFICATION_ROUTE/{k}")[1] or {}).get("payload") or {}
+        tmpl = (H.call(cfg, "GET", f"/api/masters/EMAIL_TEMPLATE/{k}")[1] or {}).get("payload") or {}
+        if route.get("roles") != ["CAD_OPS", "CREDIT_ADMIN"] or "applicant" in route:
+            bad13.append(f"route {k}: {route}")
+        body_ = str(tmpl.get("body") or "")
+        if "{{reference}}" not in body_ or "chargor" in body_.lower() or "legalName" in body_:
+            bad13.append(f"template {k}: {body_[:120]}")
+    for n in notices("CHARGE_FILING_FAILED"):
+        if n.get("status") != "ENQUEUED" or not n.get("notification_ids") or str(n.get("notification_ids")) in ("[]", ""):
+            bad13.append(f"failed notice {n.get('subject_ref')}: {n.get('status')} {n.get('notification_ids')}")
+        if not re.search(rf"charge-filing:{re.escape(str(n.get('subject_ref')))}:[A-Z_]+:\d+:\d+",
+                         str(n.get("dedupe_key"))):
+            bad13.append(f"failed dedupe {n.get('dedupe_key')}")
+    for n in notices("CHARGE_FILING_OVERDUE"):
+        if n.get("status") != "ENQUEUED" or f"charge-filing:{n.get('subject_ref')}:overdue" not in str(n.get("dedupe_key")):
+            bad13.append(f"overdue notice {n.get('subject_ref')}: {n.get('status')} {n.get('dedupe_key')}")
+    check("13c ...as seeded: both routes to CAD_OPS and CREDIT_ADMIN with no applicant key, both templates name the "
+          "{{reference}} and no chargor; every notice ENQUEUED with its notifications, keyed "
+          "charge-filing:<ref>:<status>:<attempts>:<attempt row> / charge-filing:<ref>:overdue", not bad13,
+          "; ".join(bad13[:6]))
 
     # ------------------------------------------------------------------ 14. the safety contract
     print("\n== 14. the safety contract ==")
     AFTER = snapshot()
-    errorish = [k for k, v in BEFORE.items() if k.split(":")[0] in ("exp", "ecl", "fig", "app", "col", "fac")
+    errorish = [k for k, v in BEFORE.items() if k.split(":")[0] in ("exp", "ecl", "fig", "app", "col", "fac", "cadview")
                 and (v in ("null", "[]", "{}") or '"status":404' in v or '"error"' in v)]
-    check("14a' the baselines are real reads, never two 404s or nulls compared", not errorish, str(errorish))
+    a_views = [json.loads(v) for k, v in BEFORE.items() if k.startswith(f"cadview:{A}:")]
+    check("14a' the baselines are real reads, never two 404s or nulls compared; deal A's CAD case view holds its "
+          "checklist items", not errorish and a_views and all(v_.get("items") for v_ in a_views)
+          and any(k.startswith(f"cadview:{Cd}:") for k in BEFORE), str(errorish) + f" views={len(a_views)}")
     moved = [k for k in BEFORE if BEFORE[k] != AFTER.get(k)]
     check("14a every figure of record byte-identical: applications, facilities, collaterals, decisions, CAD cases, "
           "rating / pricing / capital / spread / limits, exposures and ECL (deal C's collaterals and CAD case re-read after "
@@ -1051,6 +1296,40 @@ def run(stack, stub, outside):
           and all(e.get("actorType") == "HUMAN" for e in by_type("CHARGE_FILING_PREPARED") + by_type(
               "CHARGE_FILING_APPROVED") + by_type("CHARGE_FILING_REQUEUED") + by_type("CHARGE_FILING_REJECTED")
               + by_type("CHARGE_FILING_WITHDRAWN")), str(atts[:1]))
+
+    # ------------------------------------------------------------------ 15. the scheduled sweep
+    print("\n== 15. the scheduled sweep (no run-now) ==")
+    run_now()
+    sched_od = must(*prepare(A, C.free.pop(0)["id"], created=TODAY - datetime.timedelta(days=30)),
+                    "prepare an overdue filing for the schedule")["reference"]
+    # every hasWork clause but the overdue one false: nothing claimable, nothing IN_FLIGHT, no item owed
+    sql(ddb, "update charge_filings set status = 'FAILED', live_key = NULL, next_attempt_at = NULL "
+             "where status in ('QUEUED', 'PENDING', 'HELD')")
+    sql(ddb, "update charge_filing_attempts set outcome = 'OUTCOME_UNKNOWN' where outcome = 'IN_FLIGHT'")
+    sql(ddb, "update charge_filings set task_mirrored_at = created_at where due_date is not null and task_mirrored_at "
+             "is null")
+
+    def scheduled_runs():
+        return [e for e in by_type("SCHEDULED_SWEEP_RAN") if "charge-filing-sweep" in json.dumps(e)
+                and '"SCHEDULE"' in json.dumps(e)]
+
+    stack.per_service_env.setdefault("decision", {})["HELIX_DECISION_CHARGE_FILING_SWEEP_INTERVAL_MS"] = "3000"
+    stop_svc("decision")
+    start_svc("decision")
+    t0 = time.time()
+    while time.time() - t0 < 40 and not (notices("CHARGE_FILING_OVERDUE", sched_od) and scheduled_runs()):
+        time.sleep(1)
+    check("15a a scheduled tick woken by the overdue-only clause of hasWork records the overdue notice "
+          "(SCHEDULED_SWEEP_RAN charge-filing-sweep SCHEDULE), with no run-now",
+          len(notices("CHARGE_FILING_OVERDUE", sched_od)) == 1 and scheduled_runs(),
+          f"{len(notices('CHARGE_FILING_OVERDUE', sched_od))} {len(scheduled_runs())}")
+    sq = queued(A, C.free.pop(0)["id"], label="scheduled delivery")["reference"]
+    stub.set_mode(by_key={sq: "REGISTERED"})
+    t0 = time.time()
+    while time.time() - t0 < 40 and filing(sq)["status"] != "REGISTERED":
+        time.sleep(1)
+    check("15b a queued filing is delivered by the schedule alone: REGISTERED, posted once",
+          filing(sq)["status"] == "REGISTERED" and len(stub.received(key=sq)) == 1, filing(sq)["lastReason"])
     return C, stub
 
 

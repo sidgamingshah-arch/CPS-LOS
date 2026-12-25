@@ -187,7 +187,10 @@ class FilingStub:
                     except Exception:
                         return None
                 if mode == "EICAR":
-                    return self._send(200, EICAR.encode(), ctype="text/plain")
+                    # a well-formed REGISTERED ack (right key, reference, today's date), then a newline and the raw
+                    # signature: the outbox's parser would read the ack (trailing bytes are ignored), so only the
+                    # quarantine check BEFORE the parse keeps it from landing REGISTERED
+                    return self._send(200, json.dumps(registered()).encode() + b"\n" + EICAR.encode())
                 if mode == "GARBLED":
                     return self._send(200, b"<html><body>502 Bad Gateway (upstream)</body></html>", ctype="text/html")
                 if mode == "BADSTATUS":
