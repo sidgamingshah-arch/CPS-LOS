@@ -205,6 +205,21 @@ aggregations, the CAP workflow, and emits the canonical outbound feeds to ERM / 
   must resolve its PD through `PinnedPdPackResolver` (the rating's own pack code + version), never
   `activePack` — activating a new RATING_PD_MAP must not move an existing rating. A deal moves to a
   new calibration only by a fresh `POST /rate`, which pins the then-active pack.
+- **A guarantee scheme's cover sits beside collateral and reaches LGD only through the LGD pack** (U4 lane c,
+  origination `GuaranteeCoverService`, V106.540–542, helix-common `facility/`). `GUARANTEE_SCHEME` (maker-checker,
+  `GuaranteeSchemePolicy` at submit, bulk, approval and on every read; a jurisdiction allowed, the deal's beats a
+  global one) states `coverPct`, an optional cap and eligibility (a closed `DealSelector`); the seed is inactive and
+  illustrative. A cover is a `facility_guarantee_covers` row, never a collateral: proposed by a person holding
+  `guarantee-cover-propose` and confirmed by a different one holding `guarantee-cover-confirm`
+  (`ActorIdentity.same`), the scheme read strictly, the amount min(coverPct × amount, cap) HALF_UP, the evidence a
+  served document of the deal, one PROPOSED per facility (`KeyedLock("guarantee-cover")` and a partial unique
+  index), the structure lock applying. An LGD_MAP moves LGD only when it declares `guarantee_cover`
+  (`GuaranteeCoverLgdSchema`, draft 400, sign-off 409) and only on a fresh `POST /rate`, which then reads the covers
+  strictly (502, no row) and pins `scoreBreakdown.guaranteeCover`. Only a cover on a facility inside EAD counts: EAD is
+  the requested amount, the primary facility's, so every other cover reads `COVER_FACILITY_NOT_IN_EAD` and moves
+  nothing (Q10 asks whether EAD should be the deal total). With no block there is no read and no key. Capital never
+  sees a cover, and an existing rating never moves. A `PERCENT_OF_COVER` charge is `rate` × the cover of record, and a
+  cover no longer of record is a NOT_STATED line (`e2e_guarantee_schemes`).
 - **Facility assessments are deterministic, governed and pinned** (Theme B1–B3, risk V109.60). The `ASSESSMENT_METHOD`
   pack (config; one schema, helix-common `AssessmentMethodSchema`, run at draft 400, sign-off 409 and again by the engine)
   holds the method vocabulary, the selection rules (first match on facility type / segment / sector / amount band), the
@@ -302,6 +317,28 @@ aggregations, the CAP workflow, and emits the canonical outbound feeds to ERM / 
     evidence.
   - Nothing on this path writes an exposure, ECL row, limit, collateral, export batch or status (`e2e_cbs_writeback`).
     The outbox's two-instance PostgreSQL proof is a follow-up in `e2e_postgres_profile`.
+- **A charge is filed with a registry only through the charge filing outbox, only for an approved endpoint, and only
+  on the FILING channel** (U4 lane a, decision `filing/`, decision V99.8.520, `docs/INTEGRATIONS.md` §2f-F). Two
+  keys, each maker-checker: an APPROVED, `enabled` `FILING_ENDPOINT` record (helix-common `FilingEndpointPolicy`,
+  closed, ONE global record per code scoped by `jurisdictions`, SYNC and CREATION only, no credential field; run at
+  submit, bulk and approval and on every read) and its exact host on the `FILING` egress channel
+  (`HELIX_FILING_EGRESS_ALLOWED_HOSTS`, or an `LLM_EGRESS_ALLOWLIST` record naming FILING; DATA / CBS never open it).
+  A `FILING_ENDPOINT` or `CHARGE_FILING_RULE` record with a jurisdiction is 400 at submit, bulk and approval
+  (`FilingEndpointPolicy` / `ChargeFilingRulePolicy.requireGlobal`). No record ships: delivery is OFF. A person
+  holding `charge-filing-prepare` prepares (binding approval and an open CAD case required; origination,
+  counterparty-service, the rules and the records read strictly, 502 with nothing written; the payload stored in the
+  DMS and pinned by sha256; one live filing per charge under `KeyedLock("charge-filing", …)` +
+  `uq_charge_filing_live`); a DIFFERENT person holding `charge-filing-approve` approves after every quoted fact is
+  re-read (409 `CHARGE_FILING_INPUTS_MOVED`). The `charge-filing-sweep` re-resolves the endpoint on every claim and pins it at the
+  first post, writes the attempt `IN_FLIGHT` with a lease, posts with no transaction open (same `Idempotency-Key` = the
+  reference every time, redirects never followed), stores the answer in the DMS before parsing it, never overwrites a
+  decided status or an `OUTCOME_UNKNOWN`, and keeps late answers surfaced, never applied; REFUSED / FAILED /
+  ANSWER_QUARANTINED go back only by a person's requeue (`charge-filing-operate`). The window is a governed
+  `CHARGE_FILING_RULE` (one rule `RULE`, none `DEADLINE_NOT_GOVERNED`, two `RULE_AMBIGUOUS`, never the shorter; a
+  covering rule the reader cannot use refuses the prepare 409 `CHARGE_FILING_RULE_NOT_USABLE`, nothing written); a
+  governed due date opens one `CHARGE_FILING_DUE` item in `cad.queue` that follows the charge, not the filing. No rule
+  ships. Nothing here writes a collateral, perfection step, CAD item, decision, limit or figure of record, and
+  REGISTERED perfects nothing (`e2e_charge_filing`).
 - **NPA staging cuts are the `NPA_STAGING` pack, pinned on every ECL run** (Theme Q, helix-common `NpaStagingSchema`,
   portfolio V1.281). With no pack in force the engine reads the PROVISIONING keys exactly as before
   (`PROVISIONING_KEYS`). A valid pack in force stages on its rules, in the saved run (`NPA_STAGING` + code / version on
@@ -512,7 +549,9 @@ aggregations, the CAP workflow, and emits the canonical outbound feeds to ERM / 
   provider's model identifier (a `model-label` stands in). `GET /<svc>/api/governance/llm/effective` reports a
   service's live lane. A NEW `"<PFX>-" +` reference generator must be added to `PromptNormaliser.PREFIXES`
   (`e2e_llm_cassette` fails otherwise), and a prompt must be byte-reproducible run to run: never render a
-  `Map.of` / `Set.of` into one, since its order is salted per JVM (F7).
+  `Map.of` / `Set.of` into one, since its order is salted per JVM (F7). The AI CAM module's egress list is enforced
+  where each model / embedding client is built (`model_egress_refused`, no socket, no mock fallback;
+  `e2e_aicam_model_lane`); the module has no recorded lane yet, and D5a needs the owner's recording.
 - **Untrusted text reaches a model only fenced, a model call reaches only an approved host, and a guess is an
   abstention** (Theme C1-C3, helix-common `llm/`). `GovernedLlmClient` sends `PromptFence.govern(request)`: the standing
   rules appended to every system prompt (data is not instructions; no actions; `ABSTAIN(<KIND>): …` / `[not provided]`,
@@ -532,8 +571,18 @@ aggregations, the CAP workflow, and emits the canonical outbound feeds to ERM / 
   source text does not state is an abstention cell / a withheld threshold (value null, reason without the guessed
   number), never a figure; the ledger's `outcome` (ANSWERED / ABSTAINED / QUARANTINED / EGRESS_REFUSED / FAILED /
   NOT_CONFIGURED) and `safety_flags` count them apart from answers. `provider: none` is unchanged (nothing screened,
-  nothing flagged). A suite that boots private services pins ALL twelve `*_SERVICE_URL`s (`_ai_safety_harness.Stack`),
-  or its services fall through to the shared stack's localhost:808x defaults.
+  nothing flagged). The screen reads every view of the text with the same rules: the look-alike fold (NFKC plus
+  `PromptSafetyViews.CONFUSABLES`; an accented Latin word holding a look-alike is folded), bounded decoders (base64 /
+  percent / HTML entities, depth 2, never a count cap) and the closed `InjectionLexicon` (imperative forms, fr / hi /
+  ar). An obfuscated directive reports its plain twin's directive and fence signals; URLs (EXTERNAL_URL and the
+  answer-URL rule) are read in the plain view only; a look-alike fence is flagged FENCE_BREAKOUT, never rewritten
+  (prompt bytes unchanged). Each decoded segment is its own view (a directive split across two segments is not read);
+  a bare Arabic imperative is not read (the request lead is required); a Hindi familiar imperative is read only at a
+  clause end. What the screen still does not read is KNOWN-DEFECTS TC-6. A NEW lexicon rule ships with a positive and
+  a near-miss case in `scripts/fixtures/adversarial-pack/obfuscation.json` and must pass the clean-corpus scan
+  (`e2e_ai_safety_boundary`, `e2e_prompt_injection`). A suite that boots private services pins ALL twelve
+  `*_SERVICE_URL`s (`_ai_safety_harness.Stack`), or its services fall through to the shared stack's localhost:808x
+  defaults.
 - **An imported AI CAM narrative is screened and attributed; a hold is a person's to decide** (U1 lane d, decision
   `NarrativeGuardrails` / `NarrativeAttributionCheck`).
   - **Screen.** Each imported section runs `PromptSafety.assess` against the figures package text plus the sent
@@ -759,6 +808,23 @@ aggregations, the CAP workflow, and emits the canonical outbound feeds to ERM / 
   date or request echo is INVALID_RESPONSE naming the mapping and a field path, never a value. Provenance is
   `wireMapping` `<code>@<version>`, absent on canonical rows. Base ships SYNTHETIC mappings only and four unapproved,
   unconnected reference providers; no host, credential or licensed schema (`e2e_india_adapters_1`).
+- **A wire mapping on a configured domain is checked against that domain's ACTIVE record** (U4e). helix-common
+  `ingest/wire/ExternalDataWires.problem(code, Spec)`, run at submit, approval, registry read and call time. A mapping
+  declares its connector kind (SCREENING / FACTS) and, for FACTS, every required fact path it emits; it sends only
+  identifiers or declared identifier types of the domain. No mapping may send a date of birth (the catalogue refuses
+  to load). Code tables are closed and scales are never converted. A sanctions answer a mapping cannot read is
+  NOT_PERFORMED, never clean (`e2e_india_adapters_2`).
+- **A person's bureau report is asked only through the individuals door, on a recorded consent, and leaves only
+  derived** (U4e, counterparty V109.560). An `EXTERNAL_DATA_DOMAIN` marked `personFacts` (FACTS, CREDIT_BUREAU,
+  REQUEST identifiers only) is refused on every generic hub door (409 `EXTERNAL_DATA_PERSON_BUREAU_DOOR`), on real-time
+  screening, as a scorecard input and as an ID&V domain. `POST /counterparty/api/individuals/{ref}/bureau` needs a
+  person holding `individual-maintain` and `external-data-fetch`, the policy's `consumerBureau` block (absent as
+  shipped: 409), an active role on the counterparty and, for its purpose and that counterparty, a latest
+  `CONSENT_RECORD` that is GIVEN (a withdrawn latest record, under any key, is no consent), read strictly (502); it
+  sends the clear ID only, is attributed to its call and re-checked under `KeyedLock("individual-bureau")`. The hub
+  record is withheld (`PERSON_FACTS`) and its evidence sits under the guarded DMS subject `ExternalDataPerson`. The
+  only derived fact is `bureauScore` (unstale, within `validForDays`, the pinned consent and the latest consent record
+  still given). Both tables are G3 categories; no retention rule ships (`e2e_india_adapters_2`).
 - **A third-party report finding is a quote on a page, and only a person other than the analyst confirms it** (E2,
   origination `reports/`). The deterministic `ReportTextParser` always runs; a model (`report-extract`, pages fenced with
   `PromptFence.document`) only LOCATES findings — one is kept only if its quote is on the cited page and the parser reads
@@ -768,6 +834,19 @@ aggregations, the CAP workflow, and emits the canonical outbound feeds to ERM / 
   figure of record — only a confirmed other-lender facility creates an `other_lender_exposures` row; a valuation is never
   applied (that is the revaluation's apply gate). Observations: closer ≠ responder (`report-observation-close`).
   `e2e_report_intelligence` asserts the application, collateral, facilities, spread and locks byte-identical.
+- **A third-party report is requested only from an agency empanelled today** (U4 lane c, origination
+  `ReportRequestService`). The optional `empanelment` block on `VALUATION_AGENCY` / `CHARGE_AGENCY`
+  (`AgencyPanelPolicy`, in `gate()` and on every read) states a period (inclusive), suspensions, the kinds served and
+  a rotation limit; a record with no block is `AGENCY_EMPANELMENT_NOT_STATED`, never empanelled. A request is a
+  person holding `report-request-assign` and never the counterparty's RM of record, whatever else they hold (`rmId`
+  read live and strictly, 502 on an outage; 403 `forbiddenAutonomy`; a counterparty with no `rmId` is not refused on
+  this ground), dated by the server, refused 409 on every other verdict and on rotation (`KeyedLock("report-request",
+  counterpartyRef)`, a partial unique index on one REQUESTED request per subject and kind). It pins the agency version
+  and the bases, and a later suspension never cancels it. Analyse with `requestId` links the report (MISMATCH /
+  NOT_OPEN before the file is read, the lock first in the transaction); without it analyse is byte-identical; a
+  re-analysis's carried link is checked for kind and collateral before the file is read. A rotation refusal names
+  only the agencies the same request would accept now. The next-agency proposal is deterministic and writes nothing
+  (`e2e_vendor_empanelment`).
 - **A translation sits beside its original; with no model the original stands alone** (E3, origination
   `CrossLingualService`, helix-common `lang/` + `dms/DocumentLayout`). Language is DETECTED, never guessed:
   `LanguageDetector` (script ranges + a small stop-word model; a figures-only block is `und` at 0). Pages keep their
@@ -1279,6 +1358,25 @@ aggregations, the CAP workflow, and emits the canonical outbound feeds to ERM / 
   ownership, a person other than the purchaser and the RM, priced from the accepted deferred sale price. `ShariaMoneyGate` holds CAD limit release and drawdown release. The
   test-only purchase pause (`helix.commodity.purchase-test-pause-enabled`) is set only on a suite's private boot.
   `e2e_commodity_murabaha` (on `scripts/commodity_broker_stub.py`).
+- **A generated document is signed only through an approved provider, and the signed copy is a new document** (U4
+  lane b, decision `esign/`, helix-common `dms/esign/`, decision V99.8.530; e-stamp is not built).
+  - **Two keys.** An APPROVED, licensed, global `ESIGN_PROVIDER` (`EsignProviderPolicy`, checked at submit,
+    approval and every read; a jurisdiction on it or on `ESIGN_POLICY` is 400, `requireGlobal`) and its exact host on
+    the `ESIGN` egress channel (`HELIX_ESIGN_EGRESS_ALLOWED_HOSTS`, loopback by default). `ESIGN_POLICY/DEFAULT` ships
+    `enabled: false` and no provider ships: enabling waits for the bank's legal review.
+  - **The request** is a person's act (`esign-request`) on a CONFIRMED / ISSUED document, one open per document
+    (`KeyedLock("esign-document")` with the document's `generated-document` key in one `lockAll`, plus a unique
+    index). The typed provider code and method are checked against their closed shapes before anything is audited.
+    The confirmed html's UTF-8 bytes are pinned by sha256 and stored as the signing copy. A cancel waits for a send
+    in flight (`ESIGN_SEND_IN_PROGRESS`); a cancel's step states the provider's answer (only a matching 2xx is
+    `PROVIDER_TOLD`), and a cancelled request the provider was not told of is cancelled again by a person.
+  - **No national identifier** is sent, stored or audited. An answer with a run of 12+ digits (any script, JSON
+    escapes decoded) is refused before a byte is kept. Every other answer is DMS evidence, checked for quarantine
+    before it is parsed against a closed schema.
+  - **Landing.** The signed artefact lands only when the document hash, the signers and its recomputed sha256 match,
+    as a NEW StoredDocument (E1), idempotent through `IngestionGuard` (`SourceSystem.ESIGN_PROVIDER`). A differing
+    re-delivery is recorded, never relabelled. An open request blocks the document's withdrawal.
+  - **Unchanged:** the `GeneratedDocument`, the execution tracker and every figure of record (`e2e_esign_estamp`).
 - **After the credit decision a Sharia round is decision-local** (Theme T3, V99.8.311): AMENDMENT or REREVIEW rows,
   one open per deal, pinned to the price, the post-amendment fingerprint and the concessions, convened ONLY over a
   DECIDED decision (409 `SHARIA_REREVIEW_BEFORE_DECISION`; before it a STALE or voided review is re-reviewed through a
@@ -1411,6 +1509,30 @@ aggregations, the CAP workflow, and emits the canonical outbound feeds to ERM / 
     or DECLARED SERVICE / AI_AGENT are never asked. A gate that resolves roles another way must call it, or the action
     belongs in `LoginPolicy.NOT_STEP_UP_ENFORCED` with its reason. The UI answers STEP_UP_REQUIRED with a
     re-authentication dialog. `e2e_login_hardening`, `e2e_client_credentials`.
+- **A person joins, moves and leaves only through user administration, two access administrators apart** (U4 lane d,
+  config `UserAdminService`, `/config/api/users`, V2.550 / V2.551, `docs/USER-ADMINISTRATION.md`). A JOINER /
+  MOVER / LEAVER is a `user_admin_changes` row proposed by a person holding `user-admin-propose` and approved or
+  rejected by a DIFFERENT one holding `user-admin-approve` (both ACCESS_ADMIN, step-up applies; never the subject; a
+  service, API-client or AI principal is 403 / `NOT_A_PERSON_KEY`); one PENDING change per person
+  (`KeyedLock("user-admin", key)` + a partial unique index); the records are written through
+  `MasterDataService.applyUserChange` (maker = proposer, checker = approver) and the change pins the ACTOR_ROLE /
+  USER_HIERARCHY versions it read (409 `USER_CHANGE_STALE`). A joiner's initial credential is answered ONCE to the
+  approver, hashed only, never logged or audited, expires unused (`INITIAL_CREDENTIAL_EXPIRED`), and its first session
+  lasts at most 900 s with `passwordChangeRequired` — a screen rule, not a restricted token. The approver answered a
+  joiner's credential and that joiner never decide a change the other proposed (403 `credential custody`, both
+  directions, for good; no other maker-checker reads the link). A MOVER cannot clear a supervisor (`hierarchy: null`
+  400). Every built-in session is registered by jti (`SessionRegistry`, under `login`, fail closed) before it is
+  handed out; a LEAVER approval disables the login and ends every registered session in its own transaction
+  (`lockAll` of `master-records`, `user-admin`, `login`, then `auth-revocation`); a session minted before V2.551 ends
+  at its own expiry. A leaver is refused while an owner holds their work: tasks, RM of record and transfers are read
+  before the lock (NOT_STATED is 502 `LEAVER_READINESS_UNREADABLE`, never clear), reports / pools / API clients /
+  pending approvals under it (409 `LEAVER_BLOCKED`); a MOVER that removes RM is refused the same way under its own
+  codes (409 `ROLE_STILL_EXERCISED`, 502 `ROLE_STILL_EXERCISED_UNREADABLE`); the act never writes `rmId`. After an
+  approval that removes a role commits, each of the eight services' actor-directory caches is told to drop it
+  (`RbacCachePushClient`, `POST /api/governance/rbac/cache/invalidate`, no X-Actor); each outcome is on the answer as
+  `rbacCachePush`, a failure logged and stamped `USER_CHANGE_RBAC_PUSH_FAILED`, never blocking or rolling back the
+  approval. ACCESS_ADMIN never falls below `helix.user-admin.min-access-admins` (2), counted at approval under
+  `master-records` (`e2e_user_admin`, `user_admin_ui`).
 - **Protected exports, tokenisation and the portal CAPTCHA are opt-in and keyed** (Theme R). A password-protected PDF
   (`/api/documents/{id}/protected-export`) answers its password once in the body, never in a URL or log, under per-document,
   per-person and per-instance caps (`helix.dms.protected-export.*`). A tokenised export declares every field (tokenise /
