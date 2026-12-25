@@ -28,12 +28,17 @@ What is asserted:
   6b. The optional PROPENSITY factor (U5 lane f): absent as shipped, so the book is byte-identical (the five shipped
      factors, no `actionable`, no PROPENSITY) and a book read writes no action; its closed grammar refuses each planted
      fault 400 on a valid probe base, naming that fault alone; in force (WALLET_SHARE 10 + PROPENSITY 10) repeat
-     borrowing (2 sanctioned of fullAtApplications 3, then capped at fullAtApplications 1) and approach response (2
-     approaches, 1 converted) are stated and equal oracles over origination's applications and the recorded actions
-     under unequal shares 0.7 / 0.3; the lookback window is not exercised (every row is minutes old); the
+     borrowing (2 sanctioned of fullAtApplications 3, then capped at fullAtApplications 1) and approach response (3
+     approaches — two by the RM of record and one by an RM head, every actor counted — 1 converted) are stated and
+     equal oracles over origination's applications and the recorded actions under unequal shares 0.7 / 0.3; the
      factor is `actionable` false with no suggestion and is never an action type (400); the component shares are never
-     renormalised; an origination outage on a private decision-service is NOT_STATED with the upstream's reason, never
-     0; the §1 policy is restored byte-equal.
+     renormalised; below minApproaches (3 < 4) approach response is NOT_STATED. On a private decision-service behind an
+     origination proxy: an outage is NOT_STATED with the upstream's reason, never 0; then the lookback window — of four
+     planted applications only the two created inside lookbackMonths count (a zone-less one read at UTC), one 30
+     months old is outside and an undated one is counted apart, and of two TAKEN rows only the recent one counts (a
+     converted one three years old, written in the stored form of the service's own row, is outside). RM A's book read
+     before the probe and after the restore is byte-equal (the policy's version label scrubbed; the renewal factor's
+     dated figures left out only when the run crossed midnight), and the §1 policy is restored byte-equal.
   7. Safety contract: P's rating, pricing, capital, decisions, covenants, proposals, limits and status, and its client
      planning template versions are byte-identical after every score, action and lead.
 
@@ -114,14 +119,26 @@ def _months_ago(now, months):
     return now.replace(year=y, month=m, day=min(now.day, (nxt - dt.timedelta(days=1)).day))
 
 
-def _apps_proxy(upstream):
-    """Forwards every request to origination-service, except the applications-by-counterparty read, answered 503."""
+def _apps_proxy(upstream, mode):
+    """Forwards every request to origination-service, except the applications-by-counterparty read: answered 503 while
+    mode["planted"] is None; once it holds {ref: list}, that reference's read is answered 200 with the planted list and
+    every other reference is forwarded."""
     class H(BaseHTTPRequestHandler):
         def log_message(self, *a):
             pass
 
         def _do(self):
-            if self.path.startswith("/api/applications/by-counterparty/"):
+            planted = mode.get("planted")
+            ref = self.path.split("/api/applications/by-counterparty/", 1)[-1].split("?")[0]
+            if planted is not None and self.path.startswith("/api/applications/by-counterparty/") and ref in planted:
+                body = json.dumps(planted[ref]).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            if planted is None and self.path.startswith("/api/applications/by-counterparty/"):
                 body = json.dumps({"status": 503, "message": APPS_FAULT}).encode()
                 self.send_response(503)
                 self.send_header("Content-Type", "application/json")
@@ -163,7 +180,8 @@ def _outage_case(cpP):
         check("E. the decision-service jar exists for the private outage boot (the build makes it)", False, jar)
         return
     import _ai_safety_harness as H
-    proxy = _apps_proxy("http://127.0.0.1:8083")
+    mode = {"planted": None}
+    proxy = _apps_proxy("http://127.0.0.1:8083", mode)
     port, dead = H.free_port(), H.free_port()
     shared = {"config": 8081, "counterparty": 8082, "origination": None, "risk": 8084, "decision": None,
               "portfolio": 8086, "copilot": 8087, "limit": 8088, "workflow": 8089}
@@ -204,6 +222,7 @@ def _outage_case(cpP):
         check("E. ...the factor is NOT_STATED with contribution 0 (no actions on the private store)",
               pr.get("status") == "NOT_STATED" and pr.get("contribution") == 0 and pr.get("signal") == 0
               and pr.get("reason"), K.canon(pr)[:400])
+        _lookback_case(cpP, port, data_dir, mode)
     finally:
         if proc is not None:
             proc.send_signal(signal.SIGTERM)
@@ -214,6 +233,99 @@ def _outage_case(cpP):
         proxy.shutdown()
         proxy.server_close()
         shutil.rmtree(data_dir, ignore_errors=True)
+
+
+def _private(port, method, path, body=None):
+    req = urllib.request.Request(f"http://127.0.0.1:{port}{path}", method=method,
+                                 data=json.dumps(body).encode() if body is not None else None)
+    req.add_header("X-Actor", RM1)
+    req.add_header("Content-Type", "application/json")
+    try:
+        with urllib.request.urlopen(req, timeout=300) as r:
+            return r.status, json.loads(r.read() or b"null")
+    except urllib.error.HTTPError as e:
+        return e.code, {"raw": e.read().decode()[:300]}
+
+
+def _years_back(v, years):
+    """The same stored form, `years` earlier: epoch millis / seconds as numbers, a text timestamp with its year moved."""
+    if isinstance(v, (int, float)):
+        return v - years * 365 * 86400 * (1000 if v > 10 ** 11 else 1)
+    t = str(v)
+    return str(int(t[:4]) - years).zfill(4) + t[4:]
+
+
+def _lookback_case(cpP, port, data_dir, mode):
+    """The lookback window on the private decision-service: planted applications through the proxy, and an action row
+    three years old written in exactly the form the service stored for a recent one."""
+    import sqlite3
+    P = cpP["reference"]
+    now = dt.datetime.now(dt.timezone.utc)
+    iso = lambda d: d.strftime("%Y-%m-%dT%H:%M:%SZ")  # noqa: E731
+    mode["planted"] = {P: [
+        {"reference": "PLANT-30M", "status": "APPROVED", "createdAt": iso(_months_ago(now, 30))},
+        {"reference": "PLANT-1M", "status": "APPROVED", "createdAt": iso(_months_ago(now, 1))},
+        {"reference": "PLANT-UNDATED", "status": "APPROVED"},
+        {"reference": "PLANT-2M-LOCAL", "status": "APPROVED", "createdAt": _months_ago(now, 2).strftime("%Y-%m-%dT%H:%M:%S")},
+    ]}
+    st, b = _private(port, "POST", "/api/opportunities/actions", {"counterpartyRef": P, "opportunityType": "GENERAL",
+                                                                   "action": "TAKEN", "reason": "A recent approach (lookback control)"})
+    check("E2. a recent TAKEN on P is recorded on the private service (the positive control)",
+          st == 200 and (b or {}).get("action") == "TAKEN", f"{st} {b}")
+    db = os.path.join(data_dir, "decision.db")
+    con = sqlite3.connect(db, timeout=30)
+    try:
+        cols = [r[1] for r in con.execute("PRAGMA table_info(opportunity_actions)")]
+        row = con.execute("SELECT * FROM opportunity_actions WHERE counterparty_ref = ? ORDER BY id DESC LIMIT 1", (P,)).fetchone()
+        rec = dict(zip(cols, row)) if row else {}
+        old = _years_back(rec.get("acted_at"), 3) if rec.get("acted_at") is not None else None
+        keep = [c for c in cols if c != "id"]
+        vals = [old if c == "acted_at" else ("CONVERTED" if c == "status" else rec[c]) for c in keep]
+        con.execute(f"INSERT INTO opportunity_actions ({', '.join(keep)}) VALUES ({', '.join('?' * len(keep))})", vals)
+        con.commit()
+        stored = [r[0] for r in con.execute("SELECT acted_at FROM opportunity_actions WHERE counterparty_ref = ? ORDER BY id", (P,))]
+    finally:
+        con.close()
+    check("E2. a CONVERTED TAKEN row three years old is written in the stored form of the recent one",
+          old is not None and len(stored) == 2 and type(stored[0]) is type(stored[1]) and stored[1] == old, str(stored))
+    st, bk = _private(port, "GET", "/api/opportunities/book")
+    pr = factor(obligor(bk, P), "PROPENSITY") if st == 200 else {}
+    rb, ar = _comp(pr, "REPEAT_BORROWING"), _comp(pr, "APPROACH_RESPONSE")
+    fr = rb.get("facts") or {}
+    check("E2. REPEAT_BORROWING over the planted applications counts only the two created inside the 24 months (one "
+          "zone-less, read at UTC); the 30-month-old one is outside and the undated one is counted apart",
+          rb.get("status") == "READ" and fr.get("applicationsInLookback") == 2 and fr.get("sanctionedInLookback") == 2
+          and fr.get("undated") == 1, K.canon(rb)[:400])
+    fa = ar.get("facts") or {}
+    check("E2. APPROACH_RESPONSE counts the recent approach (1) and not the three-year-old converted one (converted 0)",
+          ar.get("status") == "READ" and fa.get("approaches") == 1 and fa.get("converted") == 0, K.canon(ar)[:400])
+    mode["planted"] = None
+
+
+def _scrub_book(bk, crossed_midnight):
+    """A book for the byte-equal compare: the policy's version label scrubbed (the restore writes a new master version;
+    each obligor repeats the label as its policySource); when
+    the run crossed midnight, the renewal factor's date-dependent figures and what they move are dropped too."""
+    b = copy.deepcopy(bk)
+    for k in ("source", "version"):
+        (b.get("policy") or {}).pop(k, None)
+    for o in b.get("obligors") or []:
+        o.pop("policySource", None)  # each obligor repeats the policy's version label
+    if crossed_midnight:
+        for o in b.get("obligors") or []:
+            for k in ("score", "band", "suggestedActions"):
+                o.pop(k, None)
+            for f in o.get("factors") or []:
+                if f.get("factor") == "RENEWAL_DUE":
+                    for k in ("signal", "contribution", "facts", "suggestion", "reason", "status"):
+                        f.pop(k, None)
+        b["obligors"] = sorted(b.get("obligors") or [], key=lambda o: str(o.get("counterpartyRef")))  # ranks may move
+    return K.canon(b)
+
+
+def _first_diff(a, b):
+    i = next((k for k in range(min(len(a), len(b))) if a[k] != b[k]), min(len(a), len(b)))
+    return f"before …{a[max(0, i - 120):i + 120]}… after …{b[max(0, i - 120):i + 120]}…"
 
 
 def _absent(bk, refP, label):
@@ -350,6 +462,13 @@ def propensity_section(payload, book, cpP, cpQ, refP):
     st, b = call("POST", f"{OP}/actions", {"counterpartyRef": P, "opportunityType": "GENERAL", "action": "TAKEN",
                                           "reason": "Second approach: a term facility discussed"}, actor=RM1, timeout=300)
     check("C. a second approach on P is recorded TAKEN (never converted)", st == 200 and b.get("status") == "TAKEN", f"{st} {b}")
+    st, b = call("POST", f"{OP}/actions", {"counterpartyRef": P, "opportunityType": "GENERAL", "action": "TAKEN",
+                                          "reason": "Third approach by the RM head on the RM's book"}, actor="rm.head", timeout=300)
+    check("C. a third approach on P is recorded TAKEN by rm.head (another person than the RM of record)",
+          st == 200 and b.get("status") == "TAKEN", f"{st} {b}")
+    day_pre = dt.datetime.now(dt.timezone.utc).date()
+    st, bk_pre = call("GET", f"{OP}/book", actor=RM1, timeout=300)
+    check("C. RM A's book is read just before the probe goes in force (the compare's base)", st == 200, f"{st}")
     restore_failed = False
     try:
         st, b = submit_policy(probe)
@@ -379,9 +498,11 @@ def propensity_section(payload, book, cpP, cpQ, refP):
         conv = [a for a in taken if a.get("status") == "CONVERTED"]
         ar = _comp(pr, "APPROACH_RESPONSE")
         s2 = ar.get("signal")
-        check("C. APPROACH_RESPONSE: 2 approaches, 1 converted (stated, and equal to the recorded actions), signal 0.5",
-              ar.get("status") == "READ" and ar["facts"]["approaches"] == len(taken) == 2
-              and ar["facts"]["converted"] == len(conv) == 1 and s2 == 0.5, K.canon(ar)[:300])
+        check("C. the oracle over /actions holds rm.head's approach on P (every action on the book, whoever acted)",
+              any(a.get("actedBy") == "rm.head" for a in taken), str([(a.get("actedBy"), a.get("action")) for a in pRows]))
+        check("C. APPROACH_RESPONSE: 3 approaches (RM A's two and rm.head's), 1 converted, equal to the recorded actions, "
+              "signal 1/3", ar.get("status") == "READ" and ar["facts"]["approaches"] == len(taken) == 3
+              and ar["facts"]["converted"] == len(conv) == 1 and s2 == round(1 / 3, 3), K.canon(ar)[:300])
         sig = round(0.7 * s1 + 0.3 * s2, 3) if s1 is not None and s2 is not None else None
         check("C. the factor's signal is 0.7·s1 + 0.3·s2 (the shares weigh, it is no plain mean) and its contribution "
               "10 × signal",
@@ -408,16 +529,16 @@ def propensity_section(payload, book, cpP, cpQ, refP):
 
         # D. no renormalisation
         probe2 = copy.deepcopy(probe)
-        probe2["factors"]["PROPENSITY"]["components"]["APPROACH_RESPONSE"]["minApproaches"] = 3
+        probe2["factors"]["PROPENSITY"]["components"]["APPROACH_RESPONSE"]["minApproaches"] = 4
         probe2["factors"]["PROPENSITY"]["components"]["REPEAT_BORROWING"]["fullAtApplications"] = 1
         st, b = submit_policy(probe2)
-        check("D. a probe with minApproaches 3 and fullAtApplications 1 is in force", st == 200, f"{st} {b}")
+        check("D. a probe with minApproaches 4 and fullAtApplications 1 is in force", st == 200, f"{st} {b}")
         st, bk = call("GET", f"{OP}/book", actor=RM1, timeout=300)
         pr2 = factor(obligor(bk, P), "PROPENSITY")
         rb2 = _comp(pr2, "REPEAT_BORROWING")
         check("D. REPEAT_BORROWING is capped: 2 sanctioned over fullAtApplications 1 is signal 1.0, never 2",
               rb2.get("signal") == 1.0 and rb2["facts"]["sanctionedInLookback"] == 2, K.canon(rb2)[:300])
-        check("D. P's APPROACH_RESPONSE is NOT_STATED (2 approaches < 3)",
+        check("D. P's APPROACH_RESPONSE is NOT_STATED (3 approaches < 4)",
               _comp(pr2, "APPROACH_RESPONSE").get("status") == "NOT_STATED", K.canon(pr2)[:300])
         check("D. the factor's signal is 0.7 × 1.0, never renormalised to 1.0", pr2.get("status") == "READ"
               and abs(pr2.get("signal", -1) - 0.7) < 0.0011, f"{pr2.get('signal')}")
@@ -432,6 +553,10 @@ def propensity_section(payload, book, cpP, cpQ, refP):
     check("F. the policy payload is byte-equal to §1's", K.canon(pol2.get("payload")) == K.canon(payload), "")
     st, bk = call("GET", f"{OP}/book", actor=RM1, timeout=300)
     _absent(bk, P, "F")
+    crossed = dt.datetime.now(dt.timezone.utc).date() != day_pre
+    check("F. the book read after the restore is byte-equal to the read before the probe (policy version scrubbed"
+          + ("; the run crossed midnight, so the renewal factor's dated figures are left out" if crossed else "") + ")",
+          st == 200 and _scrub_book(bk, crossed) == _scrub_book(bk_pre, crossed), _first_diff(_scrub_book(bk_pre, crossed), _scrub_book(bk, crossed)))
 
 
 def run(provider):  # noqa: ARG001 — deterministic: no model is called on this path
