@@ -558,6 +558,22 @@ def sub_schema(schema, *path):
     return node
 
 
+OPEN_MAPS = {("properties", "ingress", "properties", "annotations"), ("definitions", "labelMap")}
+
+
+def _schema_objects(node, path=()):
+    """Every object node of a schema, with its path of keys (properties / definitions included)."""
+    if isinstance(node, dict):
+        if node.get("type") == "object" or "properties" in node:
+            yield path, node
+        for k, v in node.items():
+            if k not in ("enum", "required"):
+                yield from _schema_objects(v, path + (k,))
+    elif isinstance(node, list):
+        for i, x in enumerate(node):
+            yield from _schema_objects(x, path + (str(i),))
+
+
 def deep_merge(base, over):
     if isinstance(base, dict) and isinstance(over, dict):
         out = dict(base)
@@ -1110,6 +1126,13 @@ def check(t):
                 if (not validate(probe, node, schema)) != ok:
                     t.f("KN1", f"{CHART}/values.schema.json", 0, f"network.{lst}: the schema "
                                                                  f"{'refuses' if ok else 'accepts'} {probe}")
+        lm = _resolve({"$ref": "#/definitions/labelMap"}, schema)
+        for probe, ok in (({"app": "x"}, True), ({"a b": "x"}, False), ({"a\nb": "x"}, False),
+                          ({"app": "x" * 64}, False)):
+            if (not validate(probe, lm, schema)) != ok:
+                t.f("KN1", f"{CHART}/values.schema.json", 0, f"definitions.labelMap: the schema "
+                                                             f"{'refuses' if ok else 'accepts'} {probe!r} (a selector "
+                                                             "key or value renders unquoted into a policy)")
         for sel in ("ingressController", "dns"):
             for side in ("namespaceSelector", "podSelector"):
                 if not validate({}, sub_schema(schema, "network", sel, side), schema):
@@ -1262,6 +1285,10 @@ def check(t):
                 or "default" in (sub_schema(schema, "database").get("properties", {}).get("host") or {}) \
                 or not validate("", node, schema):
             t.f("KD1", f"{CHART}/values.schema.json", 0, "database.host must be required, non-empty, with no default")
+        if not validate("db?sslmode=disable", node, schema) or not validate("db:5432", node, schema) \
+                or validate("helix-db.bank.internal", node, schema):
+            t.f("KD1", f"{CHART}/values.schema.json", 0, "database.host must be a bare hostname (it is woven into "
+                                                         "the JDBC URL)")
         if "databaseCidrs" not in sub_schema(schema, "network").get("required", []):
             t.f("KD1", f"{CHART}/values.schema.json", 0, "network.databaseCidrs must be required")
         if vok and not any(p == "database.host" for p, _ in validate(values, schema, schema)):
@@ -1325,6 +1352,9 @@ def check(t):
     for k, v in svcs.items():
         if v.get("kind") == "MODULE" and v.get("desiredCount") != 1:
             t.f("KD4", CAT_FILE, 0, f"{k}: a module's desiredCount is 1")
+    if schema and (not validate("", sub_schema(schema, "storage", "className"), schema)
+                   or not validate("Bank RWO", sub_schema(schema, "storage", "className"), schema)):
+        t.f("KD4", f"{CHART}/values.schema.json", 0, "storage.className must refuse an empty or non-Kubernetes name")
     if vok and _get(values, "storage", "className") != "":
         t.f("KD4", f"{CHART}/values.yaml", 0, "storage.className has a default: the bank states it")
 
@@ -1453,6 +1483,12 @@ def check(t):
                 or sorted(node.get("properties", {})) != union:
             t.f("KS3", f"{CHART}/values.schema.json", 0, f"secrets must require exactly the catalogue's secret names "
                                                          f"{union}")
+    if schema:
+        sn = _resolve(_resolve({"$ref": "#/definitions/secretRef"}, schema).get("properties", {}).get("secretName", {}),
+                      schema)
+        if not validate("Helix_Secret", sn, schema) or not validate("", sn, schema) \
+                or validate("helix-auth-secret", sn, schema):
+            t.f("KS3", f"{CHART}/values.schema.json", 0, "a secret reference's secretName must be a Kubernetes name")
     if vok and values.get("secrets") != {}:
         t.f("KS3", f"{CHART}/values.yaml", 0, "secrets must be {} (the bank names each Secret and key)")
     for k, v in svcs.items():
@@ -1599,6 +1635,14 @@ def check(t):
         if "helm.sh/hook" in raw:
             t.f("KP1", f"{CHART}/{rel}", raw.count("\n", 0, raw.index("helm.sh/hook")) + 1,
                 "no helm.sh/hook annotation (a hook runs outside the release's checked objects)")
+
+    # ---------------- KL1: additionalProperties false on every object node but the two open maps
+    if schema:
+        for path, node in _schema_objects(schema):
+            if path not in OPEN_MAPS and node.get("additionalProperties") is not False:
+                t.f("KL1", f"{CHART}/values.schema.json", 0, f"{'/'.join(path) or '<root>'}: an object node must set "
+                                                             "additionalProperties: false (only ingress.annotations "
+                                                             "and definitions.labelMap are open maps)")
 
     # ---------------- KL1: the sample bank values pass the schema (the schema is usable)
     if schema and isinstance(t.values, dict):
@@ -1789,6 +1833,23 @@ EXTRA_PLANTS = [
         {"nginx.ingress.kubernetes.io/ssl-redirect": "false"}))),
     ("KN1", "a moved DNS default", _json(CHART + "/values.yaml", lambda d: d["network"].update({"dns": {
         "namespaceSelector": {"kubernetes.io/metadata.name": "default"}, "podSelector": {"app": "anything"}}}))),
+    ("KL1", "the root additionalProperties dropped", _json(CHART + "/values.schema.json",
+                                                           lambda d: d.pop("additionalProperties"))),
+    ("KN1", "labelMap propertyNames dropped", _json(CHART + "/values.schema.json",
+                                                    lambda d: d["definitions"]["labelMap"].pop("propertyNames"))),
+    ("KD1", "the hostname pattern loosened", _json(CHART + "/values.schema.json",
+                                                   lambda d: d["definitions"]["hostname"].update({"pattern": ".*"}))),
+    ("KS3", "a secret reference's name pattern dropped", _json(
+        CHART + "/values.schema.json",
+        lambda d: d["definitions"]["secretRef"]["properties"].update({"secretName": {"type": "string"}}))),
+    ("KD4", "storage.className accepts an empty name", _json(
+        CHART + "/values.schema.json",
+        lambda d: d["properties"]["storage"]["properties"].update({"className": {"type": "string"}}))),
+    ("KE2", "the schema accepts a snippet annotation", _json(
+        CHART + "/values.schema.json",
+        lambda d: d["properties"]["ingress"]["properties"]["annotations"].pop("propertyNames"))),
+    ("KN1", "an empty selector accepted", _json(CHART + "/values.schema.json",
+                                                lambda d: d["definitions"]["labelMap"].pop("minProperties"))),
     ("KD4", "an active / passive AWS catalogue", _json(AWS_CAT_FILE, lambda d: d["services"]["aicam"].update(
         {"desiredCount": 2}))),
 ]
