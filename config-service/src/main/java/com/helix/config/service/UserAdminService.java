@@ -745,7 +745,8 @@ public class UserAdminService {
             }
             sets.addAll(List.of("displayName", "roles", "orgUnit", "login"));
             if (h != null) sets.add("hierarchy");
-            return new EndState(username, displayName, roles, true, orgUnit.isEmpty() ? null : orgUnit, h, login, sets);
+            return new EndState(username, displayName, roles, true, orgUnit == null || orgUnit.isEmpty() ? null : orgUnit, h,
+                    login, sets);
         }
         // MOVER
         if (s.left()) {
