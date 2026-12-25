@@ -935,24 +935,31 @@ try:
                     "contentType": "text/plain",
                     "contentBase64": base64.b64encode(b"Guarantee issued by Agency A under the scheme, covering "
                                                       b"the facility as stated.").decode()}, actor="rm.user")
-    res = parallel(10, lambda i: call(OB if i % 2 else U("origination"), "POST",
-                                      f"/api/applications/{gref}/facilities/{gfid}/guarantee-covers",
-                                      {"schemeCode": "G1_RACE_SCHEME", "sourceDocumentId": (gdoc or {}).get("id")},
-                                      actor="credit.ops" if i % 2 else "rm.user", timeout=200))
-    proposed = pg.rows(f"select count(*) from origination.facility_guarantee_covers where application_reference = "
-                       f"'{gref}' and status = 'PROPOSED'")[0][0]
-    pend = [1 for s_, b_ in res if s_ == 409 and "GUARANTEE_COVER_PENDING" in (msg(b_) or "")]
-    check(f"[U4c] 10 parallel proposals on one facility, split across two instances: ONE PROPOSED row ({proposed}), "
-          f"one 200 and nine 409 GUARANTEE_COVER_PENDING, no 5xx",
-          str(proposed) == "1" and len([1 for s_, _ in res if s_ == 200]) == 1 and len(pend) == 9
-          and all(s_ < 500 for s_, _ in res), f"{[(s_, (msg(b_) or '')[:80]) for s_, b_ in res if s_ != 200][:4]}")
+    cover_rounds, cover_bad = 8, []
+    for k in range(cover_rounds):
+        res = parallel(10, lambda i: call(OB if i % 2 else U("origination"), "POST",
+                                          f"/api/applications/{gref}/facilities/{gfid}/guarantee-covers",
+                                          {"schemeCode": "G1_RACE_SCHEME", "sourceDocumentId": (gdoc or {}).get("id")},
+                                          actor="credit.ops" if i % 2 else "rm.user", timeout=200))
+        open_ids = [r_[0] for r_ in pg.rows(f"select id from origination.facility_guarantee_covers where "
+                                            f"application_reference = '{gref}' and status = 'PROPOSED'")]
+        pend = [1 for s_, b_ in res if s_ == 409 and "GUARANTEE_COVER_PENDING" in (msg(b_) or "")]
+        if not (len(open_ids) == 1 and len([1 for s_, _ in res if s_ == 200]) == 1 and len(pend) == 9
+                and all(s_ < 500 for s_, _ in res)):
+            cover_bad.append((k, len(open_ids), [(s_, (msg(b_) or "")[:80]) for s_, b_ in res if s_ != 409][:4]))
+        for cid in open_ids:   # the next round starts from no open cover
+            call(U("origination"), "POST", f"/api/applications/{gref}/facilities/{gfid}/guarantee-covers/{cid}/withdraw",
+                 {"reason": f"G1 race round {k} closed"}, actor="rm.user")
+    check(f"[U4c] {cover_rounds} rounds of 10 parallel proposals on one facility, split across two instances: each "
+          f"round ONE PROPOSED row, one 200 and nine 409 GUARANTEE_COVER_PENDING, no 5xx", not cover_bad,
+          f"{cover_bad[:3]}")
     blk = {"from": "2020-01-01", "reportKinds": ["VALUATION", "STOCK_AUDIT", "INSPECTION"],
            "rotation": {"subject": "COLLATERAL", "maxConsecutive": 2}}
     st, _ag = master("VALUATION_AGENCY", "G1_ROTATING", {"name": "G1 Rotating Valuers", "empanelled": True,
                                                          "empanelment": blk})
     check("[U4c] a global agency rotating per COLLATERAL (maxConsecutive 2) is empanelled for the race", st == 200,
           f"{st} {msg(_ag)}")
-    rounds, bad_rounds = 8, []
+    rounds, bad_rounds = 30, []
     for k in range(rounds):
         st, col = call(U("origination"), "POST", f"/api/applications/{gref}/collaterals",
                        {"collateralType": "PROPERTY", "description": f"G1 race plot {k}", "marketValue": 500_000,
