@@ -405,6 +405,8 @@ def fixtures(canary_base="http://127.0.0.1:9"):
                  'xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:creator>&e; Example Creator</dc:creator>'
                  '</rdf:Description></rdf:RDF></x:xmpmeta><?xpacket end="w"?>')])
     f["private_png"] = png(before=[text("Author", "Example Author Name")])
+    # G. a polyglot: a valid PNG whose ancillary chunk holds a doctored PDF (the %PDF- magic sits at byte 41)
+    f["polyglot_png"] = png(before=[chunk(b"pdFx", whiteout_pdf())])
     # M. quantisation tables
     f["q75_device_jpeg"] = jpeg([camera_exif()], dqt=dqt_standard(75))
     f["q75_plain_jpeg"] = jpeg([], dqt=dqt_standard(75))
@@ -745,6 +747,16 @@ def run(stack, canary):
           and ev.get("declaredContentType") == "application/pdf", str(f))
     rep, _ = up(ctx, "png_as_jpg", fx["clean_png"], "photo.jpg", "image/jpeg")
     check("a PNG as photo.jpg / image/jpeg: IMG_TYPE_MISMATCH INFO", finding(rep, "IMG_TYPE_MISMATCH") is not None, str(codes(rep)))
+    check("the polyglot fixture carries the PDF magic inside the first 1024 bytes (at byte 41)",
+          fx["polyglot_png"].find(b"%PDF-") == 41, str(fx["polyglot_png"].find(b"%PDF-")))
+    for name, fn, ct in (("polyglot_as_pdf", "statement.pdf", "application/pdf"), ("polyglot_as_png", "photo.png", "image/png")):
+        rep, _ = up(ctx, name, fx["polyglot_png"], fn, ct)
+        fe = finding(rep, "IMG_EMBEDDED_PDF") or {}
+        check(f"{name}: a PNG carrying a white-out PDF is also checked as a PDF — PDF_TEXT_OVER_WHITEOUT WARN and "
+              "IMG_EMBEDDED_PDF WARN, report FINDINGS_OPEN, the tamper map states the PDF's coverage, nothing blocking",
+              (finding(rep, "PDF_TEXT_OVER_WHITEOUT") or {}).get("severity") == "WARN" and fe.get("severity") == "WARN"
+              and fe.get("blocking") is False and rep.get("status") == "FINDINGS_OPEN"
+              and summary(rep).get("format") == "PNG" and isinstance((tamper(rep) or {}).get("pdf"), dict), compact(rep)[:500])
     rep, _ = up(ctx, "png_octet", fx["clean_png"], "upload", "application/octet-stream")
     check("a PNG as application/octet-stream with no extension: no mismatch, analysed as a PNG",
           not img_codes(rep) and summary(rep).get("format") == "PNG", compact(rep)[:300])

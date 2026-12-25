@@ -41,7 +41,8 @@ import java.util.stream.Collectors;
  *   <li><b>Tamper indicators</b> ({@link PdfForensics}, PDFs; {@link ImageForensics}, JPEG / PNG): incremental updates, text added by an update or
  *       typed over a white-out, page images behind text layers, metadata mismatches, active content; for an image,
  *       editor software, capture / modification dates, data after the image end the file does not declare, PNG CRC
- *       and chunk-order anomalies and a declared type that names another format (chosen by the bytes' magic).</li>
+ *       and chunk-order anomalies and a declared type that names another format (chosen by the bytes' magic; an
+ *       image whose bytes also carry the PDF magic is checked as a PDF too, {@code IMG_EMBEDDED_PDF}).</li>
  *   <li><b>CA-certificate verification</b> ({@link CertificateCheck}): the UDIN, and the provider's answer — NOT
  *       VERIFIED when there is no provider.</li>
  *   <li><b>Validity / expiry</b> ({@link ValidityCheck}, the governed {@code DOCUMENT_VALIDITY_RULE} master).</li>
@@ -153,6 +154,15 @@ public class DocumentIntegrityService {
                     Map<String, Object> t = new LinkedHashMap<>();
                     t.put("coverage", f.coverage());
                     t.put("summary", f.summary());
+                    // bytes that also carry the PDF magic are read as a PDF elsewhere (PDFBox): check them as one too
+                    if (DocumentText.isPdf(null, null, content)) {
+                        PdfForensics.Report p = PdfForensics.analyse(content);
+                        drafts.addAll(p.findings());
+                        drafts.add(IntegrityFindingDraft.of("TAMPER", "IMG_EMBEDDED_PDF", "WARN",
+                                "The image also carries a PDF the platform reads as one: it was checked as both",
+                                new LinkedHashMap<>(Map.of("imageFormat", img.name(), "pdfCoverage", p.coverage()))));
+                        t.put("pdf", Map.of("coverage", p.coverage()));
+                    }
                     checks.put("tamper", t);
                 } else if (DocumentText.isPdf(doc.getFilename(), doc.getContentType(), content)) {
                     PdfForensics.Report f = PdfForensics.analyse(content);
