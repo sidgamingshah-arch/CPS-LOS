@@ -1616,6 +1616,10 @@ def check(t):
     elif listed != collisions:
         t.f("KS9", DOC, 0, f"the Service-link collisions are {sorted(collisions)}; the KS9 row lists {sorted(listed)}"
                            " (an unlisted collision, or a listed one that no longer exists)")
+    for k in svcs:
+        if k.startswith("helix-deployment-"):
+            t.f("KS9", CAT_FILE, 0, f"{k}: no catalogue key begins helix-deployment- (its Service, named by the key, "
+                                    "would inject HELIX_DEPLOYMENT_*, a deployment default's property name)")
     for rel, docs in t.docs.items():
         for ln, tr, _ in docs:
             nm = str(_get(tr, "metadata", "name") or "")
@@ -1698,12 +1702,12 @@ def _sub(rel, old, new, count=1):
     return f
 
 
-def _resub(rel, pattern, repl):
+def _resub(rel, pattern, repl, all_=False):
     def f(root):
         p = _path(root, rel)
         s = open(p, encoding="utf-8", newline="").read()
-        s2, n = re.subn(pattern, repl, s, count=1, flags=re.S)
-        if n != 1:
+        s2, n = re.subn(pattern, repl, s, count=0 if all_ else 1, flags=re.S)
+        if n < 1 or (n != 1 and not all_):
             raise AssertionError(f"selftest plant: {pattern!r} not in {rel}")
         open(p, "w", encoding="utf-8", newline="").write(s2)
     return f
@@ -1735,6 +1739,14 @@ def _all(*fs):
         for g in fs:
             g(root)
     return f
+
+
+def _rename_entry(old, new):
+    """One entry renamed consistently in every source the catalogue checks read (both catalogues, compose,
+    run-all.sh, the schema's images), so only the rule on the name itself can fire."""
+    return _all(*[_resub(rel, re.escape(old), new, all_=True)
+                  for rel in (CAT_FILE, AWS_CAT_FILE, "docker-compose.yml", "scripts/run-all.sh",
+                              CHART + "/values.schema.json")])
 
 
 T = CHART + "/templates/"
@@ -1863,6 +1875,8 @@ EXTRA_PLANTS = [
                                                   r'"^https://[^\\s/@]+(/[^\\s]*)?$"')),
     ("KS3", "a newline in an env name", _cats(lambda s: s["gateway-service"]["environment"].update(
         {"HELIX_X\n- name: HELIX_AUTH_MODE": "PERMISSIVE"}))),
+    ("KS9", "a catalogue entry renamed helix-deployment-* everywhere the catalogue checks read",
+     _rename_entry("copilot-service", "helix-deployment-copilot")),
     ("KD4", "an active / passive AWS catalogue", _json(AWS_CAT_FILE, lambda d: d["services"]["aicam"].update(
         {"desiredCount": 2}))),
 ]
