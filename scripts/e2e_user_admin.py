@@ -20,7 +20,7 @@ Proves:
      initial password is refused, and a seeded sign-in's answer has exactly its old keys;
   D. the mover: a change of roles / hierarchy; USER_CHANGE_EMPTY; USER_CHANGE_STALE when the record moves;
      USER_CHANGE_PENDING_RECORDS for a Master Data edit awaiting approval; the proposer cannot approve;
-  E. the ACCESS_ADMIN minimum (private config-service, minimum 4): refused at proposal, and at approval when another
+  E. the ACCESS_ADMIN minimum (private config-service, minimum = the shared holders + 2): refused at proposal, and at approval when another
      change took the count down meanwhile;
   F. the leaver's blockers: RM of record, an open task, a report, an API client owned — LEAVER_BLOCKED naming them;
      each cleared by its own act; then the leaver is applied and the counterparty and task rows are byte-identical
@@ -36,7 +36,9 @@ Proves:
   K. no secret anywhere: no initial or chosen password in the config store, its log, the audit trail or any read;
   L. an unused initial credential expires (private config-service): refused, reason INITIAL_CREDENTIAL_EXPIRED.
 """
+import atexit
 import json
+import traceback
 import os
 import shutil
 import socket
@@ -192,14 +194,24 @@ def db_rows(sql, args=(), db=None):
         con.close()
 
 
+def gateway_refused_once(token):
+    """Round 2 (u4d-backend-2): a token is refused by the GATEWAY itself, not by config-service. The probe is a route
+    config-service never sees (workflow's task read, bearer only, no X-Actor): the gateway's own 401, body exactly
+    {status, error, message} with "Token revoked". /config/api/auth/me must refuse it too."""
+    st, b, _ = call("GET", f"/workflow/api/tasks/subject?type=UserAdminProbe&ref=UA-{RUN}", token=token)
+    st2, b2, _ = call("GET", "/config/api/auth/me", token=token)
+    ok = (st == 401 and isinstance(b, dict) and set(b) == {"status", "error", "message"}
+          and "Token revoked" in str(b.get("message")) and st2 == 401)
+    return ok, (st, b if isinstance(b, dict) else msg(b), st2, msg(b2))
+
+
 def gateway_refuses(token, seconds=15):
-    """Polls GET /config/api/auth/me with the token until the gateway refuses it (401), at most `seconds`."""
+    """Polls gateway_refused_once until it holds, at most `seconds`."""
     end = time.time() + seconds
     last = None
     while time.time() < end:
-        st, b, _ = call("GET", "/config/api/auth/me", token=token)
-        last = (st, msg(b))
-        if st == 401:
+        ok, last = gateway_refused_once(token)
+        if ok:
             return True, last
         time.sleep(1)
     return False, last
@@ -220,6 +232,8 @@ def seeded_snapshot():
 # ------------------------------------------------------------------ private config-service boots
 
 PROCS = []
+# Round 2 (docs-10): a private JVM never outlives the suite, however it ends (a must() exit, a crash, Ctrl-C).
+atexit.register(lambda: [stop(p) for p in PROCS])
 
 
 def free_port():
@@ -288,6 +302,30 @@ def stop(proc):
             proc.kill()
 
 
+def secret_list():
+    return [x for x in SECRETS if x and x not in ("Helix@2026",) and len(x) >= 12]
+
+
+def scan_private(data_dir, label):
+    """Round 2 (docs-12): before a private dir is removed, no password this run used is in its logs or its store."""
+    found = []
+    for name in sorted(os.listdir(data_dir)):
+        path = os.path.join(data_dir, name)
+        if name.endswith(".log"):
+            with open(path, errors="replace") as f:
+                txt = f.read()
+        elif name.endswith(".db"):
+            c = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=30)
+            try:
+                txt = "\n".join(c.iterdump())
+            finally:
+                c.close()
+        else:
+            continue
+        found += [name for x in secret_list() if x in txt]
+    check(f"{label} no password this run used is in the private dir's logs or store", not found, sorted(set(found)))
+
+
 def copy_live_store(prefix):
     tmp = tempfile.mkdtemp(prefix=prefix)
     src = sqlite3.connect(f"file:{CONFIG_DB}?mode=ro", uri=True)
@@ -306,6 +344,17 @@ def finish(code=None):
 
 
 # ================================================================== the run
+
+def _crash(kind, value, tb):
+    """An uncaught error is a stated FAIL with its traceback and exit 1, never a silent pass of what ran before it."""
+    global FAIL
+    FAIL += 1
+    print(f"  FAIL  ABORT the suite stopped on an uncaught {kind.__name__}: {value}")
+    traceback.print_tb(tb)
+    finish(1)
+
+
+sys.excepthook = _crash
 
 if not os.path.exists(CONFIG_DB):
     print(f"  ERROR config-service's store {CONFIG_DB} is not here (set HELIX_DATA_DIR)")
@@ -396,7 +445,8 @@ for svc in ("powerbi.reader", "system.report-reader"):
 check("B21 no refused joiner wrote a change or a record",
       not history(J1) and not db_rows("SELECT id FROM user_admin_changes WHERE actor_key = ?", (J1,)))
 
-st, ch = propose({**base, "hierarchy": {"supervisor": ADMIN, "department": "Credit", "role": "Analyst"}})
+HO = ((voc or {}).get("orgUnits") or [{}])[0].get("code")   # round 2 (docs-9): the vocabulary's first unit
+st, ch = propose({**base, "orgUnit": HO, "hierarchy": {"supervisor": ADMIN, "department": "Credit", "role": "Analyst"}})
 ch = must(st, ch, "propose joiner J1")
 LEAVE.append(J1)
 check("B22 the joiner is PENDING with its end state and no record yet",
@@ -420,9 +470,11 @@ check("B27 the approval applies the change and answers the credential once, no-s
 hist = history(J1)
 check("B28 ACTOR_ROLE v1 is ACTIVE, maker = proposer, checker = approver, roles as proposed",
       len(hist) == 1 and hist[0]["status"] == "ACTIVE" and hist[0]["maker"] == ADMIN and hist[0]["checker"] == CHECKER
-      and hist[0]["payload"]["roles"] == ["ANALYST"], hist)
+      and hist[0]["payload"]["roles"] == ["ANALYST"] and HO and hist[0]["payload"].get("orgUnit") == HO, hist)
 hh = history(J1, "USER_HIERARCHY")
-check("B29 USER_HIERARCHY v1 names the supervisor", len(hh) == 1 and hh[0]["payload"].get("supervisor") == ADMIN, hh)
+check("B29 USER_HIERARCHY v1 names the supervisor, maker = proposer, checker = approver",
+      len(hh) == 1 and hh[0]["payload"].get("supervisor") == ADMIN and hh[0]["maker"] == ADMIN
+      and hh[0]["checker"] == CHECKER, hh)
 row = db_rows("SELECT username, active, password_change_required, credential_expires_at FROM app_users"
               " WHERE actor_key = ?", (J1,))
 check("B30 the login row is active, change required, with an expiry", len(row) == 1 and row[0][1] == 1
@@ -496,6 +548,7 @@ other_ended = db_rows("SELECT ended_reason FROM auth_sessions WHERE subject = ? 
 check("C6c the other session's registry row is ended PASSWORD_CHANGED", len(other_ended) >= 1, other_ended)
 st, b = login(J1, J1_INITIAL)
 check("C7 the initial password no longer signs in", st == 401, (st, msg(b)))
+BAD_PASSWORD_SENTENCE = msg(b)
 st, s3 = login(J1, NEWPW)
 check("C8 the chosen password signs in with an ordinary session", st == 200 and "passwordChangeRequired" not in s3
       and s3["expiresInSeconds"] > 900, (st, s3))
@@ -515,7 +568,16 @@ check("D1 the proposer cannot approve a mover (403)", st == 403, (st, msg(b)))
 st, b, _ = approve(mv["changeRef"])
 check("D2 the mover is applied: ACTOR_ROLE v2 with the new roles",
       st == 200 and history(J1)[0]["version"] == 2 and history(J1)[0]["payload"]["roles"] == ["ANALYST", "CREDIT_OFFICER"]
-      and "credential" not in b, (st, msg(b)))
+      and history(J1)[0]["maker"] == ADMIN and history(J1)[0]["checker"] == CHECKER
+      and history(J1)[0]["payload"].get("orgUnit") == HO and "credential" not in b, (st, msg(b)))
+# Round 2 (docs-9): a person joined with no unit is moved to one; the unit is on the record the mover writes.
+OU = f"{P}.ou"
+apply_joiner(OU, ["ANALYST"])
+LEAVE.append(OU)
+st, mo = mover(OU, orgUnit=HO)
+st2, b2, _ = approve(mo["changeRef"]) if st == 200 else (st, mo, {})
+check("D2b a mover gives a person with no org unit one: payload.orgUnit on the new ACTOR_ROLE version",
+      st2 == 200 and history(OU)[0]["payload"].get("orgUnit") == HO and history(OU)[0]["version"] == 2, (st, st2, msg(b2)))
 st, b = mover(J1, roles=["CREDIT_OFFICER", "ANALYST"])
 check("D3 a mover that changes nothing is 409 USER_CHANGE_EMPTY", refused(st, b, 409, "USER_CHANGE_EMPTY"), (st, msg(b)))
 st, b = mover(J1, roles=[])
@@ -548,7 +610,9 @@ must(*call("POST", f"/config/api/masters/records/{rec['id']}/reject", {"comment"
 st, b, _ = approve(pend["changeRef"])
 check("D7 once it is decided the mover applies: USER_HIERARCHY v2 names the new supervisor",
       st == 200 and history(J1, "USER_HIERARCHY")[0]["payload"]["supervisor"] == CHECKER
-      and history(J1, "USER_HIERARCHY")[0]["payload"].get("department") == "Credit", (st, msg(b)))
+      and history(J1, "USER_HIERARCHY")[0]["payload"].get("department") == "Credit"
+      and history(J1, "USER_HIERARCHY")[0]["maker"] == ADMIN
+      and history(J1, "USER_HIERARCHY")[0]["checker"] == CHECKER, (st, msg(b)))
 st, b = mover(J1, orgUnit="NO-SUCH-UNIT")
 check("D8 a mover to an unknown org unit is 400", st == 400, (st, msg(b)))
 st, b = mover("RM.USER", roles=["RM"])
@@ -608,8 +672,11 @@ check("D19 the custody joiner has left before section E (no ACCESS_ADMIN)", hist
 # ------------------------------------------------------------------ F
 print("== F. the leaver's blockers ==")
 FR, FA = f"{P}.rm", f"{P}.an"
-apply_joiner(FR, ["RM"])
+fr_ap = apply_joiner(FR, ["RM"], login=True)
 LEAVE.append(FR)
+FR_PW = (fr_ap.get("credential") or {}).get("initialPassword")
+st, fr_s = login(FR, FR_PW) if FR_PW else (0, None)
+check("F0a the leaver was joined with a login and signs in once", st == 200 and (fr_s or {}).get("token"), (st, msg(fr_s)))
 apply_joiner(FA, ["ANALYST"], hierarchy={"supervisor": FR})
 LEAVE.append(FA)
 st, cp, _ = call("POST", "/counterparty/api/counterparties", {
@@ -618,9 +685,32 @@ st, cp, _ = call("POST", "/counterparty/api/counterparties", {
     "listedEntity": False, "regulatedFi": False, "pep": False, "adverseMedia": False, "highRiskJurisdiction": False,
     "complexOwnership": False, "rmId": FR}, actor=RM)
 cp = must(st, cp, "create the leaver's counterparty")
+# Round 2 (docs-4): a pool the leaver is a member of, a task taken from its queue, an ownership transfer the leaver
+# asked for and a master record the leaver submitted — each must block, each cleared by its own act.
+POOL = f"UA_POOL_{RUN}"
+st, pr, _ = call("POST", "/config/api/masters/ASSIGNMENT_POOL",
+                 {"recordKey": POOL, "payload": {"members": [FR], "strategy": "MANUAL"}}, actor=ADMIN)
+pr = must(st, pr, "propose the leaver's pool")
+must(*call("POST", f"/config/api/masters/records/{pr['id']}/approve", actor=CHECKER)[:2], "approve the leaver's pool")
 st, task, _ = call("POST", "/workflow/api/tasks", {"subjectType": "UserAdminProbe", "subjectRef": f"UA-{RUN}",
-                   "taskType": "UA_PROBE", "assignee": FR}, actor=RM)
-task = must(st, task, "create the leaver's task")
+                   "taskType": "UA_PROBE", "queueKey": POOL}, actor=RM)
+task = must(st, task, "post the leaver's task on the pool's queue")
+claimed = None
+for _ in range(15):   # workflow reads the new pool on its next directory refresh
+    st, claimed, _ = call("POST", f"/workflow/api/tasks/{task['taskRef']}/claim", actor=FR)
+    if st == 200:
+        break
+    time.sleep(1)
+check("F0b the leaver claims the task from the pool's queue", st == 200 and (claimed or {}).get("assignee") == FR,
+      (st, msg(claimed)))
+st, tr, _ = call("POST", f"/counterparty/api/initiation/counterparties/{cp['id']}/ownership/request",
+                 {"toRm": RM2, "mode": "ASSIGN"}, actor=FR)
+tr = must(st, tr, "the leaver asks to hand the counterparty to rm.user2")
+TR_REF = str(tr.get("transferId") or tr.get("id"))
+st, mrec, _ = call("POST", "/config/api/masters/CODE_VALUE",
+                   {"recordKey": f"UA_PENDING_{RUN}", "payload": {"label": "e2e user administration pending probe"}},
+                   actor=FR)
+mrec = must(st, mrec, "the leaver submits an ordinary master record")
 CID = f"ua-{RUN}-client"
 payload = {"name": f"UA client {RUN}", "owner": FR, "scopes": ["GET /portfolio/api/reports/**"], "rateTier": "STANDARD",
            "expiresAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 30 * 86400)),
@@ -629,26 +719,50 @@ st, rec, _ = call("POST", "/config/api/masters/API_CLIENT", {"recordKey": CID, "
 rec = must(st, rec, "propose the API client")
 api_ok = call("POST", f"/config/api/masters/records/{rec['id']}/approve", actor=CHECKER)[0] == 200
 check("F0 an API client owned by the leaver is registered", api_ok)
+F_SECTIONS = ("rmOfRecord", "tasks", "reports", "pools", "ownershipTransfers", "pendingApprovals", "apiClients")
+
+
+def has(secs, key, ref):
+    return any(ref in str(i.get("ref")) for i in secs[key]["items"] if i.get("blocking"))
+
+
 st, rd, _ = call("GET", f"{U}/{FR}/leaver-readiness", actor=ADMIN)
 secs = {s["key"]: s for s in (rd or {}).get("sections", [])}
-for _k in ("rmOfRecord", "tasks", "reports", "apiClients"):
+for _k in F_SECTIONS:
     secs.setdefault(_k, {"key": _k, "source": None, "items": []})  # a missing section fails F1, never a crash
 check("F1 the readiness names every blocker with its source",
       st == 200 and rd["ready"] is False
-      and any(i["ref"] == cp["reference"] for i in secs["rmOfRecord"]["items"])
-      and any(i["ref"] == task["taskRef"] for i in secs["tasks"]["items"])
-      and any(i["ref"] == FA for i in secs["reports"]["items"])
-      and (not api_ok or any(i["ref"] == CID for i in secs["apiClients"]["items"]))
+      and has(secs, "rmOfRecord", cp["reference"]) and has(secs, "tasks", task["taskRef"]) and has(secs, "reports", FA)
+      and has(secs, "pools", POOL) and has(secs, "ownershipTransfers", TR_REF)
+      and has(secs, "pendingApprovals", f"master {mrec['id']}")
+      and (not api_ok or has(secs, "apiClients", CID))
       and all(s["source"] for s in secs.values()), (st, rd))
 st, lv = leaver(FR)
 lv = must(st, lv, "propose the leaver")
+
+
+def fr_state():
+    return (json.dumps(history(FR), sort_keys=True),
+            db_rows("SELECT id, username, actor_key, password_hash, active, password_change_required, credential_expires_at,"
+                    " disabled_at, disabled_by FROM app_users WHERE lower(actor_key) = ?", (FR,)),
+            db_rows("SELECT jti, subject, issued_at, expires_at, ended_at, ended_reason, ended_by FROM auth_sessions"
+                    " WHERE lower(subject) = ? ORDER BY id", (FR,)))
+
+
+fr_before = fr_state()
 st, b, _ = approve(lv["changeRef"])
 m = msg(b)
 check("F2 the approval is 409 LEAVER_BLOCKED naming each section and reference",
-      refused(st, b, 409, "LEAVER_BLOCKED") and "rmOfRecord" in m and "tasks" in m and "reports" in m
-      and cp["reference"] in m and task["taskRef"] in m and FA in m, (st, m))
-check("F3 nothing changed: FR still holds RM and an active record", history(FR)[0]["payload"]["roles"] == ["RM"])
+      refused(st, b, 409, "LEAVER_BLOCKED") and all(k in m for k in F_SECTIONS if k != "apiClients" or api_ok)
+      and cp["reference"] in m and task["taskRef"] in m and FA in m and POOL in m and TR_REF in m
+      and f"master {mrec['id']}" in m and (not api_ok or CID in m), (st, m))
+check("F3 nothing changed: FR's history, login row and session rows are byte-identical across the refusal",
+      fr_state() == fr_before and history(FR)[0]["payload"]["roles"] == ["RM"] and fr_before[2], fr_before[1:])
 # clear each with its own act
+must(*call("POST", f"/counterparty/api/initiation/ownership/{TR_REF}/decision?accept=false", actor=RM2)[:2],
+     "rm.user2 declines the transfer")
+must(*call("POST", f"/config/api/masters/records/{mrec['id']}/reject", {"reason": "e2e leaver probe rejected"},
+           actor=CHECKER)[:2], "a checker rejects the leaver's pending record")
 st, res, _ = call("POST", "/counterparty/api/initiation/ownership/reassign-book",
                   {"fromRm": FR, "toRm": RM, "reason": "RM_LEFT_ORGANISATION", "note": "e2e leaver"}, actor=HEAD)
 res = must(st, res, "reassign the leaver's book")
@@ -656,6 +770,10 @@ must(*call("POST", f"/counterparty/api/initiation/ownership/batch/{res['batchRef
      "the receiving RM accepts")
 st, b, _ = call("POST", f"/workflow/api/tasks/{task['taskRef']}/complete", {"note": "e2e"}, actor=FR)
 check("F4 the leaver's task is completed by them", st == 200, (st, msg(b)))
+st, pr2, _ = call("POST", "/config/api/masters/ASSIGNMENT_POOL",
+                  {"recordKey": POOL, "payload": {"members": [RM], "strategy": "MANUAL"}}, actor=ADMIN)
+pr2 = must(st, pr2, "propose the pool without the leaver")
+must(*call("POST", f"/config/api/masters/records/{pr2['id']}/approve", actor=CHECKER)[:2], "approve the pool without the leaver")
 st, mvA = mover(FA, hierarchy={"supervisor": ADMIN})
 mvA = must(st, mvA, "propose the report's mover")
 must(*approve(mvA["changeRef"])[:2], "approve the report's mover")
@@ -668,20 +786,21 @@ if api_ok:
 st, rd, _ = call("GET", f"{U}/{FR}/leaver-readiness", actor=ADMIN)
 check("F5 the readiness is ready once each blocker is moved by its own act", st == 200 and rd["ready"] is True, rd)
 cp_before = call("GET", f"/counterparty/api/counterparties/{cp['id']}")[1]
-task_before = [t for t in call("GET", "/workflow/api/tasks?subjectType=UserAdminProbe", actor=ADMIN)[1] or []
-               if isinstance(t, dict) and t.get("taskRef") == task["taskRef"]]
+st_tb, task_before, _ = call("GET", f"/workflow/api/tasks/{task['taskRef']}", actor=ADMIN)
 st, b, _ = approve(lv["changeRef"])
-check("F6 the leaver is applied: roles [], no org unit, leftAt / leftBy, login none",
+live = db_rows("SELECT count(*) FROM auth_sessions WHERE lower(subject) = ? AND ended_at IS NULL", (FR,))
+check("F6 the leaver is applied: roles [], no org unit, leftAt / leftBy, login DISABLED, the session ended",
       st == 200 and history(FR)[0]["payload"]["roles"] == [] and history(FR)[0]["payload"].get("leftBy") == CHECKER
-      and "orgUnit" not in history(FR)[0]["payload"], (st, msg(b)))
+      and "orgUnit" not in history(FR)[0]["payload"] and (b.get("outcome") or {}).get("login") == "DISABLED"
+      and (b.get("outcome") or {}).get("sessionsEnded", 0) >= 1 and live == [(0,)], (st, msg(b), live))
 check("F7 its decision stored the readiness it was decided on", isinstance(b.get("decidedOn"), dict)
       and b["decidedOn"].get("ready") is True, b.get("decidedOn"))
 cp_after = call("GET", f"/counterparty/api/counterparties/{cp['id']}")[1]
-task_after = [t for t in call("GET", "/workflow/api/tasks?subjectType=UserAdminProbe", actor=ADMIN)[1] or []
-              if isinstance(t, dict) and t.get("taskRef") == task["taskRef"]]
-check("F8 the counterparty and the task are byte-identical across the approval",
-      json.dumps(cp_before, sort_keys=True) == json.dumps(cp_after, sort_keys=True)
-      and json.dumps(task_before, sort_keys=True) == json.dumps(task_after, sort_keys=True))
+st_ta, task_after, _ = call("GET", f"/workflow/api/tasks/{task['taskRef']}", actor=ADMIN)
+check("F8 the counterparty and the task (read by its own GET, 200) are byte-identical across the approval",
+      st_tb == 200 and st_ta == 200
+      and json.dumps(cp_before, sort_keys=True) == json.dumps(cp_after, sort_keys=True)
+      and json.dumps(task_before, sort_keys=True) == json.dumps(task_after, sort_keys=True), (st_tb, st_ta))
 check("F8b the counterparty's RM of record is rm.user, set by the ownership handshake", (cp_after or {}).get("rmId") == RM,
       (cp_after or {}).get("rmId"))
 LEAVE.remove(FR)
@@ -748,9 +867,9 @@ th.join()
 check("G1 the leaver is applied while sign-ins race it", st == 200 and b["outcome"]["login"] == "DISABLED", (st, msg(b)))
 LEAVE.remove(J1)
 ok, last = gateway_refuses(T_J1)
-check("G2 the leaver's token is refused at the gateway within 15 s (Token revoked)", ok and "revoked" in last[1].lower(), last)
+check("G2 the leaver's token is refused at the gateway within 15 s (Token revoked)", ok, last)
 raced = [t for t in minted]
-still = [t for t in raced if call("GET", "/config/api/auth/me", token=t)[0] != 401]
+still = [t for t in raced if not gateway_refused_once(t)[0]]
 check(f"G3 every token minted by a racing sign-in ({len(raced)}) is refused", raced and not still, (len(raced), len(still)))
 st, b, _ = call("GET", "/config/api/auth/me", token=T_RM)
 check("G4 another person's session is unaffected", st == 200, (st, msg(b)))
@@ -798,7 +917,7 @@ check("I3 exactly one ACTOR_ROLE version was written", len(history(CI)) == 1, hi
 LEAVE.append(CI)
 
 # ------------------------------------------------------------------ E, L, H: a private config-service
-print("== E. the ACCESS_ADMIN minimum (private config-service, minimum 4) ==")
+print("== E. the ACCESS_ADMIN minimum (private config-service, minimum = the holders + 2) ==")
 holders = {p["actorKey"] for p in call("GET", U, actor=ADMIN)[1]["people"] if "ACCESS_ADMIN" in p["roles"]}
 check("E0 the shared stack's ACCESS_ADMIN holders are measured", len(holders) >= 2, holders)
 st, b = mover(CHECKER, roles=[r for r in history(CHECKER)[0]["payload"]["roles"] if r != "ACCESS_ADMIN"] or ["COMPLIANCE"])
@@ -809,21 +928,29 @@ else:
     check("E1 (shared stack holds more than two holders: proposal allowed)", st in (200, 409), (st, msg(b)))
     if st == 200:
         call("POST", f"{U}/changes/{b['changeRef']}/withdraw", {"reason": "e2e minimum probe withdrawn"}, actor=ADMIN)
+# Round 2 (docs-11): the private minimum is derived from the holders measured, so a holder left behind by another run
+# moves the numbers, not the verdict. The server clamps the minimum to 10.
+MIN = len(holders) + 2
 ptmp = copy_live_store("ua-config-")
-proc, PB, up = boot_config(ptmp, {"HELIX_USER_ADMIN_MIN_ACCESS_ADMINS": "4"})
-check("E2 a private config-service came up over a copy of the live store, minimum 4", up)
+proc, PB, up = None, None, False
+if MIN > 10:
+    check(f"E2 the shared stack holds {len(holders)} ACCESS_ADMIN holders: a minimum of {MIN} is above the clamp (10), "
+          "so E2-E5 cannot run", False, sorted(holders))
+else:
+    proc, PB, up = boot_config(ptmp, {"HELIX_USER_ADMIN_MIN_ACCESS_ADMINS": str(MIN)})
+    check(f"E2 a private config-service came up over a copy of the live store, minimum {MIN} ({len(holders)} holders + 2)", up)
 if up:
     A1, A2, A3 = f"{P}.adm1", f"{P}.adm2", f"{P}.adm3"
     for k in (A1, A2):
         apply_joiner(k, ["ACCESS_ADMIN"], base=PB)
     st, b = leaver(A1, base=PB)
-    check("E3 with 4 holders, a leaver of one is refused at proposal (409 ACCESS_ADMIN_MINIMUM)",
+    check(f"E3 with {MIN} holders (the minimum), a leaver of one is refused at proposal (409 ACCESS_ADMIN_MINIMUM)",
           refused(st, b, 409, "ACCESS_ADMIN_MINIMUM"), (st, msg(b)))
     apply_joiner(A3, ["ACCESS_ADMIN"], base=PB)
     st, l1 = leaver(A1, base=PB)
-    l1 = must(st, l1, "propose A1's leaver with 5 holders")
+    l1 = must(st, l1, f"propose A1's leaver with {MIN + 1} holders")
     st, l2 = leaver(A2, base=PB)
-    l2 = must(st, l2, "propose A2's leaver with 5 holders")
+    l2 = must(st, l2, f"propose A2's leaver with {MIN + 1} holders")
     must(*approve(l2["changeRef"], base=PB)[:2], "approve A2's leaver")
     st, b, _ = approve(l1["changeRef"], base=PB)
     check("E4 the count moved meanwhile: the approval is 409 ACCESS_ADMIN_MINIMUM, nothing written",
@@ -837,7 +964,7 @@ if up:
     call("POST", f"/api/users/changes/{sm['changeRef']}/withdraw", {"reason": "e2e self-approval probe withdrawn"},
          actor=ADMIN, base=PB)
     st, vc, _ = call("GET", "/api/users/vocabulary", actor=ADMIN, base=PB)
-    check("E5 the vocabulary states the minimum in force", st == 200 and vc.get("minAccessAdmins") == 4, vc)
+    check("E5 the vocabulary states the minimum in force", st == 200 and vc.get("minAccessAdmins") == MIN, vc)
 
     print("== L. an unused initial credential expires (private config-service) ==")
     LJ = f"{P}.exp"
@@ -853,14 +980,15 @@ if up:
     cport = free_port()
     rtmp = tempfile.mkdtemp(prefix="ua-risk-")
     rproc, RB, rup = boot_risk(rtmp, f"http://127.0.0.1:{cport}")
-    proc, PB, up = boot_config(ptmp, {"HELIX_USER_ADMIN_MIN_ACCESS_ADMINS": "4", "WORKFLOW_SERVICE_URL": dead,
+    proc, PB, up = boot_config(ptmp, {"HELIX_USER_ADMIN_MIN_ACCESS_ADMINS": str(MIN), "WORKFLOW_SERVICE_URL": dead,
                                       "COUNTERPARTY_SERVICE_URL": dead, "RISK_SERVICE_URL": RB}, port=cport)
     check("L0 the private config-service came back up (workflow and counterparty on a closed port)", up)
     if up:
         st, b = login(LJ, LPW, base=PB)
         reason = db_rows("SELECT reason FROM login_events WHERE username = ? ORDER BY id DESC LIMIT 1", (LJ,), db=pdb)
         check("L1 the expired initial credential is refused with the uniform words, reason INITIAL_CREDENTIAL_EXPIRED",
-              st == 401 and reason == [("INITIAL_CREDENTIAL_EXPIRED",)], (st, msg(b), reason))
+              st == 401 and reason == [("INITIAL_CREDENTIAL_EXPIRED",)] and msg(b) == BAD_PASSWORD_SENTENCE,
+              (st, msg(b), BAD_PASSWORD_SENTENCE, reason))
 
         print("== H. fail closed when an owner cannot be read ==")
         HL = f"{P}.hl"
@@ -924,7 +1052,10 @@ if up:
               (st, st3, msg(b3)))
     stop(proc)
     stop(rproc)
+    scan_private(rtmp, "K2b'")
     shutil.rmtree(rtmp, ignore_errors=True)
+stop(proc)
+scan_private(ptmp, "K2b")
 shutil.rmtree(ptmp, ignore_errors=True)
 
 # ------------------------------------------------------------------ J
@@ -932,6 +1063,7 @@ print("== J. rows present: the lane's migrations over a store populated by the c
 if True:
     jtmp = tempfile.mkdtemp(prefix="ua-cut-")
     jdb = os.path.join(jtmp, "config.db")
+    j_jvm, j_path = (), "a store populated by the cut's jar"
     if CUT_DB and os.path.exists(CUT_DB):
         shutil.copy(CUT_DB, jdb)
         print(f"  NOTE  the store is one populated by the cut's jar ({CUT_DB})")
@@ -951,11 +1083,25 @@ if True:
         dst.commit()
         dst.close()
         print("  NOTE  no cut store supplied (UA_CUT_POPULATED_DB): the live store taken back to its pre-lane shape")
+        j_path = "the live store taken back to its pre-lane shape"
+
+        def vkey(v):
+            return tuple(int(x) for x in str(v).split("."))
+
+        above = [v for (v,) in db_rows("SELECT version FROM flyway_schema_history WHERE success = 1 AND version IS NOT NULL",
+                                       db=jdb) if vkey(v) > (2, 551)]
+        if above:
+            # Round 2 (docs-5): a later lane's migration is already applied, so V2.550 / V2.551 now sort below the
+            # store's tip and validate-on-migrate would refuse them. This path only: out-of-order for this boot.
+            j_jvm = ("-Dspring.flyway.out-of-order=true",)
+            j_path += f", booted out-of-order (applied above 2.551: {', '.join(sorted(above, key=vkey))})"
+            print(f"  NOTE  the copy already holds {', '.join(sorted(above, key=vkey))} above V2.551: this boot runs with "
+                  "spring.flyway.out-of-order=true (this fallback path only)")
     old_cols = "id, username, actor_key, display_name, password_hash, active"
     before = db_rows(f"SELECT {old_cols} FROM app_users ORDER BY id", db=jdb)
     tip_before = db_rows("SELECT max(installed_rank) FROM flyway_schema_history", db=jdb)
-    proc, JB, up = boot_config(jtmp)
-    check("J1 the lane's config-service boots over the cut-populated store", up)
+    proc, JB, up = boot_config(jtmp, jvm=j_jvm)
+    check(f"J1 the lane's config-service boots over {j_path}", up)
     if up:
         mig = db_rows("SELECT version, success FROM flyway_schema_history WHERE version IN ('2.550', '2.551') ORDER BY version",
                       db=jdb)
@@ -968,16 +1114,16 @@ if True:
         check("J4 the new columns default (flag false, timestamps NULL)", new == [(0,)], new)
         empty = (db_rows("SELECT count(*) FROM user_admin_changes", db=jdb), db_rows("SELECT count(*) FROM auth_sessions", db=jdb))
         check("J5 the new tables start empty", empty == ([(0,)], [(0,)]), empty)
-        with open(os.path.join(jtmp, "config.log"), errors="replace") as f:
-            logtxt = f.read()
-        check("J6 the schema self-check reports no problem", "schema self-check" not in logtxt.lower()
-              or "missing" not in logtxt.lower(), [ln for ln in logtxt.splitlines() if "schema self-check" in ln.lower()][:3])
+        st, sh, _ = call("GET", "/api/schema/health", base=JB)
+        check("J6 the schema self-check on the migrated store is OK (GET /api/schema/health)",
+              st == 200 and (sh or {}).get("ok") is True and (sh or {}).get("status") == "OK", (st, sh))
         st, sl = login(RM, "Helix@2026", base=JB)
         check("J7 a seeded sign-in on the migrated store answers its old keys only",
               st == 200 and set(sl) == {"actor", "displayName", "expiresInSeconds", "roles", "token"}, (st, sorted(sl or {})))
     print("  NOTE  the lane's jar cannot boot below V2.551 (its entities name the new columns), so "
           "e2e_flyway_migration's phase 1 cannot run it; this section is its rows-present proof")
     stop(proc)
+    scan_private(jtmp, "K2c")
     shutil.rmtree(jtmp, ignore_errors=True)
 
 # ------------------------------------------------------------------ cleanup: every ua person ends as a leaver
@@ -1006,8 +1152,14 @@ try:
     check("K2 no password this run used is in config-service's log", not any(s in logtxt for s in secrets))
 except OSError:
     check("K2 config-service's log is readable", False, CONFIG_LOG)
-st, au, _ = call("GET", f"/config/api/audit?limit=500", actor=ADMIN)
-check("K3 no password this run used is in the audit trail", not any(s in json.dumps(au) for s in secrets), st)
+trail = []
+for q in ("limit=500", "subjectType=UserChange&limit=1000", "subjectType=Login&limit=1000"):
+    st, au, _ = call("GET", f"/config/api/audit?{q}", actor=ADMIN)
+    trail.append((q, st, au))
+check("K3 the audit reads answer 200 with events, and no password this run used is in them",
+      all(st == 200 and isinstance(au, list) and au for _, st, au in trail)
+      and not any(x in json.dumps(au) for _, _, au in trail for x in secrets),
+      [(q, st, len(au) if isinstance(au, list) else au) for q, st, au in trail])
 
 AFTER = seeded_snapshot()
 check("Z2 config.admin / config.checker's ACTOR_ROLE records and login rows are byte-identical", BEFORE == AFTER,
