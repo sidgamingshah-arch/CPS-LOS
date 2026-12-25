@@ -1009,26 +1009,35 @@ public class UserAdminService {
     }
 
     /**
-     * Credential custody (round 2): the access administrator who approved a JOINER that was answered an initial
-     * credential held that joiner's password, so the two are one person for this act — neither checks a change the
-     * other proposed, in either direction. The link is permanent: a later password change does not clear it, since the
-     * holder could have made it. Under oidc / ldap no credential is answered, so no link exists.
+     * Credential custody (round 2, widened in round 3): the access administrator who approved a JOINER that was
+     * answered an initial credential held that joiner's password, so the two are one person for this act. Neither
+     * checks a change the other proposed, and neither checks a change ABOUT the other, in either direction. The link is
+     * permanent: a later password change does not clear it, since the holder could have made it. It is not transitive
+     * (a holder of a holder is not linked). Under oidc / ldap no credential is answered, so no link exists.
      */
     private void requireNoCredentialCustody(UserChange c, String checker, String decision) {
         String proposer = c.getProposedBy();
-        if (proposer == null || checker == null) return;
+        String subject = c.getActorKey();
+        if (checker == null) return;
         java.util.Set<String> keys = new java.util.LinkedHashSet<>();
         keys.add(checker.trim().toLowerCase(java.util.Locale.ROOT));
-        keys.add(proposer.trim().toLowerCase(java.util.Locale.ROOT));
+        if (proposer != null) keys.add(proposer.trim().toLowerCase(java.util.Locale.ROOT));
+        if (subject != null) keys.add(subject.trim().toLowerCase(java.util.Locale.ROOT));
         for (UserChange j : changes.findByKindAndStatusAndActorKeyIn(JOINER, APPLIED, keys)) {
-            if (!credentialAnswered(j)) continue;
-            boolean joinerChecksApprover = ActorIdentity.same(j.getDecidedBy(), proposer) && ActorIdentity.same(j.getActorKey(), checker);
-            boolean approverChecksJoiner = ActorIdentity.same(j.getDecidedBy(), checker) && ActorIdentity.same(j.getActorKey(), proposer);
-            if (joinerChecksApprover || approverChecksJoiner) {
-                throw ApiException.forbiddenAutonomy("'" + j.getActorKey() + "' and '" + j.getDecidedBy() + "' are linked by "
-                        + "credential custody: " + j.getDecidedBy() + " approved " + j.getActorKey() + "'s joiner change "
-                        + j.getChangeRef() + " and was answered " + j.getActorKey() + "'s initial credential, so neither may "
-                        + decision + " a change the other proposed (segregation of duties)");
+            if (!credentialAnswered(j) || j.getChangeRef().equals(c.getChangeRef())) continue;
+            String holder = j.getDecidedBy(), joiner = j.getActorKey();
+            String link = "'" + joiner + "' and '" + holder + "' are linked by credential custody: " + holder
+                    + " approved " + joiner + "'s joiner change " + j.getChangeRef() + " and was answered " + joiner
+                    + "'s initial credential, so ";
+            if (proposer != null && ((ActorIdentity.same(holder, proposer) && ActorIdentity.same(joiner, checker))
+                    || (ActorIdentity.same(holder, checker) && ActorIdentity.same(joiner, proposer)))) {
+                throw ApiException.forbiddenAutonomy(link + "neither may " + decision + " a change the other proposed "
+                        + "(segregation of duties)");
+            }
+            if (subject != null && ((ActorIdentity.same(holder, checker) && ActorIdentity.same(joiner, subject))
+                    || (ActorIdentity.same(joiner, checker) && ActorIdentity.same(holder, subject)))) {
+                throw ApiException.forbiddenAutonomy(link + "'" + checker + "' may not " + decision + " change "
+                        + c.getChangeRef() + " about '" + subject + "' (segregation of duties)");
             }
         }
     }
@@ -1390,9 +1399,10 @@ public class UserAdminService {
                 ? "A leaver's registered sessions are ended on approval (the gateway refuses them from its next refresh). "
                         + "Sessions minted before this release are not registered and end at their own expiry, at most the session cap."
                 : "Under " + securityMode + " the identity provider owns sessions: a leaver's identity-provider session "
-                        + "is not ended here (end it at the identity provider). A removed role is pushed to every service's "
-                        + "role cache on approval and is in force at once; a service that could not be told is named on "
-                        + "the approval's answer and keeps the old roles until its cache life ends.");
+                        + "is not ended here (end it at the identity provider). The role-cache push is not delivered under "
+                        + securityMode + " (each service asks a bearer of it, and the push carries none): a removed role "
+                        + "takes effect at each service's role-cache life (helix.rbac.cache-ttl-seconds, default 5 s), "
+                        + "and the approval's answer names each service it could not tell.");
         m.put("login", builtInLogins() ? "built-in" : "NOT_APPLICABLE (the identity provider owns credentials)");
         if (JOINER.equals(c.getKind())) {
             m.put("lockout", "A returning person's sign-in lockout, if any, stays until an access administrator unlocks it.");

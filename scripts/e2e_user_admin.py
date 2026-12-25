@@ -138,7 +138,8 @@ def approve(ref, actor=CHECKER, base=None, comment=None):
     return st, b, h
 
 
-def joiner(key, roles, login=False, hierarchy=None, display=None, username=None, base=None, org_unit=None):
+def joiner(key, roles, login=False, hierarchy=None, display=None, username=None, base=None, org_unit=None,
+           actor=ADMIN):
     body = {"kind": "JOINER", "actorKey": key, "displayName": display or f"UA person {key}", "roles": roles,
             "login": login, "reason": f"e2e user administration joiner {key}"}
     if hierarchy is not None:
@@ -147,18 +148,19 @@ def joiner(key, roles, login=False, hierarchy=None, display=None, username=None,
         body["username"] = username
     if org_unit is not None:
         body["orgUnit"] = org_unit
-    return propose(body, base=base)
+    return propose(body, base=base, actor=actor)
 
 
-def apply_joiner(key, roles, login=False, hierarchy=None, base=None):
-    st, ch = joiner(key, roles, login=login, hierarchy=hierarchy, base=base)
+def apply_joiner(key, roles, login=False, hierarchy=None, base=None, proposer=ADMIN, approver=CHECKER):
+    st, ch = joiner(key, roles, login=login, hierarchy=hierarchy, base=base, actor=proposer)
     ch = must(st, ch, f"propose joiner {key}")
-    st, ap, _ = approve(ch["changeRef"], base=base)
+    st, ap, _ = approve(ch["changeRef"], base=base, actor=approver)
     return must(st, ap, f"approve joiner {key}")
 
 
-def leaver(key, base=None):
-    return propose({"kind": "LEAVER", "actorKey": key, "reason": f"e2e user administration leaver {key}"}, base=base)
+def leaver(key, base=None, actor=ADMIN):
+    return propose({"kind": "LEAVER", "actorKey": key, "reason": f"e2e user administration leaver {key}"}, actor=actor,
+                   base=base)
 
 
 def apply_leaver(key, base=None):
@@ -326,6 +328,28 @@ def scan_private(data_dir, label):
     check(f"{label} no password this run used is in the private dir's logs or store", not found, sorted(set(found)))
 
 
+def store_access_admins(db):
+    """The persons holding ACCESS_ADMIN on ACTIVE ACTOR_ROLE rows of store `db` (UserAdminService.accessAdminHolders'
+    rule: not a service by name, not declared SERVICE / AI_AGENT, not an AI_AGENT holder)."""
+    roles, declared = {}, {}
+    for key, payload in db_rows("SELECT record_key, payload FROM master_records WHERE master_type = 'ACTOR_ROLE' "
+                                "AND status = 'ACTIVE'", db=db):
+        k = key.strip().lower()
+        p = json.loads(payload or "{}")
+        roles.setdefault(k, set()).update(p.get("roles") or [])
+        if p.get("principalKind"):
+            declared[k] = str(p["principalKind"]).strip().upper()
+    out = set()
+    for k, rs in roles.items():
+        if k in ("system", "engine") or k.startswith(("system.", "engine.", "apiclient.")):
+            continue
+        if declared.get(k) in ("SERVICE", "AI_AGENT") or "AI_AGENT" in rs:
+            continue
+        if "ACCESS_ADMIN" in rs:
+            out.add(k)
+    return out
+
+
 def copy_live_store(prefix):
     tmp = tempfile.mkdtemp(prefix=prefix)
     src = sqlite3.connect(f"file:{CONFIG_DB}?mode=ro", uri=True)
@@ -446,7 +470,10 @@ check("B21 no refused joiner wrote a change or a record",
       not history(J1) and not db_rows("SELECT id FROM user_admin_changes WHERE actor_key = ?", (J1,)))
 
 HO = ((voc or {}).get("orgUnits") or [{}])[0].get("code")   # round 2 (docs-9): the vocabulary's first unit
-st, ch = propose({**base, "orgUnit": HO, "hierarchy": {"supervisor": ADMIN, "department": "Credit", "role": "Analyst"}})
+# Round 3 (ND1): J1's joiner is proposed by CHECKER and approved by ADMIN, so ADMIN holds J1's credential and the
+# later changes about J1 (ADMIN proposes, CHECKER approves) stay clear of the custody link.
+st, ch = propose({**base, "orgUnit": HO, "hierarchy": {"supervisor": ADMIN, "department": "Credit", "role": "Analyst"}},
+                 actor=CHECKER)
 ch = must(st, ch, "propose joiner J1")
 LEAVE.append(J1)
 check("B22 the joiner is PENDING with its end state and no record yet",
@@ -454,13 +481,13 @@ check("B22 the joiner is PENDING with its end state and no record yet",
 st, b = propose({**base, "displayName": "again"})
 check("B23 a second proposal for the person is 409 USER_CHANGE_PENDING", refused(st, b, 409, "USER_CHANGE_PENDING"),
       (st, msg(b)))
-st, b, _ = approve(ch["changeRef"], actor=ADMIN)
+st, b, _ = approve(ch["changeRef"], actor=CHECKER)
 check("B24 the proposer cannot approve (403)", st == 403, (st, msg(b)))
 st, b, _ = approve(ch["changeRef"], actor=RM)
 check("B25 an RM cannot approve (403)", st == 403, (st, msg(b)))
 st, b, _ = call("POST", f"{U}/changes/{ch['changeRef']}/approve", {}, actor=None)
 check("B26 an approval with no X-Actor is 400", st == 400, (st, msg(b)))
-st, ap, h = approve(ch["changeRef"])
+st, ap, h = approve(ch["changeRef"], actor=ADMIN)
 ap = must(st, ap, "approve joiner J1")
 cred = ap.get("credential") or {}
 J1_INITIAL = cred.get("initialPassword") or ""
@@ -469,12 +496,12 @@ check("B27 the approval applies the change and answers the credential once, no-s
       and len(J1_INITIAL) >= 16 and "no-store" in h.get("Cache-Control", ""), (ap.get("status"), h.get("Cache-Control")))
 hist = history(J1)
 check("B28 ACTOR_ROLE v1 is ACTIVE, maker = proposer, checker = approver, roles as proposed",
-      len(hist) == 1 and hist[0]["status"] == "ACTIVE" and hist[0]["maker"] == ADMIN and hist[0]["checker"] == CHECKER
+      len(hist) == 1 and hist[0]["status"] == "ACTIVE" and hist[0]["maker"] == CHECKER and hist[0]["checker"] == ADMIN
       and hist[0]["payload"]["roles"] == ["ANALYST"] and HO and hist[0]["payload"].get("orgUnit") == HO, hist)
 hh = history(J1, "USER_HIERARCHY")
 check("B29 USER_HIERARCHY v1 names the supervisor, maker = proposer, checker = approver",
-      len(hh) == 1 and hh[0]["payload"].get("supervisor") == ADMIN and hh[0]["maker"] == ADMIN
-      and hh[0]["checker"] == CHECKER, hh)
+      len(hh) == 1 and hh[0]["payload"].get("supervisor") == ADMIN and hh[0]["maker"] == CHECKER
+      and hh[0]["checker"] == ADMIN, hh)
 row = db_rows("SELECT username, active, password_change_required, credential_expires_at FROM app_users"
               " WHERE actor_key = ?", (J1,))
 check("B30 the login row is active, change required, with an expiry", len(row) == 1 and row[0][1] == 1
@@ -485,7 +512,7 @@ st3, ppl, _ = call("GET", U, actor=ADMIN)
 blob = json.dumps([view, lst, ppl])
 check("B31 no read carries the credential (the change, the list, the people)",
       st == st2 == st3 == 200 and J1_INITIAL not in blob and "initialPassword" not in blob, (st, st2, st3))
-st, b, _ = approve(ch["changeRef"])
+st, b, _ = approve(ch["changeRef"], actor=ADMIN)
 check("B32 a second approval is 409 USER_CHANGE_NOT_PENDING", refused(st, b, 409, "USER_CHANGE_NOT_PENDING"), (st, msg(b)))
 
 J2 = f"{P}.j2"
@@ -634,19 +661,19 @@ st, ap, _ = approve(ch["changeRef"])
 ap = must(st, ap, "approve the custody joiner")
 A2_INITIAL = (ap.get("credential") or {}).get("initialPassword")
 check("D10 a joiner with ACCESS_ADMIN and a login is answered its credential to CHECKER", bool(A2_INITIAL), msg(ap))
-j1_before = history(J1)
-st, m1 = mover(J1, actor=CHECKER, displayName="UA Joiner One (custody probe 1)")
-m1 = must(st, m1, "CHECKER proposes a J1 mover")
+ou_before = history(OU)  # round 3: a subject outside every custody link
+st, m1 = mover(OU, actor=CHECKER, displayName="UA OU (custody probe 1)")
+m1 = must(st, m1, "CHECKER proposes a mover")
 st, b, _ = approve(m1["changeRef"], actor=A2)
 check("D11 direction 1: the joiner approving its credential holder's proposal is 403 credential custody",
       st == 403 and "credential custody" in msg(b), (st, msg(b)))
 st, b, _ = call("POST", f"{U}/changes/{m1['changeRef']}/reject", {"comment": "e2e custody probe rejection"}, actor=A2)
 check("D12 direction 1: and so is its rejection", st == 403 and "credential custody" in msg(b), (st, msg(b)))
-check("D13 J1's ACTOR_ROLE history is unchanged by the refusals", history(J1) == j1_before)
+check("D13 the subject's ACTOR_ROLE history is unchanged by the refusals", history(OU) == ou_before)
 st, b, _ = approve(m1["changeRef"], actor=ADMIN)
 check("D14 control: another access administrator approves it (200)", st == 200, (st, msg(b)))
-st, m2 = mover(J1, actor=A2, displayName="UA Joiner One (custody probe 2)")
-m2 = must(st, m2, "the custody joiner proposes a J1 mover")
+st, m2 = mover(OU, actor=A2, displayName="UA OU (custody probe 2)")
+m2 = must(st, m2, "the custody joiner proposes a mover")
 st, b, _ = approve(m2["changeRef"], actor=CHECKER)
 check("D15 direction 2: the credential holder approving the joiner's proposal is 403 credential custody",
       st == 403 and "credential custody" in msg(b), (st, msg(b)))
@@ -658,21 +685,41 @@ SECRETS.append(A2_PW)
 st2, _, _ = call("POST", "/config/api/auth/password", {"currentPassword": A2_INITIAL, "newPassword": A2_PW},
                  token=(s_a2 or {}).get("token"))
 check("D17 the custody joiner sets its own password", st == 200 and st2 == 200, (st, st2))
-st, m3 = mover(J1, actor=CHECKER, displayName="UA Joiner One (custody probe 3)")
-m3 = must(st, m3, "CHECKER proposes another J1 mover")
+st, m3 = mover(OU, actor=CHECKER, displayName="UA OU (custody probe 3)")
+m3 = must(st, m3, "CHECKER proposes another mover")
 st, b, _ = approve(m3["changeRef"], actor=A2)
 check("D18 permanence: after the password change the link still refuses (403 credential custody)",
       st == 403 and "credential custody" in msg(b), (st, msg(b)))
 must(*call("POST", f"{U}/changes/{m3['changeRef']}/withdraw", {"reason": "e2e custody probe withdrawn"},
            actor=CHECKER)[:2], "withdraw the custody probe")
-apply_leaver(A2)
+# Round 3 (ND1): the link also stands between the checker and the change's SUBJECT, both directions.
+cp_before, a2_before = history(CHECKER), history(A2)
+st, m4 = mover(CHECKER, actor=ADMIN, displayName=f"UA checker (custody probe 4, {RUN})")
+m4 = must(st, m4, "ADMIN proposes a mover about the credential holder")
+st, b, _ = approve(m4["changeRef"], actor=A2)
+check("D20a subject side: the joiner approving a change about its credential holder is 403 credential custody",
+      st == 403 and "credential custody" in msg(b) and m4["changeRef"] in msg(b) and "segregation of duties" in msg(b)
+      and history(CHECKER) == cp_before, (st, msg(b)))
+call("POST", f"{U}/changes/{m4['changeRef']}/withdraw", {"reason": "e2e custody probe withdrawn"},
+     actor=ADMIN)  # not must(): under a broken gate the probe was applied, and D20b must still run
+st, m5 = mover(A2, actor=ADMIN, displayName=f"UA admin2 (custody probe 5, {RUN})")
+m5 = must(st, m5, "ADMIN proposes a mover about the joiner")
+st, b, _ = approve(m5["changeRef"], actor=CHECKER)
+check("D20b subject side: the credential holder approving a change about the joiner is 403 credential custody",
+      st == 403 and "credential custody" in msg(b) and m5["changeRef"] in msg(b) and "segregation of duties" in msg(b)
+      and history(A2) == a2_before, (st, msg(b)))
+call("POST", f"{U}/changes/{m5['changeRef']}/withdraw", {"reason": "e2e custody probe withdrawn"},
+     actor=ADMIN)  # not must(): under a broken gate the probe was applied, and D20b must still run
+st, lv = leaver(A2, actor=CHECKER)
+lv = must(st, lv, "the credential holder proposes the custody joiner's leaver")
+must(*approve(lv["changeRef"], actor=ADMIN)[:2], "a third person approves it (the holder may not, D20b)")
 check("D19 the custody joiner has left before section E (no ACCESS_ADMIN)", history(A2)[0]["payload"].get("roles") == [],
       history(A2)[0]["payload"])
 
 # ------------------------------------------------------------------ F
 print("== F. the leaver's blockers ==")
 FR, FA = f"{P}.rm", f"{P}.an"
-fr_ap = apply_joiner(FR, ["RM"], login=True)
+fr_ap = apply_joiner(FR, ["RM"], login=True, proposer=CHECKER, approver=ADMIN)  # ADMIN holds FR's credential (ND1)
 LEAVE.append(FR)
 FR_PW = (fr_ap.get("credential") or {}).get("initialPassword")
 st, fr_s = login(FR, FR_PW) if FR_PW else (0, None)
@@ -754,7 +801,7 @@ st, b, _ = approve(lv["changeRef"])
 m = msg(b)
 check("F2 the approval is 409 LEAVER_BLOCKED naming each section and reference",
       refused(st, b, 409, "LEAVER_BLOCKED") and all(k in m for k in F_SECTIONS if k != "apiClients" or api_ok)
-      and cp["reference"] in m and task["taskRef"] in m and FA in m and POOL in m and TR_REF in m
+      and cp["reference"] in m and task["taskRef"] in m and FA in m and POOL in m and f"ownershipTransfers: 1 ({TR_REF};" in m
       and f"master {mrec['id']}" in m and (not api_ok or CID in m), (st, m))
 check("F3 nothing changed: FR's history, login row and session rows are byte-identical across the refusal",
       fr_state() == fr_before and history(FR)[0]["payload"]["roles"] == ["RM"] and fr_before[2], fr_before[1:])
@@ -928,17 +975,27 @@ else:
     check("E1 (shared stack holds more than two holders: proposal allowed)", st in (200, 409), (st, msg(b)))
     if st == 200:
         call("POST", f"{U}/changes/{b['changeRef']}/withdraw", {"reason": "e2e minimum probe withdrawn"}, actor=ADMIN)
-# Round 2 (docs-11): the private minimum is derived from the holders measured, so a holder left behind by another run
-# moves the numbers, not the verdict. The server clamps the minimum to 10.
-MIN = len(holders) + 2
+# Round 2 (docs-11), round 3: the private minimum is derived from the holders IN THE COPY the private service counts,
+# so a holder left behind by another run (or planted in the copy) moves the numbers, not the verdict. The server
+# clamps the minimum to 10.
 ptmp = copy_live_store("ua-config-")
+if os.environ.get("UA_PLANT_COPY_ADMIN"):  # proof hook: a holder present only in the copy
+    with sqlite3.connect(os.path.join(ptmp, "config.db"), timeout=30) as con:
+        con.execute("INSERT INTO master_records (id, master_type, record_key, payload, status, version, maker, created_at) "
+                    "SELECT max(id) + 1, 'ACTOR_ROLE', ?, ?, 'ACTIVE', 1, 'e2e.plant', created_at FROM master_records",
+                    (f"{P}.plant", json.dumps({"displayName": "UA planted holder", "roles": ["ACCESS_ADMIN"]})))
+copy_holders = store_access_admins(os.path.join(ptmp, "config.db"))
+MIN = len(copy_holders) + 2
 proc, PB, up = None, None, False
 if MIN > 10:
-    check(f"E2 the shared stack holds {len(holders)} ACCESS_ADMIN holders: a minimum of {MIN} is above the clamp (10), "
-          "so E2-E5 cannot run", False, sorted(holders))
+    check(f"E2 the copy holds {len(copy_holders)} ACCESS_ADMIN holders: a minimum of {MIN} is above the clamp (10), "
+          "so E2-E5 cannot run", False, sorted(copy_holders))
 else:
     proc, PB, up = boot_config(ptmp, {"HELIX_USER_ADMIN_MIN_ACCESS_ADMINS": str(MIN)})
-    check(f"E2 a private config-service came up over a copy of the live store, minimum {MIN} ({len(holders)} holders + 2)", up)
+    vc0 = call("GET", "/api/users", actor=ADMIN, base=PB)[1] if up else {}
+    check(f"E2 a private config-service came up over a copy of the live store, minimum {MIN} ({len(copy_holders)} "
+          "holders in the copy + 2), and it counts the same holders", up and (vc0 or {}).get("accessAdmins") == len(copy_holders),
+          (up, (vc0 or {}).get("accessAdmins"), sorted(copy_holders)))
 if up:
     A1, A2, A3 = f"{P}.adm1", f"{P}.adm2", f"{P}.adm3"
     for k in (A1, A2):
@@ -977,11 +1034,34 @@ if up:
     dead = f"http://127.0.0.1:{free_port()}"
     # Round 2 (Q-c): a private risk-service whose role cache lives 600 s reads this private config-service, which
     # names it as risk; workflow and counterparty stay on a closed port (their pushes fail and are stated).
-    cport = free_port()
+    # Round 3 (ND5): cport is unbound while risk boots, so another process can take it; when config then fails on
+    # a port in use, both are stopped and booted again on a new port (at most three tries).
     rtmp = tempfile.mkdtemp(prefix="ua-risk-")
-    rproc, RB, rup = boot_risk(rtmp, f"http://127.0.0.1:{cport}")
-    proc, PB, up = boot_config(ptmp, {"HELIX_USER_ADMIN_MIN_ACCESS_ADMINS": str(MIN), "WORKFLOW_SERVICE_URL": dead,
-                                      "COUNTERPARTY_SERVICE_URL": dead, "RISK_SERVICE_URL": RB}, port=cport)
+    clog = os.path.join(ptmp, "config.log")
+    held = None
+    for attempt in range(3):
+        cport = free_port()
+        if attempt == 0 and os.environ.get("UA_HOLD_CPORT"):  # proof hook: someone else takes the port meanwhile
+            held = socket.socket()
+            held.bind(("127.0.0.1", cport))
+            held.listen(1)
+        mark = os.path.getsize(clog) if os.path.exists(clog) else 0
+        rproc, RB, rup = boot_risk(rtmp, f"http://127.0.0.1:{cport}")
+        proc, PB, up = boot_config(ptmp, {"HELIX_USER_ADMIN_MIN_ACCESS_ADMINS": str(MIN), "WORKFLOW_SERVICE_URL": dead,
+                                          "COUNTERPARTY_SERVICE_URL": dead, "RISK_SERVICE_URL": RB}, port=cport)
+        if up:
+            break
+        with open(clog, errors="replace") as fh:
+            fh.seek(mark)
+            port_taken = "already in use" in fh.read()
+        stop(proc)
+        stop(rproc)
+        if held:
+            held.close()
+            held = None
+        if not port_taken:
+            break
+        print(f"NOTE  the private config-service's port {cport} was taken; booting both again (try {attempt + 2})")
     check("L0 the private config-service came back up (workflow and counterparty on a closed port)", up)
     if up:
         st, b = login(LJ, LPW, base=PB)

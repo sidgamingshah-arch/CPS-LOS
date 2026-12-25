@@ -76,13 +76,15 @@ unambiguous alphabet. It is shown **once**: in the approval answer and in the ap
 (`[data-one-time-credential]`), with Copy and "I have handed it over". It is:
 
 - stored only as a hash, never in clear;
-- **a custody link between two people.** The approver who was answered a joiner's credential could sign in as
-  that joiner until the joiner sets their own password. So the joiner and that approver may never decide a
-  change the other proposed, in either direction and for good, even after the password is changed: 403
-  `credential custody` (segregation of duties). Example: Ravi approves Meera's joiner and hands her the
-  password; neither Ravi nor Meera may ever approve or reject a change the other proposed, a third access
-  administrator does. Other maker-checker gates (Master Data, rule-pack sign-off, other services' SoD) do not
-  read this link (handoff Q3);
+- **a custody link between two people.** The approver who was answered a joiner's credential can sign in as
+  that joiner, and in that first session can set the joiner's password and keep the identity. So the joiner and
+  that approver may never decide a change the other proposed, nor a change about the other, in either direction
+  and for good, even after the password is changed: 403 `credential custody` (segregation of duties). Example:
+  Ravi approves Meera's joiner and hands her the password; neither may ever approve or reject a change the other
+  proposed, nor a change about the other (Ravi cannot approve a move of Meera, Meera cannot approve a move of
+  Ravi); a third access administrator does. Either may still PROPOSE such a change. The link is between those two
+  only: it does not chain (if Meera later approves Arun's joiner, Ravi and Arun are not linked). Other
+  maker-checker gates (Master Data, rule-pack sign-off, other services' SoD) do not read this link (handoff Q3);
 - in no audit event, sign-in event, change view, readiness answer or log line (suite §K checks every one);
 - **for a short first session**: a sign-in on it lasts at most 15 minutes and answers
   `passwordChangeRequired: true`, and the screen then asks for a new password before anything else. This is a
@@ -129,7 +131,11 @@ origination, risk, decision, portfolio, copilot, limits, workflow, at their `*_S
 `USER_CHANGE_RBAC_PUSH_FAILED` on config's audit trail with the service and the reason; the approval still
 stands, and that service keeps the old roles until its own cache life ends. Example: a credit officer is moved
 back to analyst while workflow-service is restarting; the answer lists workflow-service FAILED, and for at
-most one cache life workflow still treats them as a credit officer. This holds under oidc / ldap too.
+most one cache life workflow still treats them as a credit officer. Under oidc / ldap the push is not delivered:
+each service asks a bearer on its governance endpoints and the push carries none, so the answer lists every service
+FAILED and a removed role takes effect at each service's own cache life (`helix.rbac.cache-ttl-seconds`, 5 s by
+default). The push is decided by roles only: a MOVER that keeps the roles and only narrows the org unit pushes
+nothing, since no service reads an org unit for access today (handoff Q-c).
 
 ## 5. Leaver blockers and their sources
 

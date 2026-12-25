@@ -198,10 +198,16 @@ the UI-contract lint, the selftests and the browser suites did not run (stated, 
 The owner answered Q4, the pre-release sessions, Q-c and Q11 (2026-12-25); the integrator's round 2 then put Q-c in this
 lane and left Q4 and Q11 to the owner's next step.
 
-- **Q3. Who receives the initial credential** (follow-up)? As built: the approver, once. Because that person could sign
-  in as the joiner until the joiner sets their own password, round 2 adds a **custody link**: the joiner and that
-  approver may never decide a change the other proposed, in either direction, for good (403 `credential custody`,
-  `UserAdminService.requireNoCredentialCustody`). **Not covered**, and named so nobody assumes it is: master-data
+- **Q3. Who receives the initial credential** (follow-up)? As built: the approver, once. Because that person can sign in
+  as the joiner and, in that first session, set the joiner's password and keep the identity (Q4), round 2 adds a
+  **custody link**: the joiner and that approver may never decide a change the other proposed (round 2) nor a change
+  about the other (round 3), in either direction, for good (403 `credential custody`,
+  `UserAdminService.requireNoCredentialCustody`). Either may still propose such a change; a third person decides it.
+  A sealed hand-over of the credential straight to the joiner (the approver never sees it) would close the gap
+  everywhere, this gate and all the uncovered ones below. **Not transitive** (round 3, ND4): if the holder Ravi
+  approved Meera and Meera later approves Arun, Ravi and Arun are not linked, though Ravi could reach Arun through
+  Meera's identity; chaining it would refuse ever-growing sets of people on a link nobody can see, so it is left to
+  the sealed hand-over. **Not covered**, and named so nobody assumes it is: master-data
   maker-checker (the pair can still be maker and checker of one ordinary master record), rule-pack sign-off, and every
   other service's segregation-of-duties check (CAD, pricing, decisions …). Example: Ravi approved Meera's joiner; Ravi
   cannot approve Meera's user-administration proposal, but could still check a Master Data record Meera made.
@@ -215,7 +221,11 @@ lane and left Q4 and Q11 to the owner's next step.
 - **Q-c. Push a removed role to every service's cache at once** — owner: **Yes**, **built in round 2**: after the
   approval commits, every LEAVER and every MOVER whose roles lose one is pushed to the eight services' actor-directory
   caches; each outcome is on the answer, a failure is logged and audited and never blocks the approval (guide §4).
-  What it does not cover: a service that could not be told keeps the old roles until its own cache life; a second
+  What it does not cover: under oidc / ldap the push is not delivered (each service asks a bearer and the push carries
+  none: eight FAILED, the role ends at each cache life, 5 s by default; round 3, ND2); a MOVER that only narrows the
+  org unit pushes nothing (round 3, ND3: the push is decided by roles, and no service on this branch reads an org unit
+  for access — U3 lane b's unit scope is not here; once it is, a narrowed unit should push too); a service that could
+  not be told keeps the old roles until its own cache life; a second
   instance of a service on PostgreSQL relies on that service's own invalidation bus (its endpoint publishes it); a
   generic Master Data ACTOR_ROLE approval pushes nothing (as before).
 - **Q-d (decided).** The owner chose to hand off without `ui_contract_sweep` and `ui_chains` (2026-12-25); the
@@ -238,8 +248,8 @@ lane and left Q4 and Q11 to the owner's next step.
 >   `USER_CHANGE_STALE`). A joiner's initial credential is answered ONCE to the approver, hashed only, never logged or
 >   audited, expires unused (`INITIAL_CREDENTIAL_EXPIRED`), and its first session lasts at most 900 s with
 >   `passwordChangeRequired` — a screen rule, not a restricted token. The approver answered a joiner's credential and
->   that joiner never decide a change the other proposed (403 `credential custody`, both directions, for good; no other
->   maker-checker reads the link). A MOVER cannot clear a supervisor (`hierarchy: null` 400). Every built-in session is registered by jti
+>   that joiner never decide a change the other proposed nor a change about the other (403 `credential custody`, both
+>   directions, for good; not transitive; no other maker-checker reads the link). A MOVER cannot clear a supervisor (`hierarchy: null` 400). Every built-in session is registered by jti
 >   (`SessionRegistry`, under `login`, fail closed) before it is handed out; a LEAVER approval disables the login and ends
 >   every registered session in its own transaction (`lockAll` of `master-records`, `user-admin`, `login`, then
 >   `auth-revocation`); a session minted before V2.551 ends at its own expiry. A leaver is refused while an owner holds
@@ -333,12 +343,13 @@ carries no X-Actor, like every existing caller of that endpoint, and quotes a fa
 | M24 decision_comment removed from V2.550 (SQLite) | docs-12 | J6 (SCHEMA_DRIFT on UserChange); E2 also (the copied store's checksum no longer matches) |
 | S1 control: a 2.552 history row planted in the §J copy, fix in place | docs-5 | none: J1 "booted out-of-order (applied above 2.551: 2.552)", NOTE printed, 156/0 |
 | S2 the same row, the out-of-order path removed | docs-5 | J1 |
-| S3 a third ACCESS_ADMIN holder planted in the private copy only | docs-11 | E3 |
-Cut-populated §J: scratch checkout of 0e5bdbc1, config-service built and booted once on an empty data dir (flyway 15 rows to 2.85, 26 logins, 699 master records), then UA_CUT_POPULATED_DB=<its config.db>: e2e_user_admin 156/0, J1-J7 green, J3 "every login row (26)".
+| S3 a third ACCESS_ADMIN holder planted in the private copy only | docs-11 | E3 (round 2's fix: the minimum still read the shared stack; re-recorded in §11 after round 3's fix) |
 | U1 the Refused notice shows only 403 refusals again | docs-6 | browser 5 |
 | U2 credential dialog dismissable | docs-7 | browser 3 (then the run stops: the dialog is gone) |
 | U3 SetPasswordDialog calls onCancel in its catch | docs-8 | browser 4b (then the run stops) |
 | U4 the reader's own row filtered from the people table | docs-17 | browser 1 |
+
+Cut-populated §J: scratch checkout of 0e5bdbc1, config-service built and booted once on an empty data dir (flyway 15 rows to 2.85, 26 logins, 699 master records), then UA_CUT_POPULATED_DB=<its config.db>: e2e_user_admin 156/0, J1-J7 green, J3 "every login row (26)".
 
 M13's run aborted early and left a custody joiner holding ACCESS_ADMIN on the scratch store, which then broke E3 in the
 next runs under the old fixed minimum of 4: that is docs-11's failure seen live, and the reason the minimum is now
@@ -363,6 +374,95 @@ derived. After every mutation the true code was rebuilt (`recfg.sh` / `regw.sh`)
 against Vite on :5173 and the gateway on :8080), and the two-instance PostgreSQL proof of the `user-admin` lock
 (`python3 scripts/e2e_postgres_profile.py`, once a case for it is added).
 
+## 11. Round 3
+
+The integrator's round-3 review of `299f9bc9` (READY_WITH_FOLLOWUPS). Nothing merged from product/base this round. Commits:
+
+```
+88e9346 U4 lane d round 3 (ND1): the custody link also stands between the checker and the change's subject
+8a54982 U4 lane d round 3 (docs-11): the private minimum counts the holders in the copy it boots on
+8db3733 U4 lane d round 3 (ND2, ND3): the oidc / ldap note says the role-cache push is not delivered
+24a7e55 U4 lane d round 3 (ND5): the private config reboot retries on a port taken meanwhile
+ddbd45e U4 lane d round 3 (ND6): F2 matches the transfer item as the refusal renders it
+(this handoff is the last commit)
+```
+
+| Item | Change | Commit | Proof | Mutation (product rebuilt, suite run, restored) |
+|---|---|---|---|---|
+| 1 ND1 — custody checked between proposer and checker only | `requireNoCredentialCustody` also takes the change's subject: the holder may not decide a change about the joiner, nor the joiner a change about the holder (403 `credential custody`, the joiner change ref, segregation of duties, the sentence worded for the subject); the joiner change is never matched against itself (it would answer B32's "not pending" with custody). Guide §3, Q3, §9, the suite description | `88e9346` | D20a (ADMIN proposes a mover about CHECKER, A2 approves) and D20b (ADMIN proposes a mover about A2, CHECKER approves): each 403 `credential custody` naming the change and segregation of duties, history unchanged, then withdrawn; D19 now has CHECKER propose A2's leaver and ADMIN approve it | M25, the round-2 method back: D20a and D20b red (both approvals 200), and Z2 red as well (the applied probe changed `config.checker`'s record) |
+| 2 docs-11 (FIXED_WEAKLY) — the minimum read the shared stack, not the copy | the holders are counted in the copy's `config.db` by `accessAdminHolders`' rule (ACTIVE ACTOR_ROLE, not a service by name, not declared SERVICE / AI_AGENT, no AI_AGENT role); E2 also checks the private `accessAdmins` equals that count | `8a54982` | S3 re-recorded: `UA_PLANT_COPY_ADMIN=1` plants a third holder in the copy before the boot: E2 "minimum 5 (3 holders in the copy + 2)", E3 green, 158 / 0 | S4, the shared-stack count back with the plant in place: E3 red (the leaver is accepted, 200) |
+| 3 ND2 — the oidc / ldap note claimed the push is in force | limitsNote and guide §4: under oidc / ldap the push is not delivered (each service asks a bearer, the push carries none), a removed role takes effect at each service's cache life (`helix.rbac.cache-ttl-seconds`, 5 s by default) | `8db3733` | text only | — |
+| 4 ND3 — an org-unit-only mover is not pushed | recorded: Q-c "does not cover" and guide §4 (the push is decided by roles; no service on this branch reads an org unit for access, U3 lane b's unit scope is not here) | `8db3733` and this commit | — | — |
+| 5 ND4 — custody is not transitive | recorded in Q3 with the reason | this commit | — | — |
+| 6 Q3 wording | Q3 and guide §3: the holder can set the joiner's password and keep the identity (Q4's wording); a sealed hand-over of the credential to the joiner closes the gap everywhere | `88e9346` and this commit | — | — |
+| 7 ND5 — cport unbound during the private risk boot | when config does not come up and its log since that try says the port is in use, both are stopped and booted again on a new port, at most three tries, with a NOTE | `24a7e55` | `UA_HOLD_CPORT=1` holds the first port during the first try: "port … was taken; booting both again (try 2)", L0 green, 158 / 0 | S5, one try only with the port held: L0 red |
+| 8 ND6 — `TR_REF in m` passed on any digit run | F2 matches `ownershipTransfers: 1 (<ref>;` as `blockingSummary` renders it | `ddbd45e` | F2 green | M26, the item's ref set to the fixed text `TRANSFER` (the section still listed): F1 and F2 red |
+| 9 ND7 — handoff layout | the cut-populated §J paragraph moved below the mutation table; S3's row points here | this commit | — | — |
+
+**What ND1 means for the people using it.** Whoever approved a person's account and saw the first password can never
+approve a later change about that person (a move, a departure), and that person can never approve a change about
+them. With only two access administrators nothing locks: the holder PROPOSES the change and the other approves it.
+Example: Ravi approved Meera's account. To move Meera, Ravi proposes the move and Priya approves it; if Priya
+proposes it, Ravi cannot approve it, and a third administrator would. The suite now does the same with its own
+people: J1's and FR's joiners are proposed by CHECKER and approved by ADMIN (B24, B28, B29, B32 follow), and the
+D11–D18 probes run on a person joined without a login (`{P}.ou`), so the subject link does not overlap the proposer
+link they prove.
+
+**Results** (on a fresh `HELIX_DATA_DIR`, `run-all.sh`, config-service rebuilt with `mvn -q -o -DskipTests
+-Dmaven.compiler.release=21 -pl config-service -am package`; helix-common untouched):
+
+| Check | Result |
+|---|---|
+| `py_compile` of the suite and `run_regression.py` | ok |
+| `e2e_user_admin` on the true code, after the last mutation was restored and rebuilt | **158 / 0** (was 156: D20a, D20b) |
+| the same with `UA_PLANT_COPY_ADMIN=1 UA_HOLD_CPORT=1` | 158 / 0 |
+| `check_client_content` (hard), commit-message check | 0 hits, none |
+| frontend lint / selftests, `check_migration_parity` | not run: no frontend file or migration changed |
+| full regression | not re-run (the integrator runs it at merge) |
+
+**Residue on the scratch store, recorded.** Each M25 run applied the D20a probe, so that scratch store's
+`config.checker` record carries a probe display name (Z2 caught it). The shipped code cannot do this. With two
+administrators it cannot be put back through this act (the proposer cannot approve, and CHECKER cannot approve a
+change about themselves). The store is disposable. D20's display names now carry the run id, so a later run does not
+propose an empty change. A failed D20a no longer stops the run before D20b, since its withdraw is not `must()`.
+
+The open rbac cache-invalidate door (the owner question) is unchanged.
+
+## 12. Round 4
+
+The integrator's round-4 review of `65dd60b1` (READY_WITH_FOLLOWUPS): one item. No product code changed, so nothing
+was rebuilt; the stack ran the round-3 jars (config-service at `65dd60b1`) with Vite on :5173.
+
+```
+35229f0 U4 lane d round 4 (ND8): the browser suite's cleanup respects credential custody and is checked
+(this handoff is the last commit)
+```
+
+**ND8.** Step 3 has config.checker approve the browser joiner (with a login), so since `88e9346` config.checker holds
+its credential custody, and the cleanup's leaver (config.admin proposes, config.checker approves) was refused 403
+`credential custody`. The catch printed only a NOTE, so the run read green while it left the joiner ACTIVE with a
+working login and a leaver nobody could approve. Now `applyChange` takes a proposer and an approver (default today's
+pair). In the cleanup, config.checker proposes the joiner's leaver and config.admin approves it (as `e2e_user_admin`
+D19). BR keeps today's pair, since it was joined without a login. Each person's ACTOR_ROLE history is re-read and
+checked (`cleanup: <k> ends as a leaver`; an empty history passes), the joiner's answer is checked to be
+`outcome.login === "DISABLED"`, and an exception is a FAIL before the count, so the exit code turns red.
+
+| Run | Result |
+|---|---|
+| `node --check frontend/e2e/user_admin_ui.mjs` | ok |
+| `cd frontend && node e2e/user_admin_ui.mjs` with the fix | **23 / 0**, exit 0 (the three cleanup checks PASS) |
+| mutation A: the old pair back for the joiner's leaver (config.admin proposes, config.checker approves) | 21 / 1, exit 1: `cleanup: uaui….joiner ends as a leaver` FAIL naming `credential custody` (the exception check) |
+| mutation B: the joiner's leaver call skipped | 21 / 1, exit 1: `cleanup: uaui….joiner ends as a leaver` FAIL, the latest payload still `roles: ["ANALYST"]` (the history check) |
+| restored, run again | 23 / 0, exit 0 |
+| `python3 scripts/e2e_user_admin.py` | **158 / 0** |
+
+**Residue, recorded.** Each mutation run leaves its browser joiner ACTIVE (ANALYST, with a working login) on this
+session's scratch store: `uaui449030.joiner` (A, plus its PENDING leaver nobody can approve) and `uaui466150.joiner`
+(B). The store is disposable; no shipped path leaves one.
+
+Not touched, as instructed: ND3 (the integrator's, after own-unit reads merge), and ND1's subject-side strictness, ND4
+and the rbac cache-invalidate door (the owner's).
+
 ---
 
 ASSUMPTIONS
@@ -372,6 +472,7 @@ ASSUMPTIONS
   `*_SERVICE_URL`s; config-service drops its own cache in-process, and the gateway holds none.
 
 UNVERIFIED ITEMS
+- Round 3's intermediate commits were not each run; the suite was run on the final tree (158 / 0) and with each mutation.
 - The `user-admin` lock under two writers (PostgreSQL, two instances) — not run here.
 - The cache push on PostgreSQL with several instances of one service: the push reaches the instance the URL lands on,
   and the existing rbac bus carries it to the others (F4); proved on SQLite only (§N).
