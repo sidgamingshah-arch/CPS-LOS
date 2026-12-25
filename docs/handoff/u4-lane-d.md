@@ -48,7 +48,7 @@ fefb862 U4 lane d round 2 (Q-c): push a removed role to every service's role cac
 9a22f46 U4 lane d round 2: suite cases for the review's suite findings
 2870221 U4 lane d round 2: the screen states the server's refusal; the credential dialog stays
 dd31557 U4 lane d round 2: the guide and the suite description
-@@REPORTCOMMIT@@ U4 lane d round 2: full regression report
+5377db2 U4 lane d round 2: full regression report
 (this handoff is the last commit)
 ```
 
@@ -354,9 +354,9 @@ derived. After every mutation the true code was rebuilt (`recfg.sh` / `regw.sh`)
 | `user_admin_ui.mjs` | 20 / 0 (was 18 / 0) |
 | Static guards | `check_migration_parity` OK · `check_http_client_timeouts` OK · `airgap_check` 23 / 0 · `check_masters_catalogue` OK · `check_client_content` 0 hits · `check_pinned_supply_chain` OK · `check_deploy_templates --selftest` 172 / 0 · `e2e_base_posture --selftest` 26 / 0 |
 | Frontend | `tsc --noEmit` clean · `ui-contract-lint --strict` 0 violations · lint / case / workbench / screens / nomenclature / i18n / rtl selftests ok |
-| **Full `run_regression.py`** (fresh store, alone on the stack) | @@REGRESSION@@ |
-| Named suites in that run | @@NAMED@@ |
-| `e2e_base_posture --live` | @@POSTURE@@ |
+| **Full `run_regression.py`** (fresh store, alone on the stack) | **262 suites, 21,356 passed, 0 failed, PASS, 84.6 min** (report `regression-reports/20261225T154911`, stamped `6013f0d`, the draft handoff, on the jars of `dd31557`). Against the reference (261 / 21,200 at `fbbfb684`): +1 suite, +156 assertions, exactly `e2e_user_admin` |
+| Named suites in that run | `e2e_user_admin` 156/0 · `e2e_login_hardening` 94/0 · `e2e_client_credentials` 115/0 · `e2e_auth_session` 44/0 · `e2e_security_extras` 86/0 · `e2e_rbac_config` 7/0 · `e2e_governance_posture` 135/0 · `e2e_cache_invalidation_bus` 63/0 · `e2e_org_hierarchy` 149/0 · `e2e_rm_reassignment` 53/0 · `e2e_airgap_check` 84/0 |
+| `e2e_base_posture --live` | 31 / 0 on a fresh, untouched stack (as in round 1). Run on the store the regression had just used it is 29 / 2: `e2e_bahrain_pack` signs and activates BH-CBB packs during the run, which the live audit rightly reports; not a lane finding |
 
 **Not run here, with the exact command for whoever can:** `ui_contract_sweep` / `ui_chains` (owner Q-d:
 `node frontend/e2e/contract_fixtures.mjs && node frontend/e2e/ui_contract_sweep.mjs && node frontend/e2e/ui_chains.mjs`
