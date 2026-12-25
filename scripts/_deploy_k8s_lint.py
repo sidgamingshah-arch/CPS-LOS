@@ -1252,9 +1252,17 @@ def check(t):
     if not m or int(m.group(1)) != longest:
         t.f("KE3", DOC, 0, f"the KE3 row must state the controller's read timeout as at least **{longest} s** (the "
                            f"gateway's longest route), states {m.group(1) + ' s' if m else 'none'}")
-    for duty in ("plain HTTP", "invalid header", "WAF"):
+    for duty in ("plain HTTP", "TLS 1.2 or higher", "invalid header", "WAF", "X-Forwarded-For"):
         if duty not in row:
             t.f("KE3", DOC, 0, f"the KE3 row must state the controller's duty on {duty}")
+    # the body size: nothing in front of the gateway may refuse a body the gateway accepts on any route
+    sizes = [int(x) for x in re.findall(r"\$\{HELIX_GATEWAY_LIMITS_SIZE_[A-Z_]*:(\d+)\}", gy)]
+    largest = -(-max(sizes or [0]) // (1024 * 1024))
+    m = re.search(r"bodies up to [^*]*\*\*(\d+) MiB\*\*", row)
+    if not sizes or not m or int(m.group(1)) != largest:
+        t.f("KE3", DOC, 0, f"the KE3 row must state that the controller and the WAF admit request bodies up to "
+                           f"**{largest} MiB** (the gateway's largest size limit), states "
+                           f"{m.group(1) + ' MiB' if m else 'none'}")
 
     # ---------------- KE4: ENFORCED gateway, its trust, forwarded headers off on every JVM
     gws = [k for k, v in svcs.items() if v.get("kind") == "GATEWAY"]
@@ -1749,6 +1757,9 @@ def _rename_entry(old, new):
                               CHART + "/values.schema.json")])
 
 
+_XFF_CLAUSE = (" It passes the client address it accepted as the LAST `X-Forwarded-For` entry: it appends its own peer "
+               "and never forwards a client-supplied entry as the last (the gateway trusts the last entry from "
+               "`{ingress_proxy_cidrs}`).")
 T = CHART + "/templates/"
 _SECRET_DOC = ("automountServiceAccountToken: false\n---\napiVersion: v1\nkind: Secret\nmetadata:\n"
                "  name: {{ $name }}\ntype: Opaque\n")
@@ -1877,6 +1888,9 @@ EXTRA_PLANTS = [
         {"HELIX_X\n- name: HELIX_AUTH_MODE": "PERMISSIVE"}))),
     ("KS9", "a catalogue entry renamed helix-deployment-* everywhere the catalogue checks read",
      _rename_entry("copilot-service", "helix-deployment-copilot")),
+    ("KE3", "the X-Forwarded-For duty dropped", _sub(DOC, _XFF_CLAUSE, "")),
+    ("KE3", "the body-size duty at the default limit", _sub(DOC, "**72 MiB**", "**50 MiB**")),
+    ("KE3", "the TLS 1.2 duty dropped", _sub(DOC, " (TLS 1.2 or higher only, no redirect)", " (no redirect)")),
     ("KD4", "an active / passive AWS catalogue", _json(AWS_CAT_FILE, lambda d: d["services"]["aicam"].update(
         {"desiredCount": 2}))),
 ]

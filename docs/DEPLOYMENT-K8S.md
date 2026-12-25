@@ -24,7 +24,7 @@ page is that lint's criteria page. Every row of §4's tables is one check id, an
 memory, pool sizes, calls and callers, and the same environment, value for value, except a closed table of platform
 differences: the document store's credentials are `static` (the task role is ECS-only) and its endpoint, bucket,
 region and path style are the bank's; the database host is the bank's; the gateway trusts the ingress controller's
-addresses; AI CAM trusts the pod CIDRs. Every Java entry also carries the two S3 key secrets. **Change both catalogues
+addresses (the controller pods' source range as the gateway pod sees it, not an external load balancer's); AI CAM trusts the pod CIDRs. Every Java entry also carries the two S3 key secrets. **Change both catalogues
 together.**
 
 **The inputs** (all required): `images` (the fourteen digests), `hosts.ui` / `hosts.api`, `ingress.className` /
@@ -69,7 +69,10 @@ annotation in a bank's values, checked against the schema) report nothing.
    Secret and key in values. The chart never creates a Secret.
 4. **Create the `helix` database with C collation** before install, as on AWS (§3 of `docs/DEPLOYMENT-AWS.md`), on
    PostgreSQL 16 with `max_connections` at least KD5's floor.
-5. **Choose the ingress controller and meet KE3**: TLS only, invalid headers dropped, the read timeout, a WAF in front.
+5. **Choose the ingress controller and meet KE3**: TLS 1.2 or higher only, invalid headers dropped, the read timeout,
+   the body size, a WAF in front, and the client address as the last `X-Forwarded-For` entry. Set
+   `network.ingressProxyCidrs` to the controller pods' source range as the gateway pod sees it, not the external load
+   balancer's range.
 6. **Run a CNI that enforces NetworkPolicy. This is a MUST.** The three modules' `X-Actor` trust depends on it (§5).
    Check it before the modules are installed: from a pod that is not one of a module's callers, opening that module's
    port must fail.
@@ -108,7 +111,7 @@ annotation in a bank's values, checked against the schema) report nothing.
 |---|---|
 | KE1 | Exactly one Ingress, `helix`, with exactly two rules: the UI host to `frontend:8080` and the API host to `gateway-service:8080`, and no `defaultBackend`. |
 | KE2 | Its `tls` covers both hosts with the values' Secret, its class is the values', both required by the schema, and its annotations come only from the bank's values: `values.yaml` ships none (`ingress.annotations` is `{}`), and the schema refuses any key containing `snippet` (any case). |
-| KE3 | The ingress controller refuses plain HTTP (TLS only, no redirect), drops an invalid header field, has a WAF in front of it, and reads an upstream for at least **900 s** (the gateway's longest route timeout). The bank configures these on its controller; the lint pins the number to the gateway. |
+| KE3 | The ingress controller refuses plain HTTP (TLS 1.2 or higher only, no redirect), drops an invalid header field, has a WAF in front of it, and reads an upstream for at least **900 s** (the gateway's longest route timeout). The controller and the WAF admit request bodies up to the gateway's largest size limit, **72 MiB** (the Auto-scoring route's; the default is 50 MiB), so nothing in front refuses a body the gateway accepts; the gateway's 413 `PAYLOAD_TOO_LARGE` is the limit of record. It passes the client address it accepted as the LAST `X-Forwarded-For` entry: it appends its own peer and never forwards a client-supplied entry as the last (the gateway trusts the last entry from `{ingress_proxy_cidrs}`). The bank configures these on its controller; the lint pins both numbers to the gateway. |
 | KE4 | The gateway runs `HELIX_AUTH_MODE=ENFORCED` with `HELIX_AUTH_SECRET` a secret it shares with config-service, trusts `{ingress_proxy_cidrs}` and allows the origin `https://{ui_hostname}`; every JAVA and GATEWAY entry sets `SERVER_FORWARD_HEADERS_STRATEGY=NONE` (Spring Boot otherwise trusts forwarded headers when it detects Kubernetes). |
 
 ### Data
@@ -156,9 +159,9 @@ cell is a K id).
 | N3 | No chart meaning: private image, log and secret access is the cluster's. |
 | N5 | KN3. |
 | E1 | KE1. |
-| E2 | KE2. |
-| E3, E5 | Doc-pinned under KE3: the controller's duties. |
-| E4 | KE3. |
+| E2 | KE2 (the certificate) and KE3 (TLS 1.2 or higher). |
+| E3, E5 | Doc-pinned under KE3: the controller's duties, the body size admitted up to the gateway's largest limit among them. |
+| E4 | KE3 (timeout and X-Forwarded-For). |
 | E6 | KE4. |
 | D1, D2, D7 | No chart meaning: the database, its parameters and the keys are the bank's (§5). |
 | D3 | KD2. |
