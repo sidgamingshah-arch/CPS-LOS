@@ -843,7 +843,7 @@ time was spent") with no call. A bank's own bean is not budgeted by Helix.
 nocontent, unknown, malformed, trailing (an object followed by more text), duplicate (an object naming `status` twice),
 oversize, redirect, slow and slowbody. It is not the ICAI service. Suite: `e2e_udin_verification`.
 
-### 2i. An e-sign provider → document execution (U4 lane b)
+### 2i. An e-sign / e-stamp provider → document execution (U4 lane b; e-stamp not built)
 
 **Ships OFF.** `ESIGN_POLICY/DEFAULT` is seeded global, illustrative and `enabled: false`, and no `ESIGN_PROVIDER` is
 seeded. Enabling e-sign waits for the bank's legal review of the signing method and the provider's licence. While it

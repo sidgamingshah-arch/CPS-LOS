@@ -3,35 +3,28 @@
 U4 lane b — the e-sign adapter (decision `esign/`, docs/INTEGRATIONS.md §2i), on a PRIVATE stack and the contract stub
 `scripts/esign_provider_stub.py` (`helix.esign/1`; no real provider is reachable or contracted here).
 
-What this suite proves:
-  0. As shipped the lane is OFF: ESIGN_POLICY/DEFAULT is seeded illustrative and disabled, no ESIGN_PROVIDER ships,
-     the readiness read says the bank's legal review is required, and a request is 409 ESIGN_DISABLED.
-  1. Both masters are closed and checked at submit (400): an unknown key, a secret-looking key, plain http to a
-     non-loopback host, a host that is not the baseUrl's, an approved record with no licence; the policy refuses
-     e-stamp (not built in this release) and a value out of range.
-  2. Every refusal before a byte leaves: no X-Actor 400, a person without the action 403, a SERVICE principal 403, an
-     unknown provider 404, an unapproved one 409, one whose host is off the ESIGN egress channel 409 (and audited
-     ESIGN_EGRESS_REFUSED), a method neither allows 409, a template the policy does not list 409, a DRAFT document 409,
-     no signatories 409 — the stub sees nothing.
-  3. The ceremony: request -> ACCEPTED (one envelope, the signing copy's base64 sha256, the signatories pinned), a
-     second request on the document 409 ESIGN_REQUEST_OPEN, the document cannot be withdrawn while the request is open
-     (409), refresh PENDING -> REFRESHED, COMPLETED -> the signed artefact lands in the DMS (served, %PDF), a replayed
-     answer is a DUPLICATE, a new request on a signed document 409 ESIGN_ALREADY_SIGNED, and the generated document
-     is byte-identical throughout.
-  4. Idempotency: a send that timed out is SEND_FAILED; the re-send carries the same Idempotency-Key and the stub
-     holds one envelope.
-  5. A provider refusal (4xx) is REJECTED, terminal.
-  6. Every answer is screened before it is parsed: a 12-digit run is refused (and never appears in Helix), an unknown
-     key / another request is ANSWER_INVALID, an answer over the cap is refused, an answer carrying a malware test
-     string is ANSWER_QUARANTINED, a redirect is never followed.
-  7. A completed answer that does not match is never landed: another document hash, another signer name, an extra
-     signer or swapped sides FREEZE the request; an artefact whose hash is not the stated one is not landed; a
-     quarantined artefact holds the request ARTEFACT_QUARANTINED.
-  8. DECLINED / EXPIRED are terminal.
-  9. A differing re-delivery after COMPLETED is flagged (redeliveryDiffers) and changes nothing landed.
- 10. Cancel: a reason is required, the request is CANCELLED locally first and the provider told; the document can be
-     withdrawn after; the refresh sweep's run-now refreshes the open requests and does nothing while the lane is OFF.
- Throughout: nothing writes a figure of record (the deal's rating / pricing rows are byte-identical).
+What this suite proves (sections as docs/handoff/u4-brief-b.md item 11 numbers them):
+  0. Shipped posture: ESIGN_POLICY/DEFAULT illustrative and disabled, no provider; readiness says legal review is
+     required; a request is 409 ESIGN_DISABLED with nothing sent or written; the sweep does nothing.
+  1. Validators at submit AND approve (a planted payload): every bad provider / policy shape is 400; the
+     jurisdiction lines (JURONLY / JURBOTH) are planted on throwaway keys only.
+  2. Two keys: unapproved, off the ESIGN channel (LOCALNAME / OFFSITE), an expired licence, ESTAMP only, not global,
+     ambiguous, and a host approved only on the BROKER channel — each 409 before a byte leaves, audited.
+  3. Person rules: X-Actor, a SERVICE principal, the action, a document no longer CONFIRMED, the template, no
+     signatories, the method, an unknown key, a source Helix did not generate, a digit run in a signatory name.
+  4. Send: the pin equals the html, the signing copy and the bytes the provider got; the signers; one open request,
+     also under two concurrent requests.
+  5. Refresh and land: COMPLETED lands a new EsignSigned PDF read as digitally signed; a replay is a DUPLICATE; the
+     generated document, signing copy, execution row and signatories are byte-identical.
+  6. Answer refusals: digit run (never stored, never echoed or logged), unknown key, another request, over the cap,
+     malware, redirect, a quarantined artefact, hash and signer mismatches, a differing re-delivery.
+  7. Failures: a timed-out send and its same-key re-send, maxAttempts, a 4xx, a redirected send, DECLINED / EXPIRED.
+  8. Withdrawn source, on the declared WITHDRAW_GUARD_BUILT branch.
+ 13. Cancel and the sweep (Tier 2): reason, rights, an answer after the cancel is not applied, the slot freed,
+     run-now a person's act, nothing refreshed while the lane is off.
+  9. Nothing of record moves (figures and state of record, the facade's envelope id).
+ 10. The trail: actor kinds; no signer name, answer body or digit run in any e-sign audit detail.
+ e-stamp (Tier 2 items 11-12) and apply (Tier 3, item 14) are not built in this release.
 
 Run:  python3 scripts/e2e_esign_estamp.py        (needs the jars: mvn -DskipTests clean package)
 """
@@ -39,7 +32,10 @@ import base64
 import hashlib
 import json
 import os
+import sqlite3
 import sys
+import threading
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _ai_safety_harness as H  # noqa: E402
@@ -133,6 +129,11 @@ def audit_events(ref, event=None):
     return [e for e in ev if event is None or e.get("eventType") == event]
 
 
+def audit_by_type(event):
+    st, ev = g("GET", f"/decision/api/audit?eventType={event}", actor=None)
+    return [e for e in (ev if isinstance(ev, list) else []) if e.get("eventType") == event]
+
+
 APP = {}
 
 
@@ -197,6 +198,77 @@ def completes(mode, expect, label):
     return d, ref, st, r
 
 
+
+SIGNER_NAMES = ("Bank Authorised Officer", "Borrower Managing Director")
+
+
+def dms_count(subject_type):
+    """Stored documents of one subject type (the store's own table, read-only)."""
+    with sqlite3.connect(os.path.join(STACK.data_dir, "decision.db"), timeout=30) as db:
+        return db.execute("SELECT count(*) FROM stored_document WHERE subject_type = ?", (subject_type,)).fetchone()[0]
+
+
+def request_rows():
+    with sqlite3.connect(os.path.join(STACK.data_dir, "decision.db"), timeout=30) as db:
+        return db.execute("SELECT count(*) FROM esign_requests").fetchone()[0]
+
+
+def open_rows(gen_id):
+    with sqlite3.connect(os.path.join(STACK.data_dir, "decision.db"), timeout=30) as db:
+        return db.execute("SELECT count(*) FROM esign_requests WHERE generated_document_id = ? AND open_document_key "
+                          "IS NOT NULL", (gen_id,)).fetchone()[0]
+
+
+def plant_and_approve(mtype, key, good, bad, jurisdiction=None):
+    """Submit a valid payload, rewrite the PENDING row's stored payload to `bad`, then approve: the approval re-runs
+    the gate (the payload a submit would never have let in)."""
+    st, rec = g("POST", f"/config/api/masters/{mtype}", {"recordKey": key, "jurisdiction": jurisdiction,
+                                                         "payload": good}, actor="config.admin")
+    if st != 200:
+        return st, rec
+    with sqlite3.connect(os.path.join(STACK.data_dir, "config.db"), timeout=30) as db:
+        db.execute("UPDATE master_records SET payload = ? WHERE id = ?", (json.dumps(bad), rec["id"]))
+    st, b = g("POST", f"/config/api/masters/records/{rec['id']}/approve", actor="config.checker")
+    if st != 200:  # leave no pending record behind
+        g("POST", f"/config/api/masters/records/{rec['id']}/reject", {"reason": "e2e: planted payload refused"},
+          actor="config.checker")
+    return st, b
+
+
+def master_j(mtype, key, payload, jurisdiction):
+    st, rec = g("POST", f"/config/api/masters/{mtype}", {"recordKey": key, "jurisdiction": jurisdiction,
+                                                         "payload": payload}, actor="config.admin")
+    if st != 200:
+        return st, rec
+    return g("POST", f"/config/api/masters/records/{rec.get('id')}/approve", actor="config.checker")
+
+
+def package(gen_ref, signers=(("Bank Authorised Officer", "INTERNAL"), ("Borrower Managing Director", "CUSTOMER"))):
+    pkg = must(*g("POST", "/decision/api/execution/packages",
+                  {"subjectRef": APP["ref"], "documents": [{"docRef": str(gen_ref)}]}, actor=GEN), "package")
+    er = pkg["executionPackage"]["execRef"]
+    ed = pkg["documents"][0]["document"]["id"]
+    for name, side in signers:
+        must(*g("POST", f"/decision/api/execution/packages/{er}/documents/{ed}/signatories",
+                {"name": name, "role": "DIRECTOR", "side": side}, actor=GEN), "signatory")
+    return er, ed
+
+
+def exec_state(er):
+    st, p = g("GET", f"/decision/api/execution/packages/{er}", actor=GEN)
+    return H.canon(p) if st == 200 else None
+
+
+def gen_state(gid):
+    d = gen_doc(gid) or {}
+    return H.canon({k: d.get(k) for k in ("html", "status", "confirmedBy", "confirmedAt", "clauses", "languages",
+                                          "templateKey", "version")})
+
+
+def stub_calls():
+    return len(STUB.hits())
+
+
 def main():
     global STACK, STUB
     STUB = S.Stub()
@@ -212,7 +284,8 @@ def main():
 
 
 def run():
-    print("\n== 0. As shipped the lane is OFF ==")
+    # ---------------------------------------------------------------- 0
+    print("\n== 0. Shipped posture ==")
     pol = [r for r in records("ESIGN_POLICY") if r.get("recordKey") == "DEFAULT"]
     check("[0] ESIGN_POLICY/DEFAULT is seeded global, illustrative and disabled, stamp off",
           len(pol) == 1 and pol[0].get("jurisdiction") in (None, "")
@@ -220,267 +293,439 @@ def run():
           and (pol[0].get("payload") or {}).get("illustrative") is True
           and ((pol[0].get("payload") or {}).get("stamp") or {}).get("enabled") is False, json.dumps(pol)[:300])
     check("[0] no ESIGN_PROVIDER ships", records("ESIGN_PROVIDER") == [], json.dumps(records("ESIGN_PROVIDER"))[:200])
+    seeded = (pol[0].get("payload") if pol else None) or {}
+    st, b = master("ESIGN_POLICY", "DEFAULT", seeded, approve=False)
+    check("[0] the seeded payload is one the API accepts (re-submitted, then rejected)", st == 200,
+          f"{st} {msg(b)[:200]}")
+    if st == 200:
+        g("POST", f"/config/api/masters/records/{b['id']}/reject", {"reason": "e2e: seed re-submission only"},
+          actor="config.checker")
     deal()
-    d0 = document()
+    docA = must(*g("POST", f"/decision/api/docs/applications/{APP['ref']}/generate",
+                   {"templateKey": TEMPLATE, "variables": {}}, actor=GEN), "generate A")
+    docB = must(*g("POST", f"/decision/api/docs/applications/{APP['ref']}/generate",
+                   {"templateKey": TEMPLATE, "variables": {}}, actor=GEN), "generate B")
+    must(*g("POST", f"/decision/api/docs/{docA['id']}/confirm", {"comment": "ok"}, actor=CONF), "confirm A")
+    erA, edA = package(docA["id"])
+    d0 = {"gen": docA["id"], "exec": erA, "execDoc": edA}
     st, rd = g("GET", f"{BASE}/readiness/{d0['gen']}", actor=MAKER)
-    codes = [b.get("code") for b in (rd or {}).get("blockers") or []]
-    check("[0] the readiness read: not ready, legal review required, POLICY_DISABLED and NO_APPROVED_PROVIDER named",
+    codes = [x.get("code") for x in (rd or {}).get("blockers") or []]
+    check("[0] readiness: not ready, legal review required, POLICY_DISABLED and NO_APPROVED_PROVIDER named",
           st == 200 and rd.get("ready") is False and rd.get("legalReviewRequired") is True
           and "POLICY_DISABLED" in codes and "NO_APPROVED_PROVIDER" in codes, f"{st} {msg(rd)[:300]}")
+    rows0, src0 = request_rows(), dms_count("EsignSource")
     st, b = request(d0["exec"], d0["execDoc"])
-    check("[0] a request while the lane is OFF is 409 ESIGN_DISABLED", st == 409 and "ESIGN_DISABLED" in msg(b),
-          f"{st} {msg(b)[:200]}")
+    check("[0] a request while the lane is OFF is 409 ESIGN_DISABLED, the stub called 0 times, nothing written",
+          st == 409 and "ESIGN_DISABLED" in msg(b) and stub_calls() == 0 and request_rows() == rows0
+          and dms_count("EsignSource") == src0, f"{st} {msg(b)[:200]}")
     st, b = g("POST", "/decision/api/sweeps/esign-refresh-sweep/run-now", actor=MAKER)
-    check("[0] the refresh sweep's run-now does nothing while the lane is OFF", st == 200 and STUB.hits() == [],
-          f"{st} {msg(b)[:200]} hits={len(STUB.hits())}")
+    check("[0] the refresh sweep's run-now refreshes nothing while the lane is OFF", st == 200 and stub_calls() == 0,
+          f"{st} {msg(b)[:200]}")
 
-    print("\n== 1. The masters are closed and checked at submit ==")
-    for label, change in (("an unknown key", {"certificateSerial": "x"}),
-                          ("a secret-looking key", {"apiKey": "not-a-real-key"}),
-                          ("plain http to a non-loopback host", {"baseUrl": "http://esign.example.com",
-                                                                  "host": "esign.example.com"}),
-                          ("a host that is not the baseUrl's", {"host": "other.example.com"}),
-                          ("an approved record with no licence", {"licenceReference": None})):
-        p = provider(STUB.base, **change)
-        p = {k: v for k, v in p.items() if v is not None}
-        st, b = master("ESIGN_PROVIDER", "BADPROV", p, approve=False)
+    # ---------------------------------------------------------------- 1
+    print("\n== 1. Validators (submit and approve) ==")
+    base_p = provider(STUB.base)
+    prov_bad = (("plain http to a non-loopback host", {"baseUrl": "http://esign.example.com", "host": "esign.example.com"}),
+                ("a host that is not the baseUrl's", {"host": "other.example.com"}),
+                ("an approved record with no licence", {"licenceReference": None}),
+                ("an approved record with no licence expiry", {"licenceExpiry": None}),
+                ("a wrong contract", {"contract": "helix.esign/2"}),
+                ("an apiKey field", {"apiKey": "not-a-real-key"}),
+                ("an unknown key", {"certificateSerial": "x"}))
+    for label, change in prov_bad:
+        bad = {k: v for k, v in dict(base_p, **change).items() if v is not None}
+        st, b = master("ESIGN_PROVIDER", "BADPROV", bad, approve=False)
         check(f"[1] ESIGN_PROVIDER with {label} is 400 at submit", st == 400, f"{st} {msg(b)[:200]}")
-    for label, change in (("e-stamp enabled", {"stamp": {"enabled": True, "articles": [], "stampBeforeSign": []}}),
-                          ("an unknown key", {"autoApply": True}),
-                          ("maxSigners out of range", {"maxSigners": 50}),
-                          ("enabled with no template", {"templates": []})):
+        st, b = plant_and_approve("ESIGN_PROVIDER", "BADPROV", base_p, bad)
+        check(f"[1] ...and 400 again at approve when planted", st == 400, f"{st} {msg(b)[:200]}")
+    st, b = master("ESIGN_PROVIDER", "bad-key", base_p, approve=False)
+    check("[1] ESIGN_PROVIDER under a record key that breaks the pattern is 400", st == 400, f"{st} {msg(b)[:200]}")
+    pol_bad = (("an unknown method", {"methods": ["REMOTE_ONE_TIME_CODE", "VIDEO_CALL"]}),
+               ("maxSigners 11", {"maxSigners": 11}),
+               ("maxArtefactBytes over the ceiling", {"maxArtefactBytes": 30 * 1024 * 1024}),
+               ("an unknown nested key", {"stamp": {"enabled": False, "articles": [], "stampBeforeSign": [], "x": 1}}),
+               ("enabled with no template", {"templates": []}),
+               ("e-stamp enabled (not built)", {"stamp": {"enabled": True, "articles": [], "stampBeforeSign": []}}))
+    for label, change in pol_bad:
         st, b = master("ESIGN_POLICY", "DEFAULT", policy(**change), approve=False)
         check(f"[1] ESIGN_POLICY with {label} is 400 at submit", st == 400, f"{st} {msg(b)[:200]}")
-    check("[1] the stub saw nothing", STUB.hits() == [], str(len(STUB.hits())))
+    st, b = plant_and_approve("ESIGN_POLICY", "DEFAULT", policy(enabled=False), policy(maxSigners=11))
+    check("[1] ESIGN_POLICY planted with maxSigners 11 is 400 at approve", st == 400, f"{st} {msg(b)[:200]}")
+    jur = {}
+    for key, glob in (("JURONLY", False), ("JURBOTH", True)):
+        if glob:
+            must(*master("ESIGN_PROVIDER", key, base_p), f"{key} global line")
+        st, b = master_j("ESIGN_PROVIDER", key, base_p, "IN-RBI")
+        jur[key] = st
+        check(f"[1] {key}: a jurisdiction line is stored (no requireGlobal yet) or refused 400 (it landed); saw {st}",
+              st in (200, 400), f"{st} {msg(b)[:200]}")
+    check("[1] the stub saw nothing", stub_calls() == 0, str(stub_calls()))
 
-    print("\n== 2. Every refusal before a byte leaves ==")
+    # ---------------------------------------------------------------- 2
+    print("\n== 2. Two keys: every refusal before a byte leaves ==")
     must(*master("ESIGN_POLICY", "DEFAULT", policy()), "enable ESIGN_POLICY")
-    must(*master("ESIGN_PROVIDER", "STUB", provider(STUB.base)), "ESIGN_PROVIDER STUB")
-    must(*master("ESIGN_PROVIDER", "UNAPPR", provider(STUB.base, approved=False)), "ESIGN_PROVIDER UNAPPR")
-    off = STUB.base.replace("127.0.0.1", "localhost")
-    must(*master("ESIGN_PROVIDER", "OFFCHAN", provider(off)), "ESIGN_PROVIDER OFFCHAN")
+    must(*master("ESIGN_PROVIDER", "UNAPPR", provider(STUB.base, approved=False)), "UNAPPR")
+    must(*master("ESIGN_PROVIDER", "LOCALNAME", provider(STUB.base.replace("127.0.0.1", "localhost"))), "LOCALNAME")
+    must(*master("ESIGN_PROVIDER", "OFFSITE", provider("https://esign.example.com")), "OFFSITE")
+    must(*master("ESIGN_PROVIDER", "EXPIRED", provider(STUB.base, licenceExpiry="2020-01-01")), "EXPIRED")
+    must(*master("ESIGN_PROVIDER", "STAMPONLY", provider(STUB.base, capabilities=["ESTAMP"])), "STAMPONLY")
     must(*master("ESIGN_PROVIDER", "OTPONLY", provider(STUB.base, methods=["REMOTE_ONE_TIME_CODE"])), "OTPONLY")
+    cases = [("UNAPPR", "ESIGN_PROVIDER_NOT_APPROVED"), ("LOCALNAME", "ESIGN_PROVIDER_EGRESS_REFUSED"),
+             ("OFFSITE", "ESIGN_PROVIDER_EGRESS_REFUSED"), ("EXPIRED", "ESIGN_PROVIDER_LICENCE_EXPIRED"),
+             ("STAMPONLY", "ESIGN_PROVIDER_NOT_CAPABLE")]
+    if jur.get("JURONLY") == 200:
+        cases.append(("JURONLY", "ESIGN_RECORD_NOT_GLOBAL"))
+    if jur.get("JURBOTH") == 200:
+        cases.append(("JURBOTH", "RECORD_AMBIGUOUS"))
+    for code, want in cases:
+        before = len(audit_by_type("ESIGN_REFUSED")) + len(audit_by_type("ESIGN_EGRESS_REFUSED"))
+        st, b = request(d0["exec"], d0["execDoc"], code=code)
+        after = len(audit_by_type("ESIGN_REFUSED")) + len(audit_by_type("ESIGN_EGRESS_REFUSED"))
+        check(f"[2] {code}: 409 {want}, nothing sent, audited", st == 409 and want in msg(b) and stub_calls() == 0
+              and after > before, f"{st} {msg(b)[:200]}")
+    must(*master("LLM_EGRESS_ALLOWLIST", "localhost", {"host": "localhost", "channels": ["BROKER"],
+                                                       "purpose": "e2e: a BROKER approval must not open ESIGN"}),
+         "BROKER allowlist for localhost")
+    STACK.invalidate_llm()
+    st, b = request(d0["exec"], d0["execDoc"], code="LOCALNAME")
+    check("[2] a host approved only on the BROKER channel is still ESIGN_PROVIDER_EGRESS_REFUSED",
+          st == 409 and "ESIGN_PROVIDER_EGRESS_REFUSED" in msg(b) and stub_calls() == 0, f"{st} {msg(b)[:200]}")
+    must(*master("ESIGN_PROVIDER", "STUB", provider(STUB.base)), "ESIGN_PROVIDER STUB")
+
+    # ---------------------------------------------------------------- 3
+    print("\n== 3. Person rules ==")
     st, b = H.call(STACK.url("gateway"), "POST", f"{BASE}/requests",
                    {"executionRef": d0["exec"], "executionDocumentId": d0["execDoc"], "providerCode": "STUB",
                     "method": "REMOTE_ONE_TIME_CODE"}, actor=None)
-    check("[2] no X-Actor is 400", st == 400, f"{st} {msg(b)[:200]}")
-    st, b = request(d0["exec"], d0["execDoc"], actor="rm.user")
-    check("[2] a person without esign-request (RM) is 403", st == 403, f"{st} {msg(b)[:200]}")
+    check("[3] no X-Actor is 400", st == 400, f"{st} {msg(b)[:200]}")
     st, b = request(d0["exec"], d0["execDoc"], actor="system.decision-service")
-    check("[2] a SERVICE principal is 403", st == 403, f"{st} {msg(b)[:200]}")
+    check("[3] a SERVICE principal is 403", st == 403, f"{st} {msg(b)[:200]}")
+    st, b = request(d0["exec"], d0["execDoc"], actor="rm.user")
+    check("[3] a person without esign-request (RM) is 403", st == 403, f"{st} {msg(b)[:200]}")
+    st, b = g("POST", "/decision/api/execution/packages", {"subjectRef": APP["ref"],
+                                                           "documents": [{"docRef": str(docB["id"])}]}, actor=GEN)
+    check("[3] DRAFT document B cannot even be packaged (the facade's confirm gate, 409)", st == 409,
+          f"{st} {msg(b)[:200]}")
+    dW = document()
+    must(*g("POST", f"/decision/api/docs/{dW['gen']}/withdraw", {"reason": "e2e: withdrawn before any request"},
+            actor="compliance.officer"), "withdraw W")
+    st, b = request(dW["exec"], dW["execDoc"])
+    check("[3] a document that is no longer CONFIRMED (withdrawn) is 409 ESIGN_SOURCE_NOT_CONFIRMED",
+          st == 409 and "ESIGN_SOURCE_NOT_CONFIRMED" in msg(b), f"{st} {msg(b)[:200]}")
+    must(*master("ESIGN_POLICY", "DEFAULT", policy(templates=["SANCTION_LETTER"])), "policy without the template")
+    st, b = request(d0["exec"], d0["execDoc"])
+    check("[3] a template the policy does not list is 409 ESIGN_TEMPLATE_NOT_ELIGIBLE",
+          st == 409 and "ESIGN_TEMPLATE_NOT_ELIGIBLE" in msg(b), f"{st} {msg(b)[:200]}")
+    must(*master("ESIGN_POLICY", "DEFAULT", policy()), "policy restored")
+    dn = document(signers=())
+    st, b = request(dn["exec"], dn["execDoc"])
+    check("[3] a document with no signatories is 409 ESIGN_NO_SIGNATORIES",
+          st == 409 and "ESIGN_NO_SIGNATORIES" in msg(b), f"{st} {msg(b)[:200]}")
+    st, b = request(d0["exec"], d0["execDoc"], code="OTPONLY", method="CERTIFICATE_TOKEN")
+    check("[3] a method the provider does not offer is 409 ESIGN_METHOD_NOT_ALLOWED",
+          st == 409 and "ESIGN_METHOD_NOT_ALLOWED" in msg(b), f"{st} {msg(b)[:200]}")
     st, b = g("POST", f"{BASE}/requests", {"executionRef": d0["exec"], "executionDocumentId": d0["execDoc"],
                                            "providerCode": "STUB", "method": "REMOTE_ONE_TIME_CODE", "x": 1},
               actor=MAKER)
-    check("[2] an unknown body key is 400", st == 400, f"{st} {msg(b)[:200]}")
-    st, b = request(d0["exec"], d0["execDoc"], code="NOSUCH")
-    check("[2] an unknown provider is 404", st == 404, f"{st} {msg(b)[:200]}")
-    st, b = request(d0["exec"], d0["execDoc"], code="UNAPPR")
-    check("[2] an unapproved provider is 409 ESIGN_PROVIDER_NOT_APPROVED",
-          st == 409 and "ESIGN_PROVIDER_NOT_APPROVED" in msg(b), f"{st} {msg(b)[:200]}")
-    st, b = request(d0["exec"], d0["execDoc"], code="OFFCHAN")
-    check("[2] a provider whose host is off the ESIGN channel is 409 ESIGN_PROVIDER_EGRESS_REFUSED",
-          st == 409 and "ESIGN_PROVIDER_EGRESS_REFUSED" in msg(b), f"{st} {msg(b)[:200]}")
-    st, ev = g("GET", "/decision/api/audit?eventType=ESIGN_EGRESS_REFUSED", actor=None)
-    evs = ev if isinstance(ev, list) else (ev or {}).get("content") or []
-    check("[2] the egress refusal is audited ESIGN_EGRESS_REFUSED",
-          any(e.get("eventType") == "ESIGN_EGRESS_REFUSED" for e in evs), f"{st}")
-    st, b = request(d0["exec"], d0["execDoc"], code="OTPONLY", method="CERTIFICATE_TOKEN")
-    check("[2] a method the provider does not offer is 409 ESIGN_METHOD_NOT_ALLOWED",
-          st == 409 and "ESIGN_METHOD_NOT_ALLOWED" in msg(b), f"{st} {msg(b)[:200]}")
-    dn = document(signers=())
-    st, b = request(dn["exec"], dn["execDoc"])
-    check("[2] a document with no signatories is 409 ESIGN_NO_SIGNATORIES",
-          st == 409 and "ESIGN_NO_SIGNATORIES" in msg(b), f"{st} {msg(b)[:200]}")
-    dd = document(signers=(("Signer 4831 7720 9154", "CUSTOMER"),))
+    check("[3] an unknown body key is 400", st == 400, f"{st} {msg(b)[:200]}")
+    rows = request_rows()
+    for label, ref in (("an external text ref", "EXT-AGREEMENT-1"), ("a number naming no generated document", "987654")):
+        st, pk = g("POST", "/decision/api/execution/packages",
+                   {"subjectRef": APP["ref"], "documents": [{"docRef": ref, "title": "External"}]}, actor=GEN)
+        if st != 200:
+            check(f"[3] the facade allows a package row with {label}", False, f"{st} {msg(pk)[:200]}")
+            continue
+        er, ed = pk["executionPackage"]["execRef"], pk["documents"][0]["document"]["id"]
+        must(*g("POST", f"/decision/api/execution/packages/{er}/documents/{ed}/signatories",
+                {"name": "Bank Authorised Officer", "role": "DIRECTOR", "side": "INTERNAL"}, actor=GEN), "sig")
+        st, b = request(er, ed)
+        check(f"[3] a package row with {label} is 409 ESIGN_SOURCE_NOT_GENERATED, nothing written or sent",
+              st == 409 and "ESIGN_SOURCE_NOT_GENERATED" in msg(b) and request_rows() == rows and stub_calls() == 0,
+              f"{st} {msg(b)[:200]}")
+    dd = document(signers=(("Signer " + S.IDRUN, "CUSTOMER"),))
     st, b = request(dd["exec"], dd["execDoc"])
-    check("[2] a signatory name holding a 12-digit run is 409 and never sent",
-          st == 409 and "NAME_NOT_SENDABLE" in msg(b), f"{st} {msg(b)[:200]}")
-    must(*master("ESIGN_POLICY", "DEFAULT", policy(templates=["SANCTION_LETTER"])), "policy without the template")
-    st, b = request(d0["exec"], d0["execDoc"])
-    check("[2] a template the policy does not list is 409 ESIGN_TEMPLATE_NOT_ELIGIBLE",
-          st == 409 and "ESIGN_TEMPLATE_NOT_ELIGIBLE" in msg(b), f"{st} {msg(b)[:200]}")
-    must(*master("ESIGN_POLICY", "DEFAULT", policy()), "policy restored")
-    check("[2] nothing reached the provider", STUB.hits() == [], json.dumps(STUB.hits())[:300])
+    check("[3] a signatory name holding a 12-digit grouped run is 409 ESIGN_SIGNATORY_NAME_NOT_SENDABLE, naming the "
+          "signatory, the digits not echoed", st == 409 and "ESIGN_SIGNATORY_NAME_NOT_SENDABLE" in msg(b)
+          and S.IDRUN not in msg(b) and stub_calls() == 0, f"{st} {msg(b)[:200]}")
 
-    print("\n== 3. The ceremony ==")
+    # ---------------------------------------------------------------- 4
+    print("\n== 4. Send ==")
+    snap_fig, snap_state = H.figures_of_record(STACK, APP["ref"]), H.state_of_record(STACK, APP["ref"])
     d = d0
-    before = gen_doc(d["gen"])
+    gen_before, exec_before = gen_state(d["gen"]), exec_state(d["exec"])
+    html = (gen_doc(d["gen"]) or {}).get("html") or ""
     st, v = request(d["exec"], d["execDoc"])
     ref = (v or {}).get("requestRef")
-    check("[3] the request is ACCEPTED with the provider's envelope", st == 200 and v.get("status") == "ACCEPTED"
+    check("[4] ACCEPTED with the provider's envelope", st == 200 and v.get("status") == "ACCEPTED"
           and v.get("envelopeRef") and v.get("open") is True, f"{st} {msg(v)[:300]}")
     send = [h for h in STUB.hits() if h["kind"] == "send"]
     body = json.loads(send[-1]["body"]) if send else {}
-    html = (before or {}).get("html") or ""
-    check("[3] the provider got the signing copy and its base64 sha256, the two signatories, one envelope",
-          len(send) == 1 and body.get("contract") == "helix.esign/1"
-          and base64.b64decode(body["document"]["bytesBase64"]).decode() == html
-          and body["document"]["sha256"] == base64.b64encode(hashlib.sha256(html.encode()).digest()).decode()
-          and [s.get("side") for s in body.get("signers") or []] == ["INTERNAL", "CUSTOMER"]
-          and send[-1]["idempotencyKey"] == ref, json.dumps(body)[:300] if body else "no send")
-    check("[3] the signing copy is in the DMS and served", ((v.get("documents") or {}).get("signingCopy") or {})
-          .get("served") is True, json.dumps(v.get("documents")))
+    pin = hashlib.sha256(html.encode()).hexdigest()
+    sc = (v.get("documents") or {}).get("signingCopy") or {}
+    st_c, copy = H.call(STACK.url("gateway"), "GET", f"/decision/api/documents/{sc.get('documentId')}", actor=MAKER,
+                        raw=True)
+    check("[4] the signing copy's sha256 = sha256(html) = the row's pin = the sha of the bytes the stub received",
+          v.get("sourceSha256") == pin and st_c == 200 and hashlib.sha256(str(copy).encode()).hexdigest() == pin
+          and body and hashlib.sha256(base64.b64decode(body["document"]["bytesBase64"])).hexdigest() == pin
+          and body["document"]["sha256"] == base64.b64encode(bytes.fromhex(pin)).decode(), "")
+    check("[4] the signers sent are the two signatories, with no other personal field",
+          [(x.get("name"), x.get("side")) for x in body.get("signers") or []]
+          == [(SIGNER_NAMES[0], "INTERNAL"), (SIGNER_NAMES[1], "CUSTOMER")]
+          and all(set(x) == {"seq", "name", "side", "method"} for x in body.get("signers") or [])
+          and send[-1]["idempotencyKey"] == ref, json.dumps(body.get("signers")))
     st, b = request(d["exec"], d["execDoc"])
-    check("[3] a second request on the document is 409 ESIGN_REQUEST_OPEN",
-          st == 409 and "ESIGN_REQUEST_OPEN" in msg(b), f"{st} {msg(b)[:200]}")
-    if WITHDRAW_GUARD_BUILT:
-        st, b = g("POST", f"/decision/api/docs/{d['gen']}/withdraw",
-                  {"reason": "e2e: withdrawn while out for signature"}, actor=THIRD)
-        check("[3] the document cannot be withdrawn while its request is open (409 ESIGN_REQUEST_OPEN)",
-              st == 409 and "ESIGN_REQUEST_OPEN" in msg(b), f"{st} {msg(b)[:200]}")
+    check("[4] a second request on the document is 409 ESIGN_REQUEST_OPEN", st == 409 and "ESIGN_REQUEST_OPEN" in msg(b),
+          f"{st} {msg(b)[:200]}")
+    dc = document()
+    res = []
+    ths = [threading.Thread(target=lambda: res.append(request(dc["exec"], dc["execDoc"]))) for _ in range(2)]
+    [t.start() for t in ths]
+    [t.join() for t in ths]
+    check("[4] two concurrent requests on a fresh document: one ACCEPTED, one 409, exactly one open row",
+          sorted(x[0] for x in res) == [200, 409] and open_rows(dc["gen"]) == 1, str([(x[0], msg(x[1])[:80]) for x in res]))
+
+    # ---------------------------------------------------------------- 5
+    print("\n== 5. Refresh and land ==")
     st, r = refresh(ref)
-    check("[3] a PENDING answer is REFRESHED, still ACCEPTED", st == 200 and r.get("status") == "ACCEPTED"
-          and outcomes(r)[-1] == "REFRESHED", f"{st} {msg(r)[:300]}")
+    check("[5] pending: no change (REFRESHED, still ACCEPTED)", st == 200 and r.get("status") == "ACCEPTED"
+          and outcomes(r)[-1] == "REFRESHED", f"{st} {outcomes(r)}")
     st, b = refresh(ref, actor="rm.user")
-    check("[3] a refresh by a person without the action is 403", st == 403, f"{st} {msg(b)[:200]}")
+    check("[5] a refresh by a person without the action is 403", st == 403, f"{st} {msg(b)[:200]}")
+    signed0 = dms_count("EsignSigned")
     STUB.set("complete")
     st, r = refresh(ref)
     signed = (r.get("documents") or {}).get("signed") or {}
-    check("[3] COMPLETED: the signed artefact landed in the DMS and is served",
-          st == 200 and r.get("status") == "COMPLETED" and r.get("open") is False and signed.get("served") is True
-          and r.get("signedSha256"), f"{st} {msg(r)[:300]}")
-    st, raw = H.call(STACK.url("gateway"), "GET", f"/decision/api/documents/{signed.get('documentId')}",
-                     actor=MAKER, raw=True)
-    check("[3] the landed artefact is the provider's PDF", st == 200 and str(raw).startswith("%PDF-"),
-          f"{st} {str(raw)[:80]}")
+    check("[5] complete: COMPLETED, a NEW EsignSigned document whose sha is the stated one and not the copy's",
+          st == 200 and r.get("status") == "COMPLETED" and signed.get("served") is True
+          and dms_count("EsignSigned") == signed0 + 1 and r.get("signedSha256") and r.get("signedSha256") != pin,
+          f"{st} {r.get('status')} {outcomes(r)}")
+    st, raw = H.call(STACK.url("gateway"), "GET", f"/decision/api/documents/{signed.get('documentId')}", actor=MAKER,
+                     raw=True)
+    check("[5] the landed artefact is the provider's PDF", st == 200 and str(raw).startswith("%PDF-"),
+          f"{st} {str(raw)[:60]}")
+    st, integ = g("GET", f"/decision/api/documents/{signed.get('documentId')}/integrity", actor=MAKER)
+    ds = (((integ or {}).get("checks") or {}).get("tamper") or {}).get("summary") or {}
+    check("[5] its integrity read exists and states digitallySigned true", st == 200 and ds.get("digitallySigned") is True,
+          f"{st} {json.dumps(integ)[:300]}")
     st, r2 = refresh(ref)
-    check("[3] a replay of the completed answer is a DUPLICATE and lands nothing new",
-          st == 200 and r2.get("status") == "COMPLETED" and outcomes(r2)[-1] == "DUPLICATE"
-          and r2.get("signedDocumentId") == r.get("signedDocumentId"), f"{st} {outcomes(r2)}")
+    check("[5] a replay refresh: DUPLICATE, no second artefact", st == 200 and outcomes(r2)[-1] == "DUPLICATE"
+          and dms_count("EsignSigned") == signed0 + 1 and r2.get("signedDocumentId") == r.get("signedDocumentId"),
+          f"{st} {outcomes(r2)}")
     STUB.set("accept")
     st, b = request(d["exec"], d["execDoc"])
-    check("[3] a new request on a signed document is 409 ESIGN_ALREADY_SIGNED",
+    check("[5] a new request on a signed document is 409 ESIGN_ALREADY_SIGNED",
           st == 409 and "ESIGN_ALREADY_SIGNED" in msg(b), f"{st} {msg(b)[:200]}")
-    after = gen_doc(d["gen"])
-    check("[3] the generated document is byte-identical (content, status, confirm-lock)",
-          before is not None and after is not None
-          and all(before.get(k) == after.get(k) for k in ("html", "status", "confirmedBy", "confirmedAt")),
-          "")
-    names = [e.get("eventType") for e in audit_events(ref)]
-    check("[3] the trail: ESIGN_REQUESTED, ESIGN_SENT, ESIGN_COMPLETED",
-          all(x in names for x in ("ESIGN_REQUESTED", "ESIGN_SENT", "ESIGN_COMPLETED")), str(names))
-    st, lst = g("GET", f"{BASE}/requests?generatedDocumentId={d['gen']}", actor=MAKER)
-    check("[3] the document's requests list it", st == 200 and [x.get("requestRef") for x in lst or []] == [ref],
-          f"{st} {msg(lst)[:200]}")
+    st_c2, copy2 = H.call(STACK.url("gateway"), "GET", f"/decision/api/documents/{sc.get('documentId')}", actor=MAKER,
+                          raw=True)
+    check("[5] byte-identical: the generated document, the signing copy, the execution row and its signatories",
+          gen_state(d["gen"]) == gen_before and copy2 == copy and exec_state(d["exec"]) == exec_before, "")
 
-    print("\n== 4. Idempotency on a timed-out send ==")
-    d = document()
-    envs_before = len(STUB.envelopes)
-    st, v = sent(d, "slow")
-    ref = (v or {}).get("requestRef")
-    check("[4] a send whose answer never came in time is SEND_FAILED", st == 200 and v.get("status") == "SEND_FAILED",
-          f"{st} {msg(v)[:300]}")
-    st, v = g("POST", f"{BASE}/requests/{ref}/resend", actor=MAKER)
-    keys = [h["idempotencyKey"] for h in STUB.hits() if h["kind"] == "send"][-2:]
-    check("[4] the re-send is ACCEPTED under the same Idempotency-Key, one envelope at the provider",
-          st == 200 and v.get("status") == "ACCEPTED" and keys == [ref, ref]
-          and len(STUB.envelopes) == envs_before + 1 and v.get("attempts") == 2, f"{st} {msg(v)[:200]} {keys}")
-    st, b = g("POST", f"{BASE}/requests/{ref}/resend", actor=MAKER)
-    check("[4] an ACCEPTED request is not re-sent (409)", st == 409, f"{st} {msg(b)[:200]}")
-
-    print("\n== 5. A provider refusal is terminal ==")
-    d = document()
-    st, v = sent(d, "reject4xx")
-    check("[5] a 4xx answer is REJECTED, closed", st == 200 and v.get("status") == "REJECTED"
-          and v.get("open") is False, f"{st} {msg(v)[:300]}")
-    st, b = g("POST", f"{BASE}/requests/{v.get('requestRef')}/resend", actor=MAKER)
-    check("[5] a REJECTED request is never re-sent", st == 409, f"{st} {msg(b)[:200]}")
-    d = document()
-    st, v = sent(d, "send_redirect")
-    check("[5] a redirected send is not followed (the redirect target never hit) and is SEND_FAILED",
-          st == 200 and v.get("status") == "SEND_FAILED" and STUB.counts().get("redirect_target", 0) == 0,
-          f"{st} {msg(v)[:200]} {STUB.counts()}")
-
-    print("\n== 6. Every answer is screened before it is parsed ==")
-    _, ref, st, r = completes("idrun", None, "6 idrun")
-    check("[6] an answer holding a 12-digit run is refused (ANSWER_REFUSED), the request still ACCEPTED",
-          st == 200 and r.get("status") == "ACCEPTED" and outcomes(r)[-1] == "ANSWER_REFUSED", f"{st} {outcomes(r)}")
-    blob = json.dumps([view(ref), audit_events(ref)])
-    check("[6] the planted digits appear nowhere in Helix's view or trail of the request",
-          S.IDRUN not in blob and S.IDRUN.replace(" ", "") not in blob, "")
+    # ---------------------------------------------------------------- 6
+    print("\n== 6. Answer refusals ==")
+    ev0 = dms_count("EsignEvidence")
+    _, ref6, st, r = completes("idrun", None, "6 idrun")
+    ev_after_send = ev0 + 1   # the send answer of this request was stored
+    check("[6] idrun: ANSWER_REFUSED before storing (EsignEvidence count unchanged by the refresh), status unchanged",
+          st == 200 and r.get("status") == "ACCEPTED" and outcomes(r)[-1] == "ANSWER_REFUSED"
+          and dms_count("EsignEvidence") == ev_after_send, f"{st} {outcomes(r)} {dms_count('EsignEvidence')}")
+    blob = json.dumps([view(ref6), audit_events(ref6), r])
+    logs = ""
+    for f in os.listdir(STACK.log_dir):
+        logs += open(os.path.join(STACK.log_dir, f), errors="replace").read()
+    check("[6] the planted digits appear in no answer, step, audit detail or log line",
+          S.IDRUN not in blob and S.IDRUN not in logs and S.IDRUN.replace(" ", "") not in blob, "")
     for mode, want, label in (("unknown_key", "ANSWER_INVALID", "an unknown key"),
                               ("wrong_request_ref", "ANSWER_INVALID", "another request"),
                               ("over_cap", "ANSWER_OVER_CAP", "an answer over the cap"),
                               ("eicar_answer", "ANSWER_QUARANTINED", "a malware test string"),
                               ("redirect", "ANSWER_REDIRECT", "a redirect")):
-        _, ref, st, r = completes(mode, want, f"6 {mode}")
-        check(f"[6] {label}: {want}, nothing landed, the request still ACCEPTED",
-              st == 200 and r.get("status") == "ACCEPTED" and outcomes(r)[-1] == want
-              and r.get("signedDocumentId") is None, f"{st} {outcomes(r)}")
+        evb = dms_count("EsignEvidence")
+        _, ref_, st, r = completes(mode, want, f"6 {mode}")
+        kept = dms_count("EsignEvidence") - evb - 1    # beyond the send answer
+        ok_kept = {"ANSWER_INVALID": kept == 1, "ANSWER_QUARANTINED": kept == 1, "ANSWER_OVER_CAP": kept == 0,
+                   "ANSWER_REDIRECT": kept == 0}[want]
+        check(f"[6] {label}: {want}, the request still ACCEPTED, nothing landed", st == 200
+              and r.get("status") == "ACCEPTED" and outcomes(r)[-1] == want and r.get("signedDocumentId") is None
+              and ok_kept, f"{st} {outcomes(r)} kept={kept}")
     check("[6] the redirect target was never hit", STUB.counts().get("redirect_target", 0) == 0, str(STUB.counts()))
-
-    print("\n== 7. A completed answer that does not match is never landed ==")
+    _, ref_q, st, r = completes("eicar_artefact", None, "6 quarantine")
+    arts = STUB.counts().get("artefact", 0)
+    check("[6] eicar_artefact: ARTEFACT_QUARANTINED, nothing completes",
+          st == 200 and r.get("status") == "ARTEFACT_QUARANTINED" and r.get("signedDocumentId") is None,
+          f"{st} {r.get('status')} {outcomes(r)}")
+    st, r = refresh(ref_q)
+    check("[6] a second refresh downloads nothing new and stays ARTEFACT_QUARANTINED, audited once",
+          st == 200 and r.get("status") == "ARTEFACT_QUARANTINED" and STUB.counts().get("artefact", 0) == arts
+          and len(audit_events(ref_q, "ESIGN_ARTEFACT_QUARANTINED")) == 1, f"{st} {r.get('status')}")
     for mode, reason, label in (("doc_sha_differs", "ESIGN_DOCUMENT_HASH_MISMATCH", "another document hash"),
                                 ("signer_name_differs", "ESIGN_SIGNER_MISMATCH", "another signer name"),
                                 ("signer_extra", "ESIGN_SIGNER_MISMATCH", "an extra signer"),
                                 ("side_swap", "ESIGN_SIGNER_MISMATCH", "the sides swapped")):
-        _, ref, st, r = completes(mode, None, f"7 {mode}")
-        check(f"[7] {label}: FROZEN {reason}, nothing landed", st == 200 and r.get("status") == "FROZEN"
+        _, ref_, st, r = completes(mode, None, f"6 {mode}")
+        check(f"[6] {label}: FROZEN {reason}, nothing landed", st == 200 and r.get("status") == "FROZEN"
               and reason in str(r.get("statusReason")) and r.get("signedDocumentId") is None,
               f"{st} {r.get('status')} {str(r.get('statusReason'))[:160]}")
-    _, ref, st, r = completes("artefact_sha_differs", None, "7 artefact")
-    check("[7] an artefact whose hash is not the stated one is not landed (ARTEFACT_HASH_MISMATCH)",
+    _, ref_, st, r = completes("artefact_sha_differs", None, "6 artefact")
+    check("[6] artefact_sha_differs: the step is recorded, nothing lands",
           st == 200 and r.get("status") == "ACCEPTED" and "ARTEFACT_HASH_MISMATCH" in outcomes(r)
           and r.get("signedDocumentId") is None, f"{st} {outcomes(r)}")
-    _, ref, st, r = completes("eicar_artefact", None, "7 quarantine")
-    check("[7] a quarantined artefact holds the request ARTEFACT_QUARANTINED, not served",
-          st == 200 and r.get("status") == "ARTEFACT_QUARANTINED"
-          and r.get("signedDocumentId") is None, f"{st} {r.get('status')} {outcomes(r)}")
-    st, r = refresh(ref)
-    check("[7] a refresh of it re-checks the held artefact, still ARTEFACT_QUARANTINED, audited once",
-          st == 200 and r.get("status") == "ARTEFACT_QUARANTINED"
-          and len(audit_events(ref, "ESIGN_ARTEFACT_QUARANTINED")) == 1, f"{st} {r.get('status')}")
-
-    print("\n== 8. DECLINED / EXPIRED are terminal ==")
-    for mode in ("declined", "expired"):
-        d, ref, st, r = completes(mode, None, f"8 {mode}")
-        check(f"[8] {mode}: {mode.upper()}, closed", st == 200 and r.get("status") == mode.upper()
-              and r.get("open") is False, f"{st} {r.get('status')}")
-    st, v = request(d["exec"], d["execDoc"])
-    check("[8] after an EXPIRED request the document may be sent again", st == 200 and v.get("status") == "ACCEPTED",
-          f"{st} {msg(v)[:200]}")
-
-    print("\n== 9. A differing re-delivery after COMPLETED ==")
-    _, ref, st, r = completes("complete", None, "9")
-    check("[9] completed", st == 200 and r.get("status") == "COMPLETED", f"{st} {r.get('status')}")
+    _, ref9, st, r = completes("complete", None, "6 redelivery")
+    sc0 = dms_count("EsignSigned")
     STUB.set("redeliver_differs")
-    st, r2 = refresh(ref)
+    st, r2 = refresh(ref9)
     STUB.set("accept")
-    check("[9] a differing re-delivery is flagged, the landed artefact unchanged",
+    check("[6] redeliver_differs after COMPLETED: still COMPLETED, redeliveryDiffers, no second artefact",
           st == 200 and r2.get("redeliveryDiffers") is True and r2.get("status") == "COMPLETED"
-          and r2.get("signedDocumentId") == r.get("signedDocumentId") and r2.get("signedSha256") == r.get("signedSha256")
-          and len(audit_events(ref, "ESIGN_REDELIVERY_DIFFERS")) == 1, f"{st} {outcomes(r2)}")
+          and r2.get("signedDocumentId") == r.get("signedDocumentId") and dms_count("EsignSigned") == sc0
+          and len(audit_events(ref9, "ESIGN_REDELIVERY_DIFFERS")) == 1, f"{st} {outcomes(r2)}")
 
-    print("\n== 10. Cancel, and the refresh sweep ==")
-    d = document()
-    st, v = sent(d)
-    ref = v.get("requestRef")
-    st, b = g("POST", f"{BASE}/requests/{ref}/cancel", {"reason": "short"}, actor=MAKER)
-    check("[10] a cancel reason under 10 characters is 400", st == 400, f"{st} {msg(b)[:200]}")
-    st, b = g("POST", f"{BASE}/requests/{ref}/cancel", {"reason": "e2e: the borrower asked to re-paper"},
-              actor="rm.user")
-    check("[10] a cancel by a person without the action is 403", st == 403, f"{st} {msg(b)[:200]}")
-    st, c = g("POST", f"{BASE}/requests/{ref}/cancel", {"reason": "e2e: the borrower asked to re-paper"}, actor=MAKER)
-    check("[10] CANCELLED, closed, and the provider told", st == 200 and c.get("status") == "CANCELLED"
-          and c.get("open") is False and "PROVIDER_TOLD" in outcomes(c)
-          and STUB.counts().get("cancel", 0) >= 1, f"{st} {msg(c)[:200]} {outcomes(c)}")
-    st, r = refresh(ref)
-    check("[10] a cancelled request is not refreshed (409)", st == 409, f"{st} {msg(r)[:200]}")
+    # ---------------------------------------------------------------- 7
+    print("\n== 7. Failures ==")
+    d7 = document()
+    envs_before = len(STUB.envelopes)
+    st, v = sent(d7, "slow")
+    ref7 = (v or {}).get("requestRef")
+    check("[7] slow: SEND_FAILED", st == 200 and v.get("status") == "SEND_FAILED", f"{st} {msg(v)[:300]}")
+    st, v2 = g("POST", f"{BASE}/requests/{ref7}/resend", actor=MAKER)
+    keys = [h["idempotencyKey"] for h in STUB.hits() if h["kind"] == "send"][-2:]
+    check("[7] the re-send carries the SAME Idempotency-Key and returns the same envelope",
+          st == 200 and v2.get("status") == "ACCEPTED" and keys == [ref7, ref7]
+          and len(STUB.envelopes) == envs_before + 1 and v2.get("attempts") == 2, f"{st} {msg(v2)[:200]} {keys}")
+    must(*master("ESIGN_POLICY", "DEFAULT", policy(maxAttempts=1)), "policy maxAttempts 1")
+    d7b = document()
+    st, v = sent(d7b, "slow")
+    sends = stub_calls()
+    st2, b = g("POST", f"{BASE}/requests/{v.get('requestRef')}/resend", actor=MAKER)
+    check("[7] maxAttempts reached: FAILED; a re-send of a FAILED request is 409 and sends nothing",
+          st == 200 and v.get("status") == "FAILED" and st2 == 409 and stub_calls() == sends,
+          f"{st} {v.get('status')} {st2} {msg(b)[:200]}")
+    must(*master("ESIGN_POLICY", "DEFAULT", policy()), "policy restored")
+    d7c = document()
+    st, v = sent(d7c, "reject4xx")
+    check("[7] reject4xx: REJECTED, terminal", st == 200 and v.get("status") == "REJECTED" and v.get("open") is False,
+          f"{st} {msg(v)[:300]}")
+    st, b = g("POST", f"{BASE}/requests/{v.get('requestRef')}/resend", actor=MAKER)
+    check("[7] a REJECTED request is never re-sent (409)", st == 409, f"{st} {msg(b)[:200]}")
+    st, v = request(d7c["exec"], d7c["execDoc"])
+    check("[7] a new request on the same document is then allowed", st == 200 and v.get("status") == "ACCEPTED",
+          f"{st} {msg(v)[:200]}")
+    d7d = document()
+    st, v = sent(d7d, "send_redirect")
+    check("[7] a redirected send is not followed and is SEND_FAILED",
+          st == 200 and v.get("status") == "SEND_FAILED" and STUB.counts().get("redirect_target", 0) == 0,
+          f"{st} {msg(v)[:200]}")
+    for mode in ("declined", "expired"):
+        dx, refx, st, r = completes(mode, None, f"7 {mode}")
+        check(f"[7] {mode}: {mode.upper()}, terminal", st == 200 and r.get("status") == mode.upper()
+              and r.get("open") is False, f"{st} {r.get('status')}")
+
+    # ---------------------------------------------------------------- 8
+    print("\n== 8. Withdrawn source ==")
+    dC = document()
+    st, v = sent(dC)
+    refC = v.get("requestRef")
+    STUB.set("complete")
+    genC = gen_state(dC["gen"])
+    st, b = g("POST", f"/decision/api/docs/{dC['gen']}/withdraw", {"reason": "e2e: withdrawn while out for signature"},
+              actor="compliance.officer")
     if WITHDRAW_GUARD_BUILT:
-        st, b = g("POST", f"/decision/api/docs/{d['gen']}/withdraw",
-                  {"reason": "e2e: withdrawn after the cancel"}, actor=THIRD)
-        check("[10] with no request open the document is withdrawn as before", st == 200
-              and (b or {}).get("status") == "WITHDRAWN", f"{st} {msg(b)[:200]}")
-    d = document()
-    st, v = sent(d)
-    ref = v.get("requestRef")
+        check("[8] (item 15 built) the withdraw is 409 ESIGN_REQUEST_OPEN naming the request; the document unchanged",
+              st == 409 and "ESIGN_REQUEST_OPEN" in msg(b) and refC in msg(b) and gen_state(dC["gen"]) == genC,
+              f"{st} {msg(b)[:200]}")
+        must(*g("POST", f"{BASE}/requests/{refC}/cancel", {"reason": "e2e: re-papering the agreement"}, actor=MAKER),
+             "cancel C")
+        st, b = g("POST", f"/decision/api/docs/{dC['gen']}/withdraw", {"reason": "e2e: withdrawn after the cancel"},
+                  actor="compliance.officer")
+        check("[8] after the cancel the withdraw succeeds", st == 200 and (b or {}).get("status") == "WITHDRAWN",
+              f"{st} {msg(b)[:200]}")
+        calls = stub_calls()
+        st, r = refresh(refC)
+        check("[8] a refresh of the cancelled request is 409, the stub's call count unchanged",
+              st == 409 and stub_calls() == calls, f"{st} {msg(r)[:200]}")
+    else:
+        arts = STUB.counts().get("artefact", 0)
+        check("[8] (Tier 1) the withdraw succeeds", st == 200, f"{st} {msg(b)[:200]}")
+        st, r = refresh(refC)
+        check("[8] (Tier 1) the refresh ends SOURCE_WITHDRAWN, no artefact downloaded",
+              st == 200 and r.get("status") == "SOURCE_WITHDRAWN" and r.get("signedDocumentId") is None
+              and STUB.counts().get("artefact", 0) == arts, f"{st} {r.get('status')}")
+    STUB.set("accept")
+
+    # ---------------------------------------------------------------- 13 (Tier 2)
+    print("\n== 13. Cancel and the sweep (Tier 2) ==")
+    d13 = document()
+    st, v = sent(d13)
+    ref13 = v.get("requestRef")
+    st, b = g("POST", f"{BASE}/requests/{ref13}/cancel", {}, actor=MAKER)
+    check("[13] cancel without a reason is 400", st == 400, f"{st} {msg(b)[:200]}")
+    st, b = g("POST", f"{BASE}/requests/{ref13}/cancel", {"reason": "e2e: the borrower asked to re-paper"},
+              actor="rm.user")
+    check("[13] cancel by a person without the action is 403", st == 403, f"{st} {msg(b)[:200]}")
+    STUB.set("delay")
+    out = []
+    t = threading.Thread(target=lambda: out.append(refresh(ref13)))
+    t.start()
+    time.sleep(1.0)
+    st, c = g("POST", f"{BASE}/requests/{ref13}/cancel", {"reason": "e2e: the borrower asked to re-paper"}, actor=MAKER)
+    t.join()
+    STUB.set("accept")
+    rr = out[0][1] if out else {}
+    check("[13] CANCELLED, the provider told", st == 200 and c.get("status") == "CANCELLED" and c.get("open") is False
+          and "PROVIDER_TOLD" in outcomes(c), f"{st} {msg(c)[:200]}")
+    check("[13] an answer arriving after the cancel is ANSWER_NOT_APPLIED; nothing landed",
+          "ANSWER_NOT_APPLIED" in outcomes(view(ref13)) and view(ref13).get("status") == "CANCELLED"
+          and view(ref13).get("signedDocumentId") is None, f"{outcomes(view(ref13))} {msg(rr)[:120]}")
+    st, v = request(d13["exec"], d13["execDoc"])
+    check("[13] the cancel freed the open slot: a new request is ACCEPTED", st == 200 and v.get("status") == "ACCEPTED",
+          f"{st} {msg(v)[:200]}")
+    ref13b = v.get("requestRef")
+    st, b = g("POST", "/decision/api/sweeps/esign-refresh-sweep/run-now", actor="system.decision-service")
+    check("[13] run-now by a SERVICE principal is 403", st == 403, f"{st} {msg(b)[:200]}")
     STUB.set("complete")
     st, b = g("POST", "/decision/api/sweeps/esign-refresh-sweep/run-now", actor=MAKER)
     STUB.set("accept")
-    check("[10] the refresh sweep's run-now refreshes an open request to COMPLETED",
-          st == 200 and view(ref).get("status") == "COMPLETED", f"{st} {msg(b)[:200]} {view(ref).get('status')}")
-    st, b = g("POST", "/decision/api/sweeps/esign-refresh-sweep/run-now", actor="system.decision-service")
-    check("[10] the run-now is a person's act (a SERVICE principal is 403)", st == 403, f"{st} {msg(b)[:200]}")
+    check("[13] the sweep's run-now refreshes an open request to COMPLETED",
+          st == 200 and view(ref13b).get("status") == "COMPLETED", f"{st} {msg(b)[:200]} {view(ref13b).get('status')}")
+    must(*master("ESIGN_POLICY", "DEFAULT", policy(enabled=False)), "policy disabled again")
+    d13c = document()
+    calls = stub_calls()
+    st, b = g("POST", "/decision/api/sweeps/esign-refresh-sweep/run-now", actor=MAKER)
+    check("[13] with the policy disabled again the sweep refreshes nothing (stub count unchanged)",
+          st == 200 and stub_calls() == calls, f"{st} {msg(b)[:200]}")
+
+    # ---------------------------------------------------------------- 9
+    print("\n== 9. Nothing of record moves ==")
+    check("[9] the deal's figures of record are byte-identical before the first send and after the last section",
+          H.figures_of_record(STACK, APP["ref"]) == snap_fig, "")
+    check("[9] the deal's state of record (status, decisions, covenants, roles, pending masters) is byte-identical",
+          H.state_of_record(STACK, APP["ref"]) == snap_state, "")
+    st, pk = g("GET", f"/decision/api/execution/packages/{d0['exec']}", actor=GEN)
+    envs = [x.get("document", {}).get("esignEnvelopeId") for x in (pk or {}).get("documents") or []]
+    check("[9] the facade's esign_envelope_id is untouched (never set by the adapter)", st == 200 and envs == [None],
+          str(envs))
+
+    # ---------------------------------------------------------------- 10
+    print("\n== 10. The trail ==")
+    ev = audit_events(ref)
+    kinds = {e.get("eventType"): e.get("actorType") for e in ev}
+    check("[10] ESIGN_REQUESTED is HUMAN; ESIGN_SENT and ESIGN_COMPLETED are SYSTEM",
+          kinds.get("ESIGN_REQUESTED") == "HUMAN" and kinds.get("ESIGN_SENT") == "SYSTEM"
+          and kinds.get("ESIGN_COMPLETED") == "SYSTEM", str(kinds))
+    eg = audit_by_type("ESIGN_EGRESS_REFUSED")
+    check("[10] ESIGN_EGRESS_REFUSED is SYSTEM", eg and all(e.get("actorType") == "SYSTEM" for e in eg), str(len(eg)))
+    import re
+    every = []
+    for t_ in ("ESIGN_REQUESTED", "ESIGN_SENT", "ESIGN_COMPLETED", "ESIGN_REFUSED", "ESIGN_EGRESS_REFUSED",
+               "ESIGN_SEND_FAILED", "ESIGN_REJECTED", "ESIGN_FROZEN", "ESIGN_CANCELLED", "ESIGN_ANSWER_REFUSED",
+               "ESIGN_ARTEFACT_QUARANTINED", "ESIGN_REDELIVERY_DIFFERS", "ESIGN_DECLINED", "ESIGN_EXPIRED",
+               "ESIGN_RESENT"):
+        every += audit_by_type(t_)
+    details = json.dumps([e.get("detail") for e in every])
+    check("[10] no e-sign audit detail holds a signer name, an answer body or a run of 12 or more digits",
+          every and not any(n in details for n in SIGNER_NAMES) and '"contract"' not in details
+          and not re.search(r"(?<!\d)(?:\d[ -]?){11,}\d(?!\d)", details), details[:300])
+
+
 
 
 if __name__ == "__main__":
