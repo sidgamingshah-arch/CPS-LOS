@@ -118,7 +118,14 @@ public class OpportunityUnitBookService {
         rows.sort(Comparator.comparing((Map<String, Object> m) -> (Double) m.get("score")).reversed()
                 .thenComparing(m -> String.valueOf(m.get("counterpartyRef"))));
         Map<String, Object> out = new LinkedHashMap<>();
-        out.put("scope", unit.view());
+        // The book is obligors by HOME branch, not deals by booking branch, so its scope says so (integration
+        // review u3b-memory-book-4); every other key of UnitScope.view() is kept.
+        Map<String, Object> scope = new LinkedHashMap<>(unit.view());
+        Object unitName = scope.get("unitName");
+        String name = unitName == null ? unit.unit() : unitName + " (" + unit.unit() + ")";
+        scope.put("statement", "Your unit: the ACTIVE obligors whose home branch is in " + name + " or a unit under "
+                + "it; an obligor with no home branch, or whose home branch is not active, is in no unit's book.");
+        out.put("scope", scope);
         out.put("readBy", actor);
         out.put("policy", policy.view());
         out.put("obligors", rows);
