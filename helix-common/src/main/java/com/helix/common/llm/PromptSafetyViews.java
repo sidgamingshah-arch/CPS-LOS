@@ -421,11 +421,14 @@ final class PromptSafetyViews {
      * from the first later start (4, 8, … characters on) whose 16-character window decodes to UTF-8: a glue of
      * four or more characters in front of the payload. That is one full decode per alignment at most; the window
      * checks are linear. (A crafted glue whose own window decodes first still hides what follows it.) Last, an
-     * unpadded run is retried without its last 1 to 3 characters (glue after the payload). A decoding whose tail is
-     * not UTF-8 keeps its longest valid prefix of at least 12 bytes ({@link #utf8Lead}).
+     * unpadded run is retried without its last 1 to 3 characters (glue after the payload). Strict first: the first
+     * wholly valid UTF-8 decoding in that order wins. Only when there is none is the first decoding whose tail is not
+     * UTF-8 returned as its longest valid prefix of at least 12 bytes ({@link #utf8Lead}), kept as a fallback during
+     * the same scan (so a misaligned start's readable prefix never beats the payload's own strict decoding).
      */
     private static String run(String run, int pad, boolean url) {
-        String first = aligned(run, pad, url);
+        String[] fallback = new String[1]; // the first prefix-only decoding, returned only when no strict one is found
+        String first = aligned(run, pad, url, fallback);
         if (first != null) {
             return first;
         }
@@ -439,7 +442,7 @@ final class PromptSafetyViews {
                 if (!windowUtf8(run, k, url)) {
                     continue;
                 }
-                String dec = decode(decoder, run.substring(k));
+                String dec = decode(decoder, run.substring(k), fallback);
                 if (dec != null) {
                     return dec;
                 }
@@ -449,12 +452,12 @@ final class PromptSafetyViews {
         // Glue AFTER the payload ("…YW4u" + "x"): the run is 1 mod 4 at the payload's own alignment, or decodes to a
         // tail that is not text. Retry without its last 1 to 3 characters (unpadded runs only).
         for (int d = 1; d <= 3 && pad == 0 && run.length() - d >= 16; d++) {
-            String dec = aligned(run.substring(0, run.length() - d), 0, url);
+            String dec = aligned(run.substring(0, run.length() - d), 0, url, fallback);
             if (dec != null) {
                 return dec;
             }
         }
-        return null;
+        return fallback[0];
     }
 
     /** The value of a base64 character in its alphabet, else -1. */
@@ -525,17 +528,36 @@ final class PromptSafetyViews {
         return true;
     }
 
-    private static String decode(Base64.Decoder decoder, String r) {
+    /** The strict, readable decoding of {@code r}, else null; a readable prefix-only decoding goes to {@code fallback}. */
+    private static String decode(Base64.Decoder decoder, String r, String[] fallback) {
         try {
-            String dec = utf8Lead(decoder.decode(r));
-            return dec != null && readable(dec) ? dec : null;
+            return strictOrFallback(decoder.decode(r), fallback);
         } catch (IllegalArgumentException e) {
             return null;
         }
     }
 
+    /**
+     * The bytes as UTF-8 when they are wholly valid and readable; else null, and their longest valid prefix (at least
+     * 12 bytes, readable) is kept in {@code fallback} when it holds none yet.
+     */
+    private static String strictOrFallback(byte[] bytes, String[] fallback) {
+        boolean[] whole = new boolean[1];
+        String dec = utf8Lead(bytes, whole);
+        if (dec == null || !readable(dec)) {
+            return null;
+        }
+        if (whole[0]) {
+            return dec;
+        }
+        if (fallback[0] == null) {
+            fallback[0] = dec;
+        }
+        return null;
+    }
+
     /** {@link #run}'s first four starts. */
-    private static String aligned(String run, int pad, boolean url) {
+    private static String aligned(String run, int pad, boolean url, String[] fallback) {
         for (int off = 0; off < 4 && run.length() - off >= 16; off++) {
             int n = run.length() - off;
             if (pad > 0 ? (n + pad) % 4 != 0 : n % 4 == 1) {
@@ -552,8 +574,8 @@ final class PromptSafetyViews {
             } catch (IllegalArgumentException e) {
                 continue;
             }
-            String dec = utf8Lead(bytes);
-            if (dec != null && readable(dec)) {
+            String dec = strictOrFallback(bytes, fallback);
+            if (dec != null) {
                 return dec;
             }
         }
@@ -684,9 +706,10 @@ final class PromptSafetyViews {
 
     /**
      * The bytes as UTF-8, or, when they are not, their longest valid prefix if it is at least 12 bytes (a payload
-     * followed by glued characters that decode to junk); else null. One pass: the decoder stops at the first error.
+     * followed by glued characters that decode to junk); else null. {@code whole[0]} says which. One pass: the
+     * decoder stops at the first error.
      */
-    private static String utf8Lead(byte[] bytes) {
+    private static String utf8Lead(byte[] bytes, boolean[] whole) {
         CharsetDecoder d = StandardCharsets.UTF_8.newDecoder()
                 .onMalformedInput(CodingErrorAction.REPORT)
                 .onUnmappableCharacter(CodingErrorAction.REPORT);
@@ -695,6 +718,7 @@ final class PromptSafetyViews {
         java.nio.charset.CoderResult r = d.decode(in, out, true);
         if (!r.isError()) {
             d.flush(out);
+            whole[0] = true;
             return out.flip().toString();
         }
         return in.position() >= 12 ? out.flip().toString() : null;
