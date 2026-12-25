@@ -561,6 +561,11 @@ def run():
         with F.db("origination") as db:
             linked = db.execute("SELECT request_id FROM third_party_reports WHERE id = ?", (re_.get("id"),)).fetchone()
         check("§9 the new report row stores request_id", linked and linked[0] == rq["id"], str(linked))
+        with F.db("origination") as db:
+            col = [r for r in db.execute("PRAGMA table_info(third_party_reports)") if r[1] == "request_id"]
+        check("§9 third_party_reports.request_id is nullable with NO default: a report stored before the link answers "
+              "no request (NULL), never a made-up id", len(col) == 1 and col[0][3] == 0 and col[0][4] is None,
+              str(col))
         nrep = count("third_party_reports")
         lc2 = collateral(lk, 200_000)
         for label, body, field in (
