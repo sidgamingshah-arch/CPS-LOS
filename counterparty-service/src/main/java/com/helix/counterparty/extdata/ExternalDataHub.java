@@ -142,7 +142,16 @@ public class ExternalDataHub {
 
     /** origination-service's retrieve request for a domain it keeps (GSTN, AA). */
     public record RetrieveRequest(String counterpartyRef, String domain, String providerCode, String applicationRef,
-                                  String consentHandle, String gstin) {
+                                  String consentHandle, String gstin, String consentRef, List<String> fiTypes,
+                                  String dataFrom, String dataTo) {
+    }
+
+    /** Week U3 (lane d): the Account Aggregator consent gate (AA is fetched only inside a registered live consent). */
+    private com.helix.counterparty.aaconsent.AaConsentGate aaConsentGate;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setAaConsentGate(com.helix.counterparty.aaconsent.AaConsentGate aaConsentGate) {
+        this.aaConsentGate = aaConsentGate;
     }
 
     // ============================================================================================ entry points
@@ -177,7 +186,8 @@ public class ExternalDataHub {
             Map<String, Object> served = servedFromRecord(cp, domain);
             if (served != null) return served;
         }
-        return run(cp, domain, r.providerCode(), r.applicationRef(), subject, entered, who, "counterparty-service", true);
+        return run(cp, domain, r.providerCode(), r.applicationRef(), subject, entered, who, "counterparty-service", true,
+                null);
     }
 
     /** Retrieve (without landing) a domain origination-service keeps (GSTN, AA); origination lands it. */
@@ -195,9 +205,17 @@ public class ExternalDataHub {
         Counterparty cp = counterparties.findByReference(req.counterpartyRef().trim())
                 .orElseThrow(() -> ApiException.notFound("No counterparty " + req.counterpartyRef()));
         inScope(domain, cp);
-        Map<String, Object> subject = subject(cp, req.consentHandle(), req.gstin(), domain, null);
-        return run(cp, domain, req.providerCode(), req.applicationRef(), subject, requestSubject(domain, subject), who,
-                callerService == null || callerService.isBlank() ? "origination-service" : callerService, false);
+        // Week U3 (lane d): AA only inside a registered live consent of THIS counterparty (every refusal before any byte
+        // leaves); the request then carries the consent's registered handle and goes to the consent's own AA only.
+        com.helix.counterparty.aaconsent.AaConsentGate.Ticket aa =
+                com.helix.counterparty.aaconsent.AaConsentGate.isAa(domain.builtIn())
+                ? aaConsentGate.admit(cp, req.consentRef(), req.consentHandle(), req.providerCode(), req.fiTypes(),
+                        req.dataFrom(), req.dataTo(), who) : null;
+        Map<String, Object> subject = aa != null ? aa.subject(cp)
+                : subject(cp, req.consentHandle(), req.gstin(), domain, null);
+        return run(cp, domain, aa != null ? aa.providerCode() : req.providerCode(), req.applicationRef(), subject,
+                requestSubject(domain, subject), who,
+                callerService == null || callerService.isBlank() ? "origination-service" : callerService, false, aa);
     }
 
     /**
@@ -338,7 +356,7 @@ public class ExternalDataHub {
 
     private Map<String, Object> run(Counterparty cp, Spec domain, String providerCode, String applicationRef,
                                     Map<String, Object> subject, SubjectTrace entered, String who, String caller,
-                                    boolean land) {
+                                    boolean land, com.helix.counterparty.aaconsent.AaConsentGate.Ticket aa) {
         List<String> missing = new ArrayList<>();
         boolean hasOne = false;
         for (String id : domain.identifiers()) {
@@ -378,6 +396,7 @@ public class ExternalDataHub {
             n++;
             ExternalDataRegistry.Provider p = byCode.get(code);
             Attempt a = new Attempt(chain, n, cp, domain, applicationRef, who, caller, p, code, entered);
+            a.aa = aa;
             // ---- refusals before any byte leaves
             if (p == null) {
                 refuse(a, "NOT_LISTED", "provider " + code + " is not an active " + ExternalData.PROVIDER_MASTER + " record");
@@ -459,11 +478,12 @@ public class ExternalDataHub {
             // not metered (unavailable, rejected, invalid) stops counting, exactly as before.
             String period = ExternalData.periodKey(p.quotaPeriod(), Instant.now());
             String requestId = UUID.randomUUID().toString();
-            byte[] body = requestBody(requestId, domain, p, subject);
+            byte[] body = com.helix.counterparty.aaconsent.AaConsentGate.withFiRequest(json, requestBody(requestId, domain, p, subject), aa);
             String quotaRefusal = tx.execute(s -> reserve(a, p, code, period, body));
             if (quotaRefusal != null) {
                 attempts.add(a.view());
-                throw ApiException.conflict("EXTERNAL_DATA_QUOTA_EXHAUSTED: " + quotaRefusal + "; nothing was sent");
+                throw ApiException.conflict(com.helix.counterparty.aaconsent.AaConsentGate.refusalCode(a.row) + ": "
+                        + quotaRefusal + "; nothing was sent");
             }
             Map<String, Object> finished;
             try {
@@ -500,7 +520,21 @@ public class ExternalDataHub {
      * row (returns null).
      */
     private String reserve(Attempt a, ExternalDataRegistry.Provider p, String code, String period, byte[] body) {
+        if (a.aa != null) {
+            // Week U3 (lane d): the consent's key and the quota's, in ONE ordered lockAll; then the consent re-read (a
+            // revoke committed first wins) and its frequency counted on this call log, before the quota as today
+            keyedLock.lockAll(List.of(new com.helix.common.db.KeyedLock.Key(com.helix.counterparty.aaconsent.AaConsentGate.LOCK,
+                            "ref/" + a.aa.consentRef()),
+                    new com.helix.common.db.KeyedLock.Key(com.helix.counterparty.aaconsent.AaConsentGate.QUOTA_NS, code + "|" + period)));
+            a.row.setAaConsentRef(a.aa.consentRef());
+            String[] aaRefusal = aaConsentGate.reserveRefusal(a.aa);
+            if (aaRefusal != null) {
+                refuse(a, aaRefusal[0], aaRefusal[1]);
+                return aaRefusal[1];
+            }
+        } else {
         keyedLock.lock("external-data-quota", code + "|" + period);
+        }
         long used = calls.reservedOrMeteredCalls(code, period);
         int extra = overrides.findByProviderCodeAndPeriodKey(code, period).stream()
                 .mapToInt(ExternalDataQuotaOverride::getExtraCalls).sum();
@@ -533,7 +567,17 @@ public class ExternalDataHub {
         if (id == null) return;
         try {
             tx.executeWithoutResult(s -> calls.findById(id).ifPresent(r -> {
-                if ("IN_FLIGHT".equals(r.getOutcome())) calls.delete(r);
+                if (!"IN_FLIGHT".equals(r.getOutcome())) return;
+                if (r.getAaConsentRef() != null) {
+                    // Week U3 (lane d): a request made under an AA consent may have left the bank, so it still counts
+                    // against the consent's frequency: kept ABANDONED (not metered), never deleted
+                    r.setOutcome("ABANDONED");
+                    r.setMessage("the attempt ended unexpectedly after its request was reserved; kept, as it may have "
+                            + "reached the Account Aggregator");
+                    calls.save(r);
+                } else {
+                    calls.delete(r);
+                }
             }));
         } catch (RuntimeException e) {
             log.warn("external data call {} could not release its IN_FLIGHT reservation: {}", a.row.getCallUid(),
@@ -598,8 +642,21 @@ public class ExternalDataHub {
                 // origination-service lands it; the same shared connector runs here first, so an answer it could
                 // not use falls back to the next provider instead of being handed over
                 landing = null;
-                com.helix.common.ingest.FinancialDataConnectors.forDomain(domain.builtIn()).map(raw, Ingestion.Provenance.of(
+                Landing handed = com.helix.common.ingest.FinancialDataConnectors.forDomain(domain.builtIn()).map(raw, Ingestion.Provenance.of(
                         domain.source(), code, String.valueOf(raw.get("providerReference")), p.contractVersion()));
+                // Week U3 (lane d): an AA answer is handed over only if it is within the consent it was asked under
+                String outside = com.helix.counterparty.aaconsent.AaConsentGate.outside(a.aa, handed, raw);
+                if (outside != null) {
+                    a.row.setOutcome("OUTSIDE_CONSENT");
+                    a.row.setMessage(cut("the Account Aggregator's answer is outside consent " + a.aa.consentRef() + ": "
+                            + outside + "; it was not handed over", 1000));
+                    tx.executeWithoutResult(s -> {
+                        calls.save(a.row);
+                        aaConsentGate.auditOutside(a.aa, outside);
+                    });
+                    attempts.add(a.view());
+                    return notStated(chain, cp, domain, "AA_ANSWER_OUTSIDE_CONSENT", a.row.getMessage(), attempts);
+                }
             }
         } catch (ExternalData.InvalidResponse e) {
             invalid(a, "provider " + code + " answered a response the " + domain.code() + " connector cannot use: "
@@ -732,6 +789,7 @@ public class ExternalDataHub {
             out.put("provenance", provenance(a, p));
             out.put("refreshDays", p.refreshDays());
             out.put("contractVersion", p.contractVersion());
+            if (a.aa != null) out.put("aaConsent", a.aa.handover());
             return out;
         }
         // (the external-data-current lock was taken above, before the key was decided)
@@ -876,6 +934,7 @@ public class ExternalDataHub {
     /** One attempt's mutable call row. */
     private final class Attempt {
         final ExternalDataCall row = new ExternalDataCall();
+        com.helix.counterparty.aaconsent.AaConsentGate.Ticket aa;
 
         Attempt(String chain, int n, Counterparty cp, Spec domain, String applicationRef, String who, String caller,
                 ExternalDataRegistry.Provider p, String code, SubjectTrace entered) {
@@ -1117,6 +1176,8 @@ public class ExternalDataHub {
         m.put("recordId", c.getRecordId());
         m.put("duplicate", c.isDuplicate());
         m.put("requestedBy", c.getRequestedBy());
+        // U3 lane d: an AA call names the registered consent it ran under (absent on every other row, so unchanged)
+        if (c.getAaConsentRef() != null) m.put("aaConsentRef", c.getAaConsentRef());
         if (c.getSubjectIdentifierType() != null) {
             m.put("subjectIdentifierType", c.getSubjectIdentifierType());
             m.put("subjectMasked", c.getSubjectMasked());
@@ -1149,7 +1210,13 @@ public class ExternalDataHub {
         s.put("cin", blankToNull(cp.getCin()));
         s.put("pan", blankToNull(cp.getPan()));
         s.put("gstin", blankToNull(gstin) != null ? gstin.trim().toUpperCase(Locale.ROOT) : blankToNull(cp.getGstin()));
-        s.put("consentHandle", blankToNull(consentHandle));
+        // Week U3 (lane d): a consent handle is sent only to the Account Aggregator that issued it, under its consent
+        // (retrieve builds the AA subject from the registered consent); typed for any other domain it is refused.
+        if (blankToNull(consentHandle) != null) {
+            throw ApiException.badRequest("AA_CONSENT_HANDLE_NOT_FOR_DOMAIN: a consent handle is sent only to the Account "
+                    + "Aggregator that issued it, under its registered consent, never with " + domain.label()
+                    + "; nothing was sent");
+        }
         s.put("country", blankToNull(cp.getCountry()));
         // Theme U: the domain's declared identifier types (a CPR, a CR number, …). The eight D3 domains declare none,
         // so their subject — and the request bytes — are exactly as before.

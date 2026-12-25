@@ -87,6 +87,10 @@ public class ExternalDataCall {
     @Column(length = 64)
     private String requestSha256;
 
+    /** Week U3 (lane d): the Account Aggregator consent an AA request was made under (its frequency is counted here). */
+    @Column(name = "aa_consent_ref", length = 40)
+    private String aaConsentRef;
+
     @Column(length = 64)
     private String responseSha256;
 

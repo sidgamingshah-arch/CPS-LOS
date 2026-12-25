@@ -831,10 +831,33 @@ export const externalData = {
   fetch: (id: number, domain: string, body: { force?: boolean; providerCode?: string; identifiers?: Record<string, string> },
     actor: string) =>
     call<any>(`/counterparty/api/external-data/counterparties/${id}/${domain}/fetch`, "POST", body, actor),
-  /** GSTN / AA land beside the spread, in origination-service (AA needs the customer's consent handle). */
-  fetchFinancial: (cpRef: string, domain: string, body: { force?: boolean; consentHandle?: string; applicationRef?: string },
+  /** GSTN / AA land beside the spread, in origination-service (AA only inside a registered live consent, named by
+   *  `consentRef`; `fiTypes` / `dataFrom` / `dataTo` may narrow it, never widen it). */
+  fetchFinancial: (cpRef: string, domain: string, body: { force?: boolean; consentHandle?: string; applicationRef?: string;
+    consentRef?: string; fiTypes?: string[]; dataFrom?: string; dataTo?: string },
     actor: string) =>
     call<any>(`/origination/api/external-data/counterparties/${encodeURIComponent(cpRef)}/${domain}/fetch`, "POST", body, actor),
+};
+
+// ---- Week U3 (lane d): Account Aggregator consents (counterparty-service /api/aa-consents) ----
+// A registered consent is the only door to an AA fetch. Registering and moving one is a named person holding
+// aa-consent-manage, with a reason for a move; the customer's AA handle is never returned in clear (masked only).
+export const aaConsents = {
+  list: (counterpartyRef: string, actor: string) =>
+    call<any[]>(`/counterparty/api/aa-consents?counterpartyRef=${encodeURIComponent(counterpartyRef)}`, "GET", undefined, actor),
+  read: (ref: string, actor: string) =>
+    call<any>(`/counterparty/api/aa-consents/${encodeURIComponent(ref)}`, "GET", undefined, actor),
+  register: (body: {
+    counterpartyRef: string; aaProviderCode: string; consentHandle: string; customerHandle: string; purposeCode: string;
+    fiTypes: string[]; dataFrom: string; dataTo: string; consentStart: string; consentExpiry: string; fetchType: string;
+    frequency?: { unit: string; value: number }; consentRecordKey: string;
+  }, actor: string) => call<any>("/counterparty/api/aa-consents", "POST", body, actor),
+  pause: (ref: string, reason: string, actor: string) =>
+    call<any>(`/counterparty/api/aa-consents/${encodeURIComponent(ref)}/pause`, "POST", { reason }, actor),
+  resume: (ref: string, reason: string, actor: string) =>
+    call<any>(`/counterparty/api/aa-consents/${encodeURIComponent(ref)}/resume`, "POST", { reason }, actor),
+  revoke: (ref: string, reason: string, actor: string) =>
+    call<any>(`/counterparty/api/aa-consents/${encodeURIComponent(ref)}/revoke`, "POST", { reason }, actor),
 };
 
 // ---- Theme P: individuals (counterparty-service /api/individuals) ----

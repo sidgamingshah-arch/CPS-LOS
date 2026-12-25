@@ -35,8 +35,8 @@ What is asserted:
      it lands.
   8. refresh monitoring: FRESH / STALE against each provider's refresh policy, by as-of date, both services.
   9. GSTN / AA land in origination-service (the hub calls, meters and keeps the evidence; origination maps and lands);
-     AA needs the customer's consent handle; an idempotent replay; the counterparty panel and the freshness monitor
-     show them.
+     AA only inside a registered live consent (a free-typed handle is 409, nothing sent); an idempotent replay; the
+     counterparty panel and the freshness monitor show them.
  10. the registry unreadable (config-service down) refuses every fetch with nothing sent.
 
 Run:  python3 scripts/e2e_connector_hub.py        (needs: mvn -DskipTests clean package)
@@ -55,6 +55,7 @@ from concurrent.futures import ThreadPoolExecutor
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _ai_safety_harness as H  # noqa: E402
 import external_data_stub as XS  # noqa: E402
+import _aa_consent_fixture as AAC  # noqa: E402
 
 R = H.Results()
 check = R.check
@@ -510,10 +511,18 @@ def run(stack, stub):
     check("Account Aggregator data needs the customer's consent handle (409, nothing sent)",
           s == 409 and "consent" in msg(b).lower() and len(stub.hits("aaalpha")) == 0, f"{s} {b}")
     s, b = hub.ofetch(cp1["reference"], "AA", {"consentHandle": "AA-CONSENT-0001"})
+    check("U3: a free-typed consent handle is no consent: 409 AA_CONSENT_NOT_REGISTERED, nothing sent",
+          s == 409 and "AA_CONSENT_NOT_REGISTERED" in msg(b) and len(stub.hits("aaalpha")) == 0, f"{s} {b}")
+    restore_policy = AAC.enable_policy(cfg)
+    AAC.seed_registrar(cfg, cp_url, "aa.registrar.xd")
+    consent = AAC.live_consent(cfg, cp_url, cp1["reference"], actor="aa.registrar.xd", provider="AA_ALPHA")
+    s, b = hub.ofetch(cp1["reference"], "AA", {"consentRef": consent["reference"]})
     a = (b or {}).get("record") or {}
-    check("with a consent handle the AA statement LANDS (12 months, annualised credits INR 300,000,000)",
+    check("inside a registered live consent the AA statement LANDS (12 months, annualised credits INR 300,000,000)",
           s == 200 and b.get("outcome") == "LANDED" and (a.get("summary") or {}).get("annualisedCredits") == 300000000
-          and stub.hits("aaalpha")[-1]["body"]["subject"].get("consentHandle") == "AA-CONSENT-0001", f"{s} {json.dumps(b)[:300]}")
+          and stub.hits("aaalpha")[-1]["body"]["subject"].get("consentHandle") == consent["consentHandle"]
+          and a.get("aaConsentRef") == consent["reference"], f"{s} {json.dumps(b)[:300]}")
+    restore_policy()
     pan = hub.panel(cp1["id"])
     check("the counterparty panel now shows GSTN and AA STATED, read from origination",
           hub.domain_of(pan, "GSTN").get("state") == "STATED" and hub.domain_of(pan, "AA").get("state") == "STATED"
