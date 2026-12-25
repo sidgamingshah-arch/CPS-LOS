@@ -30,6 +30,9 @@ e6b1461 dashboard viewer, personal dashboards, controller; registry, pins, api c
 1cd6433 dashboard_designer_ui browser suite (stack-free + live); the picker outside a label, a held dashboard never shows the previous one's widgets
 762ec22 docs (DASHBOARD-DESIGNER, feature coverage row, UI contract 8.7 Charts); the personal-copy case
 dc56ab3 review fixes (a number filter compares numbers; held personal dashboard is one refusal; save keeps the version and reloads; description field; the designer never sends a blank or non-number value; the per-currency dimension follows the binding; honest audit, queue and held checks)
+d9fd5cb handoff draft (verification pending the full regression)
+9095d62 case-nav needles follow the role-scope items (the Dashboard Designer for RM, CREDIT_OFFICER, CREDIT_COMMITTEE)
+132d6e0 handoff (verification, regression, mutation proofs, review, decisions, open questions, integrator text)
 ```
 plus this handoff (the last commit). Every commit message begins "U5 lane e:".
 
@@ -102,8 +105,7 @@ and the dataset's owner read (30 s), about 123 s against the gateway route's 120
 **The full regression** ran on the same fresh stack, 85 min 40 s (5,140 s), 259 suites: 243 green as run, 16 red.
 - **One was this lane's**: `e2e_frontend_labels` (796 / 3) pins literal `role-scope.ts` lines in
   `scripts/case_nav_needles/foundation.json` and `nav_redesign.json`, and this lane appends `dashboarddesigner` to
-  the RM, CREDIT_OFFICER and CREDIT_COMMITTEE items. The three needles now quote the new lines (commit after
-  `dc56ab3`); rerun 799 / 0. **The integrator must recompute these needles too** where U4d also edits those lines.
+  the RM, CREDIT_OFFICER and CREDIT_COMMITTEE items. The three needles now quote the new lines (`9095d62`); rerun 799 / 0. **The integrator must recompute these needles too** where U4d also edits those lines.
 - **Fifteen were this run's environment**: the regression was started from a shell without `HELIX_DATA_DIR`, and
   those suites read a service's SQLite file directly (`no such table: master_records` / `rule_packs` against the
   default `./data`). Rerun each with `HELIX_DATA_DIR` set, all green: `e2e_org_hierarchy` 149 / 0, `e2e_org_routing`
