@@ -279,6 +279,10 @@ public class EwsService {
         return new ScanRun(exp.getApplicationReference(), exp.getCounterpartyRef(), saved, checks, external, carried);
     }
 
+    /** The check reasons across which a prior external signal is carried forward untouched (U3 lane c, N6). */
+    private static final java.util.Set<String> CARRIED_REASONS = java.util.Set.of("HUB_UNAVAILABLE", "HUB_REFUSED",
+            "TRIGGER_HELD");
+
     /**
      * The prior external signals this scan carries forward because their source could not be read: every prior
      * EXTERNAL_DATA row when the EWS_TRIGGER list was unreadable, else the rows of the triggers whose check is
@@ -287,10 +291,6 @@ public class EwsService {
      * RESULT_NOT_STATED, a fresh evaluation) or the hub's 200 "nothing has landed" (NOT_STATED) is replaced as before. Fills {@code out} with
      * {trigger, signalId, reason}.
      */
-    /** The check reasons across which a prior external signal is carried forward untouched (U3 lane c, N6). */
-    private static final java.util.Set<String> CARRIED_REASONS = java.util.Set.of("HUB_UNAVAILABLE", "HUB_REFUSED",
-            "TRIGGER_HELD");
-
     private static List<EwsSignal> carriedForward(List<EwsSignal> prior, List<ExternalCheck> external,
                                                   List<Map<String, Object>> out) {
         Map<String, String> outage = new LinkedHashMap<>();
