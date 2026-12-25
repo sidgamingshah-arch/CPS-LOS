@@ -1,10 +1,9 @@
 # U5 lane a: module high availability (handoff)
 
 Branch `claude/ubi-u5-a-module-ha`, cut `80885914c1bf5ffd876694b0dc70fb57743a67e4`, with `origin/product/base` merged at
-`d94c71d7` (the merge-tree check was clean; the cut is an ancestor). `product/base` moved to `6dd3a81` while the
-final regression was running; as instructed, the regression was kept and `6dd3a81` is NOT merged. `git merge-tree
---write-tree HEAD 6dd3a81` is clean (exit 0). The brief is `docs/handoff/u5-brief-a.md` under
-`docs/handoff/u5-brief-common.md`.
+`d94c71d7` (round 1) and again at `6dd3a81b` (round 2, `b35f464`; no conflict, the cut an ancestor). The brief is
+`docs/handoff/u5-brief-a.md` under `docs/handoff/u5-brief-common.md`. Round 2 (the integration review's findings,
+their fixes and proofs, and the final regression) is §10.
 
 **In one paragraph.** A built-in module (FinExtract, AI CAM, Auto-scoring) can now run as two copies on ONE store
 under ONE lock: the active copy holds the guard's lock and serves, and the standby copy waits on the lock with no
@@ -18,13 +17,13 @@ on Auto-scoring and FinExtract on one host. The AI CAM drill (tier 3) was cut.
 
 | Item | Where | Summary |
 |---|---|---|
-| 1. Guard standby mode | `docker/module_single_writer.py` | `HELIX_SINGLE_WRITER_MODE=standby` (absent / empty / `single` = F5 byte for byte): waits on the lock with no deadline; a lock error that is not contention is still 71 at once; state file `STANDBY <pid>` / `ACTIVE <pid> <epoch>` (written before the first attempt, refused 78 inside the store or naming another live process); a fsynced `helix.single-writer-history/1` line per acquisition (epoch, acquiredAt, host, pid, waitedSeconds, takeover, previousPid, settleSeconds, tornPrevious); the settle `HELIX_SINGLE_WRITER_SETTLE_SECONDS` (default 5, 0–120, takeover only); `--probe` health wrapper (a live standby is healthy without running the check); a history that cannot be read or written is 71 `MODULE_STORE_HISTORY_UNWRITABLE` |
-| 2. Health-gated front | `docker/module_front.py`, `docker/Dockerfile.module-front` | Standard library only. Rise / fall hysteresis, sticky selection, two-serving judged on each backend's LATEST probe; never round-robin, never a retry; refusals 503 `MODULE_UNAVAILABLE` / `MODULE_TWO_INSTANCES_SERVING` / `MODULE_FRONT_BUSY`, 502 `MODULE_CONNECTION_LOST`, 504 `MODULE_TIMEOUT`, 501 `MODULE_FRONT_UPGRADE_NOT_SUPPORTED`, 400 `MODULE_FRONT_BAD_REQUEST` (strict framing); headers verbatim except hop-by-hop and forwarding (also underscore spellings), none added; streamed bodies; status file `helix.module-front-status/1` and `--probe-status` (stale = unhealthy); a round deadline and a stale-round refusal; SIGTERM handler; image pinned by digest, user 65534 |
+| 1. Guard standby mode (round 2: a lock file it cannot open or write is 71 `MODULE_STORE_LOCK_FILE_UNWRITABLE`) | `docker/module_single_writer.py` | `HELIX_SINGLE_WRITER_MODE=standby` (absent / empty / `single` = F5 byte for byte): waits on the lock with no deadline; a lock error that is not contention is still 71 at once; state file `STANDBY <pid>` / `ACTIVE <pid> <epoch>` (written before the first attempt, refused 78 inside the store or naming another live process); a fsynced `helix.single-writer-history/1` line per acquisition (epoch, acquiredAt, host, pid, waitedSeconds, takeover, previousPid, settleSeconds, tornPrevious); the settle `HELIX_SINGLE_WRITER_SETTLE_SECONDS` (default 5, 0–120, takeover only); `--probe` health wrapper (a live standby is healthy without running the check); a history that cannot be read or written is 71 `MODULE_STORE_HISTORY_UNWRITABLE` |
+| 2. Health-gated front (round 2: the two-serving refusal latched; a body read one receive at a time under a total drain deadline and a minimum relay rate, 408 `MODULE_FRONT_BODY_TOO_SLOW`; only relayed requests count against `--max-connections`) | `docker/module_front.py`, `docker/Dockerfile.module-front` | Standard library only. Rise / fall hysteresis, sticky selection, two-serving judged on each backend's LATEST probe; never round-robin, never a retry; refusals 503 `MODULE_UNAVAILABLE` / `MODULE_TWO_INSTANCES_SERVING` / `MODULE_FRONT_BUSY`, 502 `MODULE_CONNECTION_LOST`, 504 `MODULE_TIMEOUT`, 501 `MODULE_FRONT_UPGRADE_NOT_SUPPORTED`, 400 `MODULE_FRONT_BAD_REQUEST` (strict framing); headers verbatim except hop-by-hop and forwarding (also underscore spellings), none added; streamed bodies; status file `helix.module-front-status/1` and `--probe-status` (stale = unhealthy); a round deadline and a stale-round refusal; SIGTERM handler; image pinned by digest, user 65534 |
 | 3. Auto-scoring drill | `scripts/e2e_module_failover.py` §3 | The image's own CMD as two copies on one store, behind the front: twenty acknowledged writes, A's whole process group killed mid-write, B takes over at the same front address (history epoch 2, the settle honoured, no write acknowledged before it), every acknowledged id listed, rows added within [acknowledged, acknowledged + in doubt], no re-seed, at most one POSIX write lock at every 50 ms sample, `PRAGMA integrity_check` ok, the single rule still holds during HA (a single copy exits 75), a hung (SIGSTOP) active never taken over, a graceful SIGTERM handover |
-| 4. Java client section | same, §4 | A private config-service + risk-service (`_ai_safety_harness.Stack`, wrapped, not edited) with `AUTOSCORING_SERVICE_URL` at the front: `GET /api/risk/autoscoring/status` reads AUTOSCORING before, BUILT_IN_FALLBACK (200, "Auto-scoring is not reachable.") inside the kill's gap and while the active hangs, AUTOSCORING after the takeover, with no restart and no configuration change |
+| 4. Java client section | same, §4 | A private config-service + risk-service (`_ai_safety_harness.Stack`, wrapped, not edited) with `AUTOSCORING_SERVICE_URL` at the front: `GET /api/risk/autoscoring/status` reads AUTOSCORING before, BUILT_IN_FALLBACK (200, "Auto-scoring is not reachable.") while the active hangs (asserted; the SIGSTOP holds the gap open) and in the kill's gap when a read lands in it (recorded), AUTOSCORING after the takeover, with no restart and no configuration change |
 | 5. Registration, docs | `scripts/run_regression.py` (one entry after `e2e_module_single_writer`), `docs/MODULE-HA.md` | The operator guide: pieces, refusals, callers, topology per runtime, what is and is not proven, runbooks |
 | 6. FinExtract drill (tier 2) | `scripts/e2e_module_failover.py` §6 | The same takeover on FinExtract's CMD, with the bind rewritten to 127.0.0.1 and checked in `/proc/net/tcp`; writes are document uploads of the demo statement |
-| 7. Compose override (tier 2) | `docker-compose.module-ha.yml`, static check §7 | Opt-in with an explicit `-f`, never auto-loaded. `<m>` becomes the front (no store, no environment, no port, `restart: unless-stopped`, `init: true`); `<m>-a` / `<m>-b` run the module's own Dockerfile on the SAME volume in standby, `no-new-privileges`, health check wrapped in `--probe`; three control plants (front given the store, copy given a port, front without its restart policy) |
+| 7. Compose override (tier 2; round 2: FinExtract's front `--fall 5`, the header corrected) | `docker-compose.module-ha.yml`, static check §7 | Opt-in with an explicit `-f`, never auto-loaded. `<m>` becomes the front (no store, no environment, no port, `restart: unless-stopped`, `init: true`); `<m>-a` / `<m>-b` run the module's own Dockerfile on the SAME volume in standby, `no-new-privileges`, health check wrapped in `--probe`; three control plants (front given the store, copy given a port, front without its restart policy) |
 | 8. AI CAM drill (tier 3) | — | **Cut** (§7) |
 
 Section 5 of the drill checks that the images, `deploy/aws` and `deploy/k8s` stay single (no standby variable, CMD unchanged against the vendored golden).
@@ -43,8 +42,16 @@ Section 5 of the drill checks that the images, `deploy/aws` and `deploy/k8s` sta
 | `95b3aa4` | the drill's raw framing reads read the refusal to EOF |
 | `97a0303` | the drain bound is checked on a front at the default read timeout |
 | `565c52d` | merge product/base at `d94c71d7` (no fix commit from the integrator was named) |
-| `cc94112` | handoff draft (the regression ran at this commit) |
-| (this) | the handoff with the regression report |
+| `cc94112` | handoff draft (the round-1 regression ran at this commit) |
+| `33defdc` | the handoff with the round-1 regression report |
+| `f0f48e2` | round 2: bound a request body by time, not per receive (u5a-guard-front-1) |
+| `dbf1554` | round 2: latch the two-serving refusal; prove fall, stickiness and no round-robin (u5a-guard-front-5, u5a-tests-4) |
+| `7045010` | round 2: FinExtract's front tolerates a health stall of an upload's length (u5a-guard-front-3) |
+| `6395997` | round 2: count as in doubt only what may have been applied (u5a-tests-3) |
+| `e80c0f6` | round 2: a lock file the standby cannot open or write exits 71 in one line (u5a-deploy-docs-6) |
+| `4c6aade` | round 2: operator guide and override corrections (u5a-guard-front-2, -deploy-docs-2/3/4/7/9, -tests-6) |
+| `b35f464` | merge product/base at `6dd3a81b` |
+| (next) | round 2 handoff, then the regression report |
 
 ## 3. Migrations
 
@@ -123,7 +130,7 @@ Three reviewers that did not write the code (a scripts / deployment lens, a test
 |---|---|---|---|
 | Request framing parsed differently from how it is forwarded (two Content-Length, `+5` / `1_0`, negative or `0x` chunk sizes) | security, medium | CONFIRMED | strict framing, 400 `MODULE_FRONT_BAD_REQUEST`; the first chunk size read before connecting; §1i2, m15 / m17 |
 | A folded header value relayed | security, low | CONFIRMED | refused 400; §1i2 |
-| Unbounded drain of a refused body (slowloris on the BUSY path) | security, medium | CONFIRMED in part | the drain is bounded at 1 MiB and 2 s; m16. An idle keep-alive connection still holds a thread up to the read timeout (§7) |
+| Unbounded drain of a refused body (slowloris on the BUSY path) | security, medium | CONFIRMED in part | round 1 bounded each receive only (the integration review's u5a-guard-front-1); round 2 bounds the drain in TOTAL (1 MiB, 2 s from its start), counts only relayed requests against `--max-connections`, and gives a relayed body a minimum rate (§10); m16, m22–m24. An idle keep-alive connection still holds a thread (not a slot) up to the read timeout (§7) |
 | The front has no restart policy and ignores SIGTERM as PID 1 | scripts | CONFIRMED | `restart: unless-stopped`, `init: true` (rule + control plant, m21) and a SIGTERM handler |
 | A probe round with no deadline freezes the state | scripts | CONFIRMED | one deadline per round; a stale round refuses 503 `MODULE_UNAVAILABLE` (no assertion of its own, §4) |
 | After TWO_SERVING clears, a backend whose latest probe failed can be selected | scripts | CONFIRMED | prefer `healthy and latest`; the handover sequence §1k still passes |
@@ -141,7 +148,25 @@ Three reviewers that did not write the code (a scripts / deployment lens, a test
 | A TWO_SERVING 503 counts as an allowed kill-window answer; the in-gap Java read only recorded; thinner checks (Proxy-Authorization, a GET not retried, streaming not buffering, guard defaults, SIGINT) | test honesty, medium / low | CONFIRMED, not all fixed | the front's TWO_SERVING log line is asserted absent; the rest are follow-ups (§7) |
 | Module containers run as root; the override doubles the copies | security, low | CONFIRMED, pre-existing | out of scope (the module Dockerfiles are not this lane's); §8 |
 
-**Co-edited hunk.** `scripts/run_regression.py`: one entry inserted directly after the line beginning `    ("e2e_module_single_writer", "Theme S F5, one writer per module store (stack-free, …`. The timeout expression and its comment block are untouched. After the merge `--list` shows 262 suites (the base's 261 plus this one), `e2e_lifecycle_rekyc` still last.
+### The Java clients (brief item 4)
+
+Each caller's behaviour on a front 503 against a refused connection, read at the final tip. Only risk's status row
+is exercised by the drill (§4 of the drill); the other four are read from the code.
+
+| Caller | Front 503 (the module answered) | Refused connection | Anchors |
+|---|---|---|---|
+| risk, Auto-scoring status | `up=false`: `BUILT_IN_FALLBACK`, "Auto-scoring is not reachable." (200) | the same (every exception is `up=false`) | `risk-service/.../client/AutoscoringClient.java:91-107`, `service/AutoscoringAnswerService.java:416-420` |
+| risk, Auto-scoring answers | `ModuleRefused` → answers status `REFUSED`, every question BUILT_IN, the fallback hint named | `ModuleUnreachable` → `UNREACHABLE`, the same built-in answers, the hint named | `risk-service/.../client/AutoscoringClient.java:160-176`, `service/AutoscoringAnswerService.java:224-228` |
+| config, PD calibration import | 502 "Auto-scoring failed to … (503)." naming the hand-authored RATING_PD_MAP path | 502 "… is not reachable" naming the same path | `config-service/.../client/AutoscoringClient.java:133-141`, `:174-176`, `:182` |
+| origination, FinExtract adoption | 502 "FinExtract refused to … " quoting the front's refusal; the Doc Intelligence hint is NOT appended | 502 "FinExtract is not reachable (could not …)." with the Doc Intelligence hint | `origination-service/.../client/FinExtractClient.java:146-153`, `:166-169` |
+| decision, AI CAM | 502 "AI CAM refused to …" quoting the front's message; nothing drafted | 502 "AI CAM is not reachable (could not …)." naming the built-in path; nothing drafted | `decision-service/.../client/AiCamClient.java:395-409`, `:420-423` |
+
+**Finding (not fixed: Java is outside this lane).** `FinExtractClient` names the Doc Intelligence fallback only when
+FinExtract cannot be reached; on a front 503 (a pair with no healthy copy) the analyst sees the refusal without the
+fallback. The owner question is §8 Q2.
+
+**Co-edited hunk.** `scripts/run_regression.py`: one entry inserted directly after the line beginning `    ("e2e_module_single_writer", "Theme S F5, one writer per module store (stack-free, …`. The timeout expression and its comment block are untouched. After the round-2 merge `--list` shows 263 suites (the base's 262 plus this one), `e2e_module_failover` directly after
+`e2e_module_single_writer`, `e2e_lifecycle_rekyc` still last.
 
 ## 6. Decisions taken (conservative defaults)
 
@@ -155,16 +180,37 @@ Three reviewers that did not write the code (a scripts / deployment lens, a test
 8. `--state` is refused 78 outside `--probe` (a running copy reads its state path only from `HELIX_SINGLE_WRITER_STATE`), and `--probe` with `--store` is refused 78: the probe never opens a store.
 9. The history's `previousPid` is read from the lock file's content even on a first start (so a crash that left the file names the dead holder); `takeover` is only "the lock was held at the first attempt".
 10. A connect timeout is 504 (nothing was sent); a refused connect is 502; a lost connection after sending is 502 and is "may or may not have been applied".
-11. `MODULE_FRONT_BUSY` counts in-flight requests (`--max-connections` 64), not connections.
+11. `MODULE_FRONT_BUSY` counts in-flight RELAYED requests (`--max-connections` 64), not connections; a refusal
+    (BUSY itself, 501, 503, a failed connect's 502 / 504) is answered outside the count (round 2).
 12. `--probe-status` also rejects a status file older than max(10 s, 5 × interval).
 13. The front image runs as 65534; the copies keep their images' user (unchanged).
 14. Strict request framing (400) and folded headers refused: a request a lenient parser would accept may now be refused. No caller in this repository sends one (the Java `RestClient`s and the gateway send plain Content-Length or chunked).
-15. A refused request's body is drained at most 1 MiB for at most 2 s, then the connection closes.
+15. A refused request's body is drained at most 1 MiB and 2 s IN TOTAL from the start of the drain, then the
+    connection closes (round 2; round 1 bounded each receive only). A relayed body must keep up `--body-min-rate`
+    (1024 bytes a second) after `--body-grace` (30 s), else 408 `MODULE_FRONT_BODY_TOO_SLOW` with the instance's
+    request closed unfinished: a rate, not a whole-body deadline, so a legitimate slow upload through the gateway is
+    never cut while a trickle cannot hold the slots.
 16. The AI CAM drill cut first (brief: tier 3 is the first cut).
+17. The two-serving refusal is latched until all but one backend have failed `fall` probes in a row (round 2).
+18. FinExtract's front runs `--fall 5` in the override; the front's default `--fall` stays 2 and no probe-timeout flag
+    was added (it would move the round deadline, the stale-round bound and `--probe-status`'s freshness check).
+19. A standby whose lock file cannot be opened or written prints `MODULE_STORE_LOCK_FILE_UNWRITABLE` (a new stable
+    code, beside `MODULE_STORE_HISTORY_UNWRITABLE`) and exits 71; the single mode keeps the F5 behaviour.
 
 ## 7. What was cut, and what must follow
 
-- **Item 8, the AI CAM drill (tier 3).** Scope: AI CAM's image CMD as two copies (its supervisor and ten internal services, ports 8101-8110 inside the container, so a host drill needs 22 OS-assigned ports, a rewrite of each service's port and the venv at `modules/ai-cam/.venv`), the takeover through the front with a memo write as the acknowledged write, and the mutation "killing only A's leader with `os.kill` leaves orphans" (the no-orphan check over A's whole process group). Anchor: after `finextract_drill()` in `main()` of `scripts/e2e_module_failover.py`. The compose override already carries AI CAM's front and copies.
+- **Item 8, the AI CAM drill (tier 3).** Scope: AI CAM's image CMD as two copies (its supervisor and ten internal services, ports 8101-8110 inside the container, so a host drill needs 22 OS-assigned ports, a rewrite of each service's port and the venv at `modules/ai-cam/.venv`), the takeover through the front with a memo write as the acknowledged write, and the mutation "killing only A's leader with `os.kill` leaves orphans" (the no-orphan check over A's whole process group). Anchor: after `finextract_drill()` in `main()` of `scripts/e2e_module_failover.py`. The compose override already carries AI CAM's front and copies (its takeover stated as not proven there and in `docs/MODULE-HA.md` §3).
+  Acceptance assertions (brief `u5-brief-a.md:150-155`), none of which ran:
+  - A's whole group is killed, and B takes over at epoch 2;
+  - B never prints "generated a signing secret", and the secret file's sha256 is unchanged;
+  - no process of A's group is alive before B's `acquiredAt`;
+  - a write through the front, the cheapest one `e2e_aicam_memo` makes, is present after the takeover;
+  - `PRAGMA integrity_check` is `ok` on every SQLite file under the store.
+
+  The section must be re-run after U4 lane f merges (`u5-brief-a.md:148`: `modules/ai-cam/**` is that lane's this
+  week). The AI CAM anchors it will read: `modules/ai-cam/run_stack.py`'s spawn of the ten services (their ports from
+  the `CAM_*_PORT` variables) and `docker/Dockerfile.aicam:72`, which generates `$CAM_DATA_DIR/.jwt-secret` on the
+  store once, after the guard holds the lock.
 - Follow-ups from the review: a cap on idle client connections (one thread each up to the read timeout); no chunked answer to an HTTP/1.0 client; an assertion of the stale-round refusal and the round deadline (a stub whose health endpoint hangs); Proxy-Authorization / Trailer and the response-side forwarding headers in §1d; a GET not retried; streaming proven (not only the sha256); the guard's default settle and state path; SIGINT in standby; the history append failure path.
 - No seeder was written; no master type is written by this lane.
 
@@ -185,27 +231,38 @@ Three reviewers that did not write the code (a scripts / deployment lens, a test
   error that is not contention, writes `STANDBY` / `ACTIVE` to a local state file (never in the store; one naming
   another live process is 78), appends a fsynced `helix.single-writer-history/1` line per acquisition, settles
   `HELIX_SINGLE_WRITER_SETTLE_SECONDS` (5) on a takeover only, then execs as F5 does. The front forwards to the ONE
-  backend whose health passes (rise / fall), judges two-serving on each backend's latest probe and refuses it 503
-  `MODULE_TWO_INSTANCES_SERVING`, never retries or round-robins, relays headers verbatim but strips hop-by-hop and
-  forwarding headers and adds none, and refuses an ambiguous framing 400. The images, `deploy/aws` and `deploy/k8s`
-  stay single; standby is switched on only in the opt-in `docker-compose.module-ha.yml` (an explicit `-f`, never an
-  auto-loaded override). A NEW module joins it with its own front, two copies on its one volume and its health path,
-  and the drill gets a section. Cross-host lock semantics are unproven (`e2e_module_failover`).
+  backend whose health passes (rise / fall), sticky; 503 `MODULE_UNAVAILABLE` when none is healthy; judges
+  two-serving on each backend's latest probe and refuses it 503 `MODULE_TWO_INSTANCES_SERVING`, latched until all but
+  one have failed `fall` probes; never retries or round-robins; relays headers verbatim but strips hop-by-hop and
+  forwarding headers and adds none; refuses an ambiguous framing 400 and a relayed body below its minimum rate 408;
+  counts only relayed requests against its cap. Its read timeout is never below the longest caller's (300 s, the
+  gateway's module routes). The images, `deploy/aws` and `deploy/k8s` stay single; standby is switched on only in the
+  opt-in `docker-compose.module-ha.yml` (an explicit `-f`, never an auto-loaded override). A NEW module joins it with
+  its own front, two copies on its one volume and its health path, and the drill gets a section. Proven on one host,
+  a local file system and process death for Auto-scoring and FinExtract only (`e2e_module_failover`) — not across
+  hosts, not a power loss, not a supervisor-only kill, not AI CAM.
 ```
 
-**docs/DEPLOYMENT-HA-DR.md §8**, the module-stores row (the one beginning `| the built-in modules' SQLite stores | FinExtract, AI CAM, Auto-scoring |`), replace its last cell with:
+**docs/DEPLOYMENT-HA-DR.md §8**, the module-stores row (the one beginning `| the built-in modules' SQLite stores | FinExtract, AI CAM, Auto-scoring |`), replace its last cell with (the legend's existing verdict, qualified; no new verdict):
 
 ```
-SINGLE-WRITER-GUARDED: one task (`deploy/aws` D5) and `docker/module_single_writer.py` refuses a second writer on the store (exit 75 `MODULE_STORE_HELD`; a lock error that is not contention exits 71 `MODULE_STORE_LOCK_UNSUPPORTED`, F5). Hot standby on one host: the guard's standby mode behind `docker/module_front.py` (`docker-compose.module-ha.yml`, `docs/MODULE-HA.md`), still one writer under one lock |
+SINGLE-INSTANCE-GUARDED (one writer; a standby copy waits on the lock): one task (`deploy/aws` D5) and `docker/module_single_writer.py` refuses a second writer on the store in the single mode (exit 75 `MODULE_STORE_HELD`; a lock error that is not contention exits 71 `MODULE_STORE_LOCK_UNSUPPORTED`, F5). Hot standby on one host: the guard's standby mode behind `docker/module_front.py` (`docker-compose.module-ha.yml`, `docs/MODULE-HA.md`), still one writer under one lock |
 ```
+
+In the module table below it, the Instances cells become `1 writer (+1 standby with docker-compose.module-ha.yml)` for
+FinExtract and Auto-scoring, and `1 container (+1 standby container with docker-compose.module-ha.yml; its takeover not
+proven by a drill)` for AI CAM. In the paragraph after it, "a second instance on the same store waits 180 s" becomes
+"in the single mode, a second instance on the same store waits 180 s" (in the standby mode a second copy waits with no
+deadline and is never refused).
 
 and after the paragraph that ends `Whether EFS honours that lock across hosts is not proven here (owner question).`, add:
 
 ```
   A standby copy (`HELIX_SINGLE_WRITER_MODE=standby`) waits on the same lock with no deadline and starts the module
   only once it holds it; the health-gated front (`docker/module_front.py`) keeps the callers' address and forwards to
-  the one healthy copy, refusing when none or two answer. This is proven on one host and a local file system, against
-  process death (`e2e_module_failover`); the images, `deploy/aws` and `deploy/k8s` stay single.
+  the one healthy copy, refusing when none or two answer. This is proven for Auto-scoring and FinExtract on one host
+  and a local file system, against process death (`e2e_module_failover`); AI CAM's takeover is not proven (its drill
+  was cut). The images, `deploy/aws` and `deploy/k8s` stay single.
 ```
 
 **docs/DEPLOYMENT-HA-DR.md §6**, a runbook paragraph after the paragraph that begins `**Replica lag**`:
@@ -215,9 +272,11 @@ and after the paragraph that ends `Whether EFS honours that lock across hosts is
 active copy's process group dies; the standby, waiting on the store's lock, acquires it, appends history epoch N+1,
 settles 5 s and starts the module; the front selects it after `rise` passing probes. The callers keep their address and
 see 502 / 503 meanwhile (each owning service's fallback applies). A hung active (its health failing, its lock held) is
-NOT taken over: the front answers 503 until it is killed; kill its container and `restart: unless-stopped` brings it
-back as the new standby. Which copy is active: `--probe-status` on the front, or the store's
-`.helix-single-writer.history` last line.
+NOT taken over: the front answers 503 until it is replaced. Name the active copy from the front's status file
+(`/tmp/module-front.status`, field `selected`: its host is the copy's service name), then `docker compose -f
+docker-compose.yml -f docker-compose.module-ha.yml restart <active>` (or `kill <active>` then `start <active>`): the
+standby takes over and the restarted copy returns as the new standby. A copy stopped by `docker kill` or `docker stop`
+alone stays stopped (`restart: unless-stopped` restarts only a process that dies inside its container).
 ```
 
 **docs/DEPLOYMENT-AIR-GAPPED.md**, the posture table: a note under the three module rows (no new check):
@@ -230,4 +289,5 @@ The module HA front (`docker/module_front.py`, `docker-compose.module-ha.yml`) c
 
 **ISO rows (for lane b's later merge):** module availability can name `docker/module_front.py` with the standby mode as the control and `e2e_module_failover` as the evidence, scoped to one host.
 
-**The 1800 s timeout set:** not needed. `e2e_module_failover` measured 86.8 s in the regression (75–95 s in the lane's own runs), well under the 900 s default.
+**The 1800 s timeout set:** not needed. `e2e_module_failover` measured 86.8 s in the round-1 regression and about two
+and a half minutes in round 2's own runs (the new front cases), well under the 900 s default.
