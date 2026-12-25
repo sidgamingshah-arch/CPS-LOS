@@ -58,7 +58,7 @@ f8cde10 a received report links to its request (Tier 2 item 9, origination V106.
 | `e2e_guarantee_schemes` | **111 passed, 0 failed** (private stack) |
 | `e2e_vendor_empanelment` | **80 passed, 0 failed** (private stack) |
 | Rows-present proof for V106.542 | `python3 scripts/e2e_flyway_migration.py --service origination-service --version 106.542 --base <copy>`: **25 passed, 0 failed**. Ids and every column of every row stayed byte-identical, `request_id` is NULL, and `idx_tpr_request` exists. See the store note under the table. |
-| `e2e_base_posture --live` | On the untouched fresh stack: **31 passed, 0 failed**. With `u4-c.json` removed it fails; that proof is guarantee §14, run as part of the suite. |
+| `e2e_base_posture --live` | Round 1, on the untouched fresh stack: **31 passed, 0 failed**. In round 1 the removed-file case was run once by hand. Round 2 built it as guarantee §14 (`base_posture_pair`): every suite run repeats the clean run against the private stack and a copy of the script with `u4-c.json` removed, which must fail naming the three keys. See §10. |
 | Full regression | Fresh `HELIX_DATA_DIR`, `run-all.sh`: **PASS: 260 suites, 20,984 assertions passed, 0 failed, 6,124.6 s** (report `regression-reports/20261225T035614.md`, source `c20198a`, which is code-identical to `6380dee`). That is the reference plus four suites and 345 assertions: this lane's two suites (`e2e_guarantee_schemes` 111 / 0, `e2e_vendor_empanelment` 80 / 0) and lane a's. `e2e_base_posture` 31 / 0 and `e2e_postgres_profile` 142 / 0 inside the run. `e2e_channel_intake_safeguards` (83 / 0) and `ui_chains` passed first time, with no rerun needed. The reference is `a2b8c7a4`: 256 suites, 20,639 assertions passed, 0 failed. |
 | Static guards | `check_migration_parity` OK; `check_http_client_timeouts` OK; `check_pinned_supply_chain` OK; `check_masters_catalogue` OK (96 seeded types); `airgap_check` 23 / 0; `gen_http_client_inventory --check` up to date; `check_client_content` 0 (hard, before every push); the commit-message check clean every time. |
 | Frontend (`Masters.tsx`, one entry) | `npm ci`, `tsc --noEmit` OK, `vite build` OK; `ui-contract-lint --strict src/pages/Masters.tsx` 0 violations; every `*:selftest` (rtl, i18n, case, workbench, screens, lint) exit 0. Browser suites against Vite on the regression's stack: `browser_smoke` 86 passed / 0 failed with 0 page errors; `ui_contract_sweep` 2,945 assertions over 90 routes, 0 failed; `ui_chains` 129 passed, 0 failed, 4 skipped (the sweep's own unseeded subjects). |
@@ -190,7 +190,7 @@ facility; `LGD_COVER_INVALID` at rate time; `COVER_AMOUNT_NOT_POSITIVE` / `EAD_N
   complete without them. A follow-up builds them at the brief's anchors (u4-brief-c item 11), runs
   `ui-contract-lint --strict`, `browser_smoke` and `ui_contract_sweep`, and checks whether the curated
   `config-forms.tsx` agency form drops the `empanelment` key.
-- **Follow-up assertions:** see the untested guards in §5, and the lock / index mutation on `e2e_postgres_profile`.
+- **Follow-up assertions:** see the untested guards in §5, and §10.5 (the PostgreSQL races still missing).
 - **Types the seeder writes.** `GuaranteeVendorSeeder` writes `GUARANTEE_SCHEME` only (one record,
   `ILLUSTRATIVE_GUARANTEE`). MasterSeeder's existing ProtectedAction loop writes the three `ACTION_ROLE` keys, which are
   declared in `u4-c.json`. No pack and no agency record is changed.
@@ -208,12 +208,13 @@ facility; `LGD_COVER_INVALID` at rate time; `COVER_AMOUNT_NOT_POSITIVE` / `EAD_N
 | Q7 | Should the charges read be fail-soft when origination is down and no facility is covered? | Strict 502 |
 | Q8 | Is a CHARGE_AGENCY empanelment block to be read by a later charge-filing path? | Validated and inert |
 | Q9 | Should an issuer mismatch hold the report rather than add an advisory signal? | Advisory |
+| Q10 | Should the rating's EAD be the deal total (main-line facilities in the deal currency, sublimits counted once), so that a cover on any facility counts? That would change rating, capital and pricing for every deal. | EAD is the primary facility's amount (the requested amount); only a cover on a facility inside EAD counts, every other confirmed cover is listed `COVER_FACILITY_NOT_IN_EAD` and moves nothing |
 
 ## 9. Proposed text for the files the integrator edits
 
 ### CLAUDE.md
 
-One bullet after "Charges are governed data, computed per facility, and never part of the price":
+One bullet after "Ratings pin their calibration" (the common brief's co-edit table; round 1 anchored it after the charges bullet):
 
 > - **A guarantee scheme's cover sits beside collateral and reaches LGD only through the LGD pack** (U4 lane c,
 >   origination `GuaranteeCoverService`, V106.540–542, helix-common `facility/`). `GUARANTEE_SCHEME` (maker-checker,
@@ -225,7 +226,9 @@ One bullet after "Charges are governed data, computed per facility, and never pa
 >   served document of the deal, one PROPOSED per facility (`KeyedLock("guarantee-cover")` and a partial unique
 >   index), the structure lock applying. An LGD_MAP moves LGD only when it declares `guarantee_cover`
 >   (`GuaranteeCoverLgdSchema`, draft 400, sign-off 409) and only on a fresh `POST /rate`, which then reads the covers
->   strictly (502, no row) and pins `scoreBreakdown.guaranteeCover`. With no block there is no read and no key.
+>   strictly (502, no row) and pins `scoreBreakdown.guaranteeCover`. Only a cover on a facility inside EAD counts: EAD is
+>   the requested amount, the primary facility's, so every other cover reads `COVER_FACILITY_NOT_IN_EAD` and moves nothing
+>   (Q10 asks whether EAD should be the deal total). With no block there is no read and no key.
 >   Capital never sees a cover, and an existing rating never moves. A `PERCENT_OF_COVER` charge is `rate` × the cover
 >   of record, and a cover no longer of record is a NOT_STATED line (`e2e_guarantee_schemes`).
 
@@ -235,11 +238,15 @@ One bullet after "A third-party report finding is a quote on a page…":
 >   `ReportRequestService`). The optional `empanelment` block on `VALUATION_AGENCY` / `CHARGE_AGENCY`
 >   (`AgencyPanelPolicy`, in `gate()` and on every read) states a period (inclusive), suspensions, the kinds served and
 >   a rotation limit; a record with no block is `AGENCY_EMPANELMENT_NOT_STATED`, never empanelled. A request is a
->   person holding `report-request-assign` (never the RM), dated by the server, refused 409 on every other verdict and
+>   person holding `report-request-assign` and never the counterparty's RM of record, whatever else they hold (`rmId`
+>   read live and strictly, 502 on an outage; 403 `forbiddenAutonomy`; a counterparty with no `rmId` is not refused on
+>   this ground), dated by the server, refused 409 on every other verdict and
 >   on rotation (`KeyedLock("report-request", counterpartyRef)`, a partial unique index on one REQUESTED request per
 >   subject and kind). It pins the agency version and the bases, and a later suspension never cancels it. Analyse with
 >   `requestId` links the report (MISMATCH / NOT_OPEN before the file is read, the lock first in the transaction);
->   without it analyse is byte-identical. The next-agency proposal is deterministic and writes nothing
+>   without it analyse is byte-identical; a re-analysis's carried link is checked for kind and collateral before the
+>   file is read. A rotation refusal names only the agencies the same request would accept now. The next-agency proposal
+>   is deterministic and writes nothing
 >   (`e2e_vendor_empanelment`).
 
 ### `docs/DEPLOYMENT-HA-DR.md`
@@ -258,6 +265,8 @@ One bullet after "A third-party report finding is a quote on a page…":
 | `guarantee-cover` | `<applicationRef>\|<facilityRef>` |
 | `report-request` | `<counterpartyRef>`, or `application\|<ref>` when the counterparty is not stated |
 
+Both are raced across two origination instances by `e2e_postgres_profile` §5u (round 2).
+
 ### `requireGlobal`
 
 None. `GUARANTEE_SCHEME` may carry a jurisdiction (common brief), and the agency types are unchanged.
@@ -273,3 +282,140 @@ None. `GUARANTEE_SCHEME` may carry a jurisdiction (common brief), and the agency
 ### Timeout tuple
 
 None. Both suites fit the default 900 s.
+
+## 10. Round 2 — integration review
+
+The integration review (round 2, at `e146d201`) confirmed one product defect (u4c-backend-1) and a set of lower
+findings. It refuted u4c-backend-6 and folded u4c-suites-docs-10 into u4c-backend-5. Each finding was fixed on this
+branch in its own commit, or in one commit per tight group. `origin/product/base` (`3c0195e4`) was merged first
+(`5dcf806`, no conflict), and `d94c71d7` before the final regression (`371b8f1`, no conflict). The migrations V106.540–542 were not renumbered.
+
+### 10.1 Commits
+
+```
+5dcf806 Merge origin/product/base (3c0195e4) into U4 lane c
+737c4fe u4c-backend-1: a cover counts only when its facility is inside EAD
+0ce58fc u4c-backend-2, -3, -4: report request register fixes
+16af388 u4c-backend-7: the charges note names the cover basis only on a cover line
+bf97b01 guarantee suite cases for the review findings
+f07abab vendor suite cases; the RM-of-record outage names counterparty-service
+30c9297 u4c-backend-5, suites-docs-11, -13: the two-instance race, the doc, the V106.542 seed
+aeccac6 u4c-backend-5: the races run in rounds so a removed lock is caught
+480d962 u4c-backend-5: vendor §9 asserts request_id declares no default (mutation B18)
+371b8f1 Merge origin/product/base (d94c71d7) into U4 lane c
+(the regression report and this handoff are the last commit)
+```
+
+### 10.2 Findings, changes and proofs
+
+| Finding | Change | Proof |
+|---|---|---|
+| **u4c-backend-1** (high), with suites-docs-5: covers on facilities outside EAD moved the deal's LGD | `RiskService.rate` builds the set of facility references inside EAD: the `primary()` entries of `in.facilities()`, which today is the facility whose amount is the requested amount. A null or empty list counts nothing. `GuaranteeCoverLgd.apply` takes that set, and its FIRST per-cover test is `COVER_FACILITY_NOT_IN_EAD` (counted false, moves nothing); `COVER_CURRENCY_DIFFERS` stays as a guard. Docs §1.3 state the rule. Q10 added to §8. The §9 CLAUDE.md text states the rule. | Guarantee §10: the uncovered-primary case (a 5,000,000 second facility with a confirmed S50 cover) rates LGD 0.45, `applied` false with `NO_COVER_COUNTED`, and the row counted false with `COVER_FACILITY_NOT_IN_EAD`. The USD case now expects `COVER_FACILITY_NOT_IN_EAD`. The over-EAD case asserts the side S60 row is not counted. Mutation G1. |
+| **u4c-backend-2**: an RM who also holds CREDIT_OPS could assign the agency on their own deal | New `RmOfRecordRead` (origination), shared with `EligibilityService.rmOfRecord`: `GET /api/counterparties/{id}` read live and strictly; 404 stays 404; an outage or empty answer is 502 naming counterparty-service. `ReportRequestService.request` reads it after the `ROTATION_SUBJECT_NOT_STATED` check and before the transaction, and refuses `ActorIdentity.same(who, rmId)` with 403 `forbiddenAutonomy` naming the RM of record and Decision 20, "nothing was recorded". A counterparty with no `rmId` is not refused on this ground. Cancel is unchanged. New named client `origination.report-request.counterparty` (3 s / 10 s); `docs/HTTP-CLIENT-INVENTORY.md` regenerated. Q6 stays open. | Vendor §2: `vendor.rm.ops` (RM + CREDIT_OPS) becomes the RM of record by ASSIGN / accept, then is 403 naming the RM of record with the request rows unchanged; the control request on `main` is 200 and is cancelled. The closing section stops counterparty-service first: 502 naming counterparty-service, rows unchanged. Mutations V1, V2. |
+| **u4c-backend-3**: the alternatives a rotation refusal named ignored each agency's own rotation | One static `check(...)` (problems, the verdict for today, the rotation subject stated, the run below `maxConsecutive` on its own subject) is used by `nextAgency` and, inside the transaction on the refusal path, by `request()`, from the same history read. The message reads "accepted for this request today: …", or says none would be. | Vendor §4: the COUNTERPARTY refusal names AGENCY_PLAIN and neither AGENCY_A nor AGENCY_B; the c1 / c2 case names AGENCY_B and not AGENCY_C. Mutation V4. |
+| **u4c-backend-4**: a carried re-analysis link was not checked for kind or collateral | `Link` gained `collateralId`. `ReportIntelligenceService.analyse` computes the carried link right after `REPORT_ALREADY_ANALYSED` and before `dms.retrieveInternal`, and `checkCarried` refuses a stated kind or collateral that differs (409 `REPORT_REQUEST_MISMATCH` naming the field). With no kind stated, the link's kind is used. | Vendor §9: a re-analysis stating STOCK_AUDIT, and one naming another collateral, are each 409 naming the field; the request stays RECEIVED with its `reportId`, and the report count is unchanged. Mutation V5. |
+| **u4c-backend-5** (with suites-docs-10): no mutation table row per brief mutation; no race on PostgreSQL | `e2e_postgres_profile` §5u: a second origination instance on the same schema. (1) 8 rounds of 10 parallel proposals on one facility across both instances, each winner withdrawn before the next round: one PROPOSED row, one 200, nine 409 `GUARANTEE_COVER_PENDING`, no 5xx, every round. (2) 30 rounds of two parallel requests of DIFFERENT kinds for one collateral, to a global agency rotating per COLLATERAL at `maxConsecutive − 1`: exactly one 200 and one 409 `AGENCY_ROTATION_REQUIRED`, every round. The mutation table is §10.3. | Green on the branch (§10.4). Mutations PG1, PG2. One round was not enough: with the propose lock and the index both removed, a single round of 10 still passed, because the window between the read and the insert is narrow. With rounds, it fails. |
+| **u4c-backend-7**: the charges note said "current deal amount" for a cover line | `ChargesService` appends " A PERCENT_OF_COVER charge is on the facility's confirmed guarantee cover amount of record." only when some line's basis is PERCENT_OF_COVER. Every other deal is byte-identical. | Guarantee §13: ch0's note equals the U2e text verbatim; with GUARANTEE_FEE in force the note contains "guarantee cover". Mutations G4, G5. |
+| **u4c-suites-docs-1**: §14 was claimed but not built | Guarantee §14 (`base_posture_pair`), before `F.setup()`, without editing `e2e_base_posture.py`: it runs `--live` against the private stack (`HELIX_DATA_DIR`, `HELIX_GATEWAY`), expecting exit 0 and 0 failed; then a temp-tree copy (the script, `_knowledge_harness.py`, `client_content_policy.json`, the README, `in-force.d/` without `u4-c.json`), expecting a non-zero exit naming the three keys. §4's row is corrected. | Mutation G9. |
+| **u4c-suites-docs-2**: the zero-read check ran with no schedule in force | §13 approves `LIMIT_FEE_E2E` (PERCENT_OF_LIMIT 0.0025 on TERM_LOAN, BH-CBB) before ch0. With no cover schedule in force there are zero cover reads, the lines are 2,500 / 500 / 750 BHD, hand-computed, on FACILITY_DEAL_AMOUNT and EXEMPT, and the note is the U2e text. The schedule is then retired. With GUARANTEE_FEE in force a failing proxy gives 502 naming origination. | Mutations G2, G3. |
+| **u4c-suites-docs-3**: cancel of a RECEIVED request was untested | Vendor §9: after the matching analyse, cancelling `rq` is 409 `REPORT_REQUEST_NOT_OPEN`; it stays RECEIVED with `reportId` unchanged. | Mutation V3. |
+| **u4c-suites-docs-4**: the seed was never re-submitted through the gate | Guarantee §1 re-submits the seeded payload (200), rejects it as the checker, and finds the ACTIVE seed byte-identical by id. | Mutation G6. |
+| **u4c-suites-docs-6**: the verdict order was tested at one point only | Three ineligible agencies: AGENCY_OFF_NO_BLOCK (409 `AGENCY_NOT_EMPANELLED`), AGENCY_SUSP_VAL_ONLY asked for STOCK_AUDIT (`AGENCY_SUSPENDED`), AGENCY_ENDED_VAL_ONLY asked for STOCK_AUDIT (`AGENCY_NOT_EMPANELLED`). | Mutations V6, V7. |
+| **u4c-suites-docs-7**: no test checked WHICH agency is proposed | Vendor §8, as the entry rebuilt it: on `xc`, PLAIN then B gives AGENCY_A; then A gives AGENCY_C; at deal level, on a fresh counterparty, every eligible agency assigned once (PLAIN first) gives AGENCY_PLAIN, and every eligible row has `lastAssignedRequestId`. | Mutation V8. |
+| **u4c-suites-docs-8**: §12 had no CAD read | `record_of` opens a CAD case (`POST /decision/api/cad/cases` as `cad.officer`) and keeps `checklistKey`, the item descriptions and the CAD_INITIATED basis; a non-vacuity check that the CAD snapshot was read. | Mutation G7. |
+| **u4c-suites-docs-9**: eligibility probes ran only on the primary | Guarantee §2: SBAND on a 300,000 facility and SRCF on a REVOLVING_CREDIT facility, each 200, then withdrawn and the facilities deleted. | Mutation G8. |
+| **u4c-suites-docs-11**: the reference doc missed refusal codes | `docs/GUARANTEE-SCHEMES-AND-VENDORS.md` §1.2 (FACILITY_AMOUNT / CURRENCY_NOT_STATED, the confirm re-reads, withdraw `GUARANTEE_COVER_NOT_OPEN`), §1.3 (the EAD rule, `COVER_FACILITY_NOT_IN_EAD`, `NO_COVER_OF_RECORD`, `NO_COVER_COUNTED`, `EAD_NOT_POSITIVE`), §1.4 (the strict 502, the NOT_STATED lines, the conditional note), §2.2 (the RM of record, `application\|<ref>`, the alternatives rule, `AGENCY_NOT_HELD`, `WITHIN_ROTATION`), §2.3 (the carried-link MISMATCH, `REPORT_REQUEST_MOVED`), §3 (the suites, §14, pg §5u). | No suite needed. |
+| **u4c-suites-docs-12**: the CLAUDE.md anchors | §9 re-anchored: the guarantee bullet after "Ratings pin their calibration", the report bullet after "A third-party report finding is a quote on a page". Both updated for the EAD rule and the RM-of-record rule. | Text only. |
+| **u4c-suites-docs-13**: the V106.542 seed SQL was not committed; the review had no adversarial verifier | The seed is committed: `scripts/fixtures/v106_542_rows_present/seed.sql` (three synthetic `third_party_reports` rows, every column named), with the command in its header. Re-run over a store built from it: §10.4. **Open item for the integrator:** round 1's review used two reviewer agents with no adversarial verifier, against common brief step 6. This merged review, which had a verifier per area, covers it. | §10.4 |
+| **Refuted:** u4c-backend-6 (Q3 stays open, Decision 11 stands) and u4c-suites-docs-10 (folded into backend-5) | No change | — |
+
+**Changed wording outside this lane's new code.** `EligibilityService`'s RM-of-record outage message now names
+counterparty-service through the shared read (`RmOfRecordRead` prefixes a reason that does not already name it). Its
+status codes (404, 502) are unchanged; `e2e_eligibility` was re-run (§10.4).
+
+### 10.3 Mutation table
+
+Each mutation was applied to the working tree, built, run, and reverted with `git checkout --`, followed by a clean
+rebuild. "Round" says where it ran. The brief's 21 come first, then this round's.
+
+| # | Mutation | Round | Result: the check that failed |
+|---|---|---|---|
+| B1 | Read the covers on every rating, block or not | 1 | Caught: guarantee §8 "ZERO /guarantee-covers reads" (1 → 4), §9 "one covers read" |
+| B2 | Blend the shipped pack's absent block at `coveredLgd` 0 (`if (true)` around the block, and a scheme the block does not name counted at 0) | 2 | Caught: §8 "same lgd as an identical deal with none" (0.18 vs 0.45), "no guaranteeCover key", "ZERO reads" (1 → 4); §10 SCHEME_NOT_IN_LGD_PACK (123 / 5) |
+| B3 | Count a cover in another currency | — | **Not detectable through the API after u4c-backend-1.** Only a cover on a facility inside EAD counts, which today is the primary, and the primary is always in the deal currency. The currency test is now unreachable from the API; it stays as a guard. |
+| B4 | Drop the min(coveredLgd, base) cap | 2 | Caught: §10 "capped at it (cappedAtBase true) and LGD = base" (LGD 0.72) |
+| B5 | Recompute LGD on override (the override reads the covers) | 2 | Caught: §9 "an override … keeps its lgd (0.45) and reads no cover", and §9 "the fresh rating made one covers read" (0 → 2) |
+| B6 | Swallow the covers read failure as "no cover" (risk) | 2 | Caught: §11 "POST /rate is 502 naming origination" (200) and "no rating row was added" |
+| B7 | Let the proposer confirm (`if (false && ActorIdentity.same(...))`) | 1 | Caught after the dual-role case was added: §4 "a proposer holding the confirm role too is still refused" (105 / 1) |
+| B8 | Drop the `KeyedLock` and the partial unique index | 2 | **Undetectable on SQLite** (pool 1, `KeyedLock` a no-op: the second transaction's scan sees the first one's commit). On PostgreSQL, PG1 below: caught. |
+| B9 | Skip the scheme version check at confirm | 2 | Caught: §4 "confirm is 409 GUARANTEE_SCHEME_MOVED" (200) |
+| B10 | Drop the sign-off schema check | 2 | Caught: §7 "refused at sign-off (409), nothing activated" (200, the invalid block activated; the suite then stops on LGD_COVER_INVALID) |
+| B11 | Treat a legacy `empanelled: true` record with no block as empanelled | 1 | Caught: vendor §2 "AGENCY_EMPANELMENT_NOT_STATED" and 3 more (72 / 4) |
+| B12 | Make `to` exclusive | 2 | Caught: vendor §2 "AGENCY_TO_TODAY: the boundary day itself is empanelled (200)" (409 AGENCY_NOT_EMPANELLED) |
+| B13 | Accept a body date | 2 | Caught: vendor §2 "a request with a body date is 400" (200), and the request-row count moved |
+| B14 | Count CANCELLED requests in the run | 2 | Caught: vendor §4 "a CANCELLED request does not count" (409 AGENCY_ROTATION_REQUIRED) |
+| B15 | Lock by application instead of counterparty | — | **Undetectable on SQLite** (pool 1; `rotationBasis` still reads the counterparty's history, so the sequential COUNTERPARTY case passes). The PostgreSQL rotation race uses one application, so it serialises on either key. A cross-application PostgreSQL race is a follow-up (§10.5). |
+| B16 | (Tier 2) Apply `PERCENT_OF_COVER` to an uncovered facility | 2 | Caught: §13 "the charges read makes exactly one cover read" (500), the covered line and the note (121 / 4) |
+| B17 | (Tier 2) Keep the `rate` other-basis refusal | 2 | Caught: §13's in-force PERCENT_OF_LIMIT probe is refused 400 "rate belongs to basis PERCENT_OF_COVER" (the suite stops there) |
+| B18 | (Tier 2) Write `request_id DEFAULT 0` | 2 | **Not caught at first:** on a fresh store JPA writes an explicit NULL, and the rows-present harness accepts a declared default as the column's own (it reported "every legacy row carries the declared default 0", 25 / 0). Added vendor §9 "request_id is nullable with NO default" (`480d962`), which now fails (96 / 1). |
+| B19 | (Tier 2) Drop the `report-request` lock from the analyse link | — | **Undetectable on SQLite** (pool 1; `lockAndRecheck` still re-checks the status, so the sequential cases pass). No PostgreSQL race covers analyse; follow-up (§10.5). |
+| B20 | (Tier 2) Merge the shared-field refusal into one line | 2 | Caught: `e2e_charges_schedule` §1 "refuses another basis's field present" (only "belongs to basis PERCENT_OF_COVER", no PERCENT_OF_LIMIT line) |
+| B21 | Skip the read-time `AgencyPanelPolicy.problems` | 2 | Caught: vendor §2 "AGENCY_RECORD_INVALID" (409 AGENCY_KIND_NOT_SERVED) and "none of the refusals wrote a request row" (0 → 1) |
+| R1-d | Decision ignores origination's `excluded` covers | 1 | Caught: §13 "the fee line is NOT_STATED" (110 / 1) |
+| G1 | Delete the facility-in-EAD test in `apply()` (u4c-backend-1) | 2 | Caught: four §10 checks (LGD 0.135) |
+| G1b | `countedLgd.get(0)` in place of `get(i)` | — | **Not detectable through the API after u4c-backend-1:** at most one cover counts. |
+| G2 | Every in-force schedule reads the covers (drop the basis test) | 2 | Caught: §13 "ZERO cover reads" with LIMIT_FEE_E2E in force |
+| G3 | Swallow the charges' covers read failure | 2 | Caught: §13 502 naming origination (200) |
+| G4 | Append the cover note unconditionally | 2 | Caught: §13 "ch0's note equals the U2e text" |
+| G5 | Drop the cover note | 2 | Caught: §13 "the note contains guarantee cover" |
+| G6 | `validate()` refuses an inactive coverPct 0.5 scheme (the gate path the seeder bypasses) | 2 | Caught: §1 re-submission of the seed (400) |
+| G7 | The CAD resolver adds an item per CONFIRMED cover | 2 | Caught: §12 after confirm and after supersede |
+| G8 | Eligibility facts from the application, not the facility | 2 | Caught: both §2 probes 409 |
+| G9 | Remove `report-request-assign` from `u4-c.json` | 2 | Caught: §14's shipped run (30 / 1) |
+| V1 | Drop the RM-of-record comparison | 2 | Caught: vendor §2 403 (200) |
+| V2 | The RM-of-record read fails open | 2 | Caught: vendor last section 502 naming counterparty-service (200) |
+| V3 | Cancel allowed on RECEIVED | 2 | Caught: vendor §9 cancel of a RECEIVED request 409 (200) and its cascade |
+| V4 | Evaluate-only alternatives | 2 | Caught: both §4 alternatives checks |
+| V5 | Drop `checkCarried` | 2 | Caught: both §9 mismatch checks (200) |
+| V6 | Swap the first two returns in `evaluate()` | 2 | Caught: AGENCY_OFF_NO_BLOCK reads AGENCY_EMPANELMENT_NOT_STATED |
+| V7 | Move the kind check above the suspension loop | 2 | Caught: AGENCY_SUSP_VAL_ONLY reads KIND_NOT_SERVED |
+| V8 | `last > bestLast` | 2 | Caught: §8 proposes B, then A, then VAL_ONLY |
+| PG1 | Remove the propose lock in `GuaranteeCoverService.propose` and drop `origination.ux_guarantee_cover_open` (psql, on the suite's throwaway cluster) | 2 | Caught by `e2e_postgres_profile` §5u: rounds holding 5, 3 and 5 PROPOSED rows (the first three failing rounds listed). A single round had passed under the same mutation, which is why the race now runs 8 rounds. |
+| PG2 | Remove `keyedLock.lock(LOCK, lockKey)` in `ReportRequestService.request` | 2 | Caught by §5u: two 200s in rounds 6, 13 and 14 of 30 (the first three listed). At 8 rounds it was caught once (rounds 2, 3) and missed once, so the race now runs 30 rounds. |
+
+
+### 10.4 Verification
+
+| Check | Result |
+|---|---|
+| Merges | `origin/product/base` `3c0195e4` (`5dcf806`), then `d94c71d7` with U3 lane d (`371b8f1`), per the integrator's later notice that the final regression had not yet started. No conflict either time. |
+| Build | `mvn -o -DskipTests -Dmaven.compiler.release=21 clean package` on the merged tree: exit 0. Every mutation run used a clean build. One run that did not (a two-module build, leaving the risk jar and the embedded helix-common mutated) was discarded and repeated. |
+| Static guards | `check_migration_parity` OK; `check_http_client_timeouts` OK; `gen_http_client_inventory --check` up to date (after the regeneration for `origination.report-request.counterparty`); `check_masters_catalogue` OK (97 seeded types after the merge); `check_client_content` 0 hits (before every push); `check_pinned_supply_chain` OK; `airgap_check` 23 / 0. |
+| `e2e_base_posture --live` | First, on an untouched fresh stack (`HELIX_DATA_DIR` exported, `run-all.sh`): **31 passed, 0 failed**. Also guarantee §14 on every suite run (clean pass; copy without `u4-c.json` fails naming the three keys). |
+| Re-runs on that fresh stack | `e2e_charges_schedule` 200 / 0; `e2e_rating_pins` 93 / 0; `e2e_config_rollout` 26 / 0; `e2e_eligibility` 34 / 0 |
+| `e2e_guarantee_schemes` | 128 passed, 0 failed (in the regression) |
+| `e2e_vendor_empanelment` | 97 passed, 0 failed (in the regression) |
+| `e2e_report_intelligence` | 70 passed, 0 failed (in the regression; product/base changed this suite) |
+| `e2e_postgres_profile` | Before the merge, on the branch: 146 / 0 (`HELIX_G1_SMOKE=0`). In the regression: **147 passed, 0 failed**, with every §5u check passing (8 cover rounds, 30 rotation rounds). |
+| V106.542 rows-present proof | A store migrated by the cut's jar (V106.390), its `third_party_reports` emptied and refilled from the committed `scripts/fixtures/v106_542_rows_present/seed.sql`, then `python3 scripts/e2e_flyway_migration.py --service origination-service --version 106.542 --base <that dir>`: **25 passed, 0 failed**, "declared `bigint` → default=None; on the 3 legacy row(s): NULL=3". |
+| Full regression | Fresh `HELIX_DATA_DIR`, `run-all.sh`, source `371b8f1`: **PASS: 263 suites, 21,430 assertions passed, 0 failed, 5,982.0 s** (report `regression-reports/20261225T151051.md`). The reference is `fbbfb684` (product/base `d94c71d7`'s own report): 261 suites, 21,200 passed, 0 failed. The difference is exactly this lane: +2 suites (`e2e_guarantee_schemes`, `e2e_vendor_empanelment`) and +230 assertions = 128 + 97 + the 5 `[U4c]` checks in `e2e_postgres_profile`. |
+| Browser suites | Not re-run this round: the only UI change on this branch is round 1's one `Masters.tsx` catalogue line, unchanged since round 1's green browser runs. |
+
+
+### 10.5 Follow-ups and items for the integrator
+
+- **Two PostgreSQL races not yet built** (both are undetectable on SQLite, B15 and B19):
+  - lock by application vs counterparty: parallel requests on TWO applications of one counterparty, to an agency
+    rotating per COUNTERPARTY at `maxConsecutive − 1`; acceptance: exactly one 200 per round. Command:
+    `HELIX_G1_SMOKE=0 python3 scripts/e2e_postgres_profile.py`, after adding the case to §5u;
+  - the analyse link: a cancel and an analyse naming one REQUESTED request, split across the two instances; acceptance:
+    exactly one succeeds, and the request is CANCELLED with no report linked, or RECEIVED naming the report.
+- **Migration order after the U3d merge.** product/base `d94c71d7` brings origination `V106.490`, which sorts BELOW this
+  lane's `V106.540`–`542`. A fresh store applies them in order (the regression below), and so does a store at the cut
+  (the V106.542 proof above starts at V106.390). A store that has already applied V106.540+ without V106.490 would
+  refuse to boot (`out-of-order` is false). No deployment holds this lane's migrations today, so nothing needs to change.
+  The integrator should know it before any build of this branch is deployed ahead of U3d.
+- **Review deviation (suites-docs-13):** round 1's review used two reviewer agents and no adversarial verifier. This
+  merged review, which had a verifier per area, covers it.
+- **The aeccac6 commit message** says "3 of 8 cover rounds". The suite listed only the first three failing rounds, so the
+  accurate statement is "at least 3", as §10.3 says.
