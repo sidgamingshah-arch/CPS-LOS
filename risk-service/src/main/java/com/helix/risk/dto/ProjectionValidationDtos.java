@@ -47,8 +47,8 @@ public final class ProjectionValidationDtos {
      * One governed line for one projected year. {@code period} is the calendar year the projection year falls in
      * (the prior deal's base period's year-end year plus the projection year index). {@code variance = actual −
      * projected}; {@code variancePct = variance / |projected|} as a FRACTION (0.10 = ten per cent), both rounded
-     * HALF_UP to the policy's scale; {@code withinTolerance} compares the stated {@code |variancePct|} with
-     * {@code tolerancePct} (at or below = within).
+     * HALF_UP to the policy's scale; {@code withinTolerance} compares the EXACT {@code |variancePct|} (before rounding;
+     * owner decision 2026-12-25) with {@code tolerancePct} (at or below = within).
      */
     public record LineView(String line, String period, BigDecimal projected, BigDecimal actual, BigDecimal variance,
                            BigDecimal variancePct, BigDecimal tolerancePct, Boolean withinTolerance, String status,

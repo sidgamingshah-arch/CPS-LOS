@@ -1564,7 +1564,7 @@ public class CreditProposalService {
         md.muted("Source: risk-service GET " + q.endpoint() + ". Quoted verbatim"
                 + (lines.size() > 0 ? ", except that Variance % and Tolerance % show risk-service's fractions "
                 + "(variancePct of the projected figure, tolerancePct the policy's tolerance) multiplied by 100 and rounded HALF_UP to two places "
-                + "(0.10 = 10.00%); Within tolerance is risk-service's own verdict on the fraction as it states it (variancePct, at the policy's scale)" : "")
+                + "(0.10 = 10.00%); Within tolerance is risk-service's own verdict on the EXACT fraction (variancePct before it is rounded to the policy's scale)" : "")
                 + "; nothing here moves a rating, price or assessment.");
     }
 
