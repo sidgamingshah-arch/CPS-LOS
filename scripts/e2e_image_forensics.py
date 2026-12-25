@@ -9,31 +9,43 @@ is deterministic and byte-level (no model, no pixel decoding); every image findi
 
 What is asserted:
   A. Clean JPEG and PNG: NO_FINDINGS, no IMG_ code, checks.tamper {coverage FULL, summary}; served and intact.
-  B. Editor software (EXIF Software, PNG tEXt Software): IMG_EDITOR_SOFTWARE INFO, NOTED, NOTES_ONLY, served; a
-     a camera's firmware string, or a listed name inside a longer word ("Canvas"), raises nothing; the thumbnail's IFD1
-     Software never masks the main image's editor.
+  B. Editor software (EXIF Software, PNG tEXt / iTXt Software, XMP CreatorTool, an XMP history softwareAgent, a
+     Photoshop APP13 resource): IMG_EDITOR_SOFTWARE INFO, NOTED, NOTES_ONLY, served; a camera's firmware string, a
+     listed name inside a longer word ("Canvas"), a non-editor CreatorTool / history agent / iTXt Software and an APP13
+     that is not "Photoshop 3.0" raise nothing; the thumbnail's IFD1 Software never masks the main image's editor.
   C. Dates (each "nothing" case also reads both dates back): modified 3 days after capture is WARN (OPEN,
-     FINDINGS_OPEN, still served); 2 hours after is nothing;
-     2 minutes before is WARN, 30 seconds before is nothing (the 60-second allowance); PNG tIME 3 days after its
-     eXIf capture is WARN, 10 hours before is nothing (zone tolerance); a zero date is in the summary, no finding.
+     FINDINGS_OPEN, still served); 2 hours after is nothing; 2 minutes before is WARN, 30 seconds before is nothing (the
+     60-second allowance), and so is a zoned XMP pair 2 minutes apart (allowance 60 s, no dateZones); XMP's dates when
+     EXIF has none (source XMP); one zoned and one zone-less date is nothing with dateZones MIXED (the zone tolerance
+     both ways); PNG tIME 3 days after its eXIf capture is WARN, 10 hours before is nothing and 3 days before is WARN
+     (toleranceHours 24); a zero date is in the summary, no finding.
   D. Data after the image end: 2048 undeclared bytes are WARN, non-blocking, never quarantined, the trailing text
-     never quoted, served and intact; an MPF index, an XMP container directory, 512 zero bytes and (JPEG only) 512 FF
-     bytes account for theirs; an MPF index that leaves extra bytes, a container length one byte short, 4097 zero bytes,
-     a mixed 00 / FF tail, FF bytes after a PNG and a PNG with bytes after IEND are WARN.
-  E. PNG structure: a CRC mismatch, IDAT not consecutive, an unknown critical chunk are WARN; an unknown ancillary
-     chunk is nothing (and is walked); a zTXt decompression bomb answers quickly, PARTIAL, textChunkTruncated; an
-     oversized summary is cut to the budget (summaryTruncated).
-  F. Malformed is never clean and never tampered: one INFO IMG_STRUCTURE_UNREADABLE, coverage INCOMPLETE, NOTES_ONLY,
-     and no gpsPresent / personalFieldsPresent (an incomplete walk states no absence).
-     A non-signature (the portal fixture's shape) stays NOT_APPLICABLE.
-  G. Declared vs detected: a JPEG named .pdf is analysed as an image (no PDF_ code) with IMG_TYPE_MISMATCH INFO.
-  H. Privacy and entities: GPS, artist, body / lens serial, author never leave the file (the audit trail read, not
-     assumed); an XMP DOCTYPE entity is never fetched (the canary's positive control counts a real fetch).
-  I. Disposition reuses E1 unchanged: X-Actor, the uploader, a SYSTEM principal, a short reason; ACCEPT; REJECT.
+     never quoted, served and intact; an MPF index, an XMP container directory, a motion photo's MicroVideoOffset, a
+     Samsung SEF trailer (alone or after MPF images), 512 zero bytes and (JPEG only) 512 FF bytes account for theirs;
+     an MPF index that leaves extra bytes, a container length one byte short, a SEF directory one byte short, a motion
+     offset one byte short, 4097 zero bytes, a mixed 00 / FF tail, FF bytes after a PNG and a PNG with bytes after IEND
+     are WARN.
+  E. PNG structure: a CRC mismatch (13 bad chunks: count 13, 12 listed), IDAT not consecutive, PLTE after IDAT, a
+     second IHDR, an unknown critical chunk are WARN; an unknown ancillary chunk is nothing (and is walked); a zTXt
+     decompression bomb answers quickly, PARTIAL, textChunkTruncated, and six of them stop at the per-file budget
+     (inflatedBytes 262144) within 10 s; an oversized summary is cut to the budget (summaryTruncated).
+  F. Malformed is never clean and never tampered (a JPEG with no end-of-image marker included): one INFO
+     IMG_STRUCTURE_UNREADABLE, coverage INCOMPLETE, NOTES_ONLY, and no gpsPresent / personalFieldsPresent (an
+     incomplete walk states no absence). A non-signature (the portal fixture's shape) stays NOT_APPLICABLE.
+  G. Declared vs detected: a JPEG named .pdf is analysed as an image (no PDF_ code) with IMG_TYPE_MISMATCH INFO. A PNG
+     whose bytes also carry the PDF magic (a chunk holding a PDF) is checked as both, whatever its declared type:
+     PDF_TEXT_OVER_WHITEOUT and IMG_EMBEDDED_PDF WARN, non-blocking, FINDINGS_OPEN, tamper.pdf stated.
+  H. Privacy and entities: GPS (its degrees in no decimal or DMS form), artist, body / lens serial, author never leave
+     the file (the audit trail read, not assumed); an Author keyword is present even when its zTXt body does not
+     inflate (PARTIAL, zTXt not inspected); an XMP DOCTYPE entity is never fetched (the canary's positive control
+     counts a real fetch).
+  I. Disposition reuses E1 unchanged: X-Actor, the uploader, a SYSTEM principal, a short reason; ACCEPT audited
+     INTEGRITY_FINDING_ACCEPTED (HUMAN, the disposer); REJECT audited DOCUMENT_REJECTED_ON_INTEGRITY (HUMAN).
   J. The analyser runs from helix-common: the same codes on counterparty-service's own DMS.
   K. The PDF and text paths are unchanged.
   M. Quantisation tables: the standard (IJG-scaled Annex K) q 75 tables with an EXIF Make / Model are
-     IMG_QUANT_TABLES_SOFTWARE INFO; with no EXIF device the summary states them and nothing is raised; camera-like
+     IMG_QUANT_TABLES_SOFTWARE INFO; with no EXIF device (no EXIF, or EXIF with Software / DateTime only) the summary
+     states them and nothing is raised; camera-like
      tables read standard false with a sha256-8 per table, and so does a standard table 0 beside a camera-like table 1.
   N. The EXIF thumbnail: a 16x8 image with an 8x8 thumbnail is IMG_THUMBNAIL_MISMATCH INFO; a 16x8 thumbnail is
      nothing; an 8x16 thumbnail under Orientation 6 is nothing (the swap, the thumbnail read); an unparsable one is PARTIAL,
