@@ -78,7 +78,7 @@ spring:
             - id: origination-service-long
               uri: ${ORIGINATION_SERVICE_URL:http://localhost:8083}
               predicates:
-                - Path=/origination/api/applications/*/fin-extract/**,/origination/api/doc-intel/**,/origination/api/collateral-intel/**,/origination/api/applications/*/third-party-reports/**,/origination/api/third-party-reports/**,/origination/api/applications/*/documents/**,/origination/api/applications/*/spread,/origination/api/banking-asr/**,/origination/api/inbound-mail/**,/origination/api/intake/**
+                - Path=/origination/api/applications/*/fin-extract/**,/origination/api/doc-intel/**,/origination/api/collateral-intel/**,/origination/api/applications/*/third-party-reports/**,/origination/api/third-party-reports/**,/origination/api/applications/*/documents/**,/origination/api/applications/*/spread,/origination/api/banking-asr/**,/origination/api/inbound-mail/**,/origination/api/intake/**,/origination/api/portal/applications,/origination/api/portal/applications/**
               filters:
                 - StripPrefix=1
               metadata:
