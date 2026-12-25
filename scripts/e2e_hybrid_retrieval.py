@@ -1332,7 +1332,12 @@ def case_c_to_l(stack, provider, proxy, fx, stack_a_results, stack_a_syn):
           and (hybrid_of(b) or {}).get("status") == "APPLIED", (b.get("notSearched"), hybrid_of(b)))
     case_e_tie(stack, provider, fx, pol)
     case_e_depth(stack, provider, fx)
-
+    # u5d-suite-2 under bundled: the retrieval-embedding capability OFF is BM25's top K and tie-break exactly
+    set_capability(stack, RETRIEVAL_CAP, False)
+    try:
+        case_topk(stack, provider, fx, "bundled, retrieval OFF")
+    finally:
+        set_capability(stack, RETRIEVAL_CAP, True)
 
 
 TIE_DOCS = (("synthetic_tie_terms.txt", "SYNTHETIC tie terms (illustrative).\n\nThe interest rate on the term loan is 9.5 percent.\n"),
@@ -1459,6 +1464,44 @@ def case_e_depth(stack, provider, fx):
         set_policy(stack, working("ON"))
 
 
+# u5d-suite-2: nine blocks that open the gate (more than the deal documents' top 6), two of them byte-identical so
+# their BM25 scores tie exactly and the id tie-break decides their order inside the top 6.
+_TOPK_BODIES = ["The interest rate on the term loan is %d percent, %s." % (i + 8, " ".join(_DEPTH_FILL[:3 + 3 * i]))
+                for i in range(8)]
+TOPK_DOCS = tuple((f"synthetic_topk_note_{i + 1}.txt", f"SYNTHETIC top-k note {i + 1} (illustrative).\n\n{b}\n")
+                  for i, b in enumerate(_TOPK_BODIES + [_TOPK_BODIES[1]]))
+
+
+def case_topk(stack, provider, fx, tag):
+    """u5d-suite-2: with BM25 the only ranking (provider none on Stack A; the retrieval-embedding capability OFF on
+    Stack B), a gated list longer than the top K and an exact BM25 tie: the passages are exactly the twin's
+    rank(...topK), K of them, and the tied pair is in ascending id order."""
+    print(f"\n-- top K and the BM25 id tie-break ({tag}) --")
+    cp = make_cp("Eta" + tag[:1], "rm.hra")
+    ref = K.make_deal(cp, rm="rm.hra")
+    fxt = dict(fx, dealRef=ref)
+    for name, text in TOPK_DOCS:
+        K.must(*H.upload(stack.url("origination"), ref, name, text.encode(), content_type="text/plain",
+                         declared="OTHER"), f"upload {name}")
+    c = Corpus(stack, fxt, "DEAL_DOCUMENTS")
+    tok, k = TOK["DEAL_DOCUMENTS"], TOPK["DEAL_DOCUMENTS"]
+    full = T.rank(Q_DEAL, c.docs, 500, tok)
+    want = [h[0] for h in T.rank(Q_DEAL, c.docs, k, tok)]
+    dup = _TOPK_BODIES[1]
+    pair = sorted(i for i, t in c.docs if t == dup)
+    raw = {i: sc for i, sc, _, _ in T._raw(Q_DEAL, c.docs, tok)}
+    check(f"top-K [{tag}] non-vacuity: the gated list is longer than K ({len(full)} > {k}), and two byte-identical"
+          " blocks tie exactly on BM25 score, both inside the top K",
+          len(full) > k and len(pair) == 2 and raw[pair[0]] == raw[pair[1]] and all(i in want for i in pair),
+          (len(full), pair, want))
+    _, body, _ = record_answer(stack, provider, fxt, "DEAL_DOCUMENTS", Q_DEAL, "cited")
+    ids = c.ids(body.get("passages"))
+    check(f"top-K [{tag}]: the passages are exactly the twin's rank(...top {k}), {k} of them, and no hybrid block",
+          ids == want and len(ids) == k and "hybrid" not in body, (ids, want, hybrid_of(body)))
+    check(f"top-K [{tag}]: the tied pair is in ascending id order", len(pair) == 2 and pair[0] in ids and pair[1] in ids
+          and ids.index(pair[0]) + 1 == ids.index(pair[1]), (pair, ids))
+
+
 # e2e_rationale_precedent's rule (that suite runs at import, so its words are repeated here, verbatim).
 BANNED_WORDS = ("similarity", "relevance", "semantic", "embedding", "vector", "cosine", "score")
 
@@ -1498,6 +1541,7 @@ def main():
     try:
         fx = build_fixture(stack)
         stack_a_results, stack_a_syn = case_b(stack, provider, proxy, fx)
+        case_topk(stack, provider, fx, "provider none")
     finally:
         stop(stack, provider, proxy)
     # ---- Stack B: provider bundled
