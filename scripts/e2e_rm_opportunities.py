@@ -28,7 +28,9 @@ What is asserted:
   6b. The optional PROPENSITY factor (U5 lane f): absent as shipped, so the book is byte-identical (the five shipped
      factors, no `actionable`, no PROPENSITY) and a book read writes no action; its closed grammar refuses each planted
      fault 400 on a valid probe base, naming that fault alone; in force (WALLET_SHARE 10 + PROPENSITY 10) repeat
-     borrowing and approach response equal oracles over origination's applications and the recorded actions, the
+     borrowing (2 sanctioned of fullAtApplications 3, then capped at fullAtApplications 1) and approach response (2
+     approaches, 1 converted) are stated and equal oracles over origination's applications and the recorded actions
+     under unequal shares 0.7 / 0.3; the lookback window is not exercised (every row is minutes old); the
      factor is `actionable` false with no suggestion and is never an action type (400); the component shares are never
      renormalised; an origination outage on a private decision-service is NOT_STATED with the upstream's reason, never
      0; the §1 policy is restored byte-equal.
@@ -39,17 +41,8 @@ Run:  python3 scripts/e2e_rm_opportunities.py [--private]
 """
 import copy
 import datetime as dt
-import json
 import os
-import shutil
-import signal
-import subprocess
 import sys
-import tempfile
-import threading
-import urllib.error
-import urllib.request
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _knowledge_harness as K  # noqa: E402
@@ -61,10 +54,6 @@ RM1, RM2 = f"rm.opa{SUF}", f"rm.opb{SUF}"
 SUPPLIER = f"Shakti Castings {SUF}"
 CUSTOMER = f"Northwind Motors {SUF}"
 MASTER = "/config/api/masters/OPPORTUNITY_SCORING"
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SHIPPED_FACTORS = ["RENEWAL_DUE", "UTILISATION_HEADROOM", "CROSS_SELL_WHITESPACE", "WALLET_SHARE", "CONDUCT_EWS"]
-SANCTIONED = ("APPROVED", "CONDITIONALLY_APPROVED", "DISBURSED")
-APPS_FAULT = "origination applications unavailable (test fault)"
 
 
 def obligor(book, ref):
@@ -84,6 +73,23 @@ def submit_policy(payload, maker="config.admin", checker="config.checker", appro
 
 
 # ---------------------------------------------------------------- 6b. the optional PROPENSITY factor (U5 lane f)
+
+import json  # noqa: E402
+import shutil  # noqa: E402
+import signal  # noqa: E402
+import subprocess  # noqa: E402
+import tempfile  # noqa: E402
+import threading  # noqa: E402
+import time  # noqa: E402
+import urllib.error  # noqa: E402
+import urllib.request  # noqa: E402
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer  # noqa: E402
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SHIPPED_FACTORS = ["RENEWAL_DUE", "UTILISATION_HEADROOM", "CROSS_SELL_WHITESPACE", "WALLET_SHARE", "CONDUCT_EWS"]
+SANCTIONED = ("APPROVED", "CONDITIONALLY_APPROVED", "DISBURSED")
+APPS_FAULT = "origination applications unavailable (test fault)"
+
 
 def _comp(f, name):
     return next((c for c in ((f or {}).get("facts") or {}).get("components", []) if c.get("component") == name), {})
@@ -149,8 +155,12 @@ def _apps_proxy(upstream):
 
 def _outage_case(cpP):
     jar = os.path.join(ROOT, "decision-service", "target", "decision-service.jar")
-    if K.GW != "http://localhost:8080" or not os.path.exists(jar):
-        print("  NOTE  the origination-outage case boots a private decision-service beside the shared stack; skipped here")
+    if K.GW != "http://localhost:8080":
+        print("  SKIP  E. the origination-outage case boots a private decision-service beside the default local stack "
+              f"(gateway {K.GW} is not it): NOT RUN")
+        return
+    if not os.path.exists(jar):
+        check("E. the decision-service jar exists for the private outage boot (the build makes it)", False, jar)
         return
     import _ai_safety_harness as H
     proxy = _apps_proxy("http://127.0.0.1:8083")
@@ -169,9 +179,10 @@ def _outage_case(cpP):
             env[var] = f"http://127.0.0.1:{dead}"   # the built-in modules: a released port, never a shared one
     data_dir = tempfile.mkdtemp(prefix="propensity-outage-")
     env.update(SERVER_PORT=str(port), HELIX_DATA_DIR=data_dir, HELIX_LLM_CONFIG=os.path.join(ROOT, "config", "llm.yml"))
-    proc = subprocess.Popen(["java", "-jar", jar, "--helix.notify.sweep-enabled=false"], env=env,
-                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    proc = None
     try:
+        proc = subprocess.Popen(["java", "-jar", jar, "--helix.notify.sweep-enabled=false"], env=env,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         up = H.wait_health(port, 180)
         check("E. a private decision-service came up (its origination answers the applications read 503)", up)
         if not up:
@@ -194,12 +205,14 @@ def _outage_case(cpP):
               pr.get("status") == "NOT_STATED" and pr.get("contribution") == 0 and pr.get("signal") == 0
               and pr.get("reason"), K.canon(pr)[:400])
     finally:
-        proc.send_signal(signal.SIGTERM)
-        try:
-            proc.wait(timeout=30)
-        except Exception:  # noqa: BLE001
-            proc.kill()
+        if proc is not None:
+            proc.send_signal(signal.SIGTERM)
+            try:
+                proc.wait(timeout=30)
+            except Exception:  # noqa: BLE001
+                proc.kill()
         proxy.shutdown()
+        proxy.server_close()
         shutil.rmtree(data_dir, ignore_errors=True)
 
 
@@ -221,15 +234,16 @@ def propensity_section(payload, book, cpP, cpQ, refP):
     P, Q = cpP["reference"], cpQ["reference"]
     # A. absent as shipped: byte-identical
     check("A. the §1 policy names no PROPENSITY", "PROPENSITY" not in (payload.get("factors") or {}), K.canon(payload)[:200])
-    _absent(book, P, "A")
     n0 = _action_count()
-    st, _ = call("GET", f"{OP}/book", actor=RM1, timeout=300)
+    st, bkA = call("GET", f"{OP}/book", actor=RM1, timeout=300)
+    check("A. a fresh book read answers 200", st == 200, f"{st}")
+    _absent(bkA, P, "A")
     check("A. a book read writes no opportunity action", st == 200 and n0 is not None and _action_count() == n0, str(n0))
 
     # B. the closed grammar, each fault on a valid probe base
     prop = {"weight": 10, "lookbackMonths": 24, "components": {
-        "REPEAT_BORROWING": {"share": 0.5, "fullAtApplications": 2},
-        "APPROACH_RESPONSE": {"share": 0.5, "minApproaches": 1}}}
+        "REPEAT_BORROWING": {"share": 0.7, "fullAtApplications": 3},
+        "APPROACH_RESPONSE": {"share": 0.3, "minApproaches": 1}}}
     probe = copy.deepcopy(payload)
     probe["factors"]["WALLET_SHARE"]["weight"] = payload["factors"]["WALLET_SHARE"]["weight"] - 10
     probe["factors"]["PROPENSITY"] = prop
@@ -242,13 +256,25 @@ def propensity_section(payload, book, cpP, cpQ, refP):
           st == 400 and "sum to 100 (they sum to 110" in K.msg(b), f"{st} {b}")
     msgs = {
         "unknown component": "factors.PROPENSITY.components.SOCIAL_SIGNAL is not a known component",
-        "shares": "the PROPENSITY component shares must sum to 1 (they sum to 0.9)",
+        "shares": "the PROPENSITY component shares must sum to 1 (they sum to 0.75)",
         "unknown key": "factors.PROPENSITY.decayRate is not a known key",
         "lookback": "factors.PROPENSITY.lookbackMonths must be a whole number of months from 1 to 120",
         "minApproaches": "factors.PROPENSITY.components.APPROACH_RESPONSE.minApproaches must be a whole number from 1 to 50",
         "empty": "factors.PROPENSITY.components must name at least one of REPEAT_BORROWING, APPROACH_RESPONSE",
         "weight": "factors.PROPENSITY.weight must be a number from 0 to 100",
         "not object": "factors.PROPENSITY must be an object",
+        "weight negative": "factors.PROPENSITY.weight must be a number from 0 to 100",
+        "weight NaN": "factors.PROPENSITY.weight must be a number from 0 to 100",
+        "lookback 121": "factors.PROPENSITY.lookbackMonths must be a whole number of months from 1 to 120",
+        "lookback 1.5": "factors.PROPENSITY.lookbackMonths must be a whole number of months from 1 to 120",
+        "fullAt 0": "factors.PROPENSITY.components.REPEAT_BORROWING.fullAtApplications must be a whole number from 1 to 50",
+        "fullAt 51": "factors.PROPENSITY.components.REPEAT_BORROWING.fullAtApplications must be a whole number from 1 to 50",
+        "share 0": "factors.PROPENSITY.components.REPEAT_BORROWING.share must be a number above 0 and at most 1",
+        "share negative": "factors.PROPENSITY.components.REPEAT_BORROWING.share must be a number above 0 and at most 1",
+        "share above 1": "factors.PROPENSITY.components.REPEAT_BORROWING.share must be a number above 0 and at most 1",
+        "share NaN": "factors.PROPENSITY.components.REPEAT_BORROWING.share must be a number above 0 and at most 1",
+        "component not object": "factors.PROPENSITY.components.REPEAT_BORROWING must be an object {share, fullAtApplications}",
+        "component unknown key": "factors.PROPENSITY.components.REPEAT_BORROWING.decay is not a known key (one of share, fullAtApplications)",
     }
 
     def fault(kind):
@@ -257,7 +283,7 @@ def propensity_section(payload, book, cpP, cpQ, refP):
         if kind == "unknown component":
             f["PROPENSITY"]["components"]["SOCIAL_SIGNAL"] = {"share": 0.1}
         elif kind == "shares":
-            f["PROPENSITY"]["components"]["APPROACH_RESPONSE"]["share"] = 0.4
+            f["PROPENSITY"]["components"]["APPROACH_RESPONSE"]["share"] = 0.05   # 0.7 + 0.05 is exactly 0.75 as a double
         elif kind == "unknown key":
             f["PROPENSITY"]["decayRate"] = 0.1
         elif kind == "lookback":
@@ -270,6 +296,23 @@ def propensity_section(payload, book, cpP, cpQ, refP):
             f["PROPENSITY"]["weight"] = 150
         elif kind == "not object":
             f["PROPENSITY"] = 10
+        elif kind == "weight negative":
+            f["PROPENSITY"]["weight"] = -1
+        elif kind == "weight NaN":
+            f["PROPENSITY"]["weight"] = "NaN"
+        elif kind == "lookback 121":
+            f["PROPENSITY"]["lookbackMonths"] = 121
+        elif kind == "lookback 1.5":
+            f["PROPENSITY"]["lookbackMonths"] = 1.5
+        elif kind.startswith("fullAt "):
+            f["PROPENSITY"]["components"]["REPEAT_BORROWING"]["fullAtApplications"] = int(kind.split()[1])
+        elif kind.startswith("share "):
+            f["PROPENSITY"]["components"]["REPEAT_BORROWING"]["share"] = {
+                "share 0": 0, "share negative": -0.1, "share above 1": 1.5, "share NaN": "NaN"}[kind]
+        elif kind == "component not object":
+            f["PROPENSITY"]["components"]["REPEAT_BORROWING"] = 5
+        elif kind == "component unknown key":
+            f["PROPENSITY"]["components"]["REPEAT_BORROWING"]["decay"] = 1
         return p
 
     for kind, want in msgs.items():
@@ -281,13 +324,33 @@ def propensity_section(payload, book, cpP, cpQ, refP):
     st, draft = submit_policy(probe, approve=False)
     check("B. the probe base itself is accepted as a draft (the base is valid)", st == 200 and draft.get("id"), f"{st} {draft}")
     if st == 200:
-        call("POST", f"/config/api/masters/records/{draft['id']}/reject", {"reason": "probe base checked"}, actor="config.checker")
+        rs, rb_ = call("POST", f"/config/api/masters/records/{draft['id']}/reject", {"reason": "probe base checked"},
+                       actor="config.checker")
+        check("B. ...and that draft is rejected (200)", rs == 200, f"{rs} {rb_}")
+    _, pend = call("GET", "/config/api/masters/queue/pending")
+    check("B. no OPPORTUNITY_SCORING record is left pending", isinstance(pend, list)
+          and not [r for r in pend if r.get("masterType") == "OPPORTUNITY_SCORING"], str(pend)[:300])
     _, pol1 = call("GET", f"{OP}/policy")
     check("B. the policy version is unchanged by the refused and rejected drafts", pol1.get("source") == ver0
           and K.canon(pol1.get("payload")) == K.canon(payload), f"{ver0} -> {pol1.get('source')}")
 
     # C. in force
     K.make_deal(cpQ, rated=False, rm=RM1)   # Q: one application left unrouted (counted, not sanctioned)
+    refP2 = K.make_deal(cpP, rm=RM1)         # P: a second sanctioned application, so a cap below 2 bites
+    K.route_and_decide(refP2, "APPROVE", f"Second facility within appetite ({SUF}).")
+    # the decision reaches origination's status through the lifecycle outbox (delivered after commit): wait for it
+    deadline = time.time() + 90
+    while time.time() < deadline:
+        _, a2 = call("GET", f"/origination/api/applications/{q(refP2)}")
+        if str((a2 or {}).get("status", "")).upper() in SANCTIONED:
+            break
+        time.sleep(2)
+    check("C. P's second deal reads sanctioned at origination", str((a2 or {}).get("status", "")).upper() in SANCTIONED,
+          str((a2 or {}).get("status")))
+    st, b = call("POST", f"{OP}/actions", {"counterpartyRef": P, "opportunityType": "GENERAL", "action": "TAKEN",
+                                          "reason": "Second approach: a term facility discussed"}, actor=RM1, timeout=300)
+    check("C. a second approach on P is recorded TAKEN (never converted)", st == 200 and b.get("status") == "TAKEN", f"{st} {b}")
+    restore_failed = False
     try:
         st, b = submit_policy(probe)
         check("C. the probe (WALLET_SHARE 10 + PROPENSITY 10) is in force by maker-checker", st == 200, f"{st} {b}")
@@ -306,22 +369,22 @@ def propensity_section(payload, book, cpP, cpQ, refP):
         n = sum(1 for a in inlb if str(a.get("status", "")).upper() in SANCTIONED)
         rb = _comp(pr, "REPEAT_BORROWING")
         s1 = rb.get("signal")
-        check("C. REPEAT_BORROWING's sanctioned count equals the oracle over origination's applications, signal min(1, n/2)",
-              rb.get("status") == "READ" and rb["facts"]["sanctionedInLookback"] == n
-              and rb["facts"]["applicationsInLookback"] == len(inlb) and s1 == round(min(1.0, n / 2), 3), f"n={n} {K.canon(rb)[:300]}")
+        check("C. REPEAT_BORROWING: the two decided deals are sanctioned (stated, and equal to the oracle over origination)",
+              rb.get("status") == "READ" and rb["facts"]["sanctionedInLookback"] == 2 == n
+              and rb["facts"]["applicationsInLookback"] == len(inlb) and len(inlb) >= 3, f"n={n} {K.canon(rb)[:300]}")
+        check("C. ...signal 2/3 (fullAtApplications 3, not a fixed divisor)", s1 == round(2 / 3, 3), str(s1))
         _, acts = call("GET", f"{OP}/actions", actor=RM1, timeout=300)
         pRows = [a for a in acts or [] if a.get("counterpartyRef") == P]
         taken = [a for a in pRows if a.get("action") == "TAKEN"]
         conv = [a for a in taken if a.get("status") == "CONVERTED"]
-        check("C. every action on P was recorded by RM A (so a per-RM filter could not pass by coincidence)",
-              pRows and all(a.get("actedBy") == RM1 for a in pRows), str([a.get("actedBy") for a in pRows]))
         ar = _comp(pr, "APPROACH_RESPONSE")
         s2 = ar.get("signal")
-        check("C. APPROACH_RESPONSE's approaches and conversions equal the recorded actions (1 and 1), signal 1.0",
-              ar.get("status") == "READ" and ar["facts"]["approaches"] == len(taken) == 1
-              and ar["facts"]["converted"] == len(conv) == 1 and s2 == 1.0, K.canon(ar)[:300])
-        sig = round(0.5 * s1 + 0.5 * s2, 3) if s1 is not None and s2 is not None else None
-        check("C. the factor's signal is 0.5·s1 + 0.5·s2 and its contribution 10 × signal",
+        check("C. APPROACH_RESPONSE: 2 approaches, 1 converted (stated, and equal to the recorded actions), signal 0.5",
+              ar.get("status") == "READ" and ar["facts"]["approaches"] == len(taken) == 2
+              and ar["facts"]["converted"] == len(conv) == 1 and s2 == 0.5, K.canon(ar)[:300])
+        sig = round(0.7 * s1 + 0.3 * s2, 3) if s1 is not None and s2 is not None else None
+        check("C. the factor's signal is 0.7·s1 + 0.3·s2 (the shares weigh, it is no plain mean) and its contribution "
+              "10 × signal",
               sig is not None and abs(pr["signal"] - sig) < 0.0011 and abs(pr["contribution"] - round(10 * pr["signal"], 1)) < 0.051,
               f"{pr.get('signal')} {pr.get('contribution')} vs {sig}")
         total = max(0, round(sum(f["contribution"] for f in oP["factors"]), 1))
@@ -344,21 +407,26 @@ def propensity_section(payload, book, cpP, cpQ, refP):
         _outage_case(cpP)
 
         # D. no renormalisation
-        check("D. s1 > 0, so 0.5·s1 differs from s1", (s1 or 0) > 0, str(s1))
         probe2 = copy.deepcopy(probe)
-        probe2["factors"]["PROPENSITY"]["components"]["APPROACH_RESPONSE"]["minApproaches"] = 2
+        probe2["factors"]["PROPENSITY"]["components"]["APPROACH_RESPONSE"]["minApproaches"] = 3
+        probe2["factors"]["PROPENSITY"]["components"]["REPEAT_BORROWING"]["fullAtApplications"] = 1
         st, b = submit_policy(probe2)
-        check("D. a probe with minApproaches 2 is in force", st == 200, f"{st} {b}")
+        check("D. a probe with minApproaches 3 and fullAtApplications 1 is in force", st == 200, f"{st} {b}")
         st, bk = call("GET", f"{OP}/book", actor=RM1, timeout=300)
         pr2 = factor(obligor(bk, P), "PROPENSITY")
-        check("D. P's APPROACH_RESPONSE is NOT_STATED (1 approach < 2)",
+        rb2 = _comp(pr2, "REPEAT_BORROWING")
+        check("D. REPEAT_BORROWING is capped: 2 sanctioned over fullAtApplications 1 is signal 1.0, never 2",
+              rb2.get("signal") == 1.0 and rb2["facts"]["sanctionedInLookback"] == 2, K.canon(rb2)[:300])
+        check("D. P's APPROACH_RESPONSE is NOT_STATED (2 approaches < 3)",
               _comp(pr2, "APPROACH_RESPONSE").get("status") == "NOT_STATED", K.canon(pr2)[:300])
-        check("D. the factor's signal is 0.5·s1, never renormalised to s1", pr2.get("status") == "READ"
-              and abs(pr2.get("signal", -1) - round(0.5 * s1, 3)) < 0.0011 and abs(pr2["signal"] - s1) > 0.01,
-              f"{pr2.get('signal')} vs {s1}")
+        check("D. the factor's signal is 0.7 × 1.0, never renormalised to 1.0", pr2.get("status") == "READ"
+              and abs(pr2.get("signal", -1) - 0.7) < 0.0011, f"{pr2.get('signal')}")
     finally:
         st, b = submit_policy(payload)
         check("F. the §1 policy is restored by maker-checker", st == 200, f"{st} {b}")
+        restore_failed = st != 200
+    if restore_failed:
+        raise RuntimeError("the §1 OPPORTUNITY_SCORING policy could not be restored: PROPENSITY may still be in force")
     # F. restored
     _, pol2 = call("GET", f"{OP}/policy")
     check("F. the policy payload is byte-equal to §1's", K.canon(pol2.get("payload")) == K.canon(payload), "")

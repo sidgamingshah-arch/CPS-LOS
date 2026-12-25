@@ -10,29 +10,36 @@ is deterministic and byte-level (no model, no pixel decoding); every image findi
 What is asserted:
   A. Clean JPEG and PNG: NO_FINDINGS, no IMG_ code, checks.tamper {coverage FULL, summary}; served and intact.
   B. Editor software (EXIF Software, PNG tEXt Software): IMG_EDITOR_SOFTWARE INFO, NOTED, NOTES_ONLY, served; a
-     camera's firmware string raises nothing.
-  C. Dates: modified 3 days after capture is WARN (OPEN, FINDINGS_OPEN, still served); 2 hours after is nothing;
+     a camera's firmware string, or a listed name inside a longer word ("Canvas"), raises nothing; the thumbnail's IFD1
+     Software never masks the main image's editor.
+  C. Dates (each "nothing" case also reads both dates back): modified 3 days after capture is WARN (OPEN,
+     FINDINGS_OPEN, still served); 2 hours after is nothing;
      2 minutes before is WARN, 30 seconds before is nothing (the 60-second allowance); PNG tIME 3 days after its
      eXIf capture is WARN, 10 hours before is nothing (zone tolerance); a zero date is in the summary, no finding.
   D. Data after the image end: 2048 undeclared bytes are WARN, non-blocking, never quarantined, the trailing text
-     never quoted, served and intact; an MPF index, an XMP container directory and 512 zero bytes account for theirs;
-     a PNG with bytes after IEND is WARN.
+     never quoted, served and intact; an MPF index, an XMP container directory, 512 zero bytes and (JPEG only) 512 FF
+     bytes account for theirs; an MPF index that leaves extra bytes, a container length one byte short, 4097 zero bytes,
+     a mixed 00 / FF tail, FF bytes after a PNG and a PNG with bytes after IEND are WARN.
   E. PNG structure: a CRC mismatch, IDAT not consecutive, an unknown critical chunk are WARN; an unknown ancillary
-     chunk is nothing; a zTXt decompression bomb answers quickly, PARTIAL, textChunkTruncated.
-  F. Malformed is never clean and never tampered: one INFO IMG_STRUCTURE_UNREADABLE, coverage INCOMPLETE, NOTES_ONLY.
+     chunk is nothing (and is walked); a zTXt decompression bomb answers quickly, PARTIAL, textChunkTruncated; an
+     oversized summary is cut to the budget (summaryTruncated).
+  F. Malformed is never clean and never tampered: one INFO IMG_STRUCTURE_UNREADABLE, coverage INCOMPLETE, NOTES_ONLY,
+     and no gpsPresent / personalFieldsPresent (an incomplete walk states no absence).
      A non-signature (the portal fixture's shape) stays NOT_APPLICABLE.
   G. Declared vs detected: a JPEG named .pdf is analysed as an image (no PDF_ code) with IMG_TYPE_MISMATCH INFO.
-  H. Privacy and entities: GPS, artist, serial, author never leave the file; an XMP DOCTYPE entity is never fetched.
+  H. Privacy and entities: GPS, artist, body / lens serial, author never leave the file (the audit trail read, not
+     assumed); an XMP DOCTYPE entity is never fetched (the canary's positive control counts a real fetch).
   I. Disposition reuses E1 unchanged: X-Actor, the uploader, a SYSTEM principal, a short reason; ACCEPT; REJECT.
   J. The analyser runs from helix-common: the same codes on counterparty-service's own DMS.
   K. The PDF and text paths are unchanged.
   M. Quantisation tables: the standard (IJG-scaled Annex K) q 75 tables with an EXIF Make / Model are
      IMG_QUANT_TABLES_SOFTWARE INFO; with no EXIF device the summary states them and nothing is raised; camera-like
-     tables read standard false with a sha256-8 per table.
+     tables read standard false with a sha256-8 per table, and so does a standard table 0 beside a camera-like table 1.
   N. The EXIF thumbnail: a 16x8 image with an 8x8 thumbnail is IMG_THUMBNAIL_MISMATCH INFO; a 16x8 thumbnail is
-     nothing; an 8x16 thumbnail under Orientation 6 is nothing (the swap); an unparsable thumbnail is PARTIAL,
+     nothing; an 8x16 thumbnail under Orientation 6 is nothing (the swap, the thumbnail read); an unparsable one is PARTIAL,
      notInspected THUMBNAIL.
-  L. Nothing of record moved; shape: tamper < 1400, the whole checks map < 2000, every evidence < 4000.
+  L. Nothing of record moved; shape: tamper < 1400, the whole checks map < 2000, every evidence < 4000. Every upload's
+     report must have loaded (a missing report fails, so no "nothing raised" check can pass on an empty answer).
 
 Run:  python3 scripts/e2e_image_forensics.py            (needs: mvn -DskipTests clean package)
       python3 scripts/e2e_image_forensics.py --selftest (offline: the builders' own invariants)
@@ -87,6 +94,12 @@ def dqt_standard(q):
         nat = ijg(std, q)
         out += bytes([tq]) + bytes(nat[ZIGZAG[i]] for i in range(64))
     return seg(0xDB, out)
+
+
+def dqt_mixed(q):
+    """Table 0 at IJG quality q, table 1 camera-like (every entry 2): only one of the two tables is standard."""
+    nat = ijg(K1, q)
+    return seg(0xDB, b"\x00" + bytes(nat[ZIGZAG[i]] for i in range(64)) + b"\x01" + bytes([2] * 64))
 
 
 # One Huffman code per table (a single 1-bit code "0"): DC category 0 and AC end-of-block. One all-zero 8x8 block
@@ -268,8 +281,9 @@ def exif_chunk(dto):
     return chunk(b"eXIf", tiff(ifd0=[asc(0x010F, "ExampleCam")], exif=[asc(0x9003, dto)]))
 
 
-# The literal 69-byte "1x1 PNG" of e2e_scanned_ocr.py:64 (copied, not imported): IDAT declares 13 bytes, the file
-# ends one byte short, so the chunk walk breaks — malformed, not tampered.
+# The literal 69-byte "1x1 PNG" of e2e_scanned_ocr.py:64 (copied, not imported): its IDAT's CRC is wrong and the IEND
+# that follows is cut (its length field is three bytes), so the walk reads a length of 73 and a chunk type that is not
+# four letters and breaks before the CRCs are judged — malformed, not tampered.
 SCANNED_OCR_PNG = (b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15\xc4\x89"
                    b"\x00\x00\x00\rIDATx\x9cc\xf8\xff\xff?\x00\x05\xfe\x02\xfe\xa7V\xbd\xfa\x00\x00\x00\x00IEND\xaeB`\x82")
 
@@ -336,7 +350,10 @@ def fixtures(canary_base="http://127.0.0.1:9"):
     f["clean_png"] = png()
     f["editor_jpeg"] = jpeg([camera_exif(software="Adobe Photoshop 25.0 (Windows)")])
     f["editor_png"] = png(before=[text("Software", "GIMP 2.10")])
-    f["firmware_jpeg"] = jpeg([camera_exif(software="Ver.1.00")])
+    f["firmware_jpeg"] = jpeg([camera_exif(software="Firmware 2.3.1")])
+    f["canvas_jpeg"] = jpeg([camera_exif(software="Canvas Camera 2.1")])
+    f["editor_thumb_jpeg"] = jpeg([camera_exif(software="Adobe Photoshop 25.0 (Windows)", ifd1=[asc(0x0131, "Ver.1.00")],
+                                               thumb=jpeg())])
     f["after3d_jpeg"] = jpeg([camera_exif(dt_="2025:03:04 10:00:00", dto="2025:03:01 10:00:00")])
     f["after2h_jpeg"] = jpeg([camera_exif(dt_="2025:03:01 12:00:00", dto="2025:03:01 10:00:00")])
     f["before2m_jpeg"] = jpeg([camera_exif(dt_="2025:03:01 09:58:00", dto="2025:03:01 10:00:00")])
@@ -354,6 +371,17 @@ def fixtures(canary_base="http://127.0.0.1:9"):
         'xmlns:Container="http://ns.google.com/photos/1.0/container/" '
         'xmlns:Item="http://ns.google.com/photos/1.0/container/item/"'))], tail=container_tail)
     f["padding_jpeg"] = jpeg([camera_exif()], tail=b"\x00" * 512)
+    f["ff_padding_jpeg"] = jpeg([camera_exif()], tail=b"\xff" * 512)
+    f["overlong_padding_jpeg"] = jpeg([camera_exif()], tail=b"\x00" * 4097)
+    f["mixed_padding_jpeg"] = jpeg([camera_exif()], tail=b"\x00" * 256 + b"\xff" * 256)
+    f["ff_padding_png"] = png(tail=b"\xff" * 64)
+    f["mpf_extra_jpeg"] = mpf_jpeg()[0] + b"EXTRA-BYTES"
+    f["container_short_jpeg"] = jpeg([xmp_app1(xmp_packet(
+        '<Container:Directory><rdf:Seq><rdf:li rdf:parseType="Resource"><Container:Item Item:Mime="image/jpeg" '
+        'Item:Semantic="Primary"/></rdf:li><rdf:li rdf:parseType="Resource"><Container:Item Item:Mime="image/jpeg" '
+        f'Item:Semantic="GainMap" Item:Length="{len(container_tail) - 1}"/></rdf:li></rdf:Seq></Container:Directory>',
+        'xmlns:Container="http://ns.google.com/photos/1.0/container/" '
+        'xmlns:Item="http://ns.google.com/photos/1.0/container/item/"'))], tail=container_tail)
     f["trailer_png"] = png(tail=TRAILER[:300])
     bad = bytearray(png())
     idat_at = bad.index(b"IDAT") + 4
@@ -369,7 +397,8 @@ def fixtures(canary_base="http://127.0.0.1:9"):
     f["cut_jpeg"] = cut[:2 + len(APP0) + 20]  # inside the APP1
     f["not_png"] = b"\x89PNG\r\n" + b"not an image, a text body follows"
     f["private_jpeg"] = jpeg([
-        camera_exif(ifd0_extra=[asc(0x013B, "Example Person")], exif_extra=[asc(0xA431, "SN-PRIVATE-123")],
+        camera_exif(ifd0_extra=[asc(0x013B, "Example Person")],
+                    exif_extra=[asc(0xA431, "SN-PRIVATE-123"), asc(0xA435, "LENS-SN-99")],
                     gps=[(0x0000, 1, 4, b"\x02\x03\x00\x00"), rationals(0x0002, [(51, 1), (30, 1), (98765, 1000)])]),
         xmp_app1(f'<?xpacket begin=""?><!DOCTYPE x [<!ENTITY e SYSTEM "{canary_base}/xxe">]><x:xmpmeta xmlns:x="adobe:ns:meta/">'
                  '<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" '
@@ -379,11 +408,16 @@ def fixtures(canary_base="http://127.0.0.1:9"):
     # M. quantisation tables
     f["q75_device_jpeg"] = jpeg([camera_exif()], dqt=dqt_standard(75))
     f["q75_plain_jpeg"] = jpeg([], dqt=dqt_standard(75))
+    f["q75_mixed_jpeg"] = jpeg([camera_exif()], dqt=dqt_mixed(75))
     # N. the EXIF thumbnail (the thumbnail is itself a JPEG inside IFD1)
     f["thumb_crop_jpeg"] = jpeg([camera_exif(thumb=jpeg(w=8, h=8))], w=16, h=8)
     f["thumb_same_jpeg"] = jpeg([camera_exif(thumb=jpeg(w=16, h=8))], w=16, h=8)
     f["thumb_rot_jpeg"] = jpeg([camera_exif(thumb=jpeg(w=8, h=16), ifd0_extra=[short(0x0112, 6)])], w=16, h=8)
     f["thumb_bad_jpeg"] = jpeg([camera_exif(thumb=b"\xff\xd8not a jpeg thumbnail")], w=16, h=8)
+    # the size budget: many long text keywords, many chunk types and a long Software string
+    f["budget_png"] = png(before=[text("Software", "S" * 400)]
+                          + [text(("K%02d" % i) + "k" * 76, "v") for i in range(30)]
+                          + [chunk(("q%sq" % (chr(97 + i // 26) + chr(97 + i % 26))).encode(), b"x") for i in range(30)])
     return f
 
 
@@ -471,8 +505,16 @@ def up(ctx, name, payload, filename, ctype):
     sid = doc.get("storedDocId")
     rep = integrity(ctx.orig, sid)
     STORED.append((ctx.orig, sid, payload))
+    loaded(name, rep)
     shape(name, rep)
     return rep, sid
+
+
+def loaded(name, rep):
+    """A report that did not load (a 404, an error body, no tamper key) would make every 'nothing raised' check pass:
+    it is a failure, recorded only when it happens."""
+    if not (rep.get("status") and "tamper" in (rep.get("checks") or {})):
+        check(f"{name}: the integrity report loaded with a tamper key", False, compact(rep)[:300])
 
 
 def shape(name, rep):
@@ -556,8 +598,16 @@ def run(stack, canary):
     check("PNG tEXt Software 'GIMP 2.10': IMG_EDITOR_SOFTWARE INFO quoting 'gimp'",
           f is not None and f.get("severity") == "INFO" and "(gimp)" in str(f.get("title")), compact(rep)[:400])
     rep, _ = up(ctx, "firmware_jpeg", fx["firmware_jpeg"], "camera.jpg", "image/jpeg")
-    check("a camera firmware Software 'Ver.1.00' raises nothing", rep.get("status") == "NO_FINDINGS" and not img_codes(rep)
-          and summary(rep).get("software") == "Ver.1.00", compact(rep)[:300])
+    check("a camera firmware Software 'Firmware 2.3.1' raises nothing", rep.get("status") == "NO_FINDINGS" and not img_codes(rep)
+          and summary(rep).get("software") == "Firmware 2.3.1", compact(rep)[:300])
+    rep, _ = up(ctx, "canvas_jpeg", fx["canvas_jpeg"], "canvas.jpg", "image/jpeg")
+    check("Software 'Canvas Camera 2.1' raises nothing: the listed 'canva' inside a longer word is not that tool",
+          not img_codes(rep) and summary(rep).get("software") == "Canvas Camera 2.1", compact(rep)[:300])
+    rep, _ = up(ctx, "editor_thumb_jpeg", fx["editor_thumb_jpeg"], "editor_thumb.jpg", "image/jpeg")
+    f = finding(rep, "IMG_EDITOR_SOFTWARE")
+    check("IFD0 Software Photoshop with the thumbnail's IFD1 Software 'Ver.1.00': still IMG_EDITOR_SOFTWARE, the summary "
+          "names the main image's software", f is not None and "Adobe Photoshop" in str(summary(rep).get("software")),
+          compact(rep)[:400])
 
     print("\n-- C. dates --")
     rep, sid = up(ctx, "after3d_jpeg", fx["after3d_jpeg"], "stock_photo.jpg", "image/jpeg")
@@ -571,19 +621,25 @@ def run(stack, canary):
     check("...and it is still served (no image finding blocks)", served(ctx, sid, fx["after3d_jpeg"]) and f.get("blocking") is False)
     WARN_JPEG = (sid, f)
     rep, _ = up(ctx, "after2h_jpeg", fx["after2h_jpeg"], "stock_photo2.jpg", "image/jpeg")
-    check("2 hours after: no finding (within the 24-hour tolerance)", not img_codes(rep), str(codes(rep)))
+    check("2 hours after: no finding (within the 24-hour tolerance), both dates read",
+          not img_codes(rep) and summary(rep).get("captureDate") == "2025:03:01 10:00:00"
+          and summary(rep).get("modifyDate") == "2025:03:01 12:00:00", compact(summary(rep)))
     rep, _ = up(ctx, "before2m_jpeg", fx["before2m_jpeg"], "stock_photo3.jpg", "image/jpeg")
     f = finding(rep, "IMG_MODIFIED_BEFORE_CAPTURE")
     check("DateTime 2 minutes before the original: IMG_MODIFIED_BEFORE_CAPTURE WARN (the 60-second allowance)",
           f is not None and f.get("severity") == "WARN" and (f.get("evidence") or {}).get("allowanceSeconds") == 60, compact(rep)[:400])
     rep, _ = up(ctx, "before30s_jpeg", fx["before30s_jpeg"], "stock_photo4.jpg", "image/jpeg")
-    check("30 seconds before: no finding", not img_codes(rep), str(codes(rep)))
+    check("30 seconds before: no finding, both dates read",
+          not img_codes(rep) and summary(rep).get("captureDate") == "2025:03:01 10:00:00"
+          and summary(rep).get("modifyDate") == "2025:03:01 09:59:30", compact(summary(rep)))
     rep, _ = up(ctx, "after3d_png", fx["after3d_png"], "site.png", "image/png")
     f = finding(rep, "IMG_MODIFIED_AFTER_CAPTURE")
     check("PNG tIME 3 days after its eXIf capture: IMG_MODIFIED_AFTER_CAPTURE WARN",
           f is not None and f.get("severity") == "WARN", compact(rep)[:400])
     rep, _ = up(ctx, "before10h_png", fx["before10h_png"], "site2.png", "image/png")
-    check("PNG tIME 10 hours BEFORE the capture: no finding (zone tolerance)", not img_codes(rep), str(codes(rep)))
+    check("PNG tIME 10 hours BEFORE the capture: no finding (zone tolerance), both dates read",
+          not img_codes(rep) and summary(rep).get("captureDate") == "2025:03:01 10:00:00"
+          and summary(rep).get("modifyDate") == "2025-03-01T00:00:00Z", compact(summary(rep)))
     rep, _ = up(ctx, "zerodate_jpeg", fx["zerodate_jpeg"], "site3.jpg", "image/jpeg")
     check("a zero date '0000:00:00 00:00:00': no finding, and the date is in the summary as read",
           not img_codes(rep) and summary(rep).get("modifyDate") == "0000:00:00 00:00:00", compact(summary(rep)))
@@ -611,6 +667,20 @@ def run(stack, canary):
     rep, _ = up(ctx, "padding_jpeg", fx["padding_jpeg"], "padded.jpg", "image/jpeg")
     check("512 zero bytes after EOI: no finding (padding)", not img_codes(rep)
           and summary(rep).get("trailerDeclaredBy") == "PADDING", compact(summary(rep)))
+    for key, why in (("mpf_extra_jpeg", "an MPF index that does not cover the extra bytes after its second image"),
+                     ("container_short_jpeg", "an XMP Container item length one byte short of the trailer"),
+                     ("overlong_padding_jpeg", "4097 zero bytes (over the 4096-byte padding limit)"),
+                     ("mixed_padding_jpeg", "a tail of 256 zero bytes then 256 FF bytes")):
+        rep, _ = up(ctx, key, fx[key], key + ".jpg", "image/jpeg")
+        f = finding(rep, "IMG_DATA_AFTER_END")
+        check(f"{why}: IMG_DATA_AFTER_END WARN, nothing declares it", f is not None and f.get("severity") == "WARN"
+              and summary(rep).get("trailerDeclaredBy") is None, compact(rep)[:400])
+    rep, _ = up(ctx, "ff_padding_jpeg", fx["ff_padding_jpeg"], "ffpad.jpg", "image/jpeg")
+    check("512 FF bytes after a JPEG's EOI: padding, no finding", not img_codes(rep)
+          and summary(rep).get("trailerDeclaredBy") == "PADDING", compact(summary(rep)))
+    rep, _ = up(ctx, "ff_padding_png", fx["ff_padding_png"], "ffpad.png", "image/png")
+    check("64 FF bytes after a PNG's IEND: IMG_DATA_AFTER_END WARN (FF padding is a JPEG convention only)",
+          (finding(rep, "IMG_DATA_AFTER_END") or {}).get("severity") == "WARN", compact(rep)[:300])
     rep, _ = up(ctx, "trailer_png", fx["trailer_png"], "trailer.png", "image/png")
     f = finding(rep, "IMG_DATA_AFTER_END")
     check("a PNG with bytes after IEND: IMG_DATA_AFTER_END WARN", f is not None and f.get("severity") == "WARN"
@@ -632,13 +702,20 @@ def run(stack, canary):
     check("an unknown critical chunk QQQQ: UNKNOWN_CRITICAL_CHUNK:QQQQ",
           f is not None and "UNKNOWN_CRITICAL_CHUNK:QQQQ" in ((f.get("evidence") or {}).get("anomalies") or []), compact(rep)[:400])
     rep, _ = up(ctx, "ancillary_png", fx["ancillary_png"], "ancillary.png", "image/png")
-    check("an unknown ancillary chunk qqQq: no finding", not img_codes(rep), str(codes(rep)))
+    check("an unknown ancillary chunk qqQq: no finding, the chunk walked (format PNG, coverage FULL, qqQq counted)",
+          not img_codes(rep) and summary(rep).get("format") == "PNG" and (tamper(rep) or {}).get("coverage") == "FULL"
+          and (summary(rep).get("chunks") or {}).get("qqQq") == 1, compact(summary(rep))[:300])
     t0 = time.time()
     rep, _ = up(ctx, "bomb_png", fx["bomb_png"], "bomb.png", "image/png")
     took = time.time() - t0
     check("a zTXt of 10 MB of zeros: answered within 10 s, coverage PARTIAL, textChunkTruncated true",
           took < 10 and (tamper(rep) or {}).get("coverage") == "PARTIAL" and summary(rep).get("textChunkTruncated") is True,
           f"{took:.1f}s {compact(tamper(rep))[:300]}")
+    rep, _ = up(ctx, "budget_png", fx["budget_png"], "budget.png", "image/png")
+    t = tamper(rep)
+    check("many long keywords, chunk types and a long Software: summaryTruncated true, tamper still < 1400, the format and "
+          "the Software kept cut to 160 characters", summary(rep).get("summaryTruncated") is True and len(compact(t)) < 1400
+          and summary(rep).get("format") == "PNG" and summary(rep).get("software") == "S" * 160, compact(t)[:300])
 
     print("\n-- F. malformed is never clean, and never tampered --")
     for key, fn in (("malformed_png", "ocr.png"), ("zero_png", "zero.png"), ("cut_jpeg", "cut.jpg")):
@@ -649,6 +726,8 @@ def run(stack, canary):
               codes(rep) == ["IMG_STRUCTURE_UNREADABLE"] and f.get("severity") == "INFO" and f.get("status") == "NOTED"
               and (tamper(rep) or {}).get("coverage") == "INCOMPLETE" and rep.get("status") == "NOTES_ONLY",
               compact(rep)[:400])
+        check(f"{key}: an incomplete walk states no gpsPresent / personalFieldsPresent (no absence it did not read)",
+              "gpsPresent" not in summary(rep) and "personalFieldsPresent" not in summary(rep), compact(summary(rep)))
         check(f"{key}: served", served(ctx, sid, fx[key]))
     rep, _ = up(ctx, "not_png", fx["not_png"], "portal.png", "image/png")
     check("'\\x89PNG\\r\\n' + text (not the 8-byte signature): checks.tamper is the NOT_APPLICABLE string, no IMG_ finding",
@@ -667,23 +746,31 @@ def run(stack, canary):
     rep, _ = up(ctx, "png_as_jpg", fx["clean_png"], "photo.jpg", "image/jpeg")
     check("a PNG as photo.jpg / image/jpeg: IMG_TYPE_MISMATCH INFO", finding(rep, "IMG_TYPE_MISMATCH") is not None, str(codes(rep)))
     rep, _ = up(ctx, "png_octet", fx["clean_png"], "upload", "application/octet-stream")
-    check("a PNG as application/octet-stream with no extension: no mismatch", not img_codes(rep), str(codes(rep)))
+    check("a PNG as application/octet-stream with no extension: no mismatch, analysed as a PNG",
+          not img_codes(rep) and summary(rep).get("format") == "PNG", compact(rep)[:300])
 
     print("\n-- H. privacy and entities --")
     before = canary.count("/xxe")
     rep, sid = up(ctx, "private_jpeg", fx["private_jpeg"], "private.jpg", "image/jpeg")
-    rep2, _ = up(ctx, "private_png", fx["private_png"], "private.png", "image/png")
+    rep2, sid_png = up(ctx, "private_png", fx["private_png"], "private.png", "image/png")
     blob = compact(rep) + compact(rep2)
-    ev_all = H.audit(stack, "origination", "StoredDocument", str(sid))
+    ev_all = H.audit(stack, "origination", "StoredDocument", str(sid)) + H.audit(stack, "origination", "StoredDocument", str(sid_png))
     blob += compact(ev_all)
+    check("the audit trail of both documents was read (at least one DOCUMENT_INTEGRITY_CHECKED each)",
+          sum(1 for e in ev_all if e.get("eventType") == "DOCUMENT_INTEGRITY_CHECKED") >= 2,
+          str([e.get("eventType") for e in ev_all]))
+    hits = canary.count("/selfcheck")
+    raw_get(canary.base, "/selfcheck", actor=None)
+    check("the canary counts a fetch (positive control)", canary.count("/selfcheck") == hits + 1, "")
     check("the XMP DOCTYPE entity was never resolved: nothing fetched from the canary", canary.count("/xxe") == before,
           f"{before} -> {canary.count('/xxe')}")
-    for secret in ("Example Person", "SN-PRIVATE-123", "Example Author Name", "98765", "Example Creator"):
+    for secret in ("Example Person", "SN-PRIVATE-123", "LENS-SN-99", "Example Author Name", "98765", "Example Creator"):
         check(f"'{secret}' appears in neither the report nor the audit detail", secret not in blob, "")
     s = summary(rep)
     check("summary.gpsPresent true and personalFieldsPresent names the tags, never their values",
           s.get("gpsPresent") is True and "Artist" in (s.get("personalFieldsPresent") or [])
           and "BodySerialNumber" in (s.get("personalFieldsPresent") or [])
+          and "LensSerialNumber" in (s.get("personalFieldsPresent") or [])
           and "XMP dc:creator" in (s.get("personalFieldsPresent") or []), compact(s))
     check("the PNG names Author as present", "Author" in (summary(rep2).get("personalFieldsPresent") or []), compact(summary(rep2)))
 
@@ -757,6 +844,10 @@ def run(stack, canary):
     check("the same tables with no EXIF device: nothing raised, the summary still states them",
           not img_codes(rep) and rep.get("status") == "NO_FINDINGS"
           and (summary(rep).get("quantTables") or {}) == {"standard": True, "estimatedQuality": 75}, compact(rep)[:400])
+    rep, _ = up(ctx, "q75_mixed_jpeg", fx["q75_mixed_jpeg"], "mixed_tables.jpg", "image/jpeg")
+    qt = summary(rep).get("quantTables") or {}
+    check("a standard table 0 with a camera-like table 1: standard false (every table must match), nothing raised",
+          qt.get("standard") is False and set((qt.get("tables") or {}).keys()) == {"0", "1"} and not img_codes(rep), compact(qt))
     rep, _ = up(ctx, "camera_tables", fx["clean_jpeg"], "camera_tables.jpg", "image/jpeg")
     qt = summary(rep).get("quantTables") or {}
     want = hashlib.sha256(b"".join(struct.pack(">H", 2) for _ in range(64))).hexdigest()[:8]
@@ -776,7 +867,9 @@ def run(stack, canary):
           not img_codes(rep) and summary(rep).get("thumbnail") == {"width": 16, "height": 8}
           and tamper(rep).get("coverage") == "FULL", compact(rep)[:400])
     rep, _ = up(ctx, "thumb_rot_jpeg", fx["thumb_rot_jpeg"], "rotated.jpg", "image/jpeg")
-    check("an 8x16 thumbnail under Orientation 6: nothing (the swap is allowed)", not img_codes(rep), compact(rep)[:400])
+    check("an 8x16 thumbnail under Orientation 6: nothing (the swap is allowed), the thumbnail read, coverage FULL",
+          not img_codes(rep) and summary(rep).get("thumbnail") == {"width": 8, "height": 16}
+          and (tamper(rep) or {}).get("coverage") == "FULL", compact(rep)[:400])
     rep, _ = up(ctx, "thumb_bad_jpeg", fx["thumb_bad_jpeg"], "badthumb.jpg", "image/jpeg")
     check("an unparsable thumbnail: PARTIAL, notInspected THUMBNAIL, no finding",
           tamper(rep).get("coverage") == "PARTIAL" and "THUMBNAIL" in (summary(rep).get("notInspected") or [])
@@ -844,18 +937,40 @@ def selftest():
     second_off = struct.unpack(">I", mpf[mm + 8 + 2 + 36 + 4 + 16 + 8: mm + 8 + 2 + 36 + 4 + 16 + 12])[0]
     t("the MPF second entry points at the second SOI", mpf[mm + second_off: mm + second_off + 2] == SOI and mm + second_off == first_len)
     t("the trailer sentence is 2048 bytes", len(TRAILER) == 2048)
+
+    def thumb_at(b):
+        """Follow APP1 -> TIFF -> IFD0's next-IFD -> IFD1's 0x0201 offset; return the 4 bytes there."""
+        a = b.index(b"Exif\x00\x00") + 6
+        tf = b[a:]
+        ifd0 = struct.unpack(">I", tf[4:8])[0]
+        n0 = struct.unpack(">H", tf[ifd0:ifd0 + 2])[0]
+        ifd1 = struct.unpack(">I", tf[ifd0 + 2 + 12 * n0: ifd0 + 6 + 12 * n0])[0]
+        n1 = struct.unpack(">H", tf[ifd1:ifd1 + 2])[0]
+        for i in range(n1):
+            e = tf[ifd1 + 2 + 12 * i: ifd1 + 14 + 12 * i]
+            if struct.unpack(">H", e[:2])[0] == 0x0201:
+                off = struct.unpack(">I", e[8:12])[0]
+                return tf[off:off + 4]
+        return None
+    for k in ("thumb_crop_jpeg", "thumb_same_jpeg", "thumb_rot_jpeg", "editor_thumb_jpeg"):
+        t(f"{k}: IFD1's JPEGInterchangeFormat points at the thumbnail's SOI", thumb_at(fx[k]) == b"\xff\xd8\xff\xe0")
+    t("thumb_bad_jpeg: IFD1 points at its unparsable thumbnail", thumb_at(fx["thumb_bad_jpeg"]) == b"\xff\xd8no")
+    t("firmware and clean differ (distinct bytes)", fx["firmware_jpeg"] != fx["clean_jpeg"])
     t("IJG q 50 is Annex K itself", ijg(K1, 50) == K1 and ijg(K2, 50) == K2)
     t("IJG q 100 is all ones", ijg(K1, 100) == [1] * 64)
     t("the zig-zag order is a permutation of 0..63", sorted(ZIGZAG) == list(range(64)))
-    for k in ("q75_device_jpeg", "q75_plain_jpeg", "thumb_crop_jpeg", "thumb_same_jpeg", "thumb_rot_jpeg", "thumb_bad_jpeg"):
+    for k in ("q75_device_jpeg", "q75_plain_jpeg", "q75_mixed_jpeg", "thumb_crop_jpeg", "thumb_same_jpeg", "thumb_rot_jpeg",
+              "thumb_bad_jpeg", "editor_thumb_jpeg", "canvas_jpeg", "mpf_extra_jpeg", "container_short_jpeg"):
         t(f"{k}: every segment length fits", jpeg_segments_ok(fx[k]))
     try:
         from PIL import Image  # optional: a reference decoder, never a dependency of the suite
         import io
-        for k in ("clean_jpeg", "clean_png", "q75_device_jpeg", "thumb_crop_jpeg"):
+        for k in ("clean_jpeg", "clean_png", "q75_device_jpeg", "q75_mixed_jpeg", "thumb_crop_jpeg", "budget_png"):
             Image.open(io.BytesIO(fx[k])).load()
         im = Image.open(io.BytesIO(fx["q75_plain_jpeg"]))
         t("Pillow reads the q 75 tables back as table 0 and 1", set(im.quantization) == {0, 1})
+        t("...with the IJG q 75 values in natural order",
+          list(im.quantization[0]) == ijg(K1, 75) and list(im.quantization[1]) == ijg(K2, 75))
         print("NOTE the reference decoder (Pillow) opens the clean fixtures")
     except ImportError:
         print("NOTE Pillow not installed: the reference-decoder check did not run")

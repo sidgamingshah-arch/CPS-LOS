@@ -51,7 +51,8 @@ final class ImageMetadataReader {
     /** The personal tags: reported by NAME when present, never read. GPS is reported separately (gpsPresent). */
     private static final Map<Integer, String> PERSONAL_TAGS = Map.of(
             0x013B, "Artist", 0x8298, "Copyright", 0xA430, "CameraOwnerName", 0xA431, "BodySerialNumber",
-            0xA420, "ImageUniqueID", 0x9286, "UserComment", 0x9C9D, "XPAuthor", 0x9C9C, "XPComment");
+            0xA420, "ImageUniqueID", 0x9286, "UserComment", 0x9C9D, "XPAuthor", 0x9C9C, "XPComment",
+            0xC62F, "CameraSerialNumber", 0xA435, "LensSerialNumber");
 
     private static final int TAG_MAKE = 0x010F;
     private static final int TAG_MODEL = 0x0110;
@@ -131,11 +132,12 @@ final class ImageMetadataReader {
                 continue;
             }
             switch (tag) {
-                case TAG_MAKE -> t.make = ascii(b, base, end, le, (int) e, type, n, t);
-                case TAG_MODEL -> t.model = ascii(b, base, end, le, (int) e, type, n, t);
-                case TAG_SOFTWARE -> t.software = ascii(b, base, end, le, (int) e, type, n, t);
+                // Make / Model / Software are the main image's (IFD0): the thumbnail's IFD1 never overrides them
+                case TAG_MAKE -> { if (kind == 0) t.make = ascii(b, base, end, le, (int) e, type, n, t); }
+                case TAG_MODEL -> { if (kind == 0) t.model = ascii(b, base, end, le, (int) e, type, n, t); }
+                case TAG_SOFTWARE -> { if (kind == 0) t.software = ascii(b, base, end, le, (int) e, type, n, t); }
                 case TAG_DATETIME -> { if (kind == 0) t.dateTime = ascii(b, base, end, le, (int) e, type, n, t); }
-                case TAG_DATETIME_ORIGINAL -> t.dateTimeOriginal = ascii(b, base, end, le, (int) e, type, n, t);
+                case TAG_DATETIME_ORIGINAL -> { if (kind != 1) t.dateTimeOriginal = ascii(b, base, end, le, (int) e, type, n, t); }
                 case TAG_ORIENTATION -> { if (kind == 0 && type == 3) t.orientation = u16(b, (int) e + 8, le); }
                 case TAG_EXIF_IFD -> { if (kind == 0) exifOffset = scalar(b, (int) e, type, le); }
                 case TAG_COMPRESSION -> { if (kind == 1) t.thumbCompression = (int) scalar(b, (int) e, type, le); }

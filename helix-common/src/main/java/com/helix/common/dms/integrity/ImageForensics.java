@@ -233,7 +233,7 @@ public final class ImageForensics {
             } else if (m == 0xE2 && startsWith(b, ds, de, "MPF\0")) {
                 if (mpf == null) {
                     mpf = ImageMetadataReader.readMpf(b, ds + 4, de);
-                    if (mpf == null) f.notInspected.add("MPF");
+                    if (mpf == null && !f.notInspected.contains("MPF")) f.notInspected.add("MPF");
                 }
             } else if (m == 0xED && startsWith(b, ds, de, "Photoshop 3.0\0")) {
                 f.photoshopResources = true;
@@ -660,7 +660,7 @@ public final class ImageForensics {
                 case "tIME" -> {
                     if (c.length() == 7 && time == null) {
                         int y = ((b[cd] & 0xFF) << 8) | (b[cd + 1] & 0xFF);
-                        time = String.format("%04d-%02d-%02dT%02d:%02d:%02dZ", y, b[cd + 2] & 0xFF, b[cd + 3] & 0xFF,
+                        time = String.format(Locale.ROOT, "%04d-%02d-%02dT%02d:%02d:%02dZ", y, b[cd + 2] & 0xFF, b[cd + 3] & 0xFF,
                                 b[cd + 4] & 0xFF, b[cd + 5] & 0xFF, b[cd + 6] & 0xFF);
                     }
                 }
@@ -783,7 +783,7 @@ public final class ImageForensics {
         for (String a : f.historyAgents) if (a != null) said.add(a.toLowerCase(Locale.ROOT));
         String matched = null;
         for (String e : IMAGE_EDITORS) {
-            if (said.stream().anyMatch(s -> s.contains(e))) {
+            if (said.stream().anyMatch(s -> namesWord(s, e))) {
                 matched = e;
                 break;
             }
@@ -798,6 +798,20 @@ public final class ImageForensics {
         f.findings.add(IntegrityFindingDraft.of("TAMPER", "IMG_EDITOR_SOFTWARE", "INFO",
                 "The image was last written by an image editing tool (" + matched + "), not by the device that captured it",
                 ev));
+    }
+
+    /**
+     * {@code entry} occurs in {@code said} as a whole word: neither neighbour is a letter (a version number may follow:
+     * "gimp2.10"). A listed name inside a longer word ("canva" in "Canvas Camera") is not that tool.
+     */
+    static boolean namesWord(String said, String entry) {
+        for (int i = said.indexOf(entry); i >= 0; i = said.indexOf(entry, i + 1)) {
+            int end = i + entry.length();
+            boolean before = i == 0 || !Character.isLetter(said.charAt(i - 1));
+            boolean after = end == said.length() || !Character.isLetter(said.charAt(end));
+            if (before && after) return true;
+        }
+        return false;
     }
 
     /** Trailing bytes that are all 00 (or, for a JPEG, all FF) and at most {@link #PADDING_MAX} long. */
@@ -858,8 +872,11 @@ public final class ImageForensics {
         if (f.creatorTool != null) s.put("creatorTool", f.creatorTool);
         if (f.captureDate != null) s.put("captureDate", f.captureDate);
         if (f.modifyDate != null) s.put("modifyDate", f.modifyDate);
-        s.put("gpsPresent", f.gps);
-        s.put("personalFieldsPresent", capList(new ArrayList<>(f.personal)));
+        if (walked) {
+            // presence is stated only when the walk read the metadata; an incomplete walk states no absence
+            s.put("gpsPresent", f.gps);
+            s.put("personalFieldsPresent", capList(new ArrayList<>(f.personal)));
+        }
         if (!f.notInspected.isEmpty()) s.put("notInspected", capList(f.notInspected));
         if (walked) s.putAll(f.perFormat);
         return s;

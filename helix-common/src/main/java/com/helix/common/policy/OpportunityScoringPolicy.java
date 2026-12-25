@@ -162,7 +162,7 @@ public final class OpportunityScoringPolicy {
             return 0;
         }
         Double w = number(prop.get("weight"));
-        if (w == null || w < 0 || w > 100) {
+        if (w == null || !Double.isFinite(w) || w < 0 || w > 100) {
             errors.add("factors.PROPENSITY.weight must be a number from 0 to 100");
             return 0;
         }
@@ -209,7 +209,7 @@ public final class OpportunityScoringPolicy {
                 }
             }
             Double share = number(one.get("share"));
-            if (share == null || share <= 0 || share > 1) {
+            if (share == null || !Double.isFinite(share) || share <= 0 || share > 1) {
                 errors.add("factors.PROPENSITY.components." + c + ".share must be a number above 0 and at most 1");
                 sharesOk = false;
             } else {
