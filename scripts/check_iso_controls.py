@@ -218,22 +218,25 @@ def _set(i, v):
     return lambda cells: cells.__setitem__(i, v)
 
 
-PLANTS = [
-    ("a missing id", _drop("8.12")),
-    ("an extra id", _extra("8.34", "8.35")),
-    ("a duplicate", _dup("A.6.2.4")),
-    ("a bad status", _edit("8.7", _set(3, "DONE"))),
-    ("a bad owner", _edit("8.7", _set(2, "VENDOR"))),
-    ("EVIDENCED with doc-only evidence", _edit("8.26", _set(3, "EVIDENCED"))),
-    ("a missing path", _edit("8.24", _set(4, "`helix-common/src/main/java/com/helix/common/util/NoSuchCipher.java`"))),
-    ("a line past the end of a file", _edit("8.26", _set(4, "`CLAUDE.md:999999`"))),
-    ("an unknown suite", _edit("8.7", _set(4, "`e2e_no_such_suite`"))),
-    ("an unknown job", _edit("8.8", _set(4, "`ci:no-such-job`"))),
-    ("NOT_EVIDENCED with evidence", _edit("6.3", _set(4, "`e2e_smoke`"))),
-    ("a long label", _edit("5.1", _set(1, "a label of far more than eight of our own words"))),
-    ("an unregistered suite as the only evidence", _edit("8.32", _set(4, "`e2e_flyway_migration`"))),
-    ("a section that does not exist", _edit("8.13", _set(4, "`docs/DEPLOYMENT-HA-DR.md§42`"))),
-    ("a NOT_EVIDENCED note naming no holder", _edit("7.1", _set(5, "Nothing here."))),
+PLANTS = [  # (what, a substring the plant's own rule must report, the plant)
+    ("a missing id", "missing control(s) ['8.12']", _drop("8.12")),
+    ("an extra id", "not in the pinned set ['8.35']", _extra("8.34", "8.35")),
+    ("a duplicate", "duplicate control(s) ['A.6.2.4']", _dup("A.6.2.4")),
+    ("a bad status", "status 'DONE' is not one of", _edit("8.7", _set(3, "DONE"))),
+    ("a bad owner", "owner 'VENDOR' is not one of", _edit("8.7", _set(2, "VENDOR"))),
+    ("EVIDENCED with doc-only evidence", "EVIDENCED needs an executable token", _edit("8.26", _set(3, "EVIDENCED"))),
+    ("a missing path", "does not exist",
+     _edit("8.24", _set(4, "`helix-common/src/main/java/com/helix/common/util/NoSuchCipher.java`"))),
+    ("a line past the end of a file", "is past the end", _edit("8.26", _set(4, "`CLAUDE.md:999999`"))),
+    ("an unknown suite", "no scripts/", _edit("8.7", _set(4, "`e2e_no_such_suite`"))),
+    ("an unknown job", "no such job", _edit("8.8", _set(4, "`ci:no-such-job`"))),
+    ("NOT_EVIDENCED with evidence", "NOT_EVIDENCED cites nothing", _edit("6.3", _set(4, "`e2e_smoke`"))),
+    ("a long label", "(at most eight, our own words)",
+     _edit("5.1", _set(1, "a label of far more than eight of our own words"))),
+    ("an unregistered suite as the only evidence", "EVIDENCED needs an executable token",
+     _edit("8.32", _set(4, "`e2e_flyway_migration`"))),
+    ("a section that does not exist", "has no section", _edit("8.13", _set(4, "`docs/DEPLOYMENT-HA-DR.md§42`"))),
+    ("a NOT_EVIDENCED note naming no holder", "names who holds the evidence", _edit("7.1", _set(5, "Nothing here."))),
 ]
 
 
@@ -247,11 +250,14 @@ def selftest(root=ROOT):
     print(f"  {'PASS' if ok else 'FAIL'}  the shipped map passes ({len(clean)} problems)")
     for n, r in clean[:10]:
         print(f"        {DOC}:{n}: {r}")
-    for what, plant in PLANTS:
+    for what, want, plant in PLANTS:
         got = lint_text(plant(text), facts)
-        ok = bool(got)
+        hit = [r for _, r in got if want in r]
+        ok = bool(hit)
         fails += 0 if ok else 1
-        print(f"  {'PASS' if ok else 'FAIL'}  plant ({what}) is reported" + (f": {got[0][1]}" if got else ""))
+        print(f"  {'PASS' if ok else 'FAIL'}  plant ({what}) is reported" + (f": {hit[0]}" if ok else
+                                                                             f" (expected a reason containing {want!r}; "
+                                                                             f"got {[r for _, r in got]})"))
     print(f"check_iso_controls selftest: {1 + len(PLANTS) - fails} passed, {fails} failed")
     return 0 if fails == 0 else 1
 
