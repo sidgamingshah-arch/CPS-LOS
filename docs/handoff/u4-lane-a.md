@@ -161,7 +161,7 @@ refuses (10d–10g, each named in the suite).
 D1–D17 of the brief stand as written. Added on the way:
 
 - **D18.** A REGISTERED answer's `registeredOn` may be one day after the server's date (a registry in a zone ahead);
-  anything later, or before the creation date, is `UNREADABLE_ANSWER` and retried. (Open question Q7.)
+  anything later, or before the creation date, is `UNREADABLE_ANSWER` and retried. (Q7, decided: keep.)
 - **D19.** The facts fingerprint compares the secured amount by VALUE (`25000000.00` = `25000000`): the stored
   column comes back at its own scale. The payload states the amount as the preparer entered it.
 - **D20.** The chargor's `registrationIdentifier` is counterparty-service's `registrationNo`, else its `cin`.
@@ -209,12 +209,16 @@ Outputs that are not byte-identical: none of the existing reads, figures or suit
 ## 8. Open questions for the owner
 
 Q1–Q6 of the brief stand with their defaults (no rule shipped; calendar days, no fee; the chargor is the deal's
-counterparty; REGISTERED perfects nothing; SYNC only; approvers CAD_HEAD / CREDIT_ADMIN / LEGAL). Added:
+counterparty; REGISTERED perfects nothing; SYNC only; approvers CAD_HEAD / CREDIT_ADMIN / LEGAL). Two more were
+raised in this lane and the owner DECIDED both on the recommendation (2026-12-25):
 
-- **Q7.** Is one day of slack on the registry's stated registration date right (D18), or should the registry's own
-  time zone be a field of the endpoint record?
-- **Q8.** No seeded person holds CAD_HEAD or CREDIT_ADMIN, so in the shipped directory only LEGAL can approve a
-  filing. Should the seed grant CAD_HEAD to an illustrative person? (Default: no seed change.)
+- **Q7, decided: keep one day of slack** on the registry's stated registration date (D18). No time-zone field is
+  added to the endpoint record; revisit only if a registry is found that states dates more than a day ahead.
+- **Q8, decided: no seed change.** No seeded person holds CAD_HEAD or CREDIT_ADMIN, so in the shipped directory only
+  LEGAL can approve a filing. A bank grants CAD_HEAD / CREDIT_ADMIN through ACTOR_ROLE as part of its own set-up.
+
+The `requireGlobal` lines (§9) stay with the integrator, as the brief assigns them; the readers fail closed on a
+jurisdiction-carrying record until they are wired.
 
 ## 9. Proposed text for the integrator
 
