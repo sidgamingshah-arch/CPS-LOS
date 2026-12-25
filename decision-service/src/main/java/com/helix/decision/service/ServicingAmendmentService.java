@@ -77,6 +77,7 @@ public class ServicingAmendmentService {
     private final ServicingInputs inputs;
     private final ServicingClient client;
     private final UpstreamClient upstream;
+    @org.springframework.beans.factory.annotation.Autowired private DoaOrgPlacement orgPlacement;
     private final DoaRouter doaRouter;
     private final DoaExposure exposures;
     private final RoutingFxPin fxPin;
@@ -669,7 +670,7 @@ public class ServicingAmendmentService {
     /** The base routing of a servicing amendment, and what it was formed from. */
     record Route(RulePackDto doaPack, String matrixCurrency, String matrixCurrencySource, DoaExposure.Fx fx,
                  DoaExposure.DealTotal total, Map<String, Object> fxSnapshot, String grade,
-                 DoaRouter.Routing base, Map<String, Object> scopedLevel) {
+                 DoaRouter.Routing base, Map<String, Object> scopedLevel, Map<String, Object> orgPlacement) {
     }
 
     /** Read outside any transaction: the matrix strictly, the deal total at current amounts, the FX pin, the grade. */
@@ -706,9 +707,12 @@ public class ServicingAmendmentService {
             facts = com.helix.common.policy.DealSelector.Facts.of(in.jurisdiction(), in.segment(), types, in.scheme(),
                     in.sector(), total.amount(), mc.currency());
         }
+        // U2a: the deal's placement for a level scoped by org unit, read strictly only when the matrix declares one.
+        com.helix.common.org.OrgPlacement org = facts == null ? null : orgPlacement.placementIfDeclared(ref, doaPack);
+        if (org != null) facts = facts.withOrg(org);
         DoaRouter.Resolution resolution = doaRouter.resolve(total.amount(), grade, false, doaPack, facts);
         return new Route(doaPack, mc.currency(), mc.source(), fx, total, fxSnapshot, grade, resolution.routing(),
-                resolution.scopedLevel());
+                resolution.scopedLevel(), org == null ? null : org.toMap());
     }
 
     /** The same detail keys {@code FacilityAmendmentService.proposeInternal} stamps (no exposure norm evaluated). */
@@ -732,6 +736,7 @@ public class ServicingAmendmentService {
         detail.put("exposureNormsEvaluated", false);
         detail.put("exposureNormsBreached", List.of());
         if (route.scopedLevel() != null) detail.put("scopedDoaLevel", route.scopedLevel());
+        if (route.orgPlacement() != null) detail.put("orgPlacement", route.orgPlacement());
         return detail;
     }
 

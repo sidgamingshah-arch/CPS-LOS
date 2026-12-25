@@ -193,13 +193,18 @@ public class OrgStructureValidator {
         return m;
     }
 
-    private List<Level> activeLevels() {
+    /** U2a: the ordered levels of the ACTIVE {@code ORG_STRUCTURE/DEFAULT} (empty when none is ACTIVE); a public read. */
+    public List<Level> activeLevels() {
         return store().findActive(OrgStructurePolicy.STRUCTURE_TYPE, OrgStructurePolicy.STRUCTURE_KEY)
                 .map(r -> OrgStructurePolicy.levels(r.getPayload())).orElse(List.of());
     }
 
-    /** ACTIVE units by code; the default (no-jurisdiction) line wins when a key has more than one. */
-    private Map<String, Map<String, Object>> activeUnits() {
+    /**
+     * ACTIVE units by code; the default (no-jurisdiction) line wins when a key has more than one. A retired unit (its
+     * payload's {@code active} not true) is included: a reader applies {@link OrgStructurePolicy#unitActive} itself. A
+     * public read since U2a (a fresh, mutable map on every call).
+     */
+    public Map<String, Map<String, Object>> activeUnits() {
         Map<String, Map<String, Object>> out = new LinkedHashMap<>();
         for (MasterRecord r : store().listActive(OrgStructurePolicy.UNIT_TYPE)) {
             Map<String, Object> pl = r.getPayload() == null ? Map.of() : r.getPayload();
