@@ -73,7 +73,8 @@ annotation in a bank's values, checked against the schema) report nothing.
    the body size, a WAF in front, and the client address as the last `X-Forwarded-For` entry. Set
    `network.ingressProxyCidrs` to the controller pods' source range as the gateway pod sees it, not the external load
    balancer's range.
-6. **Run a CNI that enforces NetworkPolicy. This is a MUST.** The three modules' `X-Actor` trust depends on it (§5).
+6. **Run a CNI that enforces NetworkPolicy. This is a MUST.** The three modules' `X-Actor` trust depends on it, and so
+   does the nine Java services': they run security mode `none` and take `X-Actor` as the acting person (§5).
    Check it before the modules are installed: from a pod that is not one of a module's callers, opening that module's
    port must fail.
 7. **Choose the storage class** for the module claims: `ReadWriteOnce`, on storage whose lock semantics the bank has
@@ -187,8 +188,11 @@ cell is a K id).
 - **NetworkPolicy is inert without an enforcing CNI**, and the kubelet's probes rely on the CNI admitting node-local
   traffic. The consequence is serious: on Kubernetes the three modules' `X-Actor` trust rests on NetworkPolicy
   **alone**. FinExtract and Auto-scoring check no peer at all in embedded mode, and AI CAM trusts every address in
-  `{pod_cidrs}` (the twin of the private subnets on AWS, not a boundary). Without enforcement any pod in the cluster can
-  act as any person on a module. An install on a CNI that does not enforce NetworkPolicy is unsupported, and §3's CNI
+  `{pod_cidrs}` (the twin of the private subnets on AWS, not a boundary). The nine Java services are in the same position:
+  no catalogue entry sets `HELIX_SECURITY_MODE`, so they run security mode `none`, whose filter chain permits every
+  request and takes `X-Actor` as the acting person; the gateway's ENFORCED bearer check is not on a pod-to-pod path.
+  Without enforcement any pod in the cluster can act as any person on every service, not only on the modules: decide
+  a credit decision, sign a rule pack, or call a SERVICE-only door as `system.<service>`. An install on a CNI that does not enforce NetworkPolicy is unsupported, and §3's CNI
   step is a MUST.
 - **DNS is assumed on port 53 at the pods `network.dns` selects** (kube-dns / CoreDNS). NetworkPolicy ports match the
   destination pod's port, so OpenShift (`dns-default` listening on 5353) and a node-local DNS cache (a link-local
