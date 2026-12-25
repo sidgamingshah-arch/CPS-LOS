@@ -1,7 +1,7 @@
 {
  "bomFormat": "Helix-AI-BOM",
  "specVersion": "1",
- "generatedAt": "2026-12-24T09:55:53+00:00",
+ "generatedAt": "2026-12-25T14:45:28+00:00",
  "generatedFrom": "the repository's own configuration (scripts/ai_bom.py); no model identifier is recorded",
  "boundary": {
   "client": "helix-common GovernedLlmClient (the one LLM boundary: fence, egress allow-list, answer screen, ledger)",
@@ -329,7 +329,7 @@
    {
     "file": "helix-common/src/main/java/com/helix/common/llm/PromptFence.java",
     "capabilities": [],
-    "sha256": "dd7892b2bb8b9a68ec3bd754a6c061e825650f8d6148e7423cb269f5ef03a411",
+    "sha256": "1117f8258f81947a32b31613bea071a296bbd671a81bd3f1370e9eb10e5887d7",
     "fencesDocuments": false
    },
    {
