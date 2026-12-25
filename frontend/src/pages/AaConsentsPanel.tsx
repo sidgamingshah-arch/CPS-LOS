@@ -126,16 +126,22 @@ export default function AaConsentsPanel({ cpRef, onChanged }: { cpRef: string; o
       {c.consentRecord?.state === "STATED"
         ? <StatusChip status={c.consentRecord.status} />
         : <span className="muted small">{c.consentRecord?.reason ?? "Not stated"}</span>}</span> },
-    { key: "act", header: "", sortable: false, filterable: false, csv: false, render: (c) => (
-      <span className="row">
-        {c.status === "ACTIVE" && <GateButton size="sm" kind="ghost" allowed={mayManage} reason={why} busy={busy}
-          consequence="the consent is paused: no fetch is made under it until resumed" onClick={() => move(c, "pause")}>Pause</GateButton>}
-        {c.status === "PAUSED" && <GateButton size="sm" kind="ghost" allowed={mayManage} reason={why} busy={busy}
-          consequence="the consent is live again" onClick={() => move(c, "resume")}>Resume</GateButton>}
-        {(c.status === "ACTIVE" || c.status === "PAUSED") && <GateButton size="sm" kind="ghost" allowed={mayManage} reason={why} busy={busy}
-          consequence="the consent is revoked for good" onClick={() => move(c, "revoke")}>Revoke</GateButton>}
-      </span>) },
+    { key: "act", header: "", sortable: false, filterable: false, csv: false, render: (c) => moves(c) },
   ];
+  // The moves follow the state the chip shows (the server's effectiveStatus): an expiry derived after midnight UTC
+  // offers nothing, even before the sweep records it on the stored status.
+  function moves(c: any) {
+    const st = c.effectiveStatus ?? c.status;
+    return (
+      <span className="row">
+        {st === "ACTIVE" && <GateButton size="sm" kind="ghost" allowed={mayManage} reason={why} busy={busy}
+          consequence="the consent is paused: no fetch is made under it until resumed" onClick={() => move(c, "pause")}>Pause</GateButton>}
+        {st === "PAUSED" && <GateButton size="sm" kind="ghost" allowed={mayManage} reason={why} busy={busy}
+          consequence="the consent is live again" onClick={() => move(c, "resume")}>Resume</GateButton>}
+        {(st === "ACTIVE" || st === "PAUSED") && <GateButton size="sm" kind="ghost" allowed={mayManage} reason={why} busy={busy}
+          consequence="the consent is revoked for good" onClick={() => move(c, "revoke")}>Revoke</GateButton>}
+      </span>);
+  }
 
   const rows = list.data ?? [];
   return (
