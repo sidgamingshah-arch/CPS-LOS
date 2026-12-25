@@ -277,6 +277,11 @@ true` and a non-empty `stampBeforeSign` at submit, at approval and on every read
 suite of its own.
 
 **Follow-ups found in review:**
+- *A stated artefact timeout (round 3, nd-4; an owner question).* `EsignProviderHttp.EXCHANGE` (10 s) now bounds the
+  artefact GET body included, while `maxArtefactBytes` ships at 10 MB (ceiling 20 MB): a 10 MB signed PDF over a link
+  of about 5 Mbit/s needs about 16 s, so every refresh of that ceremony would end ARTEFACT_UNUSABLE and the artefact
+  never land. The follow-up is a separate, stated artefact timeout (for example a named client
+  `decision.esign-provider-artefact`) sized to `maxArtefactBytes`, never an unbounded read. Unchanged this round.
 - *The broker's body read (round 2, u4b-backend-4).* `CommodityBrokerHttp` reads its answers the way
   `EsignProviderHttp` did (`ofInputStream`, then a bare read), so a broker that stalls after its headers is not
   bounded by the exchange deadline. It is not this lane's file; the fix is the same bounded subscriber.
@@ -451,3 +456,30 @@ of the shipped code, and that run is the row below. The suite on the shipped cod
 
 - `CommodityBrokerHttp` reads like the old `EsignProviderHttp` (§7); not this lane's file.
 - Nothing waits for an approval: no step of this round needed one.
+
+## 11. Round 3 — integration review
+
+Round 2 was verified READY_WITH_FOLLOWUPS at `414bb4a`. Round 3's items, on top of it (product/base not merged again):
+
+| Item | Change | Proof |
+|---|---|---|
+| **nd-1** a retried cancel screened its reason and dropped it, and its summary said "Told the provider again" before the provider was called | `ESIGN_CANCEL_RETRIED` carries `detail(live)` plus `retryReason` (cut to 1000, already screened) and reads "Asked to tell the provider again of the cancel of e-sign request <ref>"; the CANCEL step after it states the outcome. The recorded reason is the default until the owner answers whether the trail keeps it | [13 cancel]: the three retry events carry the reasons sent for cancel_error, cancel_replay and accept, and none says "Told the provider again". Mutation N1 |
+| **nd-3** artefact_over_cap passed through the "not a PDF" test with the over-cap branch deleted | Each artefact mode asserts its own note on the last ARTEFACT step ("longer than" / "not a PDF"); the product's notes are unchanged | Mutation N2 |
+| **nd-4** the 10 s exchange now bounds a 10 MB artefact GET | No code change (owner question); a follow-up in §7 | — |
+| **nd-5** the contract block showed `Idempotency-Key` only on the send | INTEGRATIONS §2i: the header on the cancel POST, and the per-operation de-duplication sentence | Text only |
+| **nd-2** a double-submitted cancel of an ACCEPTED request is recorded as a retry | **Residual, not changed.** The second call waits on the lock, then sees CANCELLED with an envelope and no PROVIDER_TOLD step (the first call's POST runs after its commit), audits `ESIGN_CANCEL_RETRIED` and posts a second `/cancel` under the same key. It is harmless: the provider de-duplicates and both steps are recorded. An in-flight marker would need its own window, a new 409 and a stalling stub mode to prove it | — |
+
+**Mutations** (one at a time; decision-service rebuilt with each in place, then restored):
+
+| # | Mutation | Result | Failing check |
+|---|---|---|---|
+| N1 | the old retry audit line (summary "Told the provider again", `detail(live)` only) | 166 / 1 | [13 cancel] each retry is audited … keeps the reason it was sent with, and none claims the provider was told |
+| N2 | the over-cap branch deleted (the HTTP-status test becomes the first) | 166 / 1 | [6] an artefact over maxArtefactBytes: ARTEFACT_UNUSABLE ('longer than') — the note read "not a PDF" |
+
+The driver restores a mutated file from the last commit, so its first N2 run (made before the nd-1 fix was committed)
+also failed N1's check; N2 was re-run alone after the commit, and that run is the row above.
+
+**Verification:** `mvn -q -o -pl decision-service -am package -DskipTests -Dmaven.compiler.release=21` on the restored
+code (`git status` shows no Java change); `e2e_esign_estamp` live on its own private stack **167 passed, 0 failed**
+(the same count as round 2: two checks were made stricter, none added); `python3 -m py_compile
+scripts/e2e_esign_estamp.py` OK; `check_client_content.py` 0 hits. The full regression is the integrator's at merge.

@@ -908,9 +908,13 @@ GET  <baseUrl>/envelopes/{envelopeRef}
     "signers": [{"seq", "name", "side", "method", "signedAt", "providerSignerRef"}]}
 
 GET  <baseUrl>/envelopes/{envelopeRef}/artefact   -> the signed PDF
-POST <baseUrl>/envelopes/{envelopeRef}/cancel      {"contract", "requestRef", "envelopeRef"}
+POST <baseUrl>/envelopes/{envelopeRef}/cancel      Idempotency-Key: <requestRef>
+                                         {"contract", "requestRef", "envelopeRef"}
 -> {"contract", "requestRef", "envelopeRef", "status": "CANCELLED"}   (closed, every key required)
 ```
+
+The cancel carries the send's key, so a provider must de-duplicate per operation (create and cancel); one that
+de-duplicates on the key alone replays the creation answer, and every cancel then reads ANSWER_INVALID.
 
 Every digest is the base64 of the 32-byte sha256. The signing copy is the generated document's HTML, stored in the DMS
 (subject `EsignSource`) before it is sent and re-checked against its pin on a re-send.
