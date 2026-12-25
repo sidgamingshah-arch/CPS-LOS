@@ -395,8 +395,9 @@ export default function DashboardDesigner() {
   const [sel, setSel] = useState(0);
   // The version of YOUR dashboard being edited, and the key it belongs to: a different key is a new dashboard, so the
   // version is never sent against it (a save there is a create, refused PERSONAL_DASHBOARD_EXISTS if you hold it).
-  const [loaded, setLoaded] = useState<{ key: string; version: number } | null>(null);
-  const baseVersion = loaded && loaded.key === dashKey.trim() ? loaded.version : undefined;
+  const [loaded, setLoaded] = useState<{ key: string; version: number; sha?: string } | null>(null);
+  const base = loaded && loaded.key === dashKey.trim() ? { version: loaded.version, sha: loaded.sha } : undefined;
+  const baseVersion = base?.version;
   const [preview, setPreview] = useState<WidgetRun | null>(null);
   const [linted, setLinted] = useState<{ key: string; def: DashboardDefinition } | null>(null);
   const [submitted, setSubmitted] = useState<{ id?: number; key: string } | null>(null);
@@ -426,7 +427,7 @@ export default function DashboardDesigner() {
     setDashDesc(v.description ?? "");
     setDrafts(v.widgets.map((w) => fromWidget(w, datasets.find((x) => x.key === w.dataset))));
     setSel(0);
-    setLoaded(asPersonal ? { key: v.key, version: v.version } : null);
+    setLoaded(asPersonal ? { key: v.key, version: v.version, sha: v.definitionSha256 } : null);
     setPreview(null);
     setTab("design");
   }
@@ -440,7 +441,7 @@ export default function DashboardDesigner() {
   const runner = (w: DashboardWidget) => () => {
     const v = shown;
     if (!v) return Promise.reject(new Error("No dashboard"));
-    return v.source === "SHARED" ? dashboards.sharedWidget(v.key, w.id, v.version, actor) : dashboards.personalWidget(v.key, w.id, v.version, actor);
+    return v.source === "SHARED" ? dashboards.sharedWidget(v.key, w.id, v.version, actor) : dashboards.personalWidget(v.key, w.id, v.version, v.definitionSha256, actor);
   };
 
   const dashboardsTab = (
@@ -495,10 +496,10 @@ export default function DashboardDesigner() {
       <Card title="Save">
         <div className="row wrap">
           <Button busy={save.busy} disabled={keyMissing || problems.length > 0}
-            onClick={() => void save.run(() => dashboards.savePersonal(dashKey.trim(), definition, baseVersion, actor), {
+            onClick={() => void save.run(() => dashboards.savePersonal(dashKey.trim(), definition, base, actor), {
               success: (r) => `Saved ${r.key} to your dashboards (v${r.version})`,
               onDone: (r) => {
-                setLoaded({ key: r.key, version: r.version });
+                setLoaded({ key: r.key, version: r.version, sha: r.definitionSha256 });
                 list.reload();
                 // The Dashboards tab shows what was saved: the saved dashboard is picked and re-read at its new version.
                 if (pick === `personal:${r.key}`) view.reload(); else setPick(`personal:${r.key}`);
@@ -508,8 +509,8 @@ export default function DashboardDesigner() {
             <Button kind="danger" busy={del.busy} onClick={async () => {
               const ok = await confirm({ title: `Delete ${dashKey}?`, tone: "danger", confirmLabel: "Delete",
                 body: "This deletes your personal dashboard. Shared dashboards are not affected." });
-              if (!ok) return;
-              void del.run(() => dashboards.deletePersonal(dashKey.trim(), baseVersion, actor), {
+              if (!ok || !base) return;
+              void del.run(() => dashboards.deletePersonal(dashKey.trim(), base.version, base.sha, actor), {
                 success: `Deleted ${dashKey}`, onDone: () => { setLoaded(null); setPick(null); list.reload(); },
               });
             }}>Delete</Button>

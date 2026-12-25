@@ -177,6 +177,7 @@ public class DashboardController {
     public Map<String, Object> personalWidget(@PathVariable("key") String key,
                                               @PathVariable("widgetId") String widgetId,
                                               @RequestParam(value = "version", required = false) Integer version,
+                                              @RequestParam(value = "sha", required = false) String sha,
                                               @RequestHeader(value = "X-Actor", required = false) String actor) {
         String reader = viewer.requirePerson(actor, ProtectedAction.REPORT_RUN, "run a dashboard widget");
         PersonalDashboard d = personal.require(reader, key);
@@ -188,6 +189,12 @@ public class DashboardController {
         if (version != null && version != d.getVersion()) {
             throw ApiException.conflict("DASHBOARD_DEFINITION_MOVED: your dashboard '" + key + "' is at version "
                     + d.getVersion() + ", not " + version + "; reload the dashboard");
+        }
+        // A delete and a fresh save restart the version at 1, so the version alone does not name one definition:
+        // the page also sends the definition's sha256, and a replaced dashboard is refused like a moved one.
+        if (sha != null && !sha.equals(d.getDefinitionSha256())) {
+            throw ApiException.conflict("DASHBOARD_DEFINITION_MOVED: your dashboard '" + key + "' was replaced "
+                    + "since it was opened (another definition at version " + d.getVersion() + "); reload the dashboard");
         }
         return viewer.run(reader, key, d.getVersion(), d.getTitle(), widget(d.getDefinition(), widgetId, key));
     }
@@ -212,16 +219,19 @@ public class DashboardController {
             }
             baseVersion = n.intValue();
         }
-        PersonalDashboard d = personal.save(reader, key, definition, baseVersion);
+        Object bs = body.get("baseSha256");
+        if (bs != null && !(bs instanceof String)) throw ApiException.badRequest("baseSha256 must be text");
+        PersonalDashboard d = personal.save(reader, key, definition, baseVersion, (String) bs);
         return personalItem(d);
     }
 
     @DeleteMapping("/personal/{key}")
     public Map<String, Object> deletePersonal(@PathVariable("key") String key,
                                               @RequestParam(value = "version", required = false) Integer version,
+                                              @RequestParam(value = "sha", required = false) String sha,
                                               @RequestHeader(value = "X-Actor", required = false) String actor) {
         String reader = viewer.requirePerson(actor, ProtectedAction.REPORT_RUN, "delete a personal dashboard");
-        personal.delete(reader, key, version);
+        personal.delete(reader, key, version, sha);
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("key", key);
         out.put("deleted", true);

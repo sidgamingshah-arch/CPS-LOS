@@ -78,8 +78,13 @@ public class PersonalDashboardService {
         return DashboardReferences.check(d.getDashboardKey(), d.getDefinition(), datasets);
     }
 
+    /**
+     * Save. With a baseVersion, an optional baseSha256 also names the definition the change was made against: a
+     * delete and a fresh save restart the version at 1, so a stated sha256 that differs is refused as MOVED.
+     */
     @Transactional
-    public PersonalDashboard save(String reader, String key, Map<String, Object> definition, Integer baseVersion) {
+    public PersonalDashboard save(String reader, String key, Map<String, Object> definition, Integer baseVersion,
+                                  String baseSha256) {
         String ok = ownerKey(reader);
         keyedLock.lock(LOCK, ok);                                    // FIRST statement: the cap is a check-then-act
         List<String> problems = DashboardReferences.check(key, definition, datasets);
@@ -117,6 +122,10 @@ public class PersonalDashboardService {
                 throw ApiException.conflict("PERSONAL_DASHBOARD_MOVED: '" + key + "' is at version "
                         + row.getVersion() + ", not " + baseVersion + "; reload it and save again");
             }
+            if (baseSha256 != null && !baseSha256.equals(row.getDefinitionSha256())) {
+                throw ApiException.conflict("PERSONAL_DASHBOARD_MOVED: '" + key + "' was replaced since you opened "
+                        + "it (another definition at version " + row.getVersion() + "); reload it and save again");
+            }
             row.setVersion(row.getVersion() + 1);
         }
         row.setTitle(String.valueOf(definition.get("title")));
@@ -133,8 +142,9 @@ public class PersonalDashboardService {
         return row;
     }
 
+    /** Delete at a version; an optional sha256 also names the definition (see save). */
     @Transactional
-    public void delete(String reader, String key, Integer version) {
+    public void delete(String reader, String key, Integer version, String sha) {
         keyedLock.lock(LOCK, ownerKey(reader));                      // FIRST statement, as for a save
         PersonalDashboard row = require(reader, key);
         if (version == null) {
@@ -143,6 +153,10 @@ public class PersonalDashboardService {
         if (row.getVersion() != version) {
             throw ApiException.conflict("PERSONAL_DASHBOARD_MOVED: '" + key + "' is at version " + row.getVersion()
                     + ", not " + version + "; reload it before deleting");
+        }
+        if (sha != null && !sha.equals(row.getDefinitionSha256())) {
+            throw ApiException.conflict("PERSONAL_DASHBOARD_MOVED: '" + key + "' was replaced since you opened it "
+                    + "(another definition at version " + row.getVersion() + "); reload it before deleting");
         }
         repo.delete(row);
         Map<String, Object> detail = new LinkedHashMap<>();
