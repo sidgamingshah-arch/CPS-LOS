@@ -181,9 +181,9 @@ Round 2 residuals and follow-ups:
   (§10); it is caught only where the break short-circuits the B4 refusal.
 - **MER, COMPLIANCE_RULE_EVENTS, AUTO_DECISIONS NOT EXERCISED** (§5): to follow, a fixture producing an MER item, a
   compliance rule event and an automated decision on a Z1 and a Z2 deal.
-- **The stack-free unit-book case** (`frontend/e2e/stackfree_unit_book.mjs`) is not wired into `package.json` or CI
-  (both are outside this lane's files); run it with `cd frontend && node e2e/stackfree_unit_book.mjs`. To follow: the
-  integrator adds it beside the other `stackfree_*` cases.
+- **The stack-free unit-book case** (`frontend/e2e/stackfree_unit_book.mjs`) was not wired into `package.json` in
+  round 2; done in round 3 (§11): `npm run e2e:stackfree:unit-book`. Like the other `stackfree_*` cases it is a
+  `package.json` script only; nothing under `.github` runs it.
 - **M10's second variant** (`ReportScopeResolver`'s unit application set in a static field) was not run; the first
   (the `UnitScope` memo made static) was (§10).
 
@@ -300,10 +300,12 @@ round-1 suite; the `unit.ho` presence checks would add to them, but that is not 
 
 Nothing in round 2 needs an approval nobody was there to give. No migration, lock, sweep or in-JVM state was added.
 
-### 10.4 The verifier's two optional items (both taken)
+### 10.4 The verifier's two optional items
 
 After the regression report was committed, the integrator's verifier found everything else in round 2 fixed and
-offered two small items. Both are done; neither touches Java, so the regression's build is unchanged.
+offered two small items. Neither touches Java, so the regression's build is unchanged. N1's screen fix and its check
+were done in round 2; N1's `package.json` half (the script that runs the check) was left to the integrator in round 2
+(§7) and is done in round 3 (§11, item 1). N2 was done in round 2.
 
 - **N1: the unit book stays hidden while a re-read is in flight.** `useAsync` keeps the last answer while the next
   read is pending, so after an actor switch the previous reader's book showed until the new answer arrived. The card
@@ -316,3 +318,30 @@ offered two small items. Both are done; neither touches Java, so the regression'
   counts, which other suites on the shared stack can move. This loosens a check that could fail for a reason outside
   the lane, so there is no mutation that should make it fail; the results compared are unchanged. Suite alone after
   it: 248 passed, 0 failed.
+
+## 11. Round 3 — three small items
+
+The integrator verified round 2 READY_WITH_FOLLOWUPS at `3a2b347c` and accepted the report `20261225T172800`
+(263 suites, 21,686 passed, 0 failed). Three small items, none touching Java or a `run_regression` suite, so the full
+regression was not re-run.
+
+1. **The unit book's stack-free case is a script.** `frontend/package.json`: `"e2e:stackfree:unit-book": "node
+   e2e/stackfree_unit_book.mjs"`, beside the other `e2e:stackfree:*` scripts. `npm run e2e:stackfree:unit-book`:
+   8 passed, 0 failed.
+2. **"My unit's deals" no longer lists a previous reader's unit while the next read is in flight.** The same leak as
+   N1, on the Deals screen's opt-in unit view (present since round 1): `useAsync` keeps `unit.data` across an actor
+   change and `DataTable` shows its skeleton only when the rows are empty, so the previous reader's deals and the
+   "Showing the N deals booked in your unit" notice (with the previous scope statement) stayed on screen.
+   `frontend/src/pages/Deals.tsx`: the unit view lists no rows while `unit.loading` (the table shows its skeleton), and
+   the notice shows only when `unit.data && !unit.loading`. New stack-free case `frontend/e2e/stackfree_unit_deals.mjs`
+   (harness `e2e/stackfree/harness-unitdeals.*`, the real Deals screen with filter `unit:mine`, actor changed in
+   place), script `e2e:stackfree:unit-deals`: the first actor's deal and notice show; the second actor's answer is
+   held back; meanwhile neither the first actor's deal nor the notice is on the page; released, the second actor's
+   empty unit shows. 6 passed, 0 failed.
+   **Mutation:** the old conditions back (`unit.data?.applications ?? []` and `unit.data ? (`): 4 passed, 2 failed —
+   "while it is in flight, the first actor's deal is not on the page" and "…nor the notice"; restored, 6 passed.
+3. **§10.4** now says N1's `package.json` half was left in round 2 and done here.
+
+**Checks:** `tsc` 0; `vite build` 0; `ui-contract-lint --strict` 0 violations on `Deals.tsx`, `OpportunityUnitBook.tsx`
+and `harness-unitdeals.tsx`; the lint selftest 194 passed, 0 failed; both stack-free cases green through their `npm
+run` scripts (8/0 and 6/0).
