@@ -285,9 +285,12 @@ public class ProjectionValidationService {
             return new LineView(l.line(), period, projected, actual, variance, null, tol, null, LINE_NOT_STATED,
                     "the projected " + l.projectionKey() + " is 0, so no variance percentage can be stated");
         }
-        BigDecimal pct = varianceRaw.divide(projected.abs(), MathContext.DECIMAL128)
-                .setScale(policy.scale(), RoundingMode.HALF_UP);
-        boolean within = pct.abs().compareTo(tol) <= 0;
+        // The tolerance is compared with the EXACT percentage (owner decision): the shown figure is rounded to the
+        // policy's scale, the flag is not, so 4.99% against a 4.9% tolerance is outside even when shown as 0.05 at
+        // scale 2.
+        BigDecimal exact = varianceRaw.divide(projected.abs(), MathContext.DECIMAL128);
+        BigDecimal pct = exact.setScale(policy.scale(), RoundingMode.HALF_UP);
+        boolean within = exact.abs().compareTo(tol) <= 0;
         return new LineView(l.line(), period, projected, actual, variance, pct, tol, within,
                 within ? WITHIN_TOLERANCE : OUTSIDE_TOLERANCE,
                 "period " + p.label() + " against projection year " + y.year() + " (" + l.lineClass() + " tolerance)");

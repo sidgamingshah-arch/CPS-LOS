@@ -20,7 +20,7 @@ anything.
 | The policy validator | helix-common `com.helix.common.policy.ProjectionValidationPolicy` | Static `validate`, `inForce`, `parse`, `seed`. Closed top and line keys; every `lineClass` has a tolerance; no duplicate `line`; no line class or tolerance class with surrounding spaces; `basis` fixed; `minimumPeriods` 1–50, `scale` 0–8, tolerances ≥ 0; record key `DEFAULT`. |
 | The gate | config `MasterController.gate()` | One line plus a one-line comment, directly after `ServicingPolicy.validate`. |
 | The seed | config `seed/ProjectionValidationSeeder` `@Order(34)` | `DEFAULT`: REVENUE→REVENUE and EBITDA→EBITDA (class PROFIT_AND_LOSS, 0.10); DEBT→TOTAL_DEBT (BALANCE_SHEET, 0.15); `minimumPeriods` 1; `scale` 4; `illustrative: true`; **`active: false`** (not in force). |
-| The suite | `scripts/e2e_projection_validation.py`, registered in `run_regression.py` after `e2e_assessment_engines` | 54 assertions. |
+| The suite | `scripts/e2e_projection_validation.py`, registered in `run_regression.py` after `e2e_assessment_engines` | 55 assertions. |
 | The card | `frontend/src/pages/ProjectionValidationCard.tsx`, mounted in `Projections.tsx` | A read-only card on the Base tab, outside that tab's own early returns: StatusChip, DETERMINISTIC · READ-ONLY badge, the reason, policy / basis / currency, and a DataTable of lines with figures through `ValueView` ("Not stated" for null). GET only. |
 | The api client | `frontend/src/api.ts` after `// ---- end [unit 3b-risk] ----` | `riskProjectionValidation(ref)` and its types. |
 | The catalogue | `frontend/src/pages/Masters.tsx` after `PROJECTION_SCENARIO_SET` | "Projection validation policy (renewals)", family Rating & Scoring models. |
@@ -58,7 +58,8 @@ Otherwise the deal is NOT_STATED ("the prior projection's base year cannot be da
 | `7220e42` | card: the policy as text; browser suite projection_validation_ui.mjs |
 | `7641b7b` | review fixes: same-counterparty renewals only, line classes without spaces, the card outside the base tab's gates, suite audit per subject |
 | `414a000` | suite: the validator refuses spaced line classes; renewal fixtures on the prior's counterparty |
-| (this commit) | the handoff |
+| `01a4b9a` | the handoff |
+| (this commit) | the owner's answers: exact tolerance comparison; the two intermittent suites fixed; the handoff updated |
 
 No product/base fix commit was merged. The integrator reported none needed (see §4).
 
@@ -120,6 +121,19 @@ The first four were run on the 50-assertion version of the suite; the counterpar
 
 **What did not run:** nothing required. `perf_load_suite --selftest` was not needed (above).
 
+## 4.1 After the owner's answers (2026-12-25)
+
+Three changes, on a fresh stack (the earlier one had stopped while the session was idle). The suites were re-run
+alone, not the full regression; none of the three changes touches another service.
+
+- **Exact comparison.** risk `ProjectionValidationService` now flags on the exact percentage, and the suite's own recomputation does the same.
+  - New check: REVENUE 2026 is exactly +5%. Under a 4.99% tolerance at scale 0 it is shown as 0 but flagged OUTSIDE_TOLERANCE.
+  - Mutation proof: comparing the rounded figure again → 54/1 (that check). Restored → 55/0.
+- **`e2e_rating_history`.** Its two "time-ordered" checks compared timestamps as text, so `…05Z` sorted after `…05.018Z`. They now compare instants with the suite's own `to_dt`. The failing run's timestamps sort wrong as text and right as instants. 80/0.
+- **`e2e_governance_posture` check (a).** "No enforcement probe was run" now means no request on the probe's own path (`/api/security/whoami`). The gateway's revocation-list refresh polls the same stub on its own timer and no longer counts. 135/0.
+
+On the fixed build: `e2e_projection_validation` 55/0, `projection_validation_ui.mjs` 11/0.
+
 ## 5. Independent review
 
 A Workflow ran three reviewers that had not written the code: backend, frontend and test honesty. Each was followed by
@@ -147,7 +161,7 @@ might decide otherwise.
 
 1. **Record key `DEFAULT` only.** The read resolves `PROJECTION_VALIDATION_POLICY/DEFAULT` for the deal's jurisdiction (a jurisdiction override, else global), and the validator refuses any other key. A blank jurisdiction is NOT_EVALUATED, because the unscoped read can fall back across jurisdictions.
 2. **`variancePct` is a fraction,** as is `tolerancePct`: `0.05` means 5%, the same unit as the policy's tolerances. It is computed at full precision (DECIMAL128) and then rounded HALF_UP to `scale`.
-3. **The ROUNDED `|variancePct|` is compared with the tolerance,** so the flag always agrees with the figure shown. For example, 0.10004 shown as 0.1000 at scale 4 is within a 0.10 tolerance.
+3. **The EXACT `|variancePct|` is compared with the tolerance** (owner decision, 2026-12-25; first built as the rounded figure). The figure shown is rounded to `scale`, the flag is not. For example, an exact +5% shown as 0 at scale 0 is OUTSIDE a 4.99% tolerance; 0.10004 shown as 0.1000 at scale 4 is outside a 0.10 tolerance.
 4. **`projected` and `actual` are quoted unrounded,** exactly as their sources hold them; only `variance` and `variancePct` are rounded.
 5. **The dating rule (§1).** NOT_STATED unless the prior base period is provably the projection's base: confirmed, confirmed no later than the projection, 12 months, a dated `periodEnd`, a currency.
 6. **Currency.** A period with no stated currency, or one that differs from the prior base period's, is NOT_COMPARABLE with every figure null. Nothing is converted.
@@ -172,14 +186,14 @@ Follow-ups:
 ## 8. Open questions for the owner
 
 Each would change an answer:
-1. **Same-counterparty rule.** Should a renewal also count when the prior deal is another member of the same GROUP (for example, a parent's deal renewed by a subsidiary)? As built, only the same counterparty counts; anything else is NOT_EVALUATED.
-2. **Rounded vs exact comparison.** Should the tolerance compare the rounded percentage (as built, so the flag matches what is shown) or the exact one? They differ only within half a unit of the last shown decimal.
-3. **Undatable base year.** Is NOT_STATED right when the prior deal's spread was re-confirmed after its projection (its base may have moved), or should the read date from the version of record at projection time? The latter needs an origination read that does not exist today.
-4. **Group / consolidated projections.** Should a non-SOLO projection basis be compared with a consolidated spread? As built it is NOT_STATED.
-5. **`e2e_rating_history`'s ordering check** compares ISO timestamps as strings and fails intermittently when a millisecond is .000. It is outside this lane; should it be fixed in base?
-6. **`e2e_governance_posture` check (a)** failed once in run 2, when its stub saw the private gateway's
-   revocation-list refresh, and passed on three solo reruns. It is outside this lane; should base make the probe
-   ignore that path?
+Answered by the owner on 2026-12-25:
+- **Same-counterparty rule: no.** A prior deal of another member of the same group does not count. Only the same counterparty is compared; anything else stays NOT_EVALUATED (§6.7, unchanged).
+- **Rounded vs exact comparison: exact.** The flag compares the exact percentage (§6.3, changed; suite check and mutation proof in §4.1).
+- **The two intermittent suites: fix them.** Both are fixed on this branch (§4.1). The integrator carries them into base with this lane.
+
+Still open:
+1. **Undatable base year.** Is NOT_STATED right when the prior deal's spread was re-confirmed after its projection (its base may have moved), or should the read date from the version of record at projection time? The latter needs an origination read that does not exist today.
+2. **Group / consolidated projections.** Should a non-SOLO projection basis be compared with a consolidated spread? As built it is NOT_STATED.
 
 ## 9. Proposed CLAUDE.md text
 
@@ -195,7 +209,7 @@ After the bullet "**The rating OF RECORD is a governed lane, resolved at read ti
   - **The comparison.** Its latest CONFIRMED projection version (SOLO) is compared with this deal's confirmed spread of record (SIMULATED_SPREAD / SPREAD_NOT_CONFIRMED are NOT_STATED).
   - **Dating.** `ProjectionYear.year` is an index from the prior deal's ordinal-0 period, so it is dated only when that period is confirmed no later than the projection, 12 months and dated.
   - **Pairing.** A year pairs with exactly one 12-month period ending in it; none or two is a NOT_STATED line.
-  - **Figures.** `variance = actual − projected` and `variancePct = variance / |projected|` (HALF_UP to `scale`). A projected 0 is NOT_STATED; another currency is NOT_COMPARABLE with null figures, never converted.
+  - **Figures.** `variance = actual − projected` and `variancePct = variance / |projected|` (HALF_UP to `scale`); the tolerance flag compares the EXACT percentage, never the rounded figure. A projected 0 is NOT_STATED; another currency is NOT_COMPARABLE with null figures, never converted.
   - **Overall.** EVALUATED once `minimumPeriods` periods have an evaluated line.
   - **Consumers.** Nothing reads it into a rating, price, capital figure, assessment, routing or status (`e2e_projection_validation`, `frontend/e2e/projection_validation_ui.mjs`).
 
