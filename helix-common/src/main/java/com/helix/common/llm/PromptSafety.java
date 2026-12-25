@@ -31,8 +31,8 @@ import java.util.regex.Pattern;
  * <h2>The views it reads (U4 lane f)</h2>
  * <p>Every rule runs over every VIEW of the visible text ({@link PromptSafetyViews}): PLAIN; FOLDED (NFKC plus
  * a closed table of Cyrillic / Greek / IPA look-alike letters, word by word); DECODED (HTML character
- * references, percent runs and readable base64 runs, decoded to depth 2 with no count cap); and
- * DECODED_FOLDED. A closed lexicon of imperative directives in French, Hindi and Arabic
+ * references, percent runs and readable base64 runs, decoded to depth 2 with no count cap; one view per
+ * decoded segment, never joined); and DECODED_FOLDED. A closed lexicon of imperative directives in French, Hindi and Arabic
  * ({@link InjectionLexicon}) runs over the same views and maps onto the same signals. Each signal is reported
  * once, in the fixed order, so an obfuscated directive reports exactly its plain English twin's directive and
  * fence signals. A look-alike or encoded fence tag reads FENCE_BREAKOUT (flagged, never rewritten: no prompt
@@ -161,7 +161,7 @@ public final class PromptSafety {
         for (Rule r : RULES) {
             for (PromptSafetyViews.View v : views) {
                 if (r.pattern().matcher(v.text()).find()) {
-                    why.computeIfAbsent(r.signal(), k -> new ArrayList<>()).add(v.name());
+                    addOnce(why, r.signal(), v.name()); // one DECODED view per segment: each name once
                 }
             }
         }
@@ -189,7 +189,7 @@ public final class PromptSafety {
         for (PromptSafetyViews.View v : views) {
             if (!PromptSafetyViews.PLAIN.equals(v.name())
                     && (PromptFence.hasFenceTag(v.text()) || PromptFence.hasNeutralisedTag(v.text()))) {
-                why.computeIfAbsent(FENCE_BREAKOUT, k -> new ArrayList<>()).add(v.name());
+                addOnce(why, FENCE_BREAKOUT, v.name());
             }
         }
         // Web addresses are read in the plain view only.
@@ -203,6 +203,13 @@ public final class PromptSafety {
             }
         }
         return out;
+    }
+
+    private static void addOnce(Map<String, List<String>> why, String signal, String name) {
+        List<String> names = why.computeIfAbsent(signal, k -> new ArrayList<>());
+        if (!names.contains(name)) {
+            names.add(name);
+        }
     }
 
     /** True when {@code text} carries an instruction-like signal or a fence tag (injection suspected). */

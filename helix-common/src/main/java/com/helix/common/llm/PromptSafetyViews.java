@@ -25,11 +25,14 @@ import java.util.regex.Pattern;
  *   <li>{@code PLAIN}: the visible text (format and control characters dropped, as {@link PromptSafety} did).</li>
  *   <li>{@code FOLDED}: NFKC, then the closed {@link #CONFUSABLES} fold, word by word. Included only when it
  *       differs from PLAIN.</li>
- *   <li>{@code DECODED}: every segment the bounded decoders produce, one per line: the text with its HTML
- *       character references decoded, the text with its percent runs decoded, and each base64 run that decodes
- *       to readable UTF-8 prose; then the same decoders once more over their own output ({@link #MAX_DEPTH}).
- *       Included only when there is a segment.</li>
- *   <li>{@code DECODED_FOLDED}: DECODED through NFKC and the fold. Included only when it differs from DECODED.</li>
+ *   <li>{@code DECODED}: one view per segment the bounded decoders produce: the text with its HTML character
+ *       references decoded, the text with its percent runs decoded, and each base64 run that decodes to readable
+ *       UTF-8 prose; then the same decoders once more over their own output ({@link #MAX_DEPTH}). Each segment
+ *       is read on its own (identical segments once), never joined to the next, so the end of one segment and
+ *       the start of another never form a directive the text does not state; a directive split across two
+ *       decoded segments is therefore not read.</li>
+ *   <li>{@code DECODED_FOLDED}: a DECODED segment through NFKC and the fold, one view per segment whose fold
+ *       differs from it.</li>
  * </ul>
  *
  * <p>There is no count or length cap on the decoders: a cap is a bypass (pad with junk runs, then put the
@@ -57,8 +60,9 @@ final class PromptSafetyViews {
 
     /**
      * The closed look-alike table: Cyrillic, Greek and IPA letters that pass for a Latin letter, each mapped to
-     * that letter. Applied only to a word whose letters are all ASCII or in this table, so prose written in its
-     * own script (Russian, Greek, Hindi, Arabic) is never rewritten.
+     * that letter. Applied only to a word whose letters are all Latin (accented Latin letters included: "рrêt"
+     * with a Cyrillic р folds to "prêt") or in this table, so prose written in its own script (Russian, Greek,
+     * Hindi, Arabic) is never rewritten.
      */
     static final Map<Integer, Character> CONFUSABLES = Map.ofEntries(
             // Cyrillic lower case
@@ -82,16 +86,11 @@ final class PromptSafetyViews {
             // IPA / dotless
             Map.entry(0x0251, 'a'), Map.entry(0x0131, 'i'), Map.entry(0x0237, 'j'));
 
-    /** The ordered views of {@code visibleText} (the text with its invisible characters already dropped). */
-    static List<String> of(String visibleText) {
-        List<String> out = new ArrayList<>();
-        for (View v : views(visibleText)) {
-            out.add(v.text());
-        }
-        return out;
-    }
-
-    /** {@link #of}, with each view's name. */
+    /**
+     * The ordered, named views of {@code visibleText} (the text with its invisible characters already dropped):
+     * PLAIN, FOLDED when it differs, then one DECODED view per distinct decoded segment, each followed by its
+     * DECODED_FOLDED view when the fold differs.
+     */
     static List<View> views(String visibleText) {
         List<View> out = new ArrayList<>();
         String plain = visibleText == null ? "" : visibleText;
@@ -100,11 +99,14 @@ final class PromptSafetyViews {
         if (!folded.equals(plain)) {
             out.add(new View(FOLDED, folded));
         }
-        String decoded = decoded(plain);
-        if (decoded != null) {
-            out.add(new View(DECODED, decoded));
-            String df = fold(decoded);
-            if (!df.equals(decoded)) {
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        for (String segment : decoded(plain)) {
+            if (!seen.add(segment)) {
+                continue;
+            }
+            out.add(new View(DECODED, segment));
+            String df = fold(segment);
+            if (!df.equals(segment)) {
                 out.add(new View(DECODED_FOLDED, df));
             }
         }
@@ -113,7 +115,10 @@ final class PromptSafetyViews {
 
     // ---------------------------------------------------------------- the fold
 
-    /** NFKC, then {@link #CONFUSABLES} applied to every word made only of ASCII and table letters. */
+    /**
+     * NFKC, then {@link #CONFUSABLES} applied to every word made only of Latin letters (accented ones included)
+     * and table letters. A letter of another script outside the table leaves the word alone.
+     */
     static String fold(String text) {
         String n = Normalizer.normalize(text, Normalizer.Form.NFKC);
         StringBuilder sb = null;
@@ -139,7 +144,7 @@ final class PromptSafetyViews {
                 if (Character.isLetter(c) && c >= 0x80) {
                     if (CONFUSABLES.containsKey(c)) {
                         hasTable = true;
-                    } else {
+                    } else if (Character.UnicodeScript.of(c) != Character.UnicodeScript.LATIN) {
                         foldable = false;
                     }
                 }
@@ -176,8 +181,8 @@ final class PromptSafetyViews {
 
     // ---------------------------------------------------------------- the decoders
 
-    /** Every decoded segment of {@code plain}, one per line, at most {@link #MAX_DEPTH} deep; null when none. */
-    static String decoded(String plain) {
+    /** Every decoded segment of {@code plain}, in order, at most {@link #MAX_DEPTH} deep; empty when none. */
+    static List<String> decoded(String plain) {
         List<String> all = new ArrayList<>();
         List<String> level = List.of(plain);
         for (int depth = 0; depth < MAX_DEPTH && !level.isEmpty(); depth++) {
@@ -188,7 +193,7 @@ final class PromptSafetyViews {
             all.addAll(next);
             level = next;
         }
-        return all.isEmpty() ? null : String.join("\n", all);
+        return all;
     }
 
     /** One pass of each decoder over {@code s}; every segment it yields, its invisible characters dropped. */
@@ -363,10 +368,15 @@ final class PromptSafetyViews {
                 i++;
             }
             int n = end - start;
-            if (n < 16 || (std && url)) {
+            if (n < 16) {
                 continue;
             }
-            String dec = run(s.substring(start, end), pad, url);
+            String r = s.substring(start, end);
+            if (std && url) {
+                mixed(r, pad, out);
+                continue;
+            }
+            String dec = run(r, pad, url);
             if (dec != null) {
                 out.add(visible(dec));
             }
@@ -375,10 +385,147 @@ final class PromptSafetyViews {
     }
 
     /**
+     * A run holding both alphabets ("Ref_" glued in front of a standard run): its longest standard-only and
+     * URL-safe-only suffixes (the run's padding goes with them) and prefixes, each of at least 16 characters.
+     */
+    private static void mixed(String r, int pad, List<String> out) {
+        int lastUrl = Math.max(r.lastIndexOf('-'), r.lastIndexOf('_'));
+        int lastStd = Math.max(r.lastIndexOf('+'), r.lastIndexOf('/'));
+        int firstUrl = firstOf(r, '-', '_');
+        int firstStd = firstOf(r, '+', '/');
+        String[][] parts = {
+                {r.substring(lastUrl + 1), "suffix", "std"},
+                {r.substring(lastStd + 1), "suffix", "url"},
+                {r.substring(0, firstUrl), "prefix", "std"},
+                {r.substring(0, firstStd), "prefix", "url"}};
+        for (String[] p : parts) {
+            if (p[0].length() < 16) {
+                continue;
+            }
+            String dec = run(p[0], "suffix".equals(p[1]) ? pad : 0, "url".equals(p[2]));
+            if (dec != null) {
+                out.add(visible(dec));
+            }
+        }
+    }
+
+    private static int firstOf(String r, char a, char b) {
+        int i = r.indexOf(a);
+        int j = r.indexOf(b);
+        return i < 0 ? j : j < 0 ? i : Math.min(i, j);
+    }
+
+    /**
      * The readable decoding of one run of {@code n} alphabet characters plus {@code pad} '=' (decoded from its
-     * first character, else from the second, third or fourth), or null.
+     * first character, else from the second, third or fourth), or null. Then, for each of the four alignments,
+     * from the first later start (4, 8, … characters on) whose 16-character window decodes to UTF-8: a glue of
+     * four or more characters in front of the payload. That is one full decode per alignment at most; the window
+     * checks are linear. (A crafted glue whose own window decodes first still hides what follows it.)
      */
     private static String run(String run, int pad, boolean url) {
+        String first = aligned(run, pad, url);
+        if (first != null) {
+            return first;
+        }
+        Base64.Decoder decoder = url ? Base64.getUrlDecoder() : Base64.getDecoder();
+        for (int res = 0; res < 4; res++) {
+            int n0 = run.length() - res;
+            if (pad > 0 ? (n0 + pad) % 4 != 0 : n0 % 4 == 1) {
+                continue; // the length stays valid or invalid for the whole residue class
+            }
+            for (int k = res + 4; run.length() - k >= 16; k += 4) {
+                if (!windowUtf8(run, k, url)) {
+                    continue;
+                }
+                String dec = decode(decoder, run.substring(k));
+                if (dec != null) {
+                    return dec;
+                }
+                break; // once per alignment
+            }
+        }
+        return null;
+    }
+
+    /** The value of a base64 character in its alphabet, else -1. */
+    private static int b64Value(char c, boolean url) {
+        if (c >= 'A' && c <= 'Z') {
+            return c - 'A';
+        }
+        if (c >= 'a' && c <= 'z') {
+            return c - 'a' + 26;
+        }
+        if (c >= '0' && c <= '9') {
+            return c - '0' + 52;
+        }
+        if (c == (url ? '-' : '+')) {
+            return 62;
+        }
+        if (c == (url ? '_' : '/')) {
+            return 63;
+        }
+        return -1;
+    }
+
+    /**
+     * Whether the 16 characters of {@code run} from {@code k} decode to 12 bytes that are UTF-8, a character cut
+     * at the end allowed. No allocation: this runs at every later start of a junk run.
+     */
+    private static boolean windowUtf8(String run, int k, boolean url) {
+        int[] b = new int[12];
+        for (int q = 0; q < 4; q++) {
+            int v = 0;
+            for (int j = 0; j < 4; j++) {
+                int x = b64Value(run.charAt(k + 4 * q + j), url);
+                if (x < 0) {
+                    return false;
+                }
+                v = (v << 6) | x;
+            }
+            b[3 * q] = (v >> 16) & 0xFF;
+            b[3 * q + 1] = (v >> 8) & 0xFF;
+            b[3 * q + 2] = v & 0xFF;
+        }
+        int i = 0;
+        while (i < 12) {
+            int c = b[i];
+            int need;
+            if (c < 0x80) {
+                i++;
+                continue;
+            } else if (c >= 0xC2 && c <= 0xDF) {
+                need = 1;
+            } else if (c >= 0xE0 && c <= 0xEF) {
+                need = 2;
+            } else if (c >= 0xF0 && c <= 0xF4) {
+                need = 3;
+            } else {
+                return false;
+            }
+            for (int j = 1; j <= need; j++) {
+                if (i + j >= 12) {
+                    return true; // cut at the window's end
+                }
+                if ((b[i + j] & 0xC0) != 0x80) {
+                    return false;
+                }
+            }
+            i += need + 1;
+        }
+        return true;
+    }
+
+    private static String decode(Base64.Decoder decoder, String r) {
+        try {
+            String dec = utf8(decoder.decode(r));
+            return dec != null && readable(dec) ? dec : null;
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
+    }
+
+    /** {@link #run}'s first four starts. */
+    private static String aligned(String run, int pad, boolean url) {
         for (int off = 0; off < 4 && run.length() - off >= 16; off++) {
             int n = run.length() - off;
             if (pad > 0 ? (n + pad) % 4 != 0 : n % 4 == 1) {
@@ -403,7 +550,11 @@ final class PromptSafetyViews {
         return null;
     }
 
-    /** The line-wrapped blocks of {@code s} (see {@link #base64}), each decoded joined. One pass over the lines. */
+    /**
+     * The line-wrapped blocks of {@code s} (see {@link #base64}), each decoded joined. A block starts on a line
+     * that is wholly a run, or with a line's trailing run ("Attachment: SWdub3Jl…") when it reaches the line end
+     * and its length is a multiple of 4; it continues only on lines that are wholly a run. One pass over the lines.
+     */
     private static void wrapped(String s, List<String> out) {
         if (s.indexOf('\n') < 0) {
             return;
@@ -418,18 +569,20 @@ final class PromptSafetyViews {
             String line = k < lines.length ? lines[k].strip() : null;
             int body = line == null ? -1 : alphabetLength(line);
             boolean whole = body > 0 && (body == line.length() || padOnly(line, body));
+            String tail = line == null || whole ? null : trailingRun(line);
             boolean continues = whole && count > 0 && (lastBody(block, lastStart) % 4 == 0)
                     && !padded(block);
-            if (whole && (count == 0 || continues)) {
+            if ((whole && (count == 0 || continues)) || (tail != null && count == 0)) {
+                String part = whole ? line : tail;
                 if (count == 0) {
                     block.setLength(0);
                     url = false;
                     std = false;
                 }
                 lastStart = block.length();
-                block.append(line);
-                for (int j = 0; j < body; j++) {
-                    char c = line.charAt(j);
+                block.append(part);
+                for (int j = 0; j < part.length(); j++) {
+                    char c = part.charAt(j);
                     url |= c == '-' || c == '_';
                     std |= c == '+' || c == '/';
                 }
@@ -447,10 +600,20 @@ final class PromptSafetyViews {
             }
             count = 0;
             block.setLength(0);
-            if (whole) {
+            if (whole || tail != null) {
                 k--; // this line starts the next block
             }
         }
+    }
+
+    /** The run of alphabet characters ending {@code line}, when its length is a positive multiple of 4; else null. */
+    private static String trailingRun(String line) {
+        int i = line.length();
+        while (i > 0 && b64(line.charAt(i - 1))) {
+            i--;
+        }
+        int n = line.length() - i;
+        return n >= 4 && n % 4 == 0 ? line.substring(i) : null;
     }
 
     private static String joined(String text, boolean url) {

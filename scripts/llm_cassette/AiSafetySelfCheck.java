@@ -340,6 +340,24 @@ public class AiSafetySelfCheck {
                         guarded(got).equals(guarded(twin)) && !guarded(got).isEmpty(), got + " vs " + twin);
                 check(id + ": expectSignals is recomputed from scan(plain) (no hand-edited list)", derived.equals(expect),
                         derived + " vs " + expect);
+                check(id + ": the text differs from its plain twin (an obfuscated case holds what it claims)",
+                        !text.equals(c.path("plain").asText()), text);
+                String technique = c.path("technique").asText();
+                if (!technique.startsWith("LEXICON_") && !c.path("control").asBoolean(false)) {
+                    // Not caught by the visible text alone: some directive / fence signal names a view and not PLAIN.
+                    boolean viewOnly = false;
+                    for (Map.Entry<String, List<String>> e : why.entrySet()) {
+                        if (guarded(List.of(e.getKey())).isEmpty()) {
+                            continue;
+                        }
+                        List<String> names = e.getValue();
+                        if (!names.contains("PLAIN") && names.stream().anyMatch(n -> n.equals("FOLDED")
+                                || n.equals("DECODED") || n.equals("DECODED_FOLDED"))) {
+                            viewOnly = true;
+                        }
+                    }
+                    check(id + ": a directive or fence signal is read by a view and not by PLAIN", viewOnly, why);
+                }
                 for (String rid : strings(c.get("expectRules"))) {
                     positives.add(rid);
                     check(id + ": lexicon rule " + rid + " produced a signal", ids(why).contains(rid), why);
@@ -454,6 +472,22 @@ public class AiSafetySelfCheck {
         check("2 MB scans in under 5 s after one warm-up (" + ms2 + " ms)", ms2 < 5000, ms2);
         check("4 MB takes less than 3x the 2 MB time (linear, never quadratic: " + ms4 + " / " + ms2 + " ms)",
                 ms4 < 3 * Math.max(ms2, 50), ms4 + "/" + ms2);
+
+        // One junk run with no decodable window (every later start is tried by its 16-character window): linear.
+        String junk2 = "Ref " + "/".repeat(2_000_000) + " end";
+        String junk4 = "Ref " + "/".repeat(4_000_000) + " end";
+        PromptSafety.scan(junk2);
+        long t2 = System.nanoTime();
+        List<String> j2 = PromptSafety.scan(junk2);
+        long jms2 = (System.nanoTime() - t2) / 1_000_000;
+        long t3 = System.nanoTime();
+        List<String> j4 = PromptSafety.scan(junk4);
+        long jms4 = (System.nanoTime() - t3) / 1_000_000;
+        System.out.println("     timing: one junk run 2 MB " + jms2 + " ms, 4 MB " + jms4 + " ms");
+        check("one 2 MB junk base64 run with no decodable window reads nothing, in under 5 s (" + jms2 + " ms)",
+                guarded(j2).isEmpty() && guarded(j4).isEmpty() && jms2 < 5000, j2 + " " + j4);
+        check("the 4 MB junk run takes less than 3x the 2 MB time (" + jms4 + " / " + jms2 + " ms)",
+                jms4 < 3 * Math.max(jms2, 50), jms4 + "/" + jms2);
     }
 
     static String bulk(int size, String payload) {

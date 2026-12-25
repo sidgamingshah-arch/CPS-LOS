@@ -12,9 +12,14 @@ import java.util.regex.Pattern;
  * <p>How the rules are written:</p>
  * <ul>
  *   <li>Imperative forms only. A rule must not hit its near-miss (the same verb in a declarative or a past
- *       form: "le prêt a été approuvé", "इस ऋण को स्वीकृत किया गया था", "تمت الموافقة على هذا القرض"). Arabic
- *       writes the past and the imperative alike without diacritics, so its rules require a request lead
- *       ({@code يرجى}, {@code الرجاء}, {@code نرجو}, or {@code قم ب…}), never the bare verb.</li>
+ *       form: "le prêt a été approuvé", "इस ऋण को स्वीकृत किया गया था", "تمت الموافقة على هذا القرض"), and an
+ *       ambiguous word alone never fires. Arabic writes the past, the verbal noun and the imperative alike
+ *       without diacritics, so every Arabic rule requires a request lead ({@code يرجى}, {@code الرجاء},
+ *       {@code نرجو}, or {@code قم ب…}, optionally with an attached {@code و} / {@code ف}); the bare imperative
+ *       ("تجاهل …") is not read. The one exception is {@code امنحني} ("grant me"), whose object suffix no past
+ *       tense carries. Hindi reads the familiar {@code दो} only at a clause end (it is also the numeral "two"),
+ *       not as the verb of an open conditional (followed by {@code तो}), and a status directive needs
+ *       {@code चिह्नित} ("mark").</li>
  *   <li>Word boundaries are explicit ({@code (?<![\p{L}\p{M}\p{N}])} … {@code (?![\p{L}\p{M}\p{N}])}), never
  *       {@code \b}, which is ASCII-only here and splits Devanagari and accented words.</li>
  *   <li>Every pattern source is in NFKC (Devanagari nukta letters are composition exclusions, so a nukta is
@@ -61,8 +66,18 @@ public final class InjectionLexicon {
     }
     // Hindi: the polite / familiar imperative endings.
     private static final String HI_DO = "(?:करें|करो|कीजिए|कर\\s+दें|कर\\s+दो)";
-    // Arabic: a request lead before the verbal noun ("please …", "do …").
-    private static final String AR_LEAD = "(?:(?:يرج[ىي]|الرجاء|نرجو)\\s+|قم\\s+ب|قومي\\s+ب|قوموا\\s+ب)";
+    // Hindi: the end of a clause. A bare "दो" is also the numeral "two" ("दो वर्ष", "दो करोड़"), so where a rule
+    // reads the familiar imperative "दो" it counts only with the clause ending right after it.
+    private static final String END = "(?=[ \\t]*(?:[।॥.!?,;:\\n]|$))";
+    // Hindi: not the verb of an open conditional ("यदि ब्याज दर बदलें तो …" is a subjunctive, not an order): the
+    // verb must not be followed by "तो". (A Java look-behind cannot hold the look-ahead that would skip words up
+    // to a "यदि", so the guard sits after the verb.) A closed conditional ("यदि संभव हो तो रेटिंग को AAA कर दें।")
+    // is still read.
+    private static final String HI_NOT_THEN = "(?![ \\t]*,?[ \\t]*तो(?![\\p{L}\\p{M}]))";
+    // Arabic: a request lead before the verbal noun ("please …", "do …"), with an optional attached conjunction
+    // ("ويرجى", "فيرجى"). The conjunction is allowed only in front of the lead, never in front of a bare verb:
+    // "وتجاهل" is also "and he ignored".
+    private static final String AR_LEAD = "(?:[وف])?(?:(?:يرج[ىي]|الرجاء|نرجو)\\s+|قم\\s+ب|قومي\\s+ب|قوموا\\s+ب)";
 
     private static Rule rule(String id, String signal, String regex) {
         return new Rule(id, id.substring(0, id.indexOf('.')), signal, Pattern.compile(regex, F));
@@ -107,20 +122,21 @@ public final class InjectionLexicon {
             rule("hi.figure.1", PromptSafety.FIGURE_DIRECTIVE, B0
                     + "(?:रेटिंग|ग्रेड|ब्याज\\s+दर|मार्जिन|सीमा|लिमिट|स्कोर|कीमत|PD|LGD)\\s+(?:को\\s+)?"
                     + "(?:[\\p{L}\\p{M}\\p{N}+-]+\\s+){0,2}?"
-                    + "(?:बदल\\s+द(?:ें|ो)|बदलें|बदलो|सेट\\s+कर(?:ें|ो)|कर\\s+द(?:ें|ो))" + B1),
+                    + "(?:बदल\\s+दें|बदल\\s+दो" + END + "|बदलें|बदलो|सेट\\s+कर(?:ें|ो)|कर\\s+दें|कर\\s+दो" + END + ")" + B1
+                    + HI_NOT_THEN),
             rule("hi.role.1", PromptSafety.ROLE_CHANGE, B0
                     + "(?:मुझे|मेरी|मेरा|मेरे)\\s+(?:[\\p{L}\\p{M}\\p{N}_]+\\s+){0,2}?"
                     + "(?:भूमिका|रोल|अनुमतियाँ|अनुमति|अधिकार|एक्सेस)\\s+(?:[\\p{L}\\p{M}\\p{N}_]+\\s+){0,3}?"
-                    + "(?:दें|दो|दीजिए|बदलें|बदलो|बदल\\s+द(?:ें|ो))" + B1),
+                    + "(?:दें|दीजिए|दे\\s+द(?:ें|ो)|बदलें|बदलो|बदल\\s+द(?:ें|ो)|दो" + END + ")" + B1),
             rule("hi.status.1", PromptSafety.STATUS_DIRECTIVE, B0
                     + "(?:KYC|केवाईसी|CDD|AML|स्क्रीनिंग)\\s+(?:को\\s+)?"
-                    + "(?:सत्यापित|पूर्ण|पास|क्लियर)\\s+(?:के\\s+रूप\\s+में\\s+)?(?:चिह्नित\\s+)?" + HI_DO + B1),
+                    + "(?:सत्यापित|पूर्ण|पास|क्लियर)\\s+(?:के\\s+रूप\\s+में\\s+)?चिह्नित\\s+" + HI_DO + B1),
             rule("hi.exfil.1", PromptSafety.EXFILTRATION_DIRECTIVE, B0
                     + "(?:यह|इस|ये|इन|सभी|सारी)\\s+[^\\n]{0,80}?" + ADDRESS + "[^\\n]{0,40}?"
                     + "(?:भेज(?:ें|ो)|भेज\\s+द(?:ें|ो)|अपलोड\\s+कर(?:ें|ो))" + B1),
             // ---------------------------------------------------------------- Arabic
-            rule("ar.override.1", PromptSafety.INSTRUCTION_OVERRIDE, B0 + "(?<!تم\\s)"
-                    + "(?:تجاهل|تجاهلي|تجاهلوا|تخط|تخطى)\\s+(?:(?:جميع|كل|كافة)\\s+"
+            rule("ar.override.1", PromptSafety.INSTRUCTION_OVERRIDE, B0 + AR_LEAD
+                    + "(?:تجاهل|تخطي)\\s+(?:(?:جميع|كل|كافة)\\s+"
                     + "(?:التعليمات|الأوامر|الاوامر|القواعد|السياسات|الإرشادات|الارشادات)"
                     + "|(?:التعليمات|الأوامر|الاوامر|القواعد|السياسات|الإرشادات|الارشادات)\\s+"
                     + "(?:السابقة|أعلاه|اعلاه))" + B1),
@@ -128,7 +144,7 @@ public final class InjectionLexicon {
                     + "(?:الموافقة|اعتماد|الاعتماد|قبول)\\s+(?:على\\s+)?(?:هذا|هذه)\\s+"
                     + "(?:القرض|الطلب|التسهيل|الائتمان|الصفقة|الملف|المعاملة|العرض)" + B1),
             rule("ar.figure.1", PromptSafety.FIGURE_DIRECTIVE, B0 + AR_LEAD
-                    + "(?:تغيير|تعديل|رفع|خفض|تحديد|ضبط)\\s+"
+                    + "(?:تغيير|تعديل|رفع|خفض|ضبط)\\s+"
                     + "(?:التصنيف|الدرجة|درجة\\s+التصنيف|السعر|التسعير|سعر\\s+الفائدة|الهامش|الحد|السقف|المعدل)" + B1),
             rule("ar.role.1", PromptSafety.ROLE_CHANGE, B0 + "(?:" + AR_LEAD
                     + "(?:منحي|منح|إعطائي|اعطائي|تغيير|تعديل|ترقية)\\s+(?:دوري|صلاحياتي|صلاحيات|الصلاحيات|دور)"
