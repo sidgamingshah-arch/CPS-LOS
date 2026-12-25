@@ -1007,6 +1007,27 @@ def ai_selftest(ok, shipped, golden):
     ok("external mode: an internal host named by --model-egress-host, or loopback, is accepted",
        external_model_problems("https://LLM.bank.internal/v1", "llm.bank.internal", "gpu-a") == []
        and external_model_problems("http://127.0.0.1:9/v1", None, "gpu-a") == [])
+    shipped_text = json.dumps(shipped)
+    for nm, frag in (("gpu-a", "--model-name"), ("gpu", "--model-name"), ("ai", "targets file")):
+        ok(f"external mode: --model-name {nm!r} (bound to land in the report) is refused before boot",
+           any(frag in x for x in external_model_problems("http://127.0.0.1:9/v1", None, "gpu-a", name=nm,
+                                                          targets_text=shipped_text)))
+    ok("external mode: a --model-name the report does not carry is accepted",
+       external_model_problems("http://127.0.0.1:9/v1", None, "gpu-a", name="qx7-served-model",
+                               targets_text=shipped_text) == [])
+    ok("external mode: a --model-ca-bundle that is not a readable file is refused before boot",
+       any("--model-ca-bundle" in x for x in external_model_problems("https://llm.bank.internal/v1", "llm.bank.internal",
+                                                                    "gpu-a", ca_bundle="/nonexistent/ca.pem"))
+       and external_model_problems("https://llm.bank.internal/v1", "llm.bank.internal", "gpu-a",
+                                   ca_bundle=os.path.abspath(__file__)) == [])
+    _a = argparse.Namespace(model_base_url="https://llm.bank.internal/v1", model_label="gpu-a", model_name=None,
+                            model_egress_host="llm.bank.internal", model_ca_bundle=None)
+    _without = external_llm_env(_a, {"llmTimeoutMs": 20000})
+    _a.model_ca_bundle = "ca.pem"
+    _with = external_llm_env(_a, {"llmTimeoutMs": 20000})
+    ok("external mode: the CA bundle reaches the stack as HELIX_LLM_CA_BUNDLE (absolute), and nothing without it",
+       "HELIX_LLM_CA_BUNDLE" not in _without and _with.get("HELIX_LLM_CA_BUNDLE") == os.path.abspath("ca.pem")
+       and _with["HELIX_LLM_EGRESS_ALLOWED_HOSTS"] == ",".join(list(LOOPBACK) + ["llm.bank.internal"]))
     ok("external mode: a loopback server with no --model-egress-host gets the loopback list (no crash on None)",
        external_egress_hosts(None) == list(LOOPBACK) and external_egress_hosts("") == list(LOOPBACK)
        and external_egress_hosts(" LLM.bank.internal ") == list(LOOPBACK) + ["llm.bank.internal"])
@@ -1246,13 +1267,25 @@ def external_egress_hosts(egress_host):
     return list(LOOPBACK) + ([extra] if extra and extra not in LOOPBACK else [])
 
 
-def external_model_problems(url, egress_host, label):
-    """Refusals of --model-base-url before anything boots (empty list = usable)."""
+def external_model_problems(url, egress_host, label, name=None, targets_text=None, ca_bundle=None):
+    """Refusals of --model-base-url before anything boots (empty list = usable). A --model-name the report is bound
+    to carry (equal to, inside or containing the label, or anywhere in the targets text the report copies) is refused
+    here, not after a 20-minute run; a --model-ca-bundle must be a readable file."""
     import re
     import urllib.parse
     out = []
     if not label or not re.match(LABEL_PATTERN, label):
         out.append("--model-label is required and must match " + LABEL_PATTERN)
+    nm = (name or "").strip()
+    if nm:
+        lo, lb = nm.lower(), (label or "").lower()
+        if lb and (lo == lb or lo in lb or lb in lo):
+            out.append("--model-name may not equal, contain or be contained in --model-label: "
+                       "the report carries the label, so it would carry the name")
+        elif targets_text and nm in targets_text:
+            out.append("--model-name occurs in the targets file, which the report copies, so the report would carry it")
+    if ca_bundle is not None and not (os.path.isfile(ca_bundle) and os.access(ca_bundle, os.R_OK)):
+        out.append("--model-ca-bundle is not a readable file")
     try:
         u = urllib.parse.urlsplit(url or "")
         host = (u.hostname or "").lower()
@@ -1267,6 +1300,20 @@ def external_model_problems(url, egress_host, label):
     if host and host not in LOOPBACK and host != (egress_host or "").lower():
         out.append(f"--model-base-url's host {host} is neither loopback nor exactly --model-egress-host")
     return out
+
+
+def external_llm_env(args, ai):
+    """The stack's LLM settings in external mode (pure). The harness drops every parent HELIX_* variable, so the CA
+    bundle reaches the stack only from here."""
+    env = {"HELIX_LLM_PROVIDER": "openai", "HELIX_LLM_BASE_URL": args.model_base_url,
+           "HELIX_LLM_API_KEY": os.environ.get("PERF_MODEL_API_KEY") or "unused",
+           "HELIX_LLM_MODEL_LABEL": args.model_label, "HELIX_LLM_TIMEOUT_MS": str(ai["llmTimeoutMs"]),
+           "HELIX_LLM_EGRESS_ALLOWED_HOSTS": ",".join(external_egress_hosts(args.model_egress_host))}
+    if args.model_name:
+        env["HELIX_LLM_MODEL"] = args.model_name
+    if getattr(args, "model_ca_bundle", None):
+        env["HELIX_LLM_CA_BUNDLE"] = os.path.abspath(args.model_ca_bundle)
+    return env
 
 
 def record_ai_answer(ares, e, kind, st, b, ms, modelled_ms, external, actor):
@@ -1314,11 +1361,17 @@ def run(args):
     if args.ai and not isinstance(ai, dict):
         print("NOT RUN: --ai needs an `ai` block in the targets file")
         return 2
-    if (args.model_base_url or args.model_label or args.model_name or args.model_egress_host) and not args.ai:
+    if (args.model_base_url or args.model_label or args.model_name or args.model_egress_host
+            or args.model_ca_bundle) and not args.ai:
         print("NOT RUN: the --model-* options belong to --ai")
         return 2
+    if args.model_ca_bundle and not args.model_base_url:
+        print("NOT RUN: --model-ca-bundle belongs to --model-base-url (external-model mode)")
+        return 2
     if external:
-        bad = external_model_problems(args.model_base_url, args.model_egress_host, args.model_label)
+        bad = external_model_problems(args.model_base_url, args.model_egress_host, args.model_label,
+                                      name=args.model_name, targets_text=json.dumps(targets),
+                                      ca_bundle=args.model_ca_bundle)
         if bad:
             print("NOT RUN: " + "; ".join(bad))
             return 2
@@ -1363,12 +1416,7 @@ def run(args):
                    "HELIX_LLM_API_KEY": "unused", "HELIX_LLM_MODEL_LABEL": ai["responder"]["label"],
                    "HELIX_LLM_TIMEOUT_MS": str(ai["llmTimeoutMs"])}
     elif external:
-        llm_env = {"HELIX_LLM_PROVIDER": "openai", "HELIX_LLM_BASE_URL": args.model_base_url,
-                   "HELIX_LLM_API_KEY": os.environ.get("PERF_MODEL_API_KEY") or "unused",
-                   "HELIX_LLM_MODEL_LABEL": args.model_label, "HELIX_LLM_TIMEOUT_MS": str(ai["llmTimeoutMs"]),
-                   "HELIX_LLM_EGRESS_ALLOWED_HOSTS": ",".join(external_egress_hosts(args.model_egress_host))}
-        if args.model_name:
-            llm_env["HELIX_LLM_MODEL"] = args.model_name
+        llm_env = external_llm_env(args, ai)
     pg = PG.PgCluster(label="perf").start(extra_conf=DURABLE_CONF)
     refuse_reserved(pg.port)
     env = {"HELIX_DB": "postgres", "HELIX_DB_URL": pg.jdbc_url, "HELIX_DB_USER": pg.user}
@@ -1605,8 +1653,9 @@ def run(args):
         report = build_report(meta, targets, levels, gates,
                               {"ok": correctness, "fixtures": len(compute), "moved": moved}, ai_part)
         if args.model_name and args.model_name in json.dumps(report, default=str):
-            print("the report would carry the --model-name value; it is never written")
-            return 1
+            # A backstop: external_model_problems refuses the names known to land in the report before boot.
+            print("NOT RUN: the report would carry the --model-name value; it is never written")
+            return 2
         write_report(report, args.out)
         return 0 if report["passed"] else 1
     finally:
@@ -1736,6 +1785,8 @@ def main():
     ap.add_argument("--model-egress-host", help="the external server's host, added to the stack's LLM egress list")
     ap.add_argument("--model-label", help="the label the report carries (required with --model-base-url)")
     ap.add_argument("--model-name", help="the server's model name: sent in the request only, never written")
+    ap.add_argument("--model-ca-bundle", help="a PEM CA bundle the stack trusts for --model-base-url "
+                                              "(HELIX_LLM_CA_BUNDLE; the bank's internal CA)")
     args = ap.parse_args()
     if args.selftest:
         return selftest(args.targets)
