@@ -24,7 +24,14 @@ import java.util.Set;
  *   minAmount | min_amount_band         inclusive lower bound on the deal amount
  *   maxAmount | max_amount_band         inclusive upper bound on the deal amount
  *   amountCurrency | amount_currency    the currency the bounds are in (ISO 4217)
+ *   orgUnits      | orgUnit             (U2a) list or one org unit code: the deal's branch or an ancestor of it
+ *   orgLevels     | orgLevel            (U2a) qualifies orgUnits: the matching unit is at one of these levels
  * </pre>
+ * The two org keys are NOT in {@link #keys()} (so every existing message and rule text that lists the keys is
+ * unchanged): they are {@link #orgKeys()}, and the default {@link #problems} / {@link #closedProblems} REFUSE them, as
+ * "not evaluated on this path". Only a caller whose evaluator reads the deal's placement ({@link Facts#org()}) opts in
+ * through the {@code orgEvaluated} overloads. A deal with no placement read, or a placement NOT_STATED, matches no org
+ * key; nothing defaults a deal to a unit, and nothing reads a code's spelling (an ancestor is a parent link).
  *
  * <h2>Conservative matching</h2>
  * <ul>
@@ -45,12 +52,17 @@ public final class DealSelector {
 
     /** The facts a selector is matched on. Any of them may be null / empty (then a key naming it never matches). */
     public record Facts(String jurisdiction, String segment, Collection<String> facilityTypes, String scheme,
-                        String sector, Double amount, String currency) {
+                        String sector, Double amount, String currency, com.helix.common.org.OrgPlacement org) {
 
         public static Facts of(String jurisdiction, String segment, Collection<String> facilityTypes, String scheme,
                                String sector, Double amount, String currency) {
             return new Facts(jurisdiction, segment, facilityTypes == null ? List.of() : facilityTypes, scheme,
-                    sector, amount, currency);
+                    sector, amount, currency, null);
+        }
+
+        /** A copy carrying the deal's org placement (U2a); null means "the placement was not read". */
+        public Facts withOrg(com.helix.common.org.OrgPlacement placement) {
+            return new Facts(jurisdiction, segment, facilityTypes, scheme, sector, amount, currency, placement);
         }
     }
 
@@ -64,6 +76,30 @@ public final class DealSelector {
     private static final List<String> MIN_KEYS = List.of("minAmount", "min_amount_band");
     private static final List<String> MAX_KEYS = List.of("maxAmount", "max_amount_band");
     private static final List<String> CCY_KEYS = List.of("amountCurrency", "amount_currency");
+
+    /** U2a: the org dimensions, insertion-ordered and kept OUT of {@link #keys()} (see the class javadoc). */
+    private static final Map<String, List<String>> ORG_KEYS = orgKeyTable();
+
+    private static Map<String, List<String>> orgKeyTable() {
+        Map<String, List<String>> m = new java.util.LinkedHashMap<>();
+        m.put("orgUnits", List.of("orgUnits", "orgUnit"));
+        m.put("orgLevels", List.of("orgLevels", "orgLevel"));
+        return java.util.Collections.unmodifiableMap(m);
+    }
+
+    /** The org selector keys (U2a), every spelling, in a fixed order; never part of {@link #keys()}. */
+    public static Set<String> orgKeys() {
+        Set<String> out = new LinkedHashSet<>();
+        ORG_KEYS.values().forEach(out::addAll);
+        return out;
+    }
+
+    /** True when the selector names any org key (U2a): its evaluator must read the deal's placement. */
+    public static boolean declaresOrg(Map<String, Object> selector) {
+        if (selector == null) return false;
+        for (String k : orgKeys()) if (selector.containsKey(k)) return true;
+        return false;
+    }
 
     /** Every key a selector may carry (a validator that owns the whole map refuses others). */
     public static Set<String> keys() {
@@ -81,7 +117,9 @@ public final class DealSelector {
      * dimension names every spelling of it from here, never from a second copy.
      */
     public static List<String> spellings(String canonical) {
-        return LIST_KEYS.getOrDefault(canonical, List.of());
+        List<String> s = LIST_KEYS.get(canonical);
+        if (s != null) return s;
+        return ORG_KEYS.getOrDefault(canonical, List.of());
     }
 
     /**
@@ -101,7 +139,7 @@ public final class DealSelector {
     public static boolean declaresAny(Map<String, Object> selector) {
         if (selector == null) return false;
         for (String k : keys()) if (selector.containsKey(k)) return true;
-        return false;
+        return declaresOrg(selector);
     }
 
     /** Whether the deal's facts fall inside the selector. A null or empty selector matches every deal. */
@@ -140,7 +178,43 @@ public final class DealSelector {
             if (min != null && f.amount() < min) return "amount band: " + f.amount() + " is below " + min;
             if (max != null && f.amount() > max) return "amount band: " + f.amount() + " is above " + max;
         }
-        return null;
+        return orgMismatch(selector, f.org());
+    }
+
+    /** U2a: the org keys, checked LAST so an existing selector's first failing reason is unchanged. */
+    private static String orgMismatch(Map<String, Object> selector, com.helix.common.org.OrgPlacement org) {
+        List<String> units = orgValues(selector, "orgUnits");
+        List<String> levels = orgValues(selector, "orgLevels");
+        if (units == null && levels == null) return null;
+        if (units == null) return "orgLevels: names no unit, so it matches no deal";
+        if (org == null) return "orgUnits: the deal's placement was not read";
+        if (!org.placed()) {
+            return com.helix.common.org.OrgPlacement.NO_BRANCH.equals(org.reason())
+                    ? "orgUnits: the deal states no branch"
+                    : "orgUnits: the deal's placement is not stated (" + org.reason() + ")";
+        }
+        for (com.helix.common.org.OrgPlacement.Unit u : org.chain()) {
+            if (!containsIgnoreCase(units, u.code())) continue;
+            if (levels == null || containsIgnoreCase(levels, u.level())) return null;
+        }
+        return "orgUnits: branch " + org.branchCode() + " is not under " + String.join(", ", units)
+                + (levels == null ? "" : " at level " + String.join(", ", levels));
+    }
+
+    /** The values of an org dimension (any spelling, merged), or null when the selector names none. */
+    private static List<String> orgValues(Map<String, Object> sel, String canonical) {
+        List<String> out = null;
+        for (String k : ORG_KEYS.get(canonical)) {
+            if (!sel.containsKey(k)) continue;
+            if (out == null) out = new ArrayList<>();
+            Object v = sel.get(k);
+            if (v instanceof Collection<?> c) {
+                for (Object o : c) if (o != null) out.add(String.valueOf(o).trim());
+            } else if (v != null) {
+                out.add(String.valueOf(v).trim());
+            }
+        }
+        return out;
     }
 
     /**
@@ -149,11 +223,21 @@ public final class DealSelector {
      * deal) and an empty map. Absent ({@code raw == null}) is no problem: no constraint, as before.
      */
     public static List<String> closedProblems(Object raw, String path) {
-        List<String> out = problems(raw, path);
+        return closedProblems(raw, path, false);
+    }
+
+    /**
+     * {@link #closedProblems(Object, String)} for a path whose evaluator reads the deal's placement when
+     * {@code orgEvaluated} (U2a): the org keys are then checked for shape; otherwise each is refused as not evaluated.
+     */
+    public static List<String> closedProblems(Object raw, String path, boolean orgEvaluated) {
+        List<String> out = problems(raw, path, orgEvaluated);
         if (raw instanceof Map<?, ?> m) {
             if (m.isEmpty()) out.add(path + " names no selector key (remove it, or name one of " + keys() + ")");
             Set<String> known = keys();
+            Set<String> org = orgKeys();
             for (Object k : m.keySet()) {
+                if (org.contains(String.valueOf(k))) continue;   // reported by problems(), either way
                 if (!known.contains(String.valueOf(k))) {
                     out.add(path + "." + k + " is not a selector key (one of " + known + ")");
                 }
@@ -164,6 +248,15 @@ public final class DealSelector {
 
     /** Authoring problems of a selector at {@code path} (empty when it is well-formed). */
     public static List<String> problems(Object raw, String path) {
+        return problems(raw, path, false);
+    }
+
+    /**
+     * {@link #problems(Object, String)}; with {@code orgEvaluated} the org keys are checked for shape (a unit code or a
+     * list of them, a level code or a list of them, and never {@code orgLevels} alone), otherwise each org key present
+     * is refused: the path's evaluator does not read the deal's placement (U2a).
+     */
+    public static List<String> problems(Object raw, String path, boolean orgEvaluated) {
         List<String> out = new ArrayList<>();
         if (raw == null) return out;
         if (!(raw instanceof Map<?, ?> m)) {
@@ -202,7 +295,58 @@ public final class DealSelector {
                 out.add(path + "." + k + " must be a 3-letter ISO 4217 currency code");
             }
         }
+        orgProblems(sel, path, orgEvaluated, out);
         return out;
+    }
+
+    private static void orgProblems(Map<String, Object> sel, String path, boolean orgEvaluated, List<String> out) {
+        if (!declaresOrg(sel)) return;
+        if (!orgEvaluated) {
+            for (String k : orgKeys()) {
+                if (sel.containsKey(k)) {
+                    out.add(path + "." + k + " is not evaluated on this path: it needs the deal's placement");
+                }
+            }
+            return;
+        }
+        boolean anyUnit = false;
+        boolean anyLevel = false;
+        for (Map.Entry<String, List<String>> e : ORG_KEYS.entrySet()) {
+            boolean unitKey = "orgUnits".equals(e.getKey());
+            java.util.regex.Pattern shape = unitKey ? com.helix.common.org.OrgStructurePolicy.UNIT_CODE
+                    : com.helix.common.org.OrgStructurePolicy.LEVEL_CODE;
+            String what = unitKey ? "org unit codes (1-32 capitals, digits, '_' or '-')"
+                    : "org level codes (2-20 capitals, digits or '_')";
+            for (String k : e.getValue()) {
+                if (!sel.containsKey(k)) continue;
+                if (unitKey) anyUnit = true; else anyLevel = true;
+                Object v = sel.get(k);
+                List<?> vals = v instanceof List<?> l ? l : (v instanceof String ? List.of(v) : null);
+                if (vals == null) {
+                    out.add(path + "." + k + " must be a string or a list of strings");
+                } else if (vals.isEmpty()) {
+                    out.add(path + "." + k + " must name at least one value");
+                } else {
+                    for (Object o : vals) {
+                        if (!(o instanceof String s) || !shape.matcher(s).matches()) {
+                            out.add(path + "." + k + " must list " + what + ", got " + HumanTextShim.value(o));
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        if (anyLevel && !anyUnit) {
+            out.add(path + ": orgLevels names no unit — on its own it would match every placed deal; name the units"
+                    + " with orgUnits");
+        }
+    }
+
+    /** A value as people read it, without a dependency on the web layer. */
+    private static final class HumanTextShim {
+        static String value(Object o) {
+            return o == null ? "nothing" : o instanceof String s ? "'" + s + "'" : String.valueOf(o);
+        }
     }
 
     // ------------------------------------------------------------------ internals
