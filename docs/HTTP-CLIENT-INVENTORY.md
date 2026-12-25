@@ -73,7 +73,7 @@ A name shared by several classes (e.g. `risk.config`) is one override key for al
 | `origination.ocr-http` | 120 s — client default [code] | an OCR service reads every page of a scanned document before it answers |
 | `risk.autoscoring` | 180 s — `helix.autoscoring.read-timeout-seconds` (default) [seconds] | with a live model the Auto-scoring module makes one model call per qualitative question |
 
-## Clients (192 construction sites, 166 names)
+## Clients (193 construction sites, 167 names)
 
 Values are those applied when nothing overrides them (levels 2-5 above).
 
@@ -86,6 +86,7 @@ Values are those applied when nothing overrides them (levels 2-5 above).
 | `config.risk-preview` | config-service | `com/helix/config/client/RiskPreviewClient.java` | JDK | 3 s — client default [code] | 20 s — client default [code] |
 | `config.staging-preview` | config-service | `com/helix/config/client/StagingPreviewClient.java` | JDK | 3 s — client default [code] | 60 s — client default [code] |
 | `config.user-admin` | config-service | `com/helix/config/client/UserAdminReadClient.java` | JDK | 2 s — client default [code] | 5 s — client default [code] |
+| `config.user-admin-rbac-push` | config-service | `com/helix/config/client/RbacCachePushClient.java` | JDK | 2 s — client default [code] | 5 s — client default [code] |
 | `copilot.config` | copilot-service | `com/helix/copilot/client/CopilotUpstreamClient.java` | JDK | 5 s — service default [`helix.http.*`: Duration, bare number = ms] | 30 s — service default [`helix.http.*`: Duration, bare number = ms] |
 | `copilot.counterparty` | copilot-service | `com/helix/copilot/client/CopilotUpstreamClient.java` | JDK | 5 s — service default [`helix.http.*`: Duration, bare number = ms] | 30 s — service default [`helix.http.*`: Duration, bare number = ms] |
 | `copilot.decision` | copilot-service | `com/helix/copilot/client/CopilotUpstreamClient.java` | JDK | 5 s — service default [`helix.http.*`: Duration, bare number = ms] | 30 s — service default [`helix.http.*`: Duration, bare number = ms] |

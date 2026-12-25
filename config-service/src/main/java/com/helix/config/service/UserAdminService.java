@@ -9,6 +9,7 @@ import com.helix.common.rbac.ProtectedAction;
 import com.helix.common.web.ApiException;
 import com.helix.common.web.HumanText;
 import com.helix.common.web.UpstreamErrors;
+import com.helix.config.client.RbacCachePushClient;
 import com.helix.config.client.UserAdminReadClient;
 import com.helix.config.entity.ApiClientCredential;
 import com.helix.config.entity.AppUser;
@@ -133,6 +134,7 @@ public class UserAdminService {
     private final OrgStructureValidator org;
     private final SessionRegistry sessions;
     private final UserAdminReadClient reads;
+    private final RbacCachePushClient rbacPush;
     private final KeyedLock keyedLock;
     private final AuditService audit;
     private final TransactionTemplate tx;
@@ -145,7 +147,8 @@ public class UserAdminService {
                             LanguageDefaultSwitchRepository languageSwitches,
                             ApiClientCredentialRepository clientCredentials, GovernanceControlAuthority governance,
                             AccessAdminAuthority people, OrgStructureValidator org, SessionRegistry sessions,
-                            UserAdminReadClient reads, KeyedLock keyedLock, AuditService audit,
+                            UserAdminReadClient reads, RbacCachePushClient rbacPush, KeyedLock keyedLock,
+                            AuditService audit,
                             PlatformTransactionManager txManager,
                             @Value("${helix.user-admin.min-access-admins:2}") int minAccessAdmins,
                             @Value("${helix.user-admin.initial-credential-hours:72}") int credentialHours,
@@ -163,6 +166,7 @@ public class UserAdminService {
         this.org = org;
         this.sessions = sessions;
         this.reads = reads;
+        this.rbacPush = rbacPush;
         this.keyedLock = keyedLock;
         this.audit = audit;
         this.tx = new TransactionTemplate(txManager);
@@ -403,8 +407,73 @@ public class UserAdminService {
     public record Approval(Map<String, Object> change, Map<String, Object> credential) {
     }
 
-    /** Approves change {@code ref}: every record of the person moves in one transaction. */
+    /** What the approval's transaction committed, and the roles it removed (they decide the cache push). */
+    private record Applied(Approval approval, String actorKey, List<String> removedRoles) {
+    }
+
+    /**
+     * Approves change {@code ref}: every record of the person moves in one transaction. Once it has committed, a
+     * change that removed a role (every LEAVER; a MOVER whose roles lose one) is pushed to each service's
+     * actor-directory cache (owner Q-c); each service's outcome is stated on the answer as {@code rbacCachePush}.
+     */
     public Approval approve(String ref, String actor, Map<String, Object> body) {
+        Applied applied = approveInTransaction(ref, actor, body);
+        boolean push = LEAVER.equals(String.valueOf(applied.approval().change().get("kind")))
+                || !applied.removedRoles().isEmpty();
+        if (!push) return applied.approval();
+        Map<String, Object> change = new LinkedHashMap<>(applied.approval().change());
+        change.put("rbacCachePush", pushRbacCaches(applied.approval().change(), applied.actorKey(), applied.removedRoles()));
+        return new Approval(change, applied.approval().credential());
+    }
+
+    /**
+     * After the commit, never inside it: a service that cannot be told is logged and stamped on config's trail with its
+     * reason ({@code USER_CHANGE_RBAC_PUSH_FAILED}); it never blocks or rolls back the approval, and that service's
+     * cache keeps the old roles until its own cache life ends.
+     */
+    private Map<String, Object> pushRbacCaches(Map<String, Object> change, String key, List<String> removedRoles) {
+        String ref = String.valueOf(change.get("changeRef"));
+        List<Map<String, Object>> services = new ArrayList<>();
+        List<String> failed = new ArrayList<>();
+        for (RbacCachePushClient.Outcome o : rbacPush.pushAll()) {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("service", o.service());
+            m.put("status", o.status());
+            if (o.reason() != null) m.put("reason", o.reason());
+            services.add(m);
+            if (!"PUSHED".equals(o.status())) {
+                failed.add(o.service());
+                log.warn("user administration: change {} for {} applied, but {} was not told to drop its role cache: {}",
+                        ref, key, o.service(), o.reason());
+                Map<String, Object> d = new LinkedHashMap<>();
+                d.put("changeRef", ref);
+                d.put("actorKey", key);
+                d.put("service", o.service());
+                d.put("reason", o.reason());
+                d.put("removedRoles", removedRoles);
+                try {
+                    audit.system(UserAdminReadClient.PRINCIPAL, "USER_CHANGE_RBAC_PUSH_FAILED",
+                            "UserChange", ref, "Change " + ref + " for " + key + " applied, but " + o.service()
+                                    + " was not told to drop its role cache (" + o.reason() + "); it keeps the old roles "
+                                    + "until its cache life ends", d);
+                } catch (Exception e) {
+                    log.error("user administration: could not stamp the failed role-cache push of {} to {}: {}", ref,
+                            o.service(), e.toString());
+                }
+            }
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("removedRoles", removedRoles);
+        out.put("services", services);
+        out.put("failed", failed);
+        out.put("note", failed.isEmpty()
+                ? "Every service was told to drop its role cache: the removal is in force at once."
+                : "Not told: " + HumanText.list(failed) + ". Those services keep the old roles until their cache life "
+                        + "ends (helix.rbac.cache-ttl-seconds); the approval stands.");
+        return out;
+    }
+
+    private Applied approveInTransaction(String ref, String actor, Map<String, Object> body) {
         String a = people.require(actor, ProtectedAction.USER_ADMIN_APPROVE, "approve a change to a person's access");
         UserChange pre = find(ref);
         requireChecker(pre, a, "approve");
@@ -549,7 +618,11 @@ public class UserAdminService {
                             + s.key() + " (proposed by " + c.getProposedBy() + ")", d);
             Map<String, Object> out = view(c);
             out.put("outcome", loginOutcome);
-            return new Approval(out, credential);
+            List<String> removed = new ArrayList<>();
+            if (!JOINER.equals(c.getKind()) && end.roles() != null) {
+                for (String r : new TreeSet<>(s.roles())) if (!end.roles().contains(r)) removed.add(r);
+            }
+            return new Applied(new Approval(out, credential), s.key(), removed);
         });
     }
 
@@ -1316,8 +1389,10 @@ public class UserAdminService {
         m.put("sessions", builtInLogins()
                 ? "A leaver's registered sessions are ended on approval (the gateway refuses them from its next refresh). "
                         + "Sessions minted before this release are not registered and end at their own expiry, at most the session cap."
-                : "Under " + securityMode + " the identity provider owns sessions; the person's roles are gone within the "
-                        + "directory cache life.");
+                : "Under " + securityMode + " the identity provider owns sessions: a leaver's identity-provider session "
+                        + "is not ended here (end it at the identity provider). A removed role is pushed to every service's "
+                        + "role cache on approval and is in force at once; a service that could not be told is named on "
+                        + "the approval's answer and keeps the old roles until its cache life ends.");
         m.put("login", builtInLogins() ? "built-in" : "NOT_APPLICABLE (the identity provider owns credentials)");
         if (JOINER.equals(c.getKind())) {
             m.put("lockout", "A returning person's sign-in lockout, if any, stays until an access administrator unlocks it.");

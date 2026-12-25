@@ -55,6 +55,7 @@ DATA = os.environ.get("HELIX_DATA_DIR", os.path.join(ROOT, "data"))
 CONFIG_DB = os.path.join(DATA, "config.db")
 CONFIG_LOG = "/tmp/helix-config-service.log"
 CJAR = os.path.join(ROOT, "config-service", "target", "config-service.jar")
+RJAR = os.path.join(ROOT, "risk-service", "target", "risk-service.jar")
 CUT_DB = os.environ.get("UA_CUT_POPULATED_DB")   # a config.db populated by the cut's jar (section J)
 ADMIN, CHECKER = "config.admin", "config.checker"
 RM, RM2, HEAD = "rm.user", "rm.user2", "rm.head"
@@ -235,14 +236,10 @@ def shared_urls():
         "LIMIT_SERVICE_URL": "http://localhost:8088", "WORKFLOW_SERVICE_URL": "http://localhost:8089"}.items()}
 
 
-def boot_config(data_dir, extra_env=None, jvm=()):
-    port = free_port()
-    dead = f"http://127.0.0.1:{free_port()}"
-    env = dict(os.environ, SERVER_PORT=str(port), HELIX_DATA_DIR=data_dir, **shared_urls(), AICAM_SERVICE_URL=dead,
-               FINEXTRACT_SERVICE_URL=dead, AUTOSCORING_SERVICE_URL=dead, CONFIG_SERVICE_URL=f"http://127.0.0.1:{port}")
-    env.update(extra_env or {})
-    log = open(os.path.join(data_dir, "config.log"), "a")
-    proc = subprocess.Popen(["java", "-Xmx384m", *jvm, "-jar", CJAR], env=env, stdout=log, stderr=subprocess.STDOUT,
+def boot_service(jar, data_dir, port, env, ready, log_name, jvm=()):
+    """Boots `jar` on `port` with `env`; up once /actuator/health answers 200 and then `ready(base)` is true (at most 60 s)."""
+    log = open(os.path.join(data_dir, log_name), "a")
+    proc = subprocess.Popen(["java", "-Xmx384m", *jvm, "-jar", jar], env=env, stdout=log, stderr=subprocess.STDOUT,
                             cwd=ROOT)
     PROCS.append(proc)
     base = f"http://127.0.0.1:{port}"
@@ -250,15 +247,36 @@ def boot_config(data_dir, extra_env=None, jvm=()):
         if proc.poll() is not None:
             return proc, base, False
         if call("GET", "/actuator/health", base=base, timeout=5)[0] == 200:
-            # the seeders run after the context is up: wait for the last one this lane adds
             for _ in range(60):
-                st, b, _ = call("GET", "/api/masters/ACTOR_ROLE/system.user-admin", actor=ADMIN, base=base, timeout=5)
-                if st == 200:
+                if ready(base):
                     break
                 time.sleep(1)
             return proc, base, True
         time.sleep(1)
     return proc, base, False
+
+
+def boot_config(data_dir, extra_env=None, jvm=(), port=None):
+    port = port or free_port()
+    dead = f"http://127.0.0.1:{free_port()}"
+    env = dict(os.environ, SERVER_PORT=str(port), HELIX_DATA_DIR=data_dir, **shared_urls(), AICAM_SERVICE_URL=dead,
+               FINEXTRACT_SERVICE_URL=dead, AUTOSCORING_SERVICE_URL=dead, CONFIG_SERVICE_URL=f"http://127.0.0.1:{port}")
+    env.update(extra_env or {})
+    # the seeders run after the context is up: wait for the last one this lane adds
+    return boot_service(CJAR, data_dir, port, env, lambda base: call(
+        "GET", "/api/masters/ACTOR_ROLE/system.user-admin", actor=ADMIN, base=base, timeout=5)[0] == 200, "config.log", jvm)
+
+
+def boot_risk(data_dir, config_url):
+    """A private risk-service (round 2, Q-c): its role cache lives 600 s, so only the approval's push can refresh it."""
+    port = free_port()
+    dead = f"http://127.0.0.1:{free_port()}"
+    env = dict(os.environ, SERVER_PORT=str(port), HELIX_DATA_DIR=data_dir, **shared_urls(), AICAM_SERVICE_URL=dead,
+               FINEXTRACT_SERVICE_URL=dead, AUTOSCORING_SERVICE_URL=dead, CONFIG_SERVICE_URL=config_url)
+    env["RISK_SERVICE_URL"] = f"http://127.0.0.1:{port}"
+    return boot_service(RJAR, data_dir, port, env, lambda base: call(
+        "GET", "/api/governance/rbac/posture", base=base, timeout=5)[0] == 200, "risk.log",
+        ("-Dhelix.rbac.cache-ttl-seconds=600",))
 
 
 def stop(proc):
@@ -535,13 +553,6 @@ st, b = mover(J1, orgUnit="NO-SUCH-UNIT")
 check("D8 a mover to an unknown org unit is 400", st == 400, (st, msg(b)))
 st, b = mover("RM.USER", roles=["RM"])
 check("D9 a mover names the key exactly as stored (404 otherwise)", st == 404, (st, msg(b)))
-hh_before = history(J1, "USER_HIERARCHY")
-pending_before = db_rows("SELECT count(*) FROM user_admin_changes WHERE actor_key = ? AND status = 'PENDING'", (J1,))
-st, b = mover(J1, hierarchy=None)
-check("D9b a mover with hierarchy: null is 400 (a mover cannot clear a supervisor), nothing stored",
-      st == 400 and "cannot clear a supervisor" in msg(b)
-      and db_rows("SELECT count(*) FROM user_admin_changes WHERE actor_key = ? AND status = 'PENDING'", (J1,)) == pending_before
-      and history(J1, "USER_HIERARCHY") == hh_before, (st, msg(b)))
 hh_before = history(J1, "USER_HIERARCHY")
 pending_before = db_rows("SELECT count(*) FROM user_admin_changes WHERE actor_key = ? AND status = 'PENDING'", (J1,))
 st, b = mover(J1, hierarchy=None)
@@ -837,8 +848,13 @@ if up:
     with sqlite3.connect(pdb, timeout=30) as con:
         con.execute("UPDATE app_users SET credential_expires_at = created_at WHERE actor_key = ?", (LJ,))
     dead = f"http://127.0.0.1:{free_port()}"
+    # Round 2 (Q-c): a private risk-service whose role cache lives 600 s reads this private config-service, which
+    # names it as risk; workflow and counterparty stay on a closed port (their pushes fail and are stated).
+    cport = free_port()
+    rtmp = tempfile.mkdtemp(prefix="ua-risk-")
+    rproc, RB, rup = boot_risk(rtmp, f"http://127.0.0.1:{cport}")
     proc, PB, up = boot_config(ptmp, {"HELIX_USER_ADMIN_MIN_ACCESS_ADMINS": "4", "WORKFLOW_SERVICE_URL": dead,
-                                      "COUNTERPARTY_SERVICE_URL": dead})
+                                      "COUNTERPARTY_SERVICE_URL": dead, "RISK_SERVICE_URL": RB}, port=cport)
     check("L0 the private config-service came back up (workflow and counterparty on a closed port)", up)
     if up:
         st, b = login(LJ, LPW, base=PB)
@@ -868,6 +884,36 @@ if up:
         st, mv2 = mover(HL, base=PB, roles=["ANALYST", "CREDIT_OFFICER"])
         st2, b2, _ = approve(mv2["changeRef"], base=PB) if st == 200 else (st, mv2, {})
         check("H3 a mover that removes no RM needs no owner read and applies", st == 200 and st2 == 200, (st, st2, msg(b2)))
+        print("== N. a removed role is pushed to every service's role cache after the commit (owner Q-c) ==")
+        check("N0 the private risk-service (role cache 600 s) is up", rup)
+        if rup:
+            call("POST", "/api/governance/rbac/cache/invalidate", base=RB)   # fixture: risk reads the roles as they are now
+            st, pr, _ = call("GET", f"/api/governance/rbac/principal?actor={HL}", base=RB)
+            check("N1 before the mover risk-service reads CREDIT_OFFICER for the person",
+                  st == 200 and "CREDIT_OFFICER" in (pr or {}).get("roles", []), (st, pr))
+            st, mvq = mover(HL, base=PB, roles=["ANALYST"])
+            stq, bq, _ = approve(mvq["changeRef"], base=PB) if st == 200 else (st, mvq, {})
+            push = (bq or {}).get("rbacCachePush") or {}
+            by = {x.get("service"): x for x in push.get("services", [])}
+            check("N2 a mover removing a non-RM role needs no owner read and applies (200)", stq == 200, (st, stq, msg(bq)))
+            check("N3 the answer states each service's push: risk PUSHED, workflow and counterparty FAILED with a reason",
+                  push.get("removedRoles") == ["CREDIT_OFFICER"] and len(by) == 8
+                  and by.get("risk-service", {}).get("status") == "PUSHED"
+                  and by.get("workflow-service", {}).get("status") == "FAILED" and by["workflow-service"].get("reason")
+                  and by.get("counterparty-service", {}).get("status") == "FAILED"
+                  and sorted(push.get("failed", [])) == sorted(k for k, v in by.items() if v.get("status") != "PUSHED"),
+                  push)
+            st, pr, _ = call("GET", f"/api/governance/rbac/principal?actor={HL}", base=RB)
+            check("N4 risk-service no longer reads the removed role at once (well inside its 600 s cache life)",
+                  st == 200 and (pr or {}).get("roles") == ["ANALYST"], (st, pr))
+            st, ev, _ = call("GET", f"/api/audit/subject?type=UserChange&id={mvq.get('changeRef')}",
+                             actor=ADMIN, base=PB)
+            failed_ev = [e for e in (ev if isinstance(ev, list) else []) if e.get("eventType") == "USER_CHANGE_RBAC_PUSH_FAILED"]
+            check("N5 each failed push is stamped on config's trail with the service and the reason",
+                  {(e.get("detail") or {}).get("service") for e in failed_ev} >= {"workflow-service", "counterparty-service"}
+                  and all((e.get("detail") or {}).get("reason") for e in failed_ev), (st, [e.get("summary") for e in failed_ev]))
+            check("N6 the change is APPLIED despite the failed pushes",
+                  call("GET", f"/api/users/changes/{mvq.get('changeRef')}", actor=ADMIN, base=PB)[1].get("status") == "APPLIED")
         HR = f"{P}.hr"
         apply_joiner(HR, ["RM"], base=PB)
         st, mv3 = mover(HR, base=PB, roles=["ANALYST"])
@@ -877,6 +923,8 @@ if up:
               and call("GET", f"/api/masters/ACTOR_ROLE/{HR}", actor=ADMIN, base=PB)[1]["payload"]["roles"] == ["RM"],
               (st, st3, msg(b3)))
     stop(proc)
+    stop(rproc)
+    shutil.rmtree(rtmp, ignore_errors=True)
 shutil.rmtree(ptmp, ignore_errors=True)
 
 # ------------------------------------------------------------------ J
