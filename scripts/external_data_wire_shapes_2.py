@@ -28,6 +28,22 @@ unknown_code, wire_v2, wrong_request, unit_scaled, bad_date, no_ref, plus eicar)
     empty_hits            sanctions: a FOUND answer with an empty hit list (the only clean answer); twins too
     score_out_of_range    consumer bureau: the score is PLANTED_RANGE, above the stated max
     no_history_with_score consumer bureau: fs N with a score stated
+    absent_code           every shape: the closed-table code at UNKNOWN_CODE_AT[shape] LEFT OUT (U3 lane e's rule: every
+                          closed-table code a shape reads is required, so the answer is INVALID_RESPONSE "<path> is
+                          required", never a record with the code missing)
+    no_record_no_ref      every shape: res.cd 04 with no res.ref (unusable: res.ref is required)
+    sparse                consumer bureau: enq12 / odAcc / odAmt / ccy left out (each ABSENT from the facts, never 0)
+    ok_b                  consumer bureau: a SECOND person's report (score 655, no enquiries, no overdue account, no
+                          overdue amount or currency) — EXPECTED_FACTS_B, so two people's checks differ
+    reject_echo           consumer bureau: a 422 whose message echoes the requested PAN (the provider text the door must
+                          never quote)
+    empty_cases           litigation: a FOUND answer with cs [] (lands FOUND, cases 0)
+    snt_no_scale          news: an item states a sentiment but body.sntScale is left out (refused at body.sntScale)
+    empty_lists           sanctions / person sanctions: body.scr.lst is [] (refused at body.scr.lst)
+
+The canonical twins also take `no_history_scored` (consumer bureau: a canonical FOUND answer with fileStatus NO_HISTORY
+that states a score — a canonical answer may say so; the derived bureauScore must not read it). An UNKNOWN mode raises:
+a typo is never served as `ok`.
 
 `expected_canonical(shape, mode)` is HAND-WRITTEN (never computed from the wire fixture).
 """
@@ -119,6 +135,13 @@ EXPECTED = {
 # The landed facts of the consumer bureau's FACTS domain (the domain's declared fact keys), by hand.
 EXPECTED_FACTS = {"fileStatus": "SCORED", "score": 748, "enquiriesLast12m": 3, "overdueAccounts": 1,
                   "overdueAmount": 25000, "overdueCurrency": "INR"}
+# ok_b: the second person's report, by hand (no overdue amount or currency is stated: ABSENT, never 0)
+EXPECTED_FACTS_B = {"fileStatus": "SCORED", "score": 655, "enquiriesLast12m": 0, "overdueAccounts": 0}
+# sparse: the optional counts and the overdue amount left out (ABSENT, never 0)
+EXPECTED_FACTS_SPARSE = {"fileStatus": "SCORED", "score": 748}
+# no_history_scored (canonical twin): a NO_HISTORY file that states a score
+NO_HISTORY_SCORE = 701
+EXPECTED_FACTS_NO_HISTORY = {"fileStatus": "NO_HISTORY", "score": NO_HISTORY_SCORE}
 
 UNKNOWN_CODE_AT = {"litigation_v1": (("cs", 0), "rl"), "news_v1": (("it", 1), "cat"),
                    "sanctions_v1": (("hit", 0), "r"), "consumer_bureau_v1": (("rpt",), "fs"),
@@ -142,7 +165,10 @@ MODE_PATH = {
     ("consumer_bureau_v1", "no_history_with_score"): "body.rpt.sc.v",
     ("consumer_bureau_v1", "bad_status"): "body.rpt.fs",
 }
-GENERIC_PATH = {"wire_error": "res.cd", "wire_v2": "hdr.ver", "wrong_request": "hdr.msgId", "unit_scaled": "body.unit",
+# the refusal of the modes that REMOVE or empty a value (nothing planted to quote)
+REMOVED_PATH = {("news_v1", "snt_no_scale"): "body.sntScale", ("sanctions_v1", "empty_lists"): "body.scr.lst",
+                ("person_sanctions_v1", "empty_lists"): "body.scr.lst"}
+GENERIC_PATH = {"no_record_no_ref": "res.ref", "wire_error": "res.cd", "wire_v2": "hdr.ver", "wrong_request": "hdr.msgId", "unit_scaled": "body.unit",
                 "bad_date": "res.asOn", "no_ref": "res.ref"}
 
 
@@ -151,14 +177,22 @@ def expected_canonical(shape, mode="ok"):
     e = copy.deepcopy(EXPECTED[shape])
     if mode == "empty_hits":
         e["matches"] = []
+    elif mode == "empty_cases":
+        e["cases"] = []
+    elif mode == "ok_b":
+        e = {"report": dict(EXPECTED_FACTS_B)}
+    elif mode == "sparse":
+        e = {"report": dict(EXPECTED_FACTS_SPARSE)}
+    elif mode == "no_history_scored":
+        e = {"report": dict(EXPECTED_FACTS_NO_HISTORY)}
     return e
 
 
 def planted(shape, mode):
     """The value an unusable mode put into the answer (what a refusal message must never quote)."""
     return {"wire_error": WS.PLANTED_CD, "wire_v2": WS.PLANTED_VER, "unit_scaled": WS.PLANTED_UNIT,
-            "bad_date": AS_OF, "unknown_code": TOKEN, "bad_status": TOKEN, "bad_url": TOKEN,
-            "unknown_list": TOKEN, "bad_scale": PLANTED_SCALE, "bad_score": str(PLANTED_SCORE),
+            "bad_date": AS_OF, "unknown_code": TOKEN, "bad_status": TOKEN,
+            "unknown_list": TOKEN, "bad_url": LAST_PLANTED.get(("bad_url", shape)), "bad_scale": PLANTED_SCALE, "bad_score": str(PLANTED_SCORE),
             "score_out_of_range": str(PLANTED_RANGE), "no_history_with_score": "748",
             "amount_no_currency": "45000000", "wrong_request": LAST_PLANTED.get(shape)}.get(mode)
 
@@ -204,6 +238,13 @@ def _wire(shape):
         out_hdr = {"ver": "1", "msgId": hdr.get("msgId"), "ts": "2026-11-30T10:15:00Z"}
         if mode == "no_record":
             return 200, {"hdr": out_hdr, "res": dict(res, cd="04")}
+        if mode == "no_record_no_ref":
+            r = dict(res, cd="04")
+            del r["ref"]
+            return 200, {"hdr": out_hdr, "res": r}
+        if mode == "reject_echo":
+            # the provider's own error text echoing the identifier it was asked on (a 4xx: the chain stops)
+            return 422, {"message": "invalid PAN " + str(((req.get("qry") or {}).get("panNumber")))}
         if mode == "notfound":
             return 404, {"hdr": out_hdr, "res": dict(res, cd="04"), "message": "no record for the subject"}
         if mode == "wire_error":
@@ -239,6 +280,7 @@ def _wire(shape):
                 body["scr"]["sc"] = PLANTED_SCALE
         elif mode == "bad_url":
             body["it"][0]["u"] = f"ftp://{TOKEN.lower()}.example.invalid/file"
+            LAST_PLANTED[("bad_url", shape)] = body["it"][0]["u"]
         elif mode == "unknown_list":
             body["hit"][0]["l"] = TOKEN
         elif mode == "bad_score":
@@ -249,6 +291,26 @@ def _wire(shape):
             body["rpt"]["sc"]["v"] = PLANTED_RANGE
         elif mode == "no_history_with_score":
             body["rpt"]["fs"] = "N"
+        elif mode == "absent_code":
+            path, key = UNKNOWN_CODE_AT[shape]
+            del _at(body, path)[key]
+        elif mode == "sparse":
+            for k in ("enq12", "odAcc", "odAmt", "ccy"):
+                del body["rpt"][k]
+        elif mode == "ok_b":
+            body["rpt"]["sc"]["v"] = 655
+            body["rpt"]["enq12"] = 0
+            body["rpt"]["odAcc"] = 0
+            del body["rpt"]["odAmt"]
+            del body["rpt"]["ccy"]
+        elif mode == "empty_cases":
+            body["cs"] = []
+        elif mode == "snt_no_scale":
+            del body["sntScale"]
+        elif mode == "empty_lists":
+            body["scr"]["lst"] = []
+        elif mode not in ("ok", "slow", None, ""):
+            raise ValueError(f"unknown wire mode {mode!r} for {shape}")
         return 200, {"hdr": out_hdr, "res": res, "body": body}
     return answer
 
