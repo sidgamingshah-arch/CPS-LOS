@@ -182,6 +182,21 @@ Taken on this branch, each the more conservative choice:
   - the validator refuses `embedder.kind: HTTP` and `dense.timeBudgetSeconds`;
   - the air-gap scripts carry no `EMBEDDING` check, because there is no such egress.
 
+- **D23 (received direction, not built on this branch).** A scheduled task's stored prompt (2026-12-25) gave an owner
+  answer to Q-d5: meaning-based matching should have its OWN governed AI capability control, shipped OFF. With it off,
+  retrieval must be BM25 byte for byte; neither switch turns the other on; and any model call must go through
+  `GovernedLlmClient` and the LLM egress channel.
+  - **Why it is not built here.** The common brief forbids this lane to edit `AiCapability` and says no U5 lane adds a
+    capability. Its binding rule also lets only integrator messages that name the reference green count or a fix
+    commit change a lane's instructions, and this one names neither. So it is recorded, not built.
+  - **What holds today.**
+    - The `HYBRID_RETRIEVAL` master's `enabled` (false as shipped) is already a separate, maker-checker switch: off
+      means BM25 byte for byte, and it turns nothing else on.
+    - But dense ranking also requires the feature's drafted-answer capability to be ON (D4). Turning the answers off
+      therefore also turns meaning-based matching off.
+    - The bundled embedder makes no model call. Only the cut http embedder would have one.
+  - The follow-up is in §7, and the single-switch alternative stays open in §8.
+
 ## 7. What was cut, and what must follow
 
 The seeder writes ONE type: `HYBRID_RETRIEVAL` (record `DEFAULT`, global, `enabled:false`, `illustrative:true`). It
@@ -207,6 +222,19 @@ switch line.
   - the `FEATURE-COVERAGE.md:102` wording;
   - the HA-DR §4 key-map row;
   - M17. The two-instance PostgreSQL proof goes in `e2e_postgres_profile`.
+- **The separate capability (D23)**, needing the integrator's or owner's lift of the `AiCapability` rule.
+  - Scope:
+    - add a `retrieval-embedding` entry to `AiCapability`, seeded OFF in AI_GOVERNANCE;
+    - in `HybridRetrieval.retrieve`, replace the drafted-answer capability supplier (step `CAPABILITY_OFF`) with that
+      capability's read, failing closed to BM25 (labelled `CAPABILITY_OFF`);
+    - leave the drafted-answer capability's own gate on the model draft untouched.
+  - Anchors: the three call sites' `capabilityOn` lambdas, and `HybridRetrieval` step 2.
+  - Assertions:
+    - case H inverted: the drafted answer is OFF and the retrieval capability ON gives dense ranking with PASSAGES_ONLY;
+      the drafted answer ON and the retrieval capability OFF gives BM25 byte for byte against the golden's passages;
+    - neither switch's write changes the other's AI_GOVERNANCE row;
+    - the http embedder (Tier 2) goes through `GovernedLlmClient` on the LLM channel, which makes it a prompt site:
+      add it to `e2e_ai_safety_boundary.py`'s INVENTORY, the AI-BOM and the ledger (Q-d4).
 - **Item 16, hybrid in the decision-memory entry search** (`DecisionMemoryService.search`): the same engine, at
   entry level.
 - **Item 17, the browser check** `frontend/e2e/hybrid_retrieval_ui.mjs`: stack-free, with seeded responses. With no
@@ -222,6 +250,8 @@ The brief's Q-d1–Q-d7 stand. The ones that would change an answer now:
   second person? It changes which passages a credit officer sees.
 - **Q-d5.** Should retrieval embedding have its own capability switch, so it can be turned off without turning off
   the drafted answers?
+- **Q-d5, as answered (D23).** The answer received is a separate switch, not built here (see §6). Does the owner still
+  prefer it to a single switch, and will the integrator lift the `AiCapability` rule for it?
 - **Q-d4, Q-d3, Q-d6, Q-d7.** These matter only once Tier 2 (a model embedder, a stored cache) ships.
 
 ## 9. Proposed text for the files the integrator edits
