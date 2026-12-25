@@ -1,0 +1,21 @@
+{{- $cat := .Files.Get "files/services.json" | fromJson }}
+{{- range $name, $svc := $cat.services }}
+{{- if eq $svc.kind "MODULE" }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ $name }}-store
+  labels:
+    {{- include "helix.labels" (dict "name" $name "kind" $svc.kind) | nindent 4 }}
+  annotations:
+    helm.sh/resource-policy: keep
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: {{ $.Values.storage.className | quote }}
+  resources:
+    requests:
+      storage: {{ $svc.storeSize | quote }}
+{{- end }}
+{{- end }}
