@@ -131,7 +131,11 @@ origination, risk, decision, portfolio, copilot, limits, workflow, at their `*_S
 `USER_CHANGE_RBAC_PUSH_FAILED` on config's audit trail with the service and the reason; the approval still
 stands, and that service keeps the old roles until its own cache life ends. Example: a credit officer is moved
 back to analyst while workflow-service is restarting; the answer lists workflow-service FAILED, and for at
-most one cache life workflow still treats them as a credit officer. This holds under oidc / ldap too.
+most one cache life workflow still treats them as a credit officer. Under oidc / ldap the push is not delivered:
+each service asks a bearer on its governance endpoints and the push carries none, so the answer lists every service
+FAILED and a removed role takes effect at each service's own cache life (`helix.rbac.cache-ttl-seconds`, 5 s by
+default). The push is decided by roles only: a MOVER that keeps the roles and only narrows the org unit pushes
+nothing, since no service reads an org unit for access today (handoff Q-c).
 
 ## 5. Leaver blockers and their sources
 

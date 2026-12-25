@@ -1399,9 +1399,10 @@ public class UserAdminService {
                 ? "A leaver's registered sessions are ended on approval (the gateway refuses them from its next refresh). "
                         + "Sessions minted before this release are not registered and end at their own expiry, at most the session cap."
                 : "Under " + securityMode + " the identity provider owns sessions: a leaver's identity-provider session "
-                        + "is not ended here (end it at the identity provider). A removed role is pushed to every service's "
-                        + "role cache on approval and is in force at once; a service that could not be told is named on "
-                        + "the approval's answer and keeps the old roles until its cache life ends.");
+                        + "is not ended here (end it at the identity provider). The role-cache push is not delivered under "
+                        + securityMode + " (each service asks a bearer of it, and the push carries none): a removed role "
+                        + "takes effect at each service's role-cache life (helix.rbac.cache-ttl-seconds, default 5 s), "
+                        + "and the approval's answer names each service it could not tell.");
         m.put("login", builtInLogins() ? "built-in" : "NOT_APPLICABLE (the identity provider owns credentials)");
         if (JOINER.equals(c.getKind())) {
             m.put("lockout", "A returning person's sign-in lockout, if any, stays until an access administrator unlocks it.");
