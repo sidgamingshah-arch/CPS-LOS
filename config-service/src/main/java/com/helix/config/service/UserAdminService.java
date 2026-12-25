@@ -425,8 +425,13 @@ public class UserAdminService {
                 }
             }
             if (!unreadable.isEmpty()) {
-                throw new ApiException(HttpStatus.BAD_GATEWAY, "LEAVER_READINESS_UNREADABLE: " + HumanText.list(unreadable)
-                        + " could not be read, so whether " + storedKey + " still holds work is not known; nothing changed");
+                // Round 2 (u4d-backend-5): a mover is refused under its own code, naming the role it removes.
+                throw new ApiException(HttpStatus.BAD_GATEWAY, (LEAVER.equals(pre.getKind())
+                        ? "LEAVER_READINESS_UNREADABLE: " + HumanText.list(unreadable)
+                                + " could not be read, so whether " + storedKey + " still holds work is not known"
+                        : "ROLE_STILL_EXERCISED_UNREADABLE: " + HumanText.list(unreadable)
+                                + " could not be read, so whether " + storedKey + " still exercises a role this change "
+                                + "removes is not known") + "; nothing changed");
             }
         }
         String loginKey = pre.getUsername() == null ? null : SessionRegistry.loginKey(pre.getUsername());
@@ -449,8 +454,10 @@ public class UserAdminService {
                 decidedOn = withLocal(remoteSections, s.key(), c.getKind(), removesRm(c), c.getId());
                 List<String> blocked = blockingSummary(decidedOn);
                 if (!blocked.isEmpty()) {
-                    throw ApiException.conflict("LEAVER_BLOCKED: " + s.key() + " still holds work — " + HumanText.list(blocked)
-                            + ". Move it with the act each item names, then approve again; nothing changed");
+                    throw ApiException.conflict((LEAVER.equals(c.getKind())
+                            ? "LEAVER_BLOCKED: " + s.key() + " still holds work — "
+                            : "ROLE_STILL_EXERCISED: " + s.key() + " still exercises a role this change removes — ")
+                            + HumanText.list(blocked) + ". Move it with the act each item names, then approve again; nothing changed");
                 }
             }
             requireMinimum(s, end, "approved");

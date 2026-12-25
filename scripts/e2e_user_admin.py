@@ -542,6 +542,13 @@ check("D9b a mover with hierarchy: null is 400 (a mover cannot clear a superviso
       st == 400 and "cannot clear a supervisor" in msg(b)
       and db_rows("SELECT count(*) FROM user_admin_changes WHERE actor_key = ? AND status = 'PENDING'", (J1,)) == pending_before
       and history(J1, "USER_HIERARCHY") == hh_before, (st, msg(b)))
+hh_before = history(J1, "USER_HIERARCHY")
+pending_before = db_rows("SELECT count(*) FROM user_admin_changes WHERE actor_key = ? AND status = 'PENDING'", (J1,))
+st, b = mover(J1, hierarchy=None)
+check("D9b a mover with hierarchy: null is 400 (a mover cannot clear a supervisor), nothing stored",
+      st == 400 and "cannot clear a supervisor" in msg(b)
+      and db_rows("SELECT count(*) FROM user_admin_changes WHERE actor_key = ? AND status = 'PENDING'", (J1,)) == pending_before
+      and history(J1, "USER_HIERARCHY") == hh_before, (st, msg(b)))
 
 # Credential custody (round 2): the approver of a joiner answered an initial credential and that joiner never check
 # each other's proposals, in either direction, and the link survives the joiner's own password change.
@@ -676,6 +683,31 @@ check("F11 their return is a JOINER of the same key", st == 200, (st, msg(rj)))
 if st == 200:
     must(*approve(rj["changeRef"])[:2], "approve the return")
     LEAVE.append(FR)
+# Round 2 (u4d-backend-5): a MOVER that removes RM is refused under its own code while the person is an RM of record.
+FR2 = f"{P}.rm2"
+apply_joiner(FR2, ["RM"])
+LEAVE.append(FR2)
+st, cp2, _ = call("POST", "/counterparty/api/counterparties", {
+    "legalName": f"UA mover {RUN} Ltd", "legalForm": "PRIVATE_LTD", "registrationNo": f"UAM{RUN}",
+    "jurisdiction": "IN-RBI", "segment": "MID_CORPORATE", "sector": "MANUFACTURING", "country": "IN",
+    "listedEntity": False, "regulatedFi": False, "pep": False, "adverseMedia": False, "highRiskJurisdiction": False,
+    "complexOwnership": False, "rmId": FR2}, actor=RM)
+cp2 = must(st, cp2, "create the mover's counterparty")
+st, mv2 = mover(FR2, roles=["ANALYST"])
+check("F2b' a mover removing RM from an RM of record is proposed (the check is at approval)", st == 200, (st, msg(mv2)))
+if st == 200:
+    st, b, _ = approve(mv2["changeRef"])
+    check("F2b the approval is 409 ROLE_STILL_EXERCISED naming the counterparty, ACTOR_ROLE unchanged",
+          refused(st, b, 409, "ROLE_STILL_EXERCISED") and cp2["reference"] in msg(b)
+          and "LEAVER_BLOCKED" not in msg(b) and history(FR2)[0]["payload"]["roles"] == ["RM"], (st, msg(b)))
+    st, res2, _ = call("POST", "/counterparty/api/initiation/ownership/reassign-book",
+                       {"fromRm": FR2, "toRm": RM, "reason": "RM_LEFT_ORGANISATION", "note": "e2e mover"}, actor=HEAD)
+    res2 = must(st, res2, "reassign the mover's book")
+    must(*call("POST", f"/counterparty/api/initiation/ownership/batch/{res2['batchRef']}/decision?accept=true",
+               actor=RM)[:2], "the receiving RM accepts the mover's book")
+    st, b, _ = approve(mv2["changeRef"])
+    check("F2c once the book is reassigned the mover applies (roles [ANALYST])",
+          st == 200 and history(FR2)[0]["payload"]["roles"] == ["ANALYST"], (st, msg(b)))
 
 # ------------------------------------------------------------------ G
 print("== G. the leaver's sessions ==")
@@ -836,6 +868,14 @@ if up:
         st, mv2 = mover(HL, base=PB, roles=["ANALYST", "CREDIT_OFFICER"])
         st2, b2, _ = approve(mv2["changeRef"], base=PB) if st == 200 else (st, mv2, {})
         check("H3 a mover that removes no RM needs no owner read and applies", st == 200 and st2 == 200, (st, st2, msg(b2)))
+        HR = f"{P}.hr"
+        apply_joiner(HR, ["RM"], base=PB)
+        st, mv3 = mover(HR, base=PB, roles=["ANALYST"])
+        st3, b3, _ = approve(mv3["changeRef"], base=PB) if st == 200 else (st, mv3, {})
+        check("H4 a mover removing RM with the owners unreadable is 502 ROLE_STILL_EXERCISED_UNREADABLE, nothing written",
+              refused(st3, b3, 502, "ROLE_STILL_EXERCISED_UNREADABLE")
+              and call("GET", f"/api/masters/ACTOR_ROLE/{HR}", actor=ADMIN, base=PB)[1]["payload"]["roles"] == ["RM"],
+              (st, st3, msg(b3)))
     stop(proc)
 shutil.rmtree(ptmp, ignore_errors=True)
 
