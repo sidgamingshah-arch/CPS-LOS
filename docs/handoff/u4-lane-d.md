@@ -428,6 +428,41 @@ propose an empty change. A failed D20a no longer stops the run before D20b, sinc
 
 The open rbac cache-invalidate door (the owner question) is unchanged.
 
+## 12. Round 4
+
+The integrator's round-4 review of `65dd60b1` (READY_WITH_FOLLOWUPS): one item. No product code changed, so nothing
+was rebuilt; the stack ran the round-3 jars (config-service at `65dd60b1`) with Vite on :5173.
+
+```
+35229f0 U4 lane d round 4 (ND8): the browser suite's cleanup respects credential custody and is checked
+(this handoff is the last commit)
+```
+
+**ND8.** Step 3 has config.checker approve the browser joiner (with a login), so since `88e9346` config.checker holds
+its credential custody, and the cleanup's leaver (config.admin proposes, config.checker approves) was refused 403
+`credential custody`. The catch printed only a NOTE, so the run read green while it left the joiner ACTIVE with a
+working login and a leaver nobody could approve. Now `applyChange` takes a proposer and an approver (default today's
+pair). In the cleanup, config.checker proposes the joiner's leaver and config.admin approves it (as `e2e_user_admin`
+D19). BR keeps today's pair, since it was joined without a login. Each person's ACTOR_ROLE history is re-read and
+checked (`cleanup: <k> ends as a leaver`; an empty history passes), the joiner's answer is checked to be
+`outcome.login === "DISABLED"`, and an exception is a FAIL before the count, so the exit code turns red.
+
+| Run | Result |
+|---|---|
+| `node --check frontend/e2e/user_admin_ui.mjs` | ok |
+| `cd frontend && node e2e/user_admin_ui.mjs` with the fix | **23 / 0**, exit 0 (the three cleanup checks PASS) |
+| mutation A: the old pair back for the joiner's leaver (config.admin proposes, config.checker approves) | 21 / 1, exit 1: `cleanup: uaui….joiner ends as a leaver` FAIL naming `credential custody` (the exception check) |
+| mutation B: the joiner's leaver call skipped | 21 / 1, exit 1: `cleanup: uaui….joiner ends as a leaver` FAIL, the latest payload still `roles: ["ANALYST"]` (the history check) |
+| restored, run again | 23 / 0, exit 0 |
+| `python3 scripts/e2e_user_admin.py` | **158 / 0** |
+
+**Residue, recorded.** Each mutation run leaves its browser joiner ACTIVE (ANALYST, with a working login) on this
+session's scratch store: `uaui449030.joiner` (A, plus its PENDING leaver nobody can approve) and `uaui466150.joiner`
+(B). The store is disposable; no shipped path leaves one.
+
+Not touched, as instructed: ND3 (the integrator's, after own-unit reads merge), and ND1's subject-side strictness, ND4
+and the rbac cache-invalidate door (the owner's).
+
 ---
 
 ASSUMPTIONS
