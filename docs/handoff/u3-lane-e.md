@@ -75,9 +75,9 @@ first and runs the merged regression on a fresh data directory (common brief, "M
 |---|---|---|
 | 1 | hub H2 + `SyntheticWire.request`: send the whole subject | 5: qry is exactly the declared keys; no other identifier / name / reference / country in the bytes (166 / 8) |
 | 2 | hub `reserve`: `requestSha256` over another value than the sent bytes | 5: the row's sha is the sha of the bytes the stub received, all four domains (170 / 4) |
-| 3 | hub: the `EVIDENCE_QUARANTINED` return skipped (a quarantined answer translated and landed) | 9: NOT_STATED, nothing lands; the row EVIDENCE_QUARANTINED (172 / 2) |
+| 3 | hub: the `EVIDENCE_QUARANTINED` return skipped (the EICAR answer is not valid JSON, so it becomes INVALID_RESPONSE "not readable JSON"; nothing can land) | caught by 9's outcome labels: the row and the answer are not EVIDENCE_QUARANTINED (172 / 2). 9's "nothing lands" sub-check is defence in depth: with this fixture nothing could land either way (corrected in round 2) |
 | 4 | `SyntheticWire`: an unknown `res.cd` read as FOUND | 8 `wire_error`: INVALID_RESPONSE, names res.cd, falls back (171 / 3) |
-| 5 | hub: a 404 no longer stops the chain | 7: HTTP 404 is REJECTED_BY_PROVIDER, NOT_STATED, never NO_RECORD (173 / 1) |
+| 5 | hub: a 404 read as a 200 answer (`ans.status() != 200 && ans.status() != 404`, the mutation actually run) | 7: HTTP 404 is REJECTED_BY_PROVIDER, NOT_STATED, never NO_RECORD (173 / 1). Round 2 also ran "a 404 continues the chain" (`>= 500 \|\| == 404` → unavailable): 218 / 2, both 7 checks (corrected in round 2) |
 | 6 | `WireFields.code`: the offending value appended to the message | 8 `unknown_code`: quotes neither the planted value nor a fixture value, MCA / CIBIL / CRILC / GSTN (170 / 4) |
 | 7 | `SyntheticWire`: the `hdr.msgId` comparison dropped | 8 `wrong_request` (171 / 3) |
 | 8 | `SyntheticWire`: the `body.unit` refusal dropped | 8 `unit_scaled` (171 / 3). §6's amounts do not catch it: the fixtures state no unit, so scaling by a stated unit has nothing to scale there |
@@ -183,3 +183,61 @@ code"):
 
 No `docs/DEPLOYMENT-HA-DR.md` row (no lock, cache or in-JVM state), no `requireGlobal` line (the reference records are
 global like the stubs; the type allows a jurisdiction as before), no `PromptNormaliser.PREFIXES` entry (no prompt).
+
+## Round 2 — integration review
+
+The integrator's review of 9c4eef7c named 11 confirmed findings and one refuted one. I took every confirmed finding as
+stated. `origin/product/base` (0e5bdbc) was merged first (885a71a, pushed). Migration parity holds after the merge
+(V109.390 from base, then V109.500).
+
+### Findings and changes
+
+| Finding | Change (commit) | Proof |
+|---|---|---|
+| u3e-wire-1 (medium) | CRILC `sma` / `ac` and the bureau `typ` / `ac` are read `required=true`; Y/N flags stay optional; `WireFields.code` documents the rule and keeps the `required` overload (0844870) | new stub mode `absent_code` and §8 cases for MCA / CIBIL / CRILC (+ GSTN through origination): INVALID_RESPONSE, metered, the message names the path (`body.exp[0].sma is required`) and the mapping, the twin lands, and for CRILC no record reads worstSmaStatus STANDARD. Mutation `codes_optional` (all four back to false): 213 / 7 |
+| u3e-suite-1 / u3e-wire-3 | §5: each declared key carries the counterparty's own value (f5aa43f) | mutation `value_swap` (`r.subject().get(sends().get(0))`): 217 / 3 (MCA, CIBIL, CRILC) |
+| u3e-suite-2 (medium) | stub mode `sparse` (drops optional numbers and flags) and `EXPECTED_SPARSE_ABSENT`, written by hand; §6b: mapped == twin == the sparse expectation, every dropped key absent (f5aa43f) | mutation `amount_zero` (an absent optional amount read as 0): 212 / 8, all four domains; `flag_false` (an absent flag read as false): 216 / 4, CIBIL and CRILC |
+| u3e-wire-4 | the hub's constructor calls `ExternalDataWires.describe()` (7dc435b) | the boot proof is the regression's own boot (the catalogue builds, counterparty starts). I did not plant a broken mapping to show the start failing |
+| u3e-cfg-1 | `ExternalDataWireSeeder` skips a record already `delivered` before validating it (ChargesSeeder's pattern) (931d3ad) | run: the clean build, the fresh-data first boot (the four records seeded, `e2e_base_posture --live` 31 / 0) and the suite's §3. Not run: a second boot over a store that already holds them with a stricter validator |
+| u3e-ui-1 | the Wire mapping column reads the key's presence: absent = "Canonical contract", a blank stated value = "(blank) — not a shipped mapping", in the cell and in the export (80533ac) | tsc, vite build, the UI-contract lint (0). No browser check was run for this column |
+| u3e-docs-1 | INTEGRATIONS.md and the screen (header comment and notice) name both kinds of shipped record (80533ac) | text only |
+| u3e-suite-3 | rows 3 and 5 of the mutation table above corrected | row 5 re-run as "a 404 continues the chain": 218 / 2. I did not plant EICAR as valid JSON; 9's landing sub-check is defence in depth |
+| u3e-suite-4 | stub mode `no_record_no_ref` (`res` with `cd 04` and no `ref`); §8 case: INVALID_RESPONSE, metered, names `res.ref` and the mapping, the twin lands (f5aa43f) | mutation `ref_found_only` (`ref` required only on FOUND): 217 / 3 |
+| u3e-suite-5 | §6: the mapped provider's EXTERNAL_DATA_FETCHED detail states `<code>@1`, the twin's has no key; GSTN: the hand-over provenance (read from the hub's own `/retrieve`, because origination keeps it only in its columns) and the hand-over event the same; §13: the canonical STUBSHAPE landing event has no key (f5aa43f) | mutation `no_wire_in_audit` (`wireMapping` removed from both audit compacts and the provenance): 216 / 4 |
+| u3e-suite-6 | new §0 lands one canonical record per compared domain (cpA: LITIGATION / RATING / NEWS; cpX: MCA / CIBIL / CRILC) through canonical probe providers, asserts each STATED, then the snapshots are taken, so §14 compares STATED records (f5aa43f) | 6 new checks pass. No mutation: these are preconditions |
+| u3e-suite-7 | the stub records the sha256 of the exact bytes it sent, on every wire-branch answer including the 404 path; §6, §10 and §11 assert evidence sha == record == call row == the stub's sha (f5aa43f) | checks pass. No dedicated mutation; round 1's `sha_over_canonical` covers the request side |
+| u3e-wire-2 (refuted) | no change | see Q8 |
+
+The new suite is 220 checks (174 in round 1). Each mutation ran in a throwaway worktree with helix-common, config and
+counterparty all rebuilt, which avoids round 1's stale-jar problem (rows 11 and 13 above).
+
+### For U4e
+
+The rule a new mapping follows: a closed-table code (a status, a class, a type) is read `required=true`, so an absent
+code is INVALID_RESPONSE and never a missing value. A Y/N flag and an optional number stay optional: absent means the key
+is absent, never false or 0. §6b's sparse case and §8's `absent_code` case are the templates.
+
+### Open question
+
+- **Q8 (u3e-wire-2, refuted by the integrator).** An absent list (`acc`, `exp`, `chg`, `rtn`) is read as empty. That
+  matches the canonical contract, where an absent list is an empty one. Should a licensed schema that says "the list
+  is always present" make an absent list INVALID_RESPONSE? Default: no change until a licensed schema says so.
+
+### Counts
+
+Run on f5aa43f (the round 2 fixes over the product/base merge):
+
+- Clean build (`mvn -DskipTests clean package`, release 21 on the command line only): OK.
+- `e2e_india_adapters_1`: 220 / 0 alone and in the regression.
+- Full regression on fresh data (`run-all.sh` over an empty `data/`): **259 suites, 21,013 passed, 0 failed, about 6,080 s**,
+  Overall PASS. Round 1 was 257 / 20,813; the merge from product/base brought two suites. Among them: `e2e_smoke` 549,
+  `e2e_connector_hub` 98, `e2e_data_sources_config` 81, `e2e_bahrain_pack` 52.
+- `e2e_base_posture --live`: 31 / 0.
+- Static checks, all passing: migration parity, HTTP client timeouts, pinned supply chain, masters catalogue, airgap,
+  HTTP client inventory `--check`, client content.
+- Frontend: tsc, vite build, UI-contract lint `--strict` 0 violations, lint selftest. No browser suite was re-run in
+  round 2.
+- Mutations, each in a throwaway worktree, each caught (passed / failed): `value_swap` 217 / 3, `amount_zero` 212 / 8,
+  `flag_false` 216 / 4, `codes_optional` 213 / 7, `ref_found_only` 217 / 3, `no_wire_in_audit` 216 / 4,
+  `http404_continues` 218 / 2.
+
