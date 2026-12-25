@@ -1,9 +1,11 @@
 # Week U4, lane e: India adapters II — litigation, news, sanctions and the person bureau (handoff)
 
 Branch `claude/ubi-u4-e-india-adapters-2`, cut `cd91fc72` (`product/base`) with the two U3 lanes merged on it:
-U3 lane d `3a6c5bdf` and U3 lane e `9c4eef7c` (merge `55ba53cd`). U3 lane e later moved to `885a71a6`, which only
-re-merged `product/base`; it is merged too and brought no content change. No other lane was merged. No fix commit was
-named to this lane.
+U3 lane d `3a6c5bdf` and U3 lane e `9c4eef7c` (merge `55ba53cd`). Before the final verification both U3 tips were
+fetched again and merged: U3 lane e `885a71a6` (merge `39ebfbee`, which only re-merged `product/base`), then U3 lane d
+`f4c05b5d` (merge `b69608e1`) and U3 lane e `f5aa43f7` (merge `1428cd00`), both clean. U3 lane d's tip carries its own
+merge of `product/base` `3c0195e4` (U2 lane a org placement, U2 lane d IN-RBI review), so those arrive through it; no
+other lane was merged directly. No fix commit was named to this lane.
 
 Tiers 1 to 4 are built. Tier 5 (screens) is CUT (§7). Three suite sections of the brief are not written (§7).
 
@@ -30,8 +32,9 @@ Tiers 1 to 4 are built. Tier 5 (screens) is CUT (§7). Three suite sections of t
 
 `700cea57` wire mappings on configured domains and the five adapters · `b8ffab40` stub shapes II · `9549512a` Tier 1
 suite, registration, INTEGRATIONS · `28a7b7da` Tiers 2–4 (the person bureau, the policy block, the door, V109.560, G3,
-seeds, `bureauScore`) · `71d3b713` the Tier 2–4 suite sections · the merge of U3e `885a71a6` · REVIEW_FIXES · this
-handoff.
+seeds, `bureauScore`) · `71d3b713` the Tier 2–4 suite sections · `39ebfbee` merge of U3e `885a71a6` · `6dadc853`
+review fixes · `23874398` suite fixes from the first full run · `b69608e1` / `1428cd00` merges of the moved U3 tips ·
+this handoff.
 
 ## 3. Migrations
 
@@ -51,7 +54,38 @@ VERIFICATION
 
 ## 5. Independent review
 
-REVIEW
+Two reviewer subagents read the branch's diff against the cut, independently of this handoff: one on the backend
+(correctness, concurrency, data integrity), one on test honesty (does each check prove what its label says).
+
+**Backend: no correctness defect; four reliability items, all fixed in `6dadc853`.**
+- A DUPLICATE hub answer on a repeat ask was refused with an unexplained text: now the text says it was a repeat and
+  nothing was recorded (Decision 27).
+- A failed audit write on a NOT_PERFORMED refusal was swallowed: now logged (Decision 28).
+- `individual_bureau_checks.facts` was sized 4000, smaller than the hub record's data it copies: now 60000 on SQLite
+  (`text` on PostgreSQL), with the comment corrected (`{}` once anonymised).
+- `personFacts` was accepted on an ORIGINATION-owned domain and the generic `retrieve` did not refuse it: now the
+  domain parse requires a COUNTERPARTY owner and `retrieve` refuses a personFacts domain first.
+
+Quality items fixed: `expired` on the GET now uses the same date rule as `bureauScore` (UTC recorded date +
+validForDays). Two are kept as built and documented. Consent and role are read at ask time, not again under the lock:
+the brief asks for consent at ask time, and the lock re-checks identity and the pinned record. The evidence bytes are
+outside G3 (Decision 15, Q9).
+
+**Test honesty: fifteen items, most strengthened in `6dadc853`.** Self-approval is asserted 403. A positive control
+was added for the wire-mapping check. The minimisation call is asserted 200 with exactly one stub hit, read from the
+newest call row. SERVICE and AI-agent principals are refused on both doors. Each refusal names its own reason. The PAN
+is shown absent from the answer, the GET, `external_data_calls` and every `audit_events` row; the name and date of
+birth are absent from the person's events. Each unusable mode adds exactly one audit event. Supersession is asserted
+precisely (B CURRENT, A SUPERSEDED). Both people's `bureauScore` are asserted. The eligibility probe is rejected and
+the reject asserted. The reference providers are asserted unapproved, with empty `baseUrl` / `host` and usage
+unchanged. The policy and routing restores are verified after cleanup. What remains uncovered is listed in §7.
+
+**Found by the first full run and fixed in `23874398`.** The suite seeded its actors without invalidating the
+services' RBAC caches, so two refusal checks read the stale directory. A repeat ask on an unchanged provider reference
+is the hub's DUPLICATE, not a fresh landing, so the check now expects the 409 and a new reference to land.
+`e2e_india_adapters_1` now expects this lane's five reference providers in its wire-mapping view check. The one
+`e2e_aa_consent` failure of that run was U3 lane d's own uncounted second expired-consent refusal, which its moved tip
+`b6eef46f` fixes; it passes after the merge.
 
 **Co-edited hunks (anchor text).**
 - `ExternalDataHub.java`: `personScreeningFence` — one `if (domain.personFacts())` test before its existing test;
@@ -65,8 +99,10 @@ REVIEW
 - `run_regression.py`: one entry directly after `("e2e_india_adapters_1", ...)`.
 - `docs/INTEGRATIONS.md`: the "Mappings II (U4 lane e)" paragraph and table after the `e2e_india_adapters_1`
   reference-seeds paragraph in 2d-W.
-- `scripts/e2e_india_adapters_1.py` §1: the U3e reference-provider check relaxed from the whole list to its first four
-  entries (`[:4]`), since this lane's seeder adds five more.
+- `scripts/e2e_india_adapters_1.py`: §1's U3e reference-provider check relaxed from the whole list to its first four
+  entries (`[:4]`), since this lane's seeder adds five more; and `REFS_II` (this lane's five reference codes) added to
+  the expectation of §13's "every provider view carries the wireMapping key" check. Both hunks survived the merge of
+  U3e's moved tip unchanged.
 
 ## 6. Decisions taken
 
@@ -95,6 +131,13 @@ Decisions 1–16 of the brief stand as written. In addition (each the conservati
     that read fails closed (502 `INDIVIDUAL_BUREAU_CONSENT_UNREADABLE`), never a partial read.
 26. **The independent review** used two reviewer subagents (backend, test honesty) rather than a Workflow: the
     session had no explicit opt-in to multi-agent orchestration. No UI was touched, so there is no frontend lens.
+27. **A check is recorded only from a report THIS call landed.** When the hub answers DUPLICATE (the provider repeated
+    a reference and an answer it already gave, so nothing new landed) the door refuses 409
+    `INDIVIDUAL_BUREAU_UNATTRIBUTABLE`, saying it was a repeat, and records nothing; the earlier check stands. A new
+    report (a new provider reference) lands as a fresh check. The alternative, re-recording the earlier record as a new
+    check, would date a report as of a call that did not produce it (Q11).
+28. **A failed trail write on a NOT_PERFORMED refusal** is logged (WARN) and the refusal still answers; the refusal is
+    never turned into a 500 because its own audit failed.
 
 Changed outputs that are not byte-identical: the U3e reference-provider list grows by five records (§1 of
 `e2e_india_adapters_1` relaxed accordingly); `/domains` lists one more domain; `INDIVIDUAL_IDENTITY_POLICY` gains an
@@ -111,6 +154,12 @@ optional key (absent as shipped, so the shipped record is byte-identical); the G
   floor `V109.500` booted to `V109.560`, `subject_kind` NULL on every existing row), §20 (person screening through
   `SCREENING_RT_PERSON` on the individuals screening door). §18's identity correction does prove a stale check no
   longer states `bureauScore`.
+- **Cases the suite does not exercise** (from the test-honesty review; each guard is in code, none is proved by a
+  case): the `person_sanctions_v1` shape (no §20); the stub's `eicar` (quarantined evidence) and `notfound` modes on
+  the bureau door; consent latest-wins across several records, a future `givenAt`, and the consent read's 502; the
+  door's `NO_CHECK_FOR_ID_TYPE` and `ANONYMISED` refusals; a `providerCode` on the request; the erasure verdict is
+  printed and asserted present, not compared with an expected verdict. The suite's probe master records (actors,
+  providers) are left on its private stack, which it deletes.
 - **Seeder types written** (`IndiaAdaptersSeeder`): `EXTERNAL_DATA_DOMAIN` (1), `EXTERNAL_DATA_PROVIDER` (6),
   `EXTERNAL_DATA_ROUTING` (1). No new master type.
 
@@ -121,6 +170,8 @@ views; seed or pack; the purpose register; review before use; evidence under G3;
 
 - **Q10.** Should a mapping be allowed to send a declared identifier TYPE of the domain (Decision 17), or must a bank's
   person domain list the key as a plain identifier too?
+- **Q11.** When a person's bureau answer repeats a report already on record (the hub's DUPLICATE), should the door
+  record a new check pointing at the old report (dated now), or keep refusing as built (Decision 27)?
 
 ## 9. Proposed text for the files the integrator edits
 
