@@ -716,9 +716,15 @@ class OpenAICompatibleClient(OpenRouterClient):
                                prompt_hash, error="EGRESS_REFUSED: " + problem)
         resp = super().complete_json(system, user, schema, prompt_hash,
                                      template_version)
-        if resp.error and self._wire_name and self._wire_name in resp.error:
-            # A server's own error body may echo the name it was sent.
-            resp.error = resp.error.replace(self._wire_name, "<the configured model>")
+        # A server's body (its "model" field, an error message) may echo the
+        # name it was sent. The error text and the raw body are both stored
+        # (llm_call.error / llm_call.response_raw), so the name leaves neither:
+        # the label is what every record carries.
+        if self._wire_name:
+            if resp.error and self._wire_name in resp.error:
+                resp.error = resp.error.replace(self._wire_name, "<the configured model>")
+            if isinstance(resp.raw, str) and self._wire_name in resp.raw:
+                resp.raw = resp.raw.replace(self._wire_name, "<the configured model>")
         return resp
 
 

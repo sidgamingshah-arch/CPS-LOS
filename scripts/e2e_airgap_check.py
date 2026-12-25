@@ -127,6 +127,10 @@ def main():
         ({"AUTOSCORING_LLM": "openai-compatible", "AUTOSCORING_LLM_BASE_URL": "https://llm.bank.internal/v1"},
          {"llm.bank.internal"}, "MODULE_AUTOSCORING"),
         ({"AUTOSCORING_LLM_EGRESS_ALLOWED_HOSTS": "localhost,api.vendor.example"}, set(), "MODULE_AUTOSCORING"),
+        ({"AUTOSCORING_LLM": "openai-compatible", "AUTOSCORING_LLM_BASE_URL": "http://llm.bank.internal/v1",
+          "AUTOSCORING_LLM_EGRESS_ALLOWED_HOSTS": "localhost,llm.bank.internal"}, {"llm.bank.internal"}, "MODULE_AUTOSCORING"),
+        ({"AUTOSCORING_LLM": "openai-compatible", "AUTOSCORING_LLM_BASE_URL": "llm.bank.internal/v1",
+          "AUTOSCORING_LLM_EGRESS_ALLOWED_HOSTS": "localhost,llm.bank.internal"}, {"llm.bank.internal"}, "MODULE_AUTOSCORING"),
         ({"OTEL_EXPORTER_OTLP_ENDPOINT": "http://collector:4317"}, set(), "TELEMETRY_ENV"),
         ({"MANAGEMENT_TRACING_ENABLED": "true"}, set(), "TELEMETRY_ENV"),
         ({"SENTRY_DSN": "https://key@sentry.example/1"}, set(), "TELEMETRY_ENV"),
@@ -151,6 +155,10 @@ def main():
                  {"llm.bank.internal"})
     check("Auto-scoring's OpenAI-compatible adapter on a declared internal host that IS on its list passes",
           status(rep, "MODULE_AUTOSCORING") == "PASS" and not rep.failed(),
+          str([(r["check"], r["status"], r["detail"]) for r in rep.rows if r["status"] != "PASS"]))
+    rep = AC.run({"AUTOSCORING_LLM": "openai-compatible", "AUTOSCORING_LLM_BASE_URL": "http://127.0.0.1:8000/v1"}, set())
+    check("Auto-scoring's adapter on plain http to loopback, on the default list, passes",
+          status(rep, "MODULE_AUTOSCORING") == "PASS",
           str([(r["check"], r["status"], r["detail"]) for r in rep.rows if r["status"] != "PASS"]))
     rep = AC.run({"CAM_LLM_EGRESS_ALLOWED_HOSTS": "localhost,llm.bank.internal"}, {"llm.bank.internal"})
     check("AI CAM's model-host list naming only loopback and a declared internal host passes",

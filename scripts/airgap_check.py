@@ -399,9 +399,17 @@ def check_modules(env, internal, rep):
     as_llm = (env.get("AUTOSCORING_LLM") or "fixture").strip().lower()
     if as_llm == "openai-compatible":
         # U5c: the module's own OpenAI-compatible adapter, allowed only to an internal host on its egress list.
-        h = host_of(env.get("AUTOSCORING_LLM_BASE_URL"))
+        raw_url = (env.get("AUTOSCORING_LLM_BASE_URL") or "").strip()
+        scheme = raw_url.split("://", 1)[0].lower() if "://" in raw_url else ""
+        h = host_of(raw_url)
         if not h:
             problems.append("AUTOSCORING_LLM=openai-compatible with no AUTOSCORING_LLM_BASE_URL")
+        elif scheme not in ("http", "https"):
+            # The module's own rule (OpenAICompatibleClient): http or https, stated; it refuses anything else at start.
+            problems.append("AUTOSCORING_LLM_BASE_URL must start http:// or https:// (the module refuses it otherwise)")
+        elif scheme == "http" and h not in AUTOSCORING_MODULE_DEFAULT:
+            problems.append(f"AUTOSCORING_LLM_BASE_URL is plain http to {h}; the module allows http only to "
+                            "localhost, 127.0.0.1 or ::1 (use https)")
         elif not (is_loopback(h) or h in internal):
             problems.append(f"AUTOSCORING_LLM=openai-compatible calls {h}, neither loopback nor a declared internal host")
         elif h not in autoscoring_effective_hosts(env):

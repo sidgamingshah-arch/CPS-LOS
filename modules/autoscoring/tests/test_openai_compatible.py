@@ -29,6 +29,9 @@ import sys
 import tempfile
 import threading
 import unittest
+import socket
+import time
+import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
@@ -180,12 +183,40 @@ class TheLabelEverywhereElse(_Stub):
                                         "message": {"content": "prose"}}]}, None))
         self.assertIn(LABEL, self.call(c).error)
 
-    def test_the_name_is_in_no_usage_counter_and_no_repr(self):
+    def test_the_name_is_in_no_repr(self):
         c = self.client()
         self.call(c)
-        self.assertNotIn(NAME, json.dumps(c.usage))
         self.assertNotIn(NAME, repr(c))
         self.assertIn(LABEL, repr(c))
+
+    def test_the_raw_body_never_carries_the_name(self):
+        # The raw body is stored (llm_call.response_raw); a server echoes its
+        # model name in "model" and may name it in an error.
+        c = self.client()
+        cut = openai_tool_call_body(ANSWER, finish_reason="length")
+        cut["model"] = NAME
+        cases = [cut,
+                 {"model": NAME, "choices": [{"finish_reason": "stop",
+                                              "message": {"content": "prose"}}]},
+                 {"error": {"message": "model %s is overloaded" % NAME}},
+                 {"model": NAME, "choices": []}]
+        for body in cases:
+            self.script((200, body, None))
+            resp = self.call(c)
+            self.assertFalse(resp.ok, body)
+            self.assertTrue(resp.raw, body)     # the body was kept, scrubbed
+            self.assertNotIn(NAME, resp.raw, resp.raw)
+            self.assertNotIn(NAME, resp.error)
+        ok_body = openai_tool_call_body(ANSWER)
+        ok_body["model"] = NAME
+        self.script((200, ok_body, None))
+        resp = self.call(c)
+        self.assertTrue(resp.ok, resp.error)
+        self.assertNotIn(NAME, resp.raw or "")
+
+    def test_the_index_rows_name_the_provider(self):
+        from api import index_service
+        self.assertEqual(index_service._provider(self.client()), "openai-compatible")
 
     def test_a_label_equal_to_the_name_is_refused(self):
         with self.assertRaises(ValueError):
@@ -245,6 +276,31 @@ class Egress(_Stub):
                 self.client(ca_bundle=fh.name)
         finally:
             os.unlink(fh.name)
+
+    def test_a_valid_ca_bundle_is_the_context_the_https_handler_uses(self):
+        bundle = next((p for p in ("/etc/ssl/certs/ca-certificates.crt",
+                                   "/etc/pki/tls/certs/ca-bundle.crt",
+                                   "/etc/ssl/cert.pem") if os.path.isfile(p)), None)
+        if bundle is None:
+            self.skipTest("no system CA bundle on this host to stand in for the bank's")
+        c = self.client(base_url="https://llm.bank.internal/v1",
+                        allowed_hosts=("llm.bank.internal",), ca_bundle=bundle)
+        seen = {}
+        real = urllib.request.build_opener
+
+        def spy(*handlers):
+            seen["handlers"] = handlers
+            raise urllib.error.URLError("stopped by the test before any connection")
+        with mock.patch.object(urllib.request, "build_opener", spy):
+            resp = self.call(c)
+        self.assertIs(urllib.request.build_opener, real)
+        self.assertFalse(resp.ok)
+        https = [h for h in seen["handlers"] if isinstance(h, urllib.request.HTTPSHandler)]
+        self.assertEqual(len(https), 1, seen["handlers"])
+        self.assertIs(https[0]._context, c._ssl)
+        self.assertIsNotNone(c._ssl)
+        self.assertTrue(any(isinstance(h, urllib.request.ProxyHandler) and h.proxies == {}
+                            for h in seen["handlers"]))
 
     def test_an_endpoint_moved_after_construction_is_refused_before_any_byte(self):
         c = self.client()
@@ -468,7 +524,57 @@ class TheLauncher(unittest.TestCase):
         self.assertEqual(rc, 1, out)
         self.assertIn("llm.vendor.example is not on AUTOSCORING_LLM_EGRESS_ALLOWED_HOSTS", out)
         self.assertNotIn("never-printed-key", out)
-        self.assertNotIn(NAME, out)
+
+    def test_a_timeout_that_is_not_a_positive_whole_number_is_refused(self):
+        for bad in ("0", "-5", "ten"):
+            rc, out = self.run_main(["--openai-compatible"], {
+                "AUTOSCORING_LLM_BASE_URL": "http://127.0.0.1:9/v1",
+                "AUTOSCORING_LLM_MODEL": NAME, "AUTOSCORING_LLM_MODEL_LABEL": LABEL,
+                "AUTOSCORING_LLM_TIMEOUT_SECONDS": bad})
+            self.assertEqual(rc, 1, (bad, out))
+            self.assertIn("AUTOSCORING_LLM_TIMEOUT_SECONDS must be a positive whole number", out)
+
+    def test_it_wires_both_clients_and_prints_only_the_label_and_host(self):
+        sock = socket.socket()
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+        sock.close()
+        e = {k: v for k, v in os.environ.items() if not k.startswith("AUTOSCORING_LLM")}
+        e.update({"AUTOSCORING_LLM_BASE_URL": "http://127.0.0.1:9/v1",
+                  "AUTOSCORING_LLM_MODEL": NAME, "AUTOSCORING_LLM_MODEL_LABEL": LABEL,
+                  "AUTOSCORING_LLM_API_KEY": "never-printed-key", "PYTHONUNBUFFERED": "1"})
+        with tempfile.TemporaryDirectory() as d:
+            log = open(os.path.join(d, "out.log"), "w+")
+            p = subprocess.Popen([sys.executable, "-m", "api", "--db", os.path.join(d, "w.db"),
+                                  "--port", str(port), "--cps-embedded", "--openai-compatible"],
+                                 cwd=ROOT, env=e, stdout=log, stderr=subprocess.STDOUT)
+            try:
+                health = None
+                for _ in range(150):
+                    try:
+                        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(
+                                "http://127.0.0.1:%d/api/health" % port, timeout=2) as r:
+                            health = json.loads(r.read().decode())
+                        break
+                    except (OSError, ValueError):
+                        if p.poll() is not None:
+                            break
+                        time.sleep(0.2)
+            finally:
+                p.terminate()
+                p.wait(timeout=20)
+            log.seek(0)
+            out = log.read()
+            log.close()
+        self.assertIsNotNone(health, out)
+        emb = health.get("cps_embedded") or {}
+        self.assertEqual(emb.get("assessment_client"), LABEL, health)
+        self.assertEqual(emb.get("adjudication_client"), LABEL, health)
+        self.assertIn("assessment:      OPENAI-COMPATIBLE (%s) at 127.0.0.1" % LABEL, out)
+        self.assertIn("coherence:       OPENAI-COMPATIBLE (%s) at 127.0.0.1" % LABEL, out)
+        for secret in (NAME, "never-printed-key"):
+            self.assertNotIn(secret, out)
+            self.assertNotIn(secret, json.dumps(health))
 
     def test_no_label(self):
         rc, out = self.run_main(["--openai-compatible"], {

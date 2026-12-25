@@ -991,6 +991,9 @@ def ai_selftest(ok, shipped, golden):
     ok("external mode: an internal host named by --model-egress-host, or loopback, is accepted",
        external_model_problems("https://LLM.bank.internal/v1", "llm.bank.internal", "gpu-a") == []
        and external_model_problems("http://127.0.0.1:9/v1", None, "gpu-a") == [])
+    ok("external mode: a loopback server with no --model-egress-host gets the loopback list (no crash on None)",
+       external_egress_hosts(None) == list(LOOPBACK) and external_egress_hosts("") == list(LOOPBACK)
+       and external_egress_hosts(" LLM.bank.internal ") == list(LOOPBACK) + ["llm.bank.internal"])
     ext_part = {"mode": "external", "profile": {"label": "gpu-a"},
                 "ledger": {"rag-narrative": {"readable": True, **ledger_summary(rows, t0, t1)}}}
     rep = build_report(meta, shipped, fl, g0 + g, {"ok": True, "fixtures": 1, "moved": []}, ext_part)
@@ -1070,20 +1073,33 @@ def ai_selftest(ok, shipped, golden):
            and ch.get("message", {}).get("content", "").startswith(R.LEAD) and b.get("usage", {}).get("completion_tokens"))
         held1 = srv.stats.snapshot()["capabilities"].get("rag-narrative", {}).get("heldMinMs") or 0
         ok(f"live: the held time is at least the 20 ms ttft ({held1} ms)", held1 >= 20)
-        res = []
-        ths = [threading.Thread(target=lambda: res.append(post(msg("copilot")))) for _ in range(2)]
-        wall0 = time.perf_counter()
-        for th in ths:
-            th.start()
-        for th in ths:
-            th.join()
-        wall = (time.perf_counter() - wall0) * 1000.0
-        cp = srv.stats.snapshot()["capabilities"].get("copilot", {})
-        # One slot: the two 20 ms calls run one after the other, so the pair takes at least 40 ms of wall time
-        # whenever the second arrives (a lower bound that load cannot break), and each is held at least 20 ms.
-        ok(f"live: two concurrent requests on one slot are served one after the other (pair took {wall:.1f} ms "
-           f">= 40, each held >= 20)", [x[0] for x in res] == [200, 200] and wall >= 40
-           and (cp.get("heldMinMs") or 0) >= 20 and cp.get("calls") == 2)
+        # One slot, a 300 ms call: the queued request is held for its own 300 ms plus the first one's remainder, so
+        # the longer of the two held times is near 600 ms when the slot serialises and near 300 ms when it does not.
+        # The arrival gap between the two threads (milliseconds) cannot bridge that, loaded host or not.
+        srv2, port2 = R.start({"ttftMs": 300, "tokensPerSecond": 1000000, "completionTokens": {"default": 3},
+                               "slots": 1, "label": "perf-mini"})
+        try:
+            base2 = f"http://127.0.0.1:{port2}"
+            res = []
+
+            def post2():
+                req = urllib.request.Request(base2 + "/v1/chat/completions", data=json.dumps(msg("copilot")).encode(),
+                                             method="POST")
+                req.add_header("Content-Type", "application/json")
+                with op.open(req, timeout=10) as r:
+                    res.append(r.status)
+            ths = [threading.Thread(target=post2) for _ in range(2)]
+            for th in ths:
+                th.start()
+            for th in ths:
+                th.join()
+            cp = srv2.stats.snapshot()["capabilities"].get("copilot", {})
+            longest = (cp.get("heldMs") or {}).get("p95") or 0
+            ok(f"live: two concurrent requests on one slot are served one after the other (the queued one held "
+               f"{longest} ms >= 500 for a 300 ms call)", res == [200, 200] and cp.get("calls") == 2
+               and longest >= 500 and (cp.get("heldMinMs") or 0) >= 300)
+        finally:
+            R.stop(srv2)
         st, b = post(dict(msg("copilot"), stream=True))
         ok("live: stream true is 400 with one plain sentence", st == 400 and "Streaming is not served" in str(b))
         st, b = post(dict(msg("copilot"), tools=[{"type": "function"}]))
@@ -1107,7 +1123,7 @@ def ai_selftest(ok, shipped, golden):
         ok("live: a chunked request body is read", rr.status == 200 and cb.get("model") == "perf-mini")
         st, sb = op.open(base + "/stats", timeout=10).status, json.loads(op.open(base + "/stats", timeout=10).read())
         ok("live: /stats counts every call and every refusal",
-           sb["calls"] == 4 and sb["capabilities"]["copilot"]["calls"] == 2
+           sb["calls"] == 2 and set(sb["capabilities"]) == {"rag-narrative", "translation"}
            and sb["refusals"] == {"NO_USER_MESSAGE": 1, "STREAM": 1, "TOOLS": 1} and "SYNTHETIC" in sb["label"])
         mini = {"responder": {"ttftMs": 20, "tokensPerSecond": 1000000, "completionTokens": {"default": 3}},
                 "classes": {"AI_DRAFT": {"overheadBoundMs": 1000}},
@@ -1120,6 +1136,51 @@ def ai_selftest(ok, shipped, golden):
         ok(f"live: AI_RESPONDER_HONEST holds on the live responder's own stats ({hon['detail']})", hon["ok"])
         st, _ = post({}, "/stats/reset")
         ok("live: /stats/reset clears the stats", st == 200 and srv.stats.snapshot()["calls"] == 0)
+        srv3, port3 = R.start({"ttftMs": 20, "tokensPerSecond": 1000000, "completionTokens": {"default": 3},
+                               "slots": 1, "label": "perf-mini"}, kind="autoscoring")
+        try:
+            base3 = f"http://127.0.0.1:{port3}"
+
+            def post3(body):
+                req = urllib.request.Request(base3 + "/v1/chat/completions", data=json.dumps(body).encode(),
+                                             method="POST")
+                req.add_header("Content-Type", "application/json")
+                with op.open(req, timeout=10) as r:
+                    return r.status, json.loads(r.read().decode())
+            tool = lambda params: [{"type": "function", "function": {"name": "submit_assessment",
+                                                                      "parameters": params}}]
+            call_b = {"messages": [{"role": "system", "content": "assess one parameter"},
+                                   {"role": "user", "content": "Parameter: Management experience (MANAGEMENT_EXPERIENCE)"}],
+                      "tools": tool({"type": "object", "required": ["recommended_option"]}), "max_tokens": 64}
+            st, b = post3(call_b)
+            ch = ((b or {}).get("choices") or [{}])[0]
+            calls = (ch.get("message") or {}).get("tool_calls") or []
+            args_ = json.loads(((calls[0] if calls else {}).get("function") or {}).get("arguments") or "{}")
+            ok("live autoscoring: a Call B tools request gets the fixture's scripted tool call, model == the label",
+               st == 200 and b.get("model") == "perf-mini" and len(calls) == 1
+               and args_.get("recommended_option") == "B" and (b.get("usage") or {}).get("completion_tokens"))
+            call_a = {"messages": [{"role": "system", "content": "extract"},
+                                   {"role": "user", "content": "--- PAGE 1 ---\nThe managing director has led the "
+                                    "company through two full industry cycles with steady results."}],
+                      "tools": tool({"type": "object", "required": ["items"], "properties": {"items": {}}})}
+            st, b = post3(call_a)
+            calls = (((b or {}).get("choices") or [{}])[0].get("message") or {}).get("tool_calls") or []
+            items = json.loads(((calls[0] if calls else {}).get("function") or {}).get("arguments") or "{}").get("items")
+            ok("live autoscoring: a Call A extraction request gets one sentence-level item, quoted verbatim",
+               st == 200 and isinstance(items, list) and len(items) == 1
+               and "two full industry cycles" in json.dumps(items))
+            unknown = dict(call_b, messages=[{"role": "user", "content": "Parameter: Unknown (NOT_A_CODE)"}])
+            st, b = post3(unknown)
+            msg_ = (((b or {}).get("choices") or [{}])[0].get("message") or {})
+            ok("live autoscoring: a code the fixture cannot answer gets prose and no tool call",
+               st == 200 and not msg_.get("tool_calls") and msg_.get("content"))
+            snap = srv3.stats.snapshot()
+            au = snap["capabilities"].get("autoscoring") or {}
+            ok("live autoscoring: every call is counted under capability autoscoring, held at least the 20 ms ttft",
+               snap["calls"] == 3 and au.get("calls") == 3 and (au.get("heldMinMs") or 0) >= 20
+               and set(snap["capabilities"]) == {"autoscoring"})
+        finally:
+            R.stop(srv3)
     finally:
         R.stop(srv)
 
@@ -1160,6 +1221,13 @@ def build_report(meta, targets, levels, gates, correctness, ai_part=None):
 
 
 LOOPBACK = ("localhost", "127.0.0.1", "::1")
+
+
+def external_egress_hosts(egress_host):
+    """The stack's LLM egress list in external mode: loopback, plus --model-egress-host when one was given (a loopback
+    base URL needs none)."""
+    extra = (egress_host or "").strip().lower()
+    return list(LOOPBACK) + ([extra] if extra and extra not in LOOPBACK else [])
 
 
 def external_model_problems(url, egress_host, label):
@@ -1264,7 +1332,7 @@ def run(args):
         llm_env = {"HELIX_LLM_PROVIDER": "openai", "HELIX_LLM_BASE_URL": args.model_base_url,
                    "HELIX_LLM_API_KEY": os.environ.get("PERF_MODEL_API_KEY") or "unused",
                    "HELIX_LLM_MODEL_LABEL": args.model_label, "HELIX_LLM_TIMEOUT_MS": str(ai["llmTimeoutMs"]),
-                   "HELIX_LLM_EGRESS_ALLOWED_HOSTS": ",".join(list(LOOPBACK) + [args.model_egress_host.lower()])}
+                   "HELIX_LLM_EGRESS_ALLOWED_HOSTS": ",".join(external_egress_hosts(args.model_egress_host))}
         if args.model_name:
             llm_env["HELIX_LLM_MODEL"] = args.model_name
     pg = PG.PgCluster(label="perf").start(extra_conf=DURABLE_CONF)
@@ -1490,7 +1558,7 @@ def run(args):
                 "profile": ({"responder": ai["responder"], "label": "SYNTHETIC: " + ("a stated latency profile of "
                              "scripts/perf_llm_responder.py; not a model, not a measurement of any hardware")}
                             if not external else {"label": args.model_label,
-                                                  "egressHost": args.model_egress_host.lower(),
+                                                  "egressHost": (args.model_egress_host or "").strip().lower() or None,
                                                   "note": "an external OpenAI-compatible server; latency reported only"}),
                 "gates": agates,
                 "levels": {n: ai_level_report(ai, r, external) for n, r in ai_levels.items()},
