@@ -55,6 +55,7 @@ public class ChargeFilingOutbox {
     static final String CLOSER_MARK = "filing was decided meanwhile";
     static final Pattern ERROR_CODE = Pattern.compile("[A-Z0-9_]{1,60}");
     static final Pattern REGISTRY_REFERENCE = Pattern.compile("[A-Za-z0-9._/:-]{1,200}");
+    private static final java.util.regex.Pattern STATUS_WORD = java.util.regex.Pattern.compile("[A-Z_]{1,30}");
 
     private final ChargeFilingRepository filings;
     private final ChargeFilingAttemptRepository attempts;
@@ -647,8 +648,9 @@ public class ChargeFilingOutbox {
                     + ACK_CONTRACT + " answer");
         }
         if (a.filingKey() == null || !a.filingKey().equals(f.getReference())) {
-            return Verdict.retry("CHARGE_FILING_ACK_KEY_MISMATCH: the answer echoes filing key '" + a.filingKey()
-                    + "', not '" + f.getReference() + "'");
+            // the registry's own text is never echoed into decision's rows, audit or notices (D8)
+            return Verdict.retry("CHARGE_FILING_ACK_KEY_MISMATCH: the answer echoes another filing key, not '"
+                    + f.getReference() + "' (see the evidence document)");
         }
         switch (a.status()) {
             case "REGISTERED" -> {
@@ -663,7 +665,8 @@ public class ChargeFilingOutbox {
                     return Verdict.retry("UNREADABLE_ANSWER: a REGISTERED answer must state registeredOn as a date");
                 }
                 LocalDate created = LocalDate.parse(f.getChargeCreatedOn());
-                if (on.isBefore(created) || on.isAfter(LocalDate.now())) {
+                // one day of slack: a registry a zone ahead of this server states its own today
+                if (on.isBefore(created) || on.isAfter(LocalDate.now().plusDays(1))) {
                     return Verdict.retry("UNREADABLE_ANSWER: the stated registration date " + on + " is before the "
                             + "charge's creation date " + created + " or in the future");
                 }
@@ -682,8 +685,9 @@ public class ChargeFilingOutbox {
                         + "again until the registry states REGISTERED or REJECTED");
             }
             default -> {
-                return Verdict.retry("UNREADABLE_ANSWER: the answer's status '" + a.status() + "' is not REGISTERED, "
-                        + "REJECTED or RECEIVED");
+                return Verdict.retry("UNREADABLE_ANSWER: the answer's status "
+                        + (STATUS_WORD.matcher(a.status()).matches() ? "'" + a.status() + "' " : "")
+                        + "is not REGISTERED, REJECTED or RECEIVED (see the evidence document)");
             }
         }
     }
@@ -774,8 +778,12 @@ public class ChargeFilingOutbox {
         vars.put("status", f.getStatus());
         vars.put("attempts", f.getAttempts());
         vars.put("reason", f.getLastReason() == null ? "" : f.getLastReason());
+        // keyed by the deciding attempt row, so a requeued filing that fails again is noticed again (never the clock)
+        List<ChargeFilingAttempt> rows = attempts.findByFilingIdOrderByIdAsc(f.getId());
+        String attemptRow = rows.isEmpty() ? "none" : String.valueOf(rows.get(rows.size() - 1).getId());
         ns.record(new LifecycleNoticeService.Notice(FAILED_NOTICE, SUBJECT, f.getReference(),
-                "charge-filing:" + f.getReference() + ":" + f.getStatus() + ":" + f.getAttempts(), null, null,
+                "charge-filing:" + f.getReference() + ":" + f.getStatus() + ":" + f.getAttempts() + ":" + attemptRow,
+                null, null,
                 List.of(), vars, PRINCIPAL));
     }
 
@@ -888,6 +896,13 @@ public class ChargeFilingOutbox {
         tx.executeWithoutResult(st -> {
             keyedLock.lock(LOCK, filings.lockKeyOf(filingId).orElseThrow());
             ChargeFiling g = filings.findById(filingId).orElseThrow();
+            if (REGISTERED.equals(g.getStatus()) && g.getDecidedBy() != null) {
+                // registered between the check above and the create: the item just opened is closed again, never
+                // left open for a filed charge (the mark saw no item to close)
+                tc.closeMirrorAfterCommit(TaskClient.MirrorClose.of(SUBJECT, g.getReference(), TASK_TYPE,
+                        taskDedupe(g.getReference()), g.getDecidedBy(), "CHARGE_FILING_REGISTERED",
+                        "Charge registered under " + g.getRegistryReference()));
+            }
             if (g.getTaskMirroredAt() == null) {
                 g.setTaskMirroredAt(Instant.now());
                 filings.save(g);

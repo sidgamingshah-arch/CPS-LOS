@@ -531,7 +531,7 @@ public class ChargeFilingService {
             f.setDecidedBy(who);
             f.setDecidedAt(at);
             f.setDecideReason(why);
-            f.setLastReason("approved by " + who + (why == null ? "" : ": " + why));
+            f.setLastReason(cut("approved by " + who + (why == null ? "" : ": " + why), 2000));
             f.setUpdatedAt(at);
             filings.save(f);
             Map<String, Object> detail = new LinkedHashMap<>();
@@ -590,7 +590,7 @@ public class ChargeFilingService {
             f.setDecidedBy(who);
             f.setDecidedAt(at);
             f.setDecideReason(why);
-            f.setLastReason(verb + " by " + who + ": " + why);
+            f.setLastReason(cut(verb + " by " + who + ": " + why, 2000));
             f.setUpdatedAt(at);
             filings.save(f);
             audit.human(who, event, SUBJECT, f.getReference(), "Charge filing " + f.getReference() + " " + verb
@@ -622,7 +622,7 @@ public class ChargeFilingService {
             f.setNextAttemptAt(null);
             f.setRequeuedBy(who);
             f.setRequeueReason(why);
-            f.setLastReason("requeued by " + who + " from " + prior + ": " + why);
+            f.setLastReason(cut("requeued by " + who + " from " + prior + ": " + why, 2000));
             f.setUpdatedAt(at);
             filings.save(f);
             Map<String, Object> detail = new LinkedHashMap<>();

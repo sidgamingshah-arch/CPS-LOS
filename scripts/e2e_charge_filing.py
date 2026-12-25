@@ -861,6 +861,13 @@ def run(stack, stub, outside):
     rq(e400)
     run_now()
     check("9c a REFUSED filing requeued: REGISTERED", filing(e400)["status"] == "REGISTERED", filing(e400)["lastReason"])
+    eq_ref = modes["EICAR"][0]
+    stub.set_mode(by_key={eq_ref: "EICAR"})
+    rq(eq_ref)
+    run_now()
+    check("9d a requeued filing that fails the same way again is noticed again (two CHARGE_FILING_FAILED notices, "
+          "keyed by the deciding attempt row, never the clock)", filing(eq_ref)["status"] == "ANSWER_QUARANTINED"
+          and len(notices("CHARGE_FILING_FAILED", eq_ref)) == 2, str(len(notices("CHARGE_FILING_FAILED", eq_ref))))
 
     # ------------------------------------------------------------------ 10. the record re-read on every claim
     print("\n== 10. the record re-read on every claim ==")
@@ -998,9 +1005,8 @@ def run(stack, stub, outside):
 
     # ------------------------------------------------------------------ 13. notices
     print("\n== 13. notices ==")
-    one_each = {r_: len(notices("CHARGE_FILING_FAILED", r_)) for r_ in (modes["E400"][0], modes["EICAR"][0],
-                                                                         modes["REJECTED"][0], rr)}
-    check("13a one CHARGE_FILING_FAILED notice per failure state (REFUSED, ANSWER_QUARANTINED, REJECTED_BY_REGISTRY)",
+    one_each = {r_: len(notices("CHARGE_FILING_FAILED", r_)) for r_ in (modes["E400"][0], modes["REJECTED"][0], rr)}
+    check("13a one CHARGE_FILING_FAILED notice per failure state (REFUSED, REJECTED_BY_REGISTRY; ANSWER_QUARANTINED in 9d)",
           all(v == 1 for v in one_each.values()), str(one_each))
     fails = notices("CHARGE_FILING_FAILED") + notices("CHARGE_FILING_OVERDUE")
     check("13b no applicant leg on any of them, and no chargor name in their variables",
