@@ -512,6 +512,9 @@ def question_for(feature, which):
     return {"LIT": QUESTIONS[feature], "OUT": Q_OUT, "INSTR": Q_INSTR}[which]
 
 
+ASK_CAPS = []  # every provider request's capability, per ask (u5d-suite-4)
+
+
 def record_answer(stack, provider, fx, feature, question, shape, actor="credit.officer"):
     """Ask once; return (raw response, {response, row, audit, prompts}) — the record is NOT yet normalised."""
     provider.set(shape)
@@ -525,6 +528,7 @@ def record_answer(stack, provider, fx, feature, question, shape, actor="credit.o
     if feature == "DEAL_DOCUMENTS":
         evs = [e for e in evs if e.get("id") not in seen]
     ev = evs[0] if evs else None
+    ASK_CAPS.append([r["cap"] for r in provider.since(n0)])
     rec = {"status": st, "response": body, "row": row,
            "audit": None if ev is None else {"eventType": ev.get("eventType"), "actorType": ev.get("actorType"),
                                              "actor": ev.get("actor"), "detail": ev.get("detail")},
@@ -1038,6 +1042,10 @@ def case_c_to_l(stack, provider, proxy, fx, stack_a_results, stack_a_syn):
     norm_c = Normaliser(fx)
     corpora = {f: Corpus(stack, fx, f) for f in FEATURES}
 
+    # u5d-suite-4: the ledger, from before C to after L, holds one model-call row per drafting request and nothing
+    # for an embedding (the bundled embedder is a local computation, never a model call).
+    led0 = db(stack, "decision.db", "SELECT coalesce(max(id), 0) AS m FROM llm_usage")[0]["m"]
+    preq0, ask0 = len(provider.requests), len(ASK_CAPS)
     print("\n-- C. bundled, master OFF --")
     results, raw = golden_run(stack, provider, fx)
     for k, rec in sorted(raw.items()):
@@ -1352,6 +1360,21 @@ def case_c_to_l(stack, provider, proxy, fx, stack_a_results, stack_a_syn):
           and (hybrid_of(b) or {}).get("status") == "APPLIED", (b.get("notSearched"), hybrid_of(b)))
     case_e_tie(stack, provider, fx, pol)
     case_e_depth(stack, provider, fx)
+    print("\n-- the ledger from C to L --")
+    rows = db(stack, "decision.db", "SELECT id, capability, model_call FROM llm_usage WHERE id > ? ORDER BY id", (led0,))
+    # decision-service's drafting requests (document uploads make origination's own extraction requests, which land in
+    # origination's ledger, not decision's)
+    reqs = [q for q in provider.requests[preq0:] if q.get("cap") in CAPS]
+    asks = ASK_CAPS[ask0:]
+    calls = [r for r in rows if r["model_call"]]
+    check("ledger non-vacuity: the cases between C and L drafted through the provider", len(reqs) > 0 and asks, len(reqs))
+    check(f"ledger: during each of the {len(asks)} asks from C to L every provider request is a drafting capability's"
+          " (the embedding never reaches the provider)", all(c in CAPS for a in asks for c in a),
+          sorted({c for a in asks for c in a} - set(CAPS)))
+    check(f"ledger: decision's model-call rows from C to L ({len(calls)}) equal the drafting requests ({len(reqs)}), and"
+          " every new row is a drafting capability's (no row per embedding)",
+          len(calls) == len(reqs) and all(r["capability"] in CAPS for r in rows),
+          (len(calls), len(reqs), sorted({r["capability"] for r in rows} - set(CAPS))))
     # u5d-suite-2 under bundled: the retrieval-embedding capability OFF is BM25's top K and tie-break exactly
     set_capability(stack, RETRIEVAL_CAP, False)
     try:
