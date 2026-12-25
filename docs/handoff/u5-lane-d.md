@@ -408,4 +408,28 @@ the ones below.
 
 ### Counts
 
-COUNTS_PENDING
+All on the branch head after `mvn -DskipTests -Dmaven.compiler.release=21 clean package`, a fresh `HELIX_DATA_DIR`,
+`bash scripts/run-all.sh` and 90 s for the seeders. The integrator says the owner paused all work at 06:10 UTC; this
+session did not learn of the pause until the resume, and the regression it had already queued ran from 06:52 UTC to
+completion. Its results are reported as measured.
+
+- **`e2e_base_posture --live`:** 31 passed, 0 failed (reference 31 / 0); `--selftest` 26 / 0.
+- **Full regression** (`python3 scripts/run_regression.py`, run alone on the stack, 101 min): report
+  `regression-reports/20261225T065209.md` / `.json` at `f986fb36`. **261 suites; 260 passed, 1 failed in the run,
+  21,187 assertions passed.**
+  - The one failure, `e2e_cbs_writeback` (0 / 1), never started: its private config-service could not bind its
+    OS-assigned port ("Port 38777 was already in use", the free-port race between choosing a port and binding it).
+    Re-run alone at once on the same stack: **173 passed, 0 failed**. No assertion of that suite failed, and this lane
+    touches nothing it covers.
+  - With the re-run: **261 suites, 21,360 passed, 0 failed.** Against the reference (260 suites, 20,973 passed, 0
+    failed at `3bced540`): one suite more (`e2e_hybrid_retrieval`, 384 / 0), and 20,973 + 384 + 3 (the three
+    `e2e_airgap_check` checks this lane adds) = 21,360, exactly.
+- **The suites the integrator named**, from the same run: `e2e_hybrid_retrieval` 384 / 0; `e2e_policy_library` 41 / 0;
+  `e2e_decision_memory` 47 / 0; `e2e_cross_lingual` 75 / 0; `e2e_airgap_check` 87 / 0; `e2e_ai_safety_boundary` 63 / 0;
+  `e2e_base_posture` 31 / 0; `e2e_ai_telemetry` 58 / 0. The suites that read AI_GOVERNANCE records, among them
+  `e2e_ai_governance` 44 / 0, `e2e_llm` 608 / 0, `e2e_ai_abstention` 52 / 0 and the rest listed in the report, all
+  passed: the new capability's `enabled:false` record moves none of them.
+- **Static:** `check_client_content.py` 0 hits and the commit-message deny check 0 hits before every push;
+  `sbom/` regenerated with `scripts/build_sbom.py --skip-maven`.
+- **Frontend:** no frontend file changed in round 2, so the round-1 browser runs stand.
+- **Needs nobody's approval:** nothing in round 2 waits on an approval this session could not give.
