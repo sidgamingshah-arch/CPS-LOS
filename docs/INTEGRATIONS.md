@@ -812,6 +812,83 @@ from, and the next pass posts the same key and bytes again. There is no "close" 
 (`ackOverdue`) until the CBS acknowledges it or a person requeues it. Nothing on this path writes an
 exposure, ECL row, limit, collateral, export batch or status (`e2e_cbs_writeback`).
 
+#### 2f-F. Charge filings → the central registry of security interests and the companies registry (U4 lane a)
+
+**What travels.** One filing of a charge the bank holds over a deal's collateral: `POST` of a `helix.charge-filing/1`
+JSON document to a governed registry endpoint (the registry itself, or the bank's filing relay), one filing per
+(deal, collateral, registry kind, filing kind). Registry kinds: `SECURITY_INTEREST_REGISTRY`, `COMPANIES_REGISTRY`.
+Filing kind: `CREATION` only (modification and satisfaction are not built; a record naming them is 400
+`FILING_KIND_NOT_BUILT`).
+
+**Two keys before any byte leaves**, each maker-checker: an APPROVED, `enabled` `FILING_ENDPOINT/<CODE>` record
+(helix-common `FilingEndpointPolicy`, closed schema at submit, bulk and approval and again on every read: `endpoint`
+https, or http only to loopback; `host` = the endpoint's host; `registryKind`; `jurisdictions` (at least one);
+`filingKinds` ⊆ {CREATION}; `enabled`; `ackMode` SYNC only (`FILING_ACK_MODE_NOT_BUILT`); `timeoutMs` 500–30000,
+`maxAttempts` 1–50, `backoffBaseSeconds` 5–3600 doubling; `filerReference`, `purpose`, `owner`; any other key — a
+credential included — is 400) AND its exact host on the **FILING egress channel** (`HELIX_FILING_EGRESS_ALLOWED_HOSTS`,
+loopback by default, or an ACTIVE `LLM_EGRESS_ALLOWLIST` record naming `FILING`; a DATA or CBS approval never opens it).
+A FILING_ENDPOINT is ONE global record: a jurisdiction on the record (or two ACTIVE lines of one code) reads
+`RECORD_AMBIGUOUS` and holds every filing it might cover. No record ships: delivery is OFF. Helix holds no registry
+credential, certificate or key; the registry or relay authenticates Helix at the network layer.
+
+**Prepare and approve (people).** `POST /decision/api/charge-filings {applicationRef, collateralId, registryKind,
+chargeCreatedOn, securedAmount, currency, instrumentDocumentId}` by a person holding `charge-filing-prepare` (CAD_OPS,
+CREDIT_OPS): the deal's binding approval of record and an open CAD case are required (409
+`CHARGE_FILING_DECISION_NOT_APPROVED` / `CHARGE_FILING_CAD_NOT_OPEN`), a withdrawn application is 409, the instrument
+must be a served document of the deal in decision's DMS, one live filing per charge (409 `CHARGE_FILING_EXISTS`,
+`KeyedLock("charge-filing", …)` + `uq_charge_filing_live`). Origination, counterparty-service and the rules are read
+strictly (502, nothing written). The payload is stored in the DMS and pinned by sha256. Approve by a DIFFERENT person
+holding `charge-filing-approve` (CAD_HEAD, CREDIT_ADMIN, LEGAL), which re-reads every quoted fact (409
+`CHARGE_FILING_INPUTS_MOVED`), the instrument (`CHARGE_FILING_INSTRUMENT_NOT_SERVED`) and the payload's bytes → QUEUED.
+Reject (an approver, never the preparer) and withdraw (the preparer) end a PREPARED filing.
+
+**`helix.charge-filing/1`** (fixed key order; a field is ABSENT when its owner does not state it, never invented):
+`contract`, `filingKey` (= the filing's random reference, also the `Idempotency-Key`), `registryKind`, `filingKind`,
+`jurisdiction`, `filerReference` (when an endpoint resolves at prepare), `chargor {counterpartyRef, legalName,
+legalForm, registrationIdentifier}`, `asset {collateralId, collateralType, description, location, registryAssetId,
+chargeRanking}`, `charge {createdOn, securedAmount (a plain decimal string), currency, instrument {documentId,
+sha256}}`, `applicationRef`. Headers: `Idempotency-Key`, `X-Helix-Contract`, `X-Helix-Payload-Sha256`,
+`X-Helix-Endpoint`, `X-Helix-Filing-Reference`. Redirects are never followed.
+
+**`helix.charge-filing.ack/1`** (the synchronous answer): `{contract, filingKey, status: REGISTERED | REJECTED |
+RECEIVED, registryReference, registeredOn, errors[{code}]}`. Every answer is stored in the DMS before it is parsed
+(quarantined = `ANSWER_QUARANTINED`, nothing read).
+
+| Answer | Status | Retried |
+|---|---|---|
+| REGISTERED with a reference (`[A-Za-z0-9._/:-]{1,200}`) and a date on or after the creation date and no later than the day after the server's date (one day of time-zone slack) | REGISTERED (terminal; the work item closed) | — |
+| REJECTED | REJECTED_BY_REGISTRY (terminal; only coded errors `[A-Z0-9_]{1,60}` kept, never message text) | no; a corrected filing is prepared |
+| RECEIVED on a SYNC endpoint, another filing key, no reference, non-JSON, unknown status, oversized | PENDING (`RECEIVED_UNDER_SYNC`, `CHARGE_FILING_ACK_KEY_MISMATCH`, `UNREADABLE_ANSWER`, `ANSWER_TOO_LARGE`) | yes, to `maxAttempts`, then FAILED |
+| 5xx, timeout, connection refused | PENDING | yes, then FAILED |
+| 3xx / 4xx | REFUSED (`FILING_REDIRECT_NOT_FOLLOWED` / `HTTP_4xx`) | only by a person's requeue |
+| an answer the document integrity check quarantines | ANSWER_QUARANTINED (stored as evidence, nothing of it read) | only by a person's requeue (`charge-filing-operate`) |
+| the answer could not be stored as evidence | PENDING (`EVIDENCE_NOT_STORED`, nothing of it read) | yes, to `maxAttempts`, then FAILED |
+| (before a post) the payload document no longer matches its pinned sha256 | PAYLOAD_CHANGED (terminal, the live key released, nothing sent) | no; a corrected filing is a new one |
+
+The `charge-filing-sweep` reads the records strictly (an outage is `CHARGE_FILING_REGISTRY_UNAVAILABLE`, nothing sent),
+re-resolves the endpoint on every claim (`NO_ENDPOINT`, `ENDPOINT_AMBIGUOUS`, `ENDPOINT_DISABLED`, `RECORD_INVALID`,
+`RECORD_AMBIGUOUS`, `FILING_EGRESS_REFUSED` hold it; a filing is pinned to the endpoint of its first post), writes the
+attempt `IN_FLIGHT` with a lease and posts with no transaction open; a post whose answer was never recorded is
+`OUTCOME_UNKNOWN` after the lease and posted again with the same key and bytes; a late answer is kept and surfaced
+(`lateAnswers`, `CHARGE_FILING_LATE_ANSWER`), never applied. `POST …/{ref}/requeue {reason}` by a person holding
+`charge-filing-operate` (CAD_OPS, CAD_HEAD, CREDIT_ADMIN) from REFUSED / FAILED / ANSWER_QUARANTINED.
+
+**The deadline** is governed: `CHARGE_FILING_RULE/<KEY>` (helix-common `ChargeFilingRulePolicy`, maker-checker:
+registry kind, jurisdictions, filing kind, `daysFromCreation` 1–365, chargor legal forms, optional collateral types,
+source, owner). One matching rule gives the due date (`RULE`); none is `DEADLINE_NOT_GOVERNED` (no due date, no work
+item); two are `RULE_AMBIGUOUS` (never the shorter). A record that decides nothing (on a jurisdiction, sharing its key
+with another ACTIVE record, or failing its schema) but says it covers the filing refuses prepare and approve with 409
+`CHARGE_FILING_RULE_NOT_USABLE` naming it: fix or retire the record. No rule ships. A governed due date opens one `CHARGE_FILING_DUE`
+work item in `cad.queue`, closed when the charge is registered or a corrected filing supersedes it. Coverage
+(`GET /decision/api/charge-filings/coverage?applicationRef=`) states ON_TIME / OVERDUE / REGISTERED_ON_TIME /
+REGISTERED_LATE / DEADLINE_NOT_GOVERNED / RULE_AMBIGUOUS / SUPERSEDED (a filing that is not the latest of its charge,
+whose deadline the later filing carries) per filing; OVERDUE is noticed once
+(`CHARGE_FILING_OVERDUE`), each failure state once (`CHARGE_FILING_FAILED`), to CAD_OPS and CREDIT_ADMIN, with no
+applicant leg. `GET …/required/{applicationRef}` lists every collateral a rule covers and the latest filing's state.
+
+Nothing on this path writes a collateral, perfection status, CAD item, decision, limit, exposure or figure of record
+(`e2e_charge_filing`).
+
 ### Wired adapter: Auto-scoring PD calibration → config-service
 
 Auto-scoring (`modules/autoscoring`, :8093) is the bank's own rating-model workbench: it AUTHORS and

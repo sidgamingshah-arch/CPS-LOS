@@ -35,6 +35,10 @@ import tempfile
 AUTHORED_ONLY = {
     "INDUSTRY_OUTLOOK": "sector notes a bank authors with their source and date (IndustryOutlookNotes, U3 c): none ships, so "
                         "with none in force the industry view reads NOT_STATED",
+    "FILING_ENDPOINT": "the charge filing endpoint (FilingEndpointPolicy, U4 a): no filing endpoint ships; a bank authors and "
+                       "approves each registry's endpoint",
+    "CHARGE_FILING_RULE": "the charge filing deadline rule (ChargeFilingRulePolicy, U4 a): no filing rule ships; a bank "
+                          "authors each registry's deadline rule",
     "AICAM_SECTION_MAP": "the AI CAM section-map override (AiCamSectionMap): code defaults ship; a bank authors the override",
     "CHARGE_SCHEDULE": "the per-facility charges schedule (ChargeSchedulePolicy, U2 e): no schedule ships, so with none in "
                        "force the charges read lists no line; a bank authors every schedule",

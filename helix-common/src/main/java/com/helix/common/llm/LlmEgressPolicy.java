@@ -66,7 +66,7 @@ public class LlmEgressPolicy {
      * its own boot list ({@link #bootKey(Channel)}), loopback by default; an approval on one channel never opens
      * another.
      */
-    public enum Channel { LLM, OCR, SCAN, DATA, CBS, BROKER }
+    public enum Channel { LLM, OCR, SCAN, DATA, CBS, BROKER, FILING }
 
     /** The master type that carries maker-checker approvals. */
     public static final String MASTER_TYPE = "LLM_EGRESS_ALLOWLIST";
@@ -150,6 +150,25 @@ public class LlmEgressPolicy {
         boot.put(Channel.BROKER, hosts(LOOPBACK_DEFAULT));
     }
 
+    /*
+     * U4 lane a: the FILING channel (a charge registry, or the bank's filing relay, of decision-service's charge filing
+     * outbox). A policy built outside Spring keeps the loopback default; under Spring the setter below reads the list.
+     */
+    {
+        boot.put(Channel.FILING, hosts(LOOPBACK_DEFAULT));
+    }
+
+    /**
+     * The FILING channel's boot list ({@code HELIX_FILING_EGRESS_ALLOWED_HOSTS}, loopback by default): a charge filing
+     * is posted only when its governed {@code FILING_ENDPOINT} record is approved and enabled AND its exact host is on
+     * this channel — two keys. An approval on any other channel never opens FILING.
+     */
+    @Autowired
+    void setFilingHosts(@Value("${helix.llm.egress.filing-allowed-hosts:${HELIX_FILING_EGRESS_ALLOWED_HOSTS:" + LOOPBACK_DEFAULT + "}}") String filingHosts) {
+        boot.put(Channel.FILING, hosts(filingHosts));
+        log.info("LLM egress allow-list: FILING={}", boot.get(Channel.FILING));
+    }
+
     /**
      * The BROKER channel's boot list ({@code HELIX_BROKER_EGRESS_ALLOWED_HOSTS}, loopback by default): a commodity
      * broker is called only when its governed {@code COMMODITY_BROKER} record approves it AND its exact host is on
@@ -170,6 +189,7 @@ public class LlmEgressPolicy {
             case SCAN -> "helix.llm.egress.scan-allowed-hosts";
             case DATA -> "helix.llm.egress.data-allowed-hosts";
             case CBS -> "helix.llm.egress.cbs-allowed-hosts";
+            case FILING -> "helix.llm.egress.filing-allowed-hosts";
         };
     }
 
