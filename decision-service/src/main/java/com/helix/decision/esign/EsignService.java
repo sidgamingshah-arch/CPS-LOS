@@ -500,6 +500,49 @@ public class EsignService {
         return null;
     }
 
+    /**
+     * The cancel's mark: PROVIDER_TOLD only for a 2xx answer of the closed cancel shape; a 4xx is PROVIDER_REFUSED, a
+     * failed exchange keeps its outcome, a 5xx is PROVIDER_NOT_TOLD, another 2xx shape ANSWER_INVALID. A note is a code
+     * and a sentence, never the answer body.
+     */
+    private String[] cancelOutcome(Exchange ex, EsignRequest r) {
+        Integer st = ex.status();
+        if (st != null && st >= 400 && st < 500
+                && !in(Set.of("ANSWER_REFUSED", "ANSWER_QUARANTINED", "ANSWER_OVER_CAP"), ex.outcome())) {
+            return new String[]{"PROVIDER_REFUSED", "the provider refused the cancel (HTTP " + st + "); the envelope may "
+                    + "still be open at the provider"};
+        }
+        if (ex.failure() != null) {
+            return new String[]{ex.outcome() != null ? ex.outcome() : "PROVIDER_NOT_TOLD", ex.failure()};
+        }
+        if (st == null || st < 200 || st >= 300) {
+            return new String[]{"PROVIDER_NOT_TOLD", "the provider answered HTTP " + st + "; the envelope may still be "
+                    + "open at the provider"};
+        }
+        String problem = cancelAnswerProblem(ex.answer(), r);
+        if (problem != null) return new String[]{"ANSWER_INVALID", problem};
+        return new String[]{"PROVIDER_TOLD", "the provider was told of the cancel"};
+    }
+
+    private String cancelAnswerProblem(JsonNode a, EsignRequest r) {
+        String p = closed(a, EsignContract.CANCEL_ANSWER_KEYS, EsignContract.CANCEL_ANSWER_KEYS);
+        if (p != null) return "ESIGN_ANSWER_INVALID: the cancel answer " + p;
+        if (!EsignContract.CONTRACT.equals(a.get("contract").asText(null))) return "ESIGN_ANSWER_INVALID: another contract";
+        if (!r.getRequestRef().equals(text(a.get("requestRef")))) return "ESIGN_ANSWER_INVALID: the answer names another request";
+        if (!Objects.equals(r.getEnvelopeRef(), text(a.get("envelopeRef")))) {
+            return "ESIGN_ANSWER_INVALID: the answer names another envelope";
+        }
+        if (!"CANCELLED".equals(text(a.get("status")))) return "ESIGN_ANSWER_INVALID: the cancel answer's status is not CANCELLED";
+        return null;
+    }
+
+    private boolean providerTold(EsignRequest r) {
+        for (EsignStep st : steps.findByRequestKindAndRequestIdOrderBySeqAsc(KIND, r.getId())) {
+            if ("CANCEL".equals(st.getKind()) && "PROVIDER_TOLD".equals(st.getOutcome())) return true;
+        }
+        return false;
+    }
+
     // ================================================================ refresh and landing
 
     /** A person's refresh of an ACCEPTED, ARTEFACT_QUARANTINED or COMPLETED request. */
@@ -809,9 +852,19 @@ public class EsignService {
             keyedLock.lockAll(List.of(new KeyedLock.Key(REQUEST_LOCK, ref),
                     new KeyedLock.Key(GENERATED_LOCK, r.getGeneratedDocumentId())));
             EsignRequest live = requests.findById(r.getId()).orElseThrow();
+            if (CANCELLED.equals(live.getStatus()) && live.getEnvelopeRef() != null && !providerTold(live)) {
+                // the provider was not told yet: a person tells it again; the local cancel is never rewritten
+                audit.human(who, "ESIGN_CANCEL_RETRIED", SUBJECT, ref, "Told the provider again of the cancel of e-sign "
+                        + "request " + ref, detail(live));
+                return view(live);
+            }
             if (!OPEN.contains(live.getStatus())) {
                 throw ApiException.conflict("ESIGN_NOT_CANCELLABLE: request " + ref + " is " + live.getStatus()
-                        + "; only an open request is cancelled");
+                        + (CANCELLED.equals(live.getStatus())
+                        ? (live.getEnvelopeRef() == null
+                        ? "; no provider envelope is recorded for it, so an envelope, if any, must be cancelled at the provider"
+                        : "; the provider was already told of the cancel")
+                        : "; only an open request is cancelled"));
             }
             if (PENDING_SEND.equals(live.getStatus()) && live.getClaimedAt() != null
                     && !live.getClaimedAt().isBefore(Instant.now().minusSeconds(sendInDoubtSeconds))) {
@@ -846,9 +899,8 @@ public class EsignService {
                     keyedLock.lockAll(List.of(new KeyedLock.Key(REQUEST_LOCK, ref),
                             new KeyedLock.Key(GENERATED_LOCK, done.getGeneratedDocumentId())));
                     EsignRequest live = requests.findById(done.getId()).orElseThrow();
-                    step(live, "CANCEL", ex.failure() == null ? "PROVIDER_TOLD" : "PROVIDER_NOT_TOLD", ex.status(),
-                            ex.answerSha(), ex.evidenceId(), who, ex.failure() == null
-                                    ? "the provider was told of the cancel" : cut(ex.failure(), 1000));
+                    String[] mark = cancelOutcome(ex, live);
+                    step(live, "CANCEL", mark[0], ex.status(), ex.answerSha(), ex.evidenceId(), who, cut(mark[1], 1000));
                 });
             } catch (ApiException e) {
                 // refused before a byte left (the provider is no longer approved or its host left the channel)

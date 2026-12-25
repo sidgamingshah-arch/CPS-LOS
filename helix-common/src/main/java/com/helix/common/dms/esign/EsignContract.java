@@ -54,6 +54,9 @@ public final class EsignContract {
     /** The send answer's closed key set. */
     public static final Set<String> SEND_ANSWER_KEYS = Set.of("contract", "requestRef", "envelopeRef", "status", "reason");
 
+    /** The cancel answer's closed key set, all required; its status is CANCELLED. */
+    public static final Set<String> CANCEL_ANSWER_KEYS = Set.of("contract", "requestRef", "envelopeRef", "status");
+
     /** The status answer's closed key set. */
     public static final Set<String> STATUS_ANSWER_KEYS = Set.of("contract", "requestRef", "envelopeRef", "status",
             "documentSha256", "artefactSha256", "completedAt", "signers");
