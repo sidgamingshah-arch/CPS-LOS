@@ -229,7 +229,7 @@ def selfcheck():
         passed = len(re.findall(r"^  PASS  ", out, re.M))
         failed = len(re.findall(r"^  FAIL  ", out, re.M))
         check(f"AiSafetySelfCheck ran to completion ({passed} passed, {failed} failed)",
-              proc.returncode == 0 and failed == 0 and passed >= 343, f"exit {proc.returncode}\n{proc.stderr[-2000:]}")
+              proc.returncode == 0 and failed == 0 and passed >= 380, f"exit {proc.returncode}\n{proc.stderr[-2000:]}")
     finally:
         shutil.rmtree(libs, ignore_errors=True)
 

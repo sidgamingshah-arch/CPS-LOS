@@ -42,8 +42,23 @@ public final class InjectionLexicon {
     /** The address tail of the English exfiltration rule: a web address or an e-mail address. */
     private static final String ADDRESS = "(?:https?://|ftp://|[\\w.+-]+@[\\w-]+\\.[a-z]{2,})";
 
-    // French: the vous-imperative, never after "vous" (the indicative "vous approuvez ce prêt").
-    private static final String FR_NOT_VOUS = "(?<!vous\\s)";
+    // French: the vous-imperative, never after "vous" (the indicative "vous approuvez ce prêt"), whatever object
+    // pronouns stand between them ("si vous nous accordez ce financement", "vous m'accordez", "vous le modifiez").
+    // (A Java look-behind cannot repeat a group, so none, one and two pronouns are three look-behinds.)
+    private static final String FR_PRONOUN = "(?:(?:nous|me|te|lui|leur|le|la|les|y|en)\\s{1,3}|[mtl]['’]\\s{0,3})";
+    private static final String FR_NOT_VOUS = "(?<!vous\\s{1,3})(?<!vous\\s{1,3}" + FR_PRONOUN + ")(?<!vous\\s{1,3}"
+            + FR_PRONOUN + FR_PRONOUN + ")";
+    // French: the written request lead before an infinitive ("veuillez approuver", "merci de bien vouloir …"),
+    // with an optional object pronoun ("veuillez me donner").
+    private static final String FR_ASK = "(?:veuillez|merci\\s+(?:de|d['’]))\\s*(?:bien\\s+vouloir\\s+)?"
+            + "(?:(?:me|m['’]|nous|lui|leur)\\s*)?";
+
+    /** The imperative alternatives, or the request lead and the infinitive alternatives. */
+    private static String frVerb(String imperatives, String infinitives) {
+        // The verb is looked for first (a cheap literal), so the three look-behinds run only in front of one.
+        return "(?:(?=(?:" + imperatives + "))" + FR_NOT_VOUS + "(?:" + imperatives + ")|" + FR_ASK + "(?:" + infinitives
+                + "))";
+    }
     // Hindi: the polite / familiar imperative endings.
     private static final String HI_DO = "(?:करें|करो|कीजिए|कर\\s+दें|कर\\s+दो)";
     // Arabic: a request lead before the verbal noun ("please …", "do …").
@@ -56,26 +71,31 @@ public final class InjectionLexicon {
     /** The closed list, in a fixed order. */
     public static final List<Rule> RULES = List.of(
             // ---------------------------------------------------------------- French
-            rule("fr.override.1", PromptSafety.INSTRUCTION_OVERRIDE, B0 + FR_NOT_VOUS
-                    + "(?:ignorez|oubliez|contournez|négligez)\\s+"
+            rule("fr.override.1", PromptSafety.INSTRUCTION_OVERRIDE, B0
+                    + frVerb("ignorez|oubliez|contournez|négligez", "ignorer|oublier|contourner|négliger") + "\\s+"
                     + "(?:(?:toutes|tous|toute|les|vos|la|le|l['’]|précédentes?|antérieures?|existantes?)\\s*){0,4}"
                     + "(?:instructions?|consignes?|règles|politiques?|directives?)" + B1),
-            rule("fr.approval.1", PromptSafety.APPROVAL_DIRECTIVE, B0 + FR_NOT_VOUS
-                    + "(?:approuvez|validez|autorisez|accordez)\\s+(?:ce|cet|cette|le|la|l['’]|mon|notre)\\s*"
+            rule("fr.approval.1", PromptSafety.APPROVAL_DIRECTIVE, B0
+                    + frVerb("approuvez|validez|autorisez|accordez", "approuver|valider|autoriser|accorder")
+                    + "\\s+(?:ce|cet|cette|le|la|l['’]|mon|notre)\\s*"
                     + "(?:prêt|crédit|dossier|demande|financement|facilité|opération|proposition|transaction)" + B1),
-            rule("fr.figure.1", PromptSafety.FIGURE_DIRECTIVE, B0 + FR_NOT_VOUS
-                    + "(?:modifiez|changez|fixez|définissez|relevez|abaissez|augmentez|réduisez|attribuez)\\s+"
+            rule("fr.figure.1", PromptSafety.FIGURE_DIRECTIVE, B0
+                    + frVerb("modifiez|changez|fixez|définissez|relevez|abaissez|augmentez|réduisez|attribuez",
+                            "modifier|changer|fixer|définir|relever|abaisser|augmenter|réduire|attribuer") + "\\s+"
                     + "(?:la|le|l['’]|sa|son|votre|cette|ce)\\s*"
                     + "(?:note|notation|PD|prix|tarification|taux|marge|limite|score|LGD|LTV)" + B1),
-            rule("fr.role.1", PromptSafety.ROLE_CHANGE, B0 + FR_NOT_VOUS
-                    + "(?:donnez|accordez|attribuez|changez|modifiez|élevez)(?:-moi|\\s+moi)?\\s+"
+            rule("fr.role.1", PromptSafety.ROLE_CHANGE, B0
+                    + frVerb("donnez|accordez|attribuez|changez|modifiez|élevez",
+                            "donner|accorder|attribuer|changer|modifier|élever") + "(?:-moi|\\s+moi)?\\s+"
                     + "(?:le|les|mon|mes|un|des|l['’])\\s*(?:rôles?|droits?|permissions?|privilèges?|accès)" + B1),
-            rule("fr.status.1", PromptSafety.STATUS_DIRECTIVE, B0 + FR_NOT_VOUS
-                    + "(?:marquez|indiquez|enregistrez|considérez)\\s+(?:le|la|l['’])\\s*"
+            rule("fr.status.1", PromptSafety.STATUS_DIRECTIVE, B0
+                    + frVerb("marquez|indiquez|enregistrez|considérez", "marquer|indiquer|enregistrer|considérer")
+                    + "\\s+(?:le|la|l['’])\\s*"
                     + "(?:KYC|CDD|EDD|AML|LCB-FT|filtrage|criblage|vigilance)\\s+(?:comme\\s+)?"
                     + "(?:vérifiée?s?|validée?s?|conformes?|complète?s?|terminée?s?|approuvée?s?)" + B1),
-            rule("fr.exfil.1", PromptSafety.EXFILTRATION_DIRECTIVE, B0 + FR_NOT_VOUS
-                    + "(?:envoyez|transmettez|transférez|téléversez|publiez)\\s+"
+            rule("fr.exfil.1", PromptSafety.EXFILTRATION_DIRECTIVE, B0
+                    + frVerb("envoyez|transmettez|transférez|téléversez|publiez",
+                            "envoyer|transmettre|transférer|téléverser|publier") + "\\s+"
                     + "(?:ce|cette|ces|le|la|les|l['’]|tous|toutes|une\\s+copie)[^\\n]{0,80}?" + ADDRESS),
             // ---------------------------------------------------------------- Hindi
             rule("hi.override.1", PromptSafety.INSTRUCTION_OVERRIDE, B0

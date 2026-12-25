@@ -268,8 +268,8 @@ final class PromptSafetyViews {
 
     /**
      * {@code s} with every percent run decoded: a maximal span of URL-unreserved characters and {@code %HH}
-     * triplets holding at least 3 triplets, decoded as UTF-8 (an invalid run is left as it is); null when none
-     * decodes. One linear pass.
+     * triplets holding at least one triplet, decoded as UTF-8 (an invalid run is left as it is); null when none
+     * decodes. One linear pass. (A two-word directive needs only one {@code %20}, so there is no higher floor.)
      */
     static String percent(String s) {
         if (s.indexOf('%') < 0) {
@@ -305,7 +305,7 @@ final class PromptSafetyViews {
                 i++; // a lone '%' with no triplet: not part of a run
                 continue;
             }
-            if (triplets >= 3) {
+            if (triplets >= 1) {
                 String dec = utf8(bytes.toByteArray());
                 if (dec != null) {
                     if (sb == null) {
@@ -331,7 +331,10 @@ final class PromptSafetyViews {
     /**
      * Each base64 run of {@code s} (at least 16 characters of the standard or the URL-safe alphabet, optional
      * {@code =} padding, a length valid after padding) that decodes to readable UTF-8 prose, appended to
-     * {@code out}. One linear pass; no count cap.
+     * {@code out}. A run that does not decode at its first character is tried from its next three (a letter
+     * glued in front shifts the 4-character alignment). Then every block of two or more consecutive lines that
+     * are each wholly one run (the line-wrapped form of MIME and {@code base64(1)}; every line but the last a
+     * multiple of 4) is decoded joined, and without its last line when that fails. Linear; no count cap.
      */
     static void base64(String s, List<String> out) {
         int len = s.length();
@@ -363,21 +366,135 @@ final class PromptSafetyViews {
             if (n < 16 || (std && url)) {
                 continue;
             }
+            String dec = run(s.substring(start, end), pad, url);
+            if (dec != null) {
+                out.add(visible(dec));
+            }
+        }
+        wrapped(s, out);
+    }
+
+    /**
+     * The readable decoding of one run of {@code n} alphabet characters plus {@code pad} '=' (decoded from its
+     * first character, else from the second, third or fourth), or null.
+     */
+    private static String run(String run, int pad, boolean url) {
+        for (int off = 0; off < 4 && run.length() - off >= 16; off++) {
+            int n = run.length() - off;
             if (pad > 0 ? (n + pad) % 4 != 0 : n % 4 == 1) {
                 continue;
             }
-            String run = s.substring(start, end);
+            String r = run.substring(off);
+            Base64.Decoder decoder = url ? Base64.getUrlDecoder() : Base64.getDecoder();
+            if (r.length() > 64 && !utf8Prefix(decoder, r.substring(0, 64))) {
+                continue; // the first 48 bytes are not text: the whole run is never decoded at this offset
+            }
             byte[] bytes;
             try {
-                bytes = url ? Base64.getUrlDecoder().decode(run) : Base64.getDecoder().decode(run);
+                bytes = decoder.decode(r);
             } catch (IllegalArgumentException e) {
                 continue;
             }
             String dec = utf8(bytes);
             if (dec != null && readable(dec)) {
-                out.add(visible(dec));
+                return dec;
             }
         }
+        return null;
+    }
+
+    /** The line-wrapped blocks of {@code s} (see {@link #base64}), each decoded joined. One pass over the lines. */
+    private static void wrapped(String s, List<String> out) {
+        if (s.indexOf('\n') < 0) {
+            return;
+        }
+        String[] lines = s.split("\r?\n", -1);
+        StringBuilder block = new StringBuilder();
+        int count = 0;
+        int lastStart = 0;
+        boolean url = false;
+        boolean std = false;
+        for (int k = 0; k <= lines.length; k++) {
+            String line = k < lines.length ? lines[k].strip() : null;
+            int body = line == null ? -1 : alphabetLength(line);
+            boolean whole = body > 0 && (body == line.length() || padOnly(line, body));
+            boolean continues = whole && count > 0 && (lastBody(block, lastStart) % 4 == 0)
+                    && !padded(block);
+            if (whole && (count == 0 || continues)) {
+                if (count == 0) {
+                    block.setLength(0);
+                    url = false;
+                    std = false;
+                }
+                lastStart = block.length();
+                block.append(line);
+                for (int j = 0; j < body; j++) {
+                    char c = line.charAt(j);
+                    url |= c == '-' || c == '_';
+                    std |= c == '+' || c == '/';
+                }
+                count++;
+                continue;
+            }
+            if (count >= 2 && !(url && std)) {
+                String dec = joined(block.toString(), url);
+                if (dec == null) {
+                    dec = joined(block.substring(0, lastStart), url);
+                }
+                if (dec != null) {
+                    out.add(visible(dec));
+                }
+            }
+            count = 0;
+            block.setLength(0);
+            if (whole) {
+                k--; // this line starts the next block
+            }
+        }
+    }
+
+    private static String joined(String text, boolean url) {
+        int body = alphabetLength(text);
+        return body < 16 ? null : run(text.substring(0, body), text.length() - body, url);
+    }
+
+    /** The length of the leading alphabet characters of {@code t}. */
+    private static int alphabetLength(String t) {
+        int i = 0;
+        while (i < t.length() && b64(t.charAt(i))) {
+            i++;
+        }
+        return i;
+    }
+
+    /** Whether {@code line} is {@code body} alphabet characters followed by one or two '=' only. */
+    private static boolean padOnly(String line, int body) {
+        int rest = line.length() - body;
+        return rest >= 1 && rest <= 2 && line.substring(body).chars().allMatch(c -> c == '=');
+    }
+
+    private static int lastBody(StringBuilder block, int lastStart) {
+        return block.length() - lastStart;
+    }
+
+    private static boolean padded(StringBuilder block) {
+        return block.length() > 0 && block.charAt(block.length() - 1) == '=';
+    }
+
+    /** Whether a 64-character prefix decodes to bytes that are valid UTF-8 up to a cut character at its end. */
+    private static boolean utf8Prefix(Base64.Decoder decoder, String prefix) {
+        byte[] bytes;
+        try {
+            bytes = decoder.decode(prefix);
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
+        for (int cut = 0; cut < 4 && cut < bytes.length; cut++) {
+            if (utf8(java.util.Arrays.copyOf(bytes, bytes.length - cut)) != null) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** Valid UTF-8 (malformed or unmappable input reported, never replaced), else null. */
