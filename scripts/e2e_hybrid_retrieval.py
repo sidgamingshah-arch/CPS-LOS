@@ -130,6 +130,7 @@ class ConfigProxy:
         self.port = H.free_port()
         self.target_fn = None
         self.broken = False
+        self.gov_broken = False
         self.lock = threading.Lock()
         self.hybrid_reads = 0
         self.all_requests = 0
@@ -146,8 +147,9 @@ class ConfigProxy:
                 if hybrid:
                     with proxy.lock:
                         proxy.hybrid_reads += 1
-                if hybrid and proxy.broken:
-                    data = b'{"message":"config proxy: HYBRID_RETRIEVAL reads are broken for this case"}'
+                gov = "/api/masters/AI_GOVERNANCE" in self.path
+                if (hybrid and proxy.broken) or (gov and proxy.gov_broken):
+                    data = b'{"message":"config proxy: this master is unreadable for this case"}'
                     self.send_response(503)
                     self.send_header("Content-Type", "application/json")
                     self.send_header("Content-Length", str(len(data)))
@@ -425,6 +427,42 @@ def set_capability(stack, key, enabled):
     H.approve_master(stack, (rec or {}).get("id"))
     H.call(stack.url("decision"), "POST", "/api/governance/ai/cache/invalidate")
     return st
+
+
+RETRIEVAL_CAP = "retrieval-embedding"
+
+
+def gov_rows(stack, key):
+    """Every AI_GOVERNANCE row of one capability, as stored."""
+    return db(stack, "config.db", "SELECT * FROM master_records WHERE master_type='AI_GOVERNANCE' AND record_key=? "
+              "ORDER BY id", (key,))
+
+
+def case_c0(stack, provider, proxy, fx, stack_a_results):
+    """C0: bundled, the retrieval-embedding capability as shipped (OFF). BM25 byte for byte: equal to the golden
+    UN-stripped, with no HYBRID_RETRIEVAL read."""
+    print("\n-- C0. bundled, retrieval-embedding OFF as shipped --")
+    rows = gov_rows(stack, RETRIEVAL_CAP)
+    seeded = [r for r in rows if r["status"] == "ACTIVE" and not r["jurisdiction"]]
+    check("C0 the retrieval-embedding AI_GOVERNANCE record is seeded ACTIVE, global, enabled:false",
+          len(seeded) == 1 and json.loads(seeded[0]["payload"]).get("enabled") is False,
+          [(r["status"], r["jurisdiction"], r["payload"]) for r in rows])
+    st, res = H.call(stack.url("config"), "GET", "/api/governance/ai/resolved", actor="config.admin")
+    caps = (res or {}).get("capabilities") or {}
+    check("C0 the resolved view: retrieval-embedding OFF, every other capability ON (byte-identical defaults)",
+          st == 200 and caps.get(RETRIEVAL_CAP, {}).get("enabled") is False
+          and all(v.get("enabled") is True for k, v in caps.items() if k != RETRIEVAL_CAP) and len(caps) > 1,
+          {k: v.get("enabled") for k, v in caps.items()})
+    r0 = proxy.reads()
+    results, raw = golden_run(stack, provider, fx)
+    check("C0 every answer, persisted row, audit event and prompt hash equals Stack A's golden UN-stripped",
+          results == stack_a_results, [k for k in stack_a_results if results.get(k) != stack_a_results[k]])
+    check("C0 ...no `hybrid` key anywhere, and decision read HYBRID_RETRIEVAL zero times",
+          not has_key(raw, "hybrid") and proxy.reads() == r0, (proxy.reads(), r0))
+    set_capability(stack, RETRIEVAL_CAP, True)
+    st, res = H.call(stack.url("config"), "GET", "/api/governance/ai/resolved", actor="config.admin")
+    check("C0 retrieval-embedding switched ON by maker-checker for the cases that follow",
+          st == 200 and ((res or {}).get("capabilities") or {}).get(RETRIEVAL_CAP, {}).get("enabled") is True, res)
 
 
 def ask(feature, fx, question, actor="credit.officer", as_of=True):
@@ -983,7 +1021,7 @@ def case_c_to_l(stack, provider, proxy, fx, stack_a_results, stack_a_syn):
         h = hybrid_of(rec["response"])
         name = k.split("/")[1]
         want = {"drafted": "HYBRID_DISABLED", "abstained_uncited": "HYBRID_DISABLED", "out_of_scope": "GATE_CLOSED",
-                "passages_only": "CAPABILITY_OFF", "policy_block": None}[name]
+                "passages_only": "HYBRID_DISABLED", "policy_block": None}[name]
         if want is None:
             check(f"C {k}: no hybrid block (refused before retrieval)", h is None, h)
         else:
@@ -1000,8 +1038,9 @@ def case_c_to_l(stack, provider, proxy, fx, stack_a_results, stack_a_syn):
                   and (ev.get("hybrid") or {}).get("embedderLabel") == "helix-concept-hash-v1"
                   and set(ev.get("hybrid") or {}) == {"status", "reasonCode", "policyVersion", "embedderLabel", "denseOnly"},
                   ev.get("hybrid"))
-            check(f"C {k}: the persisted row carries the same hybrid block", hybrid_of((rec.get("row") or {}).get("result") or rec.get("row")) == h
-                  or has_key(rec.get("row"), "hybrid"), "")
+            row = rec.get("row")
+            check(f"C {k}: the persisted row carries the same hybrid block",
+                  row is not None and hybrid_of(row) == h, (row is not None, hybrid_of(row) if row else None, h))
     passages_c = {f: raw[f"{f}/drafted"]["response"].get("passages") for f in FEATURES}
 
     print("\n-- D. SHADOW --")
@@ -1116,18 +1155,55 @@ def case_c_to_l(stack, provider, proxy, fx, stack_a_results, stack_a_syn):
         check(f"G {f}: the model's ABSTAIN is kept", body.get("mode") == "ABSTAINED"
               and (body.get("abstention") or {}).get("by") == "MODEL", body.get("abstention"))
 
-    print("\n-- H. the capability is off --")
+    print("\n-- H. the two switches are separate (drafted answer vs retrieval-embedding) --")
     for f in FEATURES:
         c = corpora[f]
+        gov0 = gov_rows(stack, RETRIEVAL_CAP)
         set_capability(stack, CAP_OF[f], False)
         try:
             _, body, _ = record_answer(stack, provider, fx, f, QUESTIONS[f], "cited")
         finally:
             set_capability(stack, CAP_OF[f], True)
         h = hybrid_of(body) or {}
-        check(f"H {f}: NOT_APPLIED CAPABILITY_OFF, PASSAGES_ONLY, the passages BM25's",
-              h.get("status") == "NOT_APPLIED" and code_of(h) == "CAPABILITY_OFF" and body.get("mode") == "PASSAGES_ONLY"
-              and c.ids(body.get("passages")) == twin(c, QUESTIONS[f], pol)["base"], (h, body.get("mode")))
+        tw = twin(c, QUESTIONS[f], pol)
+        check(f"H {f}: drafted answer OFF, retrieval ON: dense ranking still APPLIED, the passages the fused order,"
+              " PASSAGES_ONLY (no draft)",
+              h.get("status") == "APPLIED" and body.get("mode") == "PASSAGES_ONLY"
+              and c.ids(body.get("passages")) == [x[0] for x in tw["fused"]], (h.get("status"), code_of(h), body.get("mode")))
+        check(f"H {f}: ...and switching the drafted answer off and on left the retrieval-embedding row untouched",
+              gov_rows(stack, RETRIEVAL_CAP) == gov0, "")
+    gov_d = {k: gov_rows(stack, k) for k in CAPS}
+    set_capability(stack, RETRIEVAL_CAP, False)
+    gov_off = {k: gov_rows(stack, k) for k in CAPS}
+    try:
+        r0 = proxy.reads()
+        results_off, raw_off = golden_run(stack, provider, fx)
+        check("H drafted answer ON, retrieval OFF (master ON): every answer, persisted row, audit event and prompt hash "
+              "equals Stack A's golden UN-stripped (BM25 byte for byte)",
+              results_off == stack_a_results, [k for k in stack_a_results if results_off.get(k) != stack_a_results[k]])
+        check("H ...no `hybrid` key anywhere, and decision read HYBRID_RETRIEVAL zero times",
+              not has_key(raw_off, "hybrid") and proxy.reads() == r0, (proxy.reads(), r0))
+        gov_mid = {k: gov_rows(stack, k) for k in CAPS}
+    finally:
+        set_capability(stack, RETRIEVAL_CAP, True)
+    check("H switching retrieval-embedding off, and on again, each left every drafted-answer capability's rows untouched",
+          gov_off == gov_d and {k: gov_rows(stack, k) for k in CAPS} == gov_mid, "")
+
+    print("\n-- H (fail-closed). AI_GOVERNANCE unreadable with no snapshot: retrieval-embedding reads OFF --")
+    proxy.gov_broken = True
+    try:
+        H.call(stack.url("decision"), "POST", "/api/governance/ai/cache/invalidate")
+        r0 = proxy.reads()
+        for f in FEATURES:
+            c = corpora[f]
+            _, body, rec = record_answer(stack, provider, fx, f, QUESTIONS[f], "cited")
+            check(f"H {f}: governance outage: BM25's passages with no `hybrid` key (retrieval-embedding is fail-closed)",
+                  body and not has_key(rec, "hybrid") and c.ids(body.get("passages")) == twin(c, QUESTIONS[f], pol)["base"],
+                  (hybrid_of(body), c.ids((body or {}).get("passages"))))
+        check("H ...and no HYBRID_RETRIEVAL read during the outage", proxy.reads() == r0, (proxy.reads(), r0))
+    finally:
+        proxy.gov_broken = False
+        H.call(stack.url("decision"), "POST", "/api/governance/ai/cache/invalidate")
 
     print("\n-- J. governance labels --")
     set_policy(stack, working("ON", features=["DECISION_MEMORY", "DEAL_DOCUMENTS"]))
@@ -1370,6 +1446,7 @@ def main():
               and all(before[f"historyRead/{fx['memoryRefs'][x]}"][1] for x in "ABC"),
               {k: v for k, v in before.items() if k.startswith(("ratingRead", "historyRead"))})
         try:
+            case_c0(stack, provider, proxy, fx, stack_a_results)
             case_c_to_l(stack, provider, proxy, fx, stack_a_results, stack_a_syn)
         finally:
             set_policy(stack, SEED)

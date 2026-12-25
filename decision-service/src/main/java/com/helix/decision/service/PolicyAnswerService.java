@@ -131,7 +131,7 @@ public class PolicyAnswerService {
                 pool.stream().map(p -> new PolicyRetrieval.Doc(p.getId(), (p.getSection() == null ? "" : p.getSection() + " ") + p.getText())).toList(),
                 PolicyRetrieval.TOP_K, PolicyRetrieval::terms, () -> {
                     try {
-                        return governance.isEnabled(AiCapability.POLICY_ANSWER, null);
+                        return governance.isEnabled(AiCapability.RETRIEVAL_EMBEDDING, null);
                     } catch (Exception e) {
                         return false;
                     }

@@ -174,7 +174,7 @@ public class DealDocumentQaService {
                 pool.stream().map(p -> new PolicyRetrieval.Doc(p.id(), p.searchText())).toList(), TOP_K,
                 PolicyRetrieval::unicodeTerms, () -> {
                     try {
-                        return governance.isEnabled(AiCapability.DOCUMENT_QA, null);
+                        return governance.isEnabled(AiCapability.RETRIEVAL_EMBEDDING, null);
                     } catch (Exception e) {
                         return false;
                     }

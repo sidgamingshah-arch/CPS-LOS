@@ -23,9 +23,11 @@ import java.util.function.LongFunction;
  *
  * <ol>
  *   <li>Boot provider {@code none}: exactly {@link PolicyRetrieval#rank}, and no {@code hybrid} block.</li>
+ *   <li>The {@code retrieval-embedding} capability off (as shipped), or unreadable: exactly {@link PolicyRetrieval#rank},
+ *       no {@code hybrid} block, no policy read — BM25 byte for byte. It is separate from the feature's drafted-answer
+ *       capability, which gates only the model draft; neither turns the other on.</li>
  *   <li>The gated BM25 list (depth {@link #GATED_DEPTH}). Empty: no passage, {@code NOT_APPLIED GATE_CLOSED}, no policy
  *       read and no embedding. Otherwise the top K of it is today's answer ({@code base}).</li>
- *   <li>The feature's AI capability off: {@code base}, {@code NOT_APPLIED CAPABILITY_OFF}.</li>
  *   <li>The policy read; anything but a usable record: {@code base}, {@code NOT_APPLIED HYBRID_POLICY_*}.</li>
  *   <li>{@code HYBRID_DISABLED} / {@code FEATURE_NOT_LISTED} / {@code EMBEDDER_NOT_GOVERNED}: {@code base}.</li>
  *   <li>Embed the question and the docs (BM25 score desc, id asc; at most {@code maxEmbedPerQuestion − 1}); dense
@@ -64,15 +66,9 @@ public class HybridRetrieval {
         if (embedders.embedder().isEmpty()) {
             return new Result(PolicyRetrieval.rank(question, docs, topK, tokenizer), null, Map.of());
         }
-        RetrievalEmbedder emb = embedders.embedder().get();
-        // 2. the gate decides whether anything is answered
-        List<PolicyRetrieval.Hit> gated = PolicyRetrieval.rank(question, docs, GATED_DEPTH, tokenizer);
-        if (gated.isEmpty()) {
-            return new Result(List.of(), notApplied(emb, null, "GATE_CLOSED: no passage holds at least half of the"
-                    + " question's terms, so nothing is answered and no embedding is computed"), Map.of());
-        }
-        List<PolicyRetrieval.Hit> base = List.copyOf(gated.subList(0, Math.min(topK, gated.size())));
-        // 3. the feature's own AI capability
+        // 2. the retrieval-embedding capability (OFF as shipped; separate from the feature's drafted-answer
+        //    capability, and neither turns the other on). Off — or unreadable, as an exception reads — is BM25 byte
+        //    for byte: exactly today's ranking, no block, no policy read.
         boolean on;
         try {
             on = capabilityOn.getAsBoolean();
@@ -80,9 +76,16 @@ public class HybridRetrieval {
             on = false;
         }
         if (!on) {
-            return new Result(base, notApplied(emb, null, "CAPABILITY_OFF: AI suggestions are off for this feature,"
-                    + " so the passages are ranked by BM25 only"), Map.of());
+            return new Result(PolicyRetrieval.rank(question, docs, topK, tokenizer), null, Map.of());
         }
+        RetrievalEmbedder emb = embedders.embedder().get();
+        // 3. the gate decides whether anything is answered
+        List<PolicyRetrieval.Hit> gated = PolicyRetrieval.rank(question, docs, GATED_DEPTH, tokenizer);
+        if (gated.isEmpty()) {
+            return new Result(List.of(), notApplied(emb, null, "GATE_CLOSED: no passage holds at least half of the"
+                    + " question's terms, so nothing is answered and no embedding is computed"), Map.of());
+        }
+        List<PolicyRetrieval.Hit> base = List.copyOf(gated.subList(0, Math.min(topK, gated.size())));
         // 4. the policy of record (fail-soft)
         HybridRetrievalPolicyClient.Result read = policies.read();
         if (!(read instanceof HybridRetrievalPolicyClient.Read r)) {

@@ -110,7 +110,7 @@ public class DecisionMemoryAnswerService {
         com.helix.decision.retrieval.HybridRetrieval.Result hr = hybrid.retrieve(
                 com.helix.decision.retrieval.HybridRetrieval.DECISION_MEMORY, q, docs, TOP_K, PolicyRetrieval::terms, () -> {
                     try {
-                        return governance.isEnabled(AiCapability.DECISION_MEMORY_ANSWER, null);
+                        return governance.isEnabled(AiCapability.RETRIEVAL_EMBEDDING, null);
                     } catch (Exception e) {
                         return false;
                     }
