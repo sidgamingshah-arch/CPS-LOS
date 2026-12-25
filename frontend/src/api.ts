@@ -822,6 +822,8 @@ export const companyIntel = {
 export const opportunities = {
   policy: () => call<any>("/decision/api/opportunities/policy", "GET"),
   book: (rm: string | undefined, actor: string) => call<any>(`/decision/api/opportunities/book${memoryQuery({ rm })}`, "GET", undefined, actor),
+  /** U3b: the read-only unit book (a person holding opportunity-own-unit; shipped with no role). */
+  unitBook: (actor: string) => call<any>("/decision/api/opportunities/unit-book", "GET", undefined, actor),
   act: (body: { counterpartyRef: string; opportunityType: string; action: "TAKEN" | "DISMISSED"; reason: string }, actor: string) =>
     call<any>("/decision/api/opportunities/actions", "POST", body, actor),
   actions: (rm: string | undefined, actor: string) => call<any[]>(`/decision/api/opportunities/actions${memoryQuery({ rm })}`, "GET", undefined, actor),
@@ -985,6 +987,8 @@ export const sourceIngest = {
 // ---- origination ----
 export const origination = {
   list: () => call<any[]>("/origination/api/applications", "GET"),
+  /** U3b: the deals booked in the reader's org unit (a person holding deal-list-own-unit; shipped with no role). */
+  inUnit: (actor: string) => call<any>("/origination/api/applications/in-unit", "GET", undefined, actor),
   get: (ref: string) => call<any>(`/origination/api/applications/${ref}`, "GET"),
   create: (body: any, actor: string) => call<any>("/origination/api/applications", "POST", body, actor),
   /** H.1 eligibility: append-only assessments under the governed ELIGIBILITY_POLICY (deterministic). */

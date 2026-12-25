@@ -534,7 +534,30 @@ public enum ProtectedAction {
      * (org hierarchy I, week U1). A HUMAN principal; the RM of record is unaffected, and nothing reads a branch for
      * routing, pools, lists or scope in U1.
      */
-    ORG_BRANCH_REASSIGN("org-branch-reassign", Set.of("CREDIT_HEAD", "RM_HEAD"));
+    ORG_BRANCH_REASSIGN("org-branch-reassign", Set.of("CREDIT_HEAD", "RM_HEAD")),
+    /**
+     * Week U3, lane b: read a scoped report dataset by the reader's org UNIT (the deals booked in it and below it).
+     * EMPTY as shipped: no role holds it until a bank grants it through ACTION_ROLE (maker-checker); a person only;
+     * read through {@code UnitScope}.
+     */
+    REPORT_DATASET_OWN_UNIT("report-dataset-own-unit", Set.of()),
+    /**
+     * Week U3, lane b: read the decision memory by the reader's org UNIT. EMPTY as shipped: no role holds it until a
+     * bank grants it through ACTION_ROLE (maker-checker); a person only; read through {@code UnitScope}.
+     */
+    DECISION_MEMORY_OWN_UNIT("decision-memory-own-unit", Set.of()),
+    /**
+     * Week U3, lane b: list the applications booked in the reader's org UNIT ({@code GET /api/applications/in-unit}).
+     * EMPTY as shipped: no role holds it until a bank grants it through ACTION_ROLE (maker-checker); a person only;
+     * read through {@code UnitScope}. The full deal list is unchanged.
+     */
+    DEAL_LIST_OWN_UNIT("deal-list-own-unit", Set.of()),
+    /**
+     * Week U3, lane b: read the next-best-action UNIT book ({@code GET /api/opportunities/unit-book}), read-only. EMPTY
+     * as shipped: no role holds it until a bank grants it through ACTION_ROLE (maker-checker); a person only; read
+     * through {@code UnitScope}. TAKEN / DISMISSED stay with the RM of record or an RM head.
+     */
+    OPPORTUNITY_OWN_UNIT("opportunity-own-unit", Set.of());
 
     private final String key;
     private final Set<String> allowedRoles;

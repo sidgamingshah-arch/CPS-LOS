@@ -142,13 +142,30 @@ public class ReportEngine {
         }
         warnings.addAll(ctx.warnings());
         ReportScope sc = ctx.resolvedScope();
+        if (sc != null && sc.note() != null) warnings.add(sc.note());
         ReportResult result = new ReportResult(ds.key(), columns, capped, totals,
                 filtered.size(), capped.size(), currencies, warnings,
                 sc == null ? null : sc.kind(), ds.sources());
 
+        String executed = "Ran " + (def.title() == null ? "(ad-hoc)" : def.title()) + " over " + ds.key()
+                + " — " + filtered.size() + " scanned, " + capped.size() + " grouped rows";
+        if (sc != null && sc.ownUnit()) {
+            // U3b: an own-unit run also names the unit it was narrowed to; every other scope's detail is unchanged.
+            audit.engine("REPORT_EXECUTED", "Report", def.dataset(), executed,
+                    Map.of("dataset", ds.key(),
+                            "title", def.title() == null ? "" : def.title(),
+                            "dimensions", dims,
+                            "measures", measures,
+                            "filters", def.filters() == null ? List.of() : def.filters(),
+                            "actor", actor == null ? "" : actor,
+                            "scannedRows", filtered.size(),
+                            "returnedRows", capped.size(),
+                            "scope", sc.kind(),
+                            "scopeUnit", sc.unitCode() == null ? "" : sc.unitCode()));
+            return result;
+        }
         audit.engine("REPORT_EXECUTED", "Report", def.dataset(),
-                "Ran " + (def.title() == null ? "(ad-hoc)" : def.title()) + " over " + ds.key()
-                        + " — " + filtered.size() + " scanned, " + capped.size() + " grouped rows",
+                executed,
                 Map.of("dataset", ds.key(),
                         "title", def.title() == null ? "" : def.title(),
                         "dimensions", dims,

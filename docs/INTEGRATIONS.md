@@ -1167,9 +1167,10 @@ record.
   field's currency field), whether it is scoped and the owner read(s) it quotes. `GET
   /portfolio/api/reports/datasets/{key}/rows` returns `{dataset, label, scope, sources, fields, rowCount, rows,
   warnings, provenance: DETERMINISTIC}` — one JSON object per row, capped at `helix.reports.max-rows`. A missing
-  X-Actor is 400; a reader holding neither `report-dataset-bankwide` nor `report-dataset-own-book` is 403 (an RM
+  X-Actor is 400; a reader holding none of `report-dataset-bankwide`, `report-dataset-own-unit` or `report-dataset-own-book` is 403 (an RM
   gets only their own book — counterparties whose `rmId` they are, read live — and the response says
-  `scope: OWN_BOOK`). Every read is audited `REPORT_DATASET_READ` with the actor and scope.
+  `scope: OWN_BOOK`). A unit scope (`report-dataset-own-unit`, `docs/UNIT-SCOPED-READS.md`) is a person's read, so
+  `powerbi.reader`, a SERVICE principal, never reads one. Every read is audited `REPORT_DATASET_READ` with the actor and scope.
 - **Datasets (Theme M + H.8).** `PIPELINE`, `TASKS_SLA`, `USERS_SLA`, `COLLATERAL_VALIDITY`, `MER`, `DECISIONS`,
   `COMPLIANCE_RULE_EVENTS`, `AUTO_DECISIONS`, plus the earlier `EXPOSURE_BOOK` and siblings. Each reads its OWNER's
   API (origination, workflow, decision, counterparty, the services' audit trails) — never another service's tables —

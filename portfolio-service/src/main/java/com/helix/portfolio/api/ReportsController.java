@@ -239,6 +239,7 @@ public class ReportsController {
         DatasetSpec ds = registry.require(key);
         com.helix.portfolio.reports.ReadContext ctx = engine.context(actor);
         com.helix.portfolio.reports.ReportScope scope = ctx.scope();
+        if (scope.note() != null) ctx.warn(scope.note());
         if (ds.scope() == null && !scope.bankwide()) {
             throw ApiException.forbiddenAutonomy(ds.key() + " is not scoped to a book, so only a bank-wide reader "
                     + "may read its rows (" + ProtectedAction.REPORT_DATASET_BANKWIDE.key() + ")");
@@ -259,6 +260,7 @@ public class ReportsController {
         out.put("dataset", ds.key());
         out.put("label", ds.label());
         out.put("scope", scope.kind());
+        if (scope.ownUnit()) out.put("scopeUnit", scope.unitCode());
         out.put("sources", ds.sources());
         out.put("fields", fields);
         out.put("rowCount", rows.size());
