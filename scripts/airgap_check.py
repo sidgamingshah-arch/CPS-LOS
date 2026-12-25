@@ -410,7 +410,7 @@ def check_modules(env, internal, rep):
         elif scheme == "http" and h not in AUTOSCORING_MODULE_DEFAULT:
             problems.append(f"AUTOSCORING_LLM_BASE_URL is plain http to {h}; the module allows http only to "
                             "localhost, 127.0.0.1 or ::1 (use https)")
-        elif not (is_loopback(h) or h in internal):
+        elif not (autoscoring_is_loopback(h) or h in internal):
             problems.append(f"AUTOSCORING_LLM=openai-compatible calls {h}, neither loopback nor a declared internal host")
         elif h not in autoscoring_effective_hosts(env):
             problems.append(f"AUTOSCORING_LLM=openai-compatible calls {h}, which is not on "
@@ -433,6 +433,17 @@ AUTOSCORING_RUN_SH = os.path.join(ROOT, "modules", "autoscoring", "cps-run.sh")
 AUTOSCORING_EGRESS_DEFAULT = re.compile(
     r'^[ \t]*export[ \t]+AUTOSCORING_LLM_EGRESS_ALLOWED_HOSTS="\$\{AUTOSCORING_LLM_EGRESS_ALLOWED_HOSTS:-([^}"]*)\}"', re.M)
 AUTOSCORING_MODULE_DEFAULT = ["localhost", "127.0.0.1", "::1"]
+
+
+def autoscoring_is_loopback(h):
+    """Loopback for the Auto-scoring rules: localhost, ::1 or a LITERAL 127.d.d.d address (check_dms_credentials'
+    rule), never a name such as 127.evil.example, which DNS resolves wherever its owner points it. The shared
+    is_loopback is left unchanged (a follow-up: it has the same gap for its other callers)."""
+    h = (h or "").strip().strip("[]").lower()
+    if h in ("localhost", "::1"):
+        return True
+    literal = re.fullmatch(r"127\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})", h)
+    return bool(literal and all(int(x) <= 255 for x in literal.groups()))
 
 
 def _autoscoring_launcher_default():
@@ -467,14 +478,14 @@ def autoscoring_egress_problems(env, internal):
     if present and listed is None:
         out.append("cps-run.sh does not pass AUTOSCORING_LLM_EGRESS_ALLOWED_HOSTS with a default")
     elif listed is not None:
-        bad = [h for h in listed if not is_loopback(h)]
+        bad = [h for h in listed if not autoscoring_is_loopback(h)]
         if not listed or bad:
             out.append("cps-run.sh's default AUTOSCORING_LLM_EGRESS_ALLOWED_HOSTS is not loopback only ("
                        + (", ".join(bad) or "empty") + ")")
     raw = env.get("AUTOSCORING_LLM_EGRESS_ALLOWED_HOSTS")
     if raw is not None:
         for h in [x.strip().strip("[]").lower() for x in raw.split(",") if x.strip()]:
-            if not (is_loopback(h) or h in internal):
+            if not (autoscoring_is_loopback(h) or h in internal):
                 out.append(f"AUTOSCORING_LLM_EGRESS_ALLOWED_HOSTS lists {h}, neither loopback nor a declared internal host")
     return out
 

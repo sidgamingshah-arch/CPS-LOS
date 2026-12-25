@@ -131,6 +131,10 @@ def main():
           "AUTOSCORING_LLM_EGRESS_ALLOWED_HOSTS": "localhost,llm.bank.internal"}, {"llm.bank.internal"}, "MODULE_AUTOSCORING"),
         ({"AUTOSCORING_LLM": "openai-compatible", "AUTOSCORING_LLM_BASE_URL": "llm.bank.internal/v1",
           "AUTOSCORING_LLM_EGRESS_ALLOWED_HOSTS": "localhost,llm.bank.internal"}, {"llm.bank.internal"}, "MODULE_AUTOSCORING"),
+        # u5c-module-5: a DNS name starting "127." is not loopback, wherever DNS points it.
+        ({"AUTOSCORING_LLM": "openai-compatible", "AUTOSCORING_LLM_BASE_URL": "https://127.evil.example/v1",
+          "AUTOSCORING_LLM_EGRESS_ALLOWED_HOSTS": "127.evil.example"}, set(), "MODULE_AUTOSCORING"),
+        ({"AUTOSCORING_LLM_EGRESS_ALLOWED_HOSTS": "localhost,127.evil.example"}, set(), "MODULE_AUTOSCORING"),
         ({"OTEL_EXPORTER_OTLP_ENDPOINT": "http://collector:4317"}, set(), "TELEMETRY_ENV"),
         ({"MANAGEMENT_TRACING_ENABLED": "true"}, set(), "TELEMETRY_ENV"),
         ({"SENTRY_DSN": "https://key@sentry.example/1"}, set(), "TELEMETRY_ENV"),
@@ -160,6 +164,12 @@ def main():
     check("Auto-scoring's adapter on plain http to loopback, on the default list, passes",
           status(rep, "MODULE_AUTOSCORING") == "PASS",
           str([(r["check"], r["status"], r["detail"]) for r in rep.rows if r["status"] != "PASS"]))
+    # u5c-module-5: the call itself is judged, not only the list (the list check would also fire here)
+    rep = AC.run({"AUTOSCORING_LLM": "openai-compatible", "AUTOSCORING_LLM_BASE_URL": "https://127.evil.example/v1",
+                  "AUTOSCORING_LLM_EGRESS_ALLOWED_HOSTS": "127.evil.example"}, set())
+    _d = " ".join(r["detail"] for r in rep.rows if r["check"] == "MODULE_AUTOSCORING")
+    check("Auto-scoring's adapter calling https://127.evil.example is named as a call to a host that is not loopback",
+          "calls 127.evil.example, neither loopback nor a declared internal host" in _d, _d)
     rep = AC.run({"CAM_LLM_EGRESS_ALLOWED_HOSTS": "localhost,llm.bank.internal"}, {"llm.bank.internal"})
     check("AI CAM's model-host list naming only loopback and a declared internal host passes",
           status(rep, "MODULE_AICAM") == "PASS", str([(r["check"], r["status"], r["detail"]) for r in rep.rows if r["status"] != "PASS"]))
@@ -189,6 +199,9 @@ def main():
     for _label, _planted in (("a vendor host in the default", _text.replace(
             'AUTOSCORING_LLM_EGRESS_ALLOWED_HOSTS:-localhost,127.0.0.1,::1',
             'AUTOSCORING_LLM_EGRESS_ALLOWED_HOSTS:-localhost,api.vendor.example')),
+            ("a default naming 127.evil.example", _text.replace(
+            'AUTOSCORING_LLM_EGRESS_ALLOWED_HOSTS:-localhost,127.0.0.1,::1',
+            'AUTOSCORING_LLM_EGRESS_ALLOWED_HOSTS:-localhost,127.evil.example')),
             ("no default passed at all", _text.replace('export AUTOSCORING_LLM_EGRESS_ALLOWED_HOSTS=',
                                                        'export AUTOSCORING_LLM_EGRESS_NOT_THE_LIST=')),
             ("the export commented out", _text.replace('export AUTOSCORING_LLM_EGRESS_ALLOWED_HOSTS=',
