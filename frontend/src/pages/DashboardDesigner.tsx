@@ -32,13 +32,33 @@ const NUMERIC = (t: string) => t === "NUMBER" || t === "INT";
 const scopeText = (s: string | null | undefined) =>
   s === "OWN_BOOK" ? "your own book" : s === "BANKWIDE" ? "bank-wide" : s ? s : "Not stated";
 
+/**
+ * A widget's money measures, from the dataset's DECLARED fields (never a key name): each non-COUNT measure column
+ * (its `as`) whose field declares a currencyField maps to that field, and `head` is the currency an EQ filter on it
+ * binds the widget to. With no dataset metadata nothing is stated.
+ */
+type Money = { byAs: Record<string, string>; head?: string };
+function moneyOf(w: DashboardWidget, ds: DatasetMeta | undefined): Money {
+  const byAs: Record<string, string> = {};
+  for (const m of w.measures ?? []) {
+    if (m.agg === "COUNT") continue;
+    const cf = ds?.fields.find((x) => x.name === m.field)?.currencyField;
+    if (cf) byAs[m.as] = cf;
+  }
+  const fields = new Set(Object.values(byAs));
+  const head = (w.filters ?? []).find((f) => f.op === "EQ" && typeof f.value === "string" && /^[A-Z]{3}$/.test(f.value)
+    && fields.has(f.field))?.value as string | undefined;
+  return { byAs, head };
+}
+
 /** One cell of a result: a measure is printed in its currency when the engine states one; null is Not stated. */
-function cellText(v: any, role: string, ccy: string | undefined, row: any[], cols: ReportResult["columns"]): string {
+function cellText(v: any, role: string, ccy: string | undefined, row: any[], cols: ReportResult["columns"], ccyCol?: string): string {
   if (v == null) return role === "MEASURE" ? "Not stated" : "";
   if (typeof v !== "number") return String(v);
   if (role !== "MEASURE" || !ccy || ccy === "MIXED" || ccy === "NOT_STATED") return NUM.format(v);
   if (ccy === "PER_ROW") {
-    const ci = cols.findIndex((c) => c.role === "DIMENSION" && /currency/i.test(c.key));
+    // The row's currency is the DIMENSION column the measure's field declares as its currency, never a guessed one.
+    const ci = ccyCol ? cols.findIndex((c) => c.role === "DIMENSION" && c.key === ccyCol) : -1;
     const rc = ci >= 0 ? row[ci] : null;
     return typeof rc === "string" && /^[A-Z]{3}$/.test(rc) ? ccyAmount(v, rc) : NUM.format(v);
   }
@@ -60,13 +80,13 @@ function resultNotes(r: ReportResult): string[] {
 
 type Row = Record<string, any> & { __key: string };
 
-function ResultTable({ id, r, title }: { id: string; r: ReportResult; title: string }) {
+function ResultTable({ id, r, title, money }: { id: string; r: ReportResult; title: string; money: Money }) {
   const cols: Col<Row>[] = r.columns.map((c, j) => ({
     key: c.key,
     header: c.label,
     align: c.role === "MEASURE" ? "right" as const : undefined,
     render: (row: Row) => {
-      const t = cellText(row.__raw[j], c.role, r.currencies?.[c.key], row.__raw, r.columns);
+      const t = cellText(row.__raw[j], c.role, r.currencies?.[c.key], row.__raw, r.columns, money.byAs[c.key]);
       return t === "Not stated" ? <span className="muted">Not stated</span> : t;
     },
     value: (row: Row) => (c.role === "MEASURE" && row.__raw[j] == null ? "Not stated" : (row.__raw[j] ?? "")) as string | number,
@@ -76,7 +96,7 @@ function ResultTable({ id, r, title }: { id: string; r: ReportResult; title: str
     exportNotes={resultNotes(r)} empty="No row in your scope." />;
 }
 
-function KpiView({ r, title }: { r: ReportResult; title: string }) {
+function KpiView({ r, title, money }: { r: ReportResult; title: string; money: Money }) {
   const measures = r.columns.filter((c) => c.role === "MEASURE");
   const row = r.rows[0];
   return (
@@ -86,21 +106,21 @@ function KpiView({ r, title }: { r: ReportResult; title: string }) {
         const v = row ? row[j] : null;
         const reason = (r.warnings ?? [])[0] ?? "no row in your scope states an amount";
         return <Stat key={c.key} label={measures.length > 1 ? c.label : title}
-          value={v == null ? "Not stated" : cellText(v, "MEASURE", r.currencies?.[c.key], row ?? [], r.columns)}
+          value={v == null ? "Not stated" : cellText(v, "MEASURE", r.currencies?.[c.key], row ?? [], r.columns, money.byAs[c.key])}
           title={v == null ? reason : undefined} />;
       })}
     </StatGrid>
   );
 }
 
-function BarView({ id, r, title }: { id: string; r: ReportResult; title: string }) {
+function BarView({ id, r, title, money }: { id: string; r: ReportResult; title: string; money: Money }) {
   const mi = r.columns.findIndex((c) => c.role === "MEASURE");
   const di = r.columns.findIndex((c) => c.role === "DIMENSION");
   const values = r.rows.map((row) => row[mi]);
   if (values.some((v) => typeof v === "number" && v < 0)) {
     return (<>
       <Notice kind="warn">A bar cannot draw a negative value; shown as a table.</Notice>
-      <ResultTable id={id} r={r} title={title} />
+      <ResultTable id={id} r={r} title={title} money={money} />
     </>);
   }
   const stated = values.filter((v): v is number => typeof v === "number");
@@ -115,7 +135,7 @@ function BarView({ id, r, title }: { id: string; r: ReportResult; title: string 
         return (
           <div key={i} data-bar-row={label}>
             <div className="row between"><span>{label}</span>
-              <span data-bar-value>{v == null ? <span className="muted">Not stated</span> : cellText(v, "MEASURE", ccy, row, r.columns)}</span>
+              <span data-bar-value>{v == null ? <span className="muted">Not stated</span> : cellText(v, "MEASURE", ccy, row, r.columns, money.byAs[r.columns[mi]?.key])}</span>
             </div>
             {typeof v === "number" && <Progress value={v} max={max} label={undefined} />}
           </div>
@@ -125,15 +145,15 @@ function BarView({ id, r, title }: { id: string; r: ReportResult; title: string 
   );
 }
 
-function WidgetCard({ w, run }: { w: DashboardWidget; run: () => Promise<WidgetRun> }) {
+function WidgetCard({ w, ds, run }: { w: DashboardWidget; ds: DatasetMeta | undefined; run: () => Promise<WidgetRun> }) {
   const q = useAsync(run, [w.id]);
-  return <WidgetBody w={w} res={q.data} loading={q.loading} error={q.error} />;
+  return <WidgetBody w={w} ds={ds} res={q.data} loading={q.loading} error={q.error} />;
 }
 
-function WidgetBody({ w, res, loading, error }: { w: DashboardWidget; res: WidgetRun | null | undefined; loading?: boolean; error?: string | null }) {
+function WidgetBody({ w, ds, res, loading, error }: { w: DashboardWidget; ds: DatasetMeta | undefined; res: WidgetRun | null | undefined; loading?: boolean; error?: string | null }) {
   const r = res?.result;
-  const boundCcy = (w.filters ?? []).find((f) => f.op === "EQ" && typeof f.value === "string" && /^[A-Z]{3}$/.test(f.value)
-    && /currency/i.test(f.field))?.value as string | undefined;
+  const money = moneyOf(w, ds);
+  const boundCcy = money.head;
   return (
     <div data-widget={w.id} data-widget-kind={w.kind} data-widget-row={w.position?.row} data-widget-col={w.position?.col}>
       <Card title={w.title} sub={boundCcy ? `${w.dataset} · ${boundCcy}` : w.dataset} right={<DeterministicBadge label="DETERMINISTIC" />}>
@@ -142,9 +162,9 @@ function WidgetBody({ w, res, loading, error }: { w: DashboardWidget; res: Widge
         {res && <p className="small muted" data-read-as>Read as {res.readAs} · scope {res.scope ?? "Not stated"}</p>}
         {res && res.state === "NOT_STATED" && <Notice kind="warn" title="Not stated">{res.reason}</Notice>}
         {res && res.state === "STATED" && r && (
-          w.kind === "KPI" ? <KpiView r={r} title={w.title} />
-            : w.kind === "BAR" ? <BarView id={w.id} r={r} title={w.title} />
-            : <ResultTable id={w.id} r={r} title={w.title} />
+          w.kind === "KPI" ? <KpiView r={r} title={w.title} money={money} />
+            : w.kind === "BAR" ? <BarView id={w.id} r={r} title={w.title} money={money} />
+            : <ResultTable id={w.id} r={r} title={w.title} money={money} />
         )}
         {r && (r.warnings ?? []).length > 0 && w.kind !== "TABLE" && (
           <ul className="small muted">{(r.warnings ?? []).map((x, i) => <li key={i}>{x}</li>)}</ul>
@@ -156,7 +176,7 @@ function WidgetBody({ w, res, loading, error }: { w: DashboardWidget; res: Widge
 }
 
 /** Widgets grouped by stored row (ascending), each row one .grid in column order; five or more wrap in fours. */
-function DashboardGrid({ widgets, runner }: { widgets: DashboardWidget[]; runner: (w: DashboardWidget) => () => Promise<WidgetRun> }) {
+function DashboardGrid({ widgets, datasets, runner }: { widgets: DashboardWidget[]; datasets: DatasetMeta[]; runner: (w: DashboardWidget) => () => Promise<WidgetRun> }) {
   const rows = useMemo(() => {
     const by = new Map<number, DashboardWidget[]>();
     for (const w of widgets) {
@@ -174,7 +194,7 @@ function DashboardGrid({ widgets, runner }: { widgets: DashboardWidget[]; runner
     <div className="stack">
       {rows.map((ws, i) => (
         <div key={i} className={`grid${ws.length > 1 ? ` cols-${ws.length}` : ""}`} data-dashboard-row={i}>
-          {ws.map((w) => <WidgetCard key={w.id} w={w} run={runner(w)} />)}
+          {ws.map((w) => <WidgetCard key={w.id} w={w} ds={datasets.find((d) => d.key === w.dataset)} run={runner(w)} />)}
         </div>
       ))}
     </div>
@@ -461,7 +481,11 @@ export default function DashboardDesigner() {
               ? <Button size="sm" kind="ghost" onClick={() => loadIntoDesign(shown, true)}>Edit in Design</Button>
               : <Button size="sm" kind="ghost" onClick={() => loadIntoDesign({ ...shown, key: `${shown.key}-copy` }, false)}>Make a personal copy</Button>}
           </div>
-          <DashboardGrid key={`${shown.source}:${shown.key}:${shown.version}`} widgets={shown.widgets} runner={runner} />
+          {/* The currencies come from the datasets' declared fields: draw once that read answered (or failed, when no
+              currency is stated), never with a guessed one in between. */}
+          {datasetsQ.data || datasetsQ.error
+            ? <DashboardGrid key={`${shown.source}:${shown.key}:${shown.version}`} widgets={shown.widgets} datasets={datasets} runner={runner} />
+            : <span className="muted">Reading the datasets…</span>}
         </>
       )}
     </div>
@@ -491,7 +515,7 @@ export default function DashboardDesigner() {
         </div>
         {curProblems(cur).length > 0 && <Notice kind="warn" title="Not ready to preview"><ul>{curProblems(cur).map((x, i) => <li key={i}>{x}</li>)}</ul></Notice>}
         {prev.refusal && <RefusalNotice message={prev.refusal} kind={prev.refusalKind ?? undefined} />}
-        {preview && cur && <WidgetBody w={toWidget(cur, dsOf(cur))} res={preview} />}
+        {preview && cur && <WidgetBody w={toWidget(cur, dsOf(cur))} ds={dsOf(cur)} res={preview} />}
       </Card>
       <Card title="Save">
         <div className="row wrap">
