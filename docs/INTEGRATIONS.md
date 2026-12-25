@@ -358,7 +358,8 @@ domain and the masked identifier) — fetch it on the counterparty's registered 
 master's own identifiers leaves both columns NULL and reads as before. A screening answer's landing key longer than the
 connector's column is hashed, never truncated, and a repeat of a superseded answer lands under the CURRENT record's key. An unknown
 domain is 400 `EXTERNAL_DATA_DOMAIN_UNKNOWN`; the registry unreadable is 502. Shipped (illustrative, each with an
-unapproved stub provider): `SCREENING_RT` (global), `BH_CR_REGISTRY`, `BH_CREDIT_BUREAU`, `BH_EKYC` (BH-CBB).
+unapproved stub provider): `SCREENING_RT` (global), `BH_CR_REGISTRY`, `BH_CREDIT_BUREAU`, `BH_EKYC` (BH-CBB). PAN_VERIFY and CKYC
+(IN-RBI) are an overlay content file, not applied on base ([JURISDICTION-PACK-IN-RBI.md](JURISDICTION-PACK-IN-RBI.md)).
 
 - **Real-time screening** — `POST /counterparty/api/external-data/counterparties/{id}/screening/realtime
   {domain?, providerCode?, applicationRef?, identifiers?}` (a person holding the fetch role): the answer (`data.screenedName`,
