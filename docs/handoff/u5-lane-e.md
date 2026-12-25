@@ -253,3 +253,91 @@ then re-run `e2e_http_timeouts`.
 
 No `e2e_base_posture.py` line (nothing ships in force). No suite for the 1800 s set (the suite runs well under 900 s).
 `HTTP-CLIENT-INVENTORY.md`: no new client.
+
+## Round 2 — integration review
+
+The integrator's review of `ee81f6f5` named twelve suite / UI / docs findings and six backend findings. Every
+CONFIRMED finding is fixed on the branch, one commit per finding or tight group, each with a case that would have
+caught it, proved by a mutation. Then `origin/product/base` at `3c0195e4` was merged (`4747e94`; clean, no conflict,
+the `run_regression.py` hunk after `e2e_overlay_applier` taken as is). product/base moved on to `d94c71d7` (U3 lane d,
+`e2e_aa_consent`) after that merge and after the final regression had started; as instructed, the branch was NOT
+merged again for it, so this regression carries one suite fewer than product/base's latest report.
+
+### Findings and changes
+
+| Finding | Change | Commit | Proof |
+|---|---|---|---|
+| u5e-backend-1 a personal dashboard deleted and saved again restarts at v1, so a stale page could run, save over or delete the new one | the pin is the version AND the definition's sha256: `?sha=` on the personal widget run and the delete, `baseSha256` on the save (409 `DASHBOARD_DEFINITION_MOVED` / `PERSONAL_DASHBOARD_MOVED`); the page sends the sha it read. No migration (the sha256 column already exists), so no parity change; the alternative (a never-reused version sequence) needed a migration | `20568bf` | §8 `mine-x` replace case; R2, R3 |
+| u5e-suites-ui-docs-6 the page took a currency from a key name (`/currency/i`) | the currency comes only from the field's declared `currencyField` (`moneyOf`): PER_ROW reads the dimension column the measure's field declares, the head currency an EQ filter on that field | `0fe9232` | stack-free A1b; U1, U2 |
+| u5e-suites-ui-docs-5 the NOT_STATED check allowed digits | the check allows no digit at all; a `kpinull` fixture (a STATED KPI with a null measure) | `781fbb4` | U3 |
+| u5e-suites-ui-docs-4 `--stack` left its dashboards behind | try / finally: delete the personal dashboard (200), retire the shared record (maker-checker), then check that neither list shows the key | `781fbb4` | run twice on one stack, 12 / 0 both times; U4 |
+| u5e-suites-ui-docs-1 no §10 unbound-money record went through the ordinary submit and approve | §10 publishes `unbound-money` through the ordinary path (both 200 asserted); GET, both widget runs and the list's reason name `DASHBOARD_WIDGET_CURRENCY_UNBOUND`; no REPORT_EXECUTED | `3d79191` | R1, M4 |
+| u5e-backend-3 §8 / §8b compared two empty books | the owner holds a 5,000,000 deal (bank-wide KPI 70,000,000; §6 INR 70,000,000); the owner's personal run is STATED, the direct `/reports/run` is 200, rows exactly `[[5000000]]` | `3d79191` | R4 |
+| u5e-suites-ui-docs-9 no SERVICE-checker case | §10 `svc-checked` (person maker, SERVICE checker) and the `case-same` plant (checker = the maker upper-cased) | `3d79191` | R5 |
+| u5e-suites-ui-docs-3 another person's run / PUT of a personal key untested | RM2's widget run and PUT are 404 and the owner's dashboard stands at v1 with the same sha; the SERVICE PUT's refusal says "SERVICE" | `3d79191` | R6 |
+| u5e-suites-ui-docs-2 no accepted numeric filter | GT 30,000,000 (author 40,000,000; RM2 `rows == []`) and BETWEEN [20,000,000, 30,000,000] (both readers 25,000,000), each equal to `/reports/run` | `3d79191` | R7 |
+| u5e-suites-ui-docs-8 `HELIX_DASHBOARD_SKIP_PRIVATE=1` passed silently | the skip prints `== B. SKIPPED …` and records a failing check ("part B ran") | `3d79191` | the skip run exits 1, 174 / 1 |
+| u5e-backend-4 the race check claimed to prove the lock | relabelled a SQLite smoke check (it cannot fail without the lock on SQLite); the PostgreSQL proof is a follow-up (below) | `3d79191` | stated |
+| u5e-backend-2 docs claimed one currency everywhere; EXPOSURE_BOOK `ead` / `rwa` / `capitalRequired` and RATING_BOOK `ead` declare no `currencyField` | docs only (`DASHBOARD-DESIGNER.md` intro and binding section, `FEATURE-COVERAGE.md`, this handoff §7 / §9); the `reports/` change is a follow-up outside this lane's files | `c569f49` | — |
+
+**Refuted, no action:** u5e-backend-5 (the "Dataset has " text; refuted in the review's own verification), and
+u5e-suites-ui-docs-7, -10 and -12 (duplicates of findings above, as the review records).
+**Integrator's choices, no action on the branch:** u5e-backend-6 (the `AUTHORED_ONLY` entry stays) and
+u5e-suites-ui-docs-11 (the pinned counts / nav-baseline are recomputed at the integration merge).
+
+**Corrections to Round 1 text** (made in place above): T3 was wrongly refuted (§5); the M4 row now names §10 as
+well as §3 (§4); the §8 concurrency case is a SQLite smoke check (§4); §6's "a page never mixes two versions" now
+also covers two definitions (the sha pin); the §7 follow-ups and the §9 CLAUDE.md bullet name the EXPOSURE_BOOK /
+RATING_BOOK exception, the declared-currency rule for the screen and the sha pin; the §9 HA-DR row names the sha256.
+
+### Mutations
+
+Java ones built with `-pl portfolio-service -am`, the service restarted on its new jar, Part A alone unless the
+finding needs Part B (Part A alone adds the expected "part B ran" failure to the count); reverted by `git checkout`,
+then a clean rebuild. UI ones on the stack-free suite, U4 on `--stack`.
+
+| Mutation | Result | First failing check |
+|---|---|---|
+| R1 `problems.removeIf(… CURRENCY_UNBOUND)` after `DashboardRegistry` :129 (A+B) | caught, 223 / 6 | §10 "unbound-money: GET is 409 DASHBOARD_DEFINITION_INVALID" (200) |
+| R2 drop the sha compare in the personal widget run | caught, 173 / 2 | §8 "replaced: a stale page's widget run (v1, A's sha256) is 409 DASHBOARD_DEFINITION_MOVED" (200) |
+| R3 drop the sha compare in the personal save | caught, 157 / 2 | §8 "replaced: a stale page's save (v1, A's sha256) is 409 PERSONAL_DASHBOARD_MOVED" (200, overwrote to v2) |
+| R4 run the personal widget as another RM holding none of the filtered deals, `readAs` put back | caught, 171 / 4 | §8 "a personal widget run is STATED and equals /reports/run as the owner: 5,000,000 INR". The RM chosen (from an earlier run) was refused the dataset (403), so the check failed on STATED / 200 rather than on the figure; a reader holding other deals would fail on the figure instead (not run) |
+| R5 `personProblem` iterates the maker only (A+B) | caught, 224 / 5 | §10 "svc-checked: GET is 409 DASHBOARD_NOT_PERSON_APPROVED" (200) |
+| R6 look the personal row up by key, ignoring the owner | caught, 173 / 2 | §8 "anyone else's widget run of it is 404" (200) |
+| R7 refuse every numeric filter value | caught, 170 / 5 | §4 "a KPI filtered GT 30,000,000 is STATED, equal to /reports/run, rows [[40000000]]" (400) |
+| M4 (re-run) drop the currency binding, `if (!bound)` → `if (false)` (A+B) | caught, 213 / 16 | §3 "lint refuses a KPI SUM of money with no currency filter" (200), and §10 "unbound-money: GET is 409 …" (200) |
+| U1 restore the `/currency/i` regex for the PER_ROW cell | caught, 21 / 1 | "a PER_ROW table bound to a field named ccy …" |
+| U2 restore the regex for the head currency | caught, 21 / 1 | "a COUNT widget filtered currency EQ INR states no currency …" (showed "PIPELINE · INR") |
+| U3 KpiView null branch → `cellText(v ?? 0, …)` | caught, 21 / 1 | "a STATED KPI with a null measure reads Not stated and holds no digit" |
+| U4 remove the cleanup's delete and retire, keep the list check | caught, 10 / 1 | "cleanup: neither the personal nor the shared list shows the suite's dashboard any more" |
+
+### Verification after the merge
+
+Clean build (`mvn -DskipTests -Dmaven.compiler.release=21 clean package`, exit 0), fresh `HELIX_DATA_DIR`, seeders
+settled. The first regression attempt died mid-run when the container was recycled during the usage-limit pause
+(the stack and Vite went with it); it was discarded, and everything below was run again on a new fresh stack.
+
+| Check | Result |
+|---|---|
+| `e2e_base_posture.py --live` | 31 / 0 |
+| `e2e_dashboard_designer.py` (A + B) | **229 / 0** |
+| the same with `HELIX_DASHBOARD_SKIP_PRIVATE=1` (before the merge) | exit 1, 174 / 1 ("part B ran") as required |
+| `dashboard_designer_ui.mjs` stack-free / `--stack` twice on one stack | **22 / 0**; **12 / 0** and **12 / 0** |
+| `npm run build`, `tsc --noEmit`, `ui-contract-lint --strict DashboardDesigner.tsx` | OK, OK, 0 violations |
+| `ui_contract_sweep.mjs`, `browser_smoke.mjs` | exit 0, exit 0 (0 non-benign console errors) |
+| `check_masters_catalogue.py`, `check_migration_parity.py`, `check_client_content.py` | OK, OK, 0 hits |
+| full `run_regression.py` (report `regression-reports/20261225T145157.md`, at `8e0e66d`, from a shell with `HELIX_DATA_DIR` set) | **261 suites, 21,206 passed, 0 failed**, every suite green as run, 93.8 min; against product/base `3c0195e4`'s 260 / 20,973 / 0 (report 20261225T031019 at `3bced540`): +1 suite (`e2e_dashboard_designer`, 229), the other +4 are `e2e_auto_decision_approve` 253 → 255 and `e2e_auto_decision_monitoring` 126 → 128 (both 0 failed; files this lane does not touch, so a count that varies with the stack's state); `e2e_in_rbi_pack` 112 / 0, `e2e_pan_ckyc_domains` 68 / 0, `e2e_postgres_profile` 142 / 0 |
+
+### Follow-ups
+
+- **u5e-backend-2, in portfolio `reports/`** (not this lane's files): `FieldSpec.money("ead", "currency")` for
+  EXPOSURE_BOOK `ead`, `rwa`, `capitalRequired` and RATING_BOOK `ead`; re-run `e2e_reporting_exports`; add a §3 case
+  to `e2e_dashboard_designer` (a KPI SUM of EXPOSURE_BOOK `ead` with no currency filter is 400
+  `DASHBOARD_WIDGET_CURRENCY_UNBOUND`). Mutation: revert one of them to `FieldSpec.metric`; the §3 case fails.
+- **u5e-backend-4, in `e2e_postgres_profile`**: on two portfolio instances, (a) one owner at 19 dashboards, N
+  parallel PUTs of distinct keys leave exactly 20 rows and every loser is 409 naming the limit; (b) parallel PUTs of
+  one new key leave one row and the loser is 409. Mutation: delete `keyedLock.lock(LOCK, ok)` in
+  `PersonalDashboardService.save`; (a) then leaves 21 rows.
+
+**Known blemish:** the merge commit `4747e94` carries no `Co-Authored-By` trailer (git's default merge message).
+Adding it would rewrite a pushed commit, which needs a force-push; it was left as it is.
