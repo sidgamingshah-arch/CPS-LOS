@@ -29,6 +29,8 @@ const AUTH_EXEMPT_PATHS = [
   "/config/api/auth/me",
   "/config/api/security/whoami",
   STEP_UP_PATH,
+  // U4 lane d: the first-sign-in password change answers a wrong current password with 401; its dialog shows it.
+  "/config/api/auth/password",
 ];
 const isAuthExempt = (path: string) => AUTH_EXEMPT_PATHS.some((p) => path.startsWith(p));
 
@@ -244,8 +246,39 @@ async function postFormAnon<T>(path: string, form: FormData, extra?: Record<stri
 export type LoginResult = {
   token: string; actor: string; displayName: string;
   expiresInSeconds: number; roles: string[];
+  /** U4 lane d: present (true) only on a first sign-in with an initial credential; a new password is set first. */
+  passwordChangeRequired?: boolean;
 };
 export const auth = {
+  /**
+   * U4 lane d: replace an initial credential. Sent with the INITIAL token it is given as the bearer, through fetch on
+   * the gateway (as session.ts's step-up is), never through call(): before onLogin this tab holds no session. The
+   * token and the passwords live only in the caller's state; nothing here stores or logs them. A refusal is the
+   * server's own sentence.
+   */
+  changePassword: async (initialToken: string, currentPassword: string, newPassword: string): Promise<LoginResult> => {
+    let res: Response;
+    try {
+      res = await fetch(`${GATEWAY}/config/api/auth/password`, {
+        method: "POST", credentials: "omit", cache: "no-store",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${initialToken}` },
+        // ui-contract-allow no-raw-json: the request body, never a read view
+        body: JSON.stringify({ currentPassword, newPassword }),
+      });
+    } catch {
+      throw new Error("The server could not be reached to set your password. Try again.");
+    }
+    let text = "";
+    try { text = await res.text(); } catch { text = ""; }
+    let body: any = null;
+    try { body = text ? JSON.parse(text) : null; } catch { body = null; }
+    if (!res.ok) {
+      const m = typeof body?.message === "string" && body.message.trim() ? body.message.trim()
+        : `The password could not be set (HTTP ${res.status}).`;
+      throw new Error(m);
+    }
+    return body as LoginResult;
+  },
   login: (username: string, password: string) =>
     call<LoginResult>("/config/api/auth/login", "POST", { username, password }),
   me: () => call<{ actor: string; roles: string[]; expiresAtMillis: number }>(
@@ -4957,4 +4990,24 @@ export const accessSecurity = {
     call<any[]>(`/config/api/auth/login-events?limit=${limit}`, "GET", undefined, actor),
   apiClients: (actor: string) => call<any>("/config/api/api-clients", "GET", undefined, actor),
   policy: () => call<any>("/config/api/auth/policy", "GET"),
+};
+
+// ---- U4 lane d: user administration — joiner / mover / leaver (config-service /api/users) ----
+export const userAdmin = {
+  people: (actor: string) => call<any>("/config/api/users", "GET", undefined, actor),
+  vocabulary: (actor: string) => call<any>("/config/api/users/vocabulary", "GET", undefined, actor),
+  changes: (actor: string, status?: string) =>
+    call<any[]>(`/config/api/users/changes${status ? `?status=${encodeURIComponent(status)}` : ""}`, "GET", undefined, actor),
+  change: (ref: string, actor: string) =>
+    call<any>(`/config/api/users/changes/${encodeURIComponent(ref)}`, "GET", undefined, actor),
+  propose: (body: Record<string, unknown>, actor: string) => call<any>("/config/api/users/changes", "POST", body, actor),
+  /** The answer may carry a joiner's one-time credential: the caller keeps it only in a dialog's state. */
+  approve: (ref: string, comment: string, actor: string) =>
+    call<any>(`/config/api/users/changes/${encodeURIComponent(ref)}/approve`, "POST", comment ? { comment } : {}, actor),
+  reject: (ref: string, comment: string, actor: string) =>
+    call<any>(`/config/api/users/changes/${encodeURIComponent(ref)}/reject`, "POST", { comment }, actor),
+  withdraw: (ref: string, reason: string, actor: string) =>
+    call<any>(`/config/api/users/changes/${encodeURIComponent(ref)}/withdraw`, "POST", { reason }, actor),
+  leaverReadiness: (actorKey: string, actor: string) =>
+    call<any>(`/config/api/users/${encodeURIComponent(actorKey)}/leaver-readiness`, "GET", undefined, actor),
 };

@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import { setBranding, useBranding } from "../branding";
-import { auth, security, setAuthToken, type SecurityMode } from "../api";
+import { auth, security, setAuthToken, type LoginResult, type SecurityMode } from "../api";
 import { beginOidcLogin, completeOidcLogin, isOidcCallback } from "../oidc";
 import { takeLogoutNote } from "../session";
 import { qk, queryClient } from "../query";
 import { ACTORS } from "../app-context";
 import { Button, Field, Select } from "../ui";
+import SetPasswordDialog from "../SetPasswordDialog";
 
 const DEMO_PASSWORD = "Helix@2026";
 
@@ -41,6 +42,8 @@ export default function Login({ onLogin, embedded, actorHint }: {
   const [err, setErr] = useState<string | null>(null);
   const [mode, setMode] = useState<SecurityMode | null>(null);
   const inFlight = useRef(false);
+  const [typedUser, setTypedUser] = useState(false);
+  const [firstSignIn, setFirstSignIn] = useState<{ result: LoginResult; typed: string } | null>(null);
   const brand = useBranding();
   // A logout the server could not record (SEC-05): one quiet line, once. The tab forgot its token either way.
   const [logoutNote] = useState<string | null>(() => (embedded ? null : takeLogoutNote()));
@@ -81,6 +84,8 @@ export default function Login({ onLogin, embedded, actorHint }: {
     setBusy(true); setErr(null);
     try {
       const r = await auth.login(username.trim(), password);
+      // U4 lane d: an initial credential — the person sets their own password before the app opens.
+      if (r.passwordChangeRequired) { setFirstSignIn({ result: r, typed: password }); return; }
       onLogin(r.token, r.actor, r.displayName, r.roles);
     } catch (e: any) {
       setErr(e.message || "Login failed");
@@ -117,8 +122,21 @@ export default function Login({ onLogin, embedded, actorHint }: {
     <form onSubmit={(e) => { e.preventDefault(); submitPassword(); }}>
       {!embedded && <h3>Sign in</h3>}
       <Field label="User">
-        <Select value={username} onChange={setUsername} options={actorOptions.map((a) => ({ code: a, label: a }))} />
+        {typedUser ? (
+          <input type="text" value={username} onChange={(e) => setUsername(e.target.value)} autoComplete="username"
+            aria-label="User name" data-typed-user />
+        ) : (
+          <Select value={username} onChange={setUsername} options={actorOptions.map((a) => ({ code: a, label: a }))} />
+        )}
       </Field>
+      {!typedUser && (
+        // U4 lane d: a person added through User Administration is not in the persona list; they type their name.
+        <div className="mt-8" data-another-user>
+          <Button kind="subtle" onClick={() => { setTypedUser(true); setUsername(""); setPassword(""); }}>
+            Sign in with another user name
+          </Button>
+        </div>
+      )}
       <Field label="Password">
         <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoFocus
           autoComplete="current-password" />
@@ -127,6 +145,11 @@ export default function Login({ onLogin, embedded, actorHint }: {
       <div className="mt-12">
         <Button type="submit" busy={busy}>Sign in</Button>
       </div>
+      {firstSignIn && (
+        <SetPasswordDialog initial={firstSignIn.result} currentPassword={firstSignIn.typed}
+          onCancel={() => { setFirstSignIn(null); setErr("Your password was not set, so you are not signed in."); }}
+          onDone={(fresh) => { setFirstSignIn(null); onLogin(fresh.token, fresh.actor, fresh.displayName, fresh.roles); }} />
+      )}
       {!embedded && (
         <p className="portal-lede mt-16 mb-0 small">
           Demo personas map to RBAC roles. Shared demo password: <span className="mono">{DEMO_PASSWORD}</span>.

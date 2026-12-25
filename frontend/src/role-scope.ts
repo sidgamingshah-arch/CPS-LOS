@@ -136,7 +136,7 @@ export const FALLBACK: RoleWorkspaceMap = {
   // The backend also blocks a COMPLIANCE actor from originating (ProtectedAction.ORIGINATE).
   // Counterparties (owner default, reversible — docs/NAV-REDESIGN.md §2.2): screening dispositions and the CDD / KYC
   // sign-off are compliance's own acts (creator ≠ signer is enforced server-side), so the screen they live on is in scope.
-  COMPLIANCE:       { groups: [GROUP_PORTFOLIO], items: ["governance", "audit", "notifications", "counterparties", "dataprotection", "accessreport", "portfoliodashboard", "channelintake"], landing: "home" },
+  COMPLIANCE:       { groups: [GROUP_PORTFOLIO], items: ["governance", "audit", "notifications", "counterparties", "dataprotection", "accessreport", "useradmin", "portfoliodashboard", "channelintake"], landing: "home" },
   // G3: the data-protection officer runs the purposes / consents / retention / data-subject register, and reads the trail.
   DATA_PROTECTION_OFFICER: { groups: [], items: ["dataprotection", "audit", "counterparties"], landing: "home" },
   // Ops roles own limit setup / disbursement / drawing power → the Limits section; monitoring roles
@@ -390,7 +390,7 @@ const ROLE_QUICK: Record<string, readonly string[]> = {
   POLICY_APPROVER: ["rulepacks", "memotemplates", "policylibrary"],
   CREDIT_ADMIN: ["memotemplates", "policylibrary"],
   MODEL_RISK: ["rulepacks", "calibrationpreview"],
-  ACCESS_ADMIN: ["masters"],
+  ACCESS_ADMIN: ["useradmin", "masters"],
   DATA_PROTECTION_OFFICER: ["dataprotection", "audit"],
   COMPLIANCE: ["counterparties", "audit", "governance"],
   LIE: ["monitoringartifacts", "escrow"],

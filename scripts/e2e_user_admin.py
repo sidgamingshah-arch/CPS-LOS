@@ -317,6 +317,13 @@ st, b = propose(body, actor=RM)
 check("A6 an RM cannot propose (403)", st == 403, (st, msg(b)))
 st, b = propose(body, actor="system.batch")
 check("A7 a service principal cannot propose (403)", st == 403, (st, msg(b)))
+for who in ("powerbi.reader", f"apiclient.{P}"):
+    st, b = propose(body, actor=who)
+    check(f"A7b {who} cannot propose (403)", st == 403, (st, msg(b)))
+st, b, _ = call("GET", U, actor="compliance.officer")
+check("A7c compliance reads the people", st == 200, (st, msg(b)))
+st, b = propose(body, actor="compliance.officer")
+check("A7d compliance cannot propose (403)", st == 403, (st, msg(b)))
 st, b = propose({"kind": "MOVER", "actorKey": ADMIN, "displayName": "Config Admin moved",
                  "reason": "e2e self-change probe"}, actor=ADMIN)
 check("A8 the person the change is about cannot propose it (403)", st == 403, (st, msg(b)))
@@ -357,6 +364,13 @@ for label, override, status, code in [
         req.pop("login")
     st, b = propose(req)
     check(f"{label} is refused {status}{' ' + code if code else ''}", refused(st, b, status, code), (st, msg(b)))
+for svc in ("powerbi.reader", "system.report-reader"):
+    v_before = [r.get("version") for r in history(svc)]
+    st, b = mover(svc, displayName="not a person")
+    st2, b2 = leaver(svc)
+    check(f"B20b a MOVER and a LEAVER of {svc} are 400 NOT_A_PERSON_KEY, its versions unchanged",
+          refused(st, b, 400, "NOT_A_PERSON_KEY") and refused(st2, b2, 400, "NOT_A_PERSON_KEY")
+          and [r.get("version") for r in history(svc)] == v_before, (st, msg(b), st2, msg(b2)))
 check("B21 no refused joiner wrote a change or a record",
       not history(J1) and not db_rows("SELECT id FROM user_admin_changes WHERE actor_key = ?", (J1,)))
 
@@ -584,6 +598,8 @@ task_after = [t for t in call("GET", "/workflow/api/tasks?subjectType=UserAdminP
 check("F8 the counterparty and the task are byte-identical across the approval",
       json.dumps(cp_before, sort_keys=True) == json.dumps(cp_after, sort_keys=True)
       and json.dumps(task_before, sort_keys=True) == json.dumps(task_after, sort_keys=True))
+check("F8b the counterparty's RM of record is rm.user, set by the ownership handshake", (cp_after or {}).get("rmId") == RM,
+      (cp_after or {}).get("rmId"))
 LEAVE.remove(FR)
 st, b = leaver(FR)
 check("F9 a leaver of a person who left is 409 PERSON_LEFT", refused(st, b, 409, "PERSON_LEFT"), (st, msg(b)))
@@ -634,7 +650,7 @@ rows = db_rows("SELECT ended_reason, ended_by FROM auth_sessions WHERE lower(sub
 ended = db_rows("SELECT ended_reason, ended_by FROM auth_sessions WHERE lower(subject) = ? AND ended_reason LIKE 'LEAVER%'",
                 (J1,))
 check("G5 no registered session of the leaver is live; the swept ones are ended LEAVER by the approver",
-      not rows and ended and all(e[1] == CHECKER for e in ended), (rows, ended[:3]))
+      not rows and ended and all(e[1] == CHECKER and lvj["changeRef"] in e[0] for e in ended), (rows, ended[:3]))
 st, b = login(J1, NEWPW)
 check("G6 the leaver cannot sign in", st == 401, (st, msg(b)))
 row = db_rows("SELECT active, disabled_by, disabled_at IS NOT NULL, password_hash IS NOT NULL FROM app_users WHERE actor_key = ?", (J1,))
@@ -705,6 +721,12 @@ if up:
           refused(st, b, 409, "ACCESS_ADMIN_MINIMUM")
           and call("GET", f"/api/masters/ACTOR_ROLE/{A1}", actor=ADMIN, base=PB)[1]["payload"]["roles"] == ["ACCESS_ADMIN"],
           (st, msg(b)))
+    st, sm = mover(A3, base=PB, displayName="UA admin three (renamed)")
+    sm = must(st, sm, "propose a mover about an access administrator")
+    st, b, _ = approve(sm["changeRef"], actor=A3, base=PB)
+    check("E4b an access administrator cannot approve a change about themselves (403)", st == 403, (st, msg(b)))
+    call("POST", f"/api/users/changes/{sm['changeRef']}/withdraw", {"reason": "e2e self-approval probe withdrawn"},
+         actor=ADMIN, base=PB)
     st, vc, _ = call("GET", "/api/users/vocabulary", actor=ADMIN, base=PB)
     check("E5 the vocabulary states the minimum in force", st == 200 and vc.get("minAccessAdmins") == 4, vc)
 
