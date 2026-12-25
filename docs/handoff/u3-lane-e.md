@@ -197,7 +197,7 @@ stated. `origin/product/base` (0e5bdbc) was merged first (885a71a, pushed). Migr
 | u3e-wire-1 (medium) | CRILC `sma` / `ac` and the bureau `typ` / `ac` are read `required=true`; Y/N flags stay optional; `WireFields.code` documents the rule and keeps the `required` overload (0844870) | new stub mode `absent_code` and §8 cases for MCA / CIBIL / CRILC (+ GSTN through origination): INVALID_RESPONSE, metered, the message names the path (`body.exp[0].sma is required`) and the mapping, the twin lands, and for CRILC no record reads worstSmaStatus STANDARD. Mutation `codes_optional` (all four back to false): 213 / 7 |
 | u3e-suite-1 / u3e-wire-3 | §5: each declared key carries the counterparty's own value (f5aa43f) | mutation `value_swap` (`r.subject().get(sends().get(0))`): 217 / 3 (MCA, CIBIL, CRILC) |
 | u3e-suite-2 (medium) | stub mode `sparse` (drops optional numbers and flags) and `EXPECTED_SPARSE_ABSENT`, written by hand; §6b: mapped == twin == the sparse expectation, every dropped key absent (f5aa43f) | mutation `amount_zero` (an absent optional amount read as 0): 212 / 8, all four domains; `flag_false` (an absent flag read as false): 216 / 4, CIBIL and CRILC |
-| u3e-wire-4 | the hub's constructor calls `ExternalDataWires.describe()` (7dc435b) | the boot proof is the regression's own boot (the catalogue builds, counterparty starts). I did not plant a broken mapping to show the start failing |
+| u3e-wire-4 | the hub's constructor calls `ExternalDataWires.describe()` (7dc435b) | corrected in round 3: the regression's own boot only shows that a VALID catalogue boots. Round 3 planted a duplicate mapping and booted counterparty-service from that build: it refused at `externalDataHub` ("wire mapping SYNTH_REGISTRY_WIRE_1 is listed twice"), Tomcat never started (see Round 3, N1) |
 | u3e-cfg-1 | `ExternalDataWireSeeder` skips a record already `delivered` before validating it (ChargesSeeder's pattern) (931d3ad) | run: the clean build, the fresh-data first boot (the four records seeded, `e2e_base_posture --live` 31 / 0) and the suite's §3. Not run: a second boot over a store that already holds them with a stricter validator |
 | u3e-ui-1 | the Wire mapping column reads the key's presence: absent = "Canonical contract", a blank stated value = "(blank) — not a shipped mapping", in the cell and in the export (80533ac) | tsc, vite build, the UI-contract lint (0). No browser check was run for this column |
 | u3e-docs-1 | INTEGRATIONS.md and the screen (header comment and notice) name both kinds of shipped record (80533ac) | text only |
@@ -240,4 +240,72 @@ Run on f5aa43f (the round 2 fixes over the product/base merge):
 - Mutations, each in a throwaway worktree, each caught (passed / failed): `value_swap` 217 / 3, `amount_zero` 212 / 8,
   `flag_false` 216 / 4, `codes_optional` 213 / 7, `ref_found_only` 217 / 3, `no_wire_in_audit` 216 / 4,
   `http404_continues` 218 / 2.
+
+## Round 3 — integration review
+
+The integrator verified round 2 at 2ffd986a and named four items plus one wording fix, all low. I took each as stated;
+none is judged wrong. `origin/product/base` (3c0195e) was merged before the final regression (e9d3085, no conflict,
+pushed); it adds U2 lane d's content, with no Java and no migration, and two private-stack suites.
+
+### Findings and changes
+
+| Finding | Change (commit) | Proof |
+|---|---|---|
+| N1 | `ExternalDataMasterValidator`'s constructor calls `ExternalDataWires.describe()`, so config-service builds the catalogue at every boot whatever the store holds; the `ExternalDataWires` javadoc names both constructors. The seeder is unchanged (eec288f) | a boot, not a suite case (see below) |
+| N2 | the stub's `absent_code` drops any entry of the hand-written `ABSENT_CODES_AT` (`absent_code` = entry 0, `absent_code:1` = entry 1); §8 adds MCA `body.chg[0].st`, CIBIL `body.acc[0].typ`, CRILC `body.exp[1].ac` and, through origination, GSTN `body.st`, each with the same checks as before (4df0fc5) | the new cases pass; `crilc_ac_only` and `bureau_typ_only` each fail only their own case |
+| u3e-ui-1 | §12 plants an approved, connected `WIRE_E2E_BLANK` probe and writes its ACTIVE payload `wireMapping: ""` in the same SQLite write as the CIBIL plant. After the restart: the view keeps the key with `""`, `callable` false, the blocker `wire mapping  is not one this release ships`, and a fetch naming it sends nothing (4df0fc5). The column and `wireLabel` are exported, and the new stack-free `frontend/e2e/stackfree_data_connectors.mjs` (`npm run e2e:stackfree:data-connectors`, 6 checks) renders the cell and its export value for no key, a shipped code, `""` and whitespace (165eed9) | §13's key-presence check still passes with the probe in it. Mutation `registry_blank_as_absent` (`ExternalDataRegistry.java:211` through `str()`): the three new checks and §13's fail. Stack-free mutation (a blank or whitespace read as canonical in `wireLabel` and the cell): 3 / 3 |
+| N3 | INTEGRATIONS §2d-W's Translation bullet states the rule (a closed-table code absent or unknown is INVALID_RESPONSE, metered, the next provider tried; an optional amount, whole number or flag left out is absent, never 0 or false); the unusable-200 row reads "an unknown or absent code" (9b6083e) | text only |
+| screens.ts | the registry description reads "contract stubs and synthetic wire references, not licensed sources" (6ebd201) | `npm run build`, `screens:selftest` 18 / 0, UI-contract lint `--strict` 0 on the changed files |
+
+### N1 boot proof
+
+All boots used OS-assigned ports.
+1. The cut's config-service booted once over an empty data directory. The four `REF_*_WIRE` records were then ACTIVE.
+2. In a throwaway worktree I listed `SyntheticRegistryWire` twice in `CATALOGUE` and rebuilt helix-common, config and
+   counterparty clean.
+3. Config-service from that build, over a copy of step 1's directory: the start failed, naming
+   `externalDataMasterValidator` and "wire mapping SYNTH_REGISTRY_WIRE_1 is listed twice". Health never answered, and
+   no "Tomcat started" line appeared.
+4. Counterparty-service from the same build (the optional half): refused at `externalDataHub` with the same message.
+   Tomcat never started.
+5. The validator's constructor line removed, the duplicate kept, rebuilt: the same config boot over a fresh copy came
+   up healthy. That is the N1 failure.
+6. The worktree was discarded and the main tree rebuilt clean.
+
+### Mutation table (round 3)
+
+Each mutation ran in a throwaway worktree with helix-common, config and counterparty rebuilt clean (passed / failed of
+`e2e_india_adapters_1`):
+
+| Mutation | Result | Failed checks |
+|---|---|---|
+| `crilc_ac_only`: `SyntheticCrilcWire.java:56` `ac` back to `false` | 233 / 3 | only CRILC `absent_code:1` (`body.exp[1].ac`): outcome, message, fallback |
+| `bureau_typ_only`: `SyntheticCommercialBureauWire.java:57` `typ` back to `false` | 233 / 3 | only CIBIL `absent_code:1` (`body.acc[0].typ`) |
+| `registry_blank_as_absent`: `ExternalDataRegistry.java:211` through `str()` | 232 / 4 | §12's three blank-probe checks and §13's key presence |
+| stack-free: a blank read as canonical in `wireLabel` and the cell | 3 / 3 | the `""`, whitespace and rule checks |
+
+### Counts
+
+Run on e9d3085 (the round 3 fixes plus the product/base 3c0195e merge):
+
+- Clean build (`mvn -DskipTests clean package`, release 21 on the command line only): OK. Also clean after the
+  mutation worktrees were discarded.
+- `e2e_india_adapters_1`: 236 / 0 (220 in round 2; +16 from N2's four cases and u3e-ui-1's three checks).
+- Full regression on fresh data (`run-all.sh` over an empty `data/`): **261 suites, 21,209 passed, 0 failed, about
+  5,490 s**, Overall PASS. Report of record: `regression-reports/20261225T111039.md` / `.json`, committed. Against
+  product/base 20261225T031019 at 3bced540 (260 suites, 20,973): one more suite, and 21,209 = 20,973 + 236 exactly.
+  Among them: `e2e_connector_hub` 98, `e2e_data_sources_config` 81, `e2e_in_rbi_pack` 112, `e2e_pan_ckyc_domains`
+  68, `e2e_smoke` 549.
+- `e2e_base_posture --live`: 31 / 0.
+- Static checks after the merge, all passing: migration parity, HTTP client timeouts, pinned supply chain, masters
+  catalogue, airgap, HTTP client inventory `--check`, client content.
+- Frontend: `npm run build`, `screens:selftest` 18 / 0, UI-contract lint `--strict` 0 on the changed files, the new
+  stack-free suite 6 / 0.
+
+product/base moved to d94c71d (U3 lane d, `e2e_aa_consent`) while this regression was running. As the integrator said
+to, I did not merge again: this branch carries 3c0195e, and the integrator's merge brings d94c71d.
+
+### Owner approvals pending
+
+None. Every step ran without needing one.
 
