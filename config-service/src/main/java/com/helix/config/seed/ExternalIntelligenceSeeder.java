@@ -89,6 +89,11 @@ public class ExternalIntelligenceSeeder implements CommandLineRunner {
     }
 
     private void seed(String key, Map<String, Object> payload, boolean rollout) {
+        // a seeder validates only a record it is about to insert: once delivered, the bank's record is the bank's
+        if (masters.delivered(TYPE, key, null)) {
+            log.debug("{}/{} already delivered; not re-validated", TYPE, key);
+            return;
+        }
         try {
             ExternalIntelligenceRules.check(key, payload, masters);
         } catch (ApiException e) {
