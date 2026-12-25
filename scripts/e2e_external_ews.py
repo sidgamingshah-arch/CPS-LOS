@@ -68,7 +68,7 @@ def period(label):
     return {"label": label, "gaap": "IND_AS", "currency": "INR", "lines": {k: line(round(v)) for k, v in vals.items()}}
 
 
-def booked(tag):
+def booked(tag, dpd=0):
     cp = K.make_cp(f"ExtEws{tag}", "rm.user", sector="MANUFACTURING")
     app = must(*call("POST", "/origination/api/applications", {
         "counterpartyId": cp["id"], "counterpartyRef": cp["reference"], "counterpartyName": cp["legalName"],
@@ -83,15 +83,19 @@ def booked(tag):
     call("POST", f"/risk/api/risk/{ref}/rating/confirm", actor="credit.officer")
     must(*call("POST", f"/risk/api/risk/{ref}/capital", actor="credit.ops"), f"capital {tag}")
     must(*call("POST", f"/risk/api/risk/{ref}/pricing", actor="rm.user"), f"pricing {tag}")
-    must(*call("POST", f"{PF}/exposures/{ref}/register", {"daysPastDue": 0}, actor="credit.ops"), f"book {tag}")
+    must(*call("POST", f"{PF}/exposures/{ref}/register", {"daysPastDue": dpd}, actor="credit.ops"), f"book {tag}")
+    must(*call("POST", f"{PF}/exposures/{ref}/ecl", actor="credit.ops"), f"ecl {tag}")
     return cp, ref
 
 
 def state(ref):
     _, e = call("GET", f"{PF}/exposures/{ref}")
     e = e if isinstance(e, dict) else {}
+    _, ecl = call("GET", f"{PF}/exposures/{ref}/ecl/latest")
+    ecl = ecl if isinstance(ecl, dict) else {}
     return canon({"figures": K.figures_of_record(ref),
-                  "exposure": {k: e.get(k) for k in ("ead", "pd", "lgd", "finalGrade", "daysPastDue", "status", "stage")}})
+                  "exposure": {k: e.get(k) for k in ("ead", "pd", "lgd", "finalGrade", "daysPastDue", "status", "stage")},
+                  "ecl": {k: v for k, v in ecl.items() if k not in ("computedAt", "createdAt")}})
 
 
 def master(mtype, key):
@@ -166,14 +170,93 @@ def cp_master(cp_id):
     return canon(c)
 
 
-def oracle(cp_ref):
-    """The enabled triggers' value and band, recomputed here from the hub's facts (bands >=1 amber / >=3 red)."""
+def oracle(cp_ref, reader=None):
+    """The enabled triggers' value and band, recomputed here from the hub's facts (bands >=1 amber / >=3 red). A FOUND
+    record whose summary states no whole count is refused (MEASURE_NOT_STATED), never read as 0; NO_RECORD is a stated 0."""
     out = {}
     for key, domain, field in ((NEWS_KEY, "NEWS", "adverse"), (LIT_KEY, "LITIGATION", "pendingAsRespondent")):
-        rec = hub_record(cp_ref, domain)
-        v = (rec.get("summary") or {}).get(field, 0) if rec.get("resultStatus") == "FOUND" else 0
+        rec = (reader or hub_record)(cp_ref, domain)
+        if rec.get("resultStatus") == "NO_RECORD":
+            v = 0
+        elif rec.get("resultStatus") == "FOUND":
+            v = (rec.get("summary") or {}).get(field)
+            if not isinstance(v, int) or isinstance(v, bool) or v < 0:
+                out[key] = ("MEASURE_NOT_STATED", None)
+                continue
+        else:
+            out[key] = ("RESULT_NOT_STATED", None)
+            continue
         out[key] = (v, "red" if v >= 3 else "amber" if v >= 1 else None)
     return out
+
+
+def agrees(chk, want):
+    """The run's checks agree with the oracle: a refused measure is that NOT_EVALUATED reason, else (value, band)."""
+    for k, (v, band) in want.items():
+        c = chk.get(k) or {}
+        if isinstance(v, str):
+            if c.get("state") != "NOT_EVALUATED" or c.get("reasonCode") != v:
+                return False
+        elif c.get("state") != "EVALUATED" or (c.get("value"), c.get("band")) != (v, band):
+            return False
+    return True
+
+
+def _bound(v, fallback):
+    """EwsTriggerDto.numberIn: a bare number, or a string whose leading operators are dropped; else the fallback."""
+    if v is None:
+        return fallback
+    if isinstance(v, (int, float)) and not isinstance(v, bool):
+        return float(v)
+    s = str(v).strip().lstrip("<>=").strip()
+    try:
+        return float(s) if s else fallback
+    except ValueError:
+        return fallback
+
+
+def internal_oracle(ref, dpd, grade, triggers_readable=True):
+    """The internal rules' signals (type, severity), recomputed here from origination's credit inputs, the EWS_TRIGGER
+    records (last record per key, as the scan reads them; the built-in fallbacks when config cannot be read) and the
+    exposure's DPD and grade. The fixtures carry no covenant and no conduct delivery: anything else is refused."""
+    _, ci = call("GET", f"/origination/api/applications/{q(ref)}/credit-inputs")
+    ratios = (ci or {}).get("ratios") or {}
+    _, covs = call("GET", f"/decision/api/decisions/{q(ref)}/covenants")
+    if covs not in ([], None):
+        return ("ORACLE_REFUSED", "the fixture carries covenants")
+    trig = {}
+    if triggers_readable:
+        _, rows = call("GET", "/config/api/masters/EWS_TRIGGER")
+        for r in rows or []:
+            if isinstance(r.get("payload"), dict):
+                trig[r["recordKey"]] = r["payload"]
+    def on(key):
+        p = trig.get(key)
+        return p is None or p.get("enabled") is not False
+    def th(key, band, fb):
+        return _bound(((trig.get(key) or {}).get("thresholds") or {}).get(band), fb)
+    if on("RATIO_DATA_GAP") and "RATIO_DATA_GAP" in trig:
+        return ("ORACLE_REFUSED", "RATIO_DATA_GAP is enabled")
+    out = []
+    lev, dscr = ratios.get("NET_LEVERAGE"), ratios.get("DSCR")
+    if on("NET_LEVERAGE") and lev is not None and lev > th("NET_LEVERAGE", "amber", 4.0):
+        out.append(("LEVERAGE_SPIKE", "MEDIUM"))
+    if on("DSCR") and dscr is not None and dscr < th("DSCR", "amber", 1.1):
+        out.append(("DSCR_PRESSURE", "HIGH"))
+    if on("DPD") and dpd >= int(th("DPD", "amber", 30)):
+        out.append(("DAYS_PAST_DUE", "SEVERE" if dpd >= int(th("DPD", "red", 90)) else "HIGH"))
+    if grade in ("CCC", "CC", "C", "D"):
+        out.append(("SUB_INVESTMENT_GRADE", "HIGH"))
+    return sorted(out)
+
+
+def internal_types(sigs):
+    return sorted((s.get("signalType"), s.get("severity")) for s in sigs if s.get("source") != "EXTERNAL_DATA")
+
+
+def exposure_of(ref):
+    _, e = call("GET", f"{PF}/exposures/{ref}")
+    return e if isinstance(e, dict) else {}
 
 
 def latest_scan_event(ref):
@@ -196,6 +279,78 @@ def news_sample(today):
                            "publishedOn": (today - dt.timedelta(days=40)).isoformat(), "sentiment": -0.5},
                           {"headline": "Auditor resigns", "publisher": "Sample Wire", "category": "ADVERSE"}]}
     return s
+
+
+def more_suits(prev, name, n):
+    """`prev`, with `n` further pending suits as respondent added to the litigation answer of the subject named `name`."""
+    def s(domain, subject, mode):
+        out = prev(domain, subject, mode)
+        if domain == "litigation" and name in (subject.get("legalName") or ""):
+            out = dict(out)
+            out["cases"] = list(out.get("cases") or []) + [
+                {"caseNumber": f"CS/9{i}/2025", "court": "Sample Court", "filedOn": "2025-01-0" + str(i + 1),
+                 "role": "RESPONDENT", "caseType": "Commercial suit", "status": "PENDING", "amountClaimed": 1000000,
+                 "currency": "INR"} for i in range(n)]
+        return out
+    return s
+
+
+def edge_sample(prev, name, today):
+    """`prev`, with the news answer of the subject named `name` holding four DATED adverse items on the lookback edges:
+    today, yesterday, today-29 and today-30."""
+    def s(domain, subject, mode):
+        if domain == "news" and name in (subject.get("legalName") or ""):
+            return {"items": [{"headline": f"Edge item {d}", "publisher": "Sample Wire", "category": "ADVERSE",
+                               "publishedOn": (today - dt.timedelta(days=d)).isoformat(), "sentiment": -0.6}
+                              for d in (0, 1, 29, 30)]}
+        return prev(domain, subject, mode)
+    return s
+
+
+J_KEY = f"EXTERNAL_NEWSJ{SUF}"
+
+
+def submit_j(jur, payload):
+    rec = must(*call("POST", "/config/api/masters/EWS_TRIGGER", {"recordKey": J_KEY, "jurisdiction": jur, "payload": payload},
+                     actor=MAKER), f"submit {J_KEY}@{jur}")
+    return must(*call("POST", f"/config/api/masters/records/{rec['id']}/approve", actor=CHECKER), f"approve {J_KEY}@{jur}")
+
+
+def jurisdiction_copies(ref, cp):
+    """A run-unique news trigger with a global record, an AE-CBUAE copy on another band and an IN-RBI copy switched
+    off (the deal is IN-RBI). Every copy is switched off in `finally` (a disabled record is not read)."""
+    jp = {**ORIGINAL[NEWS_KEY], "enabled": True}
+    jp.pop("lookbackDays", None)
+    written = []
+    try:
+        submit_j(None, jp)
+        written.append(None)
+        submit_j("AE-CBUAE", {**jp, "thresholds": {"amber": ">=10"}})
+        written.append("AE-CBUAE")
+        want = oracle(cp["reference"])[NEWS_KEY]
+        cj = checks(run(ref)).get(J_KEY, {})
+        check("another jurisdiction's copy (AE-CBUAE, amber >=10) is not read for an IN-RBI deal: the global bands apply",
+              cj.get("state") == "EVALUATED" and (cj.get("value"), cj.get("band")) == want and want[1] == "red", canon(cj))
+        submit_j("IN-RBI", {**jp, "enabled": False})
+        written.append("IN-RBI")
+        submit_j(None, {**jp, "description": "re-approved after the IN-RBI copy, so the global row is read after it"})
+        _, rows = call("GET", "/config/api/masters/EWS_TRIGGER")
+        order = [r.get("jurisdiction") for r in rows or [] if r.get("recordKey") == J_KEY]
+        check("fixture: the list holds the IN-RBI copy BEFORE the global record (the order the guard must withstand)",
+              "IN-RBI" in order and None in order and order.index("IN-RBI") < order.index(None), canon(order))
+        rj = run(ref)
+        check("the deal's own jurisdiction's copy wins over the global record: switched off there, the trigger is not "
+              "read for the IN-RBI deal (no check, no signal)",
+              J_KEY not in checks(rj) and not ext(rj["signals"], J_KEY), canon(checks(rj).get(J_KEY)))
+    finally:
+        for jur in written:
+            try:
+                submit_j(jur, {**jp, "enabled": False})
+            except BaseException as e:  # noqa: BLE001
+                check(f"the test trigger {J_KEY}@{jur} was switched off", False, str(e))
+        _, rows = call("GET", "/config/api/masters/EWS_TRIGGER")
+        check(f"every copy of the test trigger {J_KEY} is switched off at the end",
+              all((r.get("payload") or {}).get("enabled") is False for r in rows or [] if r.get("recordKey") == J_KEY), "")
 
 
 def body(_provider):
@@ -243,6 +398,11 @@ def body(_provider):
         ("markup in the description", "EXTERNAL_T11", {**base, "description": "<b>bold</b> claim"}, "description"),
         ("an unknown key", "EXTERNAL_T12", {**base, "colour": "red"}, "colour"),
         ("enabled not a boolean", "EXTERNAL_T13", {**base, "enabled": "yes"}, "enabled"),
+        ("a band with no operator ('3')", "EXTERNAL_T16", {**base, "thresholds": {"amber": "3", "red": ">=5"}}, "amber"),
+        ("a negative band ('>=-1')", "EXTERNAL_T17", {**base, "thresholds": {"amber": ">=-1", "red": ">=3"}}, "amber"),
+        ("a band past nine digits ('>=1234567890')", "EXTERNAL_T18",
+         {**base, "thresholds": {"amber": ">=1", "red": ">=1234567890"}}, "red"),
+        ("a description of 1001 characters", "EXTERNAL_T19", {**base, "description": "d" * 1001}, "description"),
     ]
     for what, key, payload, word in bad:
         st, b = submit("EWS_TRIGGER", key, payload)
@@ -270,8 +430,18 @@ def body(_provider):
         cp_e, ref_e = booked("E")      # never fetched: NOT_STATED
         cp_n, ref_n = booked("N")      # NO_RECORD
         cp_z, ref_z = booked("Z")      # a record with no adverse item
-        before = {r: state(r) for r in (ref, ref_e, ref_n, ref_z)}
-        masters_before = {c["id"]: cp_master(c["id"]) for c in (cp, cp_e, cp_n, cp_z)}
+        cp_d, ref_d = booked("D", dpd=45)   # an internal rule fires: the external triggers must leave it as it is
+        cp_l, ref_l = booked("L")      # the lookback edges
+        refs = (ref, ref_e, ref_n, ref_z, ref_d, ref_l)
+        before = {r: state(r) for r in refs}
+        masters_before = {c["id"]: cp_master(c["id"]) for c in (cp, cp_e, cp_n, cp_z, cp_d, cp_l)}
+        grade_d = exposure_of(ref_d).get("finalGrade")
+        want_d = internal_oracle(ref_d, 45, grade_d)
+        check("fixture: DPD 45 fires the internal DPD rule (HIGH, below the severe cut) in the oracle",
+              isinstance(want_d, list) and ("DAYS_PAST_DUE", "HIGH") in want_d, canon(want_d))
+        st, ecl_d = call("GET", f"{PF}/exposures/{ref_d}/ecl/latest")
+        check("fixture: every deal carries an ECL run of record (state() compares it)", st == 200 and isinstance(ecl_d, dict)
+              and ecl_d.get("ecl") is not None, f"{st} {canon(ecl_d)[:200]}")
         fetch(cp, "NEWS", news)
         fetch(cp, "LITIGATION", lit)
         rec_news, rec_lit = hub_record(cp["reference"], "NEWS"), hub_record(cp["reference"], "LITIGATION")
@@ -286,6 +456,13 @@ def body(_provider):
               canon(list(r0.keys())))
         check("...the run's signals equal the plain scan's, field for field", content(scan(ref)) == content(r0["signals"]), "")
         base_internal = internal(r0["signals"])
+        check("...its internal signals equal an independent oracle of the internal rules",
+              internal_types(r0["signals"]) == internal_oracle(ref, 0, exposure_of(ref).get("finalGrade")),
+              canon(internal_types(r0["signals"])))
+        r0d = run(ref_d)
+        base_internal_d = internal(r0d["signals"])
+        check("the DPD-45 deal (disabled): its internal signals equal the oracle, DAYS_PAST_DUE HIGH among them",
+              internal_types(r0d["signals"]) == want_d, f"{canon(internal_types(r0d['signals']))} vs {canon(want_d)}")
 
         print("\n-- D. enabled: the band decides the severity --")
         trigger(NEWS_KEY, enabled=True)
@@ -309,6 +486,13 @@ def body(_provider):
               and c1.get(LIT_KEY, {}).get("value") == 1, canon(c1))
         check("...every internal signal is unchanged", internal(r1["signals"]) == base_internal,
               f"{internal(r1['signals'])} vs {base_internal}")
+        r1d = run(ref_d)
+        check("the DPD-45 deal (enabled, nothing landed): its internal signals are unchanged and equal the oracle",
+              internal(r1d["signals"]) == base_internal_d and internal_types(r1d["signals"]) == want_d,
+              f"{canon(internal_types(r1d['signals']))} vs {canon(want_d)}")
+        check("...and its external checks are NOT_EVALUATED (nothing landed), raising nothing",
+              not ext(r1d["signals"]) and all(c.get("state") == "NOT_EVALUATED" for c in checks(r1d).values())
+              and set(checks(r1d)) == {NEWS_KEY, LIT_KEY}, canon(checks(r1d)))
         check("...the plain scan raises the same signals as the run", content(scan(ref)) == content(r1["signals"]), "")
         want = oracle(cp["reference"])
         check("the run's checks equal an independent oracle over the facts read from the hub",
@@ -346,6 +530,18 @@ def body(_provider):
         la = ext(ra["signals"], LIT_KEY)
         check("an amber-only trigger never yields HIGH: two suits as respondent raise MEDIUM",
               checks(ra).get(LIT_KEY, {}).get("value") == 2 and [x["severity"] for x in la] == ["MEDIUM"], canon(la))
+        XS.sample = more_suits(XS.sample, "ExtEwsA", 2)
+        stub.set(provs["LITIGATION"][1], mode="adverse", version=5)
+        fetch(cp, "LITIGATION", lit, force=True)
+        ra4 = run(ref)
+        la4 = ext(ra4["signals"], LIT_KEY)
+        check("...and four suits (past what the seeded red band would call red) still raise MEDIUM amber: no red is "
+              "inherited from the seed",
+              checks(ra4).get(LIT_KEY, {}).get("value") == 4 and checks(ra4)[LIT_KEY].get("band") == "amber"
+              and [x["severity"] for x in la4] == ["MEDIUM"], canon(checks(ra4).get(LIT_KEY)))
+        XS.sample = news_sample(today)
+        stub.set(provs["LITIGATION"][1], mode="adverse", version=6)
+        fetch(cp, "LITIGATION", lit, force=True)
         trigger(LIT_KEY, enabled=True)
 
         stub.set(provs["NEWS"][1], version=4)   # a new provider reference: the fixtures share a subject key
@@ -372,6 +568,20 @@ def body(_provider):
               cn.get(NEWS_KEY, {}).get("state") == "EVALUATED" and cn[NEWS_KEY].get("value") == 0
               and not ext(rn["signals"], NEWS_KEY), canon(cn.get(NEWS_KEY)))
         stub.set(provs["NEWS"][1], mode="ok")
+        stub.set(provs["LITIGATION"][1], mode="no_record", version=7)
+        fl = fetch(cp_n, "LITIGATION", lit)
+        rec_nl = hub_record(cp_n["reference"], "LITIGATION")
+        check("fixture: the litigation provider's stated absence LANDS as NO_RECORD",
+              fl.get("outcome") == "LANDED" and rec_nl.get("resultStatus") == "NO_RECORD", canon(fl)[:300])
+        rnl = run(ref_n)
+        cnl = checks(rnl).get(LIT_KEY, {})
+        check("a litigation NO_RECORD: EVALUATED at 0 (a stated zero, not its summary), no band, no signal",
+              cnl.get("state") == "EVALUATED" and cnl.get("value") == 0 and cnl.get("band") is None
+              and cnl.get("recordId") == rec_nl.get("id") and not ext(rnl["signals"], LIT_KEY), canon(cnl))
+        check("...and the oracle over the hub's facts agrees for both triggers",
+              {k: (checks(rnl)[k].get("value"), checks(rnl)[k].get("band")) for k in (NEWS_KEY, LIT_KEY)}
+              == oracle(cp_n["reference"]), canon(checks(rnl)))
+        stub.set(provs["LITIGATION"][1], mode="ok")
 
         print("\n-- F. lookbackDays counts within its window --")
         trigger(NEWS_KEY, enabled=True, lookbackDays=30)
@@ -386,14 +596,28 @@ def body(_provider):
         cf1 = checks(run(ref)).get(NEWS_KEY, {})
         check("lookbackDays 1: only the undated item counts (1)", cf1.get("value") == 1, canon(cf1))
 
+        XS.sample = edge_sample(XS.sample, "ExtEwsL", today)
+        stub.set(provs["NEWS"][1], version=8)
+        fetch(cp_l, "NEWS", news)
+        for n, want in ((30, 3), (2, 2), (1, 1)):
+            trigger(NEWS_KEY, enabled=True, lookbackDays=n)
+            ce_ = checks(run(ref_l)).get(NEWS_KEY, {})
+            check(f"lookbackDays {n} over items dated today, yesterday, today-29 and today-30: {want} counted "
+                  f"(the window is today and the {n - 1} day(s) before it; today-{n} is outside)",
+                  ce_.get("value") == want and ce_.get("undatedCounted") == 0, canon(ce_))
+        XS.sample = news_sample(today)
+
+        print("\n-- F2. a jurisdiction's own record wins; another jurisdiction's is not read --")
+        jurisdiction_copies(ref, cp)
+
         print("\n-- G. a private portfolio-service: no request while off, STALE, subject, outages --")
         private_case(cp, ref)
 
         print("\n-- H. nothing of record moved --")
-        for r in (ref, ref_e, ref_n, ref_z):
-            check(f"{r}: rating, pricing, capital, decisions, limits, status and the booked exposure are byte-identical",
+        for r in refs:
+            check(f"{r}: rating, pricing, capital, decisions, limits, status, the booked exposure and its ECL are byte-identical",
                   state(r) == before[r], "")
-        for c in (cp, cp_e, cp_n, cp_z):
+        for c in (cp, cp_e, cp_n, cp_z, cp_d, cp_l):
             check(f"{c['reference']}: the counterparty master is byte-identical", cp_master(c["id"]) == masters_before[c["id"]], "")
     finally:
         XS.sample = REAL_SAMPLE
@@ -469,8 +693,9 @@ CFG_FAULT = "config-service unavailable (test fault)"
 
 
 class HubProxy(Proxy):
-    """In front of counterparty-service: `stale` rewrites every facts record's freshness to STALE, `subject` adds a
-    request-entered identifier label to the NEWS record, `down` answers the facts path 503."""
+    """In front of counterparty-service: `stale` rewrites every facts record's freshness to STALE, `nofresh` removes it,
+    `nomeasure` removes the summary's counts, `noresult` removes the result status, `subject` adds a request-entered
+    identifier label to the NEWS record, `down` answers the facts path 503."""
 
     def fault(self, path, method):
         if self.mode == "down" and path == "/api/external-data/facts":
@@ -478,13 +703,20 @@ class HubProxy(Proxy):
         return None
 
     def rewrite(self, path, full, out):
-        if path != "/api/external-data/facts" or self.mode not in ("stale", "subject"):
+        if path != "/api/external-data/facts" or self.mode not in ("stale", "subject", "nofresh", "nomeasure", "noresult"):
             return out
         b = json.loads(out)
         rec = b.get("record")
         if isinstance(rec, dict):
             if self.mode == "stale":
                 rec["freshness"] = {**(rec.get("freshness") or {}), "status": "STALE"}
+            elif self.mode == "nofresh":
+                rec.pop("freshness", None)
+            elif self.mode == "nomeasure":
+                rec["summary"] = {k: v for k, v in (rec.get("summary") or {}).items()
+                                  if k not in ("adverse", "pendingAsRespondent", "pending")}
+            elif self.mode == "noresult":
+                rec.pop("resultStatus", None)
             elif "domain=NEWS" in full:
                 rec["subjectIdentifierLabel"] = "registration number entered with the request (masked)"
         return json.dumps(b).encode()
@@ -568,8 +800,22 @@ def private_case(cp, ref):
         check("a private portfolio-service came up (its counterparty and config URLs are proxies)", up)
         if not up:
             return
-        st, b = private_call(port, "POST", f"/api/portfolio/exposures/{ref}/register", {"daysPastDue": 0}, actor="credit.ops")
-        check("the deal is booked on the private portfolio-service", st == 200, f"{st} {b}")
+        st, b = private_call(port, "POST", f"/api/portfolio/exposures/{ref}/register", {"daysPastDue": 45}, actor="credit.ops")
+        check("the deal is booked on the private portfolio-service at 45 days past due", st == 200, f"{st} {b}")
+        _, pe = private_call(port, "GET", f"/api/portfolio/exposures/{ref}")
+        grade = (pe or {}).get("finalGrade") if isinstance(pe, dict) else None
+        want_int = internal_oracle(ref, 45, grade)
+        want_fallback = internal_oracle(ref, 45, grade, triggers_readable=False)
+        check("fixture: the internal oracle has DAYS_PAST_DUE HIGH on the private deal",
+              isinstance(want_int, list) and ("DAYS_PAST_DUE", "HIGH") in want_int, canon(want_int))
+
+        def via_proxy(cp_ref, domain):
+            _, f = private_call(hub.port, "GET", f"/api/external-data/facts?counterpartyRef={q(cp_ref)}&domain={domain}")
+            return (f or {}).get("record") or {}
+
+        def rows():
+            _, arr = private_call(port, "GET", f"/api/portfolio/exposures/{ref}/ews")
+            return arr if isinstance(arr, list) else []
         for key in (NEWS_KEY, LIT_KEY):
             govern("EWS_TRIGGER", key, ORIGINAL[key])
 
@@ -580,6 +826,8 @@ def private_case(cp, ref):
         check("...the EWS_SCAN detail carries neither new key",
               not ({"externalSignals", "externalNotEvaluated"} & set(last_event())), canon(last_event()))
         healthy_internal = internal(r0["signals"])
+        check("...its internal signals equal the independent oracle (DPD 45 among them)",
+              internal_types(r0["signals"]) == want_int, f"{canon(internal_types(r0['signals']))} vs {canon(want_int)}")
 
         cfg.mode = "down"
         r1 = prun()
@@ -589,6 +837,8 @@ def private_case(cp, ref):
               and CFG_FAULT in (c1[0].get("reason") or ""), canon(c1))
         check("...the other rules run on their lenient fallbacks, signals as in the healthy run",
               internal(r1["signals"]) == healthy_internal, f"{internal(r1['signals'])} vs {healthy_internal}")
+        check("...and equal the oracle computed on the built-in fallback thresholds",
+              internal_types(r1["signals"]) == want_fallback, f"{canon(internal_types(r1['signals']))} vs {canon(want_fallback)}")
         check("...the trail carries externalNotEvaluated", any(x.get("trigger") == "EWS_TRIGGER"
                                                              for x in last_event().get("externalNotEvaluated") or []),
               canon(last_event()))
@@ -612,6 +862,35 @@ def private_case(cp, ref):
         check("a record landed on a request-entered identifier: NOT_EVALUATED SUBJECT_NOT_COUNTERPARTY, no signal",
               c3.get("reasonCode") == "SUBJECT_NOT_COUNTERPARTY" and not ext(r3["signals"], NEWS_KEY), canon(c3))
 
+        hub.mode = "nofresh"
+        rf = prun()
+        cf = checks(rf)
+        nf = ext(rf["signals"], NEWS_KEY)
+        check("a record stating no freshness and breaching: the signal stands, its freshness NOT_STATED in the rationale",
+              len(nf) == 1 and "NOT_STATED" in (nf[0].get("rationale") or "") and cf.get(NEWS_KEY, {}).get("freshness") == "NOT_STATED",
+              canon(cf.get(NEWS_KEY)))
+        check("a record stating no freshness and clean: NOT_EVALUATED RECORD_STALE (an unstated freshness is not FRESH)",
+              cf.get(LIT_KEY, {}).get("reasonCode") == "RECORD_STALE" and "NOT_STATED" in (cf[LIT_KEY].get("reason") or "")
+              and not ext(rf["signals"], LIT_KEY), canon(cf.get(LIT_KEY)))
+
+        hub.mode = "nomeasure"
+        rm = prun()
+        cm = checks(rm)
+        check("a FOUND record whose summary states no count: both NOT_EVALUATED MEASURE_NOT_STATED, no signal (never 0)",
+              all(cm.get(k, {}).get("reasonCode") == "MEASURE_NOT_STATED" and cm[k].get("value") is None
+                  for k in (NEWS_KEY, LIT_KEY)) and not ext(rm["signals"]), canon(cm))
+        check("...and the oracle over the same facts refuses the missing measure the same way",
+              agrees(cm, oracle(cp["reference"], via_proxy))
+              and all(v[0] == "MEASURE_NOT_STATED" for v in oracle(cp["reference"], via_proxy).values()),
+              canon(oracle(cp["reference"], via_proxy)))
+
+        hub.mode = "noresult"
+        rr = prun()
+        cr = checks(rr)
+        check("a record stating no result: both NOT_EVALUATED RESULT_NOT_STATED, no signal",
+              all(cr.get(k, {}).get("reasonCode") == "RESULT_NOT_STATED" for k in (NEWS_KEY, LIT_KEY))
+              and not ext(rr["signals"]) and agrees(cr, oracle(cp["reference"], via_proxy)), canon(cr))
+
         hub.mode = "pass"
         cfg.held_key, cfg.mode = LIT_KEY, "held"
         r5 = prun()
@@ -621,6 +900,10 @@ def private_case(cp, ref):
               and not ext(r5["signals"], LIT_KEY), canon(c5.get(LIT_KEY)))
         check("...the other external trigger is still evaluated", c5.get(NEWS_KEY, {}).get("state") == "EVALUATED",
               canon(c5.get(NEWS_KEY)))
+        n5 = ext(r5["signals"], NEWS_KEY)
+        kept = n5[0].get("id") if n5 else None
+        check("fixture: that scan raised (and stored) an EXTERNAL_ADVERSE_NEWS HIGH row",
+              kept is not None and n5[0].get("severity") == "HIGH", canon(n5))
         cfg.mode = "pass"
 
         hub.mode = "down"
@@ -637,6 +920,47 @@ def private_case(cp, ref):
         check("...the trail carries externalNotEvaluated for both",
               {x.get("trigger") for x in last_event().get("externalNotEvaluated") or []} == {NEWS_KEY, LIT_KEY},
               canon(last_event()))
+        check("...and the internal signals equal the oracle", internal_types(r4["signals"]) == want_int,
+              canon(internal_types(r4["signals"])))
+
+        def carried_row():
+            return next((x for x in rows() if x.get("id") == kept), None)
+
+        row = carried_row()
+        check("the hub down: the prior EXTERNAL_ADVERSE_NEWS row is carried forward untouched (same id, OPEN, HIGH)",
+              row is not None and row.get("signalType") == NEWS_KEY and row.get("status") == "OPEN"
+              and row.get("severity") == "HIGH", canon(row))
+        cf4 = r4.get("externalCarriedForward") or []
+        check("...the run names it under externalCarriedForward with the outage, and does not list it among its signals",
+              [(x.get("trigger"), x.get("signalId")) for x in cf4] == [(NEWS_KEY, kept)]
+              and "HUB_UNAVAILABLE" in (cf4[0].get("reason") or "") and kept not in [x.get("id") for x in r4["signals"]],
+              canon(cf4))
+        check("...and so does the EWS_SCAN trail", [x.get("signalId") for x in last_event().get("externalCarriedForward") or []]
+              == [kept], canon(last_event()))
+        hub.mode = "pass"
+
+        cfg.mode = "down"
+        r6 = prun()
+        cf6 = r6.get("externalCarriedForward") or []
+        check("EWS_TRIGGER unreadable: every prior external row is carried (EWS_TRIGGERS_UNREADABLE), the row untouched",
+              [x.get("signalId") for x in cf6] == [kept] and "EWS_TRIGGERS_UNREADABLE" in (cf6[0].get("reason") or "")
+              and (carried_row() or {}).get("status") == "OPEN", canon(cf6))
+        check("...internal signals on the fallback thresholds equal the oracle", internal_types(r6["signals"]) == want_fallback,
+              canon(internal_types(r6["signals"])))
+        cfg.held_key, cfg.mode = NEWS_KEY, "held"
+        r7 = prun()
+        cf7 = r7.get("externalCarriedForward") or []
+        check("the news trigger held on read (TRIGGER_HELD): its prior row is carried, the row untouched",
+              [x.get("signalId") for x in cf7] == [kept] and "TRIGGER_HELD" in (cf7[0].get("reason") or "")
+              and carried_row() is not None, canon(cf7))
+        cfg.mode = "pass"
+
+        hub.mode = "subject"
+        r8 = prun()
+        check("a superseding record (SUBJECT_NOT_COUNTERPARTY) is not an outage: the prior row is replaced, nothing carried",
+              carried_row() is None and "externalCarriedForward" not in r8 and not ext(r8["signals"], NEWS_KEY),
+              canon([x.get("signalType") for x in rows()]))
+        hub.mode = "pass"
     finally:
         proc.send_signal(signal.SIGTERM)
         try:
