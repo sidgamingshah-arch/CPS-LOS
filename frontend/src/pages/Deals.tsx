@@ -59,7 +59,8 @@ export default function Deals() {
   // U3b: "My unit" (opt-in) lists the deals booked in the reader's org unit, read from the server's own scope.
   const unitView = filter === "unit:mine";
   const unit = useAsync(() => (unitView ? origination.inUnit(ctx.actor) : Promise.resolve(null)), [unitView, ctx.actor]);
-  const listed: any[] = unitView ? (unit.data?.applications ?? []) : deals;
+  // useAsync keeps the last answer while a re-read is in flight: never list a previous reader's unit meanwhile.
+  const listed: any[] = unitView ? (unit.loading ? [] : unit.data?.applications ?? []) : deals;
   const byCp = cpFilter
     ? listed.filter((d) => d?.counterpartyRef === cpFilter || String(d?.counterpartyId ?? "") === cpFilter
       || (filterCp && (d?.counterpartyRef === filterCp.reference || d?.counterpartyId === filterCp.id)))
@@ -172,7 +173,7 @@ export default function Deals() {
         </Notice>
       )}
 
-      {unitView && (unit.error ? <RefusalNotice message={unit.error} /> : unit.data ? (
+      {unitView && (unit.error ? <RefusalNotice message={unit.error} /> : unit.data && !unit.loading ? (
         <Notice kind="info" title={<>Showing the {unit.data.count} deal{unit.data.count === 1 ? "" : "s"} booked in your unit</>}>
           <div>{unit.data.scope?.statement}</div>
           <Button kind="subtle" size="sm" onClick={() => setFilter(undefined)}>Show all deals</Button>
