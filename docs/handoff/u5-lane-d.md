@@ -43,7 +43,8 @@ the Java pin.
 1788e6a U5 lane d: e2e_hybrid_retrieval cases A-M and docs/HYBRID-RETRIEVAL.md
 55f6986 U5 lane d: e2e_hybrid_retrieval gains a similarity-tie deal (so a changed tie-break is caught) and states the exposures it compares
 3e4b504 U5 lane d: the APPLIED retrieval badge follows the answer's own embedder kind
-<HONESTY> U5 lane d: e2e_hybrid_retrieval tightened after the test-honesty review
+927124e U5 lane d: e2e_hybrid_retrieval tightened after the test-honesty review
+(two handoff commits: a draft, then D23; the last commit is this handoff with the counts)
 (this handoff is the last commit)
 ```
 
@@ -57,7 +58,40 @@ unchanged.
 
 ## 4. Verification
 
-<VERIFICATION>
+All runs were on the branch head after a `mvn -DskipTests -Dmaven.compiler.release=21 clean package`. The javap
+recipe confirmed that the deployed decision-service jar embeds the helix-common holding `HybridRetrievalPolicy`.
+
+- **Stack.** A fresh `HELIX_DATA_DIR`, then `bash scripts/run-all.sh`, and 90 s for the seeders to settle. The seeded
+  `HYBRID_RETRIEVAL/DEFAULT` read back ACTIVE, global, `enabled:false`, `illustrative:true`.
+- **`e2e_base_posture --live`** on the untouched stack: 31 passed, 0 failed (reference 31 / 0).
+- **Full regression** (`python3 scripts/run_regression.py`, run alone on the stack): **259 suites, 21,123 assertions
+  passed, 0 failed, 4,692 s (78 min), Overall PASS.** Report: `regression-reports/20261225T024136.md` / `.json`.
+  - **Suites, against the reference** (256 suites, 20,639 passed, 0 failed, at `a2b8c7a4`). The cut's own list
+    already holds 258 suites, adding U2 lane a's `e2e_org_routing` (109 / 0) and `e2e_org_rollups` (52 / 0). This
+    lane adds one suite, `e2e_hybrid_retrieval` (329 / 0), for 259.
+  - **Assertions.** The expected total is 20,639 + 109 + 52 + 329, plus the one new `e2e_airgap_check` assertion:
+    21,130. The measured 21,123 is 7 fewer, from run-to-run variation in other suites' counts. No suite failed.
+  - **The flaky suites.** `e2e_channel_intake_safeguards` passed in the run (83 / 0), so no rerun was needed.
+    `rtl_ltr_parity` is not a regression suite.
+- **The lane's own suites**, from the same run:
+  - `e2e_hybrid_retrieval` 329 / 0 (103 s): case B passed against the golden captured at the cut, in commit
+    `91817d2`;
+  - `e2e_policy_library` 41 / 0, `e2e_decision_memory` 47 / 0, `e2e_cross_lingual` 75 / 0;
+  - `e2e_rationale_precedent` 128 / 0, `e2e_airgap_check` 85 / 0, `e2e_postgres_profile` 142 / 0.
+- **Frontend.**
+  - `npm ci`, `tsc -b` clean, `vite build` OK.
+  - The strict UI lint on the five changed files: 0 violations.
+  - Every selftest passes: case 268, workbench 139, nomenclature 14, lint 194, screens 18, session 66, export 27,
+    i18n 433, rtl 0 failures.
+  - Against `vite` and the stack: `browser_smoke` 86 / 0 (0 page errors, 0 non-benign console errors);
+    `ui_contract_sweep` 90 routes, 2,945 assertions, 0 failed (M1 included); `ui_chains` 129 pass, 0 fail, 4 skip.
+- **Static guards**, all OK:
+  - `check_migration_parity.py`, `check_http_client_timeouts.py`, `check_pinned_supply_chain.py`;
+  - `check_masters_catalogue.py` (96 seeded types, `HYBRID_RETRIEVAL` among them);
+  - `airgap_check.py` (23 checks, 0 failed), `gen_http_client_inventory.py --check`;
+  - `check_client_content.py` (base mode, 0 hits), and the commit-message deny-pattern check (0 hits);
+  - `ai_bom.py`'s `embedders`: the bundled entry with label `helix-concept-hash-v1`, 256 dimensions and the resource
+    sha256, then `none` as the default.
 
 **Mutation proofs.** Each mutation reverted or changed one guarding line, rebuilt decision-service (helix-common and
 config-service with `clean` for M18), ran the suite, then restored the line and rebuilt. Every one failed its named
@@ -292,4 +326,4 @@ ships with Tier 2 item 15.
 **`FEATURE-COVERAGE.md:102`:** unchanged this week. No vector store exists, so "there is no full-text index and no
 vector store in the platform" stays true.
 
-**1800 s timeout set:** not needed. The suite measured <SUITE_TIME> s.
+**1800 s timeout set:** not needed. The suite measured 103 s inside the regression (98–137 s across runs), under the 900 s default.
