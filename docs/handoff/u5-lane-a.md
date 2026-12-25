@@ -1,7 +1,9 @@
 # U5 lane a: module high availability (handoff)
 
 Branch `claude/ubi-u5-a-module-ha`, cut `80885914c1bf5ffd876694b0dc70fb57743a67e4`, with `origin/product/base` merged at
-`d94c71d7` (the merge-tree check was clean; the cut is an ancestor). The brief is `docs/handoff/u5-brief-a.md` under
+`d94c71d7` (the merge-tree check was clean; the cut is an ancestor). `product/base` moved to `6dd3a81` while the
+final regression was running; as instructed, the regression was kept and `6dd3a81` is NOT merged. `git merge-tree
+--write-tree HEAD 6dd3a81` is clean (exit 0). The brief is `docs/handoff/u5-brief-a.md` under
 `docs/handoff/u5-brief-common.md`.
 
 **In one paragraph.** A built-in module (FinExtract, AI CAM, Auto-scoring) can now run as two copies on ONE store
@@ -41,6 +43,7 @@ Section 5 of the drill checks that the images, `deploy/aws` and `deploy/k8s` sta
 | `95b3aa4` | the drill's raw framing reads read the refusal to EOF |
 | `97a0303` | the drain bound is checked on a front at the default read timeout |
 | `565c52d` | merge product/base at `d94c71d7` (no fix commit from the integrator was named) |
+| `cc94112` | handoff draft (the regression ran at this commit) |
 | (this) | the handoff with the regression report |
 
 ## 3. Migrations
@@ -53,13 +56,18 @@ None, on either line. Block 580–589 is unused (lost). `@Order(56)` is unused. 
 
 **Base posture** (`e2e_base_posture.py --live`, untouched stack): **31 passed, 0 failed** (reference 31 / 0).
 
-**Full regression** (`run_regression.py`, alone on the stack): REGRESSION_RESULT
+**Full regression** (`run_regression.py`, alone on the stack, started 2026-12-25T16:20:59Z, source `cc94112f6607`):
+**262 suites, 21,400 passed, 0 failed, 5,937 s (99 min), Overall PASS**. The reference is 261 suites, 21,200 passed and
+0 failed at `fbbfb684`. The difference is exactly this lane's suite (one suite, 200 assertions). No suite needed a
+re-run (`e2e_channel_intake_safeguards` 83 / 0 first time). The browser suites are not part of `run_regression.py`, and
+the brief requires them only of lanes d, e and f (this lane touches no UI); they were not run. `e2e_postgres_profile` 142 / 0 (the
+reference count). Report: `regression-reports/20261225T162059.md` and `.json` (committed with this handoff).
 
 **Lane-specific runs** (each on this branch after the review fixes):
 
 | Run | Result |
 |---|---|
-| `e2e_module_failover` (full, before the merge) | 198 passed, 0 failed (four earlier full runs green; observed kill to first acknowledged write: Auto-scoring 3.4 s, FinExtract 5.3 s — observations, not targets). Its count after the last test additions is in the regression row: DRILL_RESULT |
+| `e2e_module_failover` (full, before the merge) | 198 passed, 0 failed (four earlier full runs green; observed kill to first acknowledged write: Auto-scoring 3.4 s, FinExtract 5.3 s — observations, not targets). In the regression: **200 passed, 0 failed, 86.8 s** |
 | `e2e_module_single_writer` | 44 / 0 (unchanged F5 suite) |
 | `e2e_deploy_templates` | 191 / 0 |
 | `e2e_gateway_module_trust` | 47 / 0 |
@@ -222,4 +230,4 @@ The module HA front (`docker/module_front.py`, `docker-compose.module-ha.yml`) c
 
 **ISO rows (for lane b's later merge):** module availability can name `docker/module_front.py` with the standby mode as the control and `e2e_module_failover` as the evidence, scoped to one host.
 
-**The 1800 s timeout set:** not needed. DRILL_DURATION.
+**The 1800 s timeout set:** not needed. `e2e_module_failover` measured 86.8 s in the regression (75–95 s in the lane's own runs), well under the 900 s default.
