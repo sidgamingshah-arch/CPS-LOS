@@ -444,7 +444,12 @@ right after the switch-on and the run ends with "the shared policy reads active:
 | `e2e_individuals_lifecycle` | 172 | 0 |
 | `aa_consent_ui` (browser) | 26 | 0 |
 
-Full regression on a fresh shared stack: running at the time of this commit; the count follows in the next commit.
+Full regression on a fresh shared stack (`run-all.sh` on an empty `HELIX_DATA_DIR`, jars from the clean build; no
+Java changed between that build and `fbbfb684`): `regression-reports/20261225T093652` — **261 suites, 21,200 passed,
+0 failed**, Overall PASS. Against the reference product/base report `20261225T031019` (`3bced540`: 260 suites,
+20,973 passed, 0 failed) every reference suite keeps its count except `e2e_connector_hub` (98 → 99, the lane's AA
+consent case); the one new suite is `e2e_aa_consent` (226). 20,973 + 1 + 226 = 21,200. `e2e_report_intelligence`
+keeps 70 (the lane changed its fixture, not its count).
 
 ### Refuted, no action
 
