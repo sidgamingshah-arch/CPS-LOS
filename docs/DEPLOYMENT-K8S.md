@@ -70,7 +70,8 @@ annotation in a bank's values, checked against the schema) report nothing.
 4. **Create the `helix` database with C collation** before install, as on AWS (§3 of `docs/DEPLOYMENT-AWS.md`), on
    PostgreSQL 16 with `max_connections` at least KD5's floor.
 5. **Choose the ingress controller and meet KE3**: TLS 1.2 or higher only, invalid headers dropped, the read timeout,
-   the body size, a WAF in front, and the client address as the last `X-Forwarded-For` entry. Set
+   the body size, a WAF in front, and the client address it accepted (its peer, or the address a trusted load
+   balancer passed it) as the last `X-Forwarded-For` entry. Set
    `network.ingressProxyCidrs` to the controller pods' source range as the gateway pod sees it, not the external load
    balancer's range.
 6. **Run a CNI that enforces NetworkPolicy. This is a MUST.** The three modules' `X-Actor` trust depends on it, and so
@@ -80,7 +81,9 @@ annotation in a bank's values, checked against the schema) report nothing.
 7. **Choose the storage class** for the module claims: `ReadWriteOnce`, on storage whose lock semantics the bank has
    verified (§5).
 8. **Check `network.dns` against the cluster.** Set it to the namespace and pod labels of the cluster's DNS pods. The
-   chart allows DNS egress on port 53 only, to the pods it selects (§5).
+   chart allows DNS egress on port 53 only, to the pods it selects (§5). Helm deep-merges the bank's `network.dns`
+   into the shipped default, so to replace a default label set it to `null` (for example `"k8s-app": null`).
+   Otherwise a podSelector of `app.kubernetes.io/name: coredns` is ANDed with `k8s-app: kube-dns` and matches no pod.
 
 ## 4. Criteria
 
@@ -112,7 +115,7 @@ annotation in a bank's values, checked against the schema) report nothing.
 |---|---|
 | KE1 | Exactly one Ingress, `helix`, with exactly two rules: the UI host to `frontend:8080` and the API host to `gateway-service:8080`, and no `defaultBackend`. |
 | KE2 | Its `tls` covers both hosts with the values' Secret, its class is the values', both required by the schema, and its annotations come only from the bank's values: `values.yaml` ships none (`ingress.annotations` is `{}`), and the schema refuses any key containing `snippet` (any case). |
-| KE3 | The ingress controller refuses plain HTTP (TLS 1.2 or higher only, no redirect), drops an invalid header field, has a WAF in front of it, and reads an upstream for at least **900 s** (the gateway's longest route timeout). The controller and the WAF admit request bodies up to the gateway's largest size limit, **72 MiB** (the Auto-scoring route's; the default is 50 MiB), so nothing in front refuses a body the gateway accepts; the gateway's 413 `PAYLOAD_TOO_LARGE` is the limit of record. It passes the client address it accepted as the LAST `X-Forwarded-For` entry: it appends its own peer and never forwards a client-supplied entry as the last (the gateway trusts the last entry from `{ingress_proxy_cidrs}`). The bank configures these on its controller; the lint pins both numbers to the gateway. |
+| KE3 | The ingress controller refuses plain HTTP (TLS 1.2 or higher only, no redirect), drops an invalid header field, has a WAF in front of it, and reads an upstream for at least **900 s** (the gateway's longest route timeout). The controller and the WAF admit request bodies up to the gateway's largest size limit, **72 MiB** (the Auto-scoring route's; the default is 50 MiB), so nothing in front refuses a body the gateway accepts; the gateway's 413 `PAYLOAD_TOO_LARGE` is the limit of record. It passes the client address it accepted as the LAST `X-Forwarded-For` entry: it appends the client address it accepted (its peer, or the address a trusted load balancer passed it) and never forwards a client-supplied entry as the last (the gateway trusts the last entry from `{ingress_proxy_cidrs}`). The bank configures these on its controller; the lint pins both numbers to the gateway. |
 | KE4 | The gateway runs `HELIX_AUTH_MODE=ENFORCED` with `HELIX_AUTH_SECRET` a secret it shares with config-service, trusts `{ingress_proxy_cidrs}` and allows the origin `https://{ui_hostname}`; every JAVA and GATEWAY entry sets `SERVER_FORWARD_HEADERS_STRATEGY=NONE` (Spring Boot otherwise trusts forwarded headers when it detects Kubernetes). |
 
 ### Data
@@ -183,9 +186,10 @@ cell is a K id).
   step 4's collation and connection floor are not all it needs. The AWS reference states the rest as D1, D2 and D7:
   - (D1) PostgreSQL 16 with high availability and backups, encrypted at rest, and not publicly reachable;
   - (D2) server-side TLS required (the services ask `sslmode=require`; the server must refuse a plain connection),
-    `max_locks_per_transaction` at least 256 for the limit EOD batch (`docs/DEPLOYMENT-HA-DR.md` §4; the default 64 fails
+    `max_locks_per_transaction` at least 256 for the limit EOD batch (`docs/DEPLOYMENT-HA-DR.md` §8, "Lock granularity"; the default 64 fails
     the batch once the book has more trees than the lock table holds), and `max_connections` at least KD5's floor;
-  - (D7) encryption under the bank's own keys, and the database's logs retained for at least 90 days.
+  - (D7) the bank's own keys for the database, the object store, the storage class behind the module claims and the
+    image registry, and at least 90 days' retention for the database's logs and the cluster's container logs.
 - **NetworkPolicy is inert without an enforcing CNI**, and the kubelet's probes rely on the CNI admitting node-local
   traffic. The consequence is serious: on Kubernetes the three modules' `X-Actor` trust rests on NetworkPolicy
   **alone**. FinExtract and Auto-scoring check no peer at all in embedded mode, and AI CAM trusts every address in

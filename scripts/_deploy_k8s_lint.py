@@ -1789,8 +1789,8 @@ def _rename_entry(old, new):
                               CHART + "/values.schema.json")])
 
 
-_XFF_CLAUSE = (" It passes the client address it accepted as the LAST `X-Forwarded-For` entry: it appends its own peer "
-               "and never forwards a client-supplied entry as the last (the gateway trusts the last entry from "
+_XFF_CLAUSE = (" It passes the client address it accepted as the LAST `X-Forwarded-For` entry: it appends the client "
+               "address it accepted (its peer, or the address a trusted load balancer passed it) and never forwards a client-supplied entry as the last (the gateway trusts the last entry from "
                "`{ingress_proxy_cidrs}`).")
 T = CHART + "/templates/"
 _SECRET_DOC = ("automountServiceAccountToken: false\n---\napiVersion: v1\nkind: Secret\nmetadata:\n"
