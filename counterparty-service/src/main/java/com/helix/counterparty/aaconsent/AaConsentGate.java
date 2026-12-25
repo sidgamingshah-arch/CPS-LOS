@@ -271,6 +271,9 @@ public class AaConsentGate {
         if (c == null) return new String[]{"AA_CONSENT_NOT_LIVE", "consent " + aa.consentRef() + " is no longer held"};
         AaConsentState.Effective eff = AaConsentState.effective(c, AaConsentState.today());
         if (!eff.live()) {
+            // Round 2 (u3d-expiry-1): a consent that expired between admit and reserve records its EXPIRED here, the
+            // first write path to meet it (it joins the reservation's transaction; its key is the one already held)
+            if (eff.derivedExpiry(c)) service.recordDerivedExpiry(c.getReference());
             return new String[]{"AA_CONSENT_NOT_LIVE", aa.consentRef() + " is " + eff.status() + " (it moved before the "
                     + "request was sent)"};
         }
