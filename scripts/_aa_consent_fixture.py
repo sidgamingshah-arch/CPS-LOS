@@ -27,6 +27,11 @@ CONSENTS = "/api/aa-consents"
 CUSTOMER_HANDLE = "synthetic.customer@aa-test"
 
 
+def _utc_today():
+    """Today as the server decides it (UTC, AaConsentState.today()), never the runner's local date."""
+    return dt.datetime.now(dt.timezone.utc).date()
+
+
 def _govern(cfg, mtype, key, payload, maker, checker):
     s, rec = H.call(cfg, "POST", f"/api/masters/{mtype}", {"recordKey": key, "payload": payload}, actor=maker)
     if s != 200:
@@ -83,7 +88,7 @@ def consent_record(cfg, key, cp_ref, purpose="CREDIT_APPRAISAL", maker="config.a
     """An approved G3 CONSENT_RECORD of the counterparty for `purpose` (given today unless stated)."""
     payload = {"subjectRef": cp_ref, "subjectName": "Authorised signatory (synthetic)", "subjectType": "AUTHORISED_SIGNATORY",
                "counterpartyRef": cp_ref, "purpose": purpose,
-               "givenAt": (given_at or dt.date.today()).isoformat(),
+               "givenAt": (given_at or _utc_today()).isoformat(),
                "evidence": {"kind": "ELECTRONIC", "reference": "synthetic Account Aggregator consent artefact"},
                "noticeVersion": "N-TEST-1"}
     if categories is not None:
@@ -109,7 +114,7 @@ def consent_body(cp_ref, record_key, provider="AA_ALPHA", handle=None, fetch_typ
                  purpose_code="AA_CREDIT_APPRAISAL", customer=CUSTOMER_HANDLE):
     """A registration body whose range starts thirteen months back and runs to today, so it covers the contract
     stub's twelve-month sample; valid from today for eleven months."""
-    today = dt.date.today()
+    today = _utc_today()
     body = {"counterpartyRef": cp_ref, "aaProviderCode": provider,
             "consentHandle": handle or f"AAH-{uuid.uuid4().hex[:12].upper()}", "customerHandle": customer,
             "purposeCode": purpose_code, "fiTypes": list(fi_types),

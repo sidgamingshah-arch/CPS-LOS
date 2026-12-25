@@ -230,6 +230,17 @@ public final class ExternalDataDomains {
         if (builtIn == null && !FACTS.equals(connector) && !SCREENING.equals(connector)) {
             throw bad("payload.landingConnector must be one of " + names(ExternalData.Domain.values()) + ", FACTS or SCREENING");
         }
+        // Week U3 (lane d, round 2): Account Aggregator data leaves the bank only under a registered consent, through the
+        // AA connector the consent gate guards. The AA key cannot be re-pointed at another connector, and no other
+        // record may declare Account Aggregator as its source.
+        if (ExternalData.Domain.AA.name().equals(key) && builtIn != ExternalData.Domain.AA) {
+            throw bad("the record key AA is the Account Aggregator domain: it lands only through its own AA connector, "
+                    + "under a registered consent");
+        }
+        if (source == SourceSystem.ACCOUNT_AGGREGATOR && builtIn != ExternalData.Domain.AA) {
+            throw bad("Account Aggregator data lands only through the AA connector, under a registered consent; "
+                    + "a " + connector + " domain cannot declare sourceSystem ACCOUNT_AGGREGATOR");
+        }
         if (builtIn != null) {
             if (!builtIn.name().equals(key)) {
                 throw bad("the built-in " + builtIn.name() + " connector lands only the " + builtIn.name()
