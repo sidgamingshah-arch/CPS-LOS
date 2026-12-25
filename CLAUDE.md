@@ -258,10 +258,10 @@ aggregations, the CAP workflow, and emits the canonical outbound feeds to ERM / 
   compared with this deal's confirmed spread (SIMULATED_SPREAD / SPREAD_NOT_CONFIRMED NOT_STATED);
   `ProjectionYear.year` is an index from the prior deal's ordinal-0 period, dated only when that period is confirmed
   no later than the projection, 12 months and dated; a year pairs with exactly one 12-month period ending in it.
-  `variance = actual − projected`, `variancePct = variance / |projected|` (HALF_UP to `scale`; the ROUNDED value is
-  compared with the tolerance); a projected 0 is NOT_STATED, another currency NOT_COMPARABLE with null figures, never
-  converted. Nothing reads it into a rating, price, capital figure, assessment, routing or status
-  (`e2e_projection_validation`, `projection_validation_ui`).
+  `variance = actual − projected`, `variancePct = variance / |projected|` (HALF_UP to `scale`; the EXACT percentage is
+  compared with the tolerance (owner decision 2026-12-25); only the shown figure is rounded); a projected 0 is
+  NOT_STATED, another currency NOT_COMPARABLE with null figures, never converted. Nothing reads it into a rating,
+  price, capital figure, assessment, routing or status (`e2e_projection_validation`, `projection_validation_ui`).
 - **Account conduct is governed core-banking data, never a figure of record** (roadmap D2, portfolio V1.70). Values
   arrive only through `POST /portfolio/api/portfolio/conduct/ingest/core-banking` (canonical Envelope, key namespaced
   `ACCOUNT_CONDUCT/`), each code a governed `ACCOUNT_CONDUCT_METRIC` (an ungoverned code is 400 and nothing is stored; the

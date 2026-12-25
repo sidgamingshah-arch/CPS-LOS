@@ -286,8 +286,7 @@ public class ProjectionValidationService {
                     "the projected " + l.projectionKey() + " is 0, so no variance percentage can be stated");
         }
         // The tolerance is compared with the EXACT percentage (owner decision): the shown figure is rounded to the
-        // policy's scale, the flag is not, so 4.99% against a 4.9% tolerance is outside even when shown as 0.05 at
-        // scale 2.
+        // policy's scale, the flag is not, so an exact +5% shown as 0 at scale 0 is outside a 4.99% tolerance.
         BigDecimal exact = varianceRaw.divide(projected.abs(), MathContext.DECIMAL128);
         BigDecimal pct = exact.setScale(policy.scale(), RoundingMode.HALF_UP);
         boolean within = exact.abs().compareTo(tol) <= 0;
