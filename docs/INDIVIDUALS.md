@@ -435,3 +435,85 @@ Suites: `scripts/e2e_individuals.py`, `scripts/e2e_individuals_privacy.py`, `scr
 `scripts/e2e_individuals_screening.py`, `scripts/e2e_individuals_exposure_expiry.py`, `scripts/e2e_individuals_ekyc_config.py`,
 `frontend/e2e/individuals_ui.mjs`, `frontend/e2e/individuals_lifecycle_ui.mjs` (live stack), and the stack-free `frontend/e2e/stackfree_individuals.mjs` (`npm run e2e:stackfree:individuals` in
 `frontend/`: a private Vite on an OS-assigned port and a fake gateway, no Helix service).
+
+## 15. A person's consumer bureau report (U4 lane e)
+
+A person's consumer-bureau report is asked on their ID through the external data hub's **person-bureau domain**: a
+FACTS domain marked `personFacts: true` on its `EXTERNAL_DATA_DOMAIN` record (`IN_CONSUMER_BUREAU` is seeded,
+illustrative, IN-RBI only, identifier `panNumber`). The report belongs to the person on ONE counterparty they are
+linked to. It is never a fact of the counterparty, and nothing of it moves a figure of record.
+
+**The door.** `POST /counterparty/api/individuals/{ref}/bureau {counterpartyId, providerCode?}` asks;
+`GET /counterparty/api/individuals/{ref}/bureau?counterpartyId=` lists the person's checks there, newest first. Each
+check carries `stale` (the identity moved since) and `expired` (past the block's `validForDays`; null with a
+`policyNote` when the policy cannot be read). The steps run in this order, and each refusal leaves no row and sends
+nothing:
+
+| Step | Refusal |
+|---|---|
+| The X-Actor is present | 400 |
+| The actor is a PERSON (a SERVICE or AI principal, by name or declared kind, is refused) | 403 `forbiddenAutonomy` |
+| The actor holds `individual-maintain` | 403 |
+| The identity policy is read STRICTLY (an outage is never "not configured") | 502 |
+| The policy states a `consumerBureau` block | 409 `INDIVIDUAL_BUREAU_NOT_CONFIGURED` |
+| The block names a check for the person's ID type | 409 `INDIVIDUAL_BUREAU_NO_CHECK_FOR_ID_TYPE` |
+| The person is not anonymised | 409 `INDIVIDUAL_ANONYMISED` |
+| The person holds an ACTIVE role on the counterparty | 409 `INDIVIDUAL_BUREAU_NO_ROLE` |
+| The consent register is read strictly | 502 `INDIVIDUAL_BUREAU_CONSENT_UNREADABLE` |
+| The latest consent record is GIVEN (below) | 409 `INDIVIDUAL_BUREAU_NO_CONSENT` |
+| Every hub rule: `external-data-fetch`, an APPROVED provider on the DATA egress channel, quota, the wire mapping, the subject | the hub's own refusal (403 / 409), nothing sent |
+| The answer is STATED | 502 `INDIVIDUAL_BUREAU_NOT_PERFORMED`, naming only the hub's outcome code and the call uid, never a provider's text |
+| The hub LANDED a record for THIS call: its call row names this asker, counterparty, domain, record and masked subject | 409 `INDIVIDUAL_BUREAU_UNATTRIBUTABLE` (a DUPLICATE answer, a repeat of a report on record, included) |
+| Under `KeyedLock("individual-bureau", <ref>)`, the identity fingerprint is unchanged since the ask began | 409 `INDIVIDUAL_BUREAU_STALE` |
+
+The block (`consumerBureau {checks: [{idType, domain, identifierKey}], consentPurpose, validForDays}`, closed keys,
+validated at submit, approval and read) names a `personFacts` domain, an ACTIVE `PROCESSING_PURPOSE`, at most one
+check per ID type, and never a date-of-birth identifier. The clear ID leaves only as the request's one identifier: the
+person's name and date of birth are never sent, and the clear ID is never written to an audit event, a log or a lock
+key. A recorded check pins the hub record, the call (a unique `call_uid`), the evidence hash, the masked subject, the
+identity fingerprint, the consent key + version and the policy version, and copies the record's result status and
+facts. It audits `INDIVIDUAL_BUREAU_RECORDED` (HUMAN). A refusal after the policy read audits
+`INDIVIDUAL_BUREAU_NOT_PERFORMED` (HUMAN). Neither event carries the ID or the facts.
+
+**Consent.** The candidate records are the ACTIVE `CONSENT_RECORD`s whose `subjectRef` is the person, whose `purpose`
+is the block's `consentPurpose`, whose `counterpartyRef` is THIS counterparty, and whose `givenAt` is no later than now.
+The latest of them (the highest record id), GIVEN or WITHDRAWN, decides. Consent stands only when that latest record is
+GIVEN. A withdrawal recorded under any key (a new version of the same key, or a later key) means no consent, whatever
+earlier records say. A GIVEN record later than a withdrawn one restores consent. A consent naming another counterparty
+or none, and a consent given in the future, does not count.
+
+**What the hub shows.** The person's record lands on the counterparty's hub with `subject_kind INDIVIDUAL`. The
+record view and the counterparty's history state `withheld: PERSON_FACTS` with no data, summary or warnings. The
+generic fetch and `/facts` refuse the domain (409 `EXTERNAL_DATA_PERSON_BUREAU_DOOR`) even when the request carries an
+identifier. Real-time screening refuses it (400). The counterparty's panel does not list it. A
+`SCORECARD_BUREAU_INPUT` or an `onlineChecks` entry naming it is 400. The answer's bytes are DMS evidence under subject
+`ExternalDataPerson`, read only by a person holding `individual-maintain` or `individual-idv-verify`
+(`DocumentReadGuards`).
+
+**The derived `bureauScore` person fact** (eligibility facts, `PERSON_FACTS`). It is stated only when all of these hold:
+- the person's LATEST check on the counterparty is FOUND, with a SCORED file that states a number;
+- the check was taken on the identity as it stands;
+- it is within `validForDays` of the check's UTC recorded date at the request's `asOf`;
+- the check's pinned consent key is still GIVEN for the same person, purpose and counterparty;
+- the latest consent record for them is GIVEN.
+
+Otherwise the fact is absent, never 0. A NO_RECORD or NO_HISTORY latest check, a stale one and an expired one state
+none. An earlier FOUND check is not read past a later one.
+
+**Personal data (G3).** Two categories are declared in `CounterpartyPersonalData`.
+- `INDIVIDUAL_BUREAU_CHECKS`: the check rows. Anonymised as facts `{}`, subject_masked `[ANONYMISED]` and
+  identity_fingerprint NULL.
+- `INDIVIDUAL_BUREAU_REPORTS`: the hub's `subject_kind INDIVIDUAL` records, matched through the check row that pins
+  them. Anonymised as data `{}`, summary `{}` and subject_masked `[ANONYMISED]`.
+
+A row is erasable only once every relationship of the person is closed. While one is live, an erasure row reads
+REFUSED_PURPOSE_ACTIVE before any rule is read. No `RETENTION_RULE` ships for either category.
+
+**Gaps, stated.**
+- No retention rule ships for the two categories (Q1 of U4 lane e).
+- The DMS evidence of a person's report is kept and guarded, but it is not a G3 category, so an erasure does not reach
+  the bytes (Q9).
+- The hub keeps a provider's error text on its call log (`external_data_calls.message`) and in its own unavailable
+  audit (follow-ups, docs/handoff/u4-lane-e.md).
+
+`e2e_india_adapters_2`.
