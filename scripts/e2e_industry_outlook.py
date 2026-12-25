@@ -239,7 +239,8 @@ def body(_provider):
     before = canon(listed())
     v2, v3 = industry(), industry()
     check("two reads of the industry view's notes are identical",
-          canon(v2.get("industryOutlook")) == canon(v3.get("industryOutlook")) == canon(v1.get("industryOutlook")), "")
+          canon(v2.get("industryOutlook")) == canon(v3.get("industryOutlook"))
+          and (_provider or canon(v2.get("industryOutlook")) == canon(v1.get("industryOutlook"))), "")  # G adds a note
     check("...the reads change no master record", canon(listed()) == before, "")
     check("a deal of the sector: its figures of record, decisions, covenants, proposal versions and limits are "
           "byte-identical around the notes, the reads and the narratives", K.figures_of_record(ref) == fig0, "")
