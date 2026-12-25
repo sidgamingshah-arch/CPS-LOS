@@ -49,7 +49,7 @@ None. Block 590–599 stays unused (lost). No seeder (config `@Order(57)` unused
 | default / `--selftest` / `--json` of the AWS lint | byte-identical to the cut (`cmp` of each output; AWS selftest 172 passed) |
 | `check_pinned_supply_chain.py` / `--selftest` | OK (27 files) / OK with the five `chart, …` cases |
 | `e2e_deploy_k8s` | 77 passed, 0 failed (~14 s) |
-| `e2e_deploy_templates` | **not run** on this branch (it sits after the point the interrupted regression reached; its AWS lint, `--selftest` and `--json` were run directly and are identical to the cut, above) |
+| `e2e_deploy_templates` | 191 passed, 0 failed (run standalone; it sits after the point the interrupted regression reached) |
 | `check_iso_controls.py` / `--selftest` | 93 + 38 controls, 0 problems / 16 passed, 0 failed |
 | Static guards | migration parity OK, HTTP timeouts OK, masters catalogue OK, `airgap_check` 23 / 0, `gen_http_client_inventory --check` up to date, content guard 0 hits, commit-message check 0 hits |
 
@@ -82,7 +82,6 @@ mkdir -p /home/user/helix-data-u5b3
 HELIX_DATA_DIR=/home/user/helix-data-u5b3 bash scripts/run-all.sh        # wait for the seeders (~2 min)
 HELIX_DATA_DIR=/home/user/helix-data-u5b3 python3 scripts/e2e_base_posture.py --live
 HELIX_DATA_DIR=/home/user/helix-data-u5b3 python3 scripts/run_regression.py
-python3 scripts/e2e_deploy_templates.py                                   # stack-free, also not run yet
 ```
 
 - **The independent review** (a Workflow with a scripts / deployment lens, a spec-conformance lens and a test-honesty
