@@ -174,6 +174,14 @@ def history_unusable(store, e, fd):
     return EX_OSERR
 
 
+def lock_file_unusable(path, e, fd=None):
+    print(f"MODULE_STORE_LOCK_FILE_UNWRITABLE: the lock file {path} could not be opened or written: {e.strerror} "
+          f"(errno {e.errno}); the module was not started", file=sys.stderr, flush=True)
+    if fd is not None:
+        os.close(fd)
+    return EX_OSERR
+
+
 def standby(a, cmd):
     raw_settle = os.environ.get(SETTLE_ENV, "")
     try:
@@ -205,7 +213,10 @@ def standby(a, cmd):
 
     os.makedirs(store, exist_ok=True)
     path = os.path.join(store, LOCK_NAME)
-    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    except OSError as e:          # a read-only store (EROFS), a directory at the lock file's path (EISDIR), ...
+        return lock_file_unusable(path, e)
     started = time.monotonic()
     takeover = False
     while True:
@@ -227,12 +238,15 @@ def standby(a, cmd):
             time.sleep(max(0.05, a.poll_seconds))
     waited = time.monotonic() - started
     # The lock is held from here on: only this process reads or writes the history and the lock file.
-    os.lseek(fd, 0, os.SEEK_SET)
-    prev = os.read(fd, 64).decode("ascii", "replace").strip()
-    previous_pid = int(prev) if prev.isdigit() else None
-    os.ftruncate(fd, 0)
-    os.lseek(fd, 0, os.SEEK_SET)
-    os.write(fd, f"{me}\n".encode())
+    try:
+        os.lseek(fd, 0, os.SEEK_SET)
+        prev = os.read(fd, 64).decode("ascii", "replace").strip()
+        previous_pid = int(prev) if prev.isdigit() else None
+        os.ftruncate(fd, 0)
+        os.lseek(fd, 0, os.SEEK_SET)
+        os.write(fd, f"{me}\n".encode())
+    except OSError as e:          # a full disk (ENOSPC), an I/O error
+        return lock_file_unusable(path, e, fd)
     try:
         epoch, torn, raw = last_epoch(os.path.join(store, HISTORY_NAME))
     except OSError as e:

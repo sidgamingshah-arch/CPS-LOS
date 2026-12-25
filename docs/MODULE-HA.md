@@ -31,9 +31,18 @@ store moved to a shared database first; that is not built" (HA-DR §8) stays tru
   once "standing by on <store>; the module starts when this copy holds the store". A lock error that is not contention
   (ENOLCK, EINVAL, EOPNOTSUPP, EIO) is still **71** `MODULE_STORE_LOCK_UNSUPPORTED` at once. SIGTERM / SIGINT while
   standing by ends the guard; the module never ran.
-- A history the guard cannot read or write (a read-only store, a full disk) is **71**
-  `MODULE_STORE_HISTORY_UNWRITABLE` in one line, the module not started and the lock released. A last line with no
-  newline is flagged `tornPrevious`; its epoch still counts when it parses, so an epoch is never handed out twice.
+- A store the guard cannot write is **71** in one line, the module not started, never a traceback:
+  - the lock file cannot be opened or written (a read-only store: EROFS on its open; a full disk: ENOSPC on its write;
+    anything at its path that is not a file) prints `MODULE_STORE_LOCK_FILE_UNWRITABLE: the lock file <store>/
+    .helix-single-writer.lock could not be opened or written: <error> (errno <n>); the module was not started`;
+  - the history cannot be read or written prints `MODULE_STORE_HISTORY_UNWRITABLE: the history <store>/
+    .helix-single-writer.history could not be read or written: <error> (errno <n>); the module was not started`, and
+    the lock is released.
+
+  On a read-only store the lock file's open fails first, so that case prints the first line. A last history line with
+  no newline is flagged `tornPrevious`; its epoch still counts when it parses, so an epoch is never handed out twice.
+- The guard's arguments: `--probe` with `--store`, and `--state` without `--probe`, are refused **78**
+  `MODULE_GUARD_CONFIG_INVALID`.
 - Once it holds the lock it appends the history line (`O_APPEND`, then `fsync` of the file and of the store
   directory), waits `HELIX_SINGLE_WRITER_SETTLE_SECONDS` (default **5**, 0 to 120, else 78) when it took over a lock
   that was held, writes `ACTIVE`, and execs the module exactly as the single mode does (same pid, the lock inherited).

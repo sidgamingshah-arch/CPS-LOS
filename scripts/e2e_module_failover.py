@@ -1117,6 +1117,18 @@ def section_guard():
           and not os.path.exists(mk3), f"exit 71 with one stable line, never a traceback, never runs ({p.returncode})",
           p.stderr)
 
+    print("-- 2g4. a lock file that cannot be opened exits 71 MODULE_STORE_LOCK_FILE_UNWRITABLE, command not run")
+    ls_ = os.path.join(TMP, "g-store-lockdir")
+    os.makedirs(os.path.join(ls_, ".helix-single-writer.lock"))         # a directory where the lock file goes
+    mk4 = os.path.join(TMP, "g-lockdir-ran")
+    p = subprocess.run(guard_argv(ls_, f"touch {mk4}"), env=guard_env(state=os.path.join(TMP, "g-lockdir.state")),
+                       capture_output=True, text=True, timeout=30)
+    lines = [x for x in p.stderr.splitlines() if x.strip()]
+    check(p.returncode == 71 and len(lines) == 1 and lines[0].startswith("MODULE_STORE_LOCK_FILE_UNWRITABLE")
+          and ".helix-single-writer.lock" in lines[0] and "Traceback" not in p.stderr and not os.path.exists(mk4),
+          f"exit 71 with one line naming the lock file and the error, never a traceback, never runs "
+          f"({p.returncode})", p.stderr)
+
     print("-- 2h. a lock error that is not contention exits 71 at once in standby too")
     for code in (errno.ENOLCK, errno.EOPNOTSUPP, errno.EINVAL, errno.EIO):
         name = errno.errorcode[code]
