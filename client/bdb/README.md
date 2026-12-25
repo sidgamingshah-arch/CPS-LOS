@@ -76,3 +76,8 @@ The copy was written with `git show d307592d:<source> > <copy>` and checked with
    copies of any base content it applies.
 5. **Secrets and people stay outside git.** The apply-time inputs (signers, hosts, rates) live in a file the bank
    holds. Only their schema is kept here.
+   - A production inputs file still carries `broker.*` and `data.*`, as placeholders: `apply_overlay.py` resolves
+     every `$input` of every step before it filters by stage, so without them `--stage production` exits 2. They are
+     never applied at production (every step that reads them is uat only). The handoff proposes the base change.
+   - `broker.host` and `data.host` must differ: an `LLM_EGRESS_ALLOWLIST` record is keyed by its host, so two steps
+     writing one host supersede each other and the overlay never converges.
