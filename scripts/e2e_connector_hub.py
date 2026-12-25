@@ -514,15 +514,17 @@ def run(stack, stub):
     check("U3: a free-typed consent handle is no consent: 409 AA_CONSENT_NOT_REGISTERED, nothing sent",
           s == 409 and "AA_CONSENT_NOT_REGISTERED" in msg(b) and len(stub.hits("aaalpha")) == 0, f"{s} {b}")
     restore_policy = AAC.enable_policy(cfg)
-    AAC.seed_registrar(cfg, cp_url, "aa.registrar.xd")
-    consent = AAC.live_consent(cfg, cp_url, cp1["reference"], actor="aa.registrar.xd", provider="AA_ALPHA")
-    s, b = hub.ofetch(cp1["reference"], "AA", {"consentRef": consent["reference"]})
+    try:
+        AAC.seed_registrar(cfg, cp_url, "aa.registrar.xd")
+        consent = AAC.live_consent(cfg, cp_url, cp1["reference"], actor="aa.registrar.xd", provider="AA_ALPHA")
+        s, b = hub.ofetch(cp1["reference"], "AA", {"consentRef": consent["reference"]})
+    finally:
+        restore_policy()
     a = (b or {}).get("record") or {}
     check("inside a registered live consent the AA statement LANDS (12 months, annualised credits INR 300,000,000)",
           s == 200 and b.get("outcome") == "LANDED" and (a.get("summary") or {}).get("annualisedCredits") == 300000000
           and stub.hits("aaalpha")[-1]["body"]["subject"].get("consentHandle") == consent["consentHandle"]
           and a.get("aaConsentRef") == consent["reference"], f"{s} {json.dumps(b)[:300]}")
-    restore_policy()
     pan = hub.panel(cp1["id"])
     check("the counterparty panel now shows GSTN and AA STATED, read from origination",
           hub.domain_of(pan, "GSTN").get("state") == "STATED" and hub.domain_of(pan, "AA").get("state") == "STATED"

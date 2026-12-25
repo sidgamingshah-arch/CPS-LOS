@@ -6,8 +6,8 @@
  *      Aggregator Fetch is disabled with its reason; the RM registers a consent through the dialog on the seeded
  *      STUB_AA provider with a synthetic customer's AA handle: the card lists it ACTIVE, the customer's handle only as
  *      the server's mask, the clear handle nowhere on the page; no AI badge.
- *   2. Pause with a reason: the row reads PAUSED, the event trail names the person and the reason; after a reload the
- *      Account Aggregator Fetch is disabled with its reason (no live consent).
+ *   2. Pause with a reason: the row reads PAUSED, the PAUSED event names the person and the reason; the Account
+ *      Aggregator Fetch beside the card is disabled at once (no reload) and after a real reload, with its reason.
  *   3. Resume: the Fetch opens a dialog whose only choice is the live consent; the request (answered here, never sent)
  *      names it as consentRef and carries no consentHandle.
  *   4. An ANALYST (no aa-consent-manage) sees Register and the row's moves disabled with the reason.
@@ -80,8 +80,12 @@ const until = async (cond, ms = 15000) => {
 };
 const openTab = async (who, page0) => {
   const page = page0 ?? await (await browser.newContext({ viewport: { width: 1500, height: 1000 } })).newPage();
-  if (!page0) await login(page, who);
-  await page.goto(`${BASE}/#/counterparties?cp=${encodeURIComponent(fx.cpRef)}`, { waitUntil: "domcontentloaded" });
+  if (!page0) {
+    await login(page, who);
+    await page.goto(`${BASE}/#/counterparties?cp=${encodeURIComponent(fx.cpRef)}`, { waitUntil: "domcontentloaded" });
+  } else {
+    await page.reload({ waitUntil: "domcontentloaded" });   // a real reload: every read is made afresh
+  }
   await page.waitForSelector('[role="tab"]:has-text("External data"), .tabs button:has-text("External data")', { timeout: 25000 });
   await page.locator('[role="tab"]:has-text("External data"), .tabs button:has-text("External data")').first().click();
   await card(page).waitFor({ state: "visible", timeout: 25000 });
@@ -132,7 +136,8 @@ try {
     await row(page).waitFor({ state: "visible", timeout: 20000 });
     const text = await page.locator(".content").innerText();
     ok("the card lists the consent ACTIVE", (await statusOf(page)) === "ACTIVE", await row(page).innerText());
-    ok("the customer's AA handle shows only as the server's mask", (await row(page).innerText()).includes(fx.masked), fx.masked);
+    ok("the customer's AA handle shows only as the server's mask", fx.masked !== CLEAR && /[*•]/.test(fx.masked)
+      && (await row(page).innerText()).includes(fx.masked), fx.masked);
     ok("the clear customer handle is nowhere on the page", !text.includes(CLEAR) && !(await page.content()).includes(CLEAR), "");
     ok("no AI badge on the consents card", (await card(page).locator(".badge-ai, [data-lane='ai']").count()) === 0, "");
     await shot(page, "01-consents-card", "[data-aa-consents]");
@@ -143,17 +148,23 @@ try {
     ok("the row reads PAUSED", await until(async () => (await statusOf(page)) === "PAUSED"), await row(page).innerText());
     const fold = card(page).locator(`text=${fx.ref} · events`).first();
     if (await fold.count()) await fold.click();
-    const trail = await card(page).innerText();
-    ok("the event trail names the person and the reason", trail.includes("rm.user") && trail.includes(reason), trail.slice(0, 600));
-    await openTab("rm.user", page);
+    const paused = card(page).locator(`table:has(th:has-text("Reason")) tr:has([data-status="PAUSED"])`).first();
+    const pausedText = (await paused.count()) ? await paused.innerText() : "";
+    ok("the PAUSED event names the person and the reason", pausedText.includes("rm.user") && pausedText.includes(reason)
+      && pausedText.includes("HUMAN"), pausedText.slice(0, 400));
     const fetchBtn = aaRow(page).locator('button:has-text("Fetch"), button:has-text("Refresh")').first();
-    ok("with no live consent the Account Aggregator Fetch is disabled", await fetchBtn.isDisabled(), "");
+    ok("with no reload, the Account Aggregator Fetch is disabled at once (no live consent)",
+      await until(async () => await fetchBtn.isDisabled()), "");
+    await openTab("rm.user", page);
+    ok("after a reload, the Account Aggregator Fetch is still disabled", await fetchBtn.isDisabled(), "");
     ok("...with its reason in words", (await aaRow(page).innerText()).includes("No live Account Aggregator consent is registered"),
       await aaRow(page).innerText());
 
     console.log("== 3. resume; the fetch names the live consent ==");
     await move(page, "Resume", `Customer released the hold (${SUF})`);
     ok("the row reads ACTIVE again", await until(async () => (await statusOf(page)) === "ACTIVE"), await row(page).innerText());
+    ok("with no reload, the Account Aggregator Fetch is enabled again",
+      await until(async () => !(await aaRow(page).locator('button:has-text("Fetch"), button:has-text("Refresh")').first().isDisabled())), "");
     await openTab("rm.user", page);
     let sent = null;
     await page.route(/\/origination\/api\/external-data\/counterparties\/[^/]+\/AA\/fetch/, async (route) => {

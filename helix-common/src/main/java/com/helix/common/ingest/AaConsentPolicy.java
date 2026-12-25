@@ -38,6 +38,8 @@ public final class AaConsentPolicy {
     public static final String RECORD_KEY = "DEFAULT";
     /** The FI types the shipped {@code Aa} connector lands: a deposit-account (savings / current) statement only. */
     public static final Set<String> LANDABLE = Set.of("DEPOSIT");
+    /** The longest customer's AA handle a registration may carry (checked before the policy's pattern). */
+    public static final int MAX_HANDLE_LENGTH = 120;
     public static final Set<String> FETCH_TYPES = Set.of("ONETIME", "PERIODIC");
     public static final Set<String> FREQUENCY_UNITS = Set.of("DAY", "MONTH", "YEAR");
 
@@ -79,7 +81,9 @@ public final class AaConsentPolicy {
         }
 
         public boolean handleMatches(String handle) {
-            return handle != null && Pattern.compile(customerHandlePattern).matcher(handle).matches();
+            // the length is capped before the governed pattern runs, so a long entry never reaches the matcher
+            return handle != null && handle.length() <= MAX_HANDLE_LENGTH
+                    && Pattern.compile(customerHandlePattern).matcher(handle).matches();
         }
     }
 

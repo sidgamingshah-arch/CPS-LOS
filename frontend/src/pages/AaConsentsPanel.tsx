@@ -12,7 +12,7 @@
 import { aaConsents, externalData, fmt } from "../api";
 import { useApp } from "../app-context";
 import {
-  Card, DataTable, Fold, GateButton, HumanBadge, KeyValue, RefusalNotice, StatusChip, ValueView,
+  Card, DataTable, DegradedNotice, Fold, GateButton, HumanBadge, KeyValue, RefusalNotice, StatusChip, ValueView,
   useAction, useAsync, type AskField, type Col,
 } from "../ui";
 
@@ -30,16 +30,20 @@ function frequencyText(c: any): string {
   return "Not stated";
 }
 
-export default function AaConsentsPanel({ cpRef }: { cpRef: string }) {
+export default function AaConsentsPanel({ cpRef, onChanged }: { cpRef: string; onChanged?: () => void }) {
   const { actor, roles } = useApp();
   const list = useAsync<any[]>(async () => {
     const rows = await aaConsents.list(cpRef, actor);
-    // the CONSENT_RECORD's live state and the trail are on the detail read
-    return Promise.all((rows ?? []).map((r) => aaConsents.read(r.reference, actor).catch(() => r)));
+    // the CONSENT_RECORD's live state and the trail are on the detail read; a detail that cannot be read keeps the
+    // list row and is counted, so the card says so (never a silent "Not stated")
+    return Promise.all((rows ?? []).map((r) => aaConsents.read(r.reference, actor)
+      .then((d) => d, (e) => ({ ...r, detailError: String(e?.message ?? e) }))));
   }, [cpRef, actor]);
   const providers = useAsync<any[]>(() => externalData.providers(), []);
   const { run, busy, refusal } = useAction();
   const mayManage = (roles ?? []).some((r) => MANAGE_ROLES.includes(r));
+  // a move here also changes which consents the AA fetch beside this card may name
+  const reload = () => { list.reload(); onChanged?.(); };
   const why = "A person holding aa-consent-manage (RM, credit operations, compliance) registers and moves a consent";
   const aaProviders = (providers.data ?? []).filter((p: any) => p.domain === "AA")
     .map((p: any) => ({ code: String(p.providerCode), label: `${p.providerCode} — ${p.providerName ?? ""}` }));
@@ -84,7 +88,7 @@ export default function AaConsentsPanel({ cpRef }: { cpRef: string }) {
       ],
     },
     success: (r: any) => `Registered ${r?.reference ?? "the consent"}`,
-    reload: list.reload,
+    reload,
   });
 
   const move = (c: any, verb: "pause" | "resume" | "revoke") => run((input) => {
@@ -101,7 +105,7 @@ export default function AaConsentsPanel({ cpRef }: { cpRef: string }) {
       fields: [reasonField("Reason")],
     },
     success: () => `${c.reference}: ${verb === "pause" ? "paused" : verb === "resume" ? "resumed" : "revoked"}`,
-    reload: list.reload,
+    reload,
   });
 
   const cols: Col<any>[] = [
@@ -139,11 +143,17 @@ export default function AaConsentsPanel({ cpRef }: { cpRef: string }) {
       right={<HumanBadge label="A NAMED PERSON REGISTERS" />}>
       <div className="stack" data-aa-consents>
         <div className="row">
-          <GateButton allowed={mayManage} reason={why} busy={busy}
+          <GateButton allowed={mayManage && !providers.error} busy={busy}
+            reason={providers.error ? "The Account Aggregator providers could not be read, so none can be named" : why}
             consequence="a consent record of this counterparty; no data is fetched" onClick={register}>Register a consent</GateButton>
         </div>
         <DataTable id={`cp-aa-consents-${cpRef}`} rows={rows} loading={list.loading} error={list.error} rowKey={(c: any) => c.reference}
           columns={cols} minimal empty="No Account Aggregator consent is registered for this counterparty." />
+        {providers.error && <DegradedNotice source="Account Aggregator providers" error={String(providers.error)}>
+          no consent can be registered until they are read</DegradedNotice>}
+        {rows.some((c: any) => c.detailError) && <DegradedNotice source="Consent details"
+          error={rows.filter((c: any) => c.detailError).map((c: any) => c.reference).join(", ")}>
+          the CONSENT_RECORD state and the event trail of these consents are not shown</DegradedNotice>}
         {refusal && <RefusalNotice message={refusal} />}
         {rows.filter((c: any) => (c.events ?? []).length > 0).map((c: any) => (
           <Fold key={c.reference} label={`${c.reference} · events`} count={(c.events ?? []).length}>

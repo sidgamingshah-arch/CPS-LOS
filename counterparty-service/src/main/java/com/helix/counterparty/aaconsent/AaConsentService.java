@@ -140,7 +140,9 @@ public class AaConsentService {
                 }
                 Instant now = Instant.now();
                 AaConsent c = new AaConsent();
-                c.setReference("PENDING-" + java.util.UUID.randomUUID().toString().substring(0, 8));
+                // a placeholder only until the id is known (replaced by AAC-<id> below, in this transaction); never a reference
+                // a reader or a prompt sees, so it is not a governed "<PFX>-" generator
+                c.setReference("pending/" + java.util.UUID.randomUUID().toString().substring(0, 8));
                 c.setCounterpartyRef(cp.getReference());
                 c.setAaProviderCode(provider.code());
                 c.setConsentHandle(t.consentHandle());
@@ -445,8 +447,11 @@ public class AaConsentService {
     public List<Map<String, Object>> list(String counterpartyRef, String status, String actor) {
         requireReader(actor);
         LocalDate today = AaConsentState.today();
-        List<AaConsent> rows = blank(counterpartyRef) ? consents.findAll() : consents.findByCounterpartyRefOrderByIdDesc(
-                counterpartyRef.strip());
+        // the register is read one counterparty at a time: never a bank-wide list of consent handles
+        if (blank(counterpartyRef)) {
+            throw ApiException.badRequest("counterpartyRef is required: the consents are listed one counterparty at a time");
+        }
+        List<AaConsent> rows = consents.findByCounterpartyRefOrderByIdDesc(counterpartyRef.strip());
         List<Map<String, Object>> out = new ArrayList<>();
         String want = blank(status) ? null : status.strip().toUpperCase(Locale.ROOT);
         for (AaConsent c : rows) {

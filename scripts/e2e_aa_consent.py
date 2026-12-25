@@ -29,6 +29,8 @@ at run time). No real Account Aggregator is reachable; every handle and customer
      the fresh payload byte for byte; the two retention rules are held.
   L. the sweep: a planted expiry and a withdrawn CONSENT_RECORD are recorded once each (SYSTEM); a second run records
      nothing; run-now is a person's act.
+  B'. the register is listed one counterparty at a time (no counterpartyRef 400); a customer handle over the length cap
+     is 400, never echoed, nothing stored.
   M. a consent handle is an identifier of the AA domain only: EXTERNAL_DATA_DOMAIN refuses consentHandle on the
      built-in MCA record and on a FACTS record at submit, in a bulk and at approval (planted); the AA record keeps it.
   H. personal data: both categories declared, the DSR export carries the masked handle only, the retention dry run
@@ -69,6 +71,22 @@ SUF = uuid.uuid4().hex[:6].upper()
 CLEAR = f"clear.{SUF.lower()}@aa-suite"          # the customer's AA handle: must never be read back in clear
 TODAY = dt.date.today()
 SEEN = []                                          # every response body read, for the CLEAR sweep
+
+# every body any helper reads (the suite's call(), the hub helpers, the fixture) joins the sweep
+_H_CALL = H.call
+
+
+def _swept_call(*a, **k):
+    r = _H_CALL(*a, **k)
+    try:
+        body = r[1]
+        SEEN.append(body if isinstance(body, str) else json.dumps(body, default=str))
+    except Exception:  # noqa: BLE001 — a body that cannot be rendered is still rendered by str()
+        SEEN.append(str(r))
+    return r
+
+
+H.call = _swept_call
 
 # ---------------------------------------------------------------- answer variants (wrap the stub's sample at run time)
 VARIANT = {"mode": None}
@@ -222,7 +240,7 @@ def run(stack, stub):
     call(cfg, "POST", f"/api/masters/records/{pid}/reject?comment=e2e-aa-consent-probe", actor="config.checker")
     s, rec = D3.submit_master(cfg, AAC.POLICY_TYPE, "DEFAULT", dict(shipped, active=True))
     s2, _ = D3.approve(cfg, rec, checker="config.admin")
-    check("A the policy is maker-checker: its maker cannot approve it", s == 200 and s2 in (400, 403, 409), f"{s} {s2}")
+    check("A the policy is maker-checker: its maker cannot approve it (403, segregation of duties)", s == 200 and s2 == 403, f"{s} {s2}")
     call(cfg, "POST", f"/api/masters/records/{(rec or {}).get('id')}/reject?comment=e2e-aa-consent-maker", actor="config.checker")
     restore_policy = AAC.enable_policy(cfg, fiTypes=fi_two)
     on = AAC.policy(cfg)
@@ -326,7 +344,11 @@ def run(stack, stub):
     print("\n-- D. the gate refuses; the stub receives nothing --")
     hits0 = len(stub.hits())
 
+    provoked = []   # the gate's own refusals (a consent handle on another domain is refused before the gate)
+
     def refused(label, s, b, code, status=409):
+        if code != "AA_CONSENT_HANDLE_NOT_FOR_DOMAIN":
+            provoked.append(code)
         check(f"D {label} -> {status} {code}, nothing sent", s == status and code in msg(b) and len(stub.hits()) == hits0,
               f"{s} {msg(b)[:240]} hits {len(stub.hits())}/{hits0}")
 
@@ -401,8 +423,9 @@ def run(stack, stub):
     refused("a consent handle typed on a GSTN fetch", s, b, "AA_CONSENT_HANDLE_NOT_FOR_DOMAIN", 400)
     refusals = [e for e in H.audit(stack, "counterparty", "Counterparty", cp1["reference"]) if e.get("eventType") == "AA_FETCH_REFUSED"]
     SEEN.append(json.dumps(refusals))
-    check("D every gate refusal is audited AA_FETCH_REFUSED, naming its code", len(refusals) >= 10
-          and all((e.get("detail") or {}).get("code") for e in refusals), str(len(refusals)))
+    audited = sorted(str((e.get("detail") or {}).get("code")) for e in refusals)
+    check(f"D every one of the {len(provoked)} gate refusals is audited AA_FETCH_REFUSED, naming its own code",
+          len(provoked) >= 10 and audited == sorted(provoked), f"audited {audited} provoked {sorted(provoked)}")
 
     # ============================================================== E
     print("\n-- E. the gate admits --")
@@ -588,7 +611,7 @@ def run(stack, stub):
             s2, _ = D3.approve(cfg, rec, checker="dpo.officer")
             s3, _ = D3.approve(cfg, rec, checker="dpo.checker")
             check(f"K the procedure on {k}: maker != checker (the maker 403), a second person approves",
-                  s == 200 and s2 in (400, 403, 409) and s3 == 200, f"{s} {s2} {s3}")
+                  s == 200 and s2 == 403 and s3 == 200, f"{s} {s2} {s3}")
         done = {k: call(cfg, "GET", f"/api/masters/PROCESSING_PURPOSE/{k}")[1].get("payload") for k in fresh}
         check("K the result equals the fresh payload byte for byte", H.canon(done) == H.canon(fresh), msg(done)[:300])
         rules = {k: call(cfg, "GET", f"/api/masters/RETENTION_RULE/{k}")[0] for k in ("AA_CONSENTS", "AA_STATEMENTS")}
@@ -624,6 +647,19 @@ def run(stack, stub):
     res = (b or {}).get("result") or {}
     check("L a second run records nothing", s == 200 and res.get("expired") == 0 and res.get("revoked") == 0
           and st_.events_hash()[0] == ev1, f"{s} {msg(b)[:200]} {ev0} {ev1}")
+
+    # ============================================================== B' (review round)
+    print("\n-- B'. the register is read one counterparty at a time; a long customer handle never reaches the pattern --")
+    s, b = call(cp_url, "GET", AC, actor=reg)
+    check("B' the consent list without counterpartyRef is 400 (never a bank-wide list of consent handles)",
+          s == 400 and "counterpartyRef is required" in msg(b), f"{s} {msg(b)[:200]}")
+    long_clear = ("x" * 130) + "@aa-suite"
+    n0 = st_.consents()
+    rk_long = f"CNS-LONG-{SUF}"
+    AAC.consent_record(cfg, rk_long, cp1["reference"])
+    s, b = AAC.register(cp_url, AAC.consent_body(cp1["reference"], rk_long, provider="AA_ALPHA", customer=long_clear), reg)
+    check("B' a customer handle longer than the cap is 400 naming the field, never echoed, nothing stored",
+          s == 400 and "customerHandle" in msg(b) and long_clear not in msg(b) and st_.consents() == n0, f"{s} {msg(b)[:200]}")
 
     # ============================================================== M
     print("\n-- M. a consent handle is an identifier of the AA domain only --")
@@ -707,20 +743,27 @@ def run(stack, stub):
 
     # ============================================================== C' — the sweep, last over the reads
     print("\n-- C. the sweep: the clear customer handle is read back nowhere --")
-    for svc in ("counterparty", "origination"):
+    for svc in ("config", "counterparty", "origination"):
         SEEN.append(json.dumps(call(stack.url(svc), "GET", "/api/audit?limit=1000", actor=None)[1]))
     SEEN.append(json.dumps(hub.calls()))
-    SEEN.append(json.dumps(call(cp_url, "GET", AC, actor=reg)[1]))
+    for c_ in (cp1, cp2, cp3):
+        SEEN.append(json.dumps(call(cp_url, "GET", f"{AC}?counterpartyRef={H.q(c_['reference'])}", actor=reg)[1]))
     SEEN.append(json.dumps(stub.hits()))
     leaked = [i for i, t in enumerate(SEEN) if CLEAR in t]
     check(f"C the clear customer handle is in none of the {len(SEEN)} reads (responses, refusals, lists, trails, call log, "
           "stub hits, the DSR export)", not leaked and len(SEEN) > 50, f"leaked in reads {leaked[:5]}")
     stored = []
-    for name in os.listdir(stack.data_dir):
-        pth = os.path.join(stack.data_dir, name)
-        if os.path.isfile(pth) and CLEAR.encode() in open(pth, "rb").read():
-            stored.append(name)
-    check("C ...nor in any stored byte of the private stores (encrypted at rest)", not stored, str(stored))
+    n_files = 0
+    for root in (stack.data_dir, stack.log_dir):
+        for dirpath, _, names in os.walk(root):
+            for name in names:
+                pth = os.path.join(dirpath, name)
+                n_files += 1
+                with open(pth, "rb") as fh:
+                    if CLEAR.encode() in fh.read():
+                        stored.append(os.path.relpath(pth, root))
+    check(f"C ...nor in any stored byte or log line of the private stack ({n_files} files: the stores, the DMS documents, "
+          "the service logs)", not stored and n_files > 5, str(stored))
 
     # ============================================================== I
     print("\n-- I. figures of record unchanged --")
