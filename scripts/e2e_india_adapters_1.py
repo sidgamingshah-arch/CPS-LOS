@@ -566,8 +566,12 @@ def run(stack, stub, cps):
              "unit_scaled": "body.unit", "bad_date": "res.asOn", "no_ref": "res.ref"}
     unknown_at = {"MCA": "body.co.st", "CIBIL": "body.acc[1].ac", "CRILC": "body.exp[0].sma", "GSTN": "body.rtn[0].typ"}
     paths["no_record_no_ref"] = "res.ref"
-    cases = [("MCA", m) for m in paths] + [(d, "unknown_code") for d in ("CIBIL", "CRILC")] \
-        + [(d, "absent_code") for d in ("MCA", "CIBIL", "CRILC")]
+    # every closed-table code the mapping reads with required=true, LEFT OUT (round 3, N2): hand-written paths, one
+    # case per code (mode absent_code = entry 0, absent_code:1 = entry 1 of the shape module's ABSENT_CODES_AT)
+    absent_at = {("MCA", "absent_code"): "body.co.st", ("MCA", "absent_code:1"): "body.chg[0].st",
+                 ("CIBIL", "absent_code"): "body.acc[1].ac", ("CIBIL", "absent_code:1"): "body.acc[0].typ",
+                 ("CRILC", "absent_code"): "body.exp[0].sma", ("CRILC", "absent_code:1"): "body.exp[1].ac"}
+    cases = [("MCA", m) for m in paths] + [(d, "unknown_code") for d in ("CIBIL", "CRILC")] + list(absent_at)
     for d in ("MCA", "CIBIL", "CRILC"):
         D3.Hub.route(w.hub, d, [mapped[d][0], twins[d][0]])
     for i, (d, mode) in enumerate(cases):
@@ -581,10 +585,11 @@ def run(stack, stub, cps):
         att = (b or {}).get("attempts") or []
         first = att[0] if att else {}
         m = str(first.get("message") or "")
-        path = (unknown_at[d] + " is required") if mode == "absent_code" else (paths[mode] or unknown_at[d])
+        absent = mode.startswith("absent_code")
+        path = (absent_at[(d, mode)] + " is required") if absent else (paths[mode] or unknown_at[d])
         values = [v for v in WS.fixture_values(SHAPE_OF[d]) if v in m]
         planted = WS.planted(SHAPE_OF[d], mode)
-        unplanted = mode in ("no_ref", "no_record_no_ref", "absent_code")   # these modes REMOVE a value
+        unplanted = absent or mode in ("no_ref", "no_record_no_ref")   # these modes REMOVE a value
         if planted and planted in m:
             values.append(planted)
         check(f"{d} {mode}: INVALID_RESPONSE, metered", first.get("outcome") == "INVALID_RESPONSE" and first.get("metered") is True,
@@ -623,6 +628,19 @@ def run(stack, stub, cps):
     check("GSTN absent_code: INVALID_RESPONSE, metered, naming body.rtn[0].typ is required and the mapping; the twin lands",
           s == 200 and first.get("outcome") == "INVALID_RESPONSE" and first.get("metered") is True
           and "body.rtn[0].typ is required" in str(first.get("message")) and CODES["GSTN"] in str(first.get("message"))
+          and (b.get("record") or {}).get("providerCode") == tcode, f"{s} {msg(b)[:300]} {msg(first)[:200]}")
+    stub.set(prefix, mode="absent_code:1")
+    stub.set(tprefix, reference=f"SYN-FB-GS-{uuid.uuid4().hex[:6]}")
+    n_rows = len(w.calls(code))
+    s, b = w.ofetch(cpB["reference"])
+    rows_now = w.calls(code)
+    first = rows_now[0] if len(rows_now) > n_rows else {}
+    m = str(first.get("message") or "")
+    check("GSTN absent_code:1: INVALID_RESPONSE, metered, naming body.st is required and the mapping, no fixture "
+          "value; the twin lands",
+          s == 200 and first.get("outcome") == "INVALID_RESPONSE" and first.get("metered") is True
+          and "body.st is required" in m and CODES["GSTN"] in m
+          and not [v for v in WS.fixture_values(SHAPE_OF["GSTN"]) if v in m]
           and (b.get("record") or {}).get("providerCode") == tcode, f"{s} {msg(b)[:300]} {msg(first)[:200]}")
     stub.set(prefix, mode="ok")
 
@@ -705,6 +723,9 @@ def run(stack, stub, cps):
 
     print("\n-- 12. the read-time re-check: a stored mapping this release does not ship --")
     code, prefix = mapped["CIBIL"]
+    # round 3 (u3e-ui-1): an approved, connected probe whose stored record states wireMapping "" — a blank is a mapping
+    # this release does not ship, never the canonical contract (the WIRE_ prefix keeps §13's key-presence check exact)
+    w.put("WIRE_E2E_BLANK", "MCA", "wireblank", SHAPE_OF["MCA"])
     stack.stop(keep_data=True)
     db = os.path.join(stack.data_dir, "config.db")
     con = sqlite3.connect(db)
@@ -714,6 +735,12 @@ def run(stack, stub, cps):
         for rid, pl in rows_db:
             p = json.loads(pl)
             p["wireMapping"] = "SYNTH_DROPPED_WIRE_9"
+            con.execute("UPDATE master_records SET payload = ? WHERE id = ?", (json.dumps(p), rid))
+        blank_db = con.execute("SELECT id, payload FROM master_records WHERE master_type = ? AND record_key = ? "
+                               "AND status = 'ACTIVE'", ("EXTERNAL_DATA_PROVIDER", "WIRE_E2E_BLANK")).fetchall()
+        for rid, pl in blank_db:
+            p = json.loads(pl)
+            p["wireMapping"] = ""
             con.execute("UPDATE master_records SET payload = ? WHERE id = ?", (json.dumps(p), rid))
         con.commit()
     finally:
@@ -732,6 +759,15 @@ def run(stack, stub, cps):
     v = w.hub.providers().get(code) or {}
     check("...the providers view keeps it listed with the blocker", v.get("callable") is False
           and "wire mapping SYNTH_DROPPED_WIRE_9 is not one this release ships" in (v.get("blockers") or []), msg(v.get("blockers")))
+    vb = w.hub.providers().get("WIRE_E2E_BLANK") or {}
+    check("a stored blank wireMapping: the view keeps the KEY with the value \"\" (never read as canonical), not callable",
+          len(blank_db) == 1 and "wireMapping" in vb and vb.get("wireMapping") == "" and vb.get("callable") is False,
+          f"{len(blank_db)} {msg(vb)[:300]}")
+    check("...with the blocker naming the blank between two spaces (\"wire mapping  is not one this release ships\")",
+          "wire mapping  is not one this release ships" in (vb.get("blockers") or []), msg(vb.get("blockers")))
+    n = len(stub.hits())
+    s, b = w.fetch(cpA["id"], "MCA", "WIRE_E2E_BLANK")
+    check("...and a fetch naming it is refused with nothing sent", s >= 400 and len(stub.hits()) == n, f"{s} {msg(b)[:200]}")
 
     print("\n-- 13. canonical providers unchanged --")
     w.hub.put_provider("WIREC_E2E_STUBSHAPE", "MCA", "canonmca")

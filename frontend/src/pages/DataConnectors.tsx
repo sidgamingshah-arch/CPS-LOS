@@ -33,15 +33,19 @@ function CostByCurrency({ m }: { m?: Record<string, number> | null }) {
   return <span className="stack">{entries.map(([c, v]) => <span key={c}>{money(v, c)}</span>)}</span>;
 }
 
+/** The registry's Wire mapping column: the cell and the CSV / Excel value read the key's presence (stack-free tested). */
+export const wireMappingCol: Col<any> = { key: "wireMapping", header: "Wire mapping", value: (p) => wireLabel(p.wireMapping),
+  render: (p) => p.wireMapping == null
+    ? <span className="muted small">Canonical contract</span>
+    : <span className={p.wireMapping.trim() === "" ? "muted small" : "mono small"}>{wireLabel(p.wireMapping)}</span> };
+
 function RegistryTab() {
   const providers = useAsync<any[]>(() => externalData.providers(), []);
   const cols: Col<any>[] = [
     { key: "providerCode", header: "Provider", render: (p) => <span className="stack"><span className="ref">{p.providerCode}</span>
       <span className="muted small">{p.providerName}</span></span> },
     { key: "domainLabel", header: "Data" },
-    { key: "wireMapping", header: "Wire mapping", value: (p) => wireLabel(p.wireMapping), render: (p) => p.wireMapping == null
-      ? <span className="muted small">Canonical contract</span>
-      : <span className={p.wireMapping.trim() === "" ? "muted small" : "mono small"}>{wireLabel(p.wireMapping)}</span> },
+    wireMappingCol,
     { key: "approved", header: "Approved", render: (p) => <StatusChip status={p.approved ? "APPROVED" : "PENDING"}
       label={p.approved ? "APPROVED" : "NOT APPROVED"} /> },
     { key: "egress", header: "Host on DATA egress", render: (p) => p.egress?.allowed == null
@@ -248,7 +252,7 @@ function CallLogTab() {
 }
 
 /** U3e: the key's PRESENCE decides "canonical contract"; a blank stated value is shown as blank, never as canonical. */
-function wireLabel(w: string | null | undefined): string {
+export function wireLabel(w: string | null | undefined): string {
   return w == null ? "Canonical contract" : (w.trim() === "" ? "(blank) — not a shipped mapping" : w);
 }
 

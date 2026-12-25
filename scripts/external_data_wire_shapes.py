@@ -34,7 +34,8 @@ Wire modes (the stub's down / slow / reject / invalid apply first, as on the can
     bad_date      res.asOn as yyyy-MM-dd (not the declared dd-MM-yyyy)
     no_ref        res.ref absent
     no_record_no_ref  a NO_RECORD answer with no res.ref
-    absent_code   the closed-table code at UNKNOWN_CODE_AT left out
+    absent_code   the closed-table code ABSENT_CODES_AT[shape][0] left out
+    absent_code:<n>  the closed-table code ABSENT_CODES_AT[shape][n] left out (one mode per required code)
     sparse        optional numbers / flags left out (SPARSE_DROP); the twin serves expected_sparse
     eicar         FOUND, with the EICAR anti-virus test string in a text field
 
@@ -163,6 +164,12 @@ EXPECTED = {
 # where each mode plants its value: (path to the containing object, key)
 UNKNOWN_CODE_AT = {"registry_v1": (("co",), "st"), "commercial_bureau_v1": (("acc", 1), "ac"),
                    "crilc_v1": (("exp", 0), "sma"), "gst_returns_v1": (("rtn", 0), "typ")}
+# `absent_code[:<n>]`: EVERY closed-table code the shape's mapping reads with required=true, each at a row where the
+# fixture states it (hand-written from the mapping classes, not derived from them). Entry 0 is the round-2 target.
+ABSENT_CODES_AT = {"registry_v1": [(("co",), "st"), (("chg", 0), "st")],
+                   "commercial_bureau_v1": [(("acc", 1), "ac"), (("acc", 0), "typ")],
+                   "crilc_v1": [(("exp", 0), "sma"), (("exp", 1), "ac")],
+                   "gst_returns_v1": [(("rtn", 0), "typ"), ((), "st")]}
 # `sparse`: optional numbers and flags LEFT OUT of the wire fixture (path to the containing object, key). Required codes
 # stay (round 2). What each must translate to is EXPECTED_SPARSE, hand-written below: the key ABSENT, never 0 / false.
 SPARSE_DROP = {
@@ -247,9 +254,10 @@ def _wire(shape):
         elif mode == "unknown_code":
             path, key = UNKNOWN_CODE_AT[shape]
             _at(body, path)[key] = TOKEN
-        elif mode == "absent_code":
+        elif mode == "absent_code" or str(mode).startswith("absent_code:"):
             # the closed-table code the shape reads is LEFT OUT: an absent code is unusable, never a silent absence
-            path, key = UNKNOWN_CODE_AT[shape]
+            n = int(mode.split(":", 1)[1]) if ":" in mode else 0
+            path, key = ABSENT_CODES_AT[shape][n]
             del _at(body, path)[key]
         elif mode == "sparse":
             for path, key in SPARSE_DROP[shape]:

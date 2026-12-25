@@ -452,7 +452,7 @@ How the synthetic envelope is read:
 - **Answer.** `res.cd` `00` is FOUND and `04` NO_RECORD; any other code is unusable. `res.ref` is required and becomes
   `providerReference`, so the D3 idempotency key stays `XDATA/<domain>/<provider>/<res.ref>`. `res.asOn` (dd-MM-yyyy)
   is required and becomes the ISO `asOf`. `hdr.msgId` must be this request's id.
-- **Translation.** Code tables are closed, and an unknown code is unusable. Dates use a strict pattern. Amounts are
+- **Translation.** Code tables are closed. A closed-table code the shape reads is required: absent or unknown, it is unusable (INVALID_RESPONSE, metered, the next provider tried). An optional amount, whole number or Y/N flag left out is absent from the canonical data, never 0 or false. Dates use a strict pattern. Amounts are
   JSON numbers, never negative or scaled: a stated `body.unit` other than `1` is unusable (Q4). GSTN periods `MMyyyy`
   become yyyy-MM. Each mapping emits exactly the field vocabulary its canonical connector reads.
 
@@ -471,7 +471,7 @@ metered and recorded the same way, and the chain moves on.
 | At submit or approval (`ExternalDataMasterValidator`): an unknown code, another domain's code, a non-text, blank or padded value, an explicit null, any code on an AA provider | 400 naming the codes this release ships for the domain |
 | At read time: a stored record naming a mapping this release does not ship, or one for another domain | 409 `EXTERNAL_DATA_WIRE_MAPPING_UNKNOWN` (outcome NOT_APPROVED, unmetered). The provider stays listed with the blocker "wire mapping … is not one this release ships" |
 | The subject states none of the mapping's `requiresOneOf` (reachable only where a bank has widened the domain's identifiers) | 409 `EXTERNAL_DATA_WIRE_SUBJECT_INCOMPLETE` (SUBJECT_INCOMPLETE, unmetered). The message names the keys, never a value |
-| A 200 the mapping cannot read: a wrong envelope or version, another request's `msgId`, an unknown code, a bad date, no `res.ref`, a scaled unit | INVALID_RESPONSE, metered like every 200. The warning names the mapping and the field path, never a value. Routing falls back to the next provider |
+| A 200 the mapping cannot read: a wrong envelope or version, another request's `msgId`, an unknown or absent code, a bad date, no `res.ref`, a scaled unit | INVALID_RESPONSE, metered like every 200. The warning names the mapping and the field path, never a value. Routing falls back to the next provider |
 
 An HTTP 4xx still stops the chain as REJECTED_BY_PROVIDER. Evidence comes first: the WIRE bytes go into the DMS before
 any translation, and a quarantined answer is never translated and lands nothing.

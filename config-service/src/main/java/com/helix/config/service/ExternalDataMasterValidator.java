@@ -63,6 +63,8 @@ public class ExternalDataMasterValidator {
 
     public ExternalDataMasterValidator(MasterDataService masters) {
         this.masters = masters;
+        // U3e: build the closed wire catalogue at boot, whatever the store holds, as ExternalDataHub's constructor does
+        com.helix.common.ingest.wire.ExternalDataWires.describe();
     }
 
     public void validate(String masterType, String recordKey, Map<String, Object> payload) {
