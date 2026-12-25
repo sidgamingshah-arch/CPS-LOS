@@ -102,10 +102,29 @@ public final class IndividualIdentityPolicySchema {
     public record Screening(String domain, String nameKey, String nationalityKey, int validForDays) {
     }
 
+    /** One {@code consumerBureau.checks} entry: the ID type a person's bureau report is asked on, through which domain. */
+    public record BureauCheck(String idType, String domain, String identifierKey) {
+    }
+
+    /**
+     * The optional {@code consumerBureau} block (U4 lane e): which governed {@code personFacts} domain a person's bureau
+     * report is asked through, per ID type (at most one check per type), the PROCESSING_PURPOSE their consent must be
+     * given for, and how long a report counts. Absent = no bureau report is configured (409).
+     */
+    public record ConsumerBureau(List<BureauCheck> checks, String consentPurpose, int validForDays) {
+
+        public BureauCheck checkFor(String idType) {
+            if (idType == null) return null;
+            for (BureauCheck c : checks) if (c.idType().equalsIgnoreCase(idType.strip())) return c;
+            return null;
+        }
+    }
+
     /** A parsed, valid policy. {@code kycSignOffGate} is empty when the record carries none (the gate is OFF). */
     public record Policy(Integer version, Map<String, IdType> idTypes, Map<String, DocumentKind> documentKinds,
                          int validForDays, Map<String, OnlineCheck> onlineChecks, boolean onlineMatchNeedsReview,
-                         List<GateEntry> kycSignOffGate, Screening screening, Integer idExpiryDaysBefore) {
+                         List<GateEntry> kycSignOffGate, Screening screening, Integer idExpiryDaysBefore,
+                         ConsumerBureau consumerBureau) {
 
         public OnlineCheck onlineCheckFor(String idType) {
             return idType == null ? null : onlineChecks.get(idType.toUpperCase(Locale.ROOT));
@@ -131,6 +150,10 @@ public final class IndividualIdentityPolicySchema {
 
     /** The keys of the {@code screening} block (closed). */
     static final Set<String> SCREENING_KEYS = Set.of("domain", "nameKey", "nationalityKey", "validForDays");
+
+    /** The keys of the {@code consumerBureau} block and of one of its checks (closed). */
+    static final Set<String> BUREAU_KEYS = Set.of("checks", "consentPurpose", "validForDays");
+    static final Set<String> BUREAU_CHECK_KEYS = Set.of("idType", "domain", "identifierKey");
 
     /** The keys of the {@code idExpiryReminders} block (closed). */
     static final Set<String> REMINDER_KEYS = Set.of("daysBefore");
@@ -233,6 +256,7 @@ public final class IndividualIdentityPolicySchema {
         gateProblems(payload.get("kycSignOffGate"), out);
         screeningProblems(payload.get("screening"), out);
         reminderProblems(payload.get("idExpiryReminders"), out);
+        bureauProblems(payload.get("consumerBureau"), types, out);
         if (payload.get("kycSignOffGate") instanceof List<?> gl && payload.get("screening") == null) {
             for (int i = 0; i < gl.size(); i++) {
                 if (gl.get(i) instanceof Map<?, ?> g && Boolean.TRUE.equals(g.get("requireScreening"))) {
@@ -333,6 +357,78 @@ public final class IndividualIdentityPolicySchema {
         }
     }
 
+    /** The {@code consumerBureau} block's problems (absent = not configured, valid); {@code types} the declared ID types. */
+    private static void bureauProblems(Object raw, Set<String> types, List<String> out) {
+        if (raw == null) return;
+        if (!(raw instanceof Map<?, ?> m)) {
+            out.add("consumerBureau must be an object {checks, consentPurpose, validForDays}");
+            return;
+        }
+        for (Object k : m.keySet()) {
+            if (!BUREAU_KEYS.contains(String.valueOf(k))) {
+                out.add("consumerBureau." + k + " is not a key of the consumerBureau block ("
+                        + String.join(", ", new java.util.TreeSet<>(BUREAU_KEYS)) + ")");
+            }
+        }
+        if (!(m.get("checks") instanceof List<?> cl) || cl.isEmpty()) {
+            out.add("consumerBureau.checks must be a non-empty list of {idType, domain, identifierKey}");
+        } else {
+            Set<String> seen = new HashSet<>();
+            for (int i = 0; i < cl.size(); i++) {
+                String path = "consumerBureau.checks[" + i + "]";
+                if (!(cl.get(i) instanceof Map<?, ?> c)) {
+                    out.add(path + " must be an object {idType, domain, identifierKey}");
+                    continue;
+                }
+                for (Object k : c.keySet()) {
+                    if (!BUREAU_CHECK_KEYS.contains(String.valueOf(k))) {
+                        out.add(path + "." + k + " is not a key of a bureau check ("
+                                + String.join(", ", new java.util.TreeSet<>(BUREAU_CHECK_KEYS)) + ")");
+                    }
+                }
+                String t = str(c.get("idType"));
+                if (!types.contains(t)) out.add(path + ".idType must be one of the policy's idTypes");
+                else if (!seen.add(t)) out.add(path + ".idType " + t + " has a check already (at most one per ID type)");
+                if (!CODE.matcher(str(c.get("domain"))).matches()) out.add(path + ".domain is required: an EXTERNAL_DATA_DOMAIN code");
+                String ik = str(c.get("identifierKey"));
+                if (!KEY.matcher(ik).matches()) out.add(path + ".identifierKey is required: the identifier key the ID is sent as");
+                else if (ik.equalsIgnoreCase("dob") || ik.toLowerCase(Locale.ROOT).contains("birth")) {
+                    out.add(path + ".identifierKey cannot be a date of birth: it is never sent");
+                }
+            }
+        }
+        if (!CODE.matcher(str(m.get("consentPurpose"))).matches()) {
+            out.add("consumerBureau.consentPurpose is required: the PROCESSING_PURPOSE the person's consent is given for");
+        }
+        if (!(m.get("validForDays") instanceof Number n) || n.doubleValue() != Math.floor(n.doubleValue())
+                || n.intValue() < 1 || n.intValue() > 3650) {
+            out.add("consumerBureau.validForDays is required: a whole number of days from 1 to 3650");
+        }
+    }
+
+    /** The consumerBureau block of a payload {@link #problems} found valid, or null. */
+    static ConsumerBureau consumerBureau(Object raw) {
+        if (!(raw instanceof Map<?, ?> m)) return null;
+        List<BureauCheck> checks = new ArrayList<>();
+        for (Object o : (List<?>) m.get("checks")) {
+            Map<?, ?> c = (Map<?, ?>) o;
+            checks.add(new BureauCheck(str(c.get("idType")), str(c.get("domain")), str(c.get("identifierKey"))));
+        }
+        return new ConsumerBureau(List.copyOf(checks), str(m.get("consentPurpose")), ((Number) m.get("validForDays")).intValue());
+    }
+
+    /** The bureau checks of a payload as parsed records (for the domain cross-check); empty when absent or invalid. */
+    public static List<BureauCheck> bureauChecks(Map<String, Object> payload) {
+        List<BureauCheck> out = new ArrayList<>();
+        if (payload == null || !(payload.get("consumerBureau") instanceof Map<?, ?> m) || !(m.get("checks") instanceof List<?> cl)) {
+            return out;
+        }
+        for (Object o : cl) {
+            if (o instanceof Map<?, ?> c) out.add(new BureauCheck(str(c.get("idType")), str(c.get("domain")), str(c.get("identifierKey"))));
+        }
+        return out;
+    }
+
     /** The {@code idExpiryReminders} block's problems (absent = no reminders, valid). */
     private static void reminderProblems(Object raw, List<String> out) {
         if (raw == null) return;
@@ -409,7 +505,8 @@ public final class IndividualIdentityPolicySchema {
                 Boolean.TRUE.equals(payload.get("onlineMatchNeedsReview")), gateEntries(payload.get("kycSignOffGate")),
                 screening(payload.get("screening")),
                 payload.get("idExpiryReminders") instanceof Map<?, ?> rm && rm.get("daysBefore") instanceof Number d
-                        ? d.intValue() : null);
+                        ? d.intValue() : null,
+                consumerBureau(payload.get("consumerBureau")));
     }
 
     /** The shipped ILLUSTRATIVE policy (config-service's IndividualsSeeder). */

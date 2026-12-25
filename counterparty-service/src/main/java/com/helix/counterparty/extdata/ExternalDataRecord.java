@@ -97,6 +97,13 @@ public class ExternalDataRecord {
     @Column(name = "wire_mapping", length = 80)
     private String wireMapping;
 
+    /**
+     * U4 lane e: {@code INDIVIDUAL} when the record is a registered person's bureau report (a {@code personFacts}
+     * domain), whose facts no hub view shows; null for every counterparty record (counterparty V109.560).
+     */
+    @Column(name = "subject_kind", length = 20)
+    private String subjectKind;
+
     @Column(length = 64)
     private String evidenceSha256;
 

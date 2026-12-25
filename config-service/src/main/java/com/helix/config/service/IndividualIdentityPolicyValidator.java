@@ -35,6 +35,7 @@ public class IndividualIdentityPolicyValidator {
                 errors.addAll(domainProblems(c));
             }
             if (payload.get("screening") instanceof Map<?, ?> sc) errors.addAll(screeningDomainProblems(sc));
+            if (payload.get("consumerBureau") instanceof Map<?, ?> cb) errors.addAll(bureauProblems(payload, cb));
         }
         if (!errors.isEmpty()) {
             throw ApiException.badRequest(masterType + " '" + recordKey + "': " + HumanText.list(errors));
@@ -81,6 +82,49 @@ public class IndividualIdentityPolicyValidator {
         return out;
     }
 
+    /**
+     * U4 lane e: each consumerBureau check names an ACTIVE FACTS domain marked {@code personFacts} that declares the
+     * identifier key as one entered with the request; the consent purpose is an ACTIVE PROCESSING_PURPOSE record.
+     */
+    private List<String> bureauProblems(Map<String, Object> payload, Map<?, ?> cb) {
+        List<String> out = new ArrayList<>();
+        for (IndividualIdentityPolicySchema.BureauCheck c : IndividualIdentityPolicySchema.bureauChecks(payload)) {
+            String at = "the consumer bureau check of " + c.idType() + " names domain " + c.domain();
+            MasterRecord rec = masters.findActive(ExternalDataDomains.MASTER, c.domain()).orElse(null);
+            Map<String, Object> d = rec == null ? null : rec.getPayload();
+            if (d == null) {
+                out.add(at + ", which is not an active EXTERNAL_DATA_DOMAIN record");
+                continue;
+            }
+            if (!ExternalDataDomains.FACTS.equals(String.valueOf(d.get("landingConnector")))) {
+                out.add(at + ", which does not land as FACTS");
+            }
+            if (!Boolean.TRUE.equals(d.get("personFacts"))) {
+                out.add(at + ", which is not marked personFacts: true (a person's report is asked only through a domain "
+                        + "the counterparty's external-data doors cannot ask)");
+            }
+            boolean requestId = false;
+            if (d.get("identifierTypes") instanceof List<?> ts) {
+                for (Object o : ts) {
+                    if (o instanceof Map<?, ?> t && c.identifierKey().equals(String.valueOf(t.get("key")))
+                            && "REQUEST".equals(String.valueOf(t.get("source")))) {
+                        requestId = true;
+                    }
+                }
+            }
+            if (!requestId) {
+                out.add(at + ", which does not declare '" + c.identifierKey() + "' as an identifier entered with the "
+                        + "request (source REQUEST)");
+            }
+        }
+        String purpose = String.valueOf(cb.get("consentPurpose"));
+        MasterRecord pr = masters.findActive(com.helix.common.privacy.DataProtection.PURPOSE, purpose).orElse(null);
+        if (pr == null || Boolean.FALSE.equals(pr.getPayload() == null ? null : pr.getPayload().get("active"))) {
+            out.add("consumerBureau.consentPurpose '" + purpose + "' is not an ACTIVE PROCESSING_PURPOSE record");
+        }
+        return out;
+    }
+
     private List<String> domainProblems(IndividualIdentityPolicySchema.OnlineCheck c) {
         List<String> out = new ArrayList<>();
         String at = "the online check of " + c.idType() + " names domain " + c.domain();
@@ -92,6 +136,10 @@ public class IndividualIdentityPolicyValidator {
         }
         if (!ExternalDataDomains.FACTS.equals(String.valueOf(d.get("landingConnector")))) {
             out.add(at + ", which does not land as FACTS");
+        }
+        if (Boolean.TRUE.equals(d.get("personFacts"))) {
+            // U4 lane e: a consumer bureau is asked only through the bureau door, never as an eKYC online check
+            out.add(at + ", which is a person bureau (personFacts): it is asked only through the consumerBureau block");
         }
         boolean requestId = false;
         if (d.get("identifierTypes") instanceof List<?> ts) {

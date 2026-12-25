@@ -252,6 +252,11 @@ public class ExternalDataMasterValidator {
             throw bad(BUREAU_INPUT, key, "payload.domain '" + domain + "' is " + spec.source() + " data: a BUREAU scorecard"
                     + " input reads a CREDIT_BUREAU domain the counterparty hub lands");
         }
+        if (spec.personFacts()) {
+            // U4 lane e: a consumer bureau reports on a person, never on the counterparty a scorecard rates
+            throw bad(BUREAU_INPUT, key, "payload.domain '" + domain + "' is a person bureau (personFacts): its reports are"
+                    + " a registered person's, read only through the individuals bureau door, never a scorecard input");
+        }
         String fact = blank(p.get("fact")) ? null : String.valueOf(p.get("fact")).trim();
         if (fact == null || !Pattern.compile("^[A-Za-z][A-Za-z0-9_]{0,39}$").matcher(fact).matches()) {
             throw bad(BUREAU_INPUT, key, "payload.fact is required: the landed record's summary key to read (e.g. score)");

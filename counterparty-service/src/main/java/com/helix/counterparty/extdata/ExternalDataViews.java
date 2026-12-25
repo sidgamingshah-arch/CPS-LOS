@@ -225,6 +225,7 @@ public class ExternalDataViews {
         List<Map<String, Object>> rows = new ArrayList<>();
         int stale = 0;
         for (ExternalDataRecord r : records.findByRecordStateOrderByIdDesc(ExternalDataHub.CURRENT)) {
+            if ("INDIVIDUAL".equals(r.getSubjectKind())) continue; // U4 lane e: a person's report is not a counterparty's
             Integer days = capped(specs, r.getDomain(), refresh.getOrDefault(r.getProviderCode(), r.getRefreshDays()));
             ExternalData.Freshness f = ExternalData.freshness(r.getFetchedAt(), days, asOf);
             if ("STALE".equals(f.status())) stale++;
@@ -301,6 +302,7 @@ public class ExternalDataViews {
             // Theme P (review d-privacy-2): a person-screening domain is asked only through the individuals screening
             // door, so the counterparty's panel never offers it
             if (d.personScreening()) continue;
+            if (d.personFacts()) continue; // U4 lane e: a person's bureau report is asked only through the individuals door
             Map<String, Object> m = new LinkedHashMap<>();
             m.put("domain", d.code());
             m.put("label", d.label());

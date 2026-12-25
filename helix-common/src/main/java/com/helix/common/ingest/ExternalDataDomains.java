@@ -33,6 +33,7 @@ import java.util.regex.PatternSyntaxException;
  *   personScreening?  — SCREENING only, every identifier entered with the request: the domain screens a registered
  *                       PERSON and is asked only through the individuals screening door, never the hub's generic
  *                       counterparty doors (Theme P; absent = false, so every other domain reads as before),
+ *   personFacts?      — FACTS + CREDIT_BUREAU only, REQUEST identifiers only, never served from record: a consumer bureau asked only through the individuals bureau door (U4 lane e; absent = false),
  *   illustrative?, note? }
  * </pre>
  *
@@ -101,7 +102,8 @@ public final class ExternalDataDomains {
     public record Spec(String code, String label, SourceSystem source, ExternalData.Owner owner, String connector,
                        List<String> identifiers, List<IdentifierType> identifierTypes, String path,
                        boolean servedFromRecord, Integer maxRefreshDays, List<Fact> facts, List<String> jurisdictions,
-                       boolean illustrative, int version, String maker, String checker, boolean personScreening) {
+                       boolean illustrative, int version, String maker, String checker, boolean personScreening,
+                       boolean personFacts) {
 
         /** The default request path on a provider's base URL. */
         public String defaultPath() {
@@ -156,6 +158,7 @@ public final class ExternalDataDomains {
             m.put("checker", checker);
             // Theme P: stated only when set, so every other domain's view is byte-identical
             if (personScreening) m.put("personScreening", true);
+            if (personFacts) m.put("personFacts", true);
             return m;
         }
     }
@@ -402,9 +405,35 @@ public final class ExternalDataDomains {
                 }
             }
         }
+        // ---- person facts (U4 lane e): a consumer bureau only the individuals bureau door may ask
+        if (p.get("personFacts") != null && !(p.get("personFacts") instanceof Boolean)) {
+            throw bad("payload.personFacts is true or false");
+        }
+        boolean personFacts = Boolean.TRUE.equals(p.get("personFacts"));
+        if (personFacts) {
+            if (!FACTS.equals(connector) || source != SourceSystem.CREDIT_BUREAU) {
+                throw bad("payload.personFacts applies only to a FACTS domain whose sourceSystem is CREDIT_BUREAU (a consumer bureau)");
+            }
+            if (served) {
+                throw bad("a personFacts domain is asked afresh for each person: payload.freshness.servedFromRecord must be false");
+            }
+            for (String k : identifiers) {
+                IdentifierType t = types.stream().filter(x -> x.key().equals(k)).findFirst().orElse(null);
+                if (t == null || !"REQUEST".equals(t.source())) {
+                    throw bad("a personFacts domain names the person only by identifiers entered with the request: '"
+                            + k + "' is not a declared identifier type with source REQUEST");
+                }
+            }
+            for (IdentifierType t : types) {
+                String lk = t.key().toLowerCase(Locale.ROOT);
+                if (lk.equals("dob") || lk.contains("birth")) {
+                    throw bad("a personFacts domain never sends a date of birth: identifier type '" + t.key() + "' is refused");
+                }
+            }
+        }
         return new Spec(key, label, source, owner, connector, List.copyOf(identifiers), List.copyOf(types), path, served,
                 maxRefresh, List.copyOf(facts), List.copyOf(jurisdictions), Boolean.TRUE.equals(p.get("illustrative")),
-                version, maker, checker, personScreening);
+                version, maker, checker, personScreening, personFacts);
     }
 
     // ------------------------------------------------------------------ helpers
