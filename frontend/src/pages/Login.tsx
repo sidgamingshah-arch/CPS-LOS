@@ -129,14 +129,6 @@ export default function Login({ onLogin, embedded, actorHint }: {
           <Select value={username} onChange={setUsername} options={actorOptions.map((a) => ({ code: a, label: a }))} />
         )}
       </Field>
-      {!typedUser && (
-        // U4 lane d: a person added through User Administration is not in the persona list; they type their name.
-        <div className="mt-8" data-another-user>
-          <Button kind="subtle" onClick={() => { setTypedUser(true); setUsername(""); setPassword(""); }}>
-            Sign in with another user name
-          </Button>
-        </div>
-      )}
       <Field label="Password">
         <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoFocus
           autoComplete="current-password" />
@@ -145,10 +137,14 @@ export default function Login({ onLogin, embedded, actorHint }: {
       <div className="mt-12">
         <Button type="submit" busy={busy}>Sign in</Button>
       </div>
-      {firstSignIn && (
-        <SetPasswordDialog initial={firstSignIn.result} currentPassword={firstSignIn.typed}
-          onCancel={() => { setFirstSignIn(null); setErr("Your password was not set, so you are not signed in."); }}
-          onDone={(fresh) => { setFirstSignIn(null); onLogin(fresh.token, fresh.actor, fresh.displayName, fresh.roles); }} />
+      {!typedUser && (
+        // U4 lane d: a person added through User Administration is not in the persona list; they type their name.
+        // (The label avoids the words of the submit button, which the browser suites click by its text.)
+        <div className="mt-8" data-another-user>
+          <Button kind="subtle" onClick={() => { setTypedUser(true); setUsername(""); setPassword(""); }}>
+            Use another user name
+          </Button>
+        </div>
       )}
       {!embedded && (
         <p className="portal-lede mt-16 mb-0 small">
@@ -158,7 +154,13 @@ export default function Login({ onLogin, embedded, actorHint }: {
       )}
     </form>
   );
-  if (embedded) return <div className="stack" data-sign-in-again>{card}</div>;
+  // U4 lane d: the set-password dialog sits OUTSIDE the sign-in form, so its own submit never reaches the form's.
+  const firstSignInDialog = firstSignIn && (
+    <SetPasswordDialog initial={firstSignIn.result} currentPassword={firstSignIn.typed}
+      onCancel={() => { setFirstSignIn(null); setErr("Your password was not set, so you are not signed in."); }}
+      onDone={(fresh) => { setFirstSignIn(null); onLogin(fresh.token, fresh.actor, fresh.displayName, fresh.roles); }} />
+  );
+  if (embedded) return <div className="stack" data-sign-in-again>{card}{firstSignInDialog}</div>;
 
   return (
     // ui-contract: allow inline-style — page geometry (full-height centring + 16px gutter); no .auth-shell class exists yet
@@ -179,6 +181,7 @@ export default function Login({ onLogin, embedded, actorHint }: {
         <div className="portal-card">
           {logoutNote && <p className="portal-lede small" role="status" data-logout-note>{logoutNote}</p>}
           {card}
+          {firstSignInDialog}
         </div>
       </div>
     </div>
