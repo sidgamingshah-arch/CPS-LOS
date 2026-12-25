@@ -1209,6 +1209,9 @@ def check(t):
     for e in ("className", "tlsSecretName"):
         if vok and _get(values, "ingress", e) != "":
             t.f("KE2", f"{CHART}/values.yaml", 0, f"ingress.{e} has a default: the bank states it")
+    if vok and _get(values, "ingress", "annotations") != {}:
+        t.f("KE2", f"{CHART}/values.yaml", 0, "ingress.annotations has a default: the bank states it (a shipped "
+                                              "annotation is merged into every install's Ingress)")
 
     # ---------------- KE3: the controller's duties, the read timeout pinned to the gateway's longest route
     gy = t.read("gateway-service", "src", "main", "resources", "application.yml")
@@ -1776,17 +1779,31 @@ EXTRA_PLANTS = [
                                                     "  name: {{- $name }}\n")),
     ("KL1", "an action on a comment line", _sub(T + "deployment.yaml", "      enableServiceLinks: false\n",
                                                 "      # owner {{ $name }}\n      enableServiceLinks: false\n")),
+    ("KE2", "a shipped default annotation", _json(CHART + "/values.yaml", lambda d: d["ingress"]["annotations"].update(
+        {"nginx.ingress.kubernetes.io/ssl-redirect": "false"}))),
     ("KD4", "an active / passive AWS catalogue", _json(AWS_CAT_FILE, lambda d: d["services"]["aicam"].update(
         {"desiredCount": 2}))),
 ]
+
+def _bank_annotation_accepted(root):
+    """A bank's values file naming a non-snippet annotation passes the copy's schema (nothing is written)."""
+    values = json.load(open(_path(root, CHART + "/values.yaml"), encoding="utf-8"))
+    schema = json.load(open(_path(root, CHART + "/values.schema.json"), encoding="utf-8"))
+    svcs = json.load(open(_path(root, CAT_FILE), encoding="utf-8"))["services"]
+    eff = deep_merge(values, sample_values(svcs, _get(values, "network", "dns")))
+    eff["ingress"]["annotations"] = {"nginx.ingress.kubernetes.io/proxy-read-timeout": "900"}
+    bad = validate(eff, schema, schema)
+    if bad:
+        raise AssertionError(f"the schema refuses a bank's non-snippet annotation: {bad}")
+
 
 ACCEPTED_PLANTS = [
     ("a # comment line in a template", _sub(T + "service.yaml", "spec:\n", "spec:\n  # one port, named http\n")),
     ("key order swapped inside a mapping", _sub(T + "service.yaml", "      targetPort: http\n      protocol: TCP\n",
                                                 "      protocol: TCP\n      targetPort: http\n")),
     ("a bumped chart version", _sub(CHART + "/Chart.yaml", "version: 0.1.0\n", "version: 0.2.0\n")),
-    ("a bank's non-snippet ingress annotation", _json(CHART + "/values.yaml", lambda d: d["ingress"]["annotations"]
-                                                      .update({"nginx.ingress.kubernetes.io/proxy-read-timeout": "900"}))),
+    ("a bank's non-snippet ingress annotation (schema-level: a bank's values, the shipped values untouched)",
+     lambda root: _bank_annotation_accepted(root)),
 ]
 
 COPY_PATHS = ["deploy/k8s", "deploy/aws/services.json", "scripts/run-all.sh", "docker-compose.yml",

@@ -55,7 +55,7 @@ cluster's own admission and defaulting. A bank that layers an overlay on the cha
 A finding is one line, `file:line: <id> <reason>`. `--k8s --selftest` plants one failure per criterion (and one per
 tightened rule) in a temporary copy and proves the lint reports exactly that criterion and nothing else; it also proves
 the accepted shapes (a comment line in a template, a reordered mapping, a bumped chart version, a non-snippet ingress
-annotation) report nothing.
+annotation in a bank's values, checked against the schema) report nothing.
 
 ## 3. Bank steps
 
@@ -105,7 +105,7 @@ annotation) report nothing.
 | # | Criterion |
 |---|---|
 | KE1 | Exactly one Ingress, `helix`, with exactly two rules: the UI host to `frontend:8080` and the API host to `gateway-service:8080`, and no `defaultBackend`. |
-| KE2 | Its `tls` covers both hosts with the values' Secret, its class is the values', both required by the schema, and its annotations come only from values, where the schema refuses any key containing `snippet` (any case). |
+| KE2 | Its `tls` covers both hosts with the values' Secret, its class is the values', both required by the schema, and its annotations come only from the bank's values: `values.yaml` ships none (`ingress.annotations` is `{}`), and the schema refuses any key containing `snippet` (any case). |
 | KE3 | The ingress controller refuses plain HTTP (TLS only, no redirect), drops an invalid header field, has a WAF in front of it, and reads an upstream for at least **900 s** (the gateway's longest route timeout). The bank configures these on its controller; the lint pins the number to the gateway. |
 | KE4 | The gateway runs `HELIX_AUTH_MODE=ENFORCED` with `HELIX_AUTH_SECRET` a secret it shares with config-service, trusts `{ingress_proxy_cidrs}` and allows the origin `https://{ui_hostname}`; every JAVA and GATEWAY entry sets `SERVER_FORWARD_HEADERS_STRATEGY=NONE` (Spring Boot otherwise trusts forwarded headers when it detects Kubernetes). |
 
