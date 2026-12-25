@@ -391,7 +391,7 @@ branch, after `origin/product/base` (`d94c71d7`: U2 lane d, U3 lane d) was merge
 | **u4b-backend-1** a cancel step read PROVIDER_TOLD whenever the exchange did not fail (a 409, a 500 or a non-cancel 200 included), and a cancelled request could never tell the provider again | Fixed | The step is marked by the answer: `PROVIDER_TOLD` only for a 2xx of the closed cancel shape (`EsignContract.CANCEL_ANSWER_KEYS`, this request and envelope, status CANCELLED); `PROVIDER_REFUSED` (4xx); `PROVIDER_NOT_TOLD` (5xx, unanswered); `ANSWER_INVALID` (another 2xx). A CANCELLED request with an envelope and no PROVIDER_TOLD step is cancelled again by a person (`ESIGN_CANCEL_RETRIED`, decision 9); once told, 409 `ESIGN_NOT_CANCELLABLE` | `1dc60ff`, docs `9128d2c` | [13 cancel]: four outcomes in turn, each with its HTTP status, the provider called once each, the first cancel's reason and person kept; a fifth cancel 409; three retries audited HUMAN. R1a, R1b |
 | **u4b-backend-2** cancel called the provider while the lane was switched off | Fixed | `cancel()` reads the enabled policy before the provider; off, the step is PROVIDER_NOT_TOLD naming ESIGN_DISABLED | `50bcb18` | [13 disabled]: off, nothing called; on again, the retry is PROVIDER_TOLD. R2 |
 | **u4b-backend-3** the cancel reason was not screened for an identifier-shaped run | Fixed | 400 before anything is read or written | `89cd5b9` | [13]: 400, still open, provider not called, the run in no answer, view or event. R3 |
-| **u4b-backend-4** a provider stalling its body after the headers was not bounded by the exchange deadline (`ofInputStream`, bare read) | Fixed | A bounded body subscriber (portfolio's `CbsHttp.Bounded`, copied) collects at most cap + 1 bytes inside the exchange | `6fb689c` | [6] body_stall: answered within 12 s (10.0 s measured), REFRESH_FAILED `ESIGN_PROVIDER_UNREACHABLE`, still ACCEPTED, no evidence. R4 (15.0 s with the old read) |
+| **u4b-backend-4** a provider stalling its body after the headers was not bounded by the exchange deadline (`ofInputStream`, bare read) | Fixed | A bounded body subscriber (portfolio's `CbsHttp.Bounded`, copied) collects at most cap + 1 bytes inside the exchange | `6fb689c` | [6] body_stall: answered within 12 s, REFRESH_FAILED `ESIGN_PROVIDER_UNREACHABLE`, still ACCEPTED, no evidence. R4 (15.0 s with the old read) |
 | **u4b-backend-5** handoff item 3 said `esign-request` gates the sweep's run-now | Text corrected, no code | Item 3 now says run-now is any named person's act (403 for a SERVICE or AI principal, `OperatorGate`), as brief item 14 says | this commit | — |
 | **u4b-backend-6** the screen allows only an ASCII space or hyphen between digits | Refuted by the integrator | None: the brief prescribes that pattern; a wider set is a brief change | — | — |
 | **u4b-backend-7 / u4b-suites-docs-1** the `airgap_check.py` `run()` anchor | The integrator's, at merge | None | — | — |
@@ -429,7 +429,23 @@ of the shipped code, and that run is the row below. The suite on the shipped cod
 
 ### Verification (round 2)
 
-REGRESSION_PLACEHOLDER
+- **Build:** `mvn -o -DskipTests -Dmaven.compiler.release=21 clean package` (the flag on the command line only), 12
+  jars, after the last code change and before the regression.
+- **The lane suite:** `e2e_esign_estamp` **167 passed, 0 failed** (141 in round 1), on its own private stack.
+- **Static checks:** `check_client_content.py` 0 hits; `check_migration_parity.py` OK; `check_masters_catalogue.py`
+  OK (97 seeded types, 110 entries); `check_http_client_timeouts.py` OK; `gen_http_client_inventory.py --check` up to
+  date; `check_pinned_supply_chain.py` OK. No migration in this round (`esign_steps.outcome` is `varchar(60)`).
+- **Frontend:** `ui-contract-lint --strict` on `Masters.tsx` 0 violations; `tsc --noEmit` and `vite build` OK.
+- **Base posture:** `e2e_base_posture --live` **31 / 0** on a fresh `HELIX_DATA_DIR`, before any suite.
+- **Full regression** at `ce585e6`, the same fresh store, after the base-posture run: **262 suites, 21,369 passed,
+  0 failed, 5,705 s**, Overall PASS (`regression-reports/20261225T153807.md`).
+  - Against the reference `20261225T093652` at `fbbfb684` (261 suites, 21,200 passed, 0 failed): +1 suite
+    (`e2e_esign_estamp`, 167) and +169 assertions. The only other suite whose count differs is `e2e_airgap_check`,
+    84 → 86: this lane's own two checks (the `EGRESS_ESIGN` presence and its plant, §1 item 12). Every other suite's
+    count is identical. 21,200 + 167 + 2 = 21,369.
+  - The neighbour suites in that run: `e2e_doc_execution` 35 / 0, `e2e_doc_compare` 25 / 0,
+    `e2e_document_integrity` 68 / 0, `e2e_commodity_murabaha` 102 / 0, `e2e_cbs_writeback` 173 / 0,
+    `e2e_airgap_check` 86 / 0, `e2e_base_posture` 31 / 0, `e2e_postgres_profile` 142 / 0.
 
 ### Follow-ups added in round 2
 
