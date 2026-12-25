@@ -4,8 +4,8 @@
  *  - Registry: every governed provider (Master Data → EXTERNAL_DATA_PROVIDER, maker-checker): its domain, licence,
  *    coverage, quota, unit cost, refresh policy, whether it is APPROVED and whether its exact host is on the DATA
  *    egress allow-list (an LLM_EGRESS_ALLOWLIST record naming DATA, or the deployment's boot list). A provider is
- *    called only when both say yes; the screen states what blocks each one. The shipped records are contract stubs —
- *    not approved, not connected.
+ *    called only when both say yes; the screen states what blocks each one. The shipped records are contract stubs
+ *    and synthetic wire references: not approved, not connected, not a licensed source.
  *  - Fallback order: the governed order a domain's providers are tried in when one is unavailable.
  *  - Quotas & cost: metered calls against each provider's quota for its current period, the extra calls a named
  *    person granted (with the reason), and the cost from each call's own unit cost — per currency, stated as one
@@ -17,7 +17,7 @@ import { useState } from "react";
 import { externalData, fmt } from "../api";
 import { useApp } from "../app-context";
 import {
-  Button, Card, DataTable, DatePicker, DeterministicBadge, EmptyState, Field, GateButton, HumanBadge, KeyValue, NavLink,
+  Button, Card, DataTable, DatePicker, DeterministicBadge, EmptyState, Field, Fold, GateButton, HumanBadge, KeyValue, NavLink,
   Notice, PageHeader, RefusalNotice, Stat, StatGrid, StatusChip, Tabs, useAction, useAsync, type Col,
 } from "../ui";
 
@@ -33,12 +33,19 @@ function CostByCurrency({ m }: { m?: Record<string, number> | null }) {
   return <span className="stack">{entries.map(([c, v]) => <span key={c}>{money(v, c)}</span>)}</span>;
 }
 
+/** The registry's Wire mapping column: the cell and the CSV / Excel value read the key's presence (stack-free tested). */
+export const wireMappingCol: Col<any> = { key: "wireMapping", header: "Wire mapping", value: (p) => wireLabel(p.wireMapping),
+  render: (p) => p.wireMapping == null
+    ? <span className="muted small">Canonical contract</span>
+    : <span className={p.wireMapping.trim() === "" ? "muted small" : "mono small"}>{wireLabel(p.wireMapping)}</span> };
+
 function RegistryTab() {
   const providers = useAsync<any[]>(() => externalData.providers(), []);
   const cols: Col<any>[] = [
     { key: "providerCode", header: "Provider", render: (p) => <span className="stack"><span className="ref">{p.providerCode}</span>
       <span className="muted small">{p.providerName}</span></span> },
     { key: "domainLabel", header: "Data" },
+    wireMappingCol,
     { key: "approved", header: "Approved", render: (p) => <StatusChip status={p.approved ? "APPROVED" : "PENDING"}
       label={p.approved ? "APPROVED" : "NOT APPROVED"} /> },
     { key: "egress", header: "Host on DATA egress", render: (p) => p.egress?.allowed == null
@@ -63,12 +70,42 @@ function RegistryTab() {
       <div className="stack">
         <Notice kind="info">Edit providers in <NavLink to="masters" opts={{ focus: "type:EXTERNAL_DATA_PROVIDER" }}>Master Data · EXTERNAL_DATA_PROVIDER</NavLink>;
           approve a host for the DATA channel in <NavLink to="masters" opts={{ focus: "type:LLM_EGRESS_ALLOWLIST" }}>Master Data · LLM_EGRESS_ALLOWLIST</NavLink>.
-          The shipped records are contract stubs: not approved, not connected, not a licensed source.</Notice>
+          The shipped records are contract stubs and synthetic wire references: not approved, not connected, not a licensed source.</Notice>
         <DataTable id="xdata-providers" rows={providers.data ?? []} loading={providers.loading} error={providers.error}
           rowKey={(p: any) => p.providerCode} columns={cols} initialPageSize={20}
           empty={<EmptyState title="No provider is registered" sub="Add the bank's licensed providers in Master Data." />} />
+        <Fold label="Wire mappings (read-only)">
+          <WireMappings />
+        </Fold>
       </div>
     </Card>
+  );
+}
+
+/** U3 lane e: the closed wire-mapping catalogue a provider record may select (docs/INTEGRATIONS.md §2d-W). */
+function WireMappings() {
+  const wires = useAsync<any[]>(() => externalData.wireMappings(), []);
+  const cols: Col<any>[] = [
+    { key: "code", header: "Code", render: (w) => <span className="mono small">{w.code}</span> },
+    { key: "domain", header: "Data" },
+    { key: "synthetic", header: "Kind", render: (w) => w.synthetic
+      ? <span className="stack">{/* SYNTHETIC is a fixed property of code in the release, not a workflow status: neutral, stated explicitly */}
+        <StatusChip status="SYNTHETIC" tone="neutral" />
+        <span className="muted small">Synthetic reference shapes — not a licensed provider</span></span>
+      : <span className="small">Provider adapter</span> },
+    { key: "adapterVersion", header: "Adapter version", align: "right" },
+    { key: "wireVersion", header: "Wire version" },
+    { key: "sends", header: "Sends", render: (w) => (w.sends ?? []).join(", ") },
+    { key: "requiresOneOf", header: "Needs one of", render: (w) => (w.requiresOneOf ?? []).join(", ") },
+  ];
+  return (
+    <div className="stack">
+      <Notice kind="info">A wire mapping is code in the release. A provider record names one in its <span className="mono">wireMapping</span> field;
+        with none, the provider speaks the canonical contract.</Notice>
+      <DataTable id="xdata-wire-mappings" rows={wires.data ?? []} loading={wires.loading} error={wires.error}
+        rowKey={(w: any) => w.code} columns={cols} minimal
+        empty={<EmptyState title="This release ships no wire mapping" sub="Every provider speaks the canonical contract." />} />
+    </div>
   );
 }
 
@@ -212,6 +249,11 @@ function CallLogTab() {
       </div>
     </Card>
   );
+}
+
+/** U3e: the key's PRESENCE decides "canonical contract"; a blank stated value is shown as blank, never as canonical. */
+export function wireLabel(w: string | null | undefined): string {
+  return w == null ? "Canonical contract" : (w.trim() === "" ? "(blank) — not a shipped mapping" : w);
 }
 
 export default function DataConnectors() {

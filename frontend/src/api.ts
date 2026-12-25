@@ -809,6 +809,8 @@ export const externalData = {
   providers: () => call<any[]>("/counterparty/api/external-data/providers", "GET"),
   routing: () => call<any[]>("/counterparty/api/external-data/routing", "GET"),
   usage: () => call<any>("/counterparty/api/external-data/usage", "GET"),
+  // U3 lane e: the closed wire-mapping catalogue (read-only; a provider record selects one by code).
+  wireMappings: () => call<any[]>("/counterparty/api/external-data/wire-mappings", "GET"),
   freshness: (asOf?: string) => call<any>(`/counterparty/api/external-data/freshness${asOf ? `?asOf=${asOf}` : ""}`, "GET"),
   calls: (q: { providerCode?: string; counterpartyRef?: string } = {}) => {
     const p = new URLSearchParams();
