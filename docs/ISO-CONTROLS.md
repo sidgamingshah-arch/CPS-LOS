@@ -48,7 +48,7 @@ statement of applicability; a bank's auditor decides those against the bank's ow
 | 5.20 | Security in supplier agreements | BANK | NOT_EVIDENCED | | The bank's contracts hold this. |
 | 5.21 | ICT supply chain controlled | PRODUCT | EVIDENCED | `ci:supply-chain` `ci:dependency-audit` `scripts/check_pinned_supply_chain.py` `sbom/helix-maven.cdx.json` | Every action, base image and chart image is pinned by digest; dependencies are audited in CI. |
 | 5.22 | Supplier services monitored | SHARED | PARTLY_EVIDENCED | `e2e_connector_hub` | External data providers are called through one hub with a call log, quota and cost; supplier reviews are the bank's. |
-| 5.23 | Cloud service use secured | SHARED | EVIDENCED | `ci:deploy-perf-static` `docs/DEPLOYMENT-AWS.md` `docs/DEPLOYMENT-K8S.md` | The AWS and Kubernetes references are linted offline; the bank's cloud governance is its own. |
+| 5.23 | Cloud service use secured | SHARED | EVIDENCED | `ci:deploy-perf-static` `e2e_deploy_templates` `e2e_deploy_k8s` `docs/DEPLOYMENT-AWS.md` `docs/DEPLOYMENT-K8S.md` | The AWS reference (CI job and suite) and the Kubernetes reference (suite) are linted offline; the bank's cloud governance is its own. |
 | 5.24 | Incident management prepared | BANK | NOT_EVIDENCED | | The bank's incident process holds this. |
 | 5.25 | Security events assessed | BANK | NOT_EVIDENCED | | The bank's security operations hold this. |
 | 5.26 | Incidents responded to | BANK | NOT_EVIDENCED | | The bank's incident process holds this. |
@@ -99,7 +99,7 @@ statement of applicability; a bank's auditor decides those against the bank's ow
 | 8.12 | Data leakage prevented | SHARED | PARTLY_EVIDENCED | `e2e_airgap_check` `e2e_security_extras` | No outbound path is open by default and exports can be tokenised; endpoint DLP is the bank's. |
 | 8.13 | Backups taken and tested | SHARED | PARTLY_EVIDENCED | `e2e_postgres_profile` `docs/DEPLOYMENT-HA-DR.md§6` | A restore drill runs on a private cluster; the bank's backup schedule and tests are its own. |
 | 8.14 | Redundant processing facilities | SHARED | EVIDENCED | `e2e_postgres_profile` `e2e_cache_invalidation_bus` `docs/DEPLOYMENT-HA-DR.md§8` | Services run as several instances on a replicated database; the built-in modules are single-writer (not HA yet). |
-| 8.15 | Activity logged | PRODUCT | EVIDENCED | `e2e_audit_attribution` `e2e_api_platform` `helix-common/src/main/java/com/helix/common/audit/AuditService.java` | Every write is audited with actor and kind; API usage is recorded per service. |
+| 8.15 | Activity logged | SHARED | EVIDENCED | `e2e_audit_attribution` `e2e_api_platform` `helix-common/src/main/java/com/helix/common/audit/AuditService.java` | Every write is audited with actor and kind; API usage is recorded per service. Log retention, protection and SIEM review are the bank's. |
 | 8.16 | Activity monitored | SHARED | PARTLY_EVIDENCED | `e2e_api_platform` `e2e_ai_telemetry` | Usage and AI telemetry are readable; metrics are pull-only and off by default. The bank's monitoring is its own. |
 | 8.17 | Clocks synchronised | BANK | NOT_EVIDENCED | | The bank's platform (hosts or cluster) holds this. |
 | 8.18 | Privileged utilities restricted | SHARED | PARTLY_EVIDENCED | `docs/DEPLOYMENT-K8S.md` `docs/DEPLOYMENT-AWS.md` | The references drop every capability and turn off ECS Exec; operator tooling on the bank's estate is its own. |
@@ -107,7 +107,7 @@ statement of applicability; a bank's auditor decides those against the bank's ow
 | 8.20 | Networks secured | SHARED | EVIDENCED | `ci:deploy-perf-static` `e2e_deploy_templates` `e2e_deploy_k8s` `e2e_gateway_module_trust` | The AWS security groups and the Kubernetes NetworkPolicies are linted; a NetworkPolicy is enforced only by the bank's CNI, so the Kubernetes part is PARTLY_EVIDENCED. |
 | 8.21 | Network services secured | SHARED | PARTLY_EVIDENCED | `e2e_gateway_trusted_proxy` `docs/DEPLOYMENT-K8S.md` | The gateway trusts forwarded headers only from listed proxies; the ingress controller's TLS and WAF are the bank's. |
 | 8.22 | Networks segregated | SHARED | EVIDENCED | `e2e_deploy_templates` `e2e_deploy_k8s` `e2e_gateway_module_trust` | Each service admits only its callers; on Kubernetes this holds only on a CNI that enforces NetworkPolicy. |
-| 8.23 | Outbound web access filtered | PRODUCT | EVIDENCED | `e2e_airgap_check` `e2e_ai_safety_boundary` `scripts/airgap_check.py` | Every egress list is loopback by default and an unlisted host is refused before any byte leaves. |
+| 8.23 | Outbound web access filtered | SHARED | EVIDENCED | `e2e_airgap_check` `e2e_ai_safety_boundary` `scripts/airgap_check.py` | Every egress list is loopback by default and an unlisted host is refused before any byte leaves. The bank runs its own proxy and approves every egress allowlist record. |
 | 8.24 | Cryptography used correctly | SHARED | EVIDENCED | `e2e_field_encryption` `e2e_individuals` `helix-common/src/main/java/com/helix/common/util/EncryptedStringConverter.java` `helix-common/src/main/java/com/helix/common/util/BlindIndex.java` | Personal fields are encrypted and IDs matched by keyed blind index; key custody is the bank's. |
 | 8.25 | Secure development lifecycle | PRODUCT | EVIDENCED | `ci:sast` `ci:backend` `ci:frontend` `frontend/scripts/ui-contract-lint.mjs` | Static analysis, the regression contract and the UI lint run in CI. |
 | 8.26 | Security requirements stated | PRODUCT | PARTLY_EVIDENCED | `CLAUDE.md` `docs/UI-CONTRACT.md` | The security invariants are written down per feature; each is proved by its own suite elsewhere in this table. |
@@ -115,8 +115,8 @@ statement of applicability; a bank's auditor decides those against the bank's ow
 | 8.28 | Secure coding | PRODUCT | EVIDENCED | `ci:sast` `ci:supply-chain` `scripts/check_http_client_timeouts.py` | Semgrep, the pinned supply chain and the HTTP-timeout guard run in CI. |
 | 8.29 | Security testing in development | PRODUCT | EVIDENCED | `ci:zap-baseline` `e2e_gateway_path_normal_form` `e2e_prompt_injection` | A dynamic scan, path-normalisation and prompt-injection suites run. |
 | 8.30 | Outsourced development supervised | BANK | NOT_EVIDENCED | | The bank's vendor management holds this. |
-| 8.31 | Environments kept separate | SHARED | PARTLY_EVIDENCED | `e2e_auth_session` `docs/DEPLOYMENT-AWS.md` | Test-only switches refuse to boot under a secure mode and the deployment lints refuse them; environment separation is the bank's. |
-| 8.32 | Changes controlled | SHARED | EVIDENCED | `scripts/check_migration_parity.py` `ci:backend` `e2e_config_rollout` | Schema changes need their twin, rule packs are dual-signed before activation; the bank's change board is its own. |
+| 8.31 | Environments kept separate | SHARED | PARTLY_EVIDENCED | `e2e_lifecycle_coherence` `docs/DEPLOYMENT-AWS.md` | The ADMIN status-patch test fixture refuses to boot outside security mode `none` (STATUS_PATCH_FENCE), and the deployment lints refuse test-only switches; environment separation is the bank's. |
+| 8.32 | Changes controlled | SHARED | EVIDENCED | `scripts/check_migration_parity.py` `ci:backend` `e2e_pd_calibration` | Every schema migration needs its PostgreSQL twin; a RATING_PD_MAP draft activates only after a POLICY_APPROVER and a MODEL_RISK signer have both signed, neither its author and not the same person. The bank's change board is its own. |
 | 8.33 | Test data protected | PRODUCT | PARTLY_EVIDENCED | `scripts/golden_datasets/synthetic_v1` `docs/EVAL-HARNESS.md` | The shipped evaluation data is synthetic and labelled so; a bank's own test data is the bank's to protect. |
 | 8.34 | Audits avoid disrupting systems | SHARED | PARTLY_EVIDENCED | `e2e_case_view` | Audit and case reads are read-only; scheduling of audit testing is the bank's. |
 
@@ -151,14 +151,14 @@ statement of applicability; a bank's auditor decides those against the bank's ow
 | A.7.3 | Data acquisition governed | SHARED | EVIDENCED | `e2e_connector_hub` `e2e_ingest_idempotency` | External data arrives only through the governed hub and the canonical ingest. |
 | A.7.4 | Data quality for AI | SHARED | PARTLY_EVIDENCED | `e2e_ews_data_gap` | A missing input is stated as missing, never a default; data quality rules are the bank's. |
 | A.7.5 | Data provenance recorded | PRODUCT | EVIDENCED | `e2e_sector_provenance` `e2e_doc_spread` `e2e_report_intelligence` | Spread cells, extracted findings and figures carry their source and page. |
-| A.7.6 | Data prepared for AI | PRODUCT | EVIDENCED | `e2e_ai_safety_boundary` `helix-common/src/main/java/com/helix/common/llm/PromptFence.java` | Untrusted text reaches a model only fenced; prompts are byte-reproducible. |
+| A.7.6 | Data prepared for AI | PRODUCT | EVIDENCED | `e2e_ai_safety_boundary` `helix-common/src/main/java/com/helix/common/llm/PromptFence.java` | Untrusted text reaches a model only fenced. |
 | A.8.2 | AI documentation for users | SHARED | PARTLY_EVIDENCED | `docs/DEMO-USER-MANUAL.md` `docs/UI-CONTRACT.md` | AI output is badged as advisory on screen; the bank's user guidance is its own. |
 | A.8.3 | External AI reporting | BANK | NOT_EVIDENCED | | The bank's regulatory reporting holds this. |
 | A.8.4 | AI incidents communicated | BANK | NOT_EVIDENCED | | The bank's incident process holds this. |
 | A.8.5 | Information for interested parties | BANK | NOT_EVIDENCED | | The bank's disclosures hold this. |
-| A.9.2 | Responsible use processes | PRODUCT | EVIDENCED | `e2e_smoke` `e2e_ai_safety_boundary` `e2e_cam_guardrails` | Advisory overlays never move the figure of record, and AI suggestions need a named person to confirm. |
+| A.9.2 | Responsible use processes | SHARED | EVIDENCED | `e2e_smoke` `e2e_ai_safety_boundary` `e2e_cam_guardrails` | Advisory overlays never move the figure of record, and AI suggestions need a named person to confirm. The bank's AI use policy defines its responsible-use processes. |
 | A.9.3 | Responsible use objectives | SHARED | PARTLY_EVIDENCED | `CLAUDE.md` | The objectives are the product's thesis; the bank sets its own. |
-| A.9.4 | Intended use respected | PRODUCT | EVIDENCED | `e2e_ai_abstention` `e2e_policy_library` | A model answer that cannot cite its source abstains; a guess is never shown as a figure. |
+| A.9.4 | Intended use respected | SHARED | EVIDENCED | `e2e_ai_abstention` `e2e_policy_library` | A model answer that cannot cite its source abstains; a guess is never shown as a figure. The bank's AI use policy states the intended use. |
 | A.10.2 | AI responsibilities allocated | SHARED | PARTLY_EVIDENCED | `docs/OVERLAYS.md` | The product's and the bank's parts are separated by overlay; contracts allocate the rest. |
 | A.10.3 | AI suppliers governed | SHARED | EVIDENCED | `e2e_ai_safety_boundary` `helix-common/src/main/java/com/helix/common/llm/GovernedLlmClient.java` | A model provider is reachable only on an approved host; supplier due diligence is the bank's. |
 | A.10.4 | AI customers considered | BANK | NOT_EVIDENCED | | The bank's customer-facing processes hold this. |
