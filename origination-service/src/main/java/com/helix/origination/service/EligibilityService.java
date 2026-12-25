@@ -357,29 +357,6 @@ public class EligibilityService {
      * with no body, is 502 (the SoD check cannot be skipped).
      */
     private String rmOfRecord(LoanApplication app) {
-        try {
-            @SuppressWarnings("unchecked")
-            Map<String, Object> cp = counterpartyService.get().uri("/api/counterparties/{id}", app.getCounterpartyId())
-                    .retrieve().body(Map.class);
-            if (cp == null) {
-                throw new ApiException(HttpStatus.BAD_GATEWAY, "counterparty-service answered counterparty #"
-                        + app.getCounterpartyId() + " with no body — the RM of record cannot be established, so the"
-                        + " override is refused");
-            }
-            Object rm = cp.get("rmId");
-            return rm == null || String.valueOf(rm).isBlank() ? null : String.valueOf(rm).strip();
-        } catch (RestClientResponseException e) {
-            if (e.getStatusCode().value() == 404) {
-                throw ApiException.notFound("counterparty-service holds no counterparty #" + app.getCounterpartyId()
-                        + ", so the RM of record cannot be established — the override is refused");
-            }
-            throw new ApiException(HttpStatus.BAD_GATEWAY, UpstreamErrors.reason("counterparty-service", e)
-                    + " — the RM of record cannot be established, so the override is refused");
-        } catch (ApiException e) {
-            throw e;
-        } catch (RuntimeException e) {
-            throw new ApiException(HttpStatus.BAD_GATEWAY, UpstreamErrors.reason("counterparty-service", e)
-                    + " — the RM of record cannot be established, so the override is refused");
-        }
+        return RmOfRecordRead.read(counterpartyService, app.getCounterpartyId(), "the override is refused");
     }
 }

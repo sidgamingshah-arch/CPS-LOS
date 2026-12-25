@@ -73,7 +73,7 @@ A name shared by several classes (e.g. `risk.config`) is one override key for al
 | `origination.ocr-http` | 120 s — client default [code] | an OCR service reads every page of a scanned document before it answers |
 | `risk.autoscoring` | 180 s — `helix.autoscoring.read-timeout-seconds` (default) [seconds] | with a live model the Auto-scoring module makes one model call per qualitative question |
 
-## Clients (191 construction sites, 165 names)
+## Clients (192 construction sites, 166 names)
 
 Values are those applied when nothing overrides them (levels 2-5 above).
 
@@ -217,6 +217,7 @@ Values are those applied when nothing overrides them (levels 2-5 above).
 | `origination.limit` | origination-service | `com/helix/origination/client/ScfLimitClient.java` | JDK | 5 s — service default [`helix.http.*`: Duration, bare number = ms] | 30 s — service default [`helix.http.*`: Duration, bare number = ms] |
 | `origination.market-data-fetch-source` | origination-service | `com/helix/origination/service/MarketDataFetchSource.java` | JDK | 5 s — service default [`helix.http.*`: Duration, bare number = ms] | 30 s — service default [`helix.http.*`: Duration, bare number = ms] |
 | `origination.ocr-http` | origination-service | `com/helix/origination/service/TextExtractionService.java` | URL_CONNECTION | 5 s — service default [`helix.http.*`: Duration, bare number = ms] | 120 s — client default [code] |
+| `origination.report-request.counterparty` | origination-service | `com/helix/origination/reports/ReportRequestService.java` | JDK | 3 s — client default [code] | 10 s — client default [code] |
 | `portfolio.cbs-delivery` | portfolio-service | `com/helix/portfolio/cbs/CbsHttp.java` | JDK_HTTP_CLIENT | 3 s — client default [code] | per request: the CBS_ENDPOINT record's timeoutMs (500-30000 ms), whole exchange incl. body |
 | `portfolio.config` | portfolio-service | `com/helix/portfolio/client/EscrowThresholdClient.java` | JDK | 5 s — service default [`helix.http.*`: Duration, bare number = ms] | 30 s — service default [`helix.http.*`: Duration, bare number = ms] |
 | `portfolio.config` | portfolio-service | `com/helix/portfolio/client/MonitoringArtifactMasterClient.java` | JDK | 5 s — service default [`helix.http.*`: Duration, bare number = ms] | 30 s — service default [`helix.http.*`: Duration, bare number = ms] |

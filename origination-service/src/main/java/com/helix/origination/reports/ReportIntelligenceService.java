@@ -183,6 +183,16 @@ public class ReportIntelligenceService {
             throw ApiException.conflict("REPORT_ALREADY_ANALYSED: this file is report #" + earlier.get(0).getId()
                     + "; ask with reanalyse to supersede it (confirmed findings are kept)");
         }
+        // U4c (u4c-backend-4): a re-analysis carries its predecessor's request link, checked like a named one BEFORE
+        // any read of the file; with no kind stated it takes the request's.
+        if (link == null && Boolean.TRUE.equals(req.reanalyse())) {
+            link = requestLinks.carried(earlier.stream().map(ThirdPartyReport::getRequestId).toList(),
+                    earlier.stream().map(ThirdPartyReport::getId).toList());
+            if (link != null) {
+                requestLinks.checkCarried(link, kind, collateralId);
+                if (kind == null) kind = link.kind();
+            }
+        }
         // E1: a quarantined or rejected file is never read (retrieveInternal refuses it, 409).
         DocumentStoreService.Download dl = dms.retrieveInternal(storedId);
         DocumentText.Pages pages = DocumentText.pages(fileName, dl.document().getContentType(), dl.content(), TEXT_CAP);
@@ -233,9 +243,7 @@ public class ReportIntelligenceService {
         final int pageCount = pageTexts.size();
         final boolean fModel = modelDrafted;
         final boolean fHasText = hasText;
-        final ReportRequestService.Link fLink = link != null ? link : requestLinks.carried(
-                earlier.stream().map(ThirdPartyReport::getRequestId).toList(),
-                earlier.stream().map(ThirdPartyReport::getId).toList());
+        final ReportRequestService.Link fLink = link;
         return tx.execute(s -> {
             if (fLink != null) requestLinks.lockAndRecheck(fLink);   // U4c: the request lock, first statement
             return persist(app, ref, storedId, fDocId, fCollateral, fileName, dl.document().getSha256(), fKind,

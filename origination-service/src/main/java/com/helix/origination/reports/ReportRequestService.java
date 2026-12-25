@@ -5,7 +5,9 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.helix.common.actor.PrincipalKind;
 import com.helix.common.audit.AuditService;
 import com.helix.common.db.KeyedLock;
+import com.helix.common.actor.ActorIdentity;
 import com.helix.common.facility.AgencyPanelPolicy;
+import com.helix.common.http.HelixRestClients;
 import com.helix.common.rbac.ActorDirectory;
 import com.helix.common.rbac.ProtectedAction;
 import com.helix.common.web.ApiException;
@@ -16,10 +18,13 @@ import com.helix.origination.entity.Collateral;
 import com.helix.origination.entity.LoanApplication;
 import com.helix.origination.repo.CollateralRepository;
 import com.helix.origination.repo.LoanApplicationRepository;
+import com.helix.origination.service.RmOfRecordRead;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.web.client.RestClient;
 
 import java.time.Instant;
 import java.time.LocalDate;
@@ -67,11 +72,13 @@ public class ReportRequestService {
     private final AuditService audit;
     private final KeyedLock keyedLock;
     private final TransactionTemplate tx;
+    private final RestClient counterpartyService;
 
     public ReportRequestService(ThirdPartyReportRequestRepository requests, LoanApplicationRepository applications,
                                 CollateralRepository collaterals, OriginationMasterClient masters,
                                 ActorDirectory directory, AuditService audit, KeyedLock keyedLock,
-                                PlatformTransactionManager txm) {
+                                PlatformTransactionManager txm,
+                                @Value("${helix.counterparty-service.base-url:http://localhost:8082}") String cpBase) {
         this.requests = requests;
         this.applications = applications;
         this.collaterals = collaterals;
@@ -80,6 +87,10 @@ public class ReportRequestService {
         this.audit = audit;
         this.keyedLock = keyedLock;
         this.tx = new TransactionTemplate(txm);
+        // ENG-03: a named, bounded client for the RM-of-record read (3 s connect / 10 s read, overridable per client).
+        this.counterpartyService = HelixRestClients.named("origination.report-request.counterparty")
+                .defaults(java.time.Duration.ofSeconds(3), java.time.Duration.ofSeconds(10))
+                .jdk(b -> b.version(java.net.http.HttpClient.Version.HTTP_1_1)).build(cpBase);
     }
 
     // ============================================================================================ request
@@ -148,12 +159,15 @@ public class ReportRequestService {
                     + "collateral, and the request names no collateralId (nothing is counted against the deal instead);"
                     + " nothing was recorded");
         }
-        // The agencies that would pass, for a rotation refusal: every other in-scope, valid record empanelled today.
-        List<String> alternatives = new ArrayList<>();
-        for (MasterRecordDto r : inScope(all, app.getJurisdiction()).values()) {
-            if (r.recordKey().equals(agencyKey)) continue;
-            if (!AgencyPanelPolicy.problems(type, r.payload()).isEmpty()) continue;
-            if (AgencyPanelPolicy.evaluate(type, r.payload(), kind, today).empanelled()) alternatives.add(r.recordKey());
+        // Decision 20 / u4c-backend-2: the deal's RM of record never chooses the agency, whatever other role they hold.
+        // Read live and strictly (an outage is 502, nothing written); a counterparty naming no RM is not refused here.
+        String rmId = RmOfRecordRead.read(counterpartyService, app.getCounterpartyId(),
+                "the report request is refused; nothing was recorded");
+        if (rmId != null && ActorIdentity.same(who, rmId)) {
+            throw ApiException.forbiddenAutonomy("'" + who + "' is the RM of record of counterparty "
+                    + app.getCounterpartyRef() + " (#" + app.getCounterpartyId() + "): the deal's owner never chooses "
+                    + "the agency for a third-party report (rotation keeps valuer choice away from the owner, Decision"
+                    + " 20), whatever other role they hold; nothing was recorded");
         }
 
         String counterpartyRef = app.getCounterpartyRef();
@@ -171,16 +185,26 @@ public class ReportRequestService {
                         throw open(ref, fKind, subjectKey, o.getId());
                     }
                 }
-                Map<String, Object> rotationBasis = rotationBasis(rotation, counterpartyRef, ref, subjectKey,
-                        agencyKey);
+                List<ThirdPartyReportRequest> history = history(counterpartyRef, ref);
+                Map<String, Object> rotationBasis = rotationBasis(rotation, history, ref, subjectKey, agencyKey);
                 if (rotation != null) {
                     int run = ((Number) rotationBasis.get("consecutive")).intValue();
                     if (run >= rotation.maxConsecutive()) {
+                        // The agencies this same request would accept now (u4c-backend-3): each one's panel verdict
+                        // AND its own rotation rule on its own subject, over the history just read.
+                        List<String> alternatives = new ArrayList<>();
+                        for (MasterRecordDto r : inScope(all, app.getJurisdiction()).values()) {
+                            if (r.recordKey().equals(agencyKey)) continue;
+                            if (check(type, r, fKind, today, history, ref, subjectKey, collateralId).eligible()) {
+                                alternatives.add(r.recordKey());
+                            }
+                        }
                         throw ApiException.conflict("AGENCY_ROTATION_REQUIRED: " + type + " '" + agencyKey + "' has the "
                                 + "last " + run + " consecutive request(s) for this " + rotation.subject().toLowerCase(Locale.ROOT)
                                 + " (" + run + " / " + rotation.maxConsecutive() + " allowed); assign another agency"
-                                + (alternatives.isEmpty() ? " (no other agency is empanelled for " + fKind + " today)"
-                                : " — empanelled today: " + String.join(", ", alternatives)) + ". Nothing was recorded");
+                                + (alternatives.isEmpty() ? " (no other agency would be accepted for this " + fKind
+                                + " request today)" : " — accepted for this request today: "
+                                + String.join(", ", alternatives)) + ". Nothing was recorded");
                     }
                 }
                 ThirdPartyReportRequest r = new ThirdPartyReportRequest();
@@ -259,7 +283,7 @@ public class ReportRequestService {
      * report was linked to. {@code lockKey} is the request's own scalar key, read before the transaction.
      */
     public record Link(Long requestId, String lockKey, String kind, String agencyKey, String agencyName, boolean carried,
-                       Long previousReportId) {
+                       Long previousReportId, Long collateralId) {
     }
 
     /**
@@ -288,7 +312,8 @@ public class ReportRequestService {
         if (!ThirdPartyReportRequest.REQUESTED.equals(r.getStatus())) {
             throw notOpen(r);
         }
-        return new Link(r.getId(), lockKeyOf(r), r.getReportKind(), r.getAgencyKey(), r.getAgencyName(), false, null);
+        return new Link(r.getId(), lockKeyOf(r), r.getReportKind(), r.getAgencyKey(), r.getAgencyName(), false, null,
+                r.getCollateralId());
     }
 
     /** The link a re-analysis carries: the request the superseded report was linked to, or null. */
@@ -299,9 +324,25 @@ public class ReportRequestService {
             ThirdPartyReportRequest r = requests.findById(rid).orElse(null);
             if (r == null) continue;
             return new Link(r.getId(), lockKeyOf(r), r.getReportKind(), r.getAgencyKey(), r.getAgencyName(), true,
-                    earlierReportIds.get(i));
+                    earlierReportIds.get(i), r.getCollateralId());
         }
         return null;
+    }
+
+    /**
+     * u4c-backend-4: a carried link is checked like a named one, BEFORE any read of the file: a stated kind other than
+     * the request's, or a collateral other than the request's (null = the deal), is 409 REPORT_REQUEST_MISMATCH naming
+     * the field, so a re-analysis never moves a request onto a report of another kind or subject.
+     */
+    public void checkCarried(Link link, String statedKind, Long collateralId) {
+        if (statedKind != null && !statedKind.equals(link.kind())) {
+            throw mismatch(link.requestId(), "reportKind", link.kind(), statedKind);
+        }
+        if (!Objects.equals(link.collateralId(), collateralId)) {
+            throw mismatch(link.requestId(), "collateralId", link.collateralId() == null ? "none (the deal)"
+                    : String.valueOf(link.collateralId()), collateralId == null ? "none (the deal)"
+                    : String.valueOf(collateralId));
+        }
     }
 
     /** The FIRST statement of the analyse transaction when it links: the request lock, then the request re-read. */
@@ -399,31 +440,15 @@ public class ReportRequestService {
             row.put("agencyKey", r.recordKey());
             row.put("agencyVersion", r.version());
             row.put("agencyName", text(r.payload() == null ? null : r.payload().get("name")));
-            List<String> problems = AgencyPanelPolicy.problems(type, r.payload());
-            boolean eligible;
-            if (!problems.isEmpty()) {
-                row.put("panel", "AGENCY_RECORD_INVALID");
-                row.put("reason", HumanText.list(problems));
-                eligible = false;
-            } else {
-                AgencyPanelPolicy.Verdict v = AgencyPanelPolicy.evaluate(type, r.payload(), kind, today);
-                row.put("panel", v.code());
-                row.put("reason", v.reason());
-                eligible = v.empanelled();
-                AgencyPanelPolicy.Rotation rot = AgencyPanelPolicy.rotation(r.payload());
-                if (rot == null) {
-                    row.put("rotation", NOT_STATED_ON_RECORD);
-                } else if ("COLLATERAL".equals(rot.subject()) && collateralId == null) {
-                    row.put("rotation", "ROTATION_SUBJECT_NOT_STATED");
-                    eligible = false;
-                } else {
-                    int run = run(subjectRequests(history, rot.subject(), ref, subjectKey), r.recordKey());
-                    row.put("rotation", run >= rot.maxConsecutive() ? "AGENCY_ROTATION_REQUIRED" : "WITHIN_ROTATION");
-                    row.put("consecutive", run);
-                    row.put("maxConsecutive", rot.maxConsecutive());
-                    if (run >= rot.maxConsecutive()) eligible = false;
-                }
+            Check ck = check(type, r, kind, today, history, ref, subjectKey, collateralId);
+            row.put("panel", ck.panel());
+            row.put("reason", ck.reason());
+            if (ck.rotation() != null) row.put("rotation", ck.rotation());
+            if (ck.consecutive() != null) {
+                row.put("consecutive", ck.consecutive());
+                row.put("maxConsecutive", ck.maxConsecutive());
             }
+            boolean eligible = ck.eligible();
             long last = -1;   // the id of the latest non-cancelled request of this agency for the subject (-1 = never)
             for (ThirdPartyReportRequest h : subjectRequests(history, collateralId == null ? "COUNTERPARTY"
                     : "COLLATERAL", ref, subjectKey)) {
@@ -467,8 +492,45 @@ public class ReportRequestService {
         }
     }
 
+    /** One agency's eligibility for a request now: its schema, its panel verdict, then its own rotation rule. */
+    record Check(String panel, String reason, String rotation, Integer consecutive, Integer maxConsecutive,
+                 boolean eligible) {
+    }
+
+    /**
+     * The ONE per-agency eligibility rule, used by the proposal ({@link #nextAgency}) and by a rotation refusal's list
+     * of alternatives: no schema problem, empanelled for the kind today, its rotation subject stated, and its run on
+     * its own subject below {@code maxConsecutive}.
+     */
+    static Check check(String type, MasterRecordDto r, String kind, LocalDate today,
+                       List<ThirdPartyReportRequest> history, String ref, String subjectKey, Long collateralId) {
+        List<String> problems = AgencyPanelPolicy.problems(type, r.payload());
+        if (!problems.isEmpty()) {
+            return new Check("AGENCY_RECORD_INVALID", HumanText.list(problems), null, null, null, false);
+        }
+        AgencyPanelPolicy.Verdict v = AgencyPanelPolicy.evaluate(type, r.payload(), kind, today);
+        boolean eligible = v.empanelled();
+        AgencyPanelPolicy.Rotation rot = AgencyPanelPolicy.rotation(r.payload());
+        if (rot == null) return new Check(v.code(), v.reason(), NOT_STATED_ON_RECORD, null, null, eligible);
+        if ("COLLATERAL".equals(rot.subject()) && collateralId == null) {
+            return new Check(v.code(), v.reason(), "ROTATION_SUBJECT_NOT_STATED", null, null, false);
+        }
+        int run = run(subjectRequests(history, rot.subject(), ref, subjectKey), r.recordKey());
+        boolean over = run >= rot.maxConsecutive();
+        return new Check(v.code(), v.reason(), over ? "AGENCY_ROTATION_REQUIRED" : "WITHIN_ROTATION", run,
+                rot.maxConsecutive(), eligible && !over);
+    }
+
+    /** The rotation history: the counterparty's requests, else (no counterparty reference) the application's. */
+    private List<ThirdPartyReportRequest> history(String counterpartyRef, String ref) {
+        return counterpartyRef == null || counterpartyRef.isBlank()
+                ? requests.findByApplicationReferenceOrderByIdDesc(ref)
+                : requests.findByCounterpartyRefOrderByIdDesc(counterpartyRef);
+    }
+
     /** The rotation basis: the rule and the run of this agency over the subject's latest non-cancelled requests. */
-    private Map<String, Object> rotationBasis(AgencyPanelPolicy.Rotation rotation, String counterpartyRef, String ref,
+    private Map<String, Object> rotationBasis(AgencyPanelPolicy.Rotation rotation,
+                                              List<ThirdPartyReportRequest> history, String ref,
                                               String subjectKey, String agencyKey) {
         Map<String, Object> m = new LinkedHashMap<>();
         if (rotation == null) {
@@ -476,9 +538,6 @@ public class ReportRequestService {
             m.put("consecutive", 0);
             return m;
         }
-        List<ThirdPartyReportRequest> history = counterpartyRef == null || counterpartyRef.isBlank()
-                ? requests.findByApplicationReferenceOrderByIdDesc(ref)
-                : requests.findByCounterpartyRefOrderByIdDesc(counterpartyRef);
         List<ThirdPartyReportRequest> subject = subjectRequests(history, rotation.subject(), ref, subjectKey);
         int run = run(subject, agencyKey);
         m.put("rule", Map.of("subject", rotation.subject(), "maxConsecutive", rotation.maxConsecutive()));
