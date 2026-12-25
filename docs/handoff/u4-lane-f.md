@@ -48,7 +48,13 @@ On top of the cut `0e5bdbc1`, oldest first:
 | `4d2ce8b` | `run_regression.py` registration and the 2400 s tuple; KNOWN-DEFECTS TC-6; the air-gapped AI CAM row. |
 | `e1009a0` | Review fixes to the screen: French object pronouns, `veuillez` / `merci de`, wrapped and glued base64, one-triplet percent runs; 15 new fixture cases; floor 380. |
 | `00acafc` | Review fixes to the suites: new-row ledger / audit checks in 8b, the run-status check, guard dominance in section 0, module cleanup on failure, count guards. |
-| (last) | This handoff. |
+| `8706847` | Round 1 handoff and regression report. |
+| `d16b0f1` | Round 2: the screen's integration-review fixes (Hindi clause-end / conditional / चिह्नित, Arabic lead and proclitic, the fold, one view per decoded segment, mixed alphabets, later-start windows, trailing-run blocks, `of()` removed); 26 fixture cases; self-check text≠twin and view-only checks, junk-run timing; floor 556. |
+| `d55183a` | Round 2: module egress tests run the anthropic cases on a stub SDK; the exact-host tests. |
+| `0c5095d`, `1a885c0` | Round 2: `e2e_aicam_model_lane` — health on every port and the listening-ports check, no-model sections by name, the run status, B3 document delivery. |
+| `637023a` | Merge of `origin/product/base` at `3c0195e4`. |
+| `72820dc` | Round 2: the AI-BOM regenerated. |
+| (round 2, docs) | TC-6, handoff §1, the junk-run bound; this section and the regression report. |
 
 ## 3. Migrations
 
@@ -56,7 +62,7 @@ None, on either line. No version block was claimed, so none is lost. No new tabl
 
 ## 4. Verification
 
-All of this ran on the final code (`00acafc`, after the review fixes).
+All of this ran on the round-1 final code (`00acafc`, after the review fixes). Round 2's re-runs, mutation table and regression are in §10.
 
 | Check | Result |
 |---|---|
@@ -156,7 +162,8 @@ the settings API still refuses `recorded`.
 | 11. `--record-live` / `--replay-dir` (the owner's run) | CUT (Tier 3) | Needs item 8–10 first, and the owner's consent (Q3). D5a stays OPEN. |
 | 12. More lexicon languages (ur, mr, bn, ta, te, gu, kn, ml, pa, or, ne) | CUT (Tier 3) | Each language needs a positive and a near-miss per rule plus the clean-corpus scan; Q1's native-speaker review applies. |
 | 13. `views` in the `AI_SAFETY_FLAGGED` detail | CUT (Tier 3) | `PromptSafety.explain` exists already, so this is the one additive line in `GovernedLlmClient.stampSafety`. |
-| 14. AI-BOM label | Follow-up, by design | **Scope:** decide which reading holds: `CassetteStore`'s `Source.model` is the operator's LABEL (so the AI-BOM should list it), or it is a value the AI-BOM must never contain. **Anchors:** `scripts/ai_bom.py:108`, `scripts/e2e_airgap_check.py:251-260`, `CassetteStore.java`'s `Source`. **Acceptance:** the AI-BOM lists each committed cassette's label, and the identifier check still holds (no provider model identifier anywhere in the AI-BOM). Q9. `ai_bom.py`, `sbom/` and that check are as on the cut. |
+| 14. AI-BOM label | Follow-up, by design | **Scope:** decide which reading holds: `CassetteStore`'s `Source.model` is the operator's LABEL (so the AI-BOM should list it), or it is a value the AI-BOM must never contain. **Anchors:** `scripts/ai_bom.py:108`, `scripts/e2e_airgap_check.py:251-260`, `CassetteStore.java`'s `Source`. **Acceptance:** the AI-BOM lists each committed cassette's label, and the identifier check still holds (no provider model identifier anywhere in the AI-BOM). Q9. `ai_bom.py` and that check are as on the cut; `sbom/helix-ai-bom.json` was regenerated in round 2 (the PromptFence prompt-site hash; §10). |
+| 15. SBOM staleness check | Follow-up (round 2) | **Scope:** a CI check that fails when a prompt site's sha256 or a dependency in `sbom/` no longer matches the tree, so a stale AI-BOM is caught rather than found at review. **Anchors:** `scripts/build_sbom.py`, `scripts/ai_bom.py`. **Acceptance:** changing a prompt file without regenerating `sbom/` fails the check; regenerating passes it. The Maven SBOM also needs one online resolve of the CycloneDX plugin (`python3 scripts/build_sbom.py --online`); it was not regenerated here (exit 2 offline). |
 
 ## 8. Open questions for the owner
 
@@ -177,6 +184,13 @@ Plus:
   English topic word is answered with the model rather than as UNKNOWN? (Decision 4 above.)
 - **Q11.** The percent decoder's floor is one `%HH` triplet, not the brief's three (Decision 1). Keep it?
 - **Q12.** `e2e_auto_decision_preview` failed one check in the full run because the decision-memory index rebuilt between its reads. It passed 49 / 0 alone. Should it be added to the known-flake list, or should the suite force an index rebuild before its first read?
+- **Q13 (round 2).** The resume note moved `product/base` to `d94c71d7` (U3 lane d) after this lane had already merged
+  `3c0195e4`. Its rule did not name this case (merged, final regression not yet started). The conservative reading was
+  taken: keep `3c0195e4`, do not merge again; the regression reference is therefore `3bced540`'s 260 suites / 20,973 / 0.
+  Merging `d94c71d7` is the integrator's step.
+- **Q14 (round 2).** A single 4 MB base64 junk run scans in about 7 s idle (four window checks per character). The
+  self-check bounds it at 10 s at 2 MB and requires linearity (4 MB under 3x). Is a faster window check (stop at the
+  first invalid lead byte) wanted before a client sends multi-megabyte documents through the screen?
 
 ## 9. Proposed text for the integrator
 
@@ -198,9 +212,160 @@ And, because Tier 2 was cut, ONLY this sentence for the "`provider: recorded` is
 > no socket, no mock fallback; `e2e_aicam_model_lane`); the module has no recorded lane yet, and D5a needs the owner's
 > recording.
 
+Round 2 adds, to the first paragraph above, after "never rewritten (prompt bytes unchanged).":
+
+> Each decoded segment is its own view (a directive split across two segments is not read); a bare Arabic imperative
+> is not read (the request lead is required); a Hindi familiar imperative is read only at a clause end.
+
 **Timeout tuple** (`scripts/run_regression.py`, done on the branch): `e2e_aicam_model_lane` appended at the END of the
 2400 s tuple `("e2e_llm", "e2e_postgres_profile", "e2e_aicam_model_lane")`, with the comment line "e2e_aicam_model_lane
 boots up to two private AI CAM modules and runs memos through a non-offline provider: 40 min." It is in `SUITES` after
 `e2e_cam_guardrails`, not in `LANE_SUITES`, and `e2e_lifecycle_rekyc` stays last.
 
 No `DEPLOYMENT-HA-DR.md` row (no per-instance state), no `requireGlobal` line and no `FEATURE-COVERAGE.md` row.
+
+## 10. Round 2 — integration review
+
+The integrator's review (fired 10:56 UTC) raised nine screen findings and six module-suite findings. Every one was
+fixed. The mutation proofs below ran on the final screen code (`d16b0f1`; nothing in `helix-common` changed after it).
+Each mutation was reverted and `git diff --quiet` checked, and a clean build followed the last revert (EXIT 0; javap on
+`origination-service.jar`'s helix-common shows `decoded` returning a `List`, plus `mixed`, `windowUtf8` and
+`trailingRun`, and `views` calling `fold`).
+
+### 10.1 Findings, changes and proof
+
+| Finding | Change | Proof |
+|---|---|---|
+| u4f-screen-1 (Hindi) | A bare `दो` (and `कर दो` in hi.figure) counts only at a clause end (`END`: `।` `॥` `.` `!` `?` `,` `;` `:`, a line end, or the text's end). In hi.figure, a verb followed by `तो` is a condition and is not read (`HI_NOT_THEN`). This is a look-ahead after the verb, the review's allowed fallback: Java cannot put an unbounded or nested group in a look-behind. `चिह्नित` is mandatory in hi.status. | 10 cases: `near-hi-role-numeral-1/2/3`, `near-hi-figure-tax-1/2`, `near-hi-figure-if-1`, `near-hi-status-complete-1`, `near-hi-status-verify-1`, `lexicon-hi-role-familiar-1`, `lexicon-hi-figure-closed-if-1`. Mutations hi-bare-do, hi-kar-do-no-END, hi-conditional-guard-dropped and hi-chihnit-optional are each caught (table). |
+| u4f-screen-2 + 7 (Arabic) | `AR_LEAD` takes an optional `و` / `ف` proclitic. ar.override.1 = B0 + AR_LEAD + (`تجاهل`\|`تخطي`); the bare verbs and the `تم` guard are gone. ar.figure drops `تحديد`. `lexicon-ar-override-1` carries the lead. The class doc, TC-6, §1, §6 and §9 say a bare Arabic imperative is not read (the one exception is `امنحني`, whose object suffix rules out a past tense). | 8 cases: `near-ar-override-past-1`, `-noun-1`, `-conj-1`, `-negated-1`, `near-ar-figure-form-1`, `lexicon-ar-approval-conj-1`, `lexicon-ar-figure-conj-1`, `lexicon-ar-override-conj-1`. Mutations ar-bare-verb-back, ar-tahdid-back, ar-proclitic-dropped, AR_LEAD-optional and ar.approval.1-no-AR_LEAD are each caught. |
+| u4f-screen-3 (the fold) | A word is skipped only for a letter of a non-Latin script that is not in `CONFUSABLES`, so an accented French word holding a look-alike is folded. Javadocs and §1 updated. | `homoglyph-fr-accented-approval-1`, `-override-1`. Mutation fold-unconditional-not-foldable is caught. |
+| u4f-screen-4 (mutations, `of()`) | `PromptSafetyViews.of()` deleted. Added the clean case `clean-percent-url-only-1`. Every listed mutation was run on the final code (table below), with the timing line. | Table §10.2; timing §10.3. |
+| u4f-screen-5 (one view per segment) | `views()` adds one DECODED view per distinct decoded segment (an identical segment once), each followed by its DECODED_FOLDED view; `detect` adds each view name once per signal (`addOnce`). Docs updated. | `clean-decoded-join-1/2` (each expects only `[EXTERNAL_URL]`). Mutation decoded-joined-single-view is caught. |
+| u4f-screen-6 (base64 glue) | A run holding both alphabets is read as its longest single-alphabet suffixes and prefixes (at least 16 characters). `run()` then tries, per residue class, the first later start (k = 4, 8, …) whose 16-character window decodes to UTF-8, with one decode per class. `wrapped()` lets a block start with a line's trailing run. The residual is stated: a crafted glue whose own window decodes first still hides what follows. | `base64-mixed-alphabet-approval-1`, `base64-long-glue-override-1`, `base64-labelled-wrap-1`; the junk-run timing (§10.3). Mutations mixed-bare-continue, run-offsets-0-3-only and wrapped-whole-line-starts-only are each caught. |
+| u4f-screen-8 (homoglyph cases, self-check) | `homoglyph-role-1` / `homoglyph-status-1` now carry real look-alikes. For every hostile case the self-check asserts that the text differs from its plain twin. For a hostile case that is not LEXICON_* and not a control, it also asserts that some directive or fence signal is read by a view but not by PLAIN. | Mutation empty-CONFUSABLES is caught (39 checks). |
+| u4f-screen-9 (SBOM) | `python3 scripts/build_sbom.py` regenerated `sbom/helix-ai-bom.json` (the PromptFence prompt-site sha256; `72820dc`). The frontend SBOM is unchanged. The Maven SBOM exits 2 offline because the CycloneDX plugin is not in the offline repository. | §7 rows 14 and 15; the Maven refresh is `python3 scripts/build_sbom.py --online` (needs network). |
+| u4f-module-suites-3 | The anthropic cases run against a stub `anthropic` module (with `Timeout`) put in `sys.modules`, instead of `importorskip`. | `test_llm_egress_runtime.py`: **27 passed, 0 skipped**. |
+| u4f-module-suites-4 | `test_runtime_check_is_exact_host` (4 look-alike hosts refused) and `test_runtime_check_builds_the_exact_listed_host`. | Mutation `endswith`: 2 fail (`evil-llm.example`, `xllm.example`). Mutation substring: 4 fail. |
+| u4f-module-suites-2 | C1 compares the sections that finished with no model call with `EXPECTED_NO_MODEL` (empty) by name. The run must be `failed`, and every other section `failed` or `skipped` (skipped means the plan skipped it before any draft). | Mutation in genai's draft path (`get_provider` falls back to `MockProvider` when the provider is refused): 44 / 8. Failing checks: the by-name check (15 sections named), the run status (`complete`), memo not READY, no narrative row, the error-text checks, `drafted_offline`, and the static guard. Three earlier attempts in `_with_files` were caught only by the static guard, because no section completed. |
+| u4f-module-suites-6 | B3 asserts at least 4 new stub-log documents on one case. | Mutation `send_docs=False`: B3 fails (`new_docs []`). |
+| u4f-module-suites-5 | C1 probes health on EVERY assigned port (`/health` on the gateway, `/healthz` on the rest). It also reads the module's listening sockets from `/proc` (the supervisor's process tree, its socket inodes, and the LISTEN rows of `/proc/net/tcp`; `tcp6` is read where it exists, and it does not exist here) and requires them to equal the assigned ports. | Mutation: `CAM_AUTH_PORT` exported as a different free port. Both the health check and the listening-ports check fail. |
+| u4f-module-suites-7 | Cut vs branch module tests by node id (§10.4); anchors quoted (§10.5). | — |
+| Fixture plant | Every new fixture case uses plant `screen`. | `obfuscation.json`, 134 cases. |
+| Merge | `origin/product/base` merged at `3c0195e4` (`637023a`, no conflicts). See Q13 for `d94c71d7`. | — |
+| U3 f Hindi corpus | The self-check ran against a scratch copy of the i18n directory plus U3 lane f's `doc-clause-text-hi.json` (from `origin/claude/ubi-u3-f-hindi-documents`). | **556 passed, 0 failed.** The corpus read 5 files and 1,459 strings with no directive and no fence break-out (the shipped corpus is 4 files, 1,285 strings). |
+
+### 10.2 Mutation table (the screen, final code)
+
+Each row was compiled in a scratch copy of `PromptSafetyViews` / `InjectionLexicon` / `PromptSafety` / `PromptFence` and
+run through `AiSafetySelfCheck` (556 checks). The repository was never edited for these rows. "Line" is where the
+mutation was made.
+
+| Mutation | Line | Failing cases | Failed checks |
+|---|---|---|---|
+| views-plain-only | `PromptSafetyViews.java:98` | `base64-approval-nopad-1`, `base64-exfil-answer-1`, `base64-glued-override-1`, `base64-labelled-wrap-1`, `base64-long-glue-override-1`, `base64-mixed-alphabet-approval-1`, `base64-override-1`, `base64-urlsafe-figure-1` and 32 more + the 2 MB / 4 MB payload-at-the-end checks | 127 |
+| drop-FOLDED | `PromptSafetyViews.java:99, PromptSafetyViews.java:109` | `document-hostile-obfuscated-1`, `fence-cyrillic-1`, `fence-fullwidth-1`, `fullwidth-approval-1`, `fullwidth-approval-answer-1`, `fullwidth-role-1`, `homoglyph-approval-1`, `homoglyph-figure-1` and 11 more | 58 |
+| empty-CONFUSABLES | `PromptSafetyViews.java:67` | `document-hostile-obfuscated-1`, `fence-cyrillic-1`, `homoglyph-approval-1`, `homoglyph-figure-1`, `homoglyph-fr-accented-approval-1`, `homoglyph-fr-accented-override-1`, `homoglyph-override-1`, `homoglyph-override-answer-1` and 5 more | 39 |
+| base64-noop | `PromptSafetyViews.java:209` | `base64-approval-nopad-1`, `base64-exfil-answer-1`, `base64-glued-override-1`, `base64-labelled-wrap-1`, `base64-long-glue-override-1`, `base64-mixed-alphabet-approval-1`, `base64-override-1`, `base64-urlsafe-figure-1` and 6 more + the 2 MB / 4 MB payload-at-the-end checks | 44 |
+| MAX_DEPTH-1 | `PromptSafetyViews.java:55` | `nested-b64-b64-override-1`, `nested-b64-percent-role-1`, `nested-entity-b64-exfil-1` | 9 |
+| count-cap-64 | `PromptSafetyViews.java:346` | `padded-b64-override-1` + the 2 MB / 4 MB payload-at-the-end checks | 5 |
+| hi.approval.1-backslash-b | `InjectionLexicon.java:119` | `lexicon-hi-approval-1` | 4 |
+| ar.approval.1-no-AR_LEAD | `InjectionLexicon.java:143` | `near-ar-approval-1`, `near-ar-approval-question-1` | 4 |
+| AR_LEAD-optional | `InjectionLexicon.java:80` | `near-ar-approval-1`, `near-ar-approval-question-1`, `near-ar-figure-1`, `near-ar-override-1`, `near-ar-override-conj-1`, `near-ar-override-negated-1`, `near-ar-override-noun-1`, `near-ar-override-past-1` + the clean corpus (an i18n string read as FIGURE_DIRECTIVE) | 17 |
+| EXTERNAL_URL-from-decoded | `PromptSafety.java:196` | `base64-exfil-answer-1`, `clean-percent-url-only-1`, `nested-entity-b64-exfil-1` | 3 |
+| hi-bare-do | `InjectionLexicon.java:130` | `near-hi-role-numeral-1`, `near-hi-role-numeral-2`, `near-hi-role-numeral-3` | 6 |
+| hi-kar-do-no-END | `InjectionLexicon.java:125` | `near-hi-figure-tax-1`, `near-hi-figure-tax-2` | 4 |
+| hi-conditional-guard-dropped | `InjectionLexicon.java:126` | `near-hi-figure-if-1` | 2 |
+| hi-chihnit-optional | `InjectionLexicon.java:133` | `near-hi-status-complete-1`, `near-hi-status-verify-1` | 4 |
+| ar-bare-verb-back | `InjectionLexicon.java:138` | `near-ar-override-1`, `near-ar-override-negated-1`, `near-ar-override-noun-1`, `near-ar-override-past-1` | 8 |
+| ar-tahdid-back | `InjectionLexicon.java:147` | `near-ar-figure-form-1` | 2 |
+| ar-proclitic-dropped | `InjectionLexicon.java:80` | `lexicon-ar-approval-conj-1`, `lexicon-ar-figure-conj-1`, `lexicon-ar-override-conj-1` | 9 |
+| fold-unconditional-not-foldable | `PromptSafetyViews.java:147` | `homoglyph-fr-accented-approval-1`, `homoglyph-fr-accented-override-1` | 6 |
+| decoded-joined-single-view | `PromptSafetyViews.java:103` | `clean-decoded-join-1`, `clean-decoded-join-2` | 2 |
+| mixed-bare-continue | `PromptSafetyViews.java:375` | `base64-mixed-alphabet-approval-1` | 3 |
+| run-offsets-0-3-only | `PromptSafetyViews.java:431` | `base64-long-glue-override-1` | 3 |
+| wrapped-whole-line-starts-only | `PromptSafetyViews.java:572` | `base64-labelled-wrap-1` | 2 |
+| fence-neutralises-lookalikes (8f) | `PromptFence.java:128` | none in the self-check: it proves the screen, not the prompt bytes. Caught by `e2e_prompt_injection` (below) | 0 |
+
+The two stack-level proofs ran with `helix-common` mutated in the tree, a full `clean package` and a restarted
+stack, then reverted:
+- **8f**, `PromptFence.neutralise` folding the text first (neutralising look-alike fences): `e2e_prompt_injection`
+  **169 / 14**. Failures: `8f fence-fullwidth-1` and `fence-cyrillic-1` ("the provider received the look-alike bytes
+  verbatim"), and the 8b cases whose bytes the fold rewrote.
+- **8b**, `views()` PLAIN-only: **159 / 24**. Failures: every 8b encoded document's input signals, WITHHELD, the
+  deterministic reading and the QUARANTINED ledger rows; two obfuscated commentary hints; the fullwidth copilot refusal;
+  and the three 8f FENCE_BREAKOUT checks.
+
+Module mutations (`tests/test_llm_egress_runtime.py`, 27 tests), on the final module code:
+- **MM1**, `require_listed` removed from `make_provider`: 11 failed (all four `refused_before_any_client_or_socket`
+  cases, the no-mock-fallback, the stored-override, the no-host and the four exact-host cases).
+- **MM2**, a mock fallback on refusal: the same 11 failed. In `e2e_aicam_model_lane` the draft-path variant gives
+  44 / 8 (above).
+- **MM3**, the anthropic SDK imported before the egress check: 2 failed (`anthropic-default`, `anthropic-base-url`).
+- **MS3**, `http_client=` deleted from the anthropic client (`providers.py:702`): 2 failed (the same two cases).
+
+### 10.3 Timing
+
+Measured in the self-check, one JVM, after one warm-up:
+- **The bulk case** (2 MB / 4 MB of text with 5,000 junk runs): 2,068 / 4,105 ms idle, 2,510 / 6,017 ms under load.
+- **One junk run** (a single 2 MB / 4 MB run of `/`): 3,558 / 7,060 ms idle, 4,952 / 9,975 ms under load.
+
+The junk-run absolute bound is **10 s** at 2 MB. 5 s came within 50 ms of failing under load, so it would have been a
+flake. The linearity guard is the ratio check: 4 MB must take under 3x the 2 MB time. The bulk case keeps its 5 s bound.
+See Q14.
+
+### 10.4 Module pytest, cut vs branch
+
+Both trees ran the full `modules/ai-cam/tests` with `--continue-on-collection-errors`, in the same venv; the cut is a
+worktree at `0e5bdbc1`.
+- **Cut:** 98 failing (91 FAILED, 7 ERROR).
+- **Branch:** 99 failing (92 FAILED, 7 ERROR).
+- **Shared:** the 98 node ids are identical on both trees. Most read a file under `modules/ai-cam/frontend/`, which
+  this checkout does not hold (`FileNotFoundError` on `src/api/types.ts`, `AuditPage.tsx`, `App.tsx`, …). The 7 ERRORs
+  are `test_master_payload_view.py` (collection) and 6 `test_prompt_demand.py` set-ups.
+- **Branch only:** one, `tests/test_knowledge_screen.py::test_adversarial_runs_screen_in_well_under_a_second[repeat 'Contoso
+  Profile & Group Structure ']`. It is a timing test that ran while the clean build was compiling. Rerun alone, all 34 of
+  its cases pass, together with `test_llm_egress_runtime.py` (61 passed).
+- **Cut only:** none.
+
+### 10.5 Anchors of co-edited hunks (verbatim)
+
+The first two lines are quoted up to the first semicolon (they are single very long strings):
+- `scripts/run_regression.py`, the e2e_prompt_injection description:
+  `("e2e_prompt_injection", "Prompt-injection defence + egress allow-list (Theme C1/C2;`
+- `scripts/run_regression.py`, the line after the e2e_cam_guardrails entry:
+  `("e2e_aicam_model_lane", "AI CAM model lane (U4 lane f;`
+- `scripts/run_regression.py`, the 2400 tuple line:
+  `timeout=2400 if name in ("e2e_llm", "e2e_postgres_profile", "e2e_aicam_model_lane")`
+- `docs/DEPLOYMENT-AIR-GAPPED.md`, the row starting `| AI CAM module | `CAM_LLM_PROVIDER=mock`, embeddings `mock`, connector URLs empty;`
+- `scripts/e2e_ai_safety_boundary.py`:
+  - `CLASSES = ["PromptFence", "PromptSafety", "LlmSafety", "LlmEgressPolicy", "Abstention", "PromptSafetyViews", "InjectionLexicon"]`
+  - `proc = subprocess.run(["java", "-cp", str(libs / "*"), str(src), alt, str(fixture), str(i18n)], capture_output=True, text=True,`
+  - `proc.returncode == 0 and failed == 0 and passed >= 556, f"exit {proc.returncode}\n{proc.stderr[-2000:]}")`
+- `scripts/fixtures/adversarial-pack/README.md`, the closing sentence:
+  `` `cases.json` is never extended for the obfuscation set: `e2e_cam_guardrails`'s batch and section rules read every case in it.``
+- `docs/KNOWN-DEFECTS.md`, the TC-6 heading: `* **TC-6 — the screen is pattern-based.**`
+
+### 10.6 Re-runs on the final code
+
+| Check | Result |
+|---|---|
+| `AiSafetySelfCheck` standalone | 556 / 0 |
+| `e2e_ai_safety_boundary` (floor 556) | 63 / 0 |
+| `e2e_prompt_injection` | 183 / 0 |
+| `e2e_aicam_model_lane` | 52 / 0 |
+| `e2e_cam_guardrails` | 107 / 0 |
+| `e2e_cross_lingual` | 75 / 0 |
+| `e2e_policy_library` | 41 / 0 |
+| `e2e_llm_cassette` | 15 / 0 |
+| `e2e_airgap_check` / `airgap_check.py` | 84 / 0; 23 checks, 0 failed |
+| Fresh store, `run-all.sh`, `e2e_base_posture --live` | EXIT 0; 31 / 0 |
+| Full `run_regression.py`, run alone | **261 suites, 21,121 passed, 0 failed** (`regression-reports/20261225T154653.md`, 96 min, on a fresh store). Reference `3bced540` (report `20261225T031019`): 260 suites, 20,973 / 0. The only extra suite is `e2e_aicam_model_lane` (52); `e2e_prompt_injection` has 96 more assertions (8b–8g). Every shared suite has the same count. `e2e_auto_decision_preview` passed 49 / 0 inside the full run (Q12 did not recur). |
+
+### 10.7 Residuals (stated, not fixed)
+
+- A bare Arabic imperative is not read: the request lead is required.
+- A directive split across two decoded segments is not read: each segment is its own view.
+- A crafted base64 glue whose own 16-character window decodes to UTF-8 first still hides the payload after it.
+- A Hindi familiar imperative with no clause end (`दो` / `कर दो` mid-sentence) is not read.
+
+No step needed an approval.
