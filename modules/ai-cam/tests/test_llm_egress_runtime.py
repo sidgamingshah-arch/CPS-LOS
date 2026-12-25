@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import socket
 import sys
+import types
 
 import httpx
 import pytest
@@ -109,8 +110,14 @@ def test_listed_host_builds_and_follows_no_redirect(monkeypatch, cid, kind, over
         monkeypatch.setenv(k, v)
     monkeypatch.setenv(llm_egress.HOSTS_ENV, LOOPBACK + "," + host)
     if cid.startswith("anthropic"):
-        pytest.importorskip("anthropic")
-        monkeypatch.setenv("ANTHROPIC_API_KEY", "placeholder-not-a-key")
+        # The optional SDK is stood in for (it is in the "anthropic" / "dev" extras only, so importorskip would
+        # skip): the stand-in keeps the http_client it is given, so the redirect pin is asserted on every install.
+        class FakeAnthropic:
+            def __init__(self, **kw):
+                self._client = kw.get("http_client")
+
+        monkeypatch.setitem(sys.modules, "anthropic",
+                            types.SimpleNamespace(Anthropic=FakeAnthropic, Timeout=lambda **kw: kw))
     built = _build(kind, _settings(monkeypatch, **over))
     assert not getattr(built, "offline", False), "a listed host builds the real client, never the mock"
     client = built.client
@@ -186,3 +193,23 @@ def test_master_config_keeps_its_names_over_the_one_rule(monkeypatch):
     assert mc.llm_egress_allowed_hosts() == llm_egress.allowed_hosts() == {"a.example", "::1"}
     assert mc.LLM_EGRESS_HOSTS_ENV == llm_egress.HOSTS_ENV
     assert mc.anthropic_base_url() == llm_egress.ANTHROPIC_DEFAULT_BASE_URL
+
+
+EXACT_ALLOWED = "localhost,llm.example"
+
+
+@pytest.mark.parametrize("url", ["http://localhost.evil.example/v1", "http://evil-llm.example/v1",
+                                 "http://llm.example.evil.test/v1", "http://xllm.example/v1"])
+def test_runtime_check_is_exact_host(monkeypatch, no_network, url):
+    # the runtime rule is exact set membership: a suffix, prefix or substring of a listed host is not listed
+    monkeypatch.setenv(llm_egress.HOSTS_ENV, EXACT_ALLOWED)
+    with pytest.raises(ApiError) as ei:
+        providers.make_provider(_settings(monkeypatch, llm_provider="openai", genai_base_url=url))
+    assert ei.value.code == "model_egress_refused"
+
+
+def test_runtime_check_builds_the_exact_listed_host(monkeypatch):
+    # (no no_network here: that fixture refuses to build any httpx client)
+    monkeypatch.setenv(llm_egress.HOSTS_ENV, EXACT_ALLOWED)
+    built = providers.make_provider(_settings(monkeypatch, llm_provider="openai", genai_base_url="http://llm.example/v1"))
+    assert not getattr(built, "offline", False)
