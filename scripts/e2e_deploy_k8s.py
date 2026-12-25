@@ -100,7 +100,25 @@ def main():
     check(len(java) == 9 and all(v["environment"].get("HELIX_DMS_S3_CREDENTIALS") == "static"
                                  and {"HELIX_DMS_S3_ACCESS_KEY", "HELIX_DMS_S3_SECRET_KEY"} <= set(v["secrets"])
                                  for v in java), "nine JAVA entries, S3 static with both key secrets")
-    diff = set(k8s.DIFF_TABLE)
+    # the brief's closed table of platform differences, pinned here (not read from the lint)
+    pinned = {"HELIX_DMS_S3_CREDENTIALS": "static", "HELIX_DMS_S3_ENDPOINT": "{object_store_endpoint}",
+              "HELIX_DMS_S3_BUCKET": "{object_store_bucket}", "HELIX_DMS_S3_REGION": "{object_store_region}",
+              "HELIX_DMS_S3_PATH_STYLE": "{object_store_path_style}",
+              "HELIX_DB_URL": "jdbc:postgresql://{db_host}:5432/helix?sslmode=require",
+              "HELIX_GATEWAY_TRUSTED_PROXIES": "{ingress_proxy_cidrs}",
+              "HELIX_ALLOWED_ORIGINS": "https://{ui_hostname}",
+              "CAM_CPS_TRUSTED_CLIENTS": "127.0.0.1/32,::1/128,{pod_cidrs}"}
+    check(set(k8s.DIFF_TABLE) == set(pinned), f"the lint's difference table is exactly the brief's nine names "
+                                              f"({sorted(set(k8s.DIFF_TABLE) ^ set(pinned))})")
+    bad = sorted(f"{k}.{n}" for k, v in svcs.items() for n, x in (v.get("environment") or {}).items()
+                 if n in pinned and x != pinned[n])
+    check(not bad, f"every entry carrying a difference-table name has the pinned Kubernetes value ({bad})")
+    s3 = {"HELIX_DMS_S3_ACCESS_KEY", "HELIX_DMS_S3_SECRET_KEY"}
+    bad = sorted(k for k in svcs if k in asv and (
+        sorted(svcs[k].get("secrets") or []) != sorted((asv[k].get("secrets") or [])
+                                                       + (sorted(s3) if svcs[k]["kind"] == "JAVA" else []))))
+    check(not bad, f"each entry's secrets are the AWS entry's, plus the two S3 keys on JAVA ({bad})")
+    diff = set(pinned)
     same = all(set(svcs[k]["environment"]) == set(asv[k]["environment"])
                and all(svcs[k]["environment"][n] == asv[k]["environment"][n]
                        for n in svcs[k]["environment"] if n not in diff)
@@ -124,8 +142,14 @@ def main():
     allowed = svcs["autoscoring"]["environment"]["CPS_AUTOSCORING_ALLOWED_HOSTS"].split(",")
     check("localhost" in allowed, "localhost is in the catalogue's CPS_AUTOSCORING_ALLOWED_HOSTS")
     every = "".join(text(tdir, f) for f in sorted(os.listdir(tdir)))
+    whole = "".join(text(d, f) for d, _, fs in sorted(os.walk(CHART)) for f in sorted(fs))
     for bad in ("kind: Secret", "hostNetwork", "NodePort", "LoadBalancer", "0.0.0.0/0", "::/0"):
-        check(bad not in every, f"no {bad!r} in any template")
+        check(bad not in whole, f"no {bad!r} anywhere in the chart (templates, values, schema, catalogue, Chart.yaml)")
+    schema = json.loads(text(CHART, "values.schema.json"))
+    ann = schema["properties"]["ingress"]["properties"]["annotations"]
+    check(ann.get("propertyNames") == {"not": {"pattern": "[Ss][Nn][Ii][Pp][Pp][Ee][Tt]"}},
+          "the schema refuses every annotation key containing 'snippet' (any case)")
+    check(schema["definitions"]["labelMap"].get("minProperties") == 1, "the schema refuses an empty selector")
     images = re.findall(r"^\s*image:\s*(.*)$", every, re.M)
     check(len(images) == 2 and all(i == '{{ include "helix.image" (dict "name" $name "Values" $.Values) | quote }}'
                                    for i in images), f"every image: is the helix.image include ({len(images)})")
