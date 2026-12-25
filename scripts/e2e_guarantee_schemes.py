@@ -15,13 +15,17 @@ counts every `/guarantee-covers` request and, on a switch, answers 503 for that 
   8. byte-identity under the shipped pack: a covered deal rates like an uncovered one, no key, ZERO cover reads;
   9. activation: the existing rating and price unmoved, an override keeps its lgd, a fresh rating blends
      (0.45 base, a 60% share at 0.10 = 0.24), pinned; the re-price moves, capital does not;
- 10. not counted: another currency, a scheme not in the block, covers above EAD, a covered LGD above the base;
+ 10. not counted: a cover on a facility outside EAD (only the primary is inside it), a scheme not in the block, a
+     cover above EAD, a covered LGD above the base;
  11. strictness: the covers read failing makes `POST /rate` 502 and adds no rating row;
  12. figures of record across every cover act (rating rows, capital, pricing, collaterals, facilities, spread, locks,
      exposure norms, status) byte-identical;
  13. the fee through the charges schedule (PERCENT_OF_COVER): the validator, a line = rate x cover amount only for a
-     facility covered under the schedule's scheme, a waiver STALE once the cover is superseded, and no cover read by
-     decision-service while no such schedule is in force;
+     facility covered under the schedule's scheme, a waiver STALE once the cover is superseded, no cover read by
+     decision-service while only an ordinary schedule is in force, and a 502 while a cover schedule is and the read
+     fails;
+ 14. (run first, before setup) the base posture: `e2e_base_posture --live` passes on the untouched private store and
+     a copy without u4-c.json fails naming this lane's three ACTION_ROLE keys;
  and last, with config-service stopped, a proposal is 502 and writes nothing.
 
 Run:  python3 scripts/e2e_guarantee_schemes.py        (needs the jars: mvn -DskipTests clean package)
@@ -249,7 +253,66 @@ def record_of(ref):
         out[k] = [st, b]
     st, app = g("GET", f"/origination/api/applications/{ref}")
     out["status"] = (app or {}).get("status") if st == 200 else st
+    # u4c-suites-docs-8: the CAD checklist a case opened now would carry (key, item descriptions, basis). Opening a
+    # case needs no decision and touches no origination lock; the basis is on its CAD_INITIATED audit event.
+    st, cad = g("POST", "/decision/api/cad/cases", {"applicationRef": ref, "counterpartyName": ref, "cpType": "NEW"},
+                actor="cad.officer")
+    case = (cad or {}).get("cadCase") or {}
+    st_a, evs = g("GET", f"/decision/api/audit/subject?type=Application&id={ref}")
+    ev = next((e for e in reversed(evs or []) if e.get("eventType") == "CAD_INITIATED"
+               and (e.get("detail") or {}).get("caseId") == case.get("id")), {}) if st_a == 200 else {}
+    det = ev.get("detail") or {}
+    out["cad"] = [st, case.get("checklistKey"), sorted(i.get("description") for i in (cad or {}).get("items") or []),
+                  det.get("basis"), det.get("baseKey"), det.get("facilities"), det.get("collaterals"),
+                  bool(case.get("id")) and bool(ev)]
     return H.canon(out)
+
+
+# ------------------------------------------------------------------ §14 the base posture, clean and removed
+
+BASE_POSTURE_FILES = ("scripts/e2e_base_posture.py", "scripts/_knowledge_harness.py",
+                      "scripts/client_content_policy.json", "config/base-posture/README.md")
+LANE_KEYS = ("guarantee-cover-propose", "guarantee-cover-confirm", "report-request-assign")
+
+
+def base_posture_pair(stack):
+    """u4c-suites-docs-1: `e2e_base_posture --live` over this private stack's untouched store passes with the shipped
+    declarations, and a copy of the audit whose in-force.d lacks u4-c.json FAILS naming this lane's three ACTION_ROLE
+    keys. The audit finds its declarations from its own location, the store from HELIX_DATA_DIR and the gateway from
+    HELIX_GATEWAY, so the copy needs no edit of the script."""
+    import shutil
+    import subprocess
+    import tempfile
+    print("\n-- §14 the base posture: the shipped declarations pass, u4-c.json removed fails --")
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    env = dict(os.environ, HELIX_DATA_DIR=stack.data_dir, HELIX_GATEWAY=stack.url("gateway"))
+
+    def audit(tree):
+        r = subprocess.run([sys.executable, os.path.join(tree, "scripts", "e2e_base_posture.py"), "--live"], env=env,
+                           capture_output=True, text=True, timeout=600)
+        return r.returncode, r.stdout + r.stderr
+
+    code, out = audit(root)
+    tail = out.strip().splitlines()[-1:] or [""]
+    check("§14 e2e_base_posture --live on the untouched private store, with the shipped declarations: exit 0, "
+          "0 failed", code == 0 and " 0 failed" in tail[0], f"exit {code}: {tail[0][:200]}")
+    tmp = tempfile.mkdtemp(prefix="helix-base-posture-copy-")
+    try:
+        for rel in BASE_POSTURE_FILES:
+            os.makedirs(os.path.dirname(os.path.join(tmp, rel)), exist_ok=True)
+            shutil.copy(os.path.join(root, rel), os.path.join(tmp, rel))
+        decl = os.path.join(root, "config", "base-posture", "in-force.d")
+        os.makedirs(os.path.join(tmp, "config", "base-posture", "in-force.d"))
+        for f in sorted(os.listdir(decl)):
+            if f.endswith(".json") and f != "u4-c.json":
+                shutil.copy(os.path.join(decl, f), os.path.join(tmp, "config", "base-posture", "in-force.d", f))
+        code2, out2 = audit(tmp)
+        missing = [k for k in LANE_KEYS if k not in out2]
+        check("§14 the same audit with u4-c.json removed fails (non-zero exit) naming guarantee-cover-propose, "
+              "guarantee-cover-confirm and report-request-assign", code2 != 0 and not missing,
+              f"exit {code2}, not named: {missing}; {out2.strip().splitlines()[-1:]}")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 # ------------------------------------------------------------------ the suite
@@ -261,6 +324,7 @@ def run():
     proxy.stack = stack
     F.bind(stack, check)
     try:
+        base_posture_pair(stack)   # §14 runs FIRST: before setup signs anything the live audit would report
         F.setup()
         must(*master_in("ACTOR_ROLE", AI_AGENT, {"displayName": "Guarantee suite AI agent",
                                                  "roles": ["AI_AGENT", "RM"]}), "AI agent principal")
@@ -302,6 +366,19 @@ def run():
         check("§1 the seeded ILLUSTRATIVE_GUARANTEE is global, inactive and illustrative",
               seed.get("payload", {}).get("active") is False and seed.get("payload", {}).get("illustrative") is True
               and not seed.get("jurisdiction"), json.dumps(seed)[:300])
+        # u4c-suites-docs-4: the seeder validates with problems(); the API gate with validate(). The seeded payload
+        # must pass the gate too: re-submit it, reject the re-submission, the ACTIVE seed byte-identical.
+        st, resub = master_in("GUARANTEE_SCHEME", "ILLUSTRATIVE_GUARANTEE", seed.get("payload"), jurisdiction=None,
+                              approve=False)
+        check("§1 the seeded payload re-submitted through the API passes the gate (200)", st == 200,
+              f"{st} {msg(resub)[:300]}")
+        if st == 200:
+            must(*g("POST", f"/config/api/masters/records/{resub['id']}/reject?comment=e2e%20probe",
+                    actor="config.checker"), "reject the re-submission")
+        st, rows2 = g("GET", "/config/api/masters/GUARANTEE_SCHEME", actor=None)
+        seed2 = next((r for r in rows2 or [] if r.get("id") == seed.get("id")), {})
+        check("§1 ...rejected, and the ACTIVE seed record is byte-identical", H.canon(seed2) == H.canon(seed),
+              json.dumps(seed2)[:300])
 
         # the schemes the suite uses
         yesterday = (TODAY - datetime.timedelta(days=1)).isoformat()
@@ -371,6 +448,23 @@ def run():
         check("§2 the deal-of-record read is empty after the refusals",
               deal_covers(main).get("coversOfRecord") == [] and deal_covers(main).get("excluded") == [],
               json.dumps(deal_covers(main))[:200])
+
+        # u4c-suites-docs-9: eligibility is the FACILITY's facts (type, amount, currency), never the application's.
+        # On a facility other than the primary the two differ, so each proposal below passes only on the facility.
+        elig = unsecured_app("GuarEligFacts")
+        esrc = source(elig)
+        band_fac = add_facility(elig, 300_000)
+        rcf_fac = add_facility(elig, 400_000, ftype="REVOLVING_CREDIT")
+        for label, fac, code in (("SBAND (max 500,000 BHD) on a 300,000 BHD facility of a 1,000,000 deal", band_fac,
+                                  "SBAND"),
+                                 ("SRCF (REVOLVING_CREDIT only) on a REVOLVING_CREDIT facility of a TERM_LOAN deal",
+                                  rcf_fac, "SRCF")):
+            st, pb_ = propose(elig, fac, {"schemeCode": code, "sourceDocumentId": esrc})
+            check(f"§2 eligibility reads the facility's own facts: {label} is 200", st == 200, f"{st} {msg(pb_)[:240]}")
+            if st == 200:
+                must(*withdraw(elig, fac, pb_["id"], "e2e: eligibility probe"), f"withdraw the {code} probe")
+            must(*g("DELETE", f"/origination/api/applications/facilities/{fac}", actor="rm.user"),
+                 f"remove the {code} probe facility")
 
         print("\n-- §2 one PROPOSED cover per facility, also in parallel --")
         p1 = must(*propose(main, fid, good), "first proposal")
@@ -705,6 +799,10 @@ def run():
         F.price_accept(fr)
         ffid, fsrc = primary(fr), source(fr)
         snap = record_of(fr)
+        cad0 = json.loads(snap)["cad"]
+        check("§12 the snapshot carries a real CAD checklist (case opened 200, its CAD_INITIATED event read, a key and "
+              "items)", cad0[0] == 200 and cad0[-1] is True and bool(cad0[1]) and bool(cad0[2]) and bool(cad0[3]),
+              json.dumps(cad0)[:300])
         steps = []
         pa = must(*propose(fr, ffid, {"schemeCode": "S50", "sourceDocumentId": fsrc}), "propose")
         steps.append(("propose", record_of(fr)))
@@ -728,10 +826,33 @@ def run():
         uncovered = add_facility(fee_deal, 200_000)
         other_cov = add_facility(fee_deal, 300_000)
         cover_of(fee_deal, other_cov, "S50", fsrc2)
+        # u4c-suites-docs-2: an ordinary schedule IN FORCE (a percent of the limit on TERM_LOAN, BH-CBB) must not make
+        # the charges read depend on origination's covers: zero cover reads with its lines present.
+        limit_fee = {"label": "Limit fee (e2e)", "basis": "PERCENT_OF_LIMIT", "frequency": "ONE_TIME", "rate": 0.0025,
+                     "taxCode": "EXEMPT", "illustrative": True, "active": True,
+                     "when": {"facilityTypes": ["TERM_LOAN"]}}
+        must(*master_in("CHARGE_SCHEDULE", "LIMIT_FEE_E2E", limit_fee, jurisdiction=F.BH), "an in-force limit fee")
         reads = proxy.reads()
         st, ch0 = g("GET", f"/decision/api/charges/{fee_deal}", actor="credit.ops")
-        check("§13 with no PERCENT_OF_COVER schedule in force, the charges read makes ZERO cover reads",
-              st == 200 and proxy.reads() == reads, f"{st} {msg(ch0)[:200]} reads {reads} -> {proxy.reads()}")
+        lim = {l.get("facilityId"): l for l in (ch0 or {}).get("lines") or [] if l.get("chargeCode") == "LIMIT_FEE_E2E"}
+        check("§13 with an ordinary schedule in force and no PERCENT_OF_COVER one, the charges read makes ZERO cover "
+              "reads", st == 200 and proxy.reads() == reads, f"{st} {msg(ch0)[:200]} reads {reads} -> {proxy.reads()}")
+        for fac_id, amt in ((fprim, 1_000_000), (uncovered, 200_000), (other_cov, 300_000)):
+            want_l = (Decimal("0.0025") * Decimal(amt)).quantize(Decimal("0.001"), rounding=ROUND_HALF_UP)
+            ln0 = lim.get(fac_id) or {}
+            check(f"§13 ...its line on facility {fac_id} = 0.0025 x {amt} = {want_l} BHD on FACILITY_DEAL_AMOUNT, "
+                  f"EXEMPT, net = gross (the line e2e_charges_schedule expects for this payload)",
+                  d(ln0.get("gross")) == want_l and d(ln0.get("net")) == want_l and d(ln0.get("total")) == want_l
+                  and ln0.get("amountBasis") == "FACILITY_DEAL_AMOUNT" and ln0.get("taxBasis") == "EXEMPT"
+                  and ln0.get("currency") == "BHD" and ln0.get("status", "STATED") != "NOT_STATED",
+                  json.dumps(ln0)[:400])
+        u2e_note = ("Computed per main-line facility from the governed CHARGE_SCHEDULE and TAX_RATE masters (HALF_UP in "
+                    "the facility's currency). A percent or slab charge is on the facility's current deal amount, not "
+                    "the limit tree. Charges are not part of the price of record.")
+        check("§13 ...and its note is the U2e text verbatim (no cover sentence on a deal with no cover line)",
+              (ch0 or {}).get("note") == u2e_note, str((ch0 or {}).get("note")))
+        must(*master_in("CHARGE_SCHEDULE", "LIMIT_FEE_E2E", dict(limit_fee, active=False), jurisdiction=F.BH),
+             "retire the limit fee")
 
         def fee(**over):
             p = {"label": "Guarantee fee (e2e)", "basis": "PERCENT_OF_COVER", "frequency": "ONE_TIME", "rate": 0.01,
@@ -773,6 +894,18 @@ def run():
               and ln.get("currency") == "BHD", json.dumps(lines)[:500])
         check("§13 an uncovered facility, and a facility covered under another scheme, give no guarantee-fee line",
               not any(l.get("facilityId") in (uncovered, other_cov) for l in lines), json.dumps(lines)[:300])
+        check("§13 with a guarantee-fee line present, the note says a PERCENT_OF_COVER charge is on the guarantee cover "
+              "amount", "guarantee cover" in str((ch or {}).get("note"))
+              and str((ch or {}).get("note")).startswith(u2e_note), str((ch or {}).get("note")))
+        # u4c-suites-docs-2: with that schedule in force, the covers read is strict: an outage is 502, never a 200
+        # without the fee line
+        proxy.failing = True
+        try:
+            st, chx = g("GET", f"/decision/api/charges/{fee_deal}", actor="credit.ops")
+        finally:
+            proxy.failing = False
+        check("§13 with a PERCENT_OF_COVER schedule in force and the covers read failing, the charges read is 502 "
+              "naming origination", st == 502 and "origination" in msg(chx), f"{st} {msg(chx)[:300]}")
         st, w = g("POST", f"/decision/api/charges/{fee_deal}/waivers",
                   {"facilityRef": ln.get("facilityRef"), "chargeCode": "GUARANTEE_FEE", "amount": 1000,
                    "reason": "Concession on the guarantee fee"}, actor="rm.user")
