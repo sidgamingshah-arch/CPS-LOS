@@ -69,7 +69,7 @@ const shot = async (page, name, sel) => {
   try { const el = sel ? page.locator(sel).first() : page; await el.screenshot({ path: `${OUT}/${name}.png`, timeout: 10000 }); }
   catch (e) { console.log(`  NOTE  screenshot ${name} not taken (${String(e?.message ?? e).split("\n")[0]})`); }
 };
-const dialog = (page) => page.locator('[role="dialog"]').last();
+const dialog = (page) => page.locator('[role="dialog"]:not(.dp-pop)').last();
 const card = (page) => page.locator("[data-aa-consents]").first();
 const row = (page) => card(page).locator(`tr:has-text("${fx.ref}")`).first();
 const aaRow = (page) => page.locator('tr:has-text("Account Aggregator bank statement")').first();
@@ -97,7 +97,11 @@ const statusOf = async (page) => row(page).locator("[data-status]").first().getA
 const move = async (page, verb, reason) => {
   await row(page).locator(`button:has-text("${verb}")`).first().click();
   await dialog(page).locator("textarea").first().fill(reason);
+  const answered = page.waitForResponse((r) => r.request().method() === "POST"
+    && r.url().split("?")[0].endsWith(`/${verb.toLowerCase()}`), { timeout: 30000 });
   await dialog(page).locator(`button:has-text("${verb}")`).last().click();
+  const r = await answered;
+  if (r.status() !== 200) console.log(`  NOTE  ${verb} answered ${r.status()}`);
   await dialog(page).waitFor({ state: "hidden", timeout: 20000 }).catch(() => undefined);
 };
 
@@ -116,16 +120,33 @@ try {
     await f("Customer's AA handle").fill(CLEAR);
     await f("Purpose code").fill("AA_CREDIT_APPRAISAL");
     await f("FI types").fill("DEPOSIT");
-    await f("Data from").fill(day(-390));
-    await f("Data to").fill(day(0));
-    await f("Consent valid from").fill(day(0));
-    await f("Consent valid until").fill(day(330));
+    // The dialog's date fields are the app's own calendar (a trigger button and a popup grid, no text input):
+    // open it, walk the roving day from today by weeks then days, and commit with Enter.
+    const pickDate = async (label, offset) => {
+      await dialog(page).locator(`.field:has-text("${label}")`).locator("button.dp-trigger").first().click();
+      const pop = page.locator(".dp-pop").last();
+      await pop.waitFor({ state: "visible", timeout: 10000 });
+      const back = offset < 0, n = Math.abs(offset);
+      for (let i = 0; i < Math.floor(n / 7); i++) await page.keyboard.press(back ? "ArrowUp" : "ArrowDown");
+      for (let i = 0; i < n % 7; i++) await page.keyboard.press(back ? "ArrowLeft" : "ArrowRight");
+      await page.keyboard.press("Enter");
+      await pop.waitFor({ state: "hidden", timeout: 10000 });
+    };
+    await pickDate("Data from", -390);
+    await pickDate("Data to", 0);
+    await pickDate("Consent valid from", 0);
+    await pickDate("Consent valid until", 330);
     await f("Fetch type").selectOption("PERIODIC");
     await f("Frequency unit (periodic)").selectOption("MONTH");
     await f("Requests per unit (periodic)").fill("4");
     await f("CONSENT_RECORD key").fill(fx.recordKey);
     await shot(page, "00-register-dialog", '[role="dialog"]');
+    // The dialog closes on the click; the register POST is still in flight. Wait for its answer.
+    const posted = page.waitForResponse((r) => r.request().method() === "POST"
+      && /\/counterparty\/api\/aa-consents$/.test(r.url().split("?")[0]), { timeout: 30000 });
     await dialog(page).locator('button:has-text("Register")').last().click();
+    const pr = await posted;
+    ok("the register POST is answered 200", pr.status() === 200, `${pr.status()}`);
     await dialog(page).waitFor({ state: "hidden", timeout: 20000 }).catch(() => undefined);
     const listed = await (await fetch(`${GW}/counterparty/api/aa-consents?counterpartyRef=${encodeURIComponent(fx.cpRef)}`,
       { headers: { "X-Actor": "rm.user" } })).json().catch(() => null);

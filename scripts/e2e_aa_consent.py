@@ -385,7 +385,8 @@ def run(stack, stub):
     check("D ...the first refusal recorded the EXPIRED event, SYSTEM, sourced EXPIRY",
           v.get("status") == "EXPIRED" and len(exp) == 1 and exp[0]["actorType"] == "SYSTEM" and exp[0]["source"] == "EXPIRY",
           msg(v.get("events")))
-    hub.ofetch(cp1["reference"], "AA", {"consentRef": c_x["reference"]})
+    s, b = hub.ofetch(cp1["reference"], "AA", {"consentRef": c_x["reference"]})
+    refused("an EXPIRED consent, a second time", s, b, "AA_CONSENT_NOT_LIVE")
     v = call(cp_url, "GET", f"{AC}/{c_x['reference']}", actor=reg)[1]
     check("D ...a second refusal records none", len([e for e in v.get("events") or [] if e.get("toStatus") == "EXPIRED"]) == 1,
           msg(v.get("events")))
