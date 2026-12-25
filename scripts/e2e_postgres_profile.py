@@ -39,8 +39,11 @@ SKIPS the rest with a NOTE (exit 0).
        two approvals, then an approval and a reject, of ONE amendment queued on its facility's commodity-trade key
           held from psql, one per decision instance -> each waits; released, one decision, the other 409 naming it
        U4 lane c across TWO origination instances: 10 parallel guarantee-cover proposals on one facility -> one
-          PROPOSED row, nine 409 GUARANTEE_COVER_PENDING; rounds of two parallel report requests of different kinds
-          for one collateral at maxConsecutive - 1 -> one 200 and one 409 AGENCY_ROTATION_REQUIRED each
+          PROPOSED row, nine 409 GUARANTEE_COVER_PENDING (8 rounds); with the report-request key held from psql,
+          one per instance and each WAITING until released: two requests of different kinds for one collateral at
+          maxConsecutive - 1, and one request on each of two applications of one counterparty rotating per
+          COUNTERPARTY -> one 200 and one 409 AGENCY_ROTATION_REQUIRED; a cancel and an analyse naming one REQUESTED
+          request -> exactly one wins (CANCELLED with no report, or RECEIVED naming it)
   6  the database-level backstop: a duplicate PENDING transfer / a duplicate notification key / a duplicate Sharia
      round / a duplicate one-time commodity step inserted straight into PostgreSQL is refused by the unique indexes
   7  the runtime twin rule: a service booted with a planted one-line-only migration REFUSES to start on the postgres
@@ -959,31 +962,92 @@ try:
                                                          "empanelment": blk})
     check("[U4c] a global agency rotating per COLLATERAL (maxConsecutive 2) is empanelled for the race", st == 200,
           f"{st} {msg(_ag)}")
-    rounds, bad_rounds = 30, []
-    for k in range(rounds):
-        st, col = call(U("origination"), "POST", f"/api/applications/{gref}/collaterals",
-                       {"collateralType": "PROPERTY", "description": f"G1 race plot {k}", "marketValue": 500_000,
-                        "haircut": 0.3, "owner": "Borrower", "location": "Pune", "perfectionStatus": "PERFECTED"},
-                       actor="rm.user")
-        cid = (col or {}).get("id")
-        st1, _ = call(U("origination"), "POST", f"/api/applications/{gref}/report-requests",
+    O_ = U("origination")
+
+    def held_pair(label, keyref, calls):
+        """Hold (report-request, keyref) from psql, start each (base, path, body, actor) at once, check that none has
+        returned after 4 s, release, and return the answers. Deterministic: with the lock removed, they return."""
+        held_ = HeldLock(pg, f"{jhash('report-request')}, {jhash(keyref)}")
+        with cf.ThreadPoolExecutor(max_workers=len(calls)) as ex:
+            futs = [ex.submit(call, b_, "POST", p_, body_, a_, 120) for b_, p_, body_, a_ in calls]
+            time.sleep(4)
+            waited_ = not any(f_.done() for f_ in futs)
+            held_.release()
+            res_ = [f_.result(timeout=120) for f_ in futs]
+        check(f"[U4c] {label}: each one WAITS on the report-request key ({keyref}) held from psql",
+              held_.held and waited_, f"held={held_.held} waited={waited_} "
+                                      f"{[(s_, (msg(b_) or '')[:100]) for s_, b_ in res_]}")
+        return res_
+
+    def new_collateral(ref, label):
+        st_, col_ = call(O_, "POST", f"/api/applications/{ref}/collaterals",
+                         {"collateralType": "PROPERTY", "description": f"G1 race {label}", "marketValue": 500_000,
+                          "haircut": 0.3, "owner": "Borrower", "location": "Pune", "perfectionStatus": "PERFECTED"},
+                         actor="rm.user")
+        return st_, (col_ or {}).get("id")
+
+    def one_ok_one_rotation(rr):
+        return (len([1 for s_, _ in rr if s_ == 200]) == 1
+                and len([1 for s_, b_ in rr if s_ == 409 and "AGENCY_ROTATION_REQUIRED" in (msg(b_) or "")]) == 1)
+
+    _s, gapp = call(O_, "GET", f"/api/applications/{gref}")
+    gcpref = (gapp or {}).get("counterpartyRef")
+    # (u4c-r2-n1) rotation per COLLATERAL: one earlier request at maxConsecutive 2, then two requests of DIFFERENT kinds
+    # queued on the counterparty's key, one per instance. Two rounds; each is deterministic on its own.
+    for k in range(2):
+        st, cid = new_collateral(gref, f"plot {k}")
+        st1, _ = call(O_, "POST", f"/api/applications/{gref}/report-requests",
                       {"reportKind": "VALUATION", "agencyKey": "G1_ROTATING", "collateralId": cid}, actor="credit.ops")
-        barrier = threading.Barrier(2)
+        rr = held_pair(f"round {k + 1}: two requests of DIFFERENT kinds for one collateral, one per instance",
+                       gcpref, [(O_ if i == 0 else OB, f"/api/applications/{gref}/report-requests",
+                                 {"reportKind": ("STOCK_AUDIT", "INSPECTION")[i], "agencyKey": "G1_ROTATING",
+                                  "collateralId": cid}, ("credit.ops", "cad.maker")[i]) for i in range(2)])
+        check(f"[U4c] round {k + 1}: released, exactly ONE 200 and one 409 AGENCY_ROTATION_REQUIRED (one earlier "
+              "request, maxConsecutive 2, rotating per COLLATERAL)", st == 200 and st1 == 200
+              and one_ok_one_rotation(rr), str([(s_, (msg(b_) or "")[:100]) for s_, b_ in rr]))
 
-        def req(i, cid=cid, barrier=barrier):
-            barrier.wait()
-            return call(OB if i else U("origination"), "POST", f"/api/applications/{gref}/report-requests",
-                        {"reportKind": ("STOCK_AUDIT", "INSPECTION")[i], "agencyKey": "G1_ROTATING",
-                         "collateralId": cid}, actor=("credit.ops", "cad.maker")[i], timeout=200)
+    # (B15) rotation per COUNTERPARTY across TWO applications of one counterparty: the lock must be the counterparty's,
+    # not the application's, or the two requests never meet.
+    st, _agc = master("VALUATION_AGENCY", "G1_ROT_CP", {"name": "G1 Counterparty Rotating Valuers", "empanelled": True,
+                                                        "empanelment": {"from": "2020-01-01",
+                                                                        "reportKinds": ["VALUATION", "STOCK_AUDIT"],
+                                                                        "rotation": {"subject": "COUNTERPARTY",
+                                                                                     "maxConsecutive": 2}}})
+    gref2 = H.make_deal(stack, gcp["legalName"], "G1 cover race (second deal)", 5_000_000, cp=gcp, rated=False)
+    st1, _ = call(O_, "POST", f"/api/applications/{gref}/report-requests",
+                  {"reportKind": "VALUATION", "agencyKey": "G1_ROT_CP"}, actor="credit.ops")
+    rr = held_pair("(B15) one request per APPLICATION of one counterparty, one per instance", gcpref,
+                   [(O_, f"/api/applications/{gref}/report-requests", {"reportKind": "STOCK_AUDIT",
+                                                                       "agencyKey": "G1_ROT_CP"}, "credit.ops"),
+                    (OB, f"/api/applications/{gref2}/report-requests", {"reportKind": "VALUATION",
+                                                                        "agencyKey": "G1_ROT_CP"}, "cad.maker")])
+    check("[U4c] (B15) released, exactly ONE 200 and one 409 AGENCY_ROTATION_REQUIRED across the two applications "
+          "(one earlier request, maxConsecutive 2, rotating per COUNTERPARTY)",
+          st == 200 and st1 == 200 and one_ok_one_rotation(rr),
+          f"{st} {st1} {[(s_, (msg(b_) or '')[:100]) for s_, b_ in rr]}")
 
-        rr = parallel(2, req)
-        oks_ = [1 for s_, _ in rr if s_ == 200]
-        rot = [1 for s_, b_ in rr if s_ == 409 and "AGENCY_ROTATION_REQUIRED" in (msg(b_) or "")]
-        if not (st == 200 and st1 == 200 and len(oks_) == 1 and len(rot) == 1):
-            bad_rounds.append((k, st, st1, [(s_, (msg(b_) or "")[:80]) for s_, b_ in rr]))
-    check(f"[U4c] {rounds} rounds of two parallel requests of DIFFERENT kinds for one collateral (one earlier request, "
-          "maxConsecutive 2), split across two instances: each round exactly ONE 200 and one 409 "
-          "AGENCY_ROTATION_REQUIRED", not bad_rounds, str(bad_rounds[:3]))
+    # (B19) the analyse link: a cancel and an analyse naming ONE REQUESTED request, queued on its key, one per instance
+    st, bcid = new_collateral(gref, "analyse link")
+    st1, brq = call(O_, "POST", f"/api/applications/{gref}/report-requests",
+                    {"reportKind": "VALUATION", "agencyKey": "G1_ROTATING", "collateralId": bcid}, actor="credit.ops")
+    brid = (brq or {}).get("id")
+    _s, bdoc = H.upload(O_, gref, "g1_race_valuation.txt",
+                        b"VALUATION REPORT\nName of the valuer: G1 Rotating Valuers\nDate of valuation: 15-10-2026\n"
+                        b"Fair market value: INR 450000\nRealisable value: INR 400000\n", declared="OTHER", actor="rm.user")
+    rr = held_pair("(B19) a cancel and an analyse naming one REQUESTED request, one per instance", gcpref,
+                   [(O_, f"/api/report-requests/{brid}/cancel", {"reason": "G1 race: cancel against analyse"},
+                     "credit.ops"),
+                    (OB, f"/api/applications/{gref}/third-party-reports",
+                     {"documentId": (bdoc or {}).get("id"), "collateralId": bcid, "requestId": brid}, "credit.ops")])
+    _s, bnow = call(O_, "GET", f"/api/report-requests/{brid}", actor="credit.ops")
+    linked = pg.rows(f"select id from origination.third_party_reports where request_id = {brid or 0}")
+    cancel_won = rr[0][0] == 200 and rr[1][0] == 409 and (bnow or {}).get("status") == "CANCELLED" \
+        and (bnow or {}).get("reportId") is None and not linked
+    analyse_won = rr[1][0] == 200 and rr[0][0] == 409 and (bnow or {}).get("status") == "RECEIVED" \
+        and (bnow or {}).get("reportId") == (rr[1][1] or {}).get("id") and len(linked) == 1
+    check("[U4c] (B19) released, exactly ONE succeeds: the request ends CANCELLED with no report linked, or RECEIVED "
+          "naming the report", st == 200 and st1 == 200 and (cancel_won or analyse_won),
+          f"{[(s_, (msg(b_) or '')[:100]) for s_, b_ in rr]} {json.dumps(bnow)[:200]} linked={linked}")
 
     # ================================================================= 6. database backstop
     section("6. the database-level backstop: the G1 unique indexes refuse a duplicate written past the service")
