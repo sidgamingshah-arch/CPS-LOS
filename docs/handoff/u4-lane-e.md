@@ -170,6 +170,10 @@ Decisions 1–16 of the brief stand as written. In addition (each the conservati
     check, would date a report as of a call that did not produce it (Q11).
 28. **A failed trail write on a NOT_PERFORMED refusal** is logged (WARN) and the refusal still answers; the refusal is
     never turned into a 500 because its own audit failed.
+29. **A sanctions hit's matched-field list (`f[]`) is optional** (round 3, recorded from u4e-backend-1).
+    `SyntheticScreeningWire` reads `f` as optional: an absent list lands as an empty `fields` list. Each code the list
+    states is still checked against its table. The list is not a closed-table code, so U3e's rule that every
+    closed-table code is required does not reach it.
 
 Changed outputs that are not byte-identical: the U3e reference-provider list grows by five records (§1 of
 `e2e_india_adapters_1` relaxed accordingly); `/domains` lists one more domain; `INDIVIDUAL_IDENTITY_POLICY` gains an
@@ -191,14 +195,11 @@ optional key (absent as shipped, so the shipped record is byte-identical); the G
   the round-1 test-honesty review listed is now a case: `person_sanctions_v1`, eicar, notfound, consent latest-wins
   across keys, `NO_CHECK_FOR_ID_TYPE`, `ANONYMISED`, a `providerCode` on the request, and the exact erasure verdicts.
   The suite's probe master records (actors, providers) are left on its private stack, which it deletes.
-- **Hub follow-ups (not this lane, u4e-backend-4).** Two hub-level copies of provider text remain:
-  - `external_data_calls.message` keeps the provider's own text for every domain. The `reject_echo` call row holds
-    the echoed PAN, and it is the one stated exception in the suite's whole-store PAN scan (§22).
-  - The hub's 5xx `EXTERNAL_DATA_PROVIDER_UNAVAILABLE` audit summary carries the provider's text
-    (`ExternalDataHub.java:1036-1045`).
-
-  A follow-up should keep only the hub's outcome code there, as the person door now does, or mask a declared
-  identifier's value before storing either.
+- **Hub provider text: fixed in round 3** (the u4e-backend-4 follow-up). `ExternalDataHub.reasonOf` now masks every
+  subject value of four or more characters the provider's text echoes, case-insensitively and before the 300-character
+  cut. The diagnosis itself is kept: the 4xx call row and NOT_STATED reason, and the 5xx call row and
+  `EXTERNAL_DATA_PROVIDER_UNAVAILABLE` summary, still carry it. The masking applies to every domain and to the AA path,
+  which posts through the same `callReserved`. The suite's whole-store PAN scan (§22) now has no exception (§11).
 - **Seeder types written** (`IndiaAdaptersSeeder`): `EXTERNAL_DATA_DOMAIN` (1), `EXTERNAL_DATA_PROVIDER` (6),
   `EXTERNAL_DATA_ROUTING` (1). No new master type.
 
@@ -322,8 +323,8 @@ private stack, the line restored and rebuilt. `git status` was clean after the l
 | 4 | sentiment rescaled | R12 | 314/3 | NEWS bad_scale: INVALID_RESPONSE, metered |
 | 5 | H1's Spec check dropped | not run as one change; each arm of `problem(code, Spec)` removed separately: S8, S9, S10 | caught | the arms' cases (§20, the required-fact drift (a)–(c), §7b); the hub's own call of the check is expected to fail §7's "refused before any byte leaves" |
 | 6 | the personFacts test dropped from the fence | R5 (and round 1's M1) | 314/3 | the generic fetch is 409 PERSON_BUREAU_DOOR; with identifiers it landed a record (1 hit, 1 call) |
-| 7 | the full subject sent from `fetchOfPerson` | not run | — | expected: §12 "the wire request is {hdr, qry} with qry exactly [panNumber]" |
-| 8 | the name put into the request | not run | — | expected: the same §12 check, and the name / date-of-birth byte search |
+| 7 | the full subject sent from `fetchOfPerson` | round 3, T1 | 320/2 | §18's canonical NH request: its subject is exactly {panNumber} (got the counterparty's cpsReference, legalName, registrationNo, CIN, PAN, GSTIN); its bytes hold no counterparty value. §12's wire check cannot catch it: a mapping sends only its sends() keys |
+| 8 | the name put into the request | round 3, T2 | 320/2 | the same two §18 canonical-request checks (subject {panNumber, personName}; the name in the bytes) |
 | 9 | `data` left in the withheld view | S12 | 315/2 | the record view and the counterparty's history state withheld with no data |
 | 10 | evidence under `ExternalData` | round 1, M2 | 212/2 | the evidence subject is ExternalDataPerson; an unentitled reader is 403 |
 | 11 | the consent read skipped (its GIVEN test) | round 1 M3; this round S6 | 313/4 | a withdrawn consent: 409 NO_CONSENT (got 200); every refusal: zero hits, no row; the second-key case |
@@ -372,3 +373,57 @@ All checks ran on `2ae47f09`, the tip with both merges, built with the Java 21 c
 
 The two extra suites over the reference are this lane's and U3e's own. `e2e_india_adapters_2` grew from 214 checks to
 317 this round.
+
+## 11. Round 3 — follow-ups of the round-2 review
+
+Round 2 was verified READY_WITH_FOLLOWUPS at `e3e75147`. There was no product/base merge this round, as asked.
+
+| Item | Change | Commit |
+|---|---|---|
+| u4e-r2-1 (nothing read a canonical person-bureau request's bytes) | after §18's canonical NH ask, the last twin hit's `subject` is exactly {panNumber: NH's PAN}, and its raw bytes hold none of NH's name or date of birth (ISO, dd-MM-yyyy, yyyyMMdd) nor cpA's legalName, PAN, CIN, reference or registration number | `666879aa` |
+| Hub provider text (the u4e-backend-4 follow-up) | `callReserved` takes the subject. `reasonOf` masks each subject value of four or more characters, case-insensitively, before the 300-character cut (`maskEchoes`, using the hub's `mask`). The diagnosis is kept for the 4xx and 5xx call rows, the NOT_STATED reason and the UNAVAILABLE audit summary. Suite: the reject_echo row names the 422 and its "invalid PAN" text with no PAN. A shapes_2 `down_echo` mode (503 echoing `qry.panNumber`) and its case: the call row is UNAVAILABLE with the 503 diagnosis and no PAN, and the UNAVAILABLE event for that call names the 503 and holds no PAN. §22 drops its stated exception (and the docstrings' mentions); its positive control runs the scan's own query for the reject_echo row's known text and finds that row. §7's hub follow-ups bullet is updated | `b287380f`, `666879aa` |
+| `_twin` unknown mode (nit) | `_twin` serves only `TWIN_MODES` (ok, slow, None, "", no_record, empty_hits, empty_cases, ok_b, sparse, no_history_scored) and raises ValueError otherwise; the shapes_2 docstring says so | `666879aa` |
+| Screening `f[]` (record only) | Decision 29 in §6 | this commit |
+
+**Mutations.** Counterparty-service was rebuilt after each mutation and each restore. Unmutated, the suite is 322/0.
+
+| Run | Change | Result | Check that failed |
+|---|---|---|---|
+| T1 (brief #7) | `fetchOfPerson` passes `full` for `subject` | 320/2 | NH's canonical request subject is exactly {panNumber}; its bytes hold no counterparty value |
+| T2 (brief #8) | the person's name added to the subject `fetchOfPerson` sends, past the hub's identifier check | 320/2 | the same two checks (subject {panNumber, personName}; the name in the bytes) |
+| T3 | the old `reasonOf` (no masking) | 318/4 | the reject_echo row's PAN; the down_echo call row and its UNAVAILABLE event; §22's scan (an `audit_events` summary and the call rows) |
+| item 3 (stack-free) | `_twin`'s raise removed, on a copy | unknown mode `okk` returns 200 | with the raise: `ValueError: unknown twin mode 'okk' for consumer_bureau_v1` |
+
+The first T2 plant put `personName` into the door's identifiers. The hub refused it before sending (400
+`EXTERNAL_DATA_IDENTIFIER_UNKNOWN`), so that plant proved nothing about the request bytes and was replaced by the one
+above. Restoring a mutation with `git checkout` also discarded the uncommitted masking change once. It was re-applied
+and committed (`b287380f`) before T2 and T3 were run.
+
+**Runs on `666879aa`**, live on my own stack (fresh `HELIX_DATA_DIR`, `run-all.sh`): `e2e_india_adapters_2` 322/0,
+`e2e_connector_hub` 99/0, `e2e_india_adapters_1` 236/0, `e2e_aa_consent` 226/0. Stack-free: `py_compile` of the suite
+and shapes_2, and item 3's check. `check_client_content` rc 0. No migration, frontend file or helix-common changed. The
+full regression was not re-run, as asked.
+
+## 12. Round 4 — follow-ups of the round-3 review
+
+| Item | What changed | Commit |
+|---|---|---|
+| u4e-r3-1 (suite only) | The down_echo block reassigned `s, b`, so §13's "R's response does not carry R's clear PAN" read DE's 502 and could not fail. R's answer is now kept as `s_r, b_r` and the check reads `msg(b_r)`. | `032baa1e` |
+| u4e-r3-2 (a) | `maskEchoes` masks the longest subject value first. A value inside a longer one (a PAN inside a GSTIN) was masked first and left the longer one's state code and tail in clear. | `32b219f6` |
+| u4e-r3-2 (b) | A plain-text body (one that, stripped, starts with none of `{`, `[`, `<`) is masked BEFORE `UpstreamErrors.messageOf`, whose 240-character cut could split a PAN that then no longer matched whole. The pass after `messageOf` stays. A JSON / XML body reaches the parser unaltered. No helix-common change. | `32b219f6` |
+| suite / shapes_2 | §8: cpB is asked on the litigation twin under the new mode `reject_echo_ids` (a 422 echoing the subject's GSTIN and CIN), and the twin is set back to ok in `finally`. §13: a new person under the consumer-bureau wire mode `down_echo_long` (a plain-text 503: 'bureau busy', dot padding, the PAN at index 235). Both modes are in the shapes_2 docstring. | `032baa1e` (suite), `32b219f6` (shapes_2) |
+
+`032baa1e` holds the whole suite file, so it carries item 2's two suite cases as well as item 1. Its message says so.
+
+**Mutations.** Each mutation was rebuilt before its run, and counterparty-service was rebuilt again after each restore.
+Everything was committed before mutating.
+
+| Mutation | Plant | Suite result | Check that failed |
+|---|---|---|---|
+| R4-1 | `IndividualBureauService`'s not-STATED 502 text gains `+ ("REJECTED_BY_PROVIDER".equals(outcome) ? " on " + clear : "")`; `why` is untouched | round-4 suite 323/1; **round-3 suite (`3a84248d`) 322/0** | "...R's own response does not carry R's clear PAN". The round-3 suite stayed green under the plant, which confirms the finding. |
+| R4-2a | the longest-first sort removed from `maskEchoes` | 323/1 | `reject_echo_ids`: the row read `gstin 27*******32C1ZA`, the GSTIN's tail in clear |
+| R4-2b | round-3 order: `messageOf(raw)`, masked only after the cut | 323/1 | `down_echo_long`: the row held the PAN's first five characters before the "…" |
+
+**Runs on `32b219f6`**, live on my own stack: `e2e_india_adapters_2` 324/0, and `e2e_connector_hub` 99/0 on a fresh
+`data` under `run-all.sh`. Stack-free: `py_compile` of the suite and shapes_2. `check_client_content` rc 0. No
+migration, frontend file or helix-common changed. The full regression was not re-run, as asked.
