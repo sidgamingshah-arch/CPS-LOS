@@ -551,11 +551,32 @@ def section_front():
             check(b" 400 " in line + b" " and b"MODULE_FRONT_BAD_REQUEST" in got
                   and len(a.user_requests("/smuggle")) == n0,
                   f"{why}: 400 MODULE_FRONT_BAD_REQUEST, nothing reaches the stub ({line!r})", got[:300])
-        line, got, took = raw_call(b"GET /ws HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
-                                   b"Content-Length: 100000000\r\n\r\n", b"x" * 10)
-        check(b" 501 " in line + b" " and took < 4.0,
-              f"a refused request whose body never arrives is answered within the bounded drain ({line!r}, "
-              f"{took:.2f} s)")
+        # On a front left at the default 300 s read timeout (the idle bound), so only the drain's own bound can
+        # answer this within seconds.
+        fr300 = FrontProc("drain", [f"http://127.0.0.1:{a.port}", f"http://127.0.0.1:{b.port}"],
+                          ["--interval", "0.2", "--rise", "1", "--fall", "2"])
+        try:
+            check(fr300.wait_state("SERVING", 10), "the default-timeout front serves", fr300.st())
+            sk = socket.create_connection(("127.0.0.1", fr300.port), timeout=30)
+            t0 = time.time()
+            sk.sendall(b"GET /ws HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                       b"Content-Length: 100000000\r\n\r\n" + b"x" * 10)
+            got = b""
+            try:
+                while True:
+                    part = sk.recv(65536)
+                    if not part:
+                        break
+                    got += part
+            except socket.timeout:
+                pass
+            took = time.time() - t0
+            sk.close()
+            check(b" 501 " in got.split(b"\r\n", 1)[0] + b" " and took < 5.0,
+                  f"a refused request whose body never arrives is answered and closed within the bounded drain, "
+                  f"not the 300 s read timeout ({got[:40]!r}, {took:.2f} s)")
+        finally:
+            fr300.stop()
 
         print("-- 1j. two answering at once: 503 MODULE_TWO_INSTANCES_SERVING, nothing forwarded")
         b.health_ok = True
