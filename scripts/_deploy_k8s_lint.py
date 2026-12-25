@@ -1495,6 +1495,12 @@ def check(t):
     if vok and values.get("secrets") != {}:
         t.f("KS3", f"{CHART}/values.yaml", 0, "secrets must be {} (the bank names each Secret and key)")
     for k, v in svcs.items():
+        # the helix.env define renders each name unquoted: a name that is not an env name renders further entries
+        if not re.fullmatch(r"[a-z0-9]([a-z0-9-]*[a-z0-9])?", k):
+            t.f("KS3", CAT_FILE, 0, f"{k!r}: a catalogue key is a Kubernetes name")
+        for name in list(v.get("environment") or {}) + list(v.get("calls") or {}) + list(v.get("secrets") or []):
+            if not re.fullmatch(r"[A-Z_][A-Z0-9_]*", str(name)):
+                t.f("KS3", CAT_FILE, 0, f"{k}: {name!r} is not an environment variable name ([A-Z_][A-Z0-9_]*)")
         both = set(v.get("calls") or {}) & set(v.get("environment") or {})
         if both:
             t.f("KS3", CAT_FILE, 0, f"{k}: {sorted(both)} in both calls and environment (one env name twice)")
@@ -1855,6 +1861,8 @@ EXTRA_PLANTS = [
                                                 lambda d: d["definitions"]["labelMap"].pop("minProperties"))),
     ("KD3", "an object-store port accepted", _sub(CHART + "/values.schema.json", r'"^https://[^\\s/@:]+(/[^\\s]*)?$"',
                                                   r'"^https://[^\\s/@]+(/[^\\s]*)?$"')),
+    ("KS3", "a newline in an env name", _cats(lambda s: s["gateway-service"]["environment"].update(
+        {"HELIX_X\n- name: HELIX_AUTH_MODE": "PERMISSIVE"}))),
     ("KD4", "an active / passive AWS catalogue", _json(AWS_CAT_FILE, lambda d: d["services"]["aicam"].update(
         {"desiredCount": 2}))),
 ]
