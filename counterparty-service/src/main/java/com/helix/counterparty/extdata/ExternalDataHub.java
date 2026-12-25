@@ -542,7 +542,7 @@ public class ExternalDataHub {
             }
             Map<String, Object> finished;
             try {
-                finished = callReserved(a, p, cp, domain, code, endpoint, requestId, body, land, n, chain, attempts);
+                finished = callReserved(a, p, cp, domain, code, endpoint, requestId, body, land, n, chain, attempts, subject);
             } catch (RuntimeException | Error e) {
                 releaseIfUnfinished(a);
                 throw e;
@@ -646,7 +646,8 @@ public class ExternalDataHub {
      */
     private Map<String, Object> callReserved(Attempt a, ExternalDataRegistry.Provider p, Counterparty cp, Spec domain,
                                              String code, String endpoint, String requestId, byte[] body, boolean land,
-                                             int n, String chain, List<Map<String, Object>> attempts) {
+                                             int n, String chain, List<Map<String, Object>> attempts,
+                                             Map<String, Object> subject) {
         long t0 = System.nanoTime();
         ExternalDataHttp.Answer ans;
         try {
@@ -663,13 +664,13 @@ public class ExternalDataHub {
         a.row.setResponseBytes(ans.body().length);
         a.row.setResponseSha256(sha256(ans.body()));
         if (ans.status() >= 500) {
-            unavailable(a, "provider " + code + " answered " + ans.status() + reasonOf(ans));
+            unavailable(a, "provider " + code + " answered " + ans.status() + reasonOf(ans, subject));
             attempts.add(a.view());
             return CONTINUE_CHAIN;
         }
         if (ans.status() != 200) {
             a.row.setOutcome("REJECTED");
-            a.row.setMessage(cut("provider " + code + " refused the request: " + ans.status() + reasonOf(ans), 1000));
+            a.row.setMessage(cut("provider " + code + " refused the request: " + ans.status() + reasonOf(ans, subject), 1000));
             save(a);
             attempts.add(a.view());
             return notStated(chain, cp, domain, "REJECTED_BY_PROVIDER", a.row.getMessage(), attempts);
@@ -1484,9 +1485,28 @@ public class ExternalDataHub {
         return code;
     }
 
-    private static String reasonOf(ExternalDataHttp.Answer ans) {
+    /**
+     * The provider's own diagnosis of a refusal or an outage, kept for the call row, the audit summary and the reason,
+     * with every subject value it echoes (four characters or more, case-insensitively) masked BEFORE the cut — so a
+     * provider that repeats the identifier it was sent never puts its clear value into the store or the trail.
+     */
+    static String reasonOf(ExternalDataHttp.Answer ans, Map<String, Object> subject) {
         String m = UpstreamErrors.messageOf(new String(ans.body(), StandardCharsets.UTF_8));
-        return m == null ? "" : " — " + cut(m, 300);
+        return m == null ? "" : " — " + cut(maskEchoes(m, subject), 300);
+    }
+
+    /** {@code text} with each subject value of four or more characters replaced, case-insensitively, by its mask. */
+    static String maskEchoes(String text, Map<String, Object> subject) {
+        if (text == null || subject == null) return text;
+        String out = text;
+        for (Object v : subject.values()) {
+            String s = v == null ? null : String.valueOf(v).strip();
+            if (s == null || s.length() < 4) continue;
+            out = java.util.regex.Pattern.compile(java.util.regex.Pattern.quote(s),
+                    java.util.regex.Pattern.CASE_INSENSITIVE | java.util.regex.Pattern.UNICODE_CASE)
+                    .matcher(out).replaceAll(java.util.regex.Matcher.quoteReplacement(mask(s)));
+        }
+        return out;
     }
 
     static String hostOf(String url) {
