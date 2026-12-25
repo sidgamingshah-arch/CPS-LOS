@@ -1095,6 +1095,18 @@ def case_c_to_l(stack, provider, proxy, fx, stack_a_results, stack_a_syn):
               and " + " not in str((body.get("retrieval") or {}).get("method")), "")
         check(f"D {f}: shadow entries are refs only, no text",
               all(set(s) == {"ref", "retrievedBy", "bm25Rank", "denseRank", "similarity", "similarityExact", "fusedScore"} for s in sh), sh[:1])
+        # u5d-suite-5: SHADOW never reaches the model — the drafted prompt is C's byte for byte (normalised), and a
+        # draft asking for the dense-only passage finds it was not sent.
+        hc = [prompt_hash(norm_c, r) for r in raw[f"{f}/drafted"]["prompts"]]
+        hd = [prompt_hash(norm_c, r) for r in rec["prompts"]]
+        check(f"D {f}: the drafted prompt's hash equals C's (the fused ranking is not sent)", hc and hd == hc, (hd, hc))
+        _, body, rec2 = record_answer(stack, provider, fx, f, QUESTIONS[f], "cite:" + DENSE_TEXT[f])
+        ab = body.get("abstention") or {}
+        fenced = [t for r in rec2["prompts"] for _, _, t in PASSAGE.findall(r.get("user") or "")]
+        check(f"D {f}: a draft citing the dense-only passage ({DENSE_TEXT[f]!r}) ABSTAINS by the MODEL, \"was not"
+              " sent\", and that text is in no fenced passage",
+              body.get("mode") == "ABSTAINED" and ab.get("by") == "MODEL" and "was not sent" in str(ab.get("reason"))
+              and fenced and not any(DENSE_TEXT[f] in t for t in fenced), (body.get("mode"), ab, len(fenced)))
 
     print("\n-- E. ON --")
     pol = working("ON")
