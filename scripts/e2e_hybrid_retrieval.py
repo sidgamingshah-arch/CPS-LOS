@@ -1580,6 +1580,19 @@ def case_topk(stack, provider, fx, tag):
           and ids.index(pair[0]) + 1 == ids.index(pair[1]), (pair, ids))
 
 
+def _boot_env(base, data_dir, value):
+    """A private boot's environment, built as `_ai_safety_harness.Stack._env` builds one: nothing inherited that starts
+    HELIX_ or ends _SERVICE_URL, and every *_SERVICE_URL pinned to one released port (refused, never the shared stack)."""
+    env = {k: v for k, v in base.items()
+           if not k.startswith("HELIX_") and not k.endswith("_SERVICE_URL") and k != "SERVER_PORT"}
+    dead = f"http://127.0.0.1:{H.free_port()}"  # released at once: refused, never the shared stack
+    env.update({var: dead for var in H.URL_ENV.values()})
+    env.update(SERVER_PORT=str(H.free_port()), HELIX_DATA_DIR=data_dir,
+               HELIX_LLM_CONFIG=os.path.join(ROOT, "config", "llm.yml"),
+               HELIX_RETRIEVAL_EMBEDDING_PROVIDER=value)
+    return env
+
+
 def case_boot_refusals():
     """u5d-suite-6: a decision-service boot with HELIX_RETRIEVAL_EMBEDDING_PROVIDER=http (not built) or an unknown
     value exits non-zero, its log naming the refusal's code. Own data directory, an OS-assigned port."""
@@ -1587,10 +1600,18 @@ def case_boot_refusals():
     import tempfile
     print("\n-- N. the boot's embedding key refuses what is not built --")
     jar = os.path.join(ROOT, "decision-service", "target", "decision-service.jar")
+    planted = _boot_env(dict(os.environ, CONFIG_SERVICE_URL="http://127.0.0.1:8081", HELIX_PLANTED_INHERITED="x"),
+                        "/nonexistent", "http")
+    urls = {planted.get(v) for v in H.URL_ENV.values()}
+    check("N the boot environment pins all twelve *_SERVICE_URLs to one released port (an inherited CONFIG_SERVICE_URL"
+          " 8081 is not kept) and holds only the three HELIX_ keys the case sets",
+          len(H.URL_ENV) == 12 and len(urls) == 1 and None not in urls and ":8081" not in next(iter(urls))
+          and sorted(k for k in planted if k.startswith("HELIX_"))
+          == ["HELIX_DATA_DIR", "HELIX_LLM_CONFIG", "HELIX_RETRIEVAL_EMBEDDING_PROVIDER"],
+          (urls, sorted(k for k in planted if k.startswith("HELIX_"))))
     for value, code in (("http", "RETRIEVAL_EMBEDDING_PROVIDER_NOT_BUILT"), ("bogus", "RETRIEVAL_EMBEDDING_PROVIDER_UNKNOWN")):
         with tempfile.TemporaryDirectory(prefix="hr-boot-") as d:
-            env = dict(os.environ, SERVER_PORT=str(H.free_port()), HELIX_DATA_DIR=d,
-                       HELIX_RETRIEVAL_EMBEDDING_PROVIDER=value)
+            env = _boot_env(os.environ, d, value)
             log = os.path.join(d, "decision.log")
             with open(log, "w") as out:
                 try:
