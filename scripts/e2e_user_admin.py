@@ -1034,11 +1034,34 @@ if up:
     dead = f"http://127.0.0.1:{free_port()}"
     # Round 2 (Q-c): a private risk-service whose role cache lives 600 s reads this private config-service, which
     # names it as risk; workflow and counterparty stay on a closed port (their pushes fail and are stated).
-    cport = free_port()
+    # Round 3 (ND5): cport is unbound while risk boots, so another process can take it; when config then fails on
+    # a port in use, both are stopped and booted again on a new port (at most three tries).
     rtmp = tempfile.mkdtemp(prefix="ua-risk-")
-    rproc, RB, rup = boot_risk(rtmp, f"http://127.0.0.1:{cport}")
-    proc, PB, up = boot_config(ptmp, {"HELIX_USER_ADMIN_MIN_ACCESS_ADMINS": str(MIN), "WORKFLOW_SERVICE_URL": dead,
-                                      "COUNTERPARTY_SERVICE_URL": dead, "RISK_SERVICE_URL": RB}, port=cport)
+    clog = os.path.join(ptmp, "config.log")
+    held = None
+    for attempt in range(3):
+        cport = free_port()
+        if attempt == 0 and os.environ.get("UA_HOLD_CPORT"):  # proof hook: someone else takes the port meanwhile
+            held = socket.socket()
+            held.bind(("127.0.0.1", cport))
+            held.listen(1)
+        mark = os.path.getsize(clog) if os.path.exists(clog) else 0
+        rproc, RB, rup = boot_risk(rtmp, f"http://127.0.0.1:{cport}")
+        proc, PB, up = boot_config(ptmp, {"HELIX_USER_ADMIN_MIN_ACCESS_ADMINS": str(MIN), "WORKFLOW_SERVICE_URL": dead,
+                                          "COUNTERPARTY_SERVICE_URL": dead, "RISK_SERVICE_URL": RB}, port=cport)
+        if up:
+            break
+        with open(clog, errors="replace") as fh:
+            fh.seek(mark)
+            port_taken = "already in use" in fh.read()
+        stop(proc)
+        stop(rproc)
+        if held:
+            held.close()
+            held = None
+        if not port_taken:
+            break
+        print(f"NOTE  the private config-service's port {cport} was taken; booting both again (try {attempt + 2})")
     check("L0 the private config-service came back up (workflow and counterparty on a closed port)", up)
     if up:
         st, b = login(LJ, LPW, base=PB)
