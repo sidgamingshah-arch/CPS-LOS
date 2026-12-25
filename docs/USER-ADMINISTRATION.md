@@ -105,11 +105,12 @@ The remote sections are read **before** the approval's transaction; the local on
 | Reports | config USER_HIERARCHY naming the person as supervisor (a report who has left does not block) | a MOVER of each report names a new supervisor |
 | Pools | config ASSIGNMENT_POOL members / supervisors | remove the person in Master Data |
 | API clients | config API_CLIENT owned by the person (a revoked one does not block) | move the owner or revoke the client |
-| Pending approvals | config pending master records, rule-pack drafts, language switches, user changes the person made | a checker decides each, or it is withdrawn |
+| Pending approvals | config pending master records, default-language switches and user changes the person made | a checker decides each, or it is withdrawn. Unsigned rule-pack drafts they authored are listed but do not block: no act withdraws a draft, and signer ≠ author still holds after they leave |
 
 A section that cannot be read is **NOT_STATED** with the reason, and that **blocks**. An outage is never
 read as "nothing pending". Example: if workflow-service is down, the leaver waits; it does not go through
-with tasks still assigned. A MOVER that removes the RM role is blocked by the RM-of-record and transfer
+with tasks still assigned. The remote sections are read before the lock, so a task assigned in that short window
+lands on a person who holds no role by the time it is worked; the answer states this window. A MOVER that removes the RM role is blocked by the RM-of-record and transfer
 sections in the same way.
 
 ## 6. The ACCESS_ADMIN minimum
