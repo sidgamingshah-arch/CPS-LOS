@@ -66,7 +66,11 @@ ba87192 U4 lane a: the integrations section, the regenerated HTTP client invento
 **Fresh stack** (`HELIX_DATA_DIR` new, `bash scripts/run-all.sh`, clean build): `e2e_base_posture --live` **31/0**
 on the untouched stack (reference 31/0).
 
-REGRESSION_PLACEHOLDER
+**Full regression** (`python3 scripts/run_regression.py` on that fresh stack, at `55908b88`, 93 min): **259 suites,
+20,882 assertions passed, 0 failed, overall PASS**. `e2e_charge_filing` ran in the regression at 87/0 (122 s).
+Against the reference (`a2b8c7a4`: 256 suites, 20,639 passed, 0 failed), the delta is this lane's suite and the
+suites the cut added after the reference; no suite failed, so nothing needed a rerun or a comparison on the cut
+(`e2e_channel_intake_safeguards` passed first time, 83/0). The stack was stopped afterwards.
 
 **Mutation proofs** (each applied to the code alone, decision rebuilt, the suite run, the file reverted; the tree
 clean and the jars rebuilt after). Every one is caught:
