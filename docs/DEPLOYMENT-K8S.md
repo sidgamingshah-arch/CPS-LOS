@@ -15,7 +15,7 @@ page is that lint's criteria page. Every row of §4's tables is one check id, an
 |---|---|
 | `Chart.yaml` | The chart's identity: `apiVersion: v2`, `name: helix`, `type: application`, a version, an appVersion and `kubeVersion: ">=1.27.0-0"`. No dependencies. |
 | `files/services.json` | The catalogue (contract `helix.deploy.k8s-services/1`): every entry's kind, port, health path, replica count, CPU, memory, pool size, calls, callers, environment and secret names; a module's `store` and `storeSize`. |
-| `values.yaml` | The bank's inputs, as **strict JSON** (JSON is YAML 1.2): every one empty, so nothing about the bank is guessed. |
+| `values.yaml` | The bank's inputs, as **strict JSON** (JSON is YAML 1.2): every one empty, so nothing about the bank is guessed, except `network.dns`, which defaults to `kubernetes.io/metadata.name: kube-system` / `k8s-app: kube-dns` (§3 step 8). |
 | `values.schema.json` | JSON Schema draft-07 over the values, `additionalProperties: false` throughout; every input required and checked. |
 | `templates/_helpers.tpl` | The defines every template includes: labels, image, environment, resources, security contexts, probes and the network policy rules. |
 | `templates/*.yaml` | One ServiceAccount, Service and NetworkPolicy per entry; a Deployment and PodDisruptionBudget per replicated entry; a Deployment and a kept claim per module; one default-deny NetworkPolicy and one Ingress. |
@@ -75,6 +75,8 @@ annotation in a bank's values, checked against the schema) report nothing.
    port must fail.
 7. **Choose the storage class** for the module claims: `ReadWriteOnce`, on storage whose lock semantics the bank has
    verified (§5).
+8. **Check `network.dns` against the cluster.** Set it to the namespace and pod labels of the cluster's DNS pods. The
+   chart allows DNS egress on port 53 only, to the pods it selects (§5).
 
 ## 4. Criteria
 
@@ -178,6 +180,10 @@ cell is a K id).
   `{pod_cidrs}` (the twin of the private subnets on AWS, not a boundary). Without enforcement any pod in the cluster can
   act as any person on a module. An install on a CNI that does not enforce NetworkPolicy is unsupported, and §3's CNI
   step is a MUST.
+- **DNS is assumed on port 53 at the pods `network.dns` selects** (kube-dns / CoreDNS). NetworkPolicy ports match the
+  destination pod's port, so OpenShift (`dns-default` listening on 5353) and a node-local DNS cache (a link-local
+  address no pod selector matches) need a chart change with its KN1 check and plant, never a values key. Without it,
+  under an enforcing CNI, no service name resolves and nothing starts.
 - **No egress beyond the database, the object store and DNS.** The chart ships the air-gapped default: every egress
   list loopback, every connector base URL empty. A bank that allows an internal model, OCR, scanner, data-provider,
   CBS or broker host on an egress channel also needs a NetworkPolicy egress rule for it. That is a chart change with

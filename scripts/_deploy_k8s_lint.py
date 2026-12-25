@@ -586,6 +586,9 @@ def sample_values(services, dns):
     }
 
 
+DNS_DEFAULT = {"namespaceSelector": {"kubernetes.io/metadata.name": "kube-system"},
+               "podSelector": {"k8s-app": "kube-dns"}}
+
 K_SAMPLE = {"{db_host}": "helix-db.lint.bank.internal", "{object_store_endpoint}": "https://objects.lint.bank.internal",
             "{object_store_bucket}": "helix-dms-lint", "{object_store_region}": "lint-region-1",
             "{object_store_path_style}": "true", "{ui_hostname}": "helix.bank.internal",
@@ -1115,6 +1118,9 @@ def check(t):
     for lst in ("ingressProxyCidrs", "podCidrs", "databaseCidrs", "objectStoreCidrs"):
         if vok and _get(values, "network", lst) != []:
             t.f("KN1", f"{CHART}/values.yaml", 0, f"network.{lst} has a default: the bank states it")
+    if vok and _get(values, "network", "dns") != DNS_DEFAULT:
+        t.f("KN1", f"{CHART}/values.yaml", 0, f"network.dns must default to exactly {show(DNS_DEFAULT)} (the one "
+                                              "default the chart ships; the bank checks it against its cluster)")
     for sel in ("namespaceSelector", "podSelector"):
         if vok and _get(values, "network", "ingressController", sel) != {}:
             t.f("KN1", f"{CHART}/values.yaml", 0, f"network.ingressController.{sel} has a default: the bank states it")
@@ -1781,6 +1787,8 @@ EXTRA_PLANTS = [
                                                 "      # owner {{ $name }}\n      enableServiceLinks: false\n")),
     ("KE2", "a shipped default annotation", _json(CHART + "/values.yaml", lambda d: d["ingress"]["annotations"].update(
         {"nginx.ingress.kubernetes.io/ssl-redirect": "false"}))),
+    ("KN1", "a moved DNS default", _json(CHART + "/values.yaml", lambda d: d["network"].update({"dns": {
+        "namespaceSelector": {"kubernetes.io/metadata.name": "default"}, "podSelector": {"app": "anything"}}}))),
     ("KD4", "an active / passive AWS catalogue", _json(AWS_CAT_FILE, lambda d: d["services"]["aicam"].update(
         {"desiredCount": 2}))),
 ]
