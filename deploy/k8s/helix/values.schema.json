@@ -178,7 +178,7 @@
       "properties": {
         "endpoint": {
           "type": "string",
-          "pattern": "^https://[^\\s/@]+(/[^\\s]*)?$"
+          "pattern": "^https://[^\\s/@:]+(/[^\\s]*)?$"
         },
         "bucket": {
           "type": "string",

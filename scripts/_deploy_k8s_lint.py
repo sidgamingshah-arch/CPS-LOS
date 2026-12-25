@@ -1314,6 +1314,9 @@ def check(t):
         if not validate("http://objects.bank.internal", ep, schema) or validate("https://objects.bank.internal", ep,
                                                                                schema):
             t.f("KD3", f"{CHART}/values.schema.json", 0, "objectStore.endpoint must be https://")
+        if not validate("https://objects.bank.internal:9000", ep, schema):
+            t.f("KD3", f"{CHART}/values.schema.json", 0, "objectStore.endpoint must name no port (the JAVA egress rule "
+                                                         "allows the object store on 443 only)")
     for e in ("endpoint", "bucket", "region", "pathStyle"):
         if vok and _get(values, "objectStore", e) != "":
             t.f("KD3", f"{CHART}/values.yaml", 0, f"objectStore.{e} has a default: the bank states it")
@@ -1850,6 +1853,8 @@ EXTRA_PLANTS = [
         lambda d: d["properties"]["ingress"]["properties"]["annotations"].pop("propertyNames"))),
     ("KN1", "an empty selector accepted", _json(CHART + "/values.schema.json",
                                                 lambda d: d["definitions"]["labelMap"].pop("minProperties"))),
+    ("KD3", "an object-store port accepted", _sub(CHART + "/values.schema.json", r'"^https://[^\\s/@:]+(/[^\\s]*)?$"',
+                                                  r'"^https://[^\\s/@]+(/[^\\s]*)?$"')),
     ("KD4", "an active / passive AWS catalogue", _json(AWS_CAT_FILE, lambda d: d["services"]["aicam"].update(
         {"desiredCount": 2}))),
 ]

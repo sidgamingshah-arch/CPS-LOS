@@ -30,7 +30,7 @@ together.**
 **The inputs** (all required): `images` (the fourteen digests), `hosts.ui` / `hosts.api`, `ingress.className` /
 `tlsSecretName` (and optional `annotations`, never a snippet), `network` (the ingress controller's namespace and pod
 selectors, its proxy CIDRs, the pod CIDRs, the database and object-store CIDRs, the DNS selectors), `database.host`,
-`objectStore` (an `https://` endpoint, bucket, region, path style), `secrets` (a Secret name and key for each secret
+`objectStore` (an `https://` endpoint with no port, so on 443, bucket, region, path style), `secrets` (a Secret name and key for each secret
 the catalogue names) and `storage.className`. An empty selector, a `/0` range and a plain-HTTP endpoint are refused.
 
 ## 2. The lint
@@ -117,7 +117,7 @@ annotation in a bank's values, checked against the schema) report nothing.
 |---|---|
 | KD1 | `database.host` has no default and is required (an install without the bank's values fails on it), and `network.databaseCidrs` is required. |
 | KD2 | Every JAVA entry runs `HELIX_DB=postgres`, `HELIX_DB_URL=jdbc:postgresql://{db_host}:5432/helix?sslmode=require`, a `HELIX_DB_USER`, and `HELIX_DB_POOL_SIZE` equal to its `poolSize`. |
-| KD3 | Every JAVA entry stores documents in S3 (`HELIX_DMS_STORE=s3`) with `HELIX_DMS_S3_CREDENTIALS=static`, both key secrets, the key prefix `<entry>/` and the endpoint `{object_store_endpoint}`, which the schema requires to be `https://`. |
+| KD3 | Every JAVA entry stores documents in S3 (`HELIX_DMS_STORE=s3`) with `HELIX_DMS_S3_CREDENTIALS=static`, both key secrets, the key prefix `<entry>/` and the endpoint `{object_store_endpoint}`, which the schema requires to be `https://` with no port (the store is on 443, the only port the JAVA egress rule allows it). |
 | KD4 | Each module runs `replicas: 1` (a literal) with strategy `Recreate`, mounts its own `ReadWriteOnce` claim `<entry>-store` (annotated `helm.sh/resource-policy: keep`) at its catalogue store, has no PodDisruptionBudget or autoscaler, and a start-up budget of at least 600 s. The AWS catalogue's modules run one task too; were it otherwise the lint fails, since this chart models one replica and active / passive is not modelled here. |
 | KD5 | The database must admit at least **297** connections: Σ over JAVA of (desiredCount + maxSurge) × (poolSize + 1), today 9 × (2 + 1) × 11, every Deployment rolling at once on a chart upgrade as the worst case. |
 
