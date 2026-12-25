@@ -222,9 +222,10 @@ def _bound(v, fallback):
 
 
 def _jfmt(x, places):
-    """Java's %.<n>f: the exact binary value, rounded HALF_UP."""
+    """Java's %.<n>f: the shortest decimal digits of the double (repr, as Java's FormattedFloatingDecimal reads them),
+    rounded HALF_UP. Decimal(x) would round the exact binary value instead: 1.005 is "1.00" there, "1.01" in Java."""
     from decimal import Decimal, ROUND_HALF_UP
-    return str(Decimal(x).quantize(Decimal(1).scaleb(-places), rounding=ROUND_HALF_UP))
+    return str(Decimal(repr(float(x))).quantize(Decimal(1).scaleb(-places), rounding=ROUND_HALF_UP))
 
 
 def _jscore(x):
@@ -275,20 +276,28 @@ def internal_oracle(ref, dpd, grade, triggers_readable=True):
         out.append(("SUB_INVESTMENT_GRADE", "HIGH", "EXTERNAL", 0.72,
                     f"Current grade {grade} is deep sub-investment grade",
                     "Watchlist candidate; review remediation options"))
-    if not RATIONALE_COMPARED:
-        out = [o[:4] + (None,) + o[5:] for o in out]
     return sorted(out)
-
-
-# The rationale is compared on the deterministic lane only: a configured model may rewrite its prose (llmDrafted).
-RATIONALE_COMPARED = True
 
 
 def internal_fields(sigs):
     """The six fields of the internal rules' signals (every non-EXTERNAL_DATA signal), sorted, as the oracle states them."""
     return sorted((s.get("signalType"), s.get("severity"), s.get("source"), s.get("score"),
-                   s.get("rationale") if RATIONALE_COMPARED else None, s.get("proposedAction"))
+                   s.get("rationale"), s.get("proposedAction"))
                   for s in sigs if s.get("source") != "EXTERNAL_DATA")
+
+
+def same_internal(sigs, want, scan_detail):
+    """The scan's internal signals equal the oracle's six fields. The rationale is dropped from BOTH sides only when
+    the compared scan's own EWS_SCAN detail says llmDrafted (a configured model may rewrite the prose on that lane);
+    on every other scan it is compared."""
+    if not isinstance(want, list):
+        return False
+    got = internal_fields(sigs)
+    if (scan_detail or {}).get("llmDrafted"):
+        def strip(rows):
+            return sorted(tuple(r[:4]) + (None,) + tuple(r[5:]) for r in rows)
+        return strip(got) == strip(want)
+    return got == want
 
 
 def exposure_of(ref):
@@ -392,6 +401,10 @@ def jurisdiction_copies(ref, cp):
 
 def body(_provider):
     today = dt.date.today()
+    print("\n-- 0. the oracle's formatting (no call) --")
+    # Recorded once against String.format("%.2f|%.1f", 1.005, 4.35) on the stack's JDK (OpenJDK 21.0.13.1): "1.01|4.4".
+    check("fixture (no call): the oracle formats as Java's %.nf does — 1.005 at two places is 1.01, 4.35 at one is 4.4",
+          _jfmt(1.005, 2) == "1.01" and _jfmt(4.35, 1) == "4.4", f"{_jfmt(1.005, 2)} {_jfmt(4.35, 1)}")
     print("\n-- A. the seeds: ACTIVE, disabled, illustrative, global --")
     for key in (NEWS_KEY, LIT_KEY):
         rec = master("EWS_TRIGGER", key)
@@ -478,6 +491,14 @@ def body(_provider):
         want_d = internal_oracle(ref_d, 45, grade_d)
         check("fixture: DPD 45 fires the internal DPD rule (HIGH, below the severe cut) in the oracle",
               isinstance(want_d, list) and ("DAYS_PAST_DUE", "HIGH") in [w[:2] for w in want_d], canon(want_d))
+        as_sigs = [dict(zip(("signalType", "severity", "source", "score", "rationale", "proposedAction"), w))
+                   for w in (want_d if isinstance(want_d, list) else [])]
+        reworded = [dict(s, rationale="(a model's rewording) " + str(s["rationale"])) for s in as_sigs]
+        check("fixture (no call): the comparison drops the rationale only on a scan whose detail says llmDrafted — "
+              "reworded prose matches under llmDrafted, not without it; the oracle's own prose matches without it",
+              bool(as_sigs) and same_internal(reworded, want_d, {"llmDrafted": True})
+              and not same_internal(reworded, want_d, {}) and same_internal(as_sigs, want_d, {}),
+              canon(reworded))
         st, ecl_d = call("GET", f"{PF}/exposures/{ref_d}/ecl/latest")
         check("fixture: every deal carries an ECL run of record (state() compares it)", st == 200 and isinstance(ecl_d, dict)
               and ecl_d.get("ecl") is not None, f"{st} {canon(ecl_d)[:200]}")
@@ -490,20 +511,19 @@ def body(_provider):
               and (rec_lit.get("summary") or {}).get("pendingAsRespondent") == 1,
               canon({"news": rec_news.get("summary"), "lit": rec_lit.get("summary")}))
         r0 = run(ref)
-        global RATIONALE_COMPARED
-        RATIONALE_COMPARED = not latest_scan_event(ref).get("llmDrafted")   # the prose is a model's on that lane
         check("disabled: no EXTERNAL_DATA signal is raised", not ext(r0["signals"]), canon(r0["signals"])[:300])
         check("...and the run carries no externalDataChecks key (byte-identical shape)", "externalDataChecks" not in r0,
               canon(list(r0.keys())))
         check("...the run's signals equal the plain scan's, field for field", content(scan(ref)) == content(r0["signals"]), "")
         base_internal = internal(r0["signals"])
         check("...its internal signals equal an independent oracle of the internal rules",
-              internal_fields(r0["signals"]) == internal_oracle(ref, 0, exposure_of(ref).get("finalGrade")),
+              same_internal(r0["signals"], internal_oracle(ref, 0, exposure_of(ref).get("finalGrade")),
+                            latest_scan_event(ref)),
               canon(internal_fields(r0["signals"])))
         r0d = run(ref_d)
         base_internal_d = internal(r0d["signals"])
         check("the DPD-45 deal (disabled): its internal signals equal the oracle, DAYS_PAST_DUE HIGH among them",
-              internal_fields(r0d["signals"]) == want_d, f"{canon(internal_fields(r0d['signals']))} vs {canon(want_d)}")
+              same_internal(r0d["signals"], want_d, latest_scan_event(ref_d)), f"{canon(internal_fields(r0d['signals']))} vs {canon(want_d)}")
 
         print("\n-- D. enabled: the band decides the severity --")
         trigger(NEWS_KEY, enabled=True)
@@ -529,7 +549,7 @@ def body(_provider):
               f"{internal(r1['signals'])} vs {base_internal}")
         r1d = run(ref_d)
         check("the DPD-45 deal (enabled, nothing landed): its internal signals are unchanged and equal the oracle",
-              internal(r1d["signals"]) == base_internal_d and internal_fields(r1d["signals"]) == want_d,
+              internal(r1d["signals"]) == base_internal_d and same_internal(r1d["signals"], want_d, latest_scan_event(ref_d)),
               f"{canon(internal_fields(r1d['signals']))} vs {canon(want_d)}")
         check("...and its external checks are NOT_EVALUATED (nothing landed), raising nothing",
               not ext(r1d["signals"]) and all(c.get("state") == "NOT_EVALUATED" for c in checks(r1d).values())
@@ -892,7 +912,7 @@ def private_case(cp, ref):
               not ({"externalSignals", "externalNotEvaluated"} & set(last_event())), canon(last_event()))
         healthy_internal = internal(r0["signals"])
         check("...its internal signals equal the independent oracle (DPD 45 among them)",
-              internal_fields(r0["signals"]) == want_int, f"{canon(internal_fields(r0['signals']))} vs {canon(want_int)}")
+              same_internal(r0["signals"], want_int, last_event()), f"{canon(internal_fields(r0['signals']))} vs {canon(want_int)}")
 
         cfg.mode = "down"
         r1 = prun()
@@ -903,7 +923,7 @@ def private_case(cp, ref):
         check("...the other rules run on their lenient fallbacks, signals as in the healthy run",
               internal(r1["signals"]) == healthy_internal, f"{internal(r1['signals'])} vs {healthy_internal}")
         check("...and equal the oracle computed on the built-in fallback thresholds",
-              internal_fields(r1["signals"]) == want_fallback, f"{canon(internal_fields(r1['signals']))} vs {canon(want_fallback)}")
+              same_internal(r1["signals"], want_fallback, last_event()), f"{canon(internal_fields(r1['signals']))} vs {canon(want_fallback)}")
         check("...the trail carries externalNotEvaluated", any(x.get("trigger") == "EWS_TRIGGER"
                                                              for x in last_event().get("externalNotEvaluated") or []),
               canon(last_event()))
@@ -985,7 +1005,7 @@ def private_case(cp, ref):
         check("...the trail carries externalNotEvaluated for both",
               {x.get("trigger") for x in last_event().get("externalNotEvaluated") or []} == {NEWS_KEY, LIT_KEY},
               canon(last_event()))
-        check("...and the internal signals equal the oracle", internal_fields(r4["signals"]) == want_int,
+        check("...and the internal signals equal the oracle", same_internal(r4["signals"], want_int, last_event()),
               canon(internal_fields(r4["signals"])))
 
         def carried_row():
@@ -1010,7 +1030,7 @@ def private_case(cp, ref):
         check("EWS_TRIGGER unreadable: every prior external row is carried (EWS_TRIGGERS_UNREADABLE), the row untouched",
               [x.get("signalId") for x in cf6] == [kept] and "EWS_TRIGGERS_UNREADABLE" in (cf6[0].get("reason") or "")
               and (carried_row() or {}).get("status") == "OPEN", canon(cf6))
-        check("...internal signals on the fallback thresholds equal the oracle", internal_fields(r6["signals"]) == want_fallback,
+        check("...internal signals on the fallback thresholds equal the oracle", same_internal(r6["signals"], want_fallback, last_event()),
               canon(internal_fields(r6["signals"])))
         cfg.held_key, cfg.mode = NEWS_KEY, "held"
         r7 = prun()
