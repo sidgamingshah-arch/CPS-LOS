@@ -530,8 +530,14 @@ public class LanguageMasterValidator {
         String script = String.valueOf(langRec.get("script"));
         // U3 lane f: a second column prints only in a bundled face whose direction is the LANGUAGE record's (helix-common
         // PrintFaces). Kept ahead of the title / label script checks below, so a faceless language is refused for that.
+        // One exception: RETIRING a record that is ACTIVE now is never refused for its face. A record the cut accepted
+        // (any rtl language, whatever its script) must stay retirable after the upgrade, and a retired record prints
+        // nothing (the renderer reads active records only, and re-checks the face).
+        boolean retiringActive = !activating && masters.listActive(t).stream().anyMatch(r -> r.getRecordKey() != null
+                && r.getRecordKey().strip().equals(lang) && r.getPayload() != null
+                && Boolean.TRUE.equals(r.getPayload().get("active")));
         String why = com.helix.common.lang.PrintFaces.refusal(lang, script, String.valueOf(langRec.get("direction")));
-        if (why != null) throw bad(t, key, why);
+        if (why != null && !retiringActive) throw bad(t, key, why);
         if (!(p.get("templates") instanceof Map<?, ?> templates) || templates.isEmpty()) {
             throw bad(t, key, "templates is required: {<TEMPLATE_KEY>: {title}}");
         }
