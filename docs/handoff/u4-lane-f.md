@@ -56,7 +56,32 @@ None, on either line. No version block was claimed, so none is lost. No new tabl
 
 ## 4. Verification
 
-VERIFICATION_PLACEHOLDER
+All of this ran on the final code (`00acafc`, after the review fixes).
+
+| Check | Result |
+|---|---|
+| Clean build `mvn -DskipTests clean package` | EXIT 0. javap on the helix-common embedded in all 9 service jars shows `PromptSafetyViews.wrapped` / `utf8Prefix` and `InjectionLexicon.frVerb`. |
+| Fresh `HELIX_DATA_DIR` + `run-all.sh` | EXIT 0, every service healthy |
+| `e2e_base_posture --live` (fresh store) | 31 / 0 |
+| Full `run_regression.py`, run alone | 259 suites, **20,937 passed, 1 failed** (`regression-reports/20261225T043401.md`). Reference at the cut: 256 suites, 20,639 / 0. The 3 extra suites and the extra assertions are this lane's. |
+| The one failure | `e2e_auto_decision_preview` check "the decision memory is unchanged by the preview". During the full run the memory index rebuilt 52 entries that earlier suites had changed, between the before and after reads. **Rerun alone on the same stack: 49 / 0.** The lane touches neither the decision memory nor the preview. It is order-dependent and is recorded here as a new candidate flake (Q12). |
+| `e2e_prompt_injection` | 183 / 0 |
+| `e2e_aicam_model_lane` | 49 / 0; no `/tmp/aicam-c*` left behind |
+| `e2e_ai_safety_boundary` | 63 / 0 |
+| `e2e_llm_cassette` | 15 / 0 |
+| `AiSafetySelfCheck` (standalone) | 380 / 0; 108 obfuscation cases |
+| Static guards | migration parity, HTTP client timeouts, pinned supply chain, masters catalogue, `gen_http_client_inventory --check`, `check_client_content` (0 hits): all EXIT 0. `airgap_check` 23 / 0; `e2e_airgap_check` 84 / 0. |
+| Module pytest (`modules/ai-cam`) | The branch fails exactly the tests the cut fails, with one exception: `test_every_figure_and_identifier_pattern_is_linear`, which is load-sensitive and passes alone (102 passed). `test_master_payload_view.py` errors at collection because the frontend is absent, on the cut as well. |
+
+**Mutation proofs.** Each mutation was made, the test run, then reverted, with `git diff --quiet` checked after each revert.
+- MM2, a mock fallback when egress is refused: 7 module pytest failures; `e2e_aicam_model_lane` 41 / 6 (the C1 checks, including `drafted_offline`).
+- MM3, the anthropic SDK imported before the egress check: `test_llm_egress_runtime` fails 2 (anthropic-default, anthropic-base-url).
+- The guard narrowed to `("openai",)`: only the new dominance check fails, naming AnthropicProvider and AzureOpenAIProvider.
+- The screen and self-check mutations listed in §5's earlier table ran on the code before the review fix. Each was caught by the self-check or by `e2e_prompt_injection`.
+
+**Timing.** In the same JVM, best of 5, the screen over the full corpus takes 2,416 ms at the cut and 2,580 ms with the fix, about 7% slower (decision 1a). The self-check's 2 MB under-5-seconds check depends on load.
+
+**Not run.** Tier 2 and Tier 3 (§7) were cut, so they have no verification.
 
 ## 5. Independent review
 
@@ -151,6 +176,7 @@ Plus:
 - **Q10.** Should the copilot detect intent in Hindi / Arabic / French, so that a clean non-English question with no
   English topic word is answered with the model rather than as UNKNOWN? (Decision 4 above.)
 - **Q11.** The percent decoder's floor is one `%HH` triplet, not the brief's three (Decision 1). Keep it?
+- **Q12.** `e2e_auto_decision_preview` failed one check in the full run because the decision-memory index rebuilt between its reads. It passed 49 / 0 alone. Should it be added to the known-flake list, or should the suite force an index rebuild before its first read?
 
 ## 9. Proposed text for the integrator
 
