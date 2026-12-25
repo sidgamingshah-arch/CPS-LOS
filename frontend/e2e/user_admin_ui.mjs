@@ -30,9 +30,9 @@ async function api(method, path, body, actor = "config.admin") {
   return j;
 }
 const reason = (k) => `browser suite ${k} for user administration`;
-async function applyChange(body) {
-  const ch = await api("POST", "/config/api/users/changes", { ...body, reason: reason(body.kind) });
-  return api("POST", `/config/api/users/changes/${ch.changeRef}/approve`, {}, "config.checker");
+async function applyChange(body, proposer = "config.admin", approver = "config.checker") {
+  const ch = await api("POST", "/config/api/users/changes", { ...body, reason: reason(body.kind) }, proposer);
+  return api("POST", `/config/api/users/changes/${ch.changeRef}/approve`, {}, approver);
 }
 
 const DLG = '[role="dialog"]';
@@ -207,12 +207,21 @@ try {
 } catch (e) {
   ok("the run completed", false, e?.stack ?? e);
 } finally {
-  // every ua-ui person ends as a leaver
-  for (const k of [J, BR]) {
+  // every ua-ui person ends as a leaver, checked (round 4, ND8). config.checker approved J's joiner, which has a
+  // login, so it holds J's credential custody: it proposes J's leaver and config.admin approves it (as e2e_user_admin
+  // D19). BR was joined without a login: no custody, today's pair.
+  const history = async (k) => { const h = await api("GET", `/config/api/masters/ACTOR_ROLE/${k}/history`); return Array.isArray(h) ? h : []; };
+  for (const [k, pair] of [[J, ["config.checker", "config.admin"]], [BR, ["config.admin", "config.checker"]]]) {
     try {
-      const h = await api("GET", `/config/api/masters/ACTOR_ROLE/${k}/history`);
-      if (Array.isArray(h) && h.length && (h[0].payload?.roles ?? []).length) await applyChange({ kind: "LEAVER", actorKey: k });
-    } catch (e) { console.log(`  NOTE  cleanup of ${k}: ${String(e?.message ?? e).split("\n")[0]}`); }
+      let h = await history(k);
+      let answer = null;
+      if (h.length && (h[0].payload?.roles ?? []).length) {
+        answer = await applyChange({ kind: "LEAVER", actorKey: k }, ...pair);
+        h = await history(k);
+      }
+      ok(`cleanup: ${k} ends as a leaver`, !h.length || !(h[0].payload?.roles ?? []).length, JSON.stringify(h[0]?.payload ?? null));
+      if (k === J && answer) ok(`cleanup: ${k}'s login is DISABLED`, answer?.outcome?.login === "DISABLED", JSON.stringify(answer?.outcome ?? null));
+    } catch (e) { ok(`cleanup: ${k} ends as a leaver`, false, String(e?.message ?? e).split("\n")[0]); }
   }
   await browser.close();
 }
