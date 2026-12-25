@@ -847,6 +847,9 @@ public class EsignService {
         if (why == null || why.length() < 10) {
             throw ApiException.badRequest("a reason of at least 10 characters is required to cancel an e-sign request");
         }
+        if (EsignContract.identifierRun(why)) {
+            throw ApiException.badRequest("a cancel reason must not carry a run of 12 or more digits; nothing was cancelled");
+        }
         EsignRequest r = request(ref);
         Map<String, Object> out = tx.execute(s -> {
             keyedLock.lockAll(List.of(new KeyedLock.Key(REQUEST_LOCK, ref),
