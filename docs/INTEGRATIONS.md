@@ -908,7 +908,8 @@ GET  <baseUrl>/envelopes/{envelopeRef}
     "signers": [{"seq", "name", "side", "method", "signedAt", "providerSignerRef"}]}
 
 GET  <baseUrl>/envelopes/{envelopeRef}/artefact   -> the signed PDF
-POST <baseUrl>/envelopes/{envelopeRef}/cancel
+POST <baseUrl>/envelopes/{envelopeRef}/cancel      {"contract", "requestRef", "envelopeRef"}
+-> {"contract", "requestRef", "envelopeRef", "status": "CANCELLED"}   (closed, every key required)
 ```
 
 Every digest is the base64 of the 32-byte sha256. The signing copy is the generated document's HTML, stored in the DMS
@@ -928,8 +929,13 @@ stated `artefactSha256` (at most `maxArtefactBytes`, ceiling 20 MB); it is store
 and lands once through `IngestionGuard` (source `ESIGN_PROVIDER`); a quarantined artefact holds the request
 ARTEFACT_QUARANTINED. A re-delivery after COMPLETED that differs is flagged `redeliveryDiffers` and audited, never
 applied. A generated document whose state moved under a request (withdrawn, re-generated) ends the request
-SOURCE_WITHDRAWN / FROZEN. Cancel (a reason of at least 10 characters) marks the request CANCELLED first, then tells
-the provider. The `esign-refresh-sweep` refreshes ACCEPTED and ARTEFACT_QUARANTINED requests and does nothing while the
+SOURCE_WITHDRAWN / FROZEN. Cancel (a reason of at least 10 characters, never a run of 12 or more digits) marks the
+request CANCELLED first, then tells the provider, only while the policy is enabled. The CANCEL step says what the
+provider answered: PROVIDER_TOLD only for a 2xx of the closed cancel shape naming this request and envelope;
+PROVIDER_REFUSED for a 4xx; PROVIDER_NOT_TOLD for a 5xx, an unanswered call, a lane switched off or a provider no
+longer callable; ANSWER_INVALID for another 2xx; the screen's own outcomes otherwise. A CANCELLED request holding an
+envelope the provider was not told of is cancelled again by a person (`ESIGN_CANCEL_RETRIED`; the first cancel's reason,
+person and time kept); once told, another cancel is 409 `ESIGN_NOT_CANCELLABLE`. The `esign-refresh-sweep` refreshes ACCEPTED and ARTEFACT_QUARANTINED requests and does nothing while the
 policy is off.
 
 **What it does not do.** It never edits the generated document, never marks a signatory signed, never moves an
