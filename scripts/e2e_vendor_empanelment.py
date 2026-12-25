@@ -41,6 +41,7 @@ R = H.Results()
 TODAY = datetime.date.today()
 DAY = datetime.timedelta(days=1)
 KINDS3 = ["VALUATION", "STOCK_AUDIT", "INSPECTION"]
+SVC_OPS, AI_OPS = "vendor.service.ops", "vendor.ai.ops"   # hold CREDIT_OPS: only the principal kind refuses them
 
 
 def check(name, cond, detail=""):
@@ -128,6 +129,12 @@ def run():
     F.bind(stack, check)
     try:
         F.setup()
+        must(*master_in("ACTOR_ROLE", SVC_OPS, {"displayName": "Vendor suite service", "roles": ["CREDIT_OPS"],
+                                                "principalKind": "SERVICE"}), "declared SERVICE with CREDIT_OPS")
+        must(*master_in("ACTOR_ROLE", AI_OPS, {"displayName": "Vendor suite AI agent",
+                                               "roles": ["AI_AGENT", "CREDIT_OPS"]}), "AI agent with CREDIT_OPS")
+        for svc in ("origination", "config"):
+            H.call(F.STACK.url(svc), "POST", "/api/governance/rbac/cache/invalidate", actor="config.admin")
 
         # ------------------------------------------------------------ §1 the validator
         print("\n-- §1 the empanelment block validator --")
@@ -205,6 +212,10 @@ def run():
         refusals = (
             ("without X-Actor is 400", request(main, good, actor=None), 400, "X-Actor"),
             ("by a SERVICE principal is 403", request(main, good, actor="system.decision-service"), 403, None),
+            ("by a declared SERVICE holding CREDIT_OPS is 403 (a person's act)", request(main, good, actor=SVC_OPS),
+             403, "person's act"),
+            ("by an AI agent holding CREDIT_OPS is 403 (a person's act)", request(main, good, actor=AI_OPS),
+             403, "person's act"),
             ("by a principal with no role is 403", request(main, good, actor="analyst.user"), 403, None),
             ("by the RM is 403 (valuer choice is kept from the deal's owner)", request(main, good, actor="rm.user"),
              403, None),
@@ -306,6 +317,12 @@ def run():
         print("\n-- §5 two parallel requests for one subject --")
         par = F.make_app(F.make_party("VendorParallel"), "TERM_LOAN", 1_000_000, tenor=36)
         pc = collateral(par)
+        seq = F.make_app(F.make_party("VendorSequential"), "TERM_LOAN", 1_000_000, tenor=36)
+        must(*request(seq, {"reportKind": "VALUATION", "agencyKey": "AGENCY_PLAIN"}), "first deal-level request")
+        n = request_rows()
+        st, b = request(seq, {"reportKind": "VALUATION", "agencyKey": "AGENCY_PLAIN"})
+        check("§5 a second open request for the same subject and kind is 409 REPORT_REQUEST_OPEN and writes nothing",
+              st == 409 and "REPORT_REQUEST_OPEN" in msg(b) and request_rows() == n, f"{st} {msg(b)[:200]}")
         n = request_rows()
         results, barrier = [], threading.Barrier(2)
 
@@ -318,7 +335,9 @@ def run():
         [t.start() for t in ts]
         [t.join(timeout=120) for t in ts]
         codes = sorted(st for st, _ in results)
-        check("§5 exactly one 200 and one 409, one row written", codes == [200, 409] and request_rows() == n + 1,
+        check("§5 exactly one 200 and one 409 REPORT_REQUEST_OPEN, one row written",
+              codes == [200, 409] and request_rows() == n + 1
+              and any(st == 409 and "REPORT_REQUEST_OPEN" in msg(b) for st, b in results),
               f"{codes} {[msg(b)[:120] for _, b in results]} rows {n} -> {request_rows()}")
 
         # ------------------------------------------------------------ §6 cancel
@@ -367,6 +386,13 @@ def run():
               json.dumps({k: rows.get(k, {}).get("panel") for k in rows})[:400])
         check("§8 ...it is advisory and deterministic, and writes nothing",
               p1.get("advisory") is True and p1.get("basis") == "DETERMINISTIC" and request_rows() == n, "")
+        # on §4's collateral Agency A's run is 2 / 2: the proposal must exclude it on rotation
+        st, pr4 = next_agency(rotapp, "VALUATION", rc)
+        r4 = {r.get("agencyKey"): r for r in (pr4 or {}).get("agencies") or []}
+        check("§8 where Agency A's run is at its maximum, A is AGENCY_ROTATION_REQUIRED and ineligible, and is not "
+              "proposed", st == 200 and r4.get("AGENCY_A", {}).get("rotation") == "AGENCY_ROTATION_REQUIRED"
+              and r4.get("AGENCY_A", {}).get("eligible") is False and pr4.get("proposal") not in (None, "AGENCY_A"),
+              f"{st} {json.dumps(r4.get('AGENCY_A'))[:200]} proposal={(pr4 or {}).get('proposal')}")
 
         # ------------------------------------------------------------ §11 figures of record
         print("\n-- §11 figures of record across every request act --")
@@ -405,12 +431,16 @@ def run():
             st, b = analyse(body)
             check(f"§9 {label}: 409 REPORT_REQUEST_MISMATCH", st == 409 and "REPORT_REQUEST_MISMATCH" in msg(b),
                   f"{st} {msg(b)[:240]}")
+        rqd = must(*request(lk, {"reportKind": "VALUATION", "agencyKey": "AGENCY_PLAIN"}), "deal-level rqd")
         st, b = g("POST", f"/origination/api/applications/{main}/third-party-reports",
                   {"documentId": must(*H.upload(orig, main, "valuation_main.txt", val.encode(), declared="OTHER",
-                                                actor="rm.user"), "upload on main")["id"], "requestId": rq["id"]},
+                                                actor="rm.user"), "upload on main")["id"], "requestId": rqd["id"],
+                   "reportKind": "VALUATION"},
                   actor="credit.ops")
-        check("§9 a request of another application is 409 REPORT_REQUEST_MISMATCH",
-              st == 409 and "REPORT_REQUEST_MISMATCH" in msg(b), f"{st} {msg(b)[:240]}")
+        check("§9 a (deal-level) request of another application is 409 REPORT_REQUEST_MISMATCH naming "
+              "applicationReference", st == 409 and "REPORT_REQUEST_MISMATCH" in msg(b)
+              and "applicationReference" in msg(b), f"{st} {msg(b)[:240]}")
+        must(*cancel(rqd["id"], "probe request only"), "cancel rqd")
         st, b = analyse({"documentId": doc["id"], "collateralId": lc, "requestId": rq["id"], "reanalyse": True})
         check("§9 requestId with reanalyse is 400", st == 400, f"{st} {msg(b)[:200]}")
         check("§9 ...and none of those wrote a report", count("third_party_reports") == nrep, "")
@@ -438,7 +468,10 @@ def run():
         rq2 = must(*request(lk, {"reportKind": "VALUATION", "agencyKey": "AGENCY_PLAIN", "collateralId": lc}), "rq2")
         sdoc = up("valuation_other.txt", other_val)
         st, sr = analyse({"documentId": sdoc["id"], "collateralId": lc, "requestId": rq2["id"]})
-        f_with = [f.get("fieldKey") for f in (sr or {}).get("findings") or []]
+        def strip_ids(fs):
+            drop = {"id", "reportId", "createdAt", "updatedAt", "documentId"}
+            return [{k: v for k, v in f.items() if k not in drop} for f in fs or []]
+        f_with = strip_ids((sr or {}).get("findings"))
         check("§9 an issuer other than the assigned agency adds the signal (advisory, the report still made)",
               st == 200 and bool(sr.get("issuer")) and any("issuer differs from the assigned agency AGENCY_PLAIN" in x
                                                            for x in sr.get("signals") or []),
@@ -446,7 +479,8 @@ def run():
         plain_doc = up("valuation_plain.txt", other_val + " ")
         st, pr = analyse({"documentId": plain_doc["id"], "collateralId": lc, "reportKind": "VALUATION"})
         check("§9 ...the findings equal an unlinked analysis of the same text",
-              st == 200 and [f.get("fieldKey") for f in pr.get("findings") or []] == f_with, f"{f_with}")
+              st == 200 and bool(f_with) and strip_ids(pr.get("findings")) == f_with,
+              f"{json.dumps(f_with)[:300]} vs {json.dumps(strip_ids(pr.get('findings')))[:300]}")
         check("§9 analyse without requestId returns the report shape as before (no requestId key)",
               st == 200 and "requestId" not in pr, json.dumps(sorted(pr))[:300])
 

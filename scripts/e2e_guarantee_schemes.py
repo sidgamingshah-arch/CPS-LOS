@@ -45,7 +45,8 @@ R = H.Results()
 TODAY = datetime.date.today()
 EICAR = "X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*"
 AI_AGENT, SERVICE_BOT = "guarantee.ai.agent", "guarantee.service.bot"
-DUAL = "guarantee.dual.person"   # holds BOTH the propose and the confirm role: only the SoD rule refuses it
+DUAL = "guarantee.dual.person"
+AI_CONF, SVC_CONF = "guarantee.ai.confirmer", "guarantee.service.confirmer"   # hold the CONFIRM role: only the kind refuses   # holds BOTH the propose and the confirm role: only the SoD rule refuses it
 
 
 def check(name, cond, detail=""):
@@ -265,6 +266,11 @@ def run():
                                                  "roles": ["AI_AGENT", "RM"]}), "AI agent principal")
         must(*master_in("ACTOR_ROLE", SERVICE_BOT, {"displayName": "Guarantee suite service", "roles": ["RM"],
                                                     "principalKind": "SERVICE"}), "declared SERVICE principal")
+        must(*master_in("ACTOR_ROLE", AI_CONF, {"displayName": "Guarantee suite AI confirmer",
+                                                "roles": ["AI_AGENT", "CREDIT_OFFICER"]}), "AI confirmer")
+        must(*master_in("ACTOR_ROLE", SVC_CONF, {"displayName": "Guarantee suite service confirmer",
+                                                 "roles": ["CREDIT_OFFICER"], "principalKind": "SERVICE"}),
+             "declared SERVICE confirmer")
         must(*master_in("ACTOR_ROLE", DUAL, {"displayName": "Guarantee suite dual-role person",
                                              "roles": ["RM", "CREDIT_OFFICER"]}), "dual-role person")
         invalidate_rbac()
@@ -421,6 +427,13 @@ def run():
         st, b = confirm(main, dfac, dp["id"], actor=DUAL)
         check("§4 a proposer holding the confirm role too is still refused (403, the proposer rule)",
               st == 403 and "proposed guarantee cover" in msg(b), f"{st} {msg(b)[:200]}")
+        for who, kind in ((AI_CONF, "an AI agent"), (SVC_CONF, "a declared SERVICE")):
+            st, b = confirm(main, dfac, dp["id"], actor=who)
+            check(f"§4 {kind} holding the confirm role cannot confirm (403, a person's act)",
+                  st == 403 and "person's act" in msg(b), f"{st} {msg(b)[:200]}")
+            st, b = withdraw(main, dfac, dp["id"], "machine withdrawal", actor=who)
+            check(f"§5 {kind} holding the confirm role cannot withdraw (403, a person's act)",
+                  st == 403 and "person's act" in msg(b), f"{st} {msg(b)[:200]}")
         st, b = withdraw(main, dfac, dp["id"], "suite tidy-up", actor="rm.user")
         must(st, b, "dual-role proposal withdrawn")
         must(*g("DELETE", f"/origination/api/applications/facilities/{dfac}", actor="rm.user"), "dual-role facility removed")
@@ -756,6 +769,20 @@ def run():
         check("§13 once the cover is superseded, the waiver reads STALE and is not applied",
               (l2.get("waiver") or {}).get("state") == "STALE" and d(l2.get("net")) == d(l2.get("gross")),
               json.dumps(l2)[:300])
+        # a confirmed cover that is no longer of record (its facility amount moved) is a NOT_STATED fee line,
+        # never a silently dropped one
+        mv2 = add_facility(fee_deal, 250_000)   # a non-primary facility (the primary mirrors the headline request)
+        cover_of(fee_deal, mv2, "S60", fsrc2)
+        must(*g("PATCH", f"/origination/api/applications/facilities/{mv2}", {"amount": 260_000}, actor="rm.user"),
+             "move the covered facility's amount")
+        st, ch3 = g("GET", f"/decision/api/charges/{fee_deal}", actor="credit.ops")
+        l3 = [l for l in (ch3 or {}).get("lines") or []
+              if l.get("chargeCode") == "GUARANTEE_FEE" and l.get("facilityId") == mv2]
+        check("§13 once the covered facility's amount moves, the fee line is NOT_STATED "
+              "(GUARANTEE_COVER_NOT_OF_RECORD), not dropped, and states no figure",
+              st == 200 and len(l3) == 1 and l3[0].get("status") == "NOT_STATED"
+              and "GUARANTEE_COVER_NOT_OF_RECORD" in str(l3[0].get("reason")) and "FACILITY_MOVED" in str(l3[0].get("reason"))
+              and l3[0].get("gross") is None, f"{st} {json.dumps(l3)[:400]}")
         must(*master_in("CHARGE_SCHEDULE", "GUARANTEE_FEE", fee(active=False)), "retire the guarantee fee")
 
         # ------------------------------------------------------------ last: config-service stopped

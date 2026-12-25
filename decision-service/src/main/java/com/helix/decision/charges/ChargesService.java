@@ -147,7 +147,12 @@ public class ChargesService {
             if (ChargeSchedulePolicy.inForce(p) && COVER_BASIS.equals(String.valueOf(p.get("basis")))) coverBasis = true;
         }
         if (coverBasis) {
-            for (var c : upstream.guaranteeCovers(reference)) if (c.facilityId() != null) covers.put(c.facilityId(), c);
+            for (var c : upstream.guaranteeCovers(reference)) {
+                if (c.facilityId() == null) continue;
+                // the cover of record wins; an excluded cover stands only for a facility with none of record
+                if (c.excludedReason() == null) covers.put(c.facilityId(), c);
+                else covers.putIfAbsent(c.facilityId(), c);
+            }
         }
         List<Line> lines = new ArrayList<>();
         for (FacilityViewDto f : facilities) {
@@ -218,6 +223,16 @@ public class ChargesService {
         BigDecimal taxRate = null;
         String status = r.status();
         String reason = r.reason();
+        if (cover != null && cover.excludedReason() != null) {
+            // U4c: the facility's confirmed cover is no longer of record; the fee on it is not stated, never dropped
+            status = "NOT_STATED";
+            reason = "GUARANTEE_COVER_NOT_OF_RECORD: cover #" + cover.id() + " under scheme " + cover.schemeCode()
+                    + " is not counted (" + cover.excludedReason() + "), so the fee on it is not stated; propose and"
+                    + " confirm the cover again";
+        } else if (cover != null && !r.stated() && amount == null) {
+            reason = "GUARANTEE_COVER_AMOUNT_NOT_STATED: guarantee cover #" + cover.id() + " states no amount above 0,"
+                    + " so no charge is stated on it";
+        }
         boolean rateInForce = taxRow != null && ChargeSchedulePolicy.inForce(payload(taxRow));
         String taxBasis = exempt ? "EXEMPT" : rateInForce ? "TAX_RATE" : "NOT_STATED";
         if (rateInForce) taxRate = ChargeSchedulePolicy.money(payload(taxRow).get("rate"));

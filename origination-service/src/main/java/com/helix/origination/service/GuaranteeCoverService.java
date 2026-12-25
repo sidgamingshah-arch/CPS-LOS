@@ -216,6 +216,14 @@ public class GuaranteeCoverService {
                 throw ApiException.conflict("GUARANTEE_COVER_NOT_PROPOSED: guarantee cover #" + coverId + " is "
                         + g.getStatus() + "; only a PROPOSED cover is confirmed, and a confirmed cover is never edited");
             }
+            // The facility is re-read under the lock: an edit since the pre-check is caught here, not confirmed.
+            ProposedFacility now0 = facilities.findById(facilityId).orElse(null);
+            String movedNow = now0 == null ? "facility " + g.getFacilityRef() + " is no longer on the deal"
+                    : facilityMoved(g, now0);
+            if (movedNow != null) {
+                throw ApiException.conflict("GUARANTEE_COVER_STALE: " + movedNow + " since cover #" + coverId + " was "
+                        + "computed; propose the cover again. Nothing was confirmed");
+            }
             Instant now = Instant.now();
             for (FacilityGuaranteeCover r : rows) {
                 if (FacilityGuaranteeCover.CONFIRMED.equals(r.getStatus())) {
@@ -462,8 +470,10 @@ public class GuaranteeCoverService {
     private static Map<String, Object> excluded(FacilityGuaranteeCover c, String code, String why) {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("id", c.getId());
+        m.put("facilityId", c.getFacilityId());
         m.put("facilityRef", c.getFacilityRef());
         m.put("schemeCode", c.getSchemeCode());
+        m.put("schemeVersion", c.getSchemeVersion());
         m.put("reason", code);
         m.put("detail", why);
         return m;
@@ -525,6 +535,7 @@ public class GuaranteeCoverService {
         try {
             d = dms.metadata(id);
         } catch (ApiException e) {
+            if (e.getStatus() != org.springframework.http.HttpStatus.NOT_FOUND) throw e;
             throw notServed(id, reference, "no such document is held");
         }
         if (!"Application".equals(d.getSubjectType()) || !reference.equals(d.getSubjectRef())) {
