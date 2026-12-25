@@ -69,16 +69,22 @@ python module_front.py --listen 0.0.0.0:8093 --module autoscoring \
   |---|---|---|
   | 503 (+ `Retry-After: 5`) | `MODULE_UNAVAILABLE` | no healthy instance, or no health round completed for max(10 s, 5 × `--interval`) |
   | 503 | `MODULE_TWO_INSTANCES_SERVING` | two instances answer at once |
-  | 503 | `MODULE_FRONT_BUSY` | more than `--max-connections` (64) requests in flight |
+  | 503 | `MODULE_FRONT_BUSY` | `--max-connections` (64) relayed requests already in flight; refusals never count |
   | 502 | `MODULE_CONNECTION_LOST` | the instance refused, reset or closed before its answer's headers; never retried |
   | 504 | `MODULE_TIMEOUT` | no answer's headers within `--read-timeout` (300 s, the gateway's module routes) |
   | 501 | `MODULE_FRONT_UPGRADE_NOT_SUPPORTED` | a request asking for a protocol upgrade |
   | 400 | `MODULE_FRONT_BAD_REQUEST` | an ambiguous framing: two Content-Length headers, one that is not plain digits, a Transfer-Encoding other than exactly `chunked`, a chunk size that is not plain hex, a folded header value |
+  | 408 | `MODULE_FRONT_BODY_TOO_SLOW` | a relayed request body fell below `--body-min-rate` (1024 bytes a second) after `--body-grace` (30 s); the instance's request is closed unfinished (an incomplete body, which it applies nothing of), never re-sent |
 
   After the answer's headers were relayed, a broken stream closes the client's connection; the status cannot change.
   The first chunk size of a chunked request is read before the instance is contacted; a later malformed chunk ends
   the upstream body unterminated (the front re-chunks, so the instance sees an incomplete body, never a second
-  request). A refused request's body is drained at most 1 MiB for at most 2 s, then the connection closes. Each
+  request). A refused request is answered outside the `--max-connections` count, after its body is drained to at
+  most 1 MiB and 2 s IN TOTAL from the start of the drain, then the connection closes. A relayed body must keep up
+  `--body-min-rate` after `--body-grace`: by any moment, grace + bytes received / rate seconds may have passed, never
+  more. A body is read one receive at a time with each receive's timeout set to what its bound leaves (a timeout set
+  before a buffered `read(n)` or `readline()` would bound one receive, not the call). Once the body is in, the
+  client's idle timeout (`--read-timeout`) applies again. Each
   health round has one deadline (`--connect-timeout` + max(`--interval`, 1 s) + 2 s): a probe still running past it
   counts as failed. SIGTERM stops the front at once.
 - **Relay.** Request and response headers verbatim (Host, `X-Actor`, `X-CPS-Roles`, `Authorization` included) except

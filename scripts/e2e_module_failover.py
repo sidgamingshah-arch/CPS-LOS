@@ -208,6 +208,52 @@ def http_call(port, method, path, body=None, headers=None, timeout=30, host=None
         c.close()
 
 
+def trickle(port, head, nbytes, every, timeout=30):
+    """Send `head`, then one body byte every `every` s, `nbytes` in all (from a thread), and read the answer to EOF.
+    (status line, whole answer, seconds from the head until the answer was complete and the connection closed)."""
+    sk = socket.create_connection(("127.0.0.1", port), timeout=timeout)
+    stop = threading.Event()
+
+    def send():
+        for _ in range(nbytes):
+            if stop.wait(every):
+                return
+            try:
+                sk.sendall(b"x")
+            except OSError:
+                return
+    t0 = time.time()
+    sk.sendall(head)
+    t = threading.Thread(target=send, daemon=True)
+    t.start()
+    got = b""
+    try:
+        while True:
+            part = sk.recv(65536)
+            if not part:
+                break
+            got += part
+    except (socket.timeout, OSError):
+        pass
+    took = time.time() - t0
+    stop.set()
+    sk.close()
+    return got.split(b"\r\n", 1)[0], got, took
+
+
+def answer_code(got):
+    try:
+        return json.loads(got.split(b"\r\n\r\n", 1)[1]).get("code")
+    except (IndexError, ValueError, AttributeError):
+        return None
+
+
+def front_default(flag):
+    """The front's own default for a flag, read from its argument parser's source."""
+    m = re.search(r'add_argument\("%s", type=\w+, default=([0-9.]+)' % re.escape(flag), open(FRONT).read())
+    return m.group(1) if m else None
+
+
 # ===================================================================== stub backends (section 1)
 
 class Stub:
@@ -387,7 +433,11 @@ def section_front():
             (["--backend", "http://u:p@127.0.0.1:1", "--backend", "http://127.0.0.1:2"], "a backend with userinfo"),
             (["--backend", "http://127.0.0.1:1"], "only one backend"),
             (["--backend", "http://127.0.0.1", "--backend", "http://127.0.0.1:2"], "a backend with no port"),
-            (["--backend", "http://127.0.0.1:1", "--backend", "http://127.0.0.1:1"], "the same backend twice")):
+            (["--backend", "http://127.0.0.1:1", "--backend", "http://127.0.0.1:1"], "the same backend twice"),
+            (["--backend", "http://127.0.0.1:1", "--backend", "http://127.0.0.1:2", "--body-min-rate", "0"],
+             "a body rate that is not positive"),
+            (["--backend", "http://127.0.0.1:1", "--backend", "http://127.0.0.1:2", "--body-grace", "-1"],
+             "a body grace that is not positive")):
         p = subprocess.run([sys.executable, FRONT, "--listen", f"127.0.0.1:{free_port()}", "--module", "m",
                             "--health-path", "/health"] + args, capture_output=True, text=True, timeout=20)
         check(p.returncode == 78 and "MODULE_FRONT_CONFIG_INVALID" in p.stderr, f"{why}: exit 78 "
@@ -575,8 +625,65 @@ def section_front():
             check(b" 501 " in got.split(b"\r\n", 1)[0] + b" " and took < 5.0,
                   f"a refused request whose body never arrives is answered and closed within the bounded drain, "
                   f"not the 300 s read timeout ({got[:40]!r}, {took:.2f} s)")
+            print("-- 1i3. a body that trickles: the drain is bounded in total, a refusal holds no slot, a relayed "
+                  "body keeps a minimum rate")
+            # A byte every 0.5 s for 6 s: each receive is short, so only a TOTAL bound answers within ~2 s.
+            line, got, took = trickle(fr300.port, b"GET /ws HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\n"
+                                      b"Connection: Upgrade\r\nContent-Length: 100\r\n\r\n", 12, 0.5)
+            check(b" 501 " in line + b" " and took < 3.0,
+                  f"a refused request whose body trickles a byte every 0.5 s is answered 501 and closed within the "
+                  f"drain's 2 s total, not at the body's end ({line!r}, {took:.2f} s)")
         finally:
             fr300.stop()
+        fr1 = FrontProc("oneslot", [f"http://127.0.0.1:{a.port}", f"http://127.0.0.1:{b.port}"],
+                        ["--interval", "0.2", "--rise", "1", "--max-connections", "1"])
+        try:
+            check(fr1.wait_state("SERVING", 10), "the one-slot front serves", fr1.st())
+            res, done = {}, threading.Event()
+
+            def first():
+                res["busy"] = http_call(fr1.port, "GET", "/busy?slot=1")[0]
+                done.set()
+            n_busy = len(a.user_requests("/busy?slot=1"))
+            t1 = threading.Thread(target=first)
+            t1.start()
+            wait_until(lambda: len(a.user_requests("/busy?slot=1")) > n_busy, 5)
+            t2 = threading.Thread(target=lambda: res.setdefault("second", trickle(
+                fr1.port, b"POST /api/refused HTTP/1.1\r\nHost: x\r\nContent-Length: 50\r\n\r\n", 40, 0.3)))
+            t2.start()
+            time.sleep(0.2)
+            done.wait(10)
+            s3, _, _, _ = http_call(fr1.port, "GET", "/api/third")     # as soon as /busy completed
+            t1.join(10)
+            t2.join(20)
+            line, got, _ = res.get("second") or (b"", b"", 0)
+            check(res.get("busy") == 200 and b" 503 " in line + b" " and answer_code(got) == "MODULE_FRONT_BUSY",
+                  f"while /busy holds the one slot a second request is refused BUSY as its body trickles "
+                  f"({res.get('busy')}, {line!r})")
+            check(s3 == 200, f"a third request sent as soon as /busy completed is answered 200: the refused one, "
+                  f"still draining, held no slot ({s3})")
+            check(not a.user_requests("/api/refused"), "the refused request was not forwarded")
+        finally:
+            fr1.stop()
+        frs = FrontProc("slowbody", [f"http://127.0.0.1:{a.port}", f"http://127.0.0.1:{b.port}"],
+                        ["--interval", "0.2", "--rise", "1", "--max-connections", "1", "--body-min-rate", "100",
+                         "--body-grace", "1"])
+        try:
+            check(frs.wait_state("SERVING", 10), "the slow-body front serves", frs.st())
+            line, got, took = trickle(frs.port, b"POST /api/trickle HTTP/1.1\r\nHost: x\r\n"
+                                      b"Content-Length: 10000\r\n\r\n", 100, 0.2)
+            time.sleep(0.5)
+            rec = a.user_requests("/api/trickle")
+            check(b" 408 " in line + b" " and answer_code(got) == "MODULE_FRONT_BODY_TOO_SLOW" and took < 4.0,
+                  f"a relayed body below --body-min-rate (5 B/s against 100 B/s after a 1 s grace) is cut: 408 "
+                  f"MODULE_FRONT_BODY_TOO_SLOW within the bound ({line!r}, {took:.2f} s)", got[:300])
+            check(all(r["len"] < 10000 for r in rec),
+                  f"the instance never received the whole body, its request closed unfinished "
+                  f"({[r['len'] for r in rec]})")
+            s4, _, _, _ = http_call(frs.port, "GET", "/api/after-slow")
+            check(s4 == 200, f"the next request is answered 200: the cut body freed its slot ({s4})")
+        finally:
+            frs.stop()
 
         print("-- 1j. two answering at once: 503 MODULE_TWO_INSTANCES_SERVING, nothing forwarded")
         b.health_ok = True

@@ -18,8 +18,16 @@ The rules:
     hysteresis, so a legitimate handover is not mistaken for it), nothing is forwarded (503
     MODULE_TWO_INSTANCES_SERVING). With the guard a standby never listens, so two answering means the copies do not
     share one store under one lock.
+    The refusal is latched: once two have answered, it holds until all but one of them have failed `fall` probes in
+    a row (one failed probe never lifts it), and the one left is then selected.
   * Refusals are one JSON sentence: 503 MODULE_UNAVAILABLE (with Retry-After), 503 MODULE_TWO_INSTANCES_SERVING,
-    503 MODULE_FRONT_BUSY, 502 MODULE_CONNECTION_LOST, 504 MODULE_TIMEOUT, 501 MODULE_FRONT_UPGRADE_NOT_SUPPORTED.
+    503 MODULE_FRONT_BUSY, 502 MODULE_CONNECTION_LOST, 504 MODULE_TIMEOUT, 501 MODULE_FRONT_UPGRADE_NOT_SUPPORTED,
+    400 MODULE_FRONT_BAD_REQUEST, 408 MODULE_FRONT_BODY_TOO_SLOW.
+  * --max-connections counts relayed requests only. A refused request is answered outside that count, after its body
+    is drained to at most DRAIN_LIMIT bytes and DRAIN_SECONDS in total, then the connection is closed. A relayed body
+    must keep up a minimum rate (--body-min-rate bytes a second after --body-grace seconds): one that falls behind is
+    cut, the instance's request is closed unfinished (an incomplete body, never re-sent) and the caller is answered
+    408. A body is read one receive at a time, each receive's timeout the time its bound leaves.
   * Headers are relayed verbatim (Host, X-Actor, X-CPS-Roles, Authorization included) except the hop-by-hop set; the
     forwarding headers (Forwarded, X-Forwarded-*, X-Real-IP) are stripped and none is added, because a module may
     decide trust by the peer address. Bodies stream both ways; a 3xx is relayed, never followed.
@@ -52,7 +60,7 @@ HOP_BY_HOP = {"connection", "keep-alive", "proxy-authenticate", "proxy-authoriza
               "transfer-encoding", "upgrade", "expect"}
 FORWARDING = {"forwarded", "x-real-ip"}
 CHUNK = 64 * 1024
-DRAIN_LIMIT = 1 << 20      # a refused request's body is read at most this far, for at most DRAIN_SECONDS
+DRAIN_LIMIT = 1 << 20      # a refused request's body is read at most this far, for at most DRAIN_SECONDS in total
 DRAIN_SECONDS = 2.0
 DIGITS = re.compile(rb"[0-9]{1,18}")
 HEX = re.compile(rb"[0-9A-Fa-f]{1,15}")
@@ -60,6 +68,86 @@ HEX = re.compile(rb"[0-9A-Fa-f]{1,15}")
 
 class ClientGone(Exception):
     """The caller closed its connection while its request body was being read."""
+
+
+class BodyTooSlow(Exception):
+    """A relayed request body fell behind the front's minimum rate."""
+
+
+class DrainOver(Exception):
+    """A refused request's drain reached its total deadline."""
+
+
+class DrainDeadline:
+    """The drain's bound: DRAIN_SECONDS in total, whatever the body sends."""
+
+    def __init__(self, seconds):
+        self.at = time.monotonic() + seconds
+
+    def left(self, got):
+        return self.at - time.monotonic()
+
+    def error(self):
+        return DrainOver()
+
+
+class MinRate:
+    """A relayed body's bound: by any moment, at least `rate` bytes a second must have arrived after `grace` seconds;
+    a receive never waits longer than `idle` (the client's idle timeout)."""
+
+    def __init__(self, rate, grace, idle):
+        self.start, self.rate, self.grace, self.idle = time.monotonic(), rate, grace, idle
+
+    def left(self, got):
+        return min(self.idle, self.start + self.grace + got / self.rate - time.monotonic())
+
+    def error(self):
+        return BodyTooSlow()
+
+
+class BodyInput:
+    """The request body, read one receive at a time.
+
+    BufferedReader.read(n) and readline() keep receiving until they hold their bytes, so a socket timeout set before
+    them bounds one receive, not the call. Here every receive is one peek (bytes already buffered, else at most ONE
+    receive) with the socket's timeout set to the time the bound leaves, and only buffered bytes are then consumed, so
+    bytes past the body stay in the reader for the next request on the connection."""
+
+    def __init__(self, rfile, sock, bound):
+        self.rfile, self.sock, self.bound = rfile, sock, bound
+        self.got = 0
+
+    def _peek(self):
+        left = self.bound.left(self.got)
+        if left <= 0:
+            raise self.bound.error()
+        self.sock.settimeout(left)
+        try:
+            return self.rfile.peek(1)
+        except socket.timeout:
+            raise self.bound.error() from None
+
+    def read1(self, n):
+        data = self._peek()
+        if not data:
+            return b""
+        part = self.rfile.read(min(n, len(data)))
+        self.got += len(part)
+        return part
+
+    def readline(self, limit):
+        out = b""
+        while len(out) < limit:
+            data = self._peek()
+            if not data:
+                return out
+            i = data.find(b"\n", 0, limit - len(out))
+            take = i + 1 if i >= 0 else min(len(data), limit - len(out))
+            out += self.rfile.read(take)
+            self.got += take
+            if i >= 0:
+                return out
+        return out
 
 
 def now_iso():
@@ -236,8 +324,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         except OSError:
             pass
 
-    def body_reader(self):
-        """A generator over the request body as it arrives, or None when there is none.
+    def body_reader(self, bound):
+        """A generator over the request body as it arrives, or None when there is none. Every receive is under
+        `bound` (BodyInput).
 
         The framing is read strictly, so that the front and the instance can never disagree on where the request ends:
         a header value carrying a line break (an obs-fold), more than one Content-Length, a Content-Length that is not
@@ -252,6 +341,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             raise ValueError("more than one Content-Length")
         if tes and [t.strip().lower() for t in ",".join(tes).split(",")] != ["chunked"]:
             raise ValueError("a Transfer-Encoding other than chunked")
+        src = BodyInput(self.rfile, self.connection, bound)
         if tes:
             def size_of(line):
                 if not line:
@@ -263,26 +353,26 @@ class Handler(http.server.BaseHTTPRequestHandler):
             # The first chunk size is read before anything is sent to the instance, so a malformed first chunk never
             # opens an upstream request. A later malformed chunk ends the upstream body unterminated (the front
             # re-chunks, so the instance sees an incomplete body, never a second request).
-            first = size_of(self.rfile.readline(65537))
+            first = size_of(src.readline(65537))
 
             def chunks():
                 pending = first
                 while True:
-                    size = pending if pending is not None else size_of(self.rfile.readline(65537))
+                    size = pending if pending is not None else size_of(src.readline(65537))
                     pending = None
                     if size == 0:
                         while True:     # trailers, then the blank line
-                            t = self.rfile.readline(65537)
+                            t = src.readline(65537)
                             if t in (b"\r\n", b"\n", b""):
                                 return
                     left = size
                     while left:
-                        part = self.rfile.read(min(CHUNK, left))
+                        part = src.read1(min(CHUNK, left))
                         if not part:
                             raise ClientGone()
                         left -= len(part)
                         yield part
-                    self.rfile.readline(3)
+                    src.readline(3)
             return "chunked", chunks()
         if cls:
             if not DIGITS.fullmatch(cls[0].strip().encode("latin-1", "replace")):
@@ -292,7 +382,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             def fixed():
                 left = n
                 while left:
-                    part = self.rfile.read(min(CHUNK, left))
+                    part = src.read1(min(CHUNK, left))
                     if not part:
                         raise ClientGone()
                     left -= len(part)
@@ -301,37 +391,30 @@ class Handler(http.server.BaseHTTPRequestHandler):
         return None, None
 
     def drain(self):
-        """Read a refused request's body so the client sees the answer rather than a reset, but bounded (DRAIN_LIMIT
-        bytes, DRAIN_SECONDS): a slow or endless body never holds the thread. The connection is closed after it."""
+        """Read a refused request's body so the client sees the answer rather than a reset, but bounded in total
+        (DRAIN_LIMIT bytes, DRAIN_SECONDS from the start of the drain): a slow or endless body never holds the
+        thread. The connection is closed after it."""
         try:
-            self.connection.settimeout(DRAIN_SECONDS)
-            _, it = self.body_reader()
+            _, it = self.body_reader(DrainDeadline(DRAIN_SECONDS))
             if it is not None:
                 got = 0
                 for part in it:
                     got += len(part)
                     if got >= DRAIN_LIMIT:
                         break
-        except (OSError, ValueError, ClientGone):
+        except (OSError, ValueError, ClientGone, DrainOver):
             pass
 
-    def _relay(self):
-        f = Handler.front
-        with f.lock:
-            f.active += 1
-            over = f.active > f.a.max_connections
-        try:
-            return self._relay_counted(f, over)
-        finally:
-            with f.lock:
-                f.active -= 1
+    def too_slow(self, f):
+        return self.refuse(408, "MODULE_FRONT_BODY_TOO_SLOW",
+                           f"The request body to {f.module} arrived slower than {f.a.body_min_rate:g} bytes a second; "
+                           "the front did not complete it to the instance, which received an incomplete request, and "
+                           "it is not retried.")
 
-    def _relay_counted(self, f, over):
-        if over:
-            self.drain()
-            return self.refuse(503, "MODULE_FRONT_BUSY",
-                               f"The front of {f.module} is at its connection limit; retry shortly.",
-                               {"Retry-After": "1"})
+    def _relay(self):
+        # Only a relayed request counts against --max-connections: every refusal (501, 503, BUSY itself, and the
+        # 502 / 504 of a failed connect) drains and answers outside the count.
+        f = Handler.front
         if self.headers.get("Upgrade") is not None:
             self.drain()
             return self.refuse(501, "MODULE_FRONT_UPGRADE_NOT_SUPPORTED",
@@ -341,14 +424,38 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if b is None:
             self.drain()
             return self.refuse(refusal[0], refusal[1], refusal[2], refusal[3])
+        with f.lock:
+            over = f.active >= f.a.max_connections
+            if not over:
+                f.active += 1
+        if over:
+            self.drain()
+            return self.refuse(503, "MODULE_FRONT_BUSY",
+                               f"The front of {f.module} is at its connection limit; retry shortly.",
+                               {"Retry-After": "1"})
+        held = [True]
+
+        def release():
+            if held[0]:
+                held[0] = False
+                with f.lock:
+                    f.active -= 1
+        try:
+            return self._relay_counted(f, b, release)
+        finally:
+            release()
+
+    def _relay_counted(self, f, b, release):
         conn_tokens = set()
         for v in self.headers.get_all("Connection") or []:
             conn_tokens.update(t.strip().lower() for t in v.split(",") if t.strip())
         try:
-            framing, body = self.body_reader()
+            framing, body = self.body_reader(MinRate(f.a.body_min_rate, f.a.body_grace, f.a.read_timeout))
         except ClientGone:
             self.close_connection = True
             return
+        except BodyTooSlow:
+            return self.too_slow(f)
         except ValueError:
             return self.refuse(400, "MODULE_FRONT_BAD_REQUEST",
                                f"The request to {f.module} has a malformed body framing; it was not forwarded.")
@@ -357,11 +464,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
             try:
                 up.connect()
             except socket.timeout:
+                release()
                 self.drain()
                 return self.refuse(504, "MODULE_TIMEOUT",
                                    f"The instance of {f.module} did not accept the connection in time; nothing was "
                                    "sent to it.")
             except OSError:
+                release()
                 self.drain()
                 return self.refuse(502, "MODULE_CONNECTION_LOST",
                                    f"The instance of {f.module} refused the connection; the request was not sent and "
@@ -388,10 +497,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
                             up.send(part)
                     if framing == "chunked":
                         up.send(b"0\r\n\r\n")
+                self.connection.settimeout(f.a.read_timeout)   # the body is in: back to the client's idle timeout
                 resp = up.getresponse()
             except ClientGone:
                 self.close_connection = True
                 return
+            except BodyTooSlow:
+                up.close()      # the instance's request ends unfinished: an incomplete body, never re-sent
+                return self.too_slow(f)
             except ValueError:
                 return self.refuse(400, "MODULE_FRONT_BAD_REQUEST",
                                    f"The request to {f.module} has a malformed body framing; it was not forwarded.")
@@ -519,7 +632,10 @@ def main(argv=None):
     ap.add_argument("--fall", type=int, default=2)
     ap.add_argument("--connect-timeout", type=float, default=2.0)
     ap.add_argument("--read-timeout", type=float, default=300.0)
-    ap.add_argument("--max-connections", type=int, default=64)
+    ap.add_argument("--max-connections", type=int, default=64, help="relayed requests at once (refusals not counted)")
+    ap.add_argument("--body-min-rate", type=float, default=1024.0,
+                    help="bytes a second a relayed request body must keep up after --body-grace (else 408)")
+    ap.add_argument("--body-grace", type=float, default=30.0, help="seconds before --body-min-rate applies")
     ap.add_argument("--status-file")
     a = ap.parse_args(argv)
     if a.probe_status:
@@ -550,7 +666,7 @@ def main(argv=None):
             return config_invalid(f"--health-json {kv!r} must be key=value")
         pairs.append((k, v))
     a.health_json = pairs
-    for name in ("interval", "connect_timeout", "read_timeout"):
+    for name in ("interval", "connect_timeout", "read_timeout", "body_min_rate", "body_grace"):
         if not getattr(a, name) > 0:
             return config_invalid(f"--{name.replace('_', '-')} must be positive")
     if a.rise < 1 or a.fall < 1 or a.max_connections < 1:
