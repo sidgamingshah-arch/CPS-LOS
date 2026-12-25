@@ -62,7 +62,9 @@ public class LlmEgressPolicy {
      * {@code EXTERNAL_DATA_PROVIDER} record approves it AND its exact host is on this channel's list — two keys.
      * Two more channels follow the same two-key rule: CBS (Theme Q), the core-banking system that receives the
      * bank's export batches, also an approved, enabled {@code CBS_ENDPOINT}; and BROKER (Theme T2), a commodity
-     * broker of decision-service's commodity-Murabaha adapter, also an approved {@code COMMODITY_BROKER}. ESIGN
+     * broker of decision-service's commodity-Murabaha adapter, also an approved {@code COMMODITY_BROKER}. FILING
+     * (U4 lane a) is a charge registry (or its relay) of decision-service's charge filing outbox ({@code filing/}),
+     * also an approved, enabled {@code FILING_ENDPOINT}. ESIGN
      * (U4 lane b) is an e-sign / e-stamp provider of decision-service's {@code esign/} adapter, also an approved,
      * licensed {@code ESIGN_PROVIDER}. Each has
      * its own boot list ({@link #bootKey(Channel)}), loopback by default; an approval on one channel never opens

@@ -3,7 +3,8 @@
 Air-gapped deployment self-check (G2, docs/DEPLOYMENT-AIR-GAPPED.md). Reports, check by check, whether a deployment's
 configuration lets anything leave the bank's network:
 
-  EGRESS_*        every boot egress allow-list (LLM / OCR / SCAN / DATA / CBS) names only loopback or a declared internal host
+  EGRESS_*        every boot egress allow-list (LLM / OCR / SCAN / DATA / CBS / BROKER / FILING / ESIGN) names only loopback
+                  or a declared internal host
   LLM_BASE_URL    the model is `none`, or an OpenAI-compatible server on an internal host that IS on the LLM allow-list
                   (a provider with no base-url would use the vendor's public endpoint)
   OCR / SCAN      an `http` OCR or malware-scan provider points at an internal host on its channel's list
