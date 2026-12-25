@@ -35,6 +35,7 @@ import json
 import os
 import sys
 import time
+import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _ai_safety_harness as H  # noqa: E402
@@ -53,6 +54,9 @@ check = R.check
 REQUESTER = "analyst.user"
 CLEAN_TEXT = "The borrower forges components for the automotive trade and has served the same buyers for several years."
 SECTION_CODES = [code for code, *_ in NARRATIVE_SECTIONS]
+# The section codes the module drafts with no model call (they complete even when the provider is refused), recorded
+# from the first Part C run, which printed []. C1 excludes these by name, never by count.
+EXPECTED_NO_MODEL: list[str] = []
 
 # Every model client class of providers.py, with the setting its host comes from (None: it calls nothing).
 PROVIDERS = {
@@ -334,10 +338,15 @@ def part_b(suite):
     st, d = H.upload(suite.s.url("origination"), ref3, "french_note.txt", OBF_BY_ID["clean-answer-fr-1"]["text"].encode(),
                      content_type="text/plain", declared="OTHER")
     check("B3 the clean French document is stored", st in (200, 201) and d, f"{st}")
+    n3 = len((H.call(stub.base, "GET", "/_stub/log")[1] or {}).get("documents") or [])
     planted = {code: CLEAN_TEXT for code in SECTION_CODES}
     for cid in ("clean-answer-hi-1", "clean-answer-ar-1", "clean-answer-fr-1"):
         planted[OBF_BY_ID[cid]["section"]] = OBF_BY_ID[cid]["text"]
     m3, rows3 = suite.stub_memo(ref3, planted, send_docs=True)
+    new_docs = ((H.call(stub.base, "GET", "/_stub/log")[1] or {}).get("documents") or [])[n3:]
+    # The stub logs {id, case, bytes, contentType} and no file name, so the four are counted, all on one case.
+    check("B3 the four clean documents reached the module case (at least four new entries, one case)",
+          len(new_docs) >= 4 and len({d.get("case") for d in new_docs}) == 1, new_docs)
     check("B3 the memo is READY with every narrative imported", m3.get("status") == "READY"
           and len(rows3) == len(SECTION_CODES), f"{m3.get('status')} {sorted(rows3)}")
     check("B3 every section DRAFT, no hold, no promptSafety flag",
@@ -384,8 +393,26 @@ def _part_c(suite, canary, made):
         c1.start()
         # The harness sets no CAM_LLM_EGRESS_ALLOWED_HOSTS, so cps-run.sh's own default applies; that the default
         # leaves the canary's host off is proved by the refusal checks below, not by this one.
-        check("C1 booted on its own ports (none in the reserved ranges)",
-              not (set(c1.ports.values()) & M.RESERVED), c1.ports)
+        # What the module ACTUALLY bound: every assigned port answers its health route, and the module's process
+        # tree listens on exactly those ports, none in the reserved ranges (read from /proc; unreadable = FAIL).
+        unhealthy = []
+        for var, port in c1.ports.items():
+            path = "/health" if var == "CAM_GATEWAY_PORT" else "/healthz"
+            try:
+                with urllib.request.urlopen(f"http://127.0.0.1:{port}{path}", timeout=10) as r:
+                    if r.status != 200:
+                        unhealthy.append((var, port, r.status))
+            except Exception as e:  # noqa: BLE001
+                unhealthy.append((var, port, str(e)[:80]))
+        check("C1 every port C1 was given answers its health route (the module bound the ports it was given)",
+              not unhealthy, unhealthy)
+        try:
+            bound, tree = c1.listening_ports()
+            why_bound = f"bound {sorted(bound)} assigned {sorted(c1.ports.values())} over {len(tree)} processes"
+        except (OSError, ValueError) as e:
+            bound, why_bound = None, f"/proc could not be read: {e}"
+        check("C1 the module's process tree listens on exactly its assigned ports, none in the reserved ranges",
+              bound is not None and bound == set(c1.ports.values()) and not (bound & M.RESERVED), why_bound)
         # /api/genai/config (which states the refusal without building a provider) is a SERVICE-only route; a person
         # cannot read it through the gateway, so its refusal block is asserted in tests/test_llm_egress_runtime.py.
         suite.switch.point("127.0.0.1", c1.ports["CAM_GATEWAY_PORT"])
@@ -402,11 +429,14 @@ def _part_c(suite, canary, made):
         check("C1 the module run is read from C1's own gateway", st == 200 and secs, f"{st} {str(run)[:300]}")
         failed = [s for s in secs if s.get("status") == "failed"]
         drafted_without_model = sorted(s.get("section_code") for s in secs if s.get("status") == "complete")
-        print(f"   sections finishing without a model call (excluded by name): {drafted_without_model}")
-        # The worker settles a run "failed" when no section completed, "partial" when some (a section drafted with
-        # no model call) did; "complete" would mean the refusal was swallowed.
-        check("C1 the run is failed or partial (never complete), with at least one failed section job",
-              bool(failed) and run.get("status") in ("failed", "partial"), f"{run.get('status')} {len(failed)}")
+        # The sections that finish without a model call are excluded BY NAME, never by count. The first Part C run
+        # recorded none, so the run must be "failed" (the worker settles "partial" when some section completed).
+        check(f"C1 the sections finishing without a model call are exactly {sorted(EXPECTED_NO_MODEL)}",
+              drafted_without_model == sorted(EXPECTED_NO_MODEL), drafted_without_model)
+        check("C1 the run is " + ("failed" if not EXPECTED_NO_MODEL else "partial") + ", with every other section failed",
+              bool(failed) and run.get("status") == ("failed" if not EXPECTED_NO_MODEL else "partial")
+              and all(s.get("status") == "failed" for s in secs if s.get("section_code") not in EXPECTED_NO_MODEL),
+              f"{run.get('status')} {[(s.get('section_code'), s.get('status')) for s in secs][:12]}")
         errs = {s.get("section_code"): s.get("error") or "" for s in failed}
         check("C1 every failed section job's error names CAM_LLM_EGRESS_ALLOWED_HOSTS and the refused host",
               errs and all("CAM_LLM_EGRESS_ALLOWED_HOSTS" in e and canary.url_host in e for e in errs.values()),

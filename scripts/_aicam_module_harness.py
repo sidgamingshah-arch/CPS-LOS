@@ -116,6 +116,51 @@ class Module:
     def cleanup(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
+    def listening_ports(self):
+        """The TCP ports the module's process tree (the supervisor in AICAM_PID_FILE and its descendants) listens
+        on, read from /proc. Raises OSError when /proc cannot be read (a FAIL of the suite, never a skip)."""
+        with open(self.env["AICAM_PID_FILE"], encoding="ascii") as f:
+            root = int(f.read().strip())
+        children = {}
+        for name in os.listdir("/proc"):
+            if not name.isdigit():
+                continue
+            try:
+                with open(f"/proc/{name}/stat", encoding="ascii", errors="replace") as f:
+                    stat = f.read()
+            except OSError:
+                continue  # the process exited meanwhile
+            ppid = int(stat[stat.rindex(")") + 2:].split()[1])
+            children.setdefault(ppid, []).append(int(name))
+        tree, todo = set(), [root]
+        while todo:
+            pid = todo.pop()
+            if pid not in tree:
+                tree.add(pid)
+                todo.extend(children.get(pid, []))
+        inodes = set()
+        for pid in tree:
+            fd_dir = f"/proc/{pid}/fd"
+            try:
+                fds = os.listdir(fd_dir)
+            except FileNotFoundError:
+                continue  # the process exited meanwhile
+            for fd in fds:
+                try:
+                    link = os.readlink(os.path.join(fd_dir, fd))
+                except OSError:
+                    continue
+                if link.startswith("socket:["):
+                    inodes.add(link[8:-1])
+        ports = set()
+        for table in ("/proc/net/tcp", "/proc/net/tcp6"):
+            with open(table, encoding="ascii") as f:
+                for line in f.readlines()[1:]:
+                    cols = line.split()
+                    if len(cols) > 9 and cols[3] == "0A" and cols[9] in inodes:
+                        ports.add(int(cols[1].rsplit(":", 1)[1], 16))
+        return ports, tree
+
     def log_tail(self, name="cps-aicam.log", n=1500):
         p = os.path.join(self.env["AICAM_LOG_DIR"], name)
         try:
