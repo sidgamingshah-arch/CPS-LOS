@@ -106,7 +106,12 @@ Every file written is under `client/bdb/**`. Both guards exit 0 on every commit,
 | `e2fea46` | `deploy/bdb.properties` and its boot proof (assertion 14) |
 | `f9efbf5` | steps 6 and 7 at uat on the contract stubs (assertion 13) |
 | `7d916c5` | BRANCH-PLAN line references, step 5 at uat, §5.6; the README `deploy/` row |
-| (this one) | this handoff |
+| `87dbdb8` | this handoff (round 1) |
+| `0c4c104` | round 2: inputs schema and README (cba-content-1, cba-content-2) |
+| `5d76561` | round 2: suite checks that can fail (bdb-suite-1..4, 6a; cba-content-1/2) |
+| `06e1c6d` | round 2: handoff corrections and the Round 2 section (bdb-suite-5, 6b) |
+| `53b07a7` | round 2: forward merge of `origin/client/bdb` (`fc830e39`), approved once by the owner |
+| (this one) | round 2: merged-tip counts in this handoff |
 
 ## Verification
 
@@ -243,6 +248,14 @@ The integrator reviewed `87dbdb89`, with an adversarial verifier per area. There
 - `check_overlay_thin --ref client/bdb`: 0 problems after every round-2 commit.
 - Q6 stays on its default, as the review asked.
 
-**The forward merge of `origin/client/bdb` (`fc830e39`) is not done.** It was refused by this session's permission check, so it needs the owner's approval. So the suite above ran on `d307592d`'s product code, without U2 lane a's DoA org placement. The full regression on the merged tip has not been run, and round 1's regression (257 suites, 20,745 passed, 0 failed) is the last one.
+**The forward merge of `origin/client/bdb` (`fc830e39`) is done: `53b07a7`.** This session's permission check refused it first. It ran once, as a single command, with the owner's explicit one-time approval. That command also confirmed that `origin/product/base` (`0e5bdbc`) contains `0e5bdbc1`. The merge brings U2 lane a's DoA org placement and the U3-U5 briefs (40 files). No conflict, and no file under `client/bdb/**` was changed by it.
 
-Once the merge is approved: merge `origin/client/bdb`, re-run `e2e_bdb_overlay` and both guards, run the full regression, and record the counts here. If U2 lane a moves the BHD route, assertion 7 is where it shows.
+**After the merge (on `53b07a7`):**
+- `check_client_content --ref client/bdb`: 0 hits. `check_overlay_thin --ref client/bdb`: 32 paths, 0 problems.
+- `mvn -DskipTests clean package`: exit 0.
+- `e2e_bdb_overlay` on its own: **129 passed, 0 failed, 111 s wall**. U2 lane a does not move the BHD route: assertion 7 still routes the AA deal at 2,000,000 BHD to RM_HEAD, SINGLE_SIGNATORY, under `cbb_doa_matrix_illustrative` v1.
+- **Full regression on the merged tip** (fresh data directory, `run-all.sh`, then `run_regression.py`; git sha `53b07a77ef3b`): **259 suites, 20,922 passed, 0 failed, Overall PASS**, 99 min.
+  - Base suites (all except `e2e_bdb_overlay`): 258 suites, 20,793 passed, 0 failed. This is not comparable with the round-1 reference (256 / 20,639 / 0) because the merge adds base suites, `e2e_org_routing` (109 / 0) and `e2e_org_rollups` (52 / 0) among them.
+  - Neighbours: `e2e_overlay_applier` 65 / 0, `e2e_bahrain_pack` 52 / 0, `e2e_islamic_finance` 74 / 0, `e2e_base_posture` 31 / 0, `e2e_jurisdiction_availability` 22 / 0, `e2e_channel_intake_safeguards` 83 / 0.
+  - `e2e_bdb_overlay` in the regression hook (before the rekyc suites): 129 / 0, 111 s.
+  - The report files went to scratch, not into the repo. The stack was stopped afterwards.
