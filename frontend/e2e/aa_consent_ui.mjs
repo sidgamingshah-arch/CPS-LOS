@@ -11,7 +11,12 @@
  *   3. Resume: the Fetch opens a dialog whose only choice is the live consent; the request (answered here, never sent)
  *      names it as consentRef and carries no consentHandle.
  *   4. An ANALYST (no aa-consent-manage) sees Register and the row's moves disabled with the reason.
- * Finally the policy is put back as found.
+ *   5. The moves follow effectiveStatus: the list answer with this row read {status: ACTIVE, effectiveStatus: EXPIRED}
+ *      shows an EXPIRED chip and no Pause / Resume / Revoke.
+ * Finally the policy is put back as found: it is read before it is switched on (a marker file in the OS temp dir
+ * records that it was found OFF, so a run that died before its restore is put right by the next one), and the restore
+ * asserts the shared policy reads active: false. AA_UI_PLANT_FAILURE=after-enable (test-only) fails the run right
+ * after the switch-on, to prove that.
  * Usage: node e2e/aa_consent_ui.mjs [screenshot dir]   (Vite on :5173, gateway on :8080)
  */
 import { execFileSync } from "node:child_process";
@@ -30,41 +35,72 @@ const SUF = Date.now().toString(36).toUpperCase();
 const CLEAR = `clear.${SUF.toLowerCase()}@aa-ui`;
 
 // ---------------------------------------------------------------- 0. fixture
-let fx = null;
-try {
-  fx = py(`
+// The policy is the SHARED stack's, so it is read (and its state written to a marker file) in its own call BEFORE it
+// is switched on: the restore below rests on that reading, never on a later fixture step having succeeded.
+const PY_HEAD = `
 import sys, json
-sys.path.insert(0, ${JSON.stringify(SCRIPTS)})
-import _knowledge_harness as K
-import _aa_consent_fixture as AAC
-cfg, cpu = ${JSON.stringify(GW + "/config")}, ${JSON.stringify(GW + "/counterparty")}
-found = AAC.policy(cfg)
-AAC.enable_policy(cfg)
-cp = K.make_cp("AaUi", "rm.user")
-key = "CNS-AAUI-" + ${JSON.stringify(SUF)}
-AAC.consent_record(cfg, key, cp["reference"])
-print(json.dumps({"cpId": cp["id"], "cpRef": cp["reference"], "recordKey": key, "foundActive": (found or {}).get("active")}))
-`);
-} catch (e) { ok("fixture: the policy on, a counterparty and a registered consent", false, String(e?.stdout ?? e?.message ?? e)); }
-if (fx) ok("fixture: the policy on, a counterparty and its approved CONSENT_RECORD", !!fx.cpRef && !!fx.recordKey, JSON.stringify(fx));
-
-const restore = () => {
-  if (!fx || fx.foundActive !== false) return;
-  try {
-    execFileSync("python3", ["-c", `
-import sys
 sys.path.insert(0, ${JSON.stringify(SCRIPTS)})
 import _aa_consent_fixture as AAC
 cfg = ${JSON.stringify(GW + "/config")}
+`;
+const fs = await import("node:fs");
+const os = await import("node:os");
+const MARKER = path.join(os.tmpdir(), "aa_consent_ui.policy-found.json");
+const PLANT = process.env.AA_UI_PLANT_FAILURE || "";     // test-only: "after-enable" proves the restore
+const policyActive = () => py(PY_HEAD + `
+p = AAC.policy(cfg)
+print(json.dumps({"held": p is not None, "active": (p or {}).get("active")}))
+`);
+const putBackOff = () => execFileSync("python3", ["-c", PY_HEAD + `
 p = AAC.policy(cfg)
 if p and p.get("active") is True: AAC.set_policy(cfg, dict(p, active=False))
 `], { encoding: "utf8", timeout: 120000 });
+let found = null;   // the policy as this run found it, read before anything is switched on
+let fx = null;
+let browser = null;
+const restore = () => {
+  if (!found || found.active !== false) return;   // found ON (or unread): nothing of ours to put back
+  try {
+    putBackOff();
+    fs.rmSync(MARKER, { force: true });
     console.log("  NOTE  AA_CONSENT_POLICY put back OFF");
   } catch (e) { ok("cleanup: the policy is put back as found", false, String(e?.message ?? e)); }
+  try {
+    const after = policyActive();
+    ok("cleanup: the shared policy reads active: false afterwards", after.active === false, JSON.stringify(after));
+  } catch (e) { ok("cleanup: the shared policy reads active: false afterwards", false, String(e?.message ?? e)); }
 };
 
+try {
+  // A previous run that died before its restore left the marker: put the policy it switched on back OFF first.
+  if (fs.existsSync(MARKER)) {
+    const left = JSON.parse(fs.readFileSync(MARKER, "utf8"));
+    if (left.foundActive === false && policyActive().active === true) {
+      putBackOff();
+      console.log("  NOTE  a previous run left AA_CONSENT_POLICY on: put back OFF before starting");
+    }
+    fs.rmSync(MARKER, { force: true });
+  }
+  found = policyActive();
+  if (found.active === false) fs.writeFileSync(MARKER, JSON.stringify({ foundActive: false, at: new Date().toISOString() }));
+  fx = py(PY_HEAD + `
+import _knowledge_harness as K
+cpu = ${JSON.stringify(GW + "/counterparty")}
+AAC.enable_policy(cfg)
+if ${JSON.stringify(PLANT)} == "after-enable":
+    raise SystemExit("PLANTED FAILURE after enable_policy (AA_UI_PLANT_FAILURE=after-enable)")
+cp = K.make_cp("AaUi", "rm.user")
+key = "CNS-AAUI-" + ${JSON.stringify(SUF)}
+AAC.consent_record(cfg, key, cp["reference"])
+print(json.dumps({"cpId": cp["id"], "cpRef": cp["reference"], "recordKey": key}))
+`);
+  ok("fixture: the policy on, a counterparty and its approved CONSENT_RECORD", !!fx.cpRef && !!fx.recordKey, JSON.stringify(fx));
+} catch (e) {
+  fx = null;
+  ok("fixture: the policy on, a counterparty and its approved CONSENT_RECORD", false, String(e?.stderr || e?.stdout || e?.message || e));
+}
+
 const EXE = PW_NAME === "playwright-core" ? chromePath() : undefined;
-const browser = await pw.chromium.launch(EXE ? { executablePath: EXE, headless: true, args: ["--no-sandbox"] } : {});
 const shot = async (page, name, sel) => {
   try { const el = sel ? page.locator(sel).first() : page; await el.screenshot({ path: `${OUT}/${name}.png`, timeout: 10000 }); }
   catch (e) { console.log(`  NOTE  screenshot ${name} not taken (${String(e?.message ?? e).split("\n")[0]})`); }
@@ -77,6 +113,16 @@ const until = async (cond, ms = 15000) => {
   const end = Date.now() + ms;
   while (Date.now() < end) { if (await cond()) return true; await new Promise((r) => setTimeout(r, 200)); }
   return !!(await cond());
+};
+const openTabOn = async (page, who) => {
+  await login(page, who);
+  await page.goto(`${BASE}/#/counterparties?cp=${encodeURIComponent(fx.cpRef)}`, { waitUntil: "domcontentloaded" });
+  await page.waitForSelector('[role="tab"]:has-text("External data"), .tabs button:has-text("External data")', { timeout: 25000 });
+  await page.locator('[role="tab"]:has-text("External data"), .tabs button:has-text("External data")').first().click();
+  await card(page).waitFor({ state: "visible", timeout: 25000 });
+  await row(page).waitFor({ state: "visible", timeout: 25000 });
+  await page.waitForTimeout(800);
+  return page;
 };
 const openTab = async (who, page0) => {
   const page = page0 ?? await (await browser.newContext({ viewport: { width: 1500, height: 1000 } })).newPage();
@@ -107,6 +153,7 @@ const move = async (page, verb, reason) => {
 
 try {
   if (fx) {
+    browser = await pw.chromium.launch(EXE ? { executablePath: EXE, headless: true, args: ["--no-sandbox"] } : {});
     console.log("== 1. the RM registers a consent through the dialog; the customer's handle masked ==");
     const page = await openTab("rm.user");
     const fetch0 = aaRow(page).locator('button:has-text("Fetch"), button:has-text("Refresh")').first();
@@ -211,11 +258,38 @@ try {
     ok("...with the reason in words", (await card(ap).innerText()).includes("aa-consent-manage"), "");
     ok("the row's Pause is disabled too", await row(ap).locator('button:has-text("Pause")').first().isDisabled(), "");
     await ap.context().close();
+
+    console.log("== 5. the moves follow effectiveStatus: a row stored ACTIVE but derived EXPIRED offers none ==");
+    // The server derives EXPIRED at read time (validUntil before today, UTC) before any write records it, so a row can
+    // read {status: ACTIVE, effectiveStatus: EXPIRED}. The answers are the server's own, with only that field of this
+    // consent changed (status pinned ACTIVE).
+    const ep = await (await browser.newContext({ viewport: { width: 1500, height: 1000 } })).newPage();
+    let rewritten = 0;
+    // the card reads the list, then each consent's detail (its rows are the details): both answers are rewritten
+    const derive = (c) => c && c.reference === fx.ref ? (rewritten++, { ...c, status: "ACTIVE", effectiveStatus: "EXPIRED" }) : c;
+    await ep.route(/\/counterparty\/api\/aa-consents(\?|\/AAC-[0-9]+$)/, async (route) => {
+      try {
+        const resp = await route.fetch();
+        const body = await resp.json().catch(() => null);
+        const out = Array.isArray(body) ? body.map(derive) : derive(body);
+        await route.fulfill({ response: resp, body: JSON.stringify(out), contentType: "application/json" });
+      } catch (e) { console.log(`  NOTE  route error ${String(e?.message ?? e)}`); await route.continue().catch(() => undefined); }
+    });
+    await openTabOn(ep, "rm.user");
+    const er = row(ep);
+    await shot(ep, "03-derived-expired", "[data-aa-consents]");
+    ok("the derived-expired row shows an EXPIRED chip", (await statusOf(ep)) === "EXPIRED",
+      `${await statusOf(ep)} | ${(await card(ep).innerText()).slice(0, 600)}`);
+    ok("...and offers no Pause", (await er.locator('button:has-text("Pause")').count()) === 0, await er.innerText());
+    ok("...and no Revoke", (await er.locator('button:has-text("Revoke")').count()) === 0, await er.innerText());
+    ok("...and no Resume", (await er.locator('button:has-text("Resume")').count()) === 0, await er.innerText());
+    ok("...(the server's answers, with that one consent rewritten)", rewritten > 0, `${rewritten}`);
+    await ep.context().close();
   }
 } catch (e) {
   ok("the browser run completed", false, String(e?.stack ?? e));
 } finally {
-  await browser.close();
+  if (browser) await browser.close().catch(() => undefined);
   restore();
 }
 const failed = results.filter(([, c]) => !c).length;

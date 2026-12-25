@@ -173,9 +173,10 @@ The driver first ran 6, 7, 10, 11 and 12 without rebuilding origination after re
 as well. All five were re-run on a clean baseline (the counts above). 1–4 ran before 5, and 13 rebuilt every module
 clean. After the last revert, config, counterparty and origination were rebuilt clean.
 
-- **8. Delete the AA row in `releaseIfUnfinished` again:** not provable by any suite. The row is kept ABANDONED at
-  `ExternalDataHub.java:552-558` only when an exception escapes after the reservation and before the outcome is
-  recorded, and no suite can provoke one.
+- **8. Delete the AA row in `releaseIfUnfinished` again:** this said "not provable by any suite"; that was wrong. The
+  row is kept ABANDONED at `ExternalDataHub.java:552-558` when an exception escapes after the reservation and before the
+  outcome is recorded, and a suite CAN provoke one: Round 2 swaps the private store's DMS `documents` directory for a
+  plain file, so storing the AA's answer as evidence throws. The case is in §E and this mutation (34) is proved in §10.
 - **9. Drop the `aa-consent` key from `lockAll`** (`ExternalDataHub.java:507-509`): not provable on SQLite. The single
   writer still serialises the four parallel requests, so §E's race passes. The two-instance PostgreSQL proof is a
   follow-up (§9).
@@ -366,3 +367,96 @@ an AA consent reference into a prompt must add `AAC` first.
 **Follow-up for `e2e_postgres_profile`**: two counterparty instances on one PostgreSQL. N parallel AA fetches on a
 PERIODIC consent allowing k < N send exactly k (the stub's hit count), and the call log holds k counted rows.
 Mutation 9 (drop the `aa-consent` key from the `lockAll`) must turn it red there.
+
+## 10. Round 2 — integration review
+
+Merged `origin/product/base` `3c0195e4` first (`e8aaeb2`, no conflict, migration parity OK). The hub edits stay where
+they were. Each confirmed finding has its own commit; every suite finding has the case that would have caught it,
+proved by a mutation (plant the defect, see the case go red, restore). The two refuted findings are noted at the end.
+
+### Findings and changes
+
+| Finding | Change | Commit |
+|---|---|---|
+| u3d-gate-1 | `ExternalDataDomains` refuses a record keyed `AA` whose connector is not AA, and any record declaring `sourceSystem` `ACCOUNT_AGGREGATOR` unless its connector is AA (submit, bulk, approval, and the registry's re-validation on read). `ExternalDataHub.fetch` (the counterparty-side door) refuses the AA domain or any AA source: 400 `AA_CONSENT_REQUIRED`, nothing sent. Other built-in keys on other connectors are unaffected (`e2e_data_sources_config` 81/0). §M cases. The intro's "no switch that lets an AA request leave without a consent" is now true of configuration as well. | `7e983ca` |
+| u3d-expiry-1 | `reserveRefusal` records the derived EXPIRED (`recordDerivedExpiry`) when the consent stopped being live between admit and reserve. **No seam** lets a test straddle the two (there is no pause between them), so the closest proof is §D's EXPIRED case: one EXPIRY event, recorded by SYSTEM, a second refusal adding none. | `f292876` |
+| u3d-ui-1 | The consent card's moves key on `effectiveStatus` (falling back to `status`). | `0181c01` |
+| u3d-docs-1 | §3 names `external_data_records.aa_consent_ref` (nullable; `varchar(40)` on SQLite, `text` on PostgreSQL). §9 never named the table. | `94a6d9f` |
+| u3d-config-1 | The upgrade step in `docs/AA-CONSENT.md` §6 and §9: before upgrading, list `EXTERNAL_DATA_DOMAIN` records whose connector is not AA and whose identifiers include `consentHandle` (and any record re-pointing AA or declaring `ACCOUNT_AGGREGATOR` on another connector), and re-author each by maker-checker; otherwise the registry skips it with a WARN only. | `94a6d9f` |
+| u3d-th-1, th-4, th-2, th-3, th-8, th-9, th-10, th-6, test-1a | Suite cases in `e2e_aa_consent` (below). §N uses the new `scripts/aa_handover_stub.py` (a fake hub, OS-assigned port, one request per connection). | `d176e55`, `f4c05b5` |
+| u3d-test-1b, th-5 | `aa_consent_ui.mjs`: the policy is read in its own call before it is switched on and the restore rests on that reading; a marker file lets the next run put back a policy a dead run left on; the browser launch is inside the try; the restore asserts `active: false`. Step 5 is the u3d-ui-1 check. | `4b823e3` |
+
+**The suite cases.** th-1: `AA_CONSENT_RECORD_MISMATCH` (data categories moved; another subject), `AA_PURPOSE_NOT_ACTIVE`
+at fetch, `AA_COUNTERPARTY_NOT_LIVE` (fetch and register), `AA_CONSENT_AMBIGUOUS` (a consentRef with another consent's
+handle; one handle under two AAs with no provider, the message naming no `AAC-` reference), and §E's fetch admitted by
+the registered handle. th-4: every §D refusal writes no call row, and §D ends with none metered and none carrying a
+request digest. th-2: an AA answering 503, timing out or NO_RECORD counts (one row with a digest, the next request under
+`{DAY, 1}` refused); and the round-1 residual: **ABANDONED is provoked** by swapping the private store's DMS
+`documents` directory for a plain file, so storing the answer throws after the reservation — kept ABANDONED, not
+metered, counted. th-3: the window's length (moved 10 days back: still 409 with `windowFrom` about a month back; 32 days:
+admitted and sent; the ONETIME row moved a year back: still 409). th-10: the counted `requestSha256` equals the sha256 of
+the bytes the AA received; §F's TERM_DEPOSIT under a DEPOSIT-only request is OUTSIDE_CONSENT. th-8: the list and detail
+GETs — no X-Actor 400, AI_AGENT 403, a person with neither action 403, an analyst 200 masked. th-9: `figures_unchanged`
+after D, E, F, G, H and L. th-6 (§N): a private origination booted against the fake hub (all twelve `*_SERVICE_URL`s
+pinned by the harness, `COUNTERPARTY_SERVICE_URL` overridden) is handed a genuine RETRIEVED handover captured from the
+real hub with its `aaConsent` block removed, and one with the consent's `dataFrom` a day after the statement's
+`periodFrom`: each 409 `AA_ANSWER_OUTSIDE_CONSENT`, audited on origination's trail naming the person,
+`external_data_records` unchanged; the genuine handover through the same fake hub lands (the control). test-1a: the suite
+and `_aa_consent_fixture.py` use the UTC date. The named zones (Asia/Kolkata, Pacific/Kiritimati) are on the UTC date at
+the hour the proof ran, so the proof used `TZ=Etc/GMT+12`, whose local date was a day behind: **224 passed, 0 failed**.
+
+### Mutation proofs (`e2e_aa_consent`, each on its own checkout, restored and rebuilt after)
+
+| # | Planted defect | Result | Red cases |
+|---|---|---|---|
+| 21 | gate-1: drop the validator's AA-key / AA-source checks | 196 / 9 | §M submit, bulk, approval, nothing stored |
+| 22 | gate-1: drop `ExternalDataHub.fetch`'s AA refusal | 225 / 1 | §M counterparty-side fetch |
+| 23 | th-1a: delete the mismatch refusal | 218 / 8 | §D both MISMATCH cases, then knock-on §D cases |
+| 24 | th-1b: delete the active-purpose check | 220 / 6 | §D purpose case, then knock-on |
+| 25 | th-1c: delete `requireLive(cp)` in the gate | 221 / 5 | §D closed counterparty, then knock-on |
+| 26 | th-2: count only metered or IN_FLIGHT rows | 220 / 6 | §E 503, timeout and ABANDONED counted (NO_RECORD stays green: it is metered) |
+| 27 | th-3: a one-day window for every unit | 225 / 1 | §E the 10-days-back case |
+| 28 | th-4: persist a metered call row on the admit refusal path | 194 / 32 | every §D refusal's "no call row" |
+| 29 | th-8: `requireReader` a no-op | 223 / 3 | §B' the three refused readers |
+| 30 | th-10a: hash the body before `withFiRequest` | 225 / 1 | §E digest = bytes received |
+| 31 | th-10b: remove the answer's FI-type comparison | 225 / 1 | §F TERM_DEPOSIT under DEPOSIT |
+| 32 | th-6: delete origination's re-check (`FinancialDataService`) | 221 / 5 | §N both refusals and their audit |
+| 33 | test-1a: the suite reads the local date, run under `TZ=Etc/GMT+12` | 55 / 4 | the suite cannot run (a CONSENT_RECORD dated a day early is refused) |
+| 34 | round-1 mutation 8: delete the AA row in `releaseIfUnfinished` | 224 / 2 | §E ABANDONED kept and counted |
+
+In 23–25 and 28 the later §D cases go red as a knock-on: once one refusal is skipped, that fetch is sent, and the next
+cases meet a different state. The target case is red in each.
+
+**Browser** (`aa_consent_ui`, shared stack + Vite): **26 passed, 0 failed**. The u3d-ui-1 mutation (the moves keyed on
+`c.status` again) reads 24 / 2 (step 5's Pause and Revoke). `AA_UI_PLANT_FAILURE=after-enable` fails the fixture
+right after the switch-on and the run ends with "the shared policy reads active: false" PASS. A dead run simulated
+(policy on, marker left) is put right at the next start-up ("a previous run left AA_CONSENT_POLICY on: put back OFF"),
+26 / 0.
+
+### Counts after the clean build (`mvn -DskipTests clean package`)
+
+| Suite | Passed | Failed |
+|---|---|---|
+| `e2e_aa_consent` | 226 | 0 |
+| `e2e_connector_hub` | 99 | 0 |
+| `e2e_report_intelligence` | 70 | 0 |
+| `e2e_data_sources_config` | 81 | 0 |
+| `e2e_individuals_lifecycle` | 172 | 0 |
+| `aa_consent_ui` (browser) | 26 | 0 |
+
+Full regression on a fresh shared stack (`run-all.sh` on an empty `HELIX_DATA_DIR`, jars from the clean build; no
+Java changed between that build and `fbbfb684`): `regression-reports/20261225T093652` — **261 suites, 21,200 passed,
+0 failed**, Overall PASS. Against the reference product/base report `20261225T031019` (`3bced540`: 260 suites,
+20,973 passed, 0 failed) every reference suite keeps its count except `e2e_connector_hub` (98 → 99, the lane's AA
+consent case); the one new suite is `e2e_aa_consent` (226). 20,973 + 1 + 226 = 21,200. `e2e_report_intelligence`
+keeps 70 (the lane changed its fixture, not its count).
+
+### Refuted, no action
+
+- **u3d-privacy-1.** Refuted by the integrator; nothing changed. Left as an open question for a later G3 round, as the
+  integrator allowed.
+- **u3d-th-7.** Refuted by the integrator; nothing changed.
+
+### Approvals nobody here can give
+
+None. Every step ran in this session.
