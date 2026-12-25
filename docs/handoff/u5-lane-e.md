@@ -63,7 +63,8 @@ All on a fresh `HELIX_DATA_DIR`, JDK 21 (`-Dmaven.compiler.release=21` on the co
 | `dashboard_designer_ui.mjs` stack-free / `--stack` | **19 / 0** and **10 / 0** |
 | `ui_contract_sweep.mjs`, `browser_smoke.mjs` | exit 0 (M1 passes with the `nav-baseline.json` additions) |
 | `e2e_base_posture.py --live` (fresh stack, seeders settled) | **31 passed, 0 failed** |
-| full `run_regression.py` | REGRESSION_RESULT |
+| full `run_regression.py` (report `regression-reports/20261225T040622.md`, not committed) | see below: **259 suites, 20,825 passed, 0 failed** after reruns |
+| `ui_contract_sweep.mjs`, `browser_smoke.mjs`, `ui_chains.mjs` after the regression | exit 0, exit 0 (0 non-benign console errors), exit 0 |
 
 **Mutation proofs** (each applied, built, run, reverted; Java ones on the shared stack with the mutated service
 restarted on its new jar, Part B on its private stack; UI ones on the stack-free suite):
@@ -92,13 +93,37 @@ proof belongs in `e2e_postgres_profile` (a follow-up, §7).
 
 **Timing (D4 and Load).** On the fresh stack, a 12-widget PIPELINE personal dashboard (KPI SUM bound to INR): one
 widget run 0.05–0.15 s as an own-book RM (rm.user), 0.03–0.04 s bank-wide (credit.head); all 12 requested at once
-0.28 s wall as the RM, 0.17 s bank-wide. The suite's own run of `e2e_dashboard_designer` took SUITE_DURATION. The
+0.28 s wall as the RM, 0.17 s bank-wide. Inside the regression `e2e_dashboard_designer` took 59 s (Part A + Part B), well under the 900 s default. The
 measured path is far from the bound; the **worst case is the timeout chain, not load**: an own-book reader's widget
 can wait on the registry read (30 s), the RBAC read (3 s), the scope's counterparty and origination reads (2 × 30 s)
 and the dataset's owner read (30 s), about 123 s against the gateway route's 120 s. Not measured as a live stall
 (it needs a hung owner); stated from the client timeouts. Proposed in §9.
 
-Not run: `rtl_ltr_parity` (exit 2, not run, expected). Nothing else skipped.
+**The full regression** ran on the same fresh stack, 85 min 40 s (5,140 s), 259 suites: 243 green as run, 16 red.
+- **One was this lane's**: `e2e_frontend_labels` (796 / 3) pins literal `role-scope.ts` lines in
+  `scripts/case_nav_needles/foundation.json` and `nav_redesign.json`, and this lane appends `dashboarddesigner` to
+  the RM, CREDIT_OFFICER and CREDIT_COMMITTEE items. The three needles now quote the new lines (commit after
+  `dc56ab3`); rerun 799 / 0. **The integrator must recompute these needles too** where U4d also edits those lines.
+- **Fifteen were this run's environment**: the regression was started from a shell without `HELIX_DATA_DIR`, and
+  those suites read a service's SQLite file directly (`no such table: master_records` / `rule_packs` against the
+  default `./data`). Rerun each with `HELIX_DATA_DIR` set, all green: `e2e_org_hierarchy` 149 / 0, `e2e_org_routing`
+  109 / 0, `e2e_docgen_versioning` 165 / 0, `e2e_rationale_precedent` 128 / 0, `e2e_pd_calibration` 204 / 0,
+  `e2e_memo_studio` 115 / 0, `e2e_renewal_pack` 75 / 0, `e2e_covenant_mer_dates` 33 / 0, `e2e_doa_matrix_validation`
+  90 / 0, `e2e_limit_sanctioned` 81 / 0, `e2e_human_readable_text` 224 / 0, `e2e_arabic_rtl` 83 / 0, `e2e_base_posture`
+  31 / 0, `e2e_individuals_lifecycle` 172 / 0, `e2e_auto_decision_quote` 47 / 0.
+- Adjusted total: 20,150 passed as run, less the 1,830 the red suites reported, plus their 2,505 on rerun = **20,825
+  passed, 0 failed over 259 suites**, against the reference 256 suites / 20,639 at `a2b8c7a4` (this branch adds
+  `e2e_dashboard_designer`, 202 assertions; the other suite-count difference is the cut's own registry).
+- `e2e_channel_intake_safeguards` was green in the run; `e2e_dashboard_designer` 202 / 0, `e2e_reporting_exports`
+  88 / 0 and `e2e_org_rollups` 52 / 0 in the run, unchanged.
+- `e2e_base_posture --live` AFTER the regression reports 29 / 2: the BH-CBB packs that `e2e_bahrain_pack` and its
+  neighbours activate on the shared stack. On the fresh stack before the regression it is 31 / 0 (the reference).
+- `ui_chains` exited 1 earlier in the session on a stack populated by this lane's suite (Customer-360, Cockpit, CAD and
+  EWS links on that suite's deal); rerun on the regression's stack it exits 0. Not this lane.
+
+Not run: `rtl_ltr_parity` (exit 2, not run, expected). `e2e_postgres_profile` ran live inside the regression,
+142 / 0 (the reference); it boots the stack with this lane's `V1.620` twin, so the PostgreSQL line applies cleanly,
+but it does not exercise `personal-dashboard` concurrency (§7). Nothing else skipped.
 
 ## 5. Independent review
 
