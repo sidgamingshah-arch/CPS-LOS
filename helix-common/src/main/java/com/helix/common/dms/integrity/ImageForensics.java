@@ -82,7 +82,10 @@ public final class ImageForensics {
     /** Trailing bytes that are all 00 / FF and at most this long are padding, not data. */
     static final int PADDING_MAX = 4096;
 
-    /** Image-editing tools rather than the device that captured the image. Lower case; matched as substrings. */
+    /**
+     * Image-editing tools rather than the device that captured the image. Lower case; matched as a whole word by
+     * {@link #namesWord} (neither neighbour a letter; a version may follow, e.g. "gimp2.10").
+     */
     static final List<String> IMAGE_EDITORS = List.of("adobe photoshop", "photoshop", "gimp", "paint.net",
             "pixelmator", "affinity photo", "photopea", "snapseed", "picsart", "lightroom", "canva", "fotor", "pixlr",
             "luminar", "photoscape", "corel paintshop");
@@ -306,11 +309,16 @@ public final class ImageForensics {
         // data after the first image's end: accounted from the JPEG's own declarations, never from the name
         String declaredBy = null;
         if (f.trailing > 0) {
-            if (mpf != null && mpfCovers(b, mpf, eoi)) declaredBy = "MPF";
-            else if (xmp != null && xmp.containerDirectory && !xmp.containerLengths.isEmpty()
-                    && xmp.containerLengths.stream().mapToLong(Long::longValue).sum() == f.trailing) declaredBy = "XMP_CONTAINER";
+            long mpfEnd = mpf == null ? -1 : mpfEnd(b, mpf, eoi);
+            long containerSum = xmp != null && xmp.containerDirectory && !xmp.containerLengths.isEmpty()
+                    ? xmp.containerLengths.stream().mapToLong(Long::longValue).sum() : -1;
+            if (mpfEnd == b.length) declaredBy = "MPF";
+            else if (containerSum == f.trailing) declaredBy = "XMP_CONTAINER";
             else if (xmp != null && xmp.microVideoOffset != null && xmp.microVideoOffset == f.trailing) declaredBy = "MOTION_PHOTO";
             else if (padding(b, eoi, true)) declaredBy = "PADDING";
+            else if (samsungSef(b, eoi)) declaredBy = "SAMSUNG_SEF";
+            else if (mpfEnd > eoi && samsungSef(b, mpfEnd)) declaredBy = "MPF+SAMSUNG_SEF";
+            else if (containerSum > 0 && containerSum < f.trailing && samsungSef(b, eoi + containerSum)) declaredBy = "XMP_CONTAINER+SAMSUNG_SEF";
             if (declaredBy == null) f.findings.add(dataAfterEnd(b, eoi, f.trailing));
         }
         f.perFormat.put("segments", capMap(segs));
@@ -494,18 +502,58 @@ public final class ImageForensics {
         return (m >= 0xC0 && m <= 0xC3) || (m >= 0xC5 && m <= 0xC7) || (m >= 0xC9 && m <= 0xCB) || (m >= 0xCD && m <= 0xCF);
     }
 
-    /** The MPF index's other images cover the bytes after the first image's end exactly, each starting with SOI. */
-    private static boolean mpfCovers(byte[] b, List<long[]> images, int eoi) {
-        if (images.size() < 2) return false;
+    /**
+     * Where the MPF index's other images end when they follow the first image's end back to back, each starting with
+     * SOI and inside the file; -1 when they do not. The trailer is MPF's when this is the file's length.
+     */
+    private static long mpfEnd(byte[] b, List<long[]> images, int eoi) {
+        if (images.size() < 2) return -1;
         List<long[]> rest = new ArrayList<>(images.subList(1, images.size()));
         rest.sort(Comparator.comparingLong(x -> x[0]));
         long at = eoi;
         for (long[] img : rest) {
-            if (img[0] != at || img[1] <= 0 || img[0] + 2 > b.length) return false;
-            if ((b[(int) img[0]] & 0xFF) != 0xFF || (b[(int) img[0] + 1] & 0xFF) != 0xD8) return false;
+            if (img[0] != at || img[1] <= 0 || img[0] + 2 > b.length || img[0] + img[1] > b.length) return -1;
+            if ((b[(int) img[0]] & 0xFF) != 0xFF || (b[(int) img[0] + 1] & 0xFF) != 0xD8) return -1;
             at += img[1];
         }
-        return at == b.length;
+        return at;
+    }
+
+    /** At most this many entries in a Samsung SEF directory. */
+    static final int SEF_MAX_ENTRIES = 64;
+
+    /**
+     * A Samsung "SEF" trailer declares the bytes from {@code start} to the end of the file: the file ends with the
+     * directory's length (u32, little-endian) and {@code SEFT}; the directory begins {@code SEFH}, version, count, then
+     * one 12-byte entry per block (u16 0, u16 type, u32 offset back from the directory, u32 size), as exiftool's
+     * Samsung trailer reader reads it. Accounted only when the blocks tile {@code [start, directory)} exactly.
+     */
+    static boolean samsungSef(byte[] b, long start) {
+        int n = b.length;
+        if (start < 0 || n - start < 8 + 12) return false;
+        if (b[n - 4] != 'S' || b[n - 3] != 'E' || b[n - 2] != 'F' || b[n - 1] != 'T') return false;
+        long dirLen = ImageMetadataReader.u32(b, n - 8, true);
+        if (dirLen < 12 || dirLen >= 0x10000) return false;
+        long dirPos = n - 8 - dirLen;
+        if (dirPos < start) return false;
+        int d = (int) dirPos;
+        if (b[d] != 'S' || b[d + 1] != 'E' || b[d + 2] != 'F' || b[d + 3] != 'H') return false;
+        long count = ImageMetadataReader.u32(b, d + 8, true);
+        if (count < 1 || count > SEF_MAX_ENTRIES || 12 + 12 * count > dirLen) return false;
+        List<long[]> blocks = new ArrayList<>();
+        for (int i = 0; i < count; i++) {
+            int e = d + 12 + 12 * i;
+            long noff = ImageMetadataReader.u32(b, e + 4, true), size = ImageMetadataReader.u32(b, e + 8, true);
+            if (noff > dirPos - start || size < 8 || size > noff) return false;
+            blocks.add(new long[]{dirPos - noff, size});
+        }
+        blocks.sort(Comparator.comparingLong(x -> x[0]));
+        long at = start;
+        for (long[] blk : blocks) {
+            if (blk[0] != at) return false;
+            at += blk[1];
+        }
+        return at == dirPos;
     }
 
     private static String markerName(int m) {
@@ -632,6 +680,7 @@ public final class ImageForensics {
 
         // text, time and eXIf
         int[] budget = {MAX_INFLATE_PER_FILE};
+        int budgetStart = budget[0];
         boolean truncated = false;
         List<String> keywords = new ArrayList<>();
         ImageMetadataReader.Xmp xmp = null;
@@ -643,15 +692,16 @@ public final class ImageForensics {
                 case "tEXt", "zTXt", "iTXt" -> {
                     ImageMetadataReader.PngText t = ImageMetadataReader.readText(c.type(), b, cd, c.length(), budget);
                     if (t.truncated()) truncated = true;
+                    String k = t.keyword();
+                    // a personal keyword the walk read is present even when its body does not inflate
+                    boolean personalKey = k != null && ImageMetadataReader.PERSONAL_PNG_KEYWORDS.contains(k.toLowerCase(Locale.ROOT));
+                    if (personalKey && !f.personal.contains(k)) f.personal.add(k);
                     if (t.unreadable()) {
                         if (!f.notInspected.contains(c.type())) f.notInspected.add(c.type());
                         continue;
                     }
-                    String k = t.keyword();
                     if (k == null) continue;
-                    if (ImageMetadataReader.PERSONAL_PNG_KEYWORDS.contains(k.toLowerCase(Locale.ROOT))) {
-                        f.personal.add(k);
-                    } else {
+                    if (!personalKey) {
                         if (!keywords.contains(k)) keywords.add(k);
                         if ("software".equalsIgnoreCase(k) && f.software == null) f.software = t.text();
                         if (t.raw() != null && xmp == null) xmp = ImageMetadataReader.scanXmp(t.raw(), 0, t.raw().length);
@@ -674,6 +724,7 @@ public final class ImageForensics {
             f.notInspected.add("TEXT_CHUNK");
             f.perFormat.put("textChunkTruncated", true);
         }
+        if (budgetStart - budget[0] > 0) f.perFormat.put("inflatedBytes", budgetStart - budget[0]);
         if (exif != null) {
             if (f.software == null) f.software = exif.software;
             f.gps = exif.gps;
@@ -728,7 +779,11 @@ public final class ImageForensics {
         if (capture == null || modify == null) return;
         Duration diff = Duration.between(capture, modify);
         double hours = Math.round(diff.toSeconds() / 360.0) / 10.0;
-        Duration before = png ? PdfForensics.MODIFIED_TOLERANCE : BEFORE_ALLOWANCE;
+        // one date with an offset and one without compare two different clocks: the zone tolerance both ways
+        boolean mixed = !png && hasOffset(f.captureDate) != hasOffset(f.modifyDate);
+        if (mixed) f.perFormat.put("dateZones", "MIXED");
+        boolean tolerant = png || mixed;
+        Duration before = tolerant ? PdfForensics.MODIFIED_TOLERANCE : BEFORE_ALLOWANCE;
         if (diff.compareTo(PdfForensics.MODIFIED_TOLERANCE) > 0) {
             Map<String, Object> ev = new LinkedHashMap<>();
             ev.put("captureDate", f.captureDate);
@@ -736,6 +791,7 @@ public final class ImageForensics {
             ev.put("differenceHours", hours);
             ev.put("toleranceHours", PdfForensics.MODIFIED_TOLERANCE.toHours());
             ev.put("source", f.dateSource);
+            if (mixed) ev.put("dateZones", "MIXED");
             long days = diff.toDays();
             f.findings.add(IntegrityFindingDraft.of("TAMPER", "IMG_MODIFIED_AFTER_CAPTURE", "WARN",
                     "The image was modified " + (days >= 1 ? days + " day(s)" : "more than a day") + " after it was captured",
@@ -745,12 +801,24 @@ public final class ImageForensics {
             ev.put("captureDate", f.captureDate);
             ev.put("modifyDate", f.modifyDate);
             ev.put("differenceHours", hours);
-            if (png) ev.put("toleranceHours", before.toHours());
+            if (tolerant) ev.put("toleranceHours", before.toHours());
             else ev.put("allowanceSeconds", before.toSeconds());
             ev.put("source", f.dateSource);
+            if (mixed) ev.put("dateZones", "MIXED");
             f.findings.add(IntegrityFindingDraft.of("TAMPER", "IMG_MODIFIED_BEFORE_CAPTURE", "WARN",
                     "The image's modification date is earlier than its capture date — one of them was set by hand or by a tool",
                     ev));
+        }
+    }
+
+    /** The date carries a UTC offset (an ISO-8601 date with {@code Z} or {@code ±hh:mm}). */
+    static boolean hasOffset(String s) {
+        if (s == null || s.isBlank()) return false;
+        try {
+            OffsetDateTime.parse(s.trim());
+            return true;
+        } catch (DateTimeParseException e) {
+            return false;
         }
     }
 

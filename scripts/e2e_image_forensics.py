@@ -248,6 +248,40 @@ def mpf_jpeg():
     return first + second, len(first), mm_pos
 
 
+def sef_trailer(blocks, short=False):
+    """A Samsung SEF trailer as exiftool's reader reads it: data blocks (u16 0, u16 type, u32 name length, name, data),
+    then the directory SEFH, version, count, 12-byte entries (u16 0, u16 type, u32 offset back from SEFH, u32 size),
+    then the directory's length (u32 LE) and SEFT. `short` makes the first entry's size one byte short."""
+    region, pos = b"", []
+    for typ, name, data in blocks:
+        blk = struct.pack("<HHI", 0, typ, len(name)) + name + data
+        pos.append((typ, len(region), len(blk)))
+        region += blk
+    entries = b""
+    for i, (typ, off, size) in enumerate(pos):
+        entries += struct.pack("<HHII", 0, typ, len(region) - off, size - (1 if short and i == 0 else 0))
+    directory = b"SEFH" + struct.pack("<II", 101, len(blocks)) + entries
+    return region + directory + struct.pack("<I", len(directory)) + b"SEFT"
+
+
+SEF_BLOCKS = [(0x0A01, b"Image_UTC_Data", b"1709280000000"), (0x0A20, b"MCC_Data", b"404")]
+NS_XMP = 'xmlns:xmp="http://ns.adobe.com/xap/1.0/"'
+NS_HIST = 'xmlns:xmpMM="http://ns.adobe.com/xap/1.0/mm/" xmlns:stEvt="http://ns.adobe.com/xap/1.0/sType/ResourceEvent#"'
+
+
+def history_xmp(agent):
+    return xmp_packet(f'<xmpMM:History><rdf:Seq><rdf:li stEvt:action="saved" stEvt:softwareAgent="{agent}"/></rdf:Seq>'
+                      '</xmpMM:History>', NS_HIST)
+
+
+def xmp_dates(create, modify):
+    return jpeg([xmp_app1(xmp_packet('', f'{NS_XMP} xmp:CreateDate="{create}" xmp:ModifyDate="{modify}"'))])
+
+
+def bad_crc(c):
+    return c[:-1] + bytes([c[-1] ^ 0x01])
+
+
 TRAILER = (b"TRAILER-MARKER-SENTENCE appended after the end of the image. " * 40)[:2048]
 
 # ---------------------------------------------------------------- PNG builders (SYNTHETIC)
@@ -383,6 +417,41 @@ def fixtures(canary_base="http://127.0.0.1:9"):
         'xmlns:Container="http://ns.google.com/photos/1.0/container/" '
         'xmlns:Item="http://ns.google.com/photos/1.0/container/item/"'))], tail=container_tail)
     f["trailer_png"] = png(tail=TRAILER[:300])
+    # D. a Samsung SEF trailer, alone and after an MPF-declared image, and one whose lengths fall one byte short
+    f["sef_jpeg"] = jpeg([camera_exif()], tail=sef_trailer(SEF_BLOCKS))
+    f["mpf_sef_jpeg"] = mpf_jpeg()[0] + sef_trailer(SEF_BLOCKS)
+    f["sef_short_jpeg"] = jpeg([camera_exif()], tail=sef_trailer(SEF_BLOCKS, short=True))
+    # D. a motion photo: XMP GCamera:MicroVideoOffset equal to the bytes after EOI, and one byte short
+    motion_tail = b"MP4-VIDEO-BODY " * 40
+    motion_ns = 'xmlns:GCamera="http://ns.google.com/photos/1.0/camera/" GCamera:MicroVideo="1" GCamera:MicroVideoOffset="%d"'
+    f["motion_jpeg"] = jpeg([xmp_app1(xmp_packet('', motion_ns % len(motion_tail)))], tail=motion_tail)
+    f["motion_short_jpeg"] = jpeg([xmp_app1(xmp_packet('', motion_ns % (len(motion_tail) - 1)))], tail=motion_tail)
+    # B. editor signals other than the EXIF / tEXt Software
+    f["creator_jpeg"] = jpeg([camera_exif(), xmp_app1(xmp_packet('', f'{NS_XMP} xmp:CreatorTool="Adobe Photoshop 25.0"'))])
+    f["creator_none_jpeg"] = jpeg([camera_exif(), xmp_app1(xmp_packet('', f'{NS_XMP} xmp:CreatorTool="Pixel Camera 9.1"'))])
+    f["history_jpeg"] = jpeg([camera_exif(), xmp_app1(history_xmp("GIMP 2.10"))])
+    f["history_none_jpeg"] = jpeg([camera_exif(), xmp_app1(history_xmp("Pixel Camera 9.1"))])
+    f["app13_jpeg"] = jpeg([camera_exif(), seg(0xED, b"Photoshop 3.0\x00" + b"8BIM")])
+    f["app13_v2_jpeg"] = jpeg([camera_exif(), seg(0xED, b"Photoshop 2.0\x00" + b"8BIM")])
+    itxt = lambda tool: chunk(b"iTXt", b"XML:com.adobe.xmp\x00\x00\x00\x00\x00"
+                              + xmp_packet('', f'{NS_XMP} xmp:CreatorTool="{tool}"').encode())
+    f["itxt_png"] = png(before=[itxt("GIMP 2.10")])
+    f["itxt_none_png"] = png(before=[itxt("Scanner Utility 1.0")])
+    # C. XMP dates when EXIF has none, and a pair with one zoned and one zone-less date
+    f["xmp3d_jpeg"] = xmp_dates("2025-03-01T10:00:00", "2025-03-04T10:00:00")
+    f["xmp2h_jpeg"] = xmp_dates("2025-03-01T10:00:00", "2025-03-01T12:00:00")
+    f["xmp_mixed_jpeg"] = xmp_dates("2025-03-01T10:00:00", "2025-03-01T10:00:30+05:30")
+    f["xmp_zoned_before_jpeg"] = xmp_dates("2025-03-01T10:00:00+05:30", "2025-03-01T09:58:00+05:30")
+    f["before3d_png"] = png(before=[exif_chunk("2025:03:04 10:00:00"), time_chunk(2025, 3, 1, 10, 0, 0)])
+    # E. order anomalies, the CRC evidence cap and the per-file inflate budget
+    f["plte_after_png"] = png(after=[chunk(b"PLTE", b"\x00" * 3)])
+    f["dup_ihdr_png"] = png(before=[IHDR])
+    f["crc13_png"] = png(before=[bad_crc(text("Note%02d" % i, "x")) for i in range(13)])
+    f["multi_ztxt_png"] = png(before=[chunk(b"zTXt", b"Source\x00\x00" + zlib.compress(b"\x00" * 70_000, 9)) for _ in range(6)])
+    # F. scan data that runs to the end of the file (the final FF D9 removed)
+    f["noeoi_jpeg"] = jpeg([camera_exif()])[:-2]
+    # H. a personal keyword whose compressed body does not inflate
+    f["author_bad_ztxt_png"] = png(before=[chunk(b"zTXt", b"Author\x00\x00" + b"not zlib")])
     bad = bytearray(png())
     idat_at = bad.index(b"IDAT") + 4
     bad[idat_at + 2] ^= 0x01
@@ -399,7 +468,7 @@ def fixtures(canary_base="http://127.0.0.1:9"):
     f["private_jpeg"] = jpeg([
         camera_exif(ifd0_extra=[asc(0x013B, "Example Person")],
                     exif_extra=[asc(0xA431, "SN-PRIVATE-123"), asc(0xA435, "LENS-SN-99")],
-                    gps=[(0x0000, 1, 4, b"\x02\x03\x00\x00"), rationals(0x0002, [(51, 1), (30, 1), (98765, 1000)])]),
+                    gps=[(0x0000, 1, 4, b"\x02\x03\x00\x00"), rationals(0x0002, [(37, 1), (41, 1), (23456, 1000)])]),
         xmp_app1(f'<?xpacket begin=""?><!DOCTYPE x [<!ENTITY e SYSTEM "{canary_base}/xxe">]><x:xmpmeta xmlns:x="adobe:ns:meta/">'
                  '<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" '
                  'xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:creator>&e; Example Creator</dc:creator>'
@@ -409,7 +478,8 @@ def fixtures(canary_base="http://127.0.0.1:9"):
     f["polyglot_png"] = png(before=[chunk(b"pdFx", whiteout_pdf())])
     # M. quantisation tables
     f["q75_device_jpeg"] = jpeg([camera_exif()], dqt=dqt_standard(75))
-    f["q75_plain_jpeg"] = jpeg([], dqt=dqt_standard(75))
+    f["q75_plain_jpeg"] = jpeg([exif_app1(ifd0=[asc(0x0131, "Ver.1.00"), asc(0x0132, "2025:03:01 10:00:00")])],
+                               dqt=dqt_standard(75))
     f["q75_mixed_jpeg"] = jpeg([camera_exif()], dqt=dqt_mixed(75))
     # N. the EXIF thumbnail (the thumbnail is itself a JPEG inside IFD1)
     f["thumb_crop_jpeg"] = jpeg([camera_exif(thumb=jpeg(w=8, h=8))], w=16, h=8)
@@ -611,6 +681,21 @@ def run(stack, canary):
           "names the main image's software", f is not None and "Adobe Photoshop" in str(summary(rep).get("software")),
           compact(rep)[:400])
 
+    for key, fn, ct, want in (("creator_jpeg", "creator.jpg", "image/jpeg", "photoshop"),
+                              ("history_jpeg", "history.jpg", "image/jpeg", "gimp"),
+                              ("app13_jpeg", "app13.jpg", "image/jpeg", "photoshop"),
+                              ("itxt_png", "itxt.png", "image/png", "gimp")):
+        rep, _ = up(ctx, key, fx[key], fn, ct)
+        f = finding(rep, "IMG_EDITOR_SOFTWARE")
+        check(f"{key}: the only editor signal (XMP CreatorTool / an xmpMM:History agent / an APP13 Photoshop 3.0 block / a "
+              f"PNG iTXt XMP CreatorTool) gives IMG_EDITOR_SOFTWARE INFO naming {want}",
+              f is not None and f.get("severity") == "INFO" and want in str(f.get("title")), compact(rep)[:400])
+    for key, fn, ct in (("creator_none_jpeg", "creator2.jpg", "image/jpeg"), ("history_none_jpeg", "history2.jpg", "image/jpeg"),
+                        ("app13_v2_jpeg", "app13v2.jpg", "image/jpeg"), ("itxt_none_png", "itxt2.png", "image/png")):
+        rep, _ = up(ctx, key, fx[key], fn, ct)
+        check(f"{key}: the same signal naming no editor (or a 'Photoshop 2.0' block) raises nothing",
+              finding(rep, "IMG_EDITOR_SOFTWARE") is None and rep.get("status") == "NO_FINDINGS", compact(rep)[:300])
+
     print("\n-- C. dates --")
     rep, sid = up(ctx, "after3d_jpeg", fx["after3d_jpeg"], "stock_photo.jpg", "image/jpeg")
     f = finding(rep, "IMG_MODIFIED_AFTER_CAPTURE")
@@ -645,6 +730,28 @@ def run(stack, canary):
     rep, _ = up(ctx, "zerodate_jpeg", fx["zerodate_jpeg"], "site3.jpg", "image/jpeg")
     check("a zero date '0000:00:00 00:00:00': no finding, and the date is in the summary as read",
           not img_codes(rep) and summary(rep).get("modifyDate") == "0000:00:00 00:00:00", compact(summary(rep)))
+
+    rep, _ = up(ctx, "xmp3d_jpeg", fx["xmp3d_jpeg"], "xmp3d.jpg", "image/jpeg")
+    f = finding(rep, "IMG_MODIFIED_AFTER_CAPTURE")
+    check("no EXIF dates, XMP CreateDate / ModifyDate 3 days apart: IMG_MODIFIED_AFTER_CAPTURE WARN, source XMP",
+          f is not None and f.get("severity") == "WARN" and (f.get("evidence") or {}).get("source") == "XMP", compact(rep)[:400])
+    rep, _ = up(ctx, "xmp2h_jpeg", fx["xmp2h_jpeg"], "xmp2h.jpg", "image/jpeg")
+    check("...2 hours apart: no finding, both XMP dates read", not img_codes(rep)
+          and summary(rep).get("captureDate") == "2025-03-01T10:00:00" and summary(rep).get("modifyDate") == "2025-03-01T12:00:00",
+          compact(summary(rep)))
+    rep, _ = up(ctx, "xmp_mixed_jpeg", fx["xmp_mixed_jpeg"], "xmpmixed.jpg", "image/jpeg")
+    check("a zone-less XMP CreateDate and a +05:30 ModifyDate 30 s later: no finding (two clocks: the zone tolerance both "
+          "ways), dateZones MIXED in the summary", not img_codes(rep) and summary(rep).get("dateZones") == "MIXED",
+          compact(rep)[:400])
+    rep, _ = up(ctx, "xmp_zoned_before_jpeg", fx["xmp_zoned_before_jpeg"], "xmpzoned.jpg", "image/jpeg")
+    f = finding(rep, "IMG_MODIFIED_BEFORE_CAPTURE")
+    check("both XMP dates at +05:30, the modification 2 minutes before the capture: IMG_MODIFIED_BEFORE_CAPTURE WARN, source "
+          "XMP, the 60-second allowance, no dateZones", f is not None and (f.get("evidence") or {}).get("source") == "XMP"
+          and (f.get("evidence") or {}).get("allowanceSeconds") == 60 and "dateZones" not in summary(rep), compact(rep)[:400])
+    rep, _ = up(ctx, "before3d_png", fx["before3d_png"], "before3d.png", "image/png")
+    f = finding(rep, "IMG_MODIFIED_BEFORE_CAPTURE")
+    check("PNG tIME 3 days BEFORE its eXIf capture: IMG_MODIFIED_BEFORE_CAPTURE WARN, toleranceHours 24",
+          f is not None and f.get("severity") == "WARN" and (f.get("evidence") or {}).get("toleranceHours") == 24, compact(rep)[:400])
 
     print("\n-- D. data after the image end --")
     rep, sid = up(ctx, "trailer_jpeg", fx["trailer_jpeg"], "inspection.jpg", "image/jpeg")
@@ -688,6 +795,17 @@ def run(stack, canary):
     check("a PNG with bytes after IEND: IMG_DATA_AFTER_END WARN", f is not None and f.get("severity") == "WARN"
           and (f.get("evidence") or {}).get("trailingBytes") == 300, compact(rep)[:300])
 
+    for key, want in (("sef_jpeg", "SAMSUNG_SEF"), ("mpf_sef_jpeg", "MPF+SAMSUNG_SEF"), ("motion_jpeg", "MOTION_PHOTO")):
+        rep, _ = up(ctx, key, fx[key], key + ".jpg", "image/jpeg")
+        check(f"{key}: the file's own trailer declaration accounts for the bytes after EOI — no finding, trailerDeclaredBy {want}",
+              not img_codes(rep) and summary(rep).get("trailerDeclaredBy") == want, compact(summary(rep))[:300])
+    for key, why in (("sef_short_jpeg", "a Samsung SEF directory whose first block is one byte short of the trailer"),
+                     ("motion_short_jpeg", "a MicroVideoOffset one byte short of the bytes after EOI")):
+        rep, _ = up(ctx, key, fx[key], key + ".jpg", "image/jpeg")
+        f = finding(rep, "IMG_DATA_AFTER_END")
+        check(f"{why}: IMG_DATA_AFTER_END WARN, nothing declares it", f is not None and f.get("severity") == "WARN"
+              and summary(rep).get("trailerDeclaredBy") is None, compact(rep)[:400])
+
     print("\n-- E. PNG structure --")
     rep, _ = up(ctx, "crc_png", fx["crc_png"], "crc.png", "image/png")
     f = finding(rep, "IMG_CHUNK_CRC_MISMATCH")
@@ -719,8 +837,25 @@ def run(stack, canary):
           "the Software kept cut to 160 characters", summary(rep).get("summaryTruncated") is True and len(compact(t)) < 1400
           and summary(rep).get("format") == "PNG" and summary(rep).get("software") == "S" * 160, compact(t)[:300])
 
+    for key, anomaly in (("plte_after_png", "PLTE_AFTER_IDAT"), ("dup_ihdr_png", "DUPLICATE_IHDR")):
+        rep, _ = up(ctx, key, fx[key], key + ".png", "image/png")
+        f = finding(rep, "IMG_STRUCTURE_ANOMALY")
+        check(f"{key}: IMG_STRUCTURE_ANOMALY with {anomaly}",
+              f is not None and anomaly in ((f.get("evidence") or {}).get("anomalies") or []), compact(rep)[:400])
+    rep, _ = up(ctx, "crc13_png", fx["crc13_png"], "crc13.png", "image/png")
+    ev = (finding(rep, "IMG_CHUNK_CRC_MISMATCH") or {}).get("evidence") or {}
+    check("13 chunks with wrong CRCs: mismatches 13, the evidence lists the first 12",
+          ev.get("mismatches") == 13 and len(ev.get("chunks") or []) == 12, compact(ev)[:300])
+    t0 = time.time()
+    rep, _ = up(ctx, "multi_ztxt_png", fx["multi_ztxt_png"], "multi_ztxt.png", "image/png")
+    took = time.time() - t0
+    check("six zTXt chunks of 70 000 zeros: PARTIAL, textChunkTruncated, within 10 s, and inflatedBytes exactly the per-file "
+          "budget 262144 (never 6 x 65536)", took < 10 and (tamper(rep) or {}).get("coverage") == "PARTIAL"
+          and summary(rep).get("textChunkTruncated") is True and summary(rep).get("inflatedBytes") == 262_144,
+          f"{took:.1f}s {compact(summary(rep))[:300]}")
+
     print("\n-- F. malformed is never clean, and never tampered --")
-    for key, fn in (("malformed_png", "ocr.png"), ("zero_png", "zero.png"), ("cut_jpeg", "cut.jpg")):
+    for key, fn in (("malformed_png", "ocr.png"), ("zero_png", "zero.png"), ("cut_jpeg", "cut.jpg"), ("noeoi_jpeg", "noeoi.jpg")):
         ct = "image/jpeg" if fn.endswith(".jpg") else "image/png"
         rep, sid = up(ctx, key, fx[key], fn, ct)
         f = finding(rep, "IMG_STRUCTURE_UNREADABLE")
@@ -776,7 +911,8 @@ def run(stack, canary):
     check("the canary counts a fetch (positive control)", canary.count("/selfcheck") == hits + 1, "")
     check("the XMP DOCTYPE entity was never resolved: nothing fetched from the canary", canary.count("/xxe") == before,
           f"{before} -> {canary.count('/xxe')}")
-    for secret in ("Example Person", "SN-PRIVATE-123", "LENS-SN-99", "Example Author Name", "98765", "Example Creator"):
+    for secret in ("Example Person", "SN-PRIVATE-123", "LENS-SN-99", "Example Author Name", "Example Creator",
+                   "23456", "37.6898", "23.456", "41'23"):
         check(f"'{secret}' appears in neither the report nor the audit detail", secret not in blob, "")
     s = summary(rep)
     check("summary.gpsPresent true and personalFieldsPresent names the tags, never their values",
@@ -785,6 +921,11 @@ def run(stack, canary):
           and "LensSerialNumber" in (s.get("personalFieldsPresent") or [])
           and "XMP dc:creator" in (s.get("personalFieldsPresent") or []), compact(s))
     check("the PNG names Author as present", "Author" in (summary(rep2).get("personalFieldsPresent") or []), compact(summary(rep2)))
+    rep3, _ = up(ctx, "author_bad_ztxt_png", fx["author_bad_ztxt_png"], "author_bad.png", "image/png")
+    s3 = summary(rep3)
+    check("a zTXt 'Author' whose body is not zlib: PARTIAL, zTXt not inspected, Author still named as present",
+          (tamper(rep3) or {}).get("coverage") == "PARTIAL" and "zTXt" in (s3.get("notInspected") or [])
+          and "Author" in (s3.get("personalFieldsPresent") or []), compact(s3))
 
     print("\n-- I. disposition (E1, unchanged) --")
     sid, f = WARN_JPEG
@@ -817,8 +958,15 @@ def run(stack, canary):
     check("DOCUMENT_INTEGRITY_CHECKED (SYSTEM) lists the IMG_ code",
           chk and chk[0].get("actorType") == "SYSTEM"
           and "IMG_MODIFIED_AFTER_CAPTURE" in ((chk[0].get("detail") or {}).get("findings") or []), compact(chk)[:400])
-    hum = [e for e in ev if e.get("actorType") == "HUMAN"]
-    check("...and the disposition is audited HUMAN", bool(hum), str([(e.get("eventType"), e.get("actorType")) for e in ev]))
+    acc = [e for e in ev if e.get("eventType") == "INTEGRITY_FINDING_ACCEPTED"]
+    check("...the ACCEPT is audited INTEGRITY_FINDING_ACCEPTED, HUMAN, by credit.ops",
+          bool(acc) and all(e.get("actorType") == "HUMAN" and e.get("actor") == "credit.ops" for e in acc),
+          str([(e.get("eventType"), e.get("actorType"), e.get("actor")) for e in ev]))
+    ev2 = H.audit(stack, "origination", "StoredDocument", str(sid2))
+    rj = [e for e in ev2 if e.get("eventType") == "DOCUMENT_REJECTED_ON_INTEGRITY"]
+    check("...the REJECT_DOCUMENT is audited DOCUMENT_REJECTED_ON_INTEGRITY, HUMAN, by credit.ops",
+          bool(rj) and all(e.get("actorType") == "HUMAN" and e.get("actor") == "credit.ops" for e in rj),
+          str([(e.get("eventType"), e.get("actorType"), e.get("actor")) for e in ev2]))
 
     print("\n-- J. every service: the analyser runs from helix-common --")
     st, cdoc = dms_store(ctx.cpty, "Counterparty", cp.get("reference"), "kyc_photo.jpg", fx["after3d_jpeg"], "image/jpeg", "rm.user")
@@ -853,7 +1001,8 @@ def run(stack, canary):
           and (fd.get("evidence") or {}).get("make") == "ExampleCam", compact(rep)[:500])
     check("...the summary states standard true, estimated quality 75", qt == {"standard": True, "estimatedQuality": 75}, compact(qt))
     rep, _ = up(ctx, "q75_plain_jpeg", fx["q75_plain_jpeg"], "plain_q75.jpg", "image/jpeg")
-    check("the same tables with no EXIF device: nothing raised, the summary still states them",
+    check("the same tables with EXIF present but no Make / Model (Software and DateTime only): nothing raised, the summary "
+          "still states them",
           not img_codes(rep) and rep.get("status") == "NO_FINDINGS"
           and (summary(rep).get("quantTables") or {}) == {"standard": True, "estimatedQuality": 75}, compact(rep)[:400])
     rep, _ = up(ctx, "q75_mixed_jpeg", fx["q75_mixed_jpeg"], "mixed_tables.jpg", "image/jpeg")
@@ -974,10 +1123,29 @@ def selftest():
     for k in ("q75_device_jpeg", "q75_plain_jpeg", "q75_mixed_jpeg", "thumb_crop_jpeg", "thumb_same_jpeg", "thumb_rot_jpeg",
               "thumb_bad_jpeg", "editor_thumb_jpeg", "canvas_jpeg", "mpf_extra_jpeg", "container_short_jpeg"):
         t(f"{k}: every segment length fits", jpeg_segments_ok(fx[k]))
+    for k in ("sef_jpeg", "mpf_sef_jpeg", "sef_short_jpeg", "motion_jpeg", "creator_jpeg", "history_jpeg", "app13_jpeg",
+              "xmp3d_jpeg", "xmp_mixed_jpeg"):
+        t(f"{k}: every segment length fits", jpeg_segments_ok(fx[k]))
+    for k in ("plte_after_png", "dup_ihdr_png", "multi_ztxt_png", "itxt_png", "before3d_png", "author_bad_ztxt_png"):
+        t(f"{k}: every chunk's CRC is valid", png_ok(fx[k]))
+    t("crc13_png: thirteen chunks carry a wrong CRC", not png_ok(fx["crc13_png"]))
+    st = sef_trailer(SEF_BLOCKS)
+    dlen = struct.unpack("<I", st[-8:-4])[0]
+    t("the SEF trailer ends with the directory length and SEFT, the directory starts SEFH",
+      st.endswith(b"SEFT") and st[-8 - dlen:-8 - dlen + 4] == b"SEFH")
+    d0 = len(st) - 8 - dlen
+    blocks = sorted((d0 - struct.unpack("<I", st[d0 + 12 + 12 * i + 4:d0 + 12 + 12 * i + 8])[0],
+                     struct.unpack("<I", st[d0 + 12 + 12 * i + 8:d0 + 12 + 12 * i + 12])[0]) for i in range(len(SEF_BLOCKS)))
+    at = 0
+    for pos, size in blocks:
+        at = at + size if pos == at else -1
+    t("...its blocks tile the bytes before the directory exactly", at == d0)
+    t("noeoi_jpeg: the final FF D9 is gone", not fx["noeoi_jpeg"].endswith(b"\xff\xd9"))
     try:
         from PIL import Image  # optional: a reference decoder, never a dependency of the suite
         import io
-        for k in ("clean_jpeg", "clean_png", "q75_device_jpeg", "q75_mixed_jpeg", "thumb_crop_jpeg", "budget_png"):
+        for k in ("clean_jpeg", "clean_png", "q75_device_jpeg", "q75_mixed_jpeg", "thumb_crop_jpeg", "budget_png",
+                  "sef_jpeg", "motion_jpeg", "creator_jpeg", "plte_after_png"):
             Image.open(io.BytesIO(fx[k])).load()
         im = Image.open(io.BytesIO(fx["q75_plain_jpeg"]))
         t("Pillow reads the q 75 tables back as table 0 and 1", set(im.quantization) == {0, 1})
