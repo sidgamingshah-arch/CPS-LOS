@@ -8,11 +8,15 @@
  *      never a 0; each bar's width is value / max of the stated values; the currency is stated with every money
  *      figure; the NOT_STATED card shows its reason; the HELD dashboard is one refusal and no widget card; the TABLE
  *      offers CSV / Excel / Print; widgets of one stored row share one .grid in column order; the page source has no
- *      inline style.
+ *      inline style. A second dashboard: a COUNT filtered on the currency states no currency, a PER_ROW table bound
+ *      to a field named "ccy" (its declared currencyField) states each row's currency, a STATED null KPI is Not
+ *      stated with no digit (the currency comes only from a declared field, never a key name).
  *   B. STACK (only with --stack: Vite at E2E_BASE_URL, default :5173, and the gateway at :8080): as credit.ops, the
  *      browser tab names the screen; build a KPI and a BAR on PIPELINE, preview them, save to my dashboards, reload:
  *      the dashboard is still there; Propose as shared lands a PENDING record; once a different person approves it,
  *      rm.user opens it: the scope reads OWN_BOOK and the other RM's deal is in no widget.
+ *      Finally the personal dashboard is deleted and the shared record retired (both checked), so a long-lived stack
+ *      never fills the owner's cap of 20 or every reader's list.
  *
  *   node e2e/dashboard_designer_ui.mjs [--stack]
  */
@@ -40,6 +44,25 @@ const W = {
   tab: { id: "tab", kind: "TABLE", title: "By currency", dataset: "PIPELINE", dimensions: ["currency"],
     measures: [{ field: "requestedAmount", agg: "SUM", as: "amount" }], filters: [], position: pos(1, 6) },
   ns: { id: "ns", kind: "KPI", title: "Tasks", dataset: "TASKS_SLA", measures: [{ field: "*", agg: "COUNT", as: "n" }], filters: [], position: pos(1, 0) },
+};
+// A second fixture dashboard (so sf-dash's grid and wait counts stay as they are): the currency comes only from a
+// field's DECLARED currencyField, never from a key name.
+const W2 = {
+  cnt: { id: "cnt", kind: "KPI", title: "Deals in INR", dataset: "PIPELINE", measures: [{ field: "*", agg: "COUNT", as: "n" }],
+    filters: [{ field: "currency", op: "EQ", value: "INR" }], position: pos(0, 0) },
+  ccy: { id: "ccy", kind: "TABLE", title: "Ledger by ccy", dataset: "LEDGER", dimensions: ["ccy"],
+    measures: [{ field: "amount", agg: "SUM", as: "total" }], filters: [], position: pos(0, 4) },
+  kpinull: { id: "kpinull", kind: "KPI", title: "Nothing stated", dataset: "PIPELINE", measures: [{ field: "requestedAmount", agg: "SUM", as: "amount" }],
+    filters: [{ field: "currency", op: "EQ", value: "INR" }], position: pos(0, 8) },
+};
+const RUNS2 = {
+  cnt: { widgetId: "cnt", kind: "KPI", state: "STATED", readAs: "a.user", scope: "OWN_BOOK",
+    result: result([col("n", "n", "MEASURE")], [[3]], {}) },
+  ccy: { widgetId: "ccy", kind: "TABLE", state: "STATED", readAs: "a.user", scope: "OWN_BOOK",
+    result: result([col("ccy", "Ccy", "DIMENSION"), col("total", "Total", "MEASURE")],
+      [["AED", 1500000], ["INR", 2500000]], { total: "PER_ROW" }, { datasetKey: "LEDGER" }) },
+  kpinull: { widgetId: "kpinull", kind: "KPI", state: "STATED", readAs: "a.user", scope: "OWN_BOOK",
+    result: result([col("amount", "Amount", "MEASURE")], [[null]], { amount: "INR" }) },
 };
 const NS_REASON = "PIPELINE could not be read: origination-service unreachable";
 const HELD_REASON = "DASHBOARD_DEFINITION_INVALID: the shared dashboard 'held-dash' is held, so nothing on it is read: widgets[0].kind must be one of KPI, TABLE, BAR";
@@ -77,6 +100,7 @@ try {
         return { json: { readAs: "a.user", scope: "OWN_BOOK",
           personal: [{ key: "held-mine", title: "My stale board", version: 2, state: "HELD", reason: HELD_MINE }], shared: { state: "READ", items: [
           { key: "sf-dash", title: "Book overview", version: 3, state: "ACTIVE" },
+          { key: "sf-two", title: "Edge cases", version: 1, state: "ACTIVE" },
           { key: "held-dash", title: "Broken board", version: 1, state: "HELD", reason: HELD_REASON }] } } };
       }
       if (p === "/portfolio/api/reports/datasets") {
@@ -84,7 +108,10 @@ try {
           stringOps: ["EQ", "NE", "IN", "NOT_IN"], numberOps: ["EQ", "NE", "GT", "GTE", "LT", "LTE", "BETWEEN", "IN"],
           fields: [{ name: "status", type: "STRING", dimension: true, measure: false },
             { name: "currency", type: "STRING", dimension: true, measure: false },
-            { name: "requestedAmount", type: "NUMBER", dimension: false, measure: true, currencyField: "currency" }] }] };
+            { name: "requestedAmount", type: "NUMBER", dimension: false, measure: true, currencyField: "currency" }] },
+          { key: "LEDGER", label: "Ledger", scoped: true, aggregations: ["COUNT", "SUM"], stringOps: ["EQ"], numberOps: ["EQ", "GT"],
+            fields: [{ name: "ccy", type: "STRING", dimension: true, measure: false },
+              { name: "amount", type: "NUMBER", dimension: false, measure: true, currencyField: "ccy" }] }] };
       }
       if (p === "/portfolio/api/dashboards/personal/held-mine") {
         return { json: { key: "held-mine", version: 2, title: "My stale board", widgets: [W.kpi, W.bar], source: "PERSONAL",
@@ -94,6 +121,11 @@ try {
       if (p === "/portfolio/api/dashboards/shared/sf-dash") {
         return { json: { key: "sf-dash", version: 3, title: "Book overview", widgets: [W.ns, W.tab, W.bar, W.kpi], source: "SHARED", readAs: "a.user", scope: "OWN_BOOK" } };
       }
+      if (p === "/portfolio/api/dashboards/shared/sf-two") {
+        return { json: { key: "sf-two", version: 1, title: "Edge cases", widgets: [W2.cnt, W2.ccy, W2.kpinull], source: "SHARED", readAs: "a.user", scope: "OWN_BOOK" } };
+      }
+      const m2 = /^\/portfolio\/api\/dashboards\/shared\/sf-two\/widgets\/([a-z]+)$/.exec(p);
+      if (m2 && RUNS2[m2[1]]) return { json: { dashboardKey: "sf-two", dashboardVersion: 1, ...RUNS2[m2[1]] } };
       if (p === "/portfolio/api/dashboards/shared/held-dash") return { status: 409, json: { status: 409, message: HELD_REASON } };
       const m = /^\/portfolio\/api\/dashboards\/shared\/sf-dash\/widgets\/([a-z]+)$/.exec(p);
       if (m && RUNS[m[1]]) {
@@ -132,7 +164,7 @@ try {
     R.check("the PER_ROW table states INR's figure in INR and AED's null as Not stated", /INR\s+₹\s?2\.5\s+Cr/.test(tabText) && /AED\s+Not stated/.test(tabText), tabText);
     R.check("money is shown only with a currency mark: no bare 25,000,000 or 10,000,000 anywhere", !/\b(25|10),000,000\b/.test(text));
     const nsText = await page.locator("[data-widget=ns]").innerText();
-    R.check("the NOT_STATED card shows its reason and no figure", nsText.includes(NS_REASON) && !/\d{2,}/.test(nsText.replace(NS_REASON, "")), nsText);
+    R.check("the NOT_STATED card shows its reason and no figure", nsText.includes(NS_REASON) && !/\d/.test(nsText.replace(NS_REASON, "").replace(/Read as[^\n]*/, "")), nsText);
     R.check("the TABLE widget offers CSV, Excel and Print / PDF (never minimal)",
       (await page.locator("[data-widget=tab] button:has-text('Export CSV')").count()) === 1
       && (await page.locator("[data-widget=tab] button[data-export=xlsx]").count()) === 1
@@ -156,6 +188,20 @@ try {
     R.check("a HELD personal dashboard is exactly one refusal with the server's reason, no widget card, no widget run",
       (await page.locator("#root").getByText(HELD_MINE, { exact: false }).count()) === 1
       && (await page.locator("[data-widget]").count()) === 0 && widgetCallsOnHeld === 0, widgetCallsOnHeld);
+
+    R.section("A1b. a currency only where a field declares it");
+    await pick(page, "Edge cases · shared · v1");
+    await until(page, () => document.querySelectorAll("[data-widget] [data-read-as]").length === 3
+      && !!document.querySelector("[data-widget=ccy] .dt-table"), undefined, 15000);
+    const cntSub = await page.$eval("[data-widget=cnt] > .card > .flexbetween .sub", (e) => e.textContent ?? "");
+    R.check("a COUNT widget filtered currency EQ INR states no currency: its head reads PIPELINE, never PIPELINE · INR", cntSub === "PIPELINE", cntSub);
+    const ccyText = await page.locator("[data-widget=ccy] .dt-table").innerText();
+    R.check("a PER_ROW table bound to a field named ccy (declared currencyField) states each row in its currency, no bare figure",
+      /INR\s+₹\s?25\s+L/.test(ccyText) && /AED/.test(ccyText.split("\n").find((l) => l.startsWith("AED"))?.slice(3) ?? "")
+      && !/\b(1,500,000|2,500,000)\b/.test(ccyText), ccyText);
+    const nullText = await page.locator("[data-widget=kpinull]").innerText();
+    R.check("a STATED KPI with a null measure reads Not stated and holds no digit (never ₹0)",
+      /Not stated/.test(nullText) && !/\d/.test(nullText.replace(/Read as[^\n]*/, "")), nullText);
 
     R.section("A2. the Design tab sends only what was typed");
     await page.click("[role=tab]:has-text('Design')");
@@ -206,8 +252,10 @@ try {
     R.check("the browser tab names the screen", (await page.evaluate(() => document.title)) === "Dashboard Designer · Helix" && (await shellScreen(page)) === "Dashboard Designer");
     R.check("one page header", (await page.locator(".content .page-header").count()) === 1);
 
-    await page.click("[role=tab]:has-text('Design')");
     const key = `ui-dash-${suf}`;
+    let proposed = null;
+    try {
+    await page.click("[role=tab]:has-text('Design')");
     await page.fill("input[aria-label='Dashboard key']", key);
     await page.fill("input[aria-label='Dashboard title']", `UI dashboard ${suf}`);
     await until(page, () => document.querySelectorAll("select[aria-label=Dataset] option").length > 2, undefined, 15000);
@@ -262,6 +310,7 @@ try {
     const rec = (pend.data ?? []).find((r) => r.masterType === "DASHBOARD_DEFINITION" && r.recordKey === key);
     R.check("Propose as shared lands a PENDING DASHBOARD_DEFINITION record, made by credit.ops", !!rec && rec.maker === "credit.ops", JSON.stringify(rec ?? null).slice(0, 200));
     if (rec) must(await gw("POST", `/config/api/masters/records/${rec.id}/approve`, undefined, "portfolio.manager"), "approve the dashboard");
+    proposed = rec;
 
     const rmCtx = await browser.newContext({ viewport: { width: 1460, height: 1000 } });
     const rp = await rmCtx.newPage();
@@ -278,6 +327,22 @@ try {
     R.check("rm.user's KPI is ₹60 L (their 6,000,000 alone): the other RM's 9,000,000 is in no widget",
       /₹\s?60\s+L/.test(rmText) && !/₹\s?1\.5\s+Cr/.test(rmText) && !/₹\s?90\s+L/.test(rmText), rmText.slice(-600));
     await rmCtx.close();
+    } finally {
+      // Leave the stack as it was found (the per-owner cap is 20, and shared ACTIVE records reach every reader's list):
+      // delete the personal dashboard and retire the shared record, checking every answer.
+      const del = await gw("DELETE", `/portfolio/api/dashboards/personal/${key}?version=1`, undefined, "credit.ops");
+      R.check("cleanup: the personal dashboard is deleted (200)", del.status === 200, `${del.status} ${JSON.stringify(del.data).slice(0, 200)}`);
+      if (proposed) {
+        const ret = must(await gw("POST", "/config/api/masters/DASHBOARD_DEFINITION", { recordKey: key, jurisdiction: null,
+          payload: { ...proposed.payload, active: false } }, "credit.ops"), "retire the shared dashboard");
+        must(await gw("POST", `/config/api/masters/records/${ret.id}/approve`, undefined, "portfolio.manager"), "approve the retirement");
+      }
+      const mineL = must(await gw("GET", "/portfolio/api/dashboards/personal", undefined, "credit.ops"), "list mine");
+      const all = must(await gw("GET", "/portfolio/api/dashboards", undefined, "credit.ops"), "list all");
+      R.check("cleanup: neither the personal nor the shared list shows the suite's dashboard any more",
+        !(mineL ?? []).some((i) => i.key === key) && !(all?.shared?.items ?? []).some((i) => i.key === key),
+        JSON.stringify({ mine: (mineL ?? []).map((i) => i.key), shared: (all?.shared?.items ?? []).filter((i) => i.key === key) }));
+    }
     await context.close();
   }
 } catch (e) {
@@ -286,4 +351,4 @@ try {
   await browser?.close();
   await vite?.close();
 }
-process.exit(R.done(STACK ? 9 : 19) ? 0 : 1);
+process.exit(R.done(STACK ? 11 : 22) ? 0 : 1);
