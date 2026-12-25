@@ -428,7 +428,9 @@ limit). BRANCH has no policy.
 (no sign-in), which runs the same intake in-process as `apiclient.portal.first-party` (`ChannelIntakePolicy.FIRST_PARTY_PRINCIPAL`).
 That name has a dot, so no API client id can hold it; the validator pins it to `PORTAL` (any other principal on PORTAL,
 or the first-party principal on any other channel, is 400), and PORTAL may be enabled only naming it. PORTAL takes no
-instant decision, no scheme and no customer reference (each 400 at submit and approval). It ships OFF and illustrative.
+instant decision and no scheme (the validator refuses either, 400 at submit and approval), and no customer reference:
+the door's closed body has no such key (400 `PORTAL_FIELD_UNKNOWN`), and counterparty-service's resolve refuses a
+PORTAL delivery naming one (400). It ships OFF and illustrative.
 No API client delivers or reads as PORTAL (`POST /origination/api/intake/applications` with vendor `PORTAL` is 403
 `PORTAL_FIRST_PARTY_ONLY`; its receipt read is the unknown-ref 404), and no person labels a deal PORTAL (400
 `PORTAL_CHANNEL_RESERVED`).
@@ -436,7 +438,13 @@ No API client delivers or reads as PORTAL (`POST /origination/api/intake/applica
   beside the RFI portal's, normal form only (400 otherwise), a caller's `X-Actor` and `Authorization` stripped:
   `GET …/form` (jurisdictions, facility types, segments, required documents, caps, whether a check question is
   needed), `POST …/captcha {token}`, `POST …` (the application, `X-Captcha-Token: <challengeId>:<answer>`) and
-  `POST …/status {token}`. Each body has closed keys (`PORTAL_FIELD_UNKNOWN` names the extra one).
+  `POST …/status {token}` and `POST …/more-documents {token, documents}` (`X-Captcha-Token` as the submit). Each body
+  has closed keys (`PORTAL_FIELD_UNKNOWN` names the extra one).
+- **More documents** are taken only while the application is still `INTAKE` and the applicant's view reads
+  `INFORMATION_REQUIRED`, and only of a type still required (400 `PORTAL_DOCUMENT_NOT_REQUIRED`). Otherwise 409
+  `PORTAL_DOCUMENTS_NOT_EXPECTED`; more than the policy's `maxDocuments` held in all is 409 `PORTAL_DOCUMENT_CAP`. Each
+  document is scanned as at submit. An unknown code is the same 404; a closed policy or an intake refusal is the closed
+  sentence (`PORTAL_APPLICATIONS_CLOSED`), never a policy fact.
 - **The tracking code** is 32 random bytes drawn by the browser, base64url (43 characters), sent only in request
   bodies: the applicant's only credential and the idempotency key. The external ref is
   `PA-` + the first 32 hex of SHA-256(`helix.portal-application/1|` + code); the code itself is stored nowhere. A
