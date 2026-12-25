@@ -55,7 +55,8 @@ the UNSECURED exposure norm, LTV, the CBS feed and the CAD security key do not s
   `GUARANTEE_SCHEME_NOT_ELIGIBLE: <the selector's reason>`.
 - A cap in another currency is 409 `GUARANTEE_SCHEME_CURRENCY_MISMATCH`. Nothing is converted.
 - Cover amount = min(`coverPct` × facility amount, cap), HALF_UP to the facility currency's minor units. The cap basis
-  is stated as NO_CAP, CAPPED or UNCAPPED.
+  is stated as NO_CAP, CAPPED or UNCAPPED. A facility with no amount above 0 is 409 `FACILITY_AMOUNT_NOT_STATED`; one
+  with no currency is 409 `FACILITY_CURRENCY_NOT_STATED`.
 - The evidence is a served document of THIS application. Another deal's document, a quarantined one or a missing one
   is 409 `GUARANTEE_COVER_SOURCE_NOT_SERVED`.
 - The structure lock's own rule applies (409 `STRUCTURE_LOCKED` once routed). It is checked before the transaction, as
@@ -68,9 +69,13 @@ the UNSECURED exposure norm, LTV, the CBS feed and the CAD security key do not s
 
 - Who: a named person holding `guarantee-cover-confirm` (CREDIT_OFFICER, CREDIT_HEAD), never the proposer
   (`ActorIdentity.same`, 403).
+- The scheme is re-read strictly (config down is 502), and the source document is checked again.
 - Refusals:
   - The scheme's version or jurisdiction moved: 409 `GUARANTEE_SCHEME_MOVED`.
-  - The facility amount or currency moved: 409 `GUARANTEE_COVER_STALE`.
+  - The scheme is no longer in force: 409 `GUARANTEE_SCHEME_NOT_IN_FORCE`.
+  - The source document is no longer served: 409 `GUARANTEE_COVER_SOURCE_NOT_SERVED`.
+  - The facility amount or currency moved, or the facility left the deal: 409 `GUARANTEE_COVER_STALE`. This is checked
+    before the transaction and again on the facility re-read under the lock.
   - The cover is not PROPOSED: 409 `GUARANTEE_COVER_NOT_PROPOSED`.
 - The earlier CONFIRMED cover becomes SUPERSEDED and keeps its values.
 
@@ -78,6 +83,7 @@ the UNSECURED exposure norm, LTV, the CBS feed and the CAD security key do not s
 
 - Who: either role.
 - Under the same lock, and the structure lock applies.
+- Only a PROPOSED or CONFIRMED cover is withdrawn: any other is 409 `GUARANTEE_COVER_NOT_OPEN`.
 
 **Reads:**
 
@@ -103,8 +109,12 @@ draft 400, sign-off 409, and the rating engine 409 `LGD_COVER_INVALID`.
 - **No block** (every shipped pack): risk reads nothing, writes no key, and the LGD is byte-identical.
 - **With a block**, a fresh `POST /risk/api/risk/{ref}/rate` reads the deal's covers STRICTLY. An outage is 502, and no
   rating row is written.
-- The rating then computes, with base = the pack's LGD for the deal, EAD = the requested amount, and only covers in the
-  deal currency whose scheme the block names:
+- EAD is the deal's requested amount, which is the primary facility's amount. **Only a cover on a facility inside EAD
+  counts**, so today only a cover on the primary facility counts, and the blend has at most one counted cover. A cover on
+  any other facility is listed with `COVER_FACILITY_NOT_IN_EAD` and moves nothing. Whether EAD should be the deal total
+  (so that a cover on any facility counts) is an open owner question.
+- The rating then computes, with base = the pack's LGD for the deal, and only covers inside EAD, in the deal currency,
+  whose scheme the block names:
 
   ```
   coveredLgd_i = min(coveredLgd, base)
@@ -113,8 +123,10 @@ draft 400, sign-off 409, and the rating engine 409 `LGD_COVER_INVALID`.
   ```
 
   Example: base 0.45 and a 60% cover at 0.10 give 0.4 × 0.45 + 0.6 × 0.10 = **0.24**.
-- Covers that are not counted are listed with a reason: `COVER_CURRENCY_DIFFERS`, `SCHEME_NOT_IN_LGD_PACK` or
-  `COVER_AMOUNT_NOT_POSITIVE`.
+- Covers that are not counted are listed with a reason: `COVER_FACILITY_NOT_IN_EAD`, `COVER_CURRENCY_DIFFERS` (a guard:
+  the primary is always in the deal currency), `SCHEME_NOT_IN_LGD_PACK` or `COVER_AMOUNT_NOT_POSITIVE`.
+- When nothing moves the LGD, the pin states `applied: false` with its reason: `NO_COVER_OF_RECORD` (no cover),
+  `NO_COVER_COUNTED` (covers, none counted) or `EAD_NOT_POSITIVE`.
 - The pin is `scoreBreakdown.guaranteeCover`. It holds the pack code and version, the method, the base, the EAD, the
   share, and each cover with its id, scheme version, amount, whether it was counted and whether it was capped at base.
   At most 50 covers are listed.
@@ -126,10 +138,16 @@ A `CHARGE_SCHEDULE` with basis `PERCENT_OF_COVER` states `rate` and `guaranteeSc
 required with that basis and refused with any other.
 
 - `rate` is shared by the two percent bases. A FLAT schedule stating `rate` is refused with one line per owning basis.
-- Decision-service reads the covers (strictly, once) only while such a schedule is in force.
+- Decision-service reads the covers (strictly, once) only while such a schedule is in force. While one is, an outage of
+  that read is 502 naming origination, never a charges view without the fee line. With none in force there is no read.
 - A line is made only for a facility whose cover of record is under that scheme. Its amount is `rate` × the cover amount,
   in the cover's currency, with `amountBasis: GUARANTEE_COVER_AMOUNT`.
 - The line fingerprint carries `|cover:<id>@<schemeVersion>`, so a waiver reads STALE once the cover moves.
+- A confirmed cover that is no longer of record (its facility removed or moved) gives a NOT_STATED fee line with reason
+  `GUARANTEE_COVER_NOT_OF_RECORD`, and a cover stating no amount above 0 gives `GUARANTEE_COVER_AMOUNT_NOT_STATED`. The
+  fee is never silently dropped.
+- The charges note adds "A PERCENT_OF_COVER charge is on the facility's confirmed guarantee cover amount of record."
+  only when a line is on that basis; every other deal's note is unchanged.
 - Frequency stays ONE_TIME.
 
 ## 2. Vendor empanelment and report requests
@@ -169,6 +187,10 @@ The verdict for a day is checked in this order. The period is inclusive at both 
 - Body: `{reportKind, agencyKey, collateralId?, note?}`. Any key containing "date" is 400: the request date is the
   server's.
 - Who: a named person holding `report-request-assign` (CREDIT_OPS, CAD_OPS). The RM is deliberately absent.
+- **The RM of record never assigns**, whatever other role they hold: the counterparty's `rmId` is read live and
+  strictly from counterparty-service, and a requester who is that RM (`ActorIdentity.same`) is 403. An outage is 502
+  naming counterparty-service, and nothing is written. A counterparty with no RM of record is not refused on this
+  ground.
 - Kinds:
   - OTHER_LENDER_SANCTION is 400.
   - LEGAL_TITLE and LIE are 409 `REPORT_KIND_HAS_NO_PANEL`.
@@ -178,18 +200,24 @@ The verdict for a day is checked in this order. The period is inclusive at both 
   - A stored block that fails its schema now is 409 `AGENCY_RECORD_INVALID`.
   - Any verdict other than EMPANELLED on today's date is 409 with that verdict's code.
   - A COLLATERAL rotation rule with no `collateralId` is 409 `ROTATION_SUBJECT_NOT_STATED`.
-- Under `KeyedLock("report-request", counterpartyRef)`:
+- Under `KeyedLock("report-request", counterpartyRef)` (`application|<ref>` for an application with no counterparty
+  reference):
   - Only one REQUESTED request per (application, subject, kind): a second is 409 `REPORT_REQUEST_OPEN`, backstopped by
     the partial unique index.
   - Rotation is the unbroken run of this agency over the subject's non-CANCELLED requests, newest first. Once it
     reaches `maxConsecutive`, the request is 409 `AGENCY_ROTATION_REQUIRED`, naming the run, the maximum and the agencies
-    empanelled today.
+    this same request would accept today: each one empanelled for the kind, its own rotation subject stated, and its
+    own run on its own subject below its maximum (the proposal's rule).
 - The row pins the agency key, version and name, the panel basis and the rotation basis (`NOT_STATED_ON_RECORD` when the
   record states no rule).
-- A later suspension never cancels a request: the read shows `agencyAtRequest: EMPANELLED` beside `agencyNow`.
-- **Cancel:** `POST /origination/api/report-requests/{id}/cancel {reason}`, under the same lock.
+- A later suspension never cancels a request: the read shows `agencyAtRequest: EMPANELLED` beside `agencyNow` (a
+  verdict code, or `AGENCY_NOT_HELD` when the record is gone).
+- **Cancel:** `POST /origination/api/report-requests/{id}/cancel {reason}`, under the same lock. Only a REQUESTED request
+  is cancelled; a RECEIVED or CANCELLED one is 409 `REPORT_REQUEST_NOT_OPEN`.
 - **Next agency:** `GET …/report-requests/next-agency?reportKind=&collateralId=` is a DETERMINISTIC, read-only
-  proposal. It picks the eligible agency least recently assigned for the subject, with ties broken by key.
+  proposal. It picks the eligible agency least recently assigned for the subject, with ties broken by key. Each row
+  states its panel verdict, its rotation (`WITHIN_ROTATION`, `AGENCY_ROTATION_REQUIRED`, `ROTATION_SUBJECT_NOT_STATED` or
+  `NOT_STATED_ON_RECORD`) and `lastAssignedRequestId`.
 
 ### 2.3 A received report links to its request
 
@@ -203,13 +231,18 @@ The verdict for a day is checked in this order. The period is inclusive at both 
   - With no `reportKind`, the request's kind is used.
 - **Inside the transaction:** the first statement is the request lock, then the request is re-read. The report stores
   `request_id`, and the request becomes RECEIVED with its `report_id`.
-- **A re-analysis** of a linked report carries the link to the new report.
+- **A re-analysis** of a linked report carries the link to the new report. The carried link is checked like a named
+  one, before the file is read: a stated kind other than the request's, or another collateral, is 409
+  `REPORT_REQUEST_MISMATCH` naming the field. With no kind stated, the request's kind is used. Inside the transaction a
+  request that no longer names the superseded report is 409 `REPORT_REQUEST_MOVED`.
 - **An issuer** that does not contain the assigned agency's name adds an advisory signal.
 - **Without `requestId`**, analyse is byte-identical.
 
 ## 3. Suites
 
-- `e2e_guarantee_schemes`: §1–§13 on a private stack. Risk and decision read origination through a counting proxy.
+- `e2e_guarantee_schemes`: §1–§14 on a private stack. Risk and decision read origination through a counting proxy.
+  §14 runs `e2e_base_posture --live` on the untouched store, and a copy of it without `u4-c.json`.
 - `e2e_vendor_empanelment`: §1–§9 and §11 on a private stack.
+- `e2e_postgres_profile` §5u: the two lock invariants raced across two origination instances on PostgreSQL.
 - The V106.542 rows-present proof: `scripts/e2e_flyway_migration.py --service origination-service --version 106.542`
   over a store migrated by the cut's jar.
