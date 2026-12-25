@@ -704,11 +704,14 @@ RECEIVED, registryReference, registeredOn, errors[{code}]}`. Every answer is sto
 
 | Answer | Status | Retried |
 |---|---|---|
-| REGISTERED with a reference (`[A-Za-z0-9._/:-]{1,200}`) and a date between the creation date and today | REGISTERED (terminal; the work item closed) | — |
+| REGISTERED with a reference (`[A-Za-z0-9._/:-]{1,200}`) and a date on or after the creation date and no later than the day after the server's date (one day of time-zone slack) | REGISTERED (terminal; the work item closed) | — |
 | REJECTED | REJECTED_BY_REGISTRY (terminal; only coded errors `[A-Z0-9_]{1,60}` kept, never message text) | no; a corrected filing is prepared |
 | RECEIVED on a SYNC endpoint, another filing key, no reference, non-JSON, unknown status, oversized | PENDING (`RECEIVED_UNDER_SYNC`, `CHARGE_FILING_ACK_KEY_MISMATCH`, `UNREADABLE_ANSWER`, `ANSWER_TOO_LARGE`) | yes, to `maxAttempts`, then FAILED |
 | 5xx, timeout, connection refused | PENDING | yes, then FAILED |
 | 3xx / 4xx | REFUSED (`FILING_REDIRECT_NOT_FOLLOWED` / `HTTP_4xx`) | only by a person's requeue |
+| an answer the document integrity check quarantines | ANSWER_QUARANTINED (stored as evidence, nothing of it read) | only by a person's requeue (`charge-filing-operate`) |
+| the answer could not be stored as evidence | PENDING (`EVIDENCE_NOT_STORED`, nothing of it read) | yes, to `maxAttempts`, then FAILED |
+| (before a post) the payload document no longer matches its pinned sha256 | PAYLOAD_CHANGED (terminal, the live key released, nothing sent) | no; a corrected filing is a new one |
 
 The `charge-filing-sweep` reads the records strictly (an outage is `CHARGE_FILING_REGISTRY_UNAVAILABLE`, nothing sent),
 re-resolves the endpoint on every claim (`NO_ENDPOINT`, `ENDPOINT_AMBIGUOUS`, `ENDPOINT_DISABLED`, `RECORD_INVALID`,
@@ -721,10 +724,13 @@ attempt `IN_FLIGHT` with a lease and posts with no transaction open; a post whos
 **The deadline** is governed: `CHARGE_FILING_RULE/<KEY>` (helix-common `ChargeFilingRulePolicy`, maker-checker:
 registry kind, jurisdictions, filing kind, `daysFromCreation` 1–365, chargor legal forms, optional collateral types,
 source, owner). One matching rule gives the due date (`RULE`); none is `DEADLINE_NOT_GOVERNED` (no due date, no work
-item); two are `RULE_AMBIGUOUS` (never the shorter). No rule ships. A governed due date opens one `CHARGE_FILING_DUE`
+item); two are `RULE_AMBIGUOUS` (never the shorter). A record that decides nothing (on a jurisdiction, sharing its key
+with another ACTIVE record, or failing its schema) but says it covers the filing refuses prepare and approve with 409
+`CHARGE_FILING_RULE_NOT_USABLE` naming it: fix or retire the record. No rule ships. A governed due date opens one `CHARGE_FILING_DUE`
 work item in `cad.queue`, closed when the charge is registered or a corrected filing supersedes it. Coverage
 (`GET /decision/api/charge-filings/coverage?applicationRef=`) states ON_TIME / OVERDUE / REGISTERED_ON_TIME /
-REGISTERED_LATE / DEADLINE_NOT_GOVERNED / RULE_AMBIGUOUS per filing; OVERDUE is noticed once
+REGISTERED_LATE / DEADLINE_NOT_GOVERNED / RULE_AMBIGUOUS / SUPERSEDED (a filing that is not the latest of its charge,
+whose deadline the later filing carries) per filing; OVERDUE is noticed once
 (`CHARGE_FILING_OVERDUE`), each failure state once (`CHARGE_FILING_FAILED`), to CAD_OPS and CREDIT_ADMIN, with no
 applicant leg. `GET …/required/{applicationRef}` lists every collateral a rule covers and the latest filing's state.
 
