@@ -874,7 +874,9 @@ must be a served document of the deal in decision's DMS, one live filing per cha
 `KeyedLock("charge-filing", …)` + `uq_charge_filing_live`). An e-signed instrument, which the e-sign adapter stores as
 `EsignSigned` under its e-sign request rather than under the deal, counts as the deal's only when that request is
 COMPLETED, recorded this very document as its signed artefact, and its generated document and execution package both
-name the deal (otherwise 409 `CHARGE_FILING_INSTRUMENT_NOT_THE_DEALS`). Origination, counterparty-service and the rules are read
+name the deal (otherwise 409 `CHARGE_FILING_INSTRUMENT_NOT_THE_DEALS`); once the provider has re-delivered a different
+outcome for that request (`redeliveryDiffers`, the status left COMPLETED) its artefact backs no filing, at prepare or at
+approval (409 `CHARGE_FILING_INSTRUMENT_SIGNATURE_DISPUTED`, naming the request). Origination, counterparty-service and the rules are read
 strictly (502, nothing written). The payload is stored in the DMS and pinned by sha256. Approve by a DIFFERENT person
 holding `charge-filing-approve` (CAD_HEAD, CREDIT_ADMIN, LEGAL), which re-reads every quoted fact (409
 `CHARGE_FILING_INPUTS_MOVED`), the instrument (`CHARGE_FILING_INSTRUMENT_NOT_SERVED`) and the payload's bytes → QUEUED.

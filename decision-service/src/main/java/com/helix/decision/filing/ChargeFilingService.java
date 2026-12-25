@@ -333,6 +333,9 @@ public class ChargeFilingService {
      * deal. It is the deal's only when that request, read in-process, is COMPLETED and recorded THIS document (id and
      * sha256) as its signed artefact, and both its generated document and its execution package name the deal. An
      * unknown request, another deal's request or any other document under the request is false (the caller's 409).
+     * A request whose provider has since re-delivered a DIFFERENT outcome ({@code redeliveryDiffers}: the status stays
+     * COMPLETED, the dispute is only recorded) no longer backs a filing: 409 CHARGE_FILING_INSTRUMENT_SIGNATURE_DISPUTED
+     * naming the request, at prepare and again at approval (both run {@link #gather}).
      */
     private boolean esignedInstrumentOfDeal(StoredDocument meta, Long instrumentId, String ref) {
         if (!ESIGN_SIGNED_SUBJECT.equals(meta.getSubjectType()) || meta.getSubjectRef() == null) return false;
@@ -345,7 +348,13 @@ public class ChargeFilingService {
         if (g == null || !ref.equals(g.getApplicationReference())) return false;
         ExecutionPackage p = r.getExecutionRef() == null ? null
                 : executionPackages.findByExecRef(r.getExecutionRef()).orElse(null);
-        return p != null && ref.equals(p.getSubjectRef());
+        if (p == null || !ref.equals(p.getSubjectRef())) return false;
+        if (r.isRedeliveryDiffers()) {
+            throw ApiException.conflict("CHARGE_FILING_INSTRUMENT_SIGNATURE_DISPUTED: document " + instrumentId
+                    + " is the signed artefact of e-sign request " + r.getRequestRef() + ", whose provider has since "
+                    + "stated a different outcome; resolve the e-sign dispute before a charge is filed on it");
+        }
+        return true;
     }
 
     /** Steps 3-5: the remote reads (strict, 502), the instrument (DMS) and the deadline (strict rule read). */

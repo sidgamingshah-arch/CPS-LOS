@@ -1446,15 +1446,52 @@ def run(stack, stub, outside, esign):
     not_the_deals("A's artefact while its generated document names deal C (planted, then restored)",
                   rA["signedDocumentId"])
     sql(ddb, "update generated_documents set application_reference = ? where id = ?", (A, genA))
+    sql(ddb, "update esign_requests set status = 'ACCEPTED' where request_ref = ?", (rA["requestRef"],))
+    not_the_deals("A's artefact while its e-sign request reads ACCEPTED, not COMPLETED (planted, then restored)",
+                  rA["signedDocumentId"])
+    sql(ddb, "update esign_requests set status = 'COMPLETED' where request_ref = ?", (rA["requestRef"],))
+    sql(ddb, "update esign_requests set signed_sha256 = ? where request_ref = ?", ("0" * 64, rA["requestRef"]))
+    not_the_deals("A's artefact while its e-sign request records another artefact sha256 (planted, then restored)",
+                  rA["signedDocumentId"])
+    sql(ddb, "update esign_requests set signed_sha256 = ? where request_ref = ?",
+        (rA["signedSha256"], rA["requestRef"]))
     check("16c each is 409 CHARGE_FILING_INSTRUMENT_NOT_THE_DEALS: another deal's artefact, the signing copy, an "
           "EsignSigned document the request did not record, an unknown request, the request's package or generated "
-          "document naming another deal", not refused_e, "; ".join(refused_e))
+          "document naming another deal, a request not COMPLETED, a request recording another artefact sha256",
+          not refused_e, "; ".join(refused_e))
     check("16c ...and none wrote a filing row or a CHARGE_FILING_PREPARED event",
           len(filings_of()) == rows_e and len(by_type("CHARGE_FILING_PREPARED")) == prep_e,
           f"{len(filings_of())} vs {rows_e}")
     f_ok = must(*prepare(A, col_no["id"], instrument=rA["signedDocumentId"]), "prepare after the plants are restored")
     check("16d with the plants restored, the same artefact is accepted again for another charge of A",
           f_ok.get("status") == "PREPARED", f_ok.get("status"))
+    # 16e: the provider re-delivers a DIFFERENT outcome for A's completed request; the request stays COMPLETED and
+    # records the dispute, and from then on its artefact backs no filing: neither a new prepare nor the approval of
+    # the filing prepared in 16d before the dispute
+    esign.set("redeliver_differs")
+    try:
+        rd = must(*d_call("POST", f"/api/esign/requests/{rA['requestRef']}/refresh", actor="cad.maker"),
+                  "e-sign refresh: a differing re-delivery")
+    finally:
+        esign.set("accept")
+    col_dx = C.free.pop(0)
+    rows_x = len(filings_of())
+    prep_x = len(by_type("CHARGE_FILING_PREPARED"))
+    st_px, r_px = prepare(A, col_dx["id"], instrument=rA["signedDocumentId"])
+    st_ax, r_ax = approve(f_ok["reference"])
+    after_ax = filing(f_ok["reference"])
+    check("16e non-vacuity: the differing re-delivery leaves A's request COMPLETED with redeliveryDiffers",
+          rd.get("status") == "COMPLETED" and rd.get("redeliveryDiffers") is True,
+          f"{rd.get('status')} {rd.get('redeliveryDiffers')}")
+    check("16e a new prepare on the disputed artefact is 409 CHARGE_FILING_INSTRUMENT_SIGNATURE_DISPUTED naming the "
+          "request", st_px == 409 and "CHARGE_FILING_INSTRUMENT_SIGNATURE_DISPUTED" in msg(r_px)
+          and rA["requestRef"] in msg(r_px), f"{st_px} {msg(r_px)[:200]}")
+    check("16e approving the filing prepared before the dispute is 409 CHARGE_FILING_INSTRUMENT_SIGNATURE_DISPUTED "
+          "and it stays PREPARED", st_ax == 409 and "CHARGE_FILING_INSTRUMENT_SIGNATURE_DISPUTED" in msg(r_ax)
+          and after_ax.get("status") == "PREPARED", f"{st_ax} {msg(r_ax)[:200]} {after_ax.get('status')}")
+    check("16e ...and neither wrote a filing row or a CHARGE_FILING_PREPARED event",
+          len(filings_of()) == rows_x and len(by_type("CHARGE_FILING_PREPARED")) == prep_x,
+          f"{len(filings_of())} vs {rows_x}")
     return C, stub
 
 
