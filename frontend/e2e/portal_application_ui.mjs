@@ -35,6 +35,22 @@ const VIEW = (status, required = []) => ({
   documents: [{ declaredType: "FINANCIAL_STATEMENT", status: "RECEIVED" }], receivedAt: "2026-12-24T10:00:00.000Z",
 });
 const BODY_KEYS = ["application", "customer", "documents", "token"];
+// The door's closed nested keys (PortalApplicationService CUSTOMER_KEYS / APPLICATION_KEYS / DOCUMENT_KEYS).
+const CUSTOMER_KEYS = ["legalName", "legalForm", "registrationNo", "pan", "gstin", "lei", "cin", "jurisdiction",
+  "segment", "sector", "country"];
+const APPLICATION_KEYS = ["facilityType", "requestedAmount", "currency", "tenorMonths", "purpose", "collateralType",
+  "collateralValue", "secured"];
+const DOCUMENT_KEYS = ["fileName", "declaredType", "contentType", "contentBase64"];
+/** The first nested key the real door would refuse (400 PORTAL_FIELD_UNKNOWN), or null. */
+function unknownNested(b) {
+  const out = [];
+  for (const k of Object.keys(b?.customer ?? {})) if (!CUSTOMER_KEYS.includes(k)) out.push(`customer.${k}`);
+  for (const k of Object.keys(b?.application ?? {})) if (!APPLICATION_KEYS.includes(k)) out.push(`application.${k}`);
+  (b?.documents ?? []).forEach((d, i) => {
+    for (const k of Object.keys(d ?? {})) if (!DOCUMENT_KEYS.includes(k)) out.push(`documents[${i}].${k}`);
+  });
+  return out[0] ?? null;
+}
 const B64URL43 = /^[A-Za-z0-9_-]{43}$/;
 
 function gatewayFor(state) {
@@ -48,6 +64,9 @@ function gatewayFor(state) {
     }
     if (req.path === P && req.method === "POST") {
       state.submits = (state.submits ?? 0) + 1;
+      // As the real door: an unknown nested key is refused before anything else.
+      const extra = unknownNested(JSON.parse(req.body ?? "{}"));
+      if (extra) return { status: 400, json: { status: 400, message: `PORTAL_FIELD_UNKNOWN: '${extra}' is not a field of the application` } };
       if (state.refuseFirst && state.submits === 1) {
         return { status: 400, json: { status: 400, message: "CAPTCHA_WRONG_ANSWER: Answer the new check question and send again" } };
       }
@@ -159,6 +178,9 @@ try {
     const b1 = JSON.parse(sub1.body);
     R.check("the submit body's keys are exactly the door's", JSON.stringify(Object.keys(b1).sort()) === JSON.stringify(BODY_KEYS),
       Object.keys(b1).join(","));
+    R.check("the nested keys are the door's own (no key the door refuses), with legalName and requestedAmount",
+      unknownNested(b1) === null && "legalName" in (b1.customer ?? {}) && "requestedAmount" in (b1.application ?? {}),
+      unknownNested(b1) ?? "");
     R.check("the tracking code is 43 base64url characters", B64URL43.test(b1.token), b1.token);
     R.check("the oversize file was never sent", !sub1.body.includes("big.pdf") && b1.documents.length === 1);
     // retry: a new question, the same code and body
