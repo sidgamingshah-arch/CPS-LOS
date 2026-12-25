@@ -156,6 +156,9 @@ public class ExternalDataHub {
         this.aaConsentGate = aaConsentGate;
     }
 
+    /** U4 lane e: the DMS subject a person's bureau answer is kept under (IndividualReportEvidenceGuard guards it). */
+    public static final String PERSON_EVIDENCE_SUBJECT = "ExternalDataPerson";
+
     // ============================================================================================ entry points
 
     /** Fetch and LAND a counterparty-owned domain (MCA, CIBIL, CRILC, LITIGATION, RATING, NEWS). */
@@ -206,6 +209,7 @@ public class ExternalDataHub {
             throw ApiException.badRequest("counterpartyRef is required");
         }
         Spec domain = domain(req.domain());
+        if (domain.personFacts()) throw personBureauDoor(domain); // U4 lane e: never through the generic retrieve
         if (domain.owner() != ExternalData.Owner.ORIGINATION) {
             throw ApiException.badRequest("EXTERNAL_DATA_OWNED_ELSEWHERE: " + domain.label() + " lands in counterparty-service;"
                     + " fetch it with POST /counterparty/api/external-data/counterparties/{id}/" + domain.code() + "/fetch");
@@ -247,6 +251,37 @@ public class ExternalDataHub {
     public Map<String, Object> realtimeScreeningOfPerson(Long counterpartyId, String domainRaw, String providerCode,
                                                          Map<String, String> identifiers, String actor) {
         return realtimeScreening(counterpartyId, domainRaw, providerCode, null, identifiers, actor, true);
+    }
+
+    /**
+     * U4 lane e: the individuals bureau door's own entry (IndividualBureauService ONLY — no controller maps it). A
+     * {@code personFacts} domain (a consumer bureau) asked for a registered person on the identifiers entered with the
+     * request, and ONLY those: the request carries none of the counterparty's own identifiers. Every hub rule applies
+     * unchanged (approved provider, DATA-channel host, quota, evidence stored and scanned before it is read); the answer
+     * lands as a record stamped INDIVIDUAL whose facts no hub view shows. Any other domain is refused here.
+     */
+    public Map<String, Object> fetchOfPerson(Long counterpartyId, String domainRaw, String providerCode,
+                                             Map<String, String> identifiers, String actor) {
+        String who = requirePerson(actor, "fetching a person's bureau report");
+        directory.require(who, ProtectedAction.EXTERNAL_DATA_FETCH);
+        Spec domain = domain(domainRaw);
+        if (!domain.personFacts()) {
+            throw ApiException.conflict("EXTERNAL_DATA_NOT_PERSON_BUREAU: " + domain.label() + " is not a person bureau "
+                    + "domain (personFacts), so the hub's generic doors can reach it too; a person's bureau report is asked "
+                    + "only through a domain they cannot. Nothing was sent");
+        }
+        if (domain.owner() != ExternalData.Owner.COUNTERPARTY) {
+            throw ApiException.badRequest("EXTERNAL_DATA_OWNED_ELSEWHERE: " + domain.label() + " lands in origination-service");
+        }
+        Counterparty cp = counterparties.findById(counterpartyId)
+                .orElseThrow(() -> ApiException.notFound("No counterparty " + counterpartyId));
+        inScope(domain, cp);
+        Map<String, Object> full = subject(cp, null, null, domain, identifiers);
+        // the person's identifiers only: never the counterparty's name, registration or tax numbers
+        Map<String, Object> subject = new LinkedHashMap<>();
+        for (String k : domain.identifiers()) if (full.get(k) != null) subject.put(k, full.get(k));
+        return run(cp, domain, providerCode, null, subject, requestSubject(domain, subject), who, "counterparty-service",
+                true, null);
     }
 
     private Map<String, Object> realtimeScreening(Long counterpartyId, String domainRaw, String providerCode,
@@ -310,6 +345,17 @@ public class ExternalDataHub {
                     + "ask it through POST /counterparty/api/individuals/{ref}/screening (a person linked to the "
                     + "counterparty), never the counterparty's external-data doors. Nothing was sent");
         }
+        // U4 lane e: a consumer bureau (personFacts) is asked only through the individuals bureau door, which calls
+        // fetchOfPerson and never this fence — so the test reads the domain alone, never personDoor
+        if (d.personFacts()) {
+            throw personBureauDoor(d);
+        }
+    }
+
+    private static ApiException personBureauDoor(Spec d) {
+        return ApiException.conflict("EXTERNAL_DATA_PERSON_BUREAU_DOOR: " + d.label() + " reports on a registered person; "
+                + "ask it through POST /counterparty/api/individuals/{ref}/bureau (a person linked to the counterparty, "
+                + "with their consent), never the counterparty's external-data doors. Nothing was sent");
     }
 
     private void screeningNotPerformed(Counterparty cp, Spec d, String who, String reason) {
@@ -326,6 +372,7 @@ public class ExternalDataHub {
     public Map<String, Object> factsOfRecord(String counterpartyRef, String domainRaw) {
         if (counterpartyRef == null || counterpartyRef.isBlank()) throw ApiException.badRequest("counterpartyRef is required");
         Spec d = domain(domainRaw);
+        if (d.personFacts()) throw personBureauDoor(d); // U4 lane e: a person's report is never a fact of the counterparty
         if (d.owner() != ExternalData.Owner.COUNTERPARTY) {
             throw ApiException.badRequest("EXTERNAL_DATA_OWNED_ELSEWHERE: " + d.label() + " is kept by origination-service");
         }
@@ -440,7 +487,7 @@ public class ExternalDataHub {
             // ---- U3 lane e: a provider that names a wire mapping — re-checked on every read, so a release that drops
             // a mapping refuses here — and the mapping's own identifiers (keys named, never values); nothing is sent
             if (p.wireMapping() != null) {
-                String wireProblem = com.helix.common.ingest.wire.ExternalDataWires.problem(p.wireMapping(), domain.code());
+                String wireProblem = com.helix.common.ingest.wire.ExternalDataWires.problem(p.wireMapping(), domain);
                 if (wireProblem != null) {
                     refuse(a, "NOT_APPROVED", "provider " + code + "'s " + wireProblem + "; nothing was sent");
                     lastRefusalCode = "EXTERNAL_DATA_WIRE_MAPPING_UNKNOWN";
@@ -692,7 +739,9 @@ public class ExternalDataHub {
      * why it is quarantined (the attempt is then recorded EVIDENCE_QUARANTINED and nothing of it is read), else null.
      */
     private String storeEvidence(Attempt a, ExternalDataRegistry.Provider p, Counterparty cp, Spec domain, byte[] bytes) {
-        StoredDocument ev = dms.store("ExternalData", cp.getReference(),
+        // U4 lane e: a person's bureau report is kept under its own DMS subject, read only as an identity document is
+        StoredDocument ev = dms.store(domain.personFacts() ? PERSON_EVIDENCE_SUBJECT : "ExternalData",
+                cp.getReference(),
                 "external-data-" + domain.code().toLowerCase(Locale.ROOT) + "-" + p.code().toLowerCase(Locale.ROOT) + "-"
                         + a.row.getCallUid().substring(0, 8) + ".json", "application/json", bytes, a.row.getRequestedBy());
         a.row.setEvidenceStoredDocId(ev.getId());
@@ -851,6 +900,7 @@ public class ExternalDataHub {
         // F4: the subject this record was asked on when it was entered with the request — masked, never the clear value
         rec.setSubjectIdentifierType(a.row.getSubjectIdentifierType());
         rec.setSubjectMasked(a.row.getSubjectMasked());
+        rec.setSubjectKind(domain.personFacts() ? "INDIVIDUAL" : null); // U4 lane e: a person's report, never the counterparty's
         rec.setWireMapping(a.row.getWireMapping());
         rec.setEvidenceSha256(a.row.getResponseSha256());
         rec.setEvidenceStoredDocId(a.row.getEvidenceStoredDocId());
@@ -1147,9 +1197,14 @@ public class ExternalDataHub {
         ExternalData.Freshness f = ExternalData.freshness(r.getFetchedAt(), refreshDays, asOf);
         m.put("freshness", ExternalData.Fields.compact("status", f.status(), "refreshDays", f.refreshDays(),
                 "ageDays", f.ageDays(), "dueBy", f.dueBy()));
-        m.put("summary", r.getSummary());
-        m.put("warnings", r.getWarnings());
-        m.put("data", r.getData());
+        if ("INDIVIDUAL".equals(r.getSubjectKind())) {
+            // U4 lane e: a person's bureau facts are read only through the individuals bureau door
+            m.put("withheld", "PERSON_FACTS");
+        } else {
+            m.put("summary", r.getSummary());
+            m.put("warnings", r.getWarnings());
+            m.put("data", r.getData());
+        }
         m.put("advisory", true);
         return m;
     }

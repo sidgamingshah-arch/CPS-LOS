@@ -131,7 +131,7 @@ public class ExternalDataMasterValidator {
                 throw bad(PROVIDER, key, "payload.wireMapping, when stated, must be the code of a wire mapping (leave it out for "
                         + "the canonical contract); " + offered);
             }
-            String why = com.helix.common.ingest.wire.ExternalDataWires.problem(w, domain);
+            String why = com.helix.common.ingest.wire.ExternalDataWires.problem(w, governedSpec(domain));
             if (why != null) throw bad(PROVIDER, key, "payload.wireMapping: " + why + "; " + offered);
         }
         String baseUrl = blank(p.get("baseUrl")) ? null : String.valueOf(p.get("baseUrl")).trim();
@@ -254,6 +254,11 @@ public class ExternalDataMasterValidator {
             throw bad(BUREAU_INPUT, key, "payload.domain '" + domain + "' is " + spec.source() + " data: a BUREAU scorecard"
                     + " input reads a CREDIT_BUREAU domain the counterparty hub lands");
         }
+        if (spec.personFacts()) {
+            // U4 lane e: a consumer bureau reports on a person, never on the counterparty a scorecard rates
+            throw bad(BUREAU_INPUT, key, "payload.domain '" + domain + "' is a person bureau (personFacts): its reports are"
+                    + " a registered person's, read only through the individuals bureau door, never a scorecard input");
+        }
         String fact = blank(p.get("fact")) ? null : String.valueOf(p.get("fact")).trim();
         if (fact == null || !Pattern.compile("^[A-Za-z][A-Za-z0-9_]{0,39}$").matcher(fact).matches()) {
             throw bad(BUREAU_INPUT, key, "payload.fact is required: the landed record's summary key to read (e.g. score)");
@@ -265,6 +270,15 @@ public class ExternalDataMasterValidator {
                 throw bad(BUREAU_INPUT, key, "payload.fact '" + fact + "' is " + f.type() + ": a scorecard factor reads a NUMBER");
             }
         }
+    }
+
+    /**
+     * U4 lane e: the ACTIVE EXTERNAL_DATA_DOMAIN record of a code, parsed (the record {@link #governedDomains()} already
+     * found valid), so a wire mapping is checked against what the domain's record states now.
+     */
+    private ExternalDataDomains.Spec governedSpec(String domain) {
+        MasterRecord rec = masters.active(DOMAIN, domain);
+        return ExternalDataDomains.parse(domain, rec.getPayload(), rec.getVersion(), null, null);
     }
 
     /** The ACTIVE EXTERNAL_DATA_DOMAIN record keys, in key order (a domain the hub serves). */

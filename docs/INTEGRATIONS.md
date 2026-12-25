@@ -425,6 +425,7 @@ counterparty the person holds an active role on, as a named person holding `exte
 |---|---|---|---|
 | Online ID&V `POST /counterparty/api/individuals/{ref}/idv/online` | the FACTS domain the individuals policy maps the person's ID type to (`onlineChecks`; CPR → `BH_EKYC` as seeded) | the clear ID as the request's identifier, nothing else of the person | a FACTS record; the check is PENDING_REVIEW for a second person on a match |
 | Per-person screening `POST /counterparty/api/individuals/{ref}/screening` | the SCREENING domain the policy's `screening` block names (`SCREENING_RT_PERSON` seeded, unapproved stub provider) | the name (and nationality); never the date of birth or the ID | hits OPEN on the counterparty's screening list, tagged with the hub record |
+| A person's consumer bureau report `POST /counterparty/api/individuals/{ref}/bureau` (U4 lane e) | the `personFacts` FACTS domain the policy's `consumerBureau` block names for the person's ID type (`IN_CONSUMER_BUREAU` seeded, IN-RBI only, unapproved stub provider) | the clear ID as the request's one identifier; never the name or the date of birth | a FACTS record with `subject_kind INDIVIDUAL`, withheld from every generic hub view; the check row copies its facts (`docs/INDIVIDUALS.md` §15) |
 
 Both are attributed to the call. An answer counts only when the hub landed it for this call or, for a screening,
 repeated the person's own current record or the unpinned record that the same person's latest refused screening on
@@ -436,6 +437,14 @@ on its generic counterparty doors (`…/counterparties/{id}/{domain}/fetch`, `�
 `EXTERNAL_DATA_PERSON_SCREENING_DOOR` naming the individuals door, before anything is sent or logged, and the
 counterparty's panel does not list it. The individuals door refuses an unmarked domain (409
 `INDIVIDUAL_SCREENING_NOT_CONFIGURED`; the policy validator 400).
+
+A person-bureau domain is marked `personFacts: true` (a FACTS domain owned by COUNTERPARTY). The hub refuses it on its
+generic doors whatever the request carries: the fetch and `/facts` with 409 `EXTERNAL_DATA_PERSON_BUREAU_DOOR`
+naming the individuals bureau door, and real-time screening with 400 `EXTERNAL_DATA_NOT_SCREENING`, all before
+anything is sent or logged. Its landed record (`subject_kind INDIVIDUAL`) is withheld from the record view and the
+counterparty's history (`withheld: PERSON_FACTS`), the panel does not list it, its evidence is stored under the DMS
+subject `ExternalDataPerson`, and a `SCORECARD_BUREAU_INPUT` or an `onlineChecks` entry naming it is 400. Only the
+individuals bureau door asks it, through `fetchOfPerson`, with the person's identifier only (`docs/INDIVIDUALS.md` §15).
 
 A request identifier is never served from a stored record. Every hub rule holds unchanged: an approved provider, the
 DATA egress channel, quota, evidence in the DMS before parsing, routing fallback on an outage, and a 4xx stopping the
@@ -506,6 +515,32 @@ stores nothing new, so there the mapping is stated on the hub's call row, and `e
 `illustrative: true`, with `baseUrl ""`, `host ""` and no licence. No routing is seeded. `config/overlays/india-wire-reference/`
 (stage `uat`) appends them to the routing orders with `list-add`, keeping whatever order the bank holds.
 `e2e_india_adapters_1`.
+
+**Mappings II (U4 lane e).** Five more SYNTHETIC mappings join the catalogue after the first four:
+`SYNTH_LITIGATION_WIRE_1` (LITIGATION), `SYNTH_NEWS_WIRE_1` (NEWS), `SYNTH_SANCTIONS_WIRE_1` (SCREENING_RT, sends
+`legalName`), `SYNTH_CONSUMER_BUREAU_WIRE_1` (FACTS on `IN_CONSUMER_BUREAU`, sends `panNumber`) and
+`SYNTH_PERSON_SANCTIONS_WIRE_1` (SCREENING_RT_PERSON, sends `personName` + `nationality`, requires `personName`).
+Each states its `connector`: a built-in domain's mapping is its domain's own connector and emits nothing; a configured
+domain's is `SCREENING` or `FACTS`, and a FACTS mapping lists the canonical paths it `emits`. Every closed-table code these
+shapes read is read as REQUIRED, as §2d-W states for U3 lane e's four: litigation `st` and `rl`, news `cat`, the
+screening list code `l` and risk band `r`, and the consumer bureau's file status `fs`. An absent code is
+INVALID_RESPONSE ("`<path>` is required"), metered, and the next provider is tried. It is never a record landed with
+the code missing, which would, for example, read a pending suit with no role as not against the subject.
+
+| Check (`ExternalDataWires.problem(code, domain)`, at submit, at approval and on every read) | Refusal |
+|---|---|
+| Any mapping sending a date-of-birth key (`dob`, or a key containing `birth`) | the mapping is not built: it never ships |
+| The domain's connector is not the mapping's (LITIGATION edited to land through FACTS, with the litigation mapping's provider on it; SCREENING_RT cannot be edited to FACTS — the domain gate refuses it) | 400 at submit; at read time the blocker, not callable |
+| A `requiresOneOf` key is not one of the domain's identifiers | as above |
+| A sent key is neither one of the domain's identifiers nor a declared identifier type (`nationality` is a type, not an identifier) | as above |
+| A FACTS domain's required fact path is not in the mapping's `emits` | as above |
+
+So a domain edited after its provider was approved (its identifiers changed) refuses the mapped call before any byte
+leaves (`EXTERNAL_DATA_WIRE_MAPPING_UNKNOWN`, the mismatch sentence, the providers view's blocker), and a restored
+domain makes it callable again. A sanctions or person-screening answer the mapping cannot read is INVALID_RESPONSE and
+the screening is NOT_PERFORMED (never clear, no hit opened, `SCREENING_REALTIME_NOT_PERFORMED` on the trail); an empty
+hit list is a stated NO_MATCH. A stated sentiment needs its scale (`-1..1`, never converted); a screening score is
+`0-1`. `e2e_india_adapters_2`.
 
 ### 2e. A sales channel's application → origination / counterparty / decision (Theme I + H.7, W3 lane a)
 
