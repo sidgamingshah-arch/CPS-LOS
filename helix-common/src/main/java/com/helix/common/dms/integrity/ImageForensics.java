@@ -20,6 +20,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.zip.CRC32;
 
 /**
@@ -32,7 +33,11 @@ import java.util.zip.CRC32;
  *   <li><b>data after the image end</b> that the file itself does not declare — an MPF index, an XMP container
  *       directory, a motion-photo offset or padding account for it (WARN);</li>
  *   <li><b>PNG structure</b>: a chunk whose stored CRC is not the CRC of its bytes, chunk-order anomalies (WARN);</li>
- *   <li><b>declared vs detected type</b>: the declared type or extension names another format (INFO).</li>
+ *   <li><b>declared vs detected type</b>: the declared type or extension names another format (INFO);</li>
+ *   <li><b>JPEG quantisation tables</b>: the standard (Annex K, IJG-scaled) tables with an EXIF device named — likely
+ *       re-encoded by software (INFO; many phones use them too);</li>
+ *   <li><b>the EXIF thumbnail</b>: its shape differs from the image's, a crop indicator (INFO; a camera's padded
+ *       fixed-size thumbnail is an innocent cause).</li>
  * </ul>
  *
  * <p>Deterministic and byte-level: no model, no pixel decoding (no {@code ImageIO}), no new dependency. Every
@@ -188,6 +193,9 @@ public final class ImageForensics {
         List<long[]> mpf = null;
         boolean sof = false;
         boolean adobe = false;
+        Map<Integer, int[]> quant = new TreeMap<>();
+        boolean quantUnreadable = false;
+        int exifBase = -1, exifEnd = -1;
         int eoi;
         while (true) {
             f.readTo = pos;
@@ -215,7 +223,11 @@ public final class ImageForensics {
             count(segs, name);
             int ds = pos + 2, de = pos + len;
             if (m == 0xE1 && startsWith(b, ds, de, "Exif\0\0")) {
-                if (exif == null) exif = ImageMetadataReader.readTiff(b, ds + 6, de);
+                if (exif == null) {
+                    exif = ImageMetadataReader.readTiff(b, ds + 6, de);
+                    exifBase = ds + 6;
+                    exifEnd = de;
+                }
             } else if (m == 0xE1 && startsWith(b, ds, de, "http://ns.adobe.com/xap/1.0/\0")) {
                 if (xmp == null) xmp = ImageMetadataReader.scanXmp(b, ds + 29, de - ds - 29);
             } else if (m == 0xE2 && startsWith(b, ds, de, "MPF\0")) {
@@ -227,6 +239,8 @@ public final class ImageForensics {
                 f.photoshopResources = true;
             } else if (m == 0xEE && startsWith(b, ds, de, "Adobe")) {
                 adobe = true;
+            } else if (m == 0xDB) {
+                if (!readDqt(b, ds, de, quant)) quantUnreadable = true;
             } else if (isSof(m) && !sof && de - ds >= 6) {
                 sof = true;
                 f.height = ((b[ds + 1] & 0xFF) << 8) | (b[ds + 2] & 0xFF);
@@ -306,6 +320,174 @@ public final class ImageForensics {
         f.perFormat.put("adobeApp14", adobe);
         f.perFormat.put("mpfImages", mpf == null ? 0 : mpf.size());
         f.perFormat.put("trailerDeclaredBy", declaredBy);
+        quantTables(f, quant, quantUnreadable, exif);
+        thumbnail(b, f, exif, exifBase, exifEnd);
+    }
+
+    // ------------------------------------------------------------------ JPEG quantisation tables (Tier 2)
+
+    /** The zig-zag scan order: {@code ZIGZAG[i]} is the natural (row-major) index of the i-th stored value. */
+    static final int[] ZIGZAG = {0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19, 26, 33, 40, 48, 41, 34,
+            27, 20, 13, 6, 7, 14, 21, 28, 35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51, 58, 59, 52, 45, 38,
+            31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63};
+    /** ITU-T T.81 Annex K, table K.1 (luminance), natural order. */
+    static final int[] STD_LUMINANCE = {16, 11, 10, 16, 24, 40, 51, 61, 12, 12, 14, 19, 26, 58, 60, 55, 14, 13, 16, 24, 40,
+            57, 69, 56, 14, 17, 22, 29, 51, 87, 80, 62, 18, 22, 37, 56, 68, 109, 103, 77, 24, 35, 55, 64, 81, 104, 113, 92,
+            49, 64, 78, 87, 103, 121, 120, 101, 72, 92, 95, 98, 112, 100, 103, 99};
+    /** ITU-T T.81 Annex K, table K.2 (chrominance), natural order. */
+    static final int[] STD_CHROMINANCE = {17, 18, 24, 47, 99, 99, 99, 99, 18, 21, 26, 66, 99, 99, 99, 99, 24, 26, 56, 99,
+            99, 99, 99, 99, 47, 66, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99,
+            99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99};
+    /** Thumbnail vs main image aspect ratio: a relative difference above this is a mismatch. */
+    static final double THUMBNAIL_ASPECT_TOLERANCE = 0.03;
+
+    /** A DQT segment's tables (8- or 16-bit), each into natural order. False when it does not parse. */
+    private static boolean readDqt(byte[] b, int ds, int de, Map<Integer, int[]> quant) {
+        int p = ds;
+        if (p >= de) return false;
+        while (p < de) {
+            int pq = (b[p] & 0xFF) >> 4, tq = b[p] & 0x0F;
+            if (pq > 1 || tq > 3) return false;
+            int size = pq == 0 ? 64 : 128;
+            if (p + 1 + size > de) return false;
+            int[] nat = new int[64];
+            for (int i = 0; i < 64; i++) {
+                nat[ZIGZAG[i]] = pq == 0 ? b[p + 1 + i] & 0xFF : ((b[p + 1 + 2 * i] & 0xFF) << 8) | (b[p + 2 + 2 * i] & 0xFF);
+            }
+            quant.put(tq, nat);
+            p += 1 + size;
+        }
+        return true;
+    }
+
+    /**
+     * The quality q (1..100, the lowest that matches) at which the IJG scaling of the Annex K tables gives EVERY table
+     * present exactly (table 0 against luminance, any other against chrominance); null when none does.
+     */
+    static Integer standardQuality(Map<Integer, int[]> quant) {
+        if (quant.isEmpty()) return null;
+        for (int q = 1; q <= 100; q++) {
+            int scale = q < 50 ? 5000 / q : 200 - 2 * q;
+            boolean all = true;
+            for (Map.Entry<Integer, int[]> t : quant.entrySet()) {
+                int[] std = t.getKey() == 0 ? STD_LUMINANCE : STD_CHROMINANCE;
+                for (int i = 0; i < 64 && all; i++) {
+                    int v = Math.max(1, Math.min(255, (std[i] * scale + 50) / 100));
+                    if (t.getValue()[i] != v) all = false;
+                }
+                if (!all) break;
+            }
+            if (all) return q;
+        }
+        return null;
+    }
+
+    private static void quantTables(Facts f, Map<Integer, int[]> quant, boolean unreadable, ImageMetadataReader.Tiff exif) {
+        if (unreadable) {
+            f.notInspected.add("QUANT_TABLES");
+            return;
+        }
+        if (quant.isEmpty()) return;
+        Integer q = standardQuality(quant);
+        Map<String, Object> qt = new LinkedHashMap<>();
+        qt.put("standard", q != null);
+        if (q != null) {
+            qt.put("estimatedQuality", q);
+        } else {
+            Map<String, Object> hashes = new LinkedHashMap<>();
+            for (Map.Entry<Integer, int[]> t : quant.entrySet()) hashes.put(String.valueOf(t.getKey()), sha8(t.getValue()));
+            qt.put("tables", hashes);
+        }
+        f.perFormat.put("quantTables", qt);
+        String make = exif == null ? null : clean(exif.make);
+        String model = exif == null ? null : clean(exif.model);
+        boolean device = (make != null && !make.isBlank()) || (model != null && !model.isBlank());
+        if (q != null && device) {
+            Map<String, Object> ev = new LinkedHashMap<>();
+            ev.put("estimatedQuality", q);
+            ev.put("make", make);
+            ev.put("model", model);
+            ev.put("tables", quant.size());
+            f.findings.add(IntegrityFindingDraft.of("TAMPER", "IMG_QUANT_TABLES_SOFTWARE", "INFO",
+                    "The image uses the standard library quantisation tables (quality " + q + ") although its EXIF names a"
+                            + " device: it was likely re-encoded by software", ev));
+        }
+    }
+
+    private static String sha8(int[] values) {
+        try {
+            java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
+            for (int v : values) {
+                md.update((byte) (v >> 8));
+                md.update((byte) v);
+            }
+            byte[] d = md.digest();
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < 4; i++) sb.append(String.format("%02x", d[i] & 0xFF));
+            return sb.toString();
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    // ------------------------------------------------------------------ the EXIF thumbnail (Tier 2)
+
+    private static void thumbnail(byte[] b, Facts f, ImageMetadataReader.Tiff exif, int exifBase, int exifEnd) {
+        if (exif == null || exif.thumbCompression == null || exif.thumbCompression != 6) return;
+        int[] dims = null;
+        if (exif.thumbOffset != null && exif.thumbLength != null && exif.thumbLength > 0) {
+            long s = exifBase + exif.thumbOffset, e = s + exif.thumbLength;
+            if (s >= exifBase && e <= exifEnd) dims = thumbnailSof(b, (int) s, (int) e);
+        }
+        if (dims == null) {
+            f.notInspected.add("THUMBNAIL");
+            return;
+        }
+        Map<String, Object> th = new LinkedHashMap<>();
+        th.put("width", dims[0]);
+        th.put("height", dims[1]);
+        f.perFormat.put("thumbnail", th);
+        if (f.width == null || f.height == null || f.width == 0 || f.height == 0) return;
+        double main = f.width / (double) f.height;
+        boolean swap = exif.orientation != null && exif.orientation >= 5 && exif.orientation <= 8;
+        boolean differs = relDiff(dims[0] / (double) dims[1], main) > THUMBNAIL_ASPECT_TOLERANCE
+                && (!swap || relDiff(dims[1] / (double) dims[0], main) > THUMBNAIL_ASPECT_TOLERANCE);
+        if (differs) {
+            Map<String, Object> ev = new LinkedHashMap<>();
+            ev.put("mainWidth", f.width);
+            ev.put("mainHeight", f.height);
+            ev.put("thumbWidth", dims[0]);
+            ev.put("thumbHeight", dims[1]);
+            ev.put("orientation", exif.orientation);
+            ev.put("tolerance", THUMBNAIL_ASPECT_TOLERANCE);
+            f.findings.add(IntegrityFindingDraft.of("TAMPER", "IMG_THUMBNAIL_MISMATCH", "INFO",
+                    "The EXIF thumbnail's shape differs from the image's: the image may have been cropped after the"
+                            + " thumbnail was made", ev));
+        }
+    }
+
+    private static double relDiff(double a, double base) {
+        return Math.abs(a - base) / base;
+    }
+
+    /** The thumbnail JPEG's own frame size, read from its first SOF inside {@code [s, e)}; null when it does not parse. */
+    private static int[] thumbnailSof(byte[] b, int s, int e) {
+        if (s + 4 > e || (b[s] & 0xFF) != 0xFF || (b[s + 1] & 0xFF) != 0xD8) return null;
+        int pos = s + 2;
+        for (int k = 0; k < MAX_SEGMENTS; k++) {
+            if (pos + 4 > e || (b[pos] & 0xFF) != 0xFF) return null;
+            int m = b[pos + 1] & 0xFF;
+            if (m == 0xD9 || m == 0xDA) return null;
+            int len = ((b[pos + 2] & 0xFF) << 8) | (b[pos + 3] & 0xFF);
+            if (len < 2 || pos + 2 + len > e) return null;
+            if (isSof(m) && len >= 8) {
+                int h = ((b[pos + 5] & 0xFF) << 8) | (b[pos + 6] & 0xFF);
+                int w = ((b[pos + 7] & 0xFF) << 8) | (b[pos + 8] & 0xFF);
+                return w > 0 && h > 0 ? new int[]{w, h} : null;
+            }
+            pos += 2 + len;
+        }
+        return null;
     }
 
     private static boolean isSof(int m) {

@@ -26,6 +26,12 @@ What is asserted:
   I. Disposition reuses E1 unchanged: X-Actor, the uploader, a SYSTEM principal, a short reason; ACCEPT; REJECT.
   J. The analyser runs from helix-common: the same codes on counterparty-service's own DMS.
   K. The PDF and text paths are unchanged.
+  M. Quantisation tables: the standard (IJG-scaled Annex K) q 75 tables with an EXIF Make / Model are
+     IMG_QUANT_TABLES_SOFTWARE INFO; with no EXIF device the summary states them and nothing is raised; camera-like
+     tables read standard false with a sha256-8 per table.
+  N. The EXIF thumbnail: a 16x8 image with an 8x8 thumbnail is IMG_THUMBNAIL_MISMATCH INFO; a 16x8 thumbnail is
+     nothing; an 8x16 thumbnail under Orientation 6 is nothing (the swap); an unparsable thumbnail is PARTIAL,
+     notInspected THUMBNAIL.
   L. Nothing of record moved; shape: tamper < 1400, the whole checks map < 2000, every evidence < 4000.
 
 Run:  python3 scripts/e2e_image_forensics.py            (needs: mvn -DskipTests clean package)
@@ -59,6 +65,30 @@ def seg(marker, data):
 APP0 = seg(0xE0, b"JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00")
 # Camera-like (non-standard) quantisation: every entry 2.
 DQT_CAMERA = seg(0xDB, b"\x00" + bytes([2] * 64))
+ZIGZAG = [0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19, 26, 33, 40, 48, 41, 34, 27, 20, 13, 6, 7, 14,
+          21, 28, 35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51, 58, 59, 52, 45, 38, 31, 39, 46, 53, 60,
+          61, 54, 47, 55, 62, 63]
+# ITU-T T.81 Annex K tables K.1 / K.2, natural order (an independent copy of the analyser's constants).
+K1 = [16, 11, 10, 16, 24, 40, 51, 61, 12, 12, 14, 19, 26, 58, 60, 55, 14, 13, 16, 24, 40, 57, 69, 56, 14, 17, 22, 29, 51,
+      87, 80, 62, 18, 22, 37, 56, 68, 109, 103, 77, 24, 35, 55, 64, 81, 104, 113, 92, 49, 64, 78, 87, 103, 121, 120, 101,
+      72, 92, 95, 98, 112, 100, 103, 99]
+K2 = [17, 18, 24, 47, 99, 99, 99, 99, 18, 21, 26, 66, 99, 99, 99, 99, 24, 26, 56, 99, 99, 99, 99, 99, 47, 66] + [99] * 38
+
+
+def ijg(std, q):
+    scale = 5000 // q if q < 50 else 200 - 2 * q
+    return [max(1, min(255, (v * scale + 50) // 100)) for v in std]
+
+
+def dqt_standard(q):
+    """One DQT segment with table 0 (luminance) and table 1 (chrominance) at IJG quality q, stored in zig-zag order."""
+    out = b""
+    for tq, std in ((0, K1), (1, K2)):
+        nat = ijg(std, q)
+        out += bytes([tq]) + bytes(nat[ZIGZAG[i]] for i in range(64))
+    return seg(0xDB, out)
+
+
 # One Huffman code per table (a single 1-bit code "0"): DC category 0 and AC end-of-block. One all-zero 8x8 block
 # is then DC "0" + EOB "0", padded with 1-bits: the single entropy byte 0x3F.
 DHT = seg(0xC4, b"\x00" + bytes([1] + [0] * 15) + b"\x00") + seg(0xC4, b"\x10" + bytes([1] + [0] * 15) + b"\x00")
@@ -346,6 +376,14 @@ def fixtures(canary_base="http://127.0.0.1:9"):
                  'xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:creator>&e; Example Creator</dc:creator>'
                  '</rdf:Description></rdf:RDF></x:xmpmeta><?xpacket end="w"?>')])
     f["private_png"] = png(before=[text("Author", "Example Author Name")])
+    # M. quantisation tables
+    f["q75_device_jpeg"] = jpeg([camera_exif()], dqt=dqt_standard(75))
+    f["q75_plain_jpeg"] = jpeg([], dqt=dqt_standard(75))
+    # N. the EXIF thumbnail (the thumbnail is itself a JPEG inside IFD1)
+    f["thumb_crop_jpeg"] = jpeg([camera_exif(thumb=jpeg(w=8, h=8))], w=16, h=8)
+    f["thumb_same_jpeg"] = jpeg([camera_exif(thumb=jpeg(w=16, h=8))], w=16, h=8)
+    f["thumb_rot_jpeg"] = jpeg([camera_exif(thumb=jpeg(w=8, h=16), ifd0_extra=[short(0x0112, 6)])], w=16, h=8)
+    f["thumb_bad_jpeg"] = jpeg([camera_exif(thumb=b"\xff\xd8not a jpeg thumbnail")], w=16, h=8)
     return f
 
 
@@ -705,6 +743,45 @@ def run(stack, canary):
           isinstance(tamper(rep), str) and tamper(rep) == "NOT_APPLICABLE — the tamper indicators read PDF, JPEG and PNG structure; this is text/plain",
           str(tamper(rep)))
 
+    print("\n-- M. quantisation tables --")
+    rep, _ = up(ctx, "q75_device_jpeg", fx["q75_device_jpeg"], "site_q75.jpg", "image/jpeg")
+    fd = finding(rep, "IMG_QUANT_TABLES_SOFTWARE") or {}
+    qt = summary(rep).get("quantTables") or {}
+    check("standard q 75 tables with an EXIF Make / Model: IMG_QUANT_TABLES_SOFTWARE INFO, NOTED, NOTES_ONLY",
+          fd.get("severity") == "INFO" and fd.get("status") == "NOTED" and fd.get("category") == "TAMPER"
+          and not fd.get("blocking") and rep.get("status") == "NOTES_ONLY"
+          and (fd.get("evidence") or {}).get("estimatedQuality") == 75
+          and (fd.get("evidence") or {}).get("make") == "ExampleCam", compact(rep)[:500])
+    check("...the summary states standard true, estimated quality 75", qt == {"standard": True, "estimatedQuality": 75}, compact(qt))
+    rep, _ = up(ctx, "q75_plain_jpeg", fx["q75_plain_jpeg"], "plain_q75.jpg", "image/jpeg")
+    check("the same tables with no EXIF device: nothing raised, the summary still states them",
+          not img_codes(rep) and rep.get("status") == "NO_FINDINGS"
+          and (summary(rep).get("quantTables") or {}) == {"standard": True, "estimatedQuality": 75}, compact(rep)[:400])
+    rep, _ = up(ctx, "camera_tables", fx["clean_jpeg"], "camera_tables.jpg", "image/jpeg")
+    qt = summary(rep).get("quantTables") or {}
+    want = hashlib.sha256(b"".join(struct.pack(">H", 2) for _ in range(64))).hexdigest()[:8]
+    check("camera-like tables: standard false with a sha256-8 per table, nothing raised",
+          qt.get("standard") is False and qt.get("tables") == {"0": want} and not img_codes(rep), compact(qt))
+
+    print("\n-- N. the EXIF thumbnail --")
+    rep, _ = up(ctx, "thumb_crop_jpeg", fx["thumb_crop_jpeg"], "cropped.jpg", "image/jpeg")
+    fd = finding(rep, "IMG_THUMBNAIL_MISMATCH") or {}
+    ev = fd.get("evidence") or {}
+    check("a 16x8 image with an 8x8 thumbnail: IMG_THUMBNAIL_MISMATCH INFO, NOTED, with both sizes",
+          fd.get("severity") == "INFO" and fd.get("status") == "NOTED" and not fd.get("blocking")
+          and (ev.get("mainWidth"), ev.get("mainHeight"), ev.get("thumbWidth"), ev.get("thumbHeight")) == (16, 8, 8, 8),
+          compact(rep)[:500])
+    rep, _ = up(ctx, "thumb_same_jpeg", fx["thumb_same_jpeg"], "uncropped.jpg", "image/jpeg")
+    check("a 16x8 image with a 16x8 thumbnail: nothing, the thumbnail's size in the summary",
+          not img_codes(rep) and summary(rep).get("thumbnail") == {"width": 16, "height": 8}
+          and tamper(rep).get("coverage") == "FULL", compact(rep)[:400])
+    rep, _ = up(ctx, "thumb_rot_jpeg", fx["thumb_rot_jpeg"], "rotated.jpg", "image/jpeg")
+    check("an 8x16 thumbnail under Orientation 6: nothing (the swap is allowed)", not img_codes(rep), compact(rep)[:400])
+    rep, _ = up(ctx, "thumb_bad_jpeg", fx["thumb_bad_jpeg"], "badthumb.jpg", "image/jpeg")
+    check("an unparsable thumbnail: PARTIAL, notInspected THUMBNAIL, no finding",
+          tamper(rep).get("coverage") == "PARTIAL" and "THUMBNAIL" in (summary(rep).get("notInspected") or [])
+          and not img_codes(rep), compact(tamper(rep))[:400])
+
     print("\n-- L. nothing of record moved --")
     check("the application of record is byte-identical", H.canon(H.call(ctx.orig, "GET", f"/api/applications/{ctx.ref}")[1]) == app_before)
     rejected = {sid2}
@@ -767,11 +844,18 @@ def selftest():
     second_off = struct.unpack(">I", mpf[mm + 8 + 2 + 36 + 4 + 16 + 8: mm + 8 + 2 + 36 + 4 + 16 + 12])[0]
     t("the MPF second entry points at the second SOI", mpf[mm + second_off: mm + second_off + 2] == SOI and mm + second_off == first_len)
     t("the trailer sentence is 2048 bytes", len(TRAILER) == 2048)
+    t("IJG q 50 is Annex K itself", ijg(K1, 50) == K1 and ijg(K2, 50) == K2)
+    t("IJG q 100 is all ones", ijg(K1, 100) == [1] * 64)
+    t("the zig-zag order is a permutation of 0..63", sorted(ZIGZAG) == list(range(64)))
+    for k in ("q75_device_jpeg", "q75_plain_jpeg", "thumb_crop_jpeg", "thumb_same_jpeg", "thumb_rot_jpeg", "thumb_bad_jpeg"):
+        t(f"{k}: every segment length fits", jpeg_segments_ok(fx[k]))
     try:
         from PIL import Image  # optional: a reference decoder, never a dependency of the suite
         import io
-        for k in ("clean_jpeg", "clean_png"):
+        for k in ("clean_jpeg", "clean_png", "q75_device_jpeg", "thumb_crop_jpeg"):
             Image.open(io.BytesIO(fx[k])).load()
+        im = Image.open(io.BytesIO(fx["q75_plain_jpeg"]))
+        t("Pillow reads the q 75 tables back as table 0 and 1", set(im.quantization) == {0, 1})
         print("NOTE the reference decoder (Pillow) opens the clean fixtures")
     except ImportError:
         print("NOTE Pillow not installed: the reference-decoder check did not run")
