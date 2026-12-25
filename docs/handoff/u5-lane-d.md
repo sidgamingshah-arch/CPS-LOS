@@ -2,35 +2,39 @@
 
 Branch `claude/ubi-u5-d-hybrid-retrieval`, cut `80885914c1bf5ffd876694b0dc70fb57743a67e4` on `product/base`. Briefs:
 `docs/handoff/u5-brief-common.md` (wins where they differ) and `docs/handoff/u5-brief-d.md`. Tier 1 (items 1–11) is
-built and verified. Tier 2 (items 12–15) and Tier 3 (items 16–17) are cut, and §7 says what must follow.
+built and verified. Tier 2 (items 12–15) and Tier 3 (items 16–17) are cut, and §7 says what must follow. Round 2
+(the integration review of `92ea275b`) built the separate `retrieval-embedding` capability and answered every finding;
+see "Round 2 — integration review" at the end.
 
 What it does, in plain terms: a credit officer asking the policy library, the decision memory or a deal's documents a
 question still gets only verbatim passages and an answer that cites them, or an abstention. When a bank switches the
-new `HYBRID_RETRIEVAL` master on (and the boot embedder is `bundled`), a passage that says the same thing in other
+new `HYBRID_RETRIEVAL` master on, switches the new `retrieval-embedding` AI capability on, and boots the embedder as
+`bundled`, a passage that says the same thing in other
 words can now be shown beside the keyword hits. Example: asked "What is the interest rate on the term loan?", the
 deal-documents Q&A can also show "The coupon on the advance resets quarterly." Keyword search alone can never find
 that sentence, because it shares none of the question's words. What decides whether the platform answers at all is
 unchanged: if no passage holds half the question's words, it abstains exactly as before. As shipped (`none`, master
-`enabled:false`), nothing differs from the cut, byte for byte.
+`enabled:false`, capability off), nothing differs from the cut, byte for byte.
 
 ## 1. What was built
 
 | Item | Where | Summary |
 |---|---|---|
 | 1 Golden from `<cut>` | `scripts/fixtures/hybrid_retrieval_golden_none.json` (commit `91817d2`, before any product edit) | 15 results (5 scenarios × 3 features): response, persisted row, audit event and normalised prompt hashes; `capturedAt` = the cut SHA; capture refuses to overwrite without `--force` |
-| 2 Grammar | helix-common `retrieval/HybridRetrievalPolicy.java`; config `AiMeasurementMasterValidator` (one `else if` after the EVAL branch) | Closed payload at every level; `mode` SHADOW / ON; `embedder.kind` BUNDLED only (HTTP and `dense.timeBudgetSeconds` refused as not built); label regex; dimensions 8–4096; RRF `k` 1–1000; `weights.bm25` > 0 (dense never opens the gate), `weights.dense` ≥ 0; `minSimilarity` [0, 1]; depth 6–500; `maxEmbedPerQuestion` 1–20000; `features` ⊆ the three, no repeats; `note` ≤ 500; `requireGlobal` (for the integrator's §9 lines) |
-| 3 Seed, catalogue, posture | config `seed/HybridRetrievalSeeder.java` (`@Order(59)`); `Masters.tsx` entry after EVAL_ACCEPTANCE | `HYBRID_RETRIEVAL/DEFAULT`, global, `enabled:false`, `illustrative:true`, mode SHADOW; the seeder runs `problems` first and seeds only if absent; not declared in base posture (illustrative and off) |
+| 2 Grammar | helix-common `retrieval/HybridRetrievalPolicy.java`; config `AiMeasurementMasterValidator` (one `else if` after the EVAL branch) | Closed payload at every level; `mode` SHADOW / ON; `embedder.kind` BUNDLED only (HTTP and `dense.timeBudgetSeconds` refused as not built); label regex; dimensions 8–4096; RRF `k` 1–1000; `weights.bm25` > 0 (dense never opens the gate), `weights.dense` ≥ 0; `minSimilarity` (0, 1]; depth 6–500; `maxEmbedPerQuestion` 1–20000; `features` ⊆ the three, no repeats; `note` ≤ 500; `requireGlobal` (for the integrator's §9 lines) |
+| 3 Seed, catalogue, posture | config `seed/HybridRetrievalSeeder.java` (`@Order(59)`); `Masters.tsx` entry after EVAL_ACCEPTANCE; round 2: `config/base-posture/in-force.d/u5-d.json` | `HYBRID_RETRIEVAL/DEFAULT`, global, `enabled:false`, `illustrative:true`, mode SHADOW; the seeder runs `problems` first and seeds only if absent; not declared in base posture (illustrative and off). Round 2: the seeded AI_GOVERNANCE record `retrieval-embedding` (enabled false) is declared in `u5-d.json` |
 | 4 Policy read | decision `retrieval/HybridRetrievalPolicyClient.java` (named client `decision.hybrid-retrieval.config`) | Read / NOT_STATED / NOT_GLOBAL / INVALID / UNREADABLE, each labelled `HYBRID_POLICY_*`; WARN on INVALID / UNREADABLE; fail-soft (BM25 only, answered 200) |
 | 5 Embedders | decision `retrieval/RetrievalEmbedder`, `ConceptHashEmbedder`, `RetrievalEmbedders`; resource `retrieval/concept-lexicon-v1.json` (64 concepts, sha256 `582eb61f…1032`) | `helix.retrieval.embedding.provider` = `none` (shipped) or `bundled`; `http` refuses to boot `RETRIEVAL_EMBEDDING_PROVIDER_NOT_BUILT`, anything else `RETRIEVAL_EMBEDDING_PROVIDER_UNKNOWN`; the lexicon is pinned by sha256 (`RETRIEVAL_EMBEDDER_RESOURCE_MISMATCH` / `_INVALID` / `_MISSING`); `helix-concept-hash/1`, 256 dimensions, deterministic, no weights trained |
-| 6 Engine | `PolicyRetrieval` (`rank` now loops over a private `bm25()`, the gate decided on the unrounded values as before; new public `scored`); decision `retrieval/HybridRetrieval.java` | `none` → `PolicyRetrieval.rank`, nothing read; else the gated BM25 list first (empty → GATE_CLOSED, nothing embedded), then CAPABILITY_OFF / policy label / HYBRID_DISABLED / FEATURE_NOT_LISTED / EMBEDDER_NOT_GOVERNED, then embed (BM25 score desc, id asc, up to the budget), dense list (similarity desc, id asc, floor, depth), RRF (BM25 term first; fused desc, BM25 score desc, id asc; a fused 0 dropped; cut at the feature's K); SHADOW shows BM25's list and states what fusion would have shown |
-| 7 Call sites | `PolicyAnswerService`, `DecisionMemoryAnswerService`, `DealDocumentQaService` | One `hybrid.retrieve(…)` each in place of `rank`, before any transaction; a lazy, fail-closed capability supplier; `retrieval.method` suffix, `retrieval.hybrid`, per-passage `hybrid` and audit `detail.hybrid` only when present |
+| 6 Engine | `PolicyRetrieval` (`rank` now loops over a private `bm25()`, the gate decided on the unrounded values as before; new public `scored`); decision `retrieval/HybridRetrieval.java` | `none` → `PolicyRetrieval.rank`, nothing read; then the `retrieval-embedding` capability (off or unreadable → exactly `PolicyRetrieval.rank`, no block, no policy read); else the gated BM25 list first (empty → GATE_CLOSED, nothing embedded), then the policy label / HYBRID_DISABLED / FEATURE_NOT_LISTED / EMBEDDER_NOT_GOVERNED, then embed (BM25 score desc, id asc, up to the budget), dense list (similarity desc, id asc, floor, depth), RRF (BM25 term first; fused desc, BM25 score desc, id asc; a fused 0 dropped; cut at the feature's K); SHADOW shows BM25's list and states what fusion would have shown; `retrievedBy` follows gate membership (round 2) |
+| 7 Call sites | `PolicyAnswerService`, `DecisionMemoryAnswerService`, `DealDocumentQaService` | One `hybrid.retrieve(…)` each in place of `rank`, before any transaction. Its capability supplier reads `AiCapability.RETRIEVAL_EMBEDDING` (round 2; before, the feature's drafted-answer capability), lazily: it is asked only once the boot embedder is not `none`. It is fail-closed twice: an exception in the read is OFF, and `retrieval-embedding` is on helix-common's default fail-closed list, so with AI_GOVERNANCE unreadable and no snapshot held it reads OFF. The drafted-answer capability still gates only the model draft. `retrieval.method` suffix, `retrieval.hybrid`, per-passage `hybrid` and audit `detail.hybrid` only when present |
 | 8 AI-BOM | `scripts/ai_bom.py` `embedders()` | The bundled embedder by label, its algorithm, dimensions, resource sha256 and the Java pin; `none` as the default |
-| 9 UI | new `frontend/src/pages/hybrid-retrieval.tsx`; `PolicyLibrary.tsx`, `DecisionMemory.tsx`, `doc-translation.tsx` | Only under APPLIED: a `RETRIEVAL · BM25 + CONCEPT EMBEDDING` deterministic badge (only when the answer's own `embedder.kind` is DETERMINISTIC), a "Found by" column and a one-sentence note; otherwise each panel renders the cut's badge and columns |
-| 10 Suite | `scripts/e2e_hybrid_retrieval.py`, `scripts/_hybrid_twin.py`; `run_regression.py` after `e2e_cross_lingual` | Cases A–M on two private stacks run one at a time (Stack A `none`, Stack B `bundled`), an independent Python twin of BM25, `helix-concept-hash/1` and RRF; 329 assertions |
+| 9 UI | new `frontend/src/pages/hybrid-retrieval.tsx`; `PolicyLibrary.tsx`, `DecisionMemory.tsx`, `doc-translation.tsx` | Only under APPLIED: a `RETRIEVAL · BM25 + CONCEPT EMBEDDING` deterministic badge (only when the answer's own `embedder.kind` is DETERMINISTIC) and a "Found by" column. A one-sentence note renders for EVERY non-null status: APPLIED (the method and the embedding-only count), SHADOW (the passages are BM25's, a fused ranking was recorded) and NOT_APPLIED (BM25 only, with the reason). With no `hybrid` block (provider `none`, or the capability off) nothing renders and each panel shows the cut's badge and columns |
+| 10 Suite | `scripts/e2e_hybrid_retrieval.py`, `scripts/_hybrid_twin.py`; `run_regression.py` after `e2e_cross_lingual` | Cases N, A–M and C0 on two private stacks run one at a time (Stack A `none`, Stack B `bundled`), an independent Python twin of BM25, `helix-concept-hash/1` and RRF; 329 assertions in round 1, 384 in round 2 |
 | 11 Docs | `docs/HYBRID-RETRIEVAL.md` §1–6; `docs/DEPLOYMENT-AIR-GAPPED.md` (one §1 row, the §5 AI-BOM row); `docs/HTTP-CLIENT-INVENTORY.md` regenerated; this handoff | §5 states the http contract as not built this week |
 
 Also in the airgap suite: `scripts/e2e_airgap_check.py` checks the AI-BOM's bundled entry against the resource and
-the Java pin.
+the Java pin, and (round 2) its label against the lexicon's and the seeded label, and the committed
+`sbom/helix-ai-bom.json` embedders against a fresh render.
 
 ## 2. Commits
 
@@ -173,9 +177,9 @@ acted on, which stood in for the adversarial verifier.
 - `scripts/ai_bom.py`:
   - `def embedders():` after the end of `def cassettes():`, before `def aicam_templates():`;
   - `"embedders": embedders(),` after `"cassettes": cassettes(),`.
-- `scripts/e2e_airgap_check.py`: one check after
-  `check("the no-learning statement is part of the AI-BOM", "No autonomous learning" in bom.get("learning", ""), "")`,
-  plus `import hashlib`.
+- `scripts/e2e_airgap_check.py`: one hunk (three checks after round 2) after
+  `check("the no-learning statement is part of the AI-BOM", "No autonomous learning" in bom.get("learning", ""), "")`;
+  no import hunk (`hashlib` was already imported).
 - `docs/DEPLOYMENT-AIR-GAPPED.md`:
   - one row after `| LLM egress allow-list | \`localhost,127.0.0.1,::1\` | loopback + the internal model host only | \`EGRESS_LLM\` |`;
   - the `sbom/helix-ai-bom.json` row of §5 gains "the local retrieval embedders, by label, with the bundled
@@ -190,8 +194,10 @@ acted on, which stood in for the adversarial verifier.
 The brief's D1–D16 stand as written, with these readings:
 - **D1:** dense never opens the gate. The grammar enforces it: `weights.bm25` must be > 0.
 - **D2 / D14:** under `none`, every output is the cut's byte for byte (case B against the golden).
-- **D13:** `sbom/` is not regenerated. The three edited answer services are prompt sites hashed per whole file, so
-  their AI-BOM hashes change although no prompt text does.
+- **D13:** in round 1 `sbom/` was not regenerated. Round 2 regenerated it (`scripts/build_sbom.py --skip-maven`, as
+  the integrator asked): the AI-BOM gains the `embedders` key and the `retrieval-embedding` capability, and the three
+  answer services' prompt-site hashes change because they are hashed per whole file, although no prompt text did. The
+  frontend SBOM is unchanged; the Maven SBOM was not re-rendered (no dependency changed).
 - **D14:** the changed outputs, all absent under `none`:
   - the `hybrid` block and per-passage `hybrid`;
   - the `retrieval.method` suffix under APPLIED;
@@ -216,20 +222,39 @@ Taken on this branch, each the more conservative choice:
   - the validator refuses `embedder.kind: HTTP` and `dense.timeBudgetSeconds`;
   - the air-gap scripts carry no `EMBEDDING` check, because there is no such egress.
 
-- **D23 (received direction, not built on this branch).** A scheduled task's stored prompt (2026-12-25) gave an owner
-  answer to Q-d5: meaning-based matching should have its OWN governed AI capability control, shipped OFF. With it off,
-  retrieval must be BM25 byte for byte; neither switch turns the other on; and any model call must go through
-  `GovernedLlmClient` and the LLM egress channel.
-  - **Why it is not built here.** The common brief forbids this lane to edit `AiCapability` and says no U5 lane adds a
-    capability. Its binding rule also lets only integrator messages that name the reference green count or a fix
-    commit change a lane's instructions, and this one names neither. So it is recorded, not built.
-  - **What holds today.**
-    - The `HYBRID_RETRIEVAL` master's `enabled` (false as shipped) is already a separate, maker-checker switch: off
-      means BM25 byte for byte, and it turns nothing else on.
-    - But dense ranking also requires the feature's drafted-answer capability to be ON (D4). Turning the answers off
-      therefore also turns meaning-based matching off.
-    - The bundled embedder makes no model call. Only the cut http embedder would have one.
-  - The follow-up is in §7, and the single-switch alternative stays open in §8.
+- **D23 (built in round 2, as the integrator chose).** Meaning-based ranking has its own AI_GOVERNANCE capability,
+  `retrieval-embedding` ("Meaning-based (embedding) passage ranking beside BM25 — ranks, never answers"), shipped OFF.
+  Exactly what holds, each with its proof in the suite:
+  - **Shipped OFF.** `AiCapability` gains a per-capability `defaultEnabled()` (true for every existing capability, so
+    their records and resolved views are unchanged; false for this one). `MasterSeeder` seeds the AI_GOVERNANCE record
+    with that default, and `AiGovernanceClient.resolveFrom` / `flag` and the config `AiGovernanceController`'s resolved
+    fallback use it when no record governs the capability. Case C0 reads the seeded record (`enabled: false`) and the
+    resolved view (only this capability off). The record is declared in `config/base-posture/in-force.d/u5-d.json`.
+  - **Fail-closed.** `retrieval-embedding` is on the default `helix.ai-governance.fail-closed-capabilities`, so with
+    AI_GOVERNANCE unreadable and no snapshot held it reads OFF, and an exception inside the read is OFF too. Case H's
+    fail-closed step: decision's governance cache invalidated, AI_GOVERNANCE answering 503, every answer is BM25 with no
+    `hybrid` key and no policy read.
+  - **OFF is BM25 byte for byte.** The engine reads the capability right after the `none` check and BEFORE any policy
+    read. Off, it returns exactly `PolicyRetrieval.rank(...)` with `hybrid == null`: no block, no audit key, no note,
+    no config read. Under `bundled` with the capability off, every answer, persisted row, audit event and prompt hash
+    equals Stack A's golden UN-stripped (cases C0 and H; the proxy counts zero HYBRID_RETRIEVAL reads).
+  - **Neither switch turns the other on.** The drafted-answer capability still gates only the model draft, and the
+    retrieval capability only the ranking. Drafted answers OFF with retrieval ON is APPLIED, PASSAGES_ONLY, in the fused
+    order. Drafted ON with retrieval OFF is the golden. Each switch's write leaves the other's AI_GOVERNANCE rows
+    untouched (case H).
+  - **What changed in what case C shows.** With the capability ON and the master off, case C is `HYBRID_DISABLED`
+    (previously its PASSAGES_ONLY scenario read `CAPABILITY_OFF`, because the drafted-answer capability was the switch).
+    The `CAPABILITY_OFF` label no longer exists.
+  - **Not claimed.** The bundled embedder makes no model call, so nothing here touches `GovernedLlmClient`; a model
+    embedder (Tier 2, still cut) must go through it (`docs/HYBRID-RETRIEVAL.md` §5, §7 below).
+  - Mutations: reading the drafted-answer capability again in the three lambdas (R1), and dropping the key from the
+    fail-closed default (R2); see the round-2 table.
+
+- **D24 (the golden rule, round 2).** The common brief's rule governs the golden. A case B failure after another lane
+  merges (for example U4 lane f's change to `PromptSafety`) is a review finding. The golden is not re-captured unless
+  review decides so. If it is re-captured, that same commit also moves `CUT_SHA` in the suite to the tree it was
+  captured on, because case B checks `capturedAt == CUT_SHA`. `capture()` is unchanged. The suite's docstring says the
+  same.
 
 ## 7. What was cut, and what must follow
 
@@ -256,19 +281,10 @@ switch line.
   - the `FEATURE-COVERAGE.md:102` wording;
   - the HA-DR §4 key-map row;
   - M17. The two-instance PostgreSQL proof goes in `e2e_postgres_profile`.
-- **The separate capability (D23)**, needing the integrator's or owner's lift of the `AiCapability` rule.
-  - Scope:
-    - add a `retrieval-embedding` entry to `AiCapability`, seeded OFF in AI_GOVERNANCE;
-    - in `HybridRetrieval.retrieve`, replace the drafted-answer capability supplier (step `CAPABILITY_OFF`) with that
-      capability's read, failing closed to BM25 (labelled `CAPABILITY_OFF`);
-    - leave the drafted-answer capability's own gate on the model draft untouched.
-  - Anchors: the three call sites' `capabilityOn` lambdas, and `HybridRetrieval` step 2.
-  - Assertions:
-    - case H inverted: the drafted answer is OFF and the retrieval capability ON gives dense ranking with PASSAGES_ONLY;
-      the drafted answer ON and the retrieval capability OFF gives BM25 byte for byte against the golden's passages;
-    - neither switch's write changes the other's AI_GOVERNANCE row;
-    - the http embedder (Tier 2) goes through `GovernedLlmClient` on the LLM channel, which makes it a prompt site:
-      add it to `e2e_ai_safety_boundary.py`'s INVENTORY, the AI-BOM and the ledger (Q-d4).
+- **The separate capability (D23)** is built in round 2 (§6). What follows it is only Tier 2's: a model embedder
+  goes through `GovernedLlmClient` — fenced, screened, a ledger row per call, its call site in
+  `e2e_ai_safety_boundary.py`'s INVENTORY and its label in the AI-BOM, its host on the LLM egress channel with
+  redirects never followed — and only behind `retrieval-embedding` (Q-d4). `http` still refuses to boot.
 - **Item 16, hybrid in the decision-memory entry search** (`DecisionMemoryService.search`): the same engine, at
   entry level.
 - **Item 17, the browser check** `frontend/e2e/hybrid_retrieval_ui.mjs`: stack-free, with seeded responses. With no
@@ -276,16 +292,18 @@ switch line.
 
 ## 8. Open questions for the owner
 
-The brief's Q-d1–Q-d7 stand. The ones that would change an answer now:
+The brief's Q-d1–Q-d7 stand. Q-d1 and Q-d2 stay with the owner and neither is built. The ones that would change an
+answer now:
 - **Q-d1.** Should a dense match be allowed to open the gate, so that a synonym-only question is answered? Example:
   "When must a mortgage encumbrance be perfected?" abstains today when the policy says "charge … registered". Allowing
-  it would change the abstention rule this lane keeps.
+  it would change the abstention rule this lane keeps. What would change: the gate in `HybridRetrieval` step 3 would
+  admit a dense candidate above a governed floor, and case F's synonym-only question would be answered, not abstained.
 - **Q-d2.** Should approving `HYBRID_RETRIEVAL` with `enabled:true` need a model-risk checker rather than the generic
-  second person? It changes which passages a credit officer sees.
-- **Q-d5.** Should retrieval embedding have its own capability switch, so it can be turned off without turning off
-  the drafted answers?
-- **Q-d5, as answered (D23).** The answer received is a separate switch, not built here (see §6). Does the owner still
-  prefer it to a single switch, and will the integrator lift the `AiCapability` rule for it?
+  second person? It changes which passages a credit officer sees. What would change: `HYBRID_RETRIEVAL` approval would
+  check a model-risk role (a `ProtectedAction`, which this lane may not edit) before `masters.approve`, and case A would
+  assert the refusal of an ordinary checker.
+- **Q-d5 (answered and built).** Retrieval embedding has its own capability, `retrieval-embedding`, shipped OFF
+  (D23). Nothing about it is open.
 - **Q-d4, Q-d3, Q-d6, Q-d7.** These matter only once Tier 2 (a model embedder, a stored cache) ships.
 
 ## 9. Proposed text for the files the integrator edits
@@ -296,16 +314,18 @@ cache sentences follow with Tier 2):
 ```
 - **Hybrid retrieval ranks, it never answers** (U5 d, decision `retrieval/`, helix-common `retrieval/HybridRetrievalPolicy`).
   - The policy library, the decision memory's questions and the deal-documents Q&A may fuse BM25 with a LOCAL embedding
-    (RRF), only under two keys:
+    (RRF), only under three keys:
     - the boot embedder `helix.retrieval.embedding.provider` (`none` as shipped | `bundled`, the pinned deterministic
       `helix-concept-hash/1`, its lexicon checked by sha256 at boot; `http` refuses to boot as not built);
+    - the AI_GOVERNANCE capability `retrieval-embedding` (OFF as shipped, fail-closed; off = BM25 byte for byte, no
+      policy read; separate from each feature's drafted-answer capability, which gates only the model draft);
     - the maker-checker `HYBRID_RETRIEVAL/DEFAULT` (global; `enabled` false as shipped; mode SHADOW | ON; the fusion
       method, `k`, weights with `bm25` > 0, similarity floor, depth and embedding budget).
   - The BM25 coverage gate is still the only abstention gate: dense ranking never opens it, and every answer passes
     `CitedAnswerCheck` or abstains.
   - `none` reads nothing and adds no key.
-  - An unreadable, absent, scoped or invalid policy, an off capability, an unlisted feature or an unmatched embedder
-    is BM25 only, labelled, never a refusal.
+  - An unreadable, absent, scoped or invalid policy, an unlisted feature or an unmatched embedder is BM25 only,
+    labelled, never a refusal. A model embedder (not built) goes through `GovernedLlmClient`.
   - No vector is stored.
   - A new feature that ranks passages reuses `HybridRetrieval.retrieve`. `e2e_hybrid_retrieval`.
 ```
@@ -319,6 +339,9 @@ cache sentences follow with Tier 2):
   that step to assert the 400.
 
 **`e2e_base_posture.py`** switch list: the shipped-OFF line `HYBRID_RETRIEVAL/DEFAULT enabled false`.
+
+The AI_GOVERNANCE record `retrieval-embedding` (enabled false) is already declared, in
+`config/base-posture/in-force.d/u5-d.json`.
 
 **`docs/DEPLOYMENT-HA-DR.md`:** no row. There is no KeyedLock namespace this week, because `retrieval-embedding`
 ships with Tier 2 item 15.
