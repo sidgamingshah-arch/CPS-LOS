@@ -801,7 +801,7 @@ st, b, _ = approve(lv["changeRef"])
 m = msg(b)
 check("F2 the approval is 409 LEAVER_BLOCKED naming each section and reference",
       refused(st, b, 409, "LEAVER_BLOCKED") and all(k in m for k in F_SECTIONS if k != "apiClients" or api_ok)
-      and cp["reference"] in m and task["taskRef"] in m and FA in m and POOL in m and TR_REF in m
+      and cp["reference"] in m and task["taskRef"] in m and FA in m and POOL in m and f"ownershipTransfers: 1 ({TR_REF};" in m
       and f"master {mrec['id']}" in m and (not api_ok or CID in m), (st, m))
 check("F3 nothing changed: FR's history, login row and session rows are byte-identical across the refusal",
       fr_state() == fr_before and history(FR)[0]["payload"]["roles"] == ["RM"] and fr_before[2], fr_before[1:])
