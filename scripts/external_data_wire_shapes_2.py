@@ -39,6 +39,11 @@ unknown_code, wire_v2, wrong_request, unit_scaled, bad_date, no_ref, plus eicar)
                           never quote; the hub masks it on its call row)
     down_echo             consumer bureau: a 503 whose message echoes the requested PAN (the hub masks it on its call row
                           and in its EXTERNAL_DATA_PROVIDER_UNAVAILABLE event)
+    down_echo_long        consumer bureau: a 503 with a one-line PLAIN-TEXT body — 'bureau busy', dots, then the PAN at
+                          index 235 (characters 236-245), so the hub's 240-character cut of plain text would keep five of
+                          its characters unless the body is masked before the cut
+    reject_echo_ids       canonical twins: a 422 whose message echoes the request subject's gstin and cin (a PAN sits
+                          inside the GSTIN: the hub masks the longest value first)
     empty_cases           litigation: a FOUND answer with cs [] (lands FOUND, cases 0)
     snt_no_scale          news: an item states a sentiment but body.sntScale is left out (refused at body.sntScale)
     empty_lists           sanctions / person sanctions: body.scr.lst is [] (refused at body.scr.lst)
@@ -250,6 +255,12 @@ def _wire(shape):
         if mode == "down_echo":
             # an outage whose text echoes the identifier (a 5xx: the chain goes on to the next provider)
             return 503, {"message": "bureau busy for PAN " + str(((req.get("qry") or {}).get("panNumber")))}
+        if mode == "down_echo_long":
+            # plain text, no whitespace in the padding (a whitespace run would collapse and move the PAN): the PAN starts
+            # at index 235, across the hub's 240-character cut of a plain-text body
+            pan = str(((req.get("qry") or {}).get("panNumber")))
+            head = "bureau busy"
+            return 503, (head + "." * (235 - len(head)) + pan).encode()
         if mode == "notfound":
             return 404, {"hdr": out_hdr, "res": dict(res, cd="04"), "message": "no record for the subject"}
         if mode == "wire_error":
@@ -322,13 +333,17 @@ def _wire(shape):
 
 # the modes a canonical twin serves: ok (and slow / None / "" as the wire answer takes them), no_record, and every mode
 # expected_canonical names; any other raises
-TWIN_MODES = ("ok", "slow", None, "", "no_record", "empty_hits", "empty_cases", "ok_b", "sparse", "no_history_scored")
+TWIN_MODES = ("ok", "slow", None, "", "no_record", "empty_hits", "empty_cases", "ok_b", "sparse", "no_history_scored",
+              "reject_echo_ids")
 
 
 def _twin(shape):
     def answer(req, mode, version, reference):
         if mode not in TWIN_MODES:
             raise ValueError(f"unknown twin mode {mode!r} for {shape}")
+        if mode == "reject_echo_ids":
+            subj = req.get("subject") or {}
+            return 422, {"message": f"subject not on register: gstin {subj.get('gstin')} cin {subj.get('cin')}"}
         out = {"contract": "helix.external-data.response/1", "domain": SHAPES[shape]["domain"],
                "requestId": req.get("requestId"), "providerReference": _reference(shape, version, reference),
                "asOf": AS_OF, "status": "NO_RECORD" if mode == "no_record" else "FOUND"}
