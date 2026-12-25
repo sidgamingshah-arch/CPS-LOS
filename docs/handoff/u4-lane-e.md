@@ -403,3 +403,27 @@ and committed (`b287380f`) before T2 and T3 were run.
 `e2e_connector_hub` 99/0, `e2e_india_adapters_1` 236/0, `e2e_aa_consent` 226/0. Stack-free: `py_compile` of the suite
 and shapes_2, and item 3's check. `check_client_content` rc 0. No migration, frontend file or helix-common changed. The
 full regression was not re-run, as asked.
+
+## 12. Round 4 — follow-ups of the round-3 review
+
+| Item | What changed | Commit |
+|---|---|---|
+| u4e-r3-1 (suite only) | The down_echo block reassigned `s, b`, so §13's "R's response does not carry R's clear PAN" read DE's 502 and could not fail. R's answer is now kept as `s_r, b_r` and the check reads `msg(b_r)`. | `032baa1e` |
+| u4e-r3-2 (a) | `maskEchoes` masks the longest subject value first. A value inside a longer one (a PAN inside a GSTIN) was masked first and left the longer one's state code and tail in clear. | `32b219f6` |
+| u4e-r3-2 (b) | A plain-text body (one that, stripped, starts with none of `{`, `[`, `<`) is masked BEFORE `UpstreamErrors.messageOf`, whose 240-character cut could split a PAN that then no longer matched whole. The pass after `messageOf` stays. A JSON / XML body reaches the parser unaltered. No helix-common change. | `32b219f6` |
+| suite / shapes_2 | §8: cpB is asked on the litigation twin under the new mode `reject_echo_ids` (a 422 echoing the subject's GSTIN and CIN), and the twin is set back to ok in `finally`. §13: a new person under the consumer-bureau wire mode `down_echo_long` (a plain-text 503: 'bureau busy', dot padding, the PAN at index 235). Both modes are in the shapes_2 docstring. | `032baa1e` (suite), `32b219f6` (shapes_2) |
+
+`032baa1e` holds the whole suite file, so it carries item 2's two suite cases as well as item 1. Its message says so.
+
+**Mutations.** Each mutation was rebuilt before its run, and counterparty-service was rebuilt again after each restore.
+Everything was committed before mutating.
+
+| Mutation | Plant | Suite result | Check that failed |
+|---|---|---|---|
+| R4-1 | `IndividualBureauService`'s not-STATED 502 text gains `+ ("REJECTED_BY_PROVIDER".equals(outcome) ? " on " + clear : "")`; `why` is untouched | round-4 suite 323/1; **round-3 suite (`3a84248d`) 322/0** | "...R's own response does not carry R's clear PAN". The round-3 suite stayed green under the plant, which confirms the finding. |
+| R4-2a | the longest-first sort removed from `maskEchoes` | 323/1 | `reject_echo_ids`: the row read `gstin 27*******32C1ZA`, the GSTIN's tail in clear |
+| R4-2b | round-3 order: `messageOf(raw)`, masked only after the cut | 323/1 | `down_echo_long`: the row held the PAN's first five characters before the "…" |
+
+**Runs on `32b219f6`**, live on my own stack: `e2e_india_adapters_2` 324/0, and `e2e_connector_hub` 99/0 on a fresh
+`data` under `run-all.sh`. Stack-free: `py_compile` of the suite and shapes_2. `check_client_content` rc 0. No
+migration, frontend file or helix-common changed. The full regression was not re-run, as asked.
