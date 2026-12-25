@@ -484,8 +484,10 @@ public class AiSafetySelfCheck {
         List<String> j4 = PromptSafety.scan(junk4);
         long jms4 = (System.nanoTime() - t3) / 1_000_000;
         System.out.println("     timing: one junk run 2 MB " + jms2 + " ms, 4 MB " + jms4 + " ms");
-        check("one 2 MB junk base64 run with no decodable window reads nothing, in under 5 s (" + jms2 + " ms)",
-                guarded(j2).isEmpty() && guarded(j4).isEmpty() && jms2 < 5000, j2 + " " + j4);
+        // The bound is 10 s, not the bulk case's 5 s: every character of one run is a later start of four windows,
+        // so the run costs about 3.6 s idle and 5 s on a loaded machine. Linearity is the ratio check below.
+        check("one 2 MB junk base64 run with no decodable window reads nothing, in under 10 s (" + jms2 + " ms)",
+                guarded(j2).isEmpty() && guarded(j4).isEmpty() && jms2 < 10_000, j2 + " " + j4);
         check("the 4 MB junk run takes less than 3x the 2 MB time (" + jms4 + " / " + jms2 + " ms)",
                 jms4 < 3 * Math.max(jms2, 50), jms4 + "/" + jms2);
     }
