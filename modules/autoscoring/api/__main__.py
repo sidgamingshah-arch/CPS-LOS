@@ -295,19 +295,22 @@ def main():
         print("  NOTE: one model call per parameter per run. The SME model "
               "has 63 model-scored parameters,")
         print("        so a full case run is 63 calls plus coherence.")
-    elif os.environ.get("OPENROUTER_API_KEY") and not os.environ.get(
-            "ANTHROPIC_API_KEY"):
+    elif (os.environ.get("OPENROUTER_API_KEY") and not os.environ.get(
+            "ANTHROPIC_API_KEY") and not args.openai_compatible
+            and not args.openrouter):
         print("  assessment:      %s. OPENROUTER_API_KEY is set -- pass "
               "--openrouter --openrouter-model MODEL to use it."
               % ("SCRIPTED FIXTURE" if args.fixture_llm else "none"))
-    elif os.environ.get("ANTHROPIC_API_KEY"):
+    elif (os.environ.get("ANTHROPIC_API_KEY") and not args.openai_compatible
+            and not args.openrouter):
         # No longer suppressed under --web-fixtures, which is precisely when
         # it was most needed: the key was set, the fixtures had quietly taken
         # the assessment client, and nothing said so.
         print("  assessment:      %s. ANTHROPIC_API_KEY is set -- pass "
               "--anthropic to use it."
               % ("SCRIPTED FIXTURE" if args.fixture_llm else "none"))
-    elif not args.fixture_llm and not args.openai_compatible:
+    elif (not args.fixture_llm and not args.openai_compatible
+            and not args.openrouter):
         print("  assessment:      none. Export ANTHROPIC_API_KEY and pass "
               "--anthropic to score a case;")
         print("                   the assess endpoint returns 501 until then.")

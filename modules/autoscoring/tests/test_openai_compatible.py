@@ -622,11 +622,20 @@ class TheLauncher(unittest.TestCase):
             self.assertIn("AUTOSCORING_LLM_TIMEOUT_SECONDS must be a positive whole number", out)
 
     def test_it_wires_both_clients_and_prints_only_the_label_and_host(self):
+        # u5c-module-7: a vendor key exported for another tool must not make
+        # the banner say the assessment client is none.
+        for extra in ({}, {"ANTHROPIC_API_KEY": "x"}, {"OPENROUTER_API_KEY": "x"}):
+            with self.subTest(extra=sorted(extra)):
+                self._boot_on_the_adapter(extra)
+
+    def _boot_on_the_adapter(self, extra):
         sock = socket.socket()
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
         sock.close()
-        e = {k: v for k, v in os.environ.items() if not k.startswith("AUTOSCORING_LLM")}
+        e = {k: v for k, v in os.environ.items() if not k.startswith("AUTOSCORING_LLM")
+             and k not in ("ANTHROPIC_API_KEY", "OPENROUTER_API_KEY")}
+        e.update(extra)
         e.update({"AUTOSCORING_LLM_BASE_URL": "http://127.0.0.1:9/v1",
                   "AUTOSCORING_LLM_MODEL": NAME, "AUTOSCORING_LLM_MODEL_LABEL": LABEL,
                   "AUTOSCORING_LLM_API_KEY": "never-printed-key", "PYTHONUNBUFFERED": "1"})
@@ -659,6 +668,7 @@ class TheLauncher(unittest.TestCase):
         self.assertEqual(emb.get("adjudication_client"), LABEL, health)
         self.assertIn("assessment:      OPENAI-COMPATIBLE (%s) at 127.0.0.1" % LABEL, out)
         self.assertIn("coherence:       OPENAI-COMPATIBLE (%s) at 127.0.0.1" % LABEL, out)
+        self.assertNotIn("assessment:      none", out)
         for secret in (NAME, "never-printed-key"):
             self.assertNotIn(secret, out)
             self.assertNotIn(secret, json.dumps(health))
