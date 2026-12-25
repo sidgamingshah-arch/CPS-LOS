@@ -82,6 +82,12 @@ public class IndiaAdaptersSeeder implements CommandLineRunner {
     }
 
     private void seed(String type, String key, Map<String, Object> payload, boolean rollout) {
+        if (masters.delivered(type, key, null)) {
+            // a record already delivered (seeded or authored) is never re-validated: a seeder validates only a record it
+            // is about to insert (as ExternalDataWireSeeder does), so a moved record it cross-reads logs no false ERROR
+            log.debug("Shipped {}/{} is already delivered — not re-validated", type, key);
+            return;
+        }
         try {
             validator.validate(type, key, payload);
         } catch (RuntimeException e) {
