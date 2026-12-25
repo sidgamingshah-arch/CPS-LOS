@@ -49,7 +49,7 @@ public class ExternalDataRegistry {
                            String path, String licenceReference, LocalDate licenceValidUntil, String coverage,
                            Integer quotaCalls, String quotaPeriod, Double unitCost, String currency,
                            Integer refreshDays, boolean approved, int timeoutMs, String contractVersion,
-                           boolean illustrative, int version, String maker, String checker) {
+                           boolean illustrative, int version, String maker, String checker, String wireMapping) {
 
         public boolean connected() {
             return baseUrl != null && !baseUrl.isBlank();
@@ -93,6 +93,8 @@ public class ExternalDataRegistry {
             m.put("version", version);
             m.put("maker", maker);
             m.put("checker", checker);
+            // U3 lane e: stated only when the record names a wire mapping, so a canonical provider's view is unchanged
+            if (wireMapping != null) m.put("wireMapping", wireMapping);
             return m;
         }
     }
@@ -203,7 +205,10 @@ public class ExternalDataRegistry {
                 str(quota.get("period")) == null ? null : str(quota.get("period")).toUpperCase(Locale.ROOT),
                 number(p.get("unitCost")), str(p.get("currency")), whole(p.get("refreshDays")),
                 Boolean.TRUE.equals(p.get("approved")), timeout == null ? 5000 : timeout, str(p.get("contractVersion")),
-                Boolean.TRUE.equals(p.get("illustrative")), r.version(), r.maker(), r.checker());
+                Boolean.TRUE.equals(p.get("illustrative")), r.version(), r.maker(), r.checker(),
+                // U3 lane e: the named wire mapping, kept as stated (a blank or non-text value is not canonical: it is
+                // a mapping this release does not ship, and the hub refuses it before any byte leaves)
+                p.get("wireMapping") == null ? null : String.valueOf(p.get("wireMapping")).trim());
     }
 
     private static String str(Object o) {
