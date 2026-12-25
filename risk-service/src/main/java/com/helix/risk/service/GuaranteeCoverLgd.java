@@ -17,6 +17,9 @@ import java.util.Map;
  * clock, no pack read.
  *
  * <ul>
+ *   <li>A cover counts only when its facility is inside EAD ({@code COVER_FACILITY_NOT_IN_EAD} otherwise). EAD is the
+ *       deal's requested amount, which is the primary facility's, so today only a cover on the primary counts and the
+ *       blend has at most one counted cover. Whether EAD should be the deal total is an owner question.</li>
  *   <li>A cover counts only in the deal currency ({@code COVER_CURRENCY_DIFFERS} otherwise: nothing is converted) and
  *       only when its scheme is in the block ({@code SCHEME_NOT_IN_LGD_PACK}).</li>
  *   <li>Each counted cover's LGD is min(coveredLgd, base LGD): a cover never raises LGD ({@code cappedAtBase}).</li>
@@ -46,7 +49,8 @@ public final class GuaranteeCoverLgd {
     }
 
     public static Result apply(Map<String, Object> block, double baseLgd, double ead, String dealCurrency,
-                               List<Cover> covers) {
+                               java.util.Set<String> facilitiesInEad, List<Cover> covers) {
+        java.util.Set<String> inEad = facilitiesInEad == null ? java.util.Set.of() : facilitiesInEad;
         @SuppressWarnings("unchecked")
         Map<String, Object> schemes = block.get("schemes") instanceof Map<?, ?> m ? (Map<String, Object>) m : Map.of();
         BigDecimal maxShare = block.get("maxCoverShare") instanceof Number n ? new BigDecimal(String.valueOf(n))
@@ -72,7 +76,9 @@ public final class GuaranteeCoverLgd {
             String reason = null;
             BigDecimal covered = null;
             boolean capped = false;
-            if (c.currency() == null || dealCurrency == null || !c.currency().equalsIgnoreCase(dealCurrency)) {
+            if (c.facilityRef() == null || !inEad.contains(c.facilityRef())) {
+                reason = "COVER_FACILITY_NOT_IN_EAD";
+            } else if (c.currency() == null || dealCurrency == null || !c.currency().equalsIgnoreCase(dealCurrency)) {
                 reason = "COVER_CURRENCY_DIFFERS";
             } else if (!(schemes.get(c.schemeCode()) instanceof Map<?, ?> entry)
                     || !(entry.get("coveredLgd") instanceof Number cl)) {

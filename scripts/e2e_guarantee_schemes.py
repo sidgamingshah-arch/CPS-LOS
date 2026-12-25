@@ -638,9 +638,25 @@ def run():
         cover_of(usd, usd_fac, "S50", source(usd))
         r = rate(usd, confirm_it=False)
         gcu = breakdown(r).get("guaranteeCover") or {}
-        check("§10 a cover in another currency is not counted (COVER_CURRENCY_DIFFERS) and LGD = base",
-              r.get("lgd") == 0.45 and (gcu.get("covers") or [{}])[0].get("reason") == "COVER_CURRENCY_DIFFERS"
+        check("§10 a cover on a USD facility is outside EAD (the primary's amount, always in the deal currency): "
+              "COVER_FACILITY_NOT_IN_EAD, not counted, LGD = base",
+              r.get("lgd") == 0.45 and (gcu.get("covers") or [{}])[0].get("reason") == "COVER_FACILITY_NOT_IN_EAD"
+              and (gcu.get("covers") or [{}])[0].get("counted") is False
               and gcu.get("applied") is False, json.dumps(gcu)[:400])
+        # u4c-backend-1: an uncovered primary and a covered second facility. EAD is the primary's amount, so the
+        # second facility's cover must move nothing (it used to give 0.135 over the whole deal).
+        unc = unsecured_app("GuarUncoveredPrimary")
+        big = add_facility(unc, 5_000_000)
+        ucov = cover_of(unc, big, "S50", source(unc))
+        r = rate(unc, confirm_it=False)
+        gcx = breakdown(r).get("guaranteeCover") or {}
+        row = next((c for c in gcx.get("covers") or [] if c.get("id") == ucov["id"]), {})
+        check("§10 an uncovered primary with a confirmed S50 cover on a 5,000,000 second facility: LGD stays 0.45",
+              r.get("lgd") == 0.45, f"{r.get('lgd')} {json.dumps(gcx)[:400]}")
+        check("§10 ...guaranteeCover.applied is false with reason NO_COVER_COUNTED",
+              gcx.get("applied") is False and gcx.get("reason") == "NO_COVER_COUNTED", json.dumps(gcx)[:400])
+        check("§10 ...and the cover row reads counted false with COVER_FACILITY_NOT_IN_EAD",
+              row.get("counted") is False and row.get("reason") == "COVER_FACILITY_NOT_IN_EAD", json.dumps(row)[:300])
         oth = unsecured_app("GuarOtherScheme")
         cover_of(oth, primary(oth), "SOTHER", source(oth))
         r = rate(oth, confirm_it=False)
@@ -651,13 +667,17 @@ def run():
         over = unsecured_app("GuarOverEad")
         osrc = source(over)
         cover_of(over, primary(over), "S100", osrc)
-        cover_of(over, add_facility(over, 500_000), "S60", osrc)
+        side = cover_of(over, add_facility(over, 500_000), "S60", osrc)
         r = rate(over, confirm_it=False)
         gce = breakdown(r).get("guaranteeCover") or {}
         want = float(Decimal("0.1") * Decimal("0.45") + Decimal("0.9") * Decimal("0.10"))
-        check(f"§10 covers above EAD: the share is capped at maxCoverShare 0.9, LGD = 0.1 x 0.45 + 0.9 x 0.10 = {want}",
+        check(f"§10 a cover above EAD: the share is capped at maxCoverShare 0.9, LGD = 0.1 x 0.45 + 0.9 x 0.10 = {want}",
               r.get("lgd") == round(want, 4) and d(gce.get("coveredShare")) == Decimal("0.9")
               and gce.get("scaledToShare") is True, f"{r.get('lgd')} {json.dumps(gce)[:400]}")
+        srow = next((c for c in gce.get("covers") or [] if c.get("id") == side["id"]), {})
+        check("§10 ...on the primary's S100 alone: the S60 on the added facility reads counted false, "
+              "COVER_FACILITY_NOT_IN_EAD", srow.get("counted") is False
+              and srow.get("reason") == "COVER_FACILITY_NOT_IN_EAD", json.dumps(srow)[:300])
         hi = unsecured_app("GuarHighLgd")
         cover_of(hi, primary(hi), "SHIGH", source(hi))
         r = rate(hi, confirm_it=False)

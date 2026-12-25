@@ -288,8 +288,16 @@ public class RiskService {
                             g.amount(), g.currency()));
                 }
             }
+            // EAD is the requested amount, which is the primary facility's: only a cover on a facility inside EAD
+            // counts (COVER_FACILITY_NOT_IN_EAD otherwise). No facility list: nothing counts.
+            java.util.Set<String> inEad = new java.util.HashSet<>();
+            if (in.facilities() != null) {
+                for (var f : in.facilities()) {
+                    if (f != null && f.primary() && f.reference() != null) inEad.add(f.reference());
+                }
+            }
             cover = GuaranteeCoverLgd.apply(lgdPack.map(com.helix.common.facility.GuaranteeCoverLgdSchema.BLOCK),
-                    c.lgd(), c.ead(), in.currency(), covers);
+                    c.lgd(), c.ead(), in.currency(), inEad, covers);
             Map<String, Object> coverPin = new LinkedHashMap<>();
             coverPin.put("packCode", lgdPack.code());
             coverPin.put("packVersion", lgdPack.version());
