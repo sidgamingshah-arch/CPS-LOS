@@ -885,6 +885,26 @@ def case_a(stack):
                " ORDER BY id")
     check("A an invalid bulk row is refused by the same gate (400 naming fusion.weights.bm25), nothing written",
           st == 400 and "fusion.weights.bm25" in K.msg(b) and rows0 == rows1, (st, K.msg(b)[:200]))
+    # The approval gate re-runs the validator: a PENDING_APPROVAL row written straight into the store (as a row saved
+    # before a rule tightened would be) is refused at approval, naming the field, and stays pending.
+    snap = db(stack, "config.db", "SELECT * FROM master_records WHERE master_type='HYBRID_RETRIEVAL' ORDER BY id")
+    live = [r for r in snap if r["status"] == "ACTIVE"]
+    mx = db(stack, "config.db", "SELECT max(id) AS m FROM master_records")[0]["m"]
+    pid = mx + 1
+    db(stack, "config.db", "INSERT INTO master_records (id, master_type, record_key, jurisdiction, maker, maker_at,"
+       " created_at, updated_at, status, version, payload) VALUES (?, 'HYBRID_RETRIEVAL', 'DEFAULT', NULL,"
+       " 'config.admin', ?, ?, ?, 'PENDING_APPROVAL', ?, ?)",
+       (pid, live[0]["maker_at"], live[0]["created_at"], live[0]["updated_at"], live[0]["version"] + 1,
+        json.dumps(payload(**{"fusion.weights.bm25": 0}))), write=True)
+    st, b = H.approve_master(stack, pid)
+    row = db(stack, "config.db", "SELECT status FROM master_records WHERE id=?", (pid,))
+    check("A a planted PENDING_APPROVAL row with fusion.weights.bm25 0 is refused at approval by config.checker (400"
+          " naming fusion.weights.bm25), and stays PENDING_APPROVAL",
+          st == 400 and "fusion.weights.bm25" in K.msg(b) and row and row[0]["status"] == "PENDING_APPROVAL",
+          (st, K.msg(b)[:200], row))
+    db(stack, "config.db", "DELETE FROM master_records WHERE id=?", (pid,), write=True)
+    check("A ...and once the planted row is deleted the HYBRID_RETRIEVAL rows equal the snapshot",
+          db(stack, "config.db", "SELECT * FROM master_records WHERE master_type='HYBRID_RETRIEVAL' ORDER BY id") == snap, "")
     st, rec = submit(stack, SEED)
     rid = (rec or {}).get("id") if isinstance(rec, dict) else None
     check("A the seeded payload re-submitted through the API is accepted by the gate", st == 200 and rid, (st, rec))
