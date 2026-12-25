@@ -18,11 +18,15 @@ questions (F1, `POST /decision/api/policy-library/ask`), the decision memory's q
 - **`none` is byte-identical.** With the boot provider `none` (as shipped) the three features run exactly
   `PolicyRetrieval.rank`: no master is read, no resource is loaded, no key is added to any answer, persisted row or
   audit event. The suite compares every answer with a golden captured from the cut before any product edit.
-- **Two keys.** Fusion applies only when the boot embedder is `bundled` AND the maker-checker master
-  `HYBRID_RETRIEVAL/DEFAULT` is enabled, lists the feature, names the boot embedder exactly, and the feature's own AI
-  capability (`policy-answer`, `decision-memory-answer`, `document-qa`) is on.
-- **Fail-soft.** An absent, scoped, invalid or unreadable policy, an off capability or an unmatched embedder means
-  BM25 only, labelled on the answer, and the question is answered 200 as before. Nothing is refused because of it.
+- **Three keys.** Fusion applies only when (1) the boot embedder is `bundled`, (2) the AI_GOVERNANCE capability
+  `retrieval-embedding` is on — it ships OFF and is fail-closed: when AI_GOVERNANCE cannot be read and no earlier
+  snapshot is held, it reads off — and (3) the maker-checker master `HYBRID_RETRIEVAL/DEFAULT` is enabled, lists the
+  feature and names the boot embedder exactly. The feature's own drafted-answer capability (`policy-answer`,
+  `decision-memory-answer`, `document-qa`) gates only the model draft; neither switch turns the other on (drafted
+  answers off with retrieval on is PASSAGES_ONLY over the hybrid ranking).
+- **Fail-soft.** An absent, scoped, invalid or unreadable policy or an unmatched embedder means BM25 only, labelled
+  on the answer; the `retrieval-embedding` capability off (or unreadable) means BM25 byte for byte, with no `hybrid`
+  block and no policy read. Either way the question is answered 200 as before. Nothing is refused because of it.
 - **Nothing of record moves.** Retrieval is a pure read outside any transaction: no lock, no sweep, no write. It
   writes no figure, status, decision, library document or memory entry.
 
@@ -79,14 +83,15 @@ per question. The numbers are illustrative; a bank reviews SHADOW results before
 
 Boot key `helix.retrieval.embedding.provider` (`HELIX_RETRIEVAL_EMBEDDING_PROVIDER`): `none` (default), `bundled`;
 `http` refuses to boot `RETRIEVAL_EMBEDDING_PROVIDER_NOT_BUILT`; anything else `RETRIEVAL_EMBEDDING_PROVIDER_UNKNOWN`.
+A model embedder, when built, goes through the one LLM boundary (§5).
 
 The steps, in order, and their labels (`hybrid.status` + the code that opens `hybrid.reason`):
 
 | Step | Outcome |
 |---|---|
 | provider `none` | no `hybrid` block; exactly `PolicyRetrieval.rank` |
+| the `retrieval-embedding` capability is off (as shipped) or unreadable | no `hybrid` block; exactly `PolicyRetrieval.rank`; no policy read |
 | the gate (BM25 at depth 500) is empty | `NOT_APPLIED GATE_CLOSED`, no passage, no policy read, no embedding |
-| the feature's AI capability is off | `NOT_APPLIED CAPABILITY_OFF`, BM25's top K |
 | the policy read | `NOT_APPLIED HYBRID_POLICY_NOT_STATED` (404 / no ACTIVE record), `_NOT_GLOBAL` (only a scoped record is ACTIVE), `_INVALID` (the schema refuses the stored payload; WARN logged), `_UNREADABLE` (config-service outage; WARN logged) |
 | `enabled: false` | `NOT_APPLIED HYBRID_DISABLED` |
 | the feature is not listed | `NOT_APPLIED FEATURE_NOT_LISTED` |
@@ -116,7 +121,9 @@ Only when the boot provider is not `none`, `retrieval.hybrid`:
 ```
 
 Under APPLIED each passage view carries `hybrid {retrievedBy BM25|DENSE|BOTH, bm25Rank, denseRank, similarity,
-similarityExact, fusedScore}` and `retrieval.method` ends with ` + <methodLabel>`, for example "BM25 fused with the
+similarityExact, fusedScore}`. `retrievedBy` follows the gate: a passage the BM25 gate passed is `BOTH` (also a dense
+candidate) or `BM25`, even when it lies below the BM25 candidate depth (its `bm25Rank` is then null); `DENSE` is only a
+passage the gate did not pass, and `denseOnly` counts those and `retrieval.method` ends with ` + <methodLabel>`, for example "BM25 fused with the
 bundled concept embedding (RRF k 60, weights 1 / 1)". A shadow `ref` is the passage key the feature's view already
 carries (`passageId`; for deal documents `<documentId>/<blockId>`). The answer's audit event detail gains
 `hybrid {status, reasonCode, policyVersion, embedderLabel, denseOnly}`. Attribution is unchanged: AI only for a drafted
@@ -126,8 +133,11 @@ passages are BM25's and the screen's own badge stands, with a one-sentence note.
 ## 5. The http embedder
 
 Not built this week. `helix.retrieval.embedding.provider=http` refuses to boot, and the master refuses
-`embedder.kind: HTTP`. When it is built it will call an OpenAI-compatible embeddings server on the LLM egress list,
-never following a redirect, outside `GovernedLlmClient` (not fenced, screened or on the ledger) — to be decided first.
+`embedder.kind: HTTP`. When a model embedder is built it goes through `GovernedLlmClient`, like every other model call:
+the text it sends is fenced (`PromptFence.document`) and its answer screened, each call is a row on the `llm_usage`
+ledger, its call site is added to `INVENTORY` in `e2e_ai_safety_boundary.py` and its model label to the AI-BOM, its host
+must be on the LLM egress channel with redirects never followed, and it runs only behind the `retrieval-embedding`
+capability.
 
 ## 6. What is not done
 

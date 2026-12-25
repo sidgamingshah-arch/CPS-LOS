@@ -15,22 +15,32 @@ no regulator's text.
 The golden (scripts/fixtures/hybrid_retrieval_golden_none.json) was captured from the U5 cut, BEFORE any product edit,
 with `--capture-golden` (embedding provider unset = none). Case B proves that provider `none` is still byte-identical
 to it. Re-capture only with `--capture-golden --force`, and only on a tree WITHOUT this lane's product commits.
+The common brief's rule governs it: a case B failure after another lane merges (for example U4 lane f's change to
+PromptSafety) is a review finding, never a reason to re-capture on the spot. The golden is re-captured only when review
+decides so, and that commit also moves CUT_SHA to the tree it was captured on (case B checks capturedAt == CUT_SHA).
 
 Cases (see docs/HYBRID-RETRIEVAL.md and docs/handoff/u5-brief-d.md item 10):
-  A  the master grammar (every 400, maker = checker 403, bulk, the seed re-submitted, the seed read back)
+  N  the boot's embedding key: http (not built) and an unknown value refuse to boot, naming the code
+  A  the master grammar (every 400, maker = checker 403, bulk, a planted pending row refused at approval, the seed
+     re-submitted, the seed read back)
   B  provider none is byte-identical to the golden; no `hybrid` key anywhere; the BM25 twin; master ON changes nothing
-     and none reads no master
+     and none reads no master; then BM25's top K and id tie-break on a deal with more gated blocks than K
+  C0 bundled, the retrieval-embedding capability OFF as seeded: byte-identical to the golden UN-stripped, no policy read
   C  bundled, master OFF: NOT_APPLIED HYBRID_DISABLED, passages and drafts equal to Stack A's
-  D  SHADOW: BM25's passages shown; hybrid.shadow equals the RRF twin
+  D  SHADOW: BM25's passages shown; hybrid.shadow equals the RRF twin; the prompt is C's; a dense-only citation abstains
   E  ON: a dense-only passage joins; similarities, fused order and scores equal the twins; weights and k move as the
-     twin predicts; all three features
+     twin predicts; all three features; tie-breaks, the gate's boundary, the budget; candidateDepth 6 (retrievedBy
+     follows gate membership)
   F  abstention unchanged (a synonym-only question is GATE_CLOSED with no master read; out-of-scope; POLICY_BLOCK)
   G  cites or abstains (a citation of the dense-only passage resolves; uncited / bad marker / wrong figure abstain)
-  H  capability off: NOT_APPLIED CAPABILITY_OFF
+  H  the two switches are separate: drafted answers OFF + retrieval ON is the hybrid ranking, PASSAGES_ONLY; retrieval
+     OFF is the golden byte for byte with no policy read; AI_GOVERNANCE unreadable is BM25 (fail-closed)
   J  governance labels: FEATURE_NOT_LISTED, EMBEDDER_NOT_GOVERNED (label, dimensions)
-  K  policy read failures (planted in config.db): NOT_STATED, NOT_GLOBAL, INVALID (k 0, bm25 0), UNREADABLE
+  K  policy read failures (planted in config.db): NOT_STATED, NOT_GLOBAL, INVALID (k 0, bm25 0), UNREADABLE; each a
+     WARN in decision.log, the payload not logged
   L  scope and in-force rules hold for dense (own book, rejected / superseded versions, a quarantined document)
-  M  nothing of record moves
+  M  nothing of record moves; the ledger holds one model-call row per drafting request and none per embedding; the
+     top-K case again under bundled with retrieval OFF
 
 Run:  python3 scripts/e2e_hybrid_retrieval.py                  (needs: mvn -DskipTests clean package)
       python3 scripts/e2e_hybrid_retrieval.py --capture-golden [--force]
