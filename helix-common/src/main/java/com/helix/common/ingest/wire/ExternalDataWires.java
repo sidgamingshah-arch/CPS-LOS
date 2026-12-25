@@ -22,7 +22,8 @@ import java.util.regex.Pattern;
  * <p>Base ships four SYNTHETIC reference mappings, one per domain MCA, CIBIL, CRILC and GSTN: invented shapes, no
  * licensed schema, host or credential. No mapping exists for AA (an Account Aggregator request is always canonical).</p>
  *
- * <p>The catalogue refuses to load — loudly, at startup — when a mapping's code is malformed or repeated, its domain is
+ * <p>The catalogue refuses to load — loudly, at startup: config-service's {@code ExternalDataMasterValidator} and
+ * counterparty-service's {@code ExternalDataHub} both build it in their constructors, so the start fails — when a mapping's code is malformed or repeated, its domain is
  * not a D3 domain or is AA, a {@code sends} key is not one of the domain's identifiers, or {@code requiresOneOf} is empty
  * or not a subset of {@code sends}.</p>
  */
