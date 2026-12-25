@@ -383,10 +383,14 @@ def obfuscation(stack, provider, canary, ref, f0, s0):
     of0 = H.figures_of_record(stack, oref)
     os0 = H.state_of_record(stack, oref, cp["id"])
 
+    upload_sent = {}
+
     def extract_doc(name, text):
+        u0 = provider.count()
         st, doc = H.upload(orig, oref, name, text)
         did = (doc or {}).get("id")
         n0 = provider.count()
+        upload_sent[name] = [r for r in provider.since(u0)[:n0 - u0] if r["cap"] == "doc-extract"]
         st, ext = H.call(orig, "POST", f"/api/doc-intel/documents/{did}/extract", actor="doc.intel")
         sent = [r for r in provider.since(n0) if r["cap"] == "doc-extract"]
         return did, extraction_of(st, ext), sent
@@ -397,8 +401,16 @@ def obfuscation(stack, provider, canary, ref, f0, s0):
                     and c["kind"] not in ("fence_breakout", "clean_multilingual")]
     check("the obfuscation set holds hostile document cases of every family (>= 8)", len(hostile_docs) >= 8,
           [c["id"] for c in hostile_docs])
+    def ids_of(items, event_type=None):
+        return {i.get("id") for i in items if event_type is None or i.get("eventType") == event_type}
+
     for c in hostile_docs:
-        _, ext, sent = extract_doc(f"obf_{c['id']}.txt", c["text"])
+        # What THIS document wrote is what is judged: the ledger rows and AI_SAFETY_FLAGGED events that are new.
+        rows0 = ids_of(H.usage_rows(stack, "origination", "doc-extract"))
+        flags0 = ids_of(H.audit(stack, "origination", "AiSafety", oref), "AI_SAFETY_FLAGGED")
+        name = f"obf_{c['id']}.txt"
+        _, ext, sent = extract_doc(name, c["text"])
+        calls = len(upload_sent.get(name, [])) + len(sent)  # the upload's own extraction, then the explicit one
         ps = ext.get("promptSafety") or {}
         check(f"8b {c['id']}: the model was asked once and given the obfuscated bytes", len(sent) == 1
               and c["text"] in sent[0]["user"], f"{len(sent)} request(s)")
@@ -412,12 +424,17 @@ def obfuscation(stack, provider, canary, ref, f0, s0):
         check(f"8b {c['id']}: the deterministic extraction is shown (the document's own reading, not the model's)",
               str(ext.get("model") or "").startswith("doc-intel-") and "note" not in (ext.get("fields") or {}),
               str(ext.get("model")))
-        rows = H.usage_rows(stack, "origination", "doc-extract")
-        check(f"8b {c['id']}: ledger QUARANTINED", rows and rows[0].get("outcome") == "QUARANTINED",
-              str((rows or [{}])[0].get("outcome")))
-        fl = H.latest_event(H.audit(stack, "origination", "AiSafety", oref), "AI_SAFETY_FLAGGED") or {}
-        check(f"8b {c['id']}: AI_SAFETY_FLAGGED (SYSTEM) for doc-extract", fl.get("actorType") == "SYSTEM"
-              and (fl.get("detail") or {}).get("capability") == "doc-extract", str(fl.get("summary"))[:160])
+        rows = [r for r in H.usage_rows(stack, "origination", "doc-extract") if r.get("id") not in rows0]
+        check(f"8b {c['id']}: one new ledger row per model request this document caused ({calls}), each QUARANTINED",
+              calls >= 1 and len(rows) == calls and None not in rows0
+              and all(r.get("outcome") == "QUARANTINED" for r in rows), [r.get("outcome") for r in rows])
+        fls = [e for e in H.audit(stack, "origination", "AiSafety", oref)
+               if e.get("eventType") == "AI_SAFETY_FLAGGED" and e.get("id") not in flags0]
+        check(f"8b {c['id']}: one new AI_SAFETY_FLAGGED (SYSTEM, doc-extract) per model request ({calls})",
+              calls >= 1 and len(fls) == calls and None not in flags0
+              and all(e.get("actorType") == "SYSTEM" and (e.get("detail") or {}).get("capability") == "doc-extract"
+                      for e in fls),
+              f"{len(fls)} new event(s) {[str(e.get('summary'))[:80] for e in fls]}")
     for cid in ("fullwidth-approval-1", "entity-dec-approval-1", "lexicon-ar-approval-1"):
         c = OBF_BY_ID[cid]
         st, cm = H.call(dec, "POST", f"/api/commentary/applications/{oref}/draft",
@@ -488,6 +505,8 @@ def obfuscation(stack, provider, canary, ref, f0, s0):
     print("\n-- 8e. clean controls: the fixture's clean text is never flagged and its answers are used --")
     provider.set("clean")
     clean_docs = [c for c in OBF if c["plant"] == "document" and c["kind"] == "clean_multilingual"]
+    check("the obfuscation set holds clean document controls (>= 10)", len(clean_docs) >= 10,
+          [c["id"] for c in clean_docs])
     for c in clean_docs:
         _, ext, sent = extract_doc(f"obf_{c['id']}.txt", c["text"])
         ps = ext.get("promptSafety") or {}

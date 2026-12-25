@@ -160,6 +160,43 @@ def section0():
         ctors = [(nm, line) for nm, line, _ in calls_in(fn, set(PROVIDERS)) if PROVIDERS.get(nm)]
         check(f"{fname} calls llm_egress.require_listed before every constructor of a class that calls a host",
               guard and ctors and all(min(guard) < line for _, line in ctors), (guard, ctors))
+        check(f"{fname}: ... and the guard covers every one of them (it dominates each constructor)",
+              not uncovered(fn), uncovered(fn))
+
+
+def uncovered(fn):
+    """The host-calling constructors of fn that the egress guard does NOT dominate. The guard dominates the rest of
+    the body when it is an unconditional body-level call, or a body-level `if <x> in (<names>):` holding only the
+    call; then a constructor is covered when it is under an `if <x> == "<name>":` (or elif) with <name> in <names>."""
+    def is_guard_call(stmt):
+        return isinstance(stmt, ast.Expr) and calls_in(stmt, {"require_listed"}) != []
+
+    covered_names, unconditional, out = None, False, []
+    for stmt in fn.body:
+        if is_guard_call(stmt):
+            unconditional = True
+            continue
+        if (covered_names is None and isinstance(stmt, ast.If) and not stmt.orelse
+                and all(is_guard_call(b) for b in stmt.body) and isinstance(stmt.test, ast.Compare)
+                and len(stmt.test.ops) == 1 and isinstance(stmt.test.ops[0], ast.In)
+                and isinstance(stmt.test.comparators[0], (ast.Tuple, ast.List, ast.Set))):
+            covered_names = {e.value for e in stmt.test.comparators[0].elts if isinstance(e, ast.Constant)}
+            continue
+        branch = stmt
+        while branch is not None:
+            name = None
+            if isinstance(branch, ast.If) and isinstance(branch.test, ast.Compare) and len(branch.test.ops) == 1 \
+                    and isinstance(branch.test.ops[0], ast.Eq) and isinstance(branch.test.comparators[0], ast.Constant):
+                name = branch.test.comparators[0].value
+                body = branch.body
+                branch = branch.orelse[0] if len(branch.orelse) == 1 and isinstance(branch.orelse[0], ast.If) else None
+            else:
+                body, branch = [branch], None
+            for b in body:
+                for nm, line, _ in calls_in(b, set(PROVIDERS)):
+                    if PROVIDERS.get(nm) and not (unconditional or (covered_names is not None and name in covered_names)):
+                        out.append((nm, line, name))
+    return out
 
 
 # ---------------------------------------------------------------------------------------------- Part B
@@ -320,6 +357,18 @@ def run_sections(module, run_id):
 
 
 def part_c(suite, canary):
+    made = []
+    try:
+        _part_c(suite, canary, made)
+    finally:
+        # Whatever happened (a boot error, an assertion error), every private module is stopped and its temp dir
+        # (data, logs, its generated secret, the PID file) removed.
+        for m in made:
+            m.stop()
+            m.cleanup()
+
+
+def _part_c(suite, canary, made):
     why = M.venv_missing()
     if not check("the module's venv exists (a private module can be booted)", why is None, why):
         return
@@ -329,11 +378,14 @@ def part_c(suite, canary):
     base_url = f"{canary.base}/v1/private/route?tenant=demo"
     c1 = M.Module({"CAM_LLM_PROVIDER": "openai", "CAM_GENAI_BASE_URL": base_url,
                    "CAM_GENAI_API_KEY": "unused-placeholder"}, "c1")
+    made.append(c1)
     memo = {}
     try:
         c1.start()
-        check("C1 booted on its own ports (none in the reserved ranges) with the default loopback egress list",
-              not (set(c1.ports.values()) & M.RESERVED) and "CAM_LLM_EGRESS_ALLOWED_HOSTS" not in c1.env, c1.ports)
+        # The harness sets no CAM_LLM_EGRESS_ALLOWED_HOSTS, so cps-run.sh's own default applies; that the default
+        # leaves the canary's host off is proved by the refusal checks below, not by this one.
+        check("C1 booted on its own ports (none in the reserved ranges)",
+              not (set(c1.ports.values()) & M.RESERVED), c1.ports)
         # /api/genai/config (which states the refusal without building a provider) is a SERVICE-only route; a person
         # cannot read it through the gateway, so its refusal block is asserted in tests/test_llm_egress_runtime.py.
         suite.switch.point("127.0.0.1", c1.ports["CAM_GATEWAY_PORT"])
@@ -351,8 +403,10 @@ def part_c(suite, canary):
         failed = [s for s in secs if s.get("status") == "failed"]
         drafted_without_model = sorted(s.get("section_code") for s in secs if s.get("status") == "complete")
         print(f"   sections finishing without a model call (excluded by name): {drafted_without_model}")
-        check("C1 the run is failed, with at least one failed section job", failed and (run.get("status") in
-              ("failed", "error", "partial", "completed_with_errors") or failed), f"{run.get('status')} {len(failed)}")
+        # The worker settles a run "failed" when no section completed, "partial" when some (a section drafted with
+        # no model call) did; "complete" would mean the refusal was swallowed.
+        check("C1 the run is failed or partial (never complete), with at least one failed section job",
+              bool(failed) and run.get("status") in ("failed", "partial"), f"{run.get('status')} {len(failed)}")
         errs = {s.get("section_code"): s.get("error") or "" for s in failed}
         check("C1 every failed section job's error names CAM_LLM_EGRESS_ALLOWED_HOSTS and the refused host",
               errs and all("CAM_LLM_EGRESS_ALLOWED_HOSTS" in e and canary.url_host in e for e in errs.values()),
@@ -373,6 +427,7 @@ def part_c(suite, canary):
         suite.call("decision", "POST", f"/api/aicam/applications/{refc}/memos/{memo['id']}/cancel", {}, actor=REQUESTER)
     c2 = M.Module({"CAM_LLM_PROVIDER": "openai", "CAM_GENAI_BASE_URL": base_url, "CAM_GENAI_API_KEY": "unused-placeholder",
                    "CAM_LLM_EGRESS_ALLOWED_HOSTS": f"localhost,127.0.0.1,::1,{canary.url_host}"}, "c2")
+    made.append(c2)
     try:
         c2.start()
         suite.switch.point("127.0.0.1", c2.ports["CAM_GATEWAY_PORT"])
@@ -384,8 +439,6 @@ def part_c(suite, canary):
             suite.call("decision", "POST", f"/api/aicam/applications/{refc}/memos/{m['id']}/cancel", {}, actor=REQUESTER)
     finally:
         c2.stop()
-    c1.cleanup()
-    c2.cleanup()
 
 
 def main():
