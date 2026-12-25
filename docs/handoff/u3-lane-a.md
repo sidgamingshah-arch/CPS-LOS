@@ -327,7 +327,11 @@ tip merged with `3c0195e4`:
 | `portal_application_ui` (stack-free) | 37 / 0 |
 | `channel_intake_ui` | 62 / 0 (58 in round 1) |
 
-Full regression on the tip merged with `d94c71d7`, fresh clean build, fresh stack: REGRESSION_PENDING
+Full regression (`scripts/run_regression.py`), fresh clean build, fresh stack: report `20261225T144500` at
+`319ec152` (the `d94c71d7` merge `f210b2e` plus this handoff's draft, documentation only): **262 suites, 21,336
+passed, 0 failed**, Overall PASS, 6,277 s. The product/base reference (`fbbfb684`, U3 lane d merged) is 261 suites,
+21,200 passed, 0 failed. This lane adds one suite (`e2e_portal_application`, 135) and 136 passed in all; the one
+pass beyond the new suite was not traced to a suite. The report is committed under `regression-reports/`.
 
 ### 10.4 Follow-up
 
