@@ -50,7 +50,36 @@ NOT a G3 category (Decision 15, Q9).
 
 ## 4. Verification
 
-VERIFICATION
+All on the merged tip `ce607354` (U3d `f4c05b5d` + U3e `f5aa43f7` merged in), the Java 21 compiler release used here.
+
+| Check | Result |
+|---|---|
+| `mvn -DskipTests clean package` | rc 0; `javap` on the deployed counterparty jar's helix-common shows `ExternalDataDomains$Spec.personFacts()` |
+| fresh `HELIX_DATA_DIR`, `scripts/run-all.sh`, `e2e_base_posture --live` | 31 passed, 0 failed |
+| full `scripts/run_regression.py` | **PASS — 263 suites, 21,634 checks passed, 0 failed**, 6,472 s; report `regression-reports/20261225T060002.md` / `.json` (committed `b83e905d`) |
+| — this lane's suites in that run | `e2e_india_adapters_2` 214/0, `e2e_india_adapters_1` 220/0 |
+| — neighbours touched by the merges | `e2e_aa_consent` 226/0, `e2e_postgres_profile` 142/0, `e2e_org_routing` 109/0, `e2e_org_rollups` 52/0, `e2e_channel_intake_safeguards` 83/0 |
+| static guards | `check_client_content` rc 0 (hard), `check_migration_parity` OK, `check_http_client_timeouts`, `check_pinned_supply_chain`, `check_masters_catalogue`, `airgap_check`, `gen_http_client_inventory --check` all pass; `e2e_airgap_check` 84/0 |
+
+**The first full run** (before `23874398` and the U3d tip `b6eef46f`) failed 6 checks, all fixed and green in the run above:
+
+| Suite | Cause | Fix |
+|---|---|---|
+| `e2e_india_adapters_2` (2) | the suite's newly seeded `w2.*` actors met a stale RBAC directory cache | the suite invalidates the cache on counterparty and origination after seeding (`23874398`) |
+| `e2e_india_adapters_2` (1) | the suite expected a second LANDED check on an unchanged provider reference; the hub answers DUPLICATE | the suite expects 409 `INDIVIDUAL_BUREAU_UNATTRIBUTABLE` naming DUPLICATE with no row, then a fresh reference lands a new check (decision 27, Q11) |
+| `e2e_india_adapters_1` (1) | its §13 key check did not know lane II's wire-mapping references | `REFS_II` added to the expected set |
+| `e2e_aa_consent` (1) | U3d's own uncounted second expired-consent refusal | U3d's moved tip `b6eef46f`, merged |
+| `e2e_postgres_profile` (1) | jars older than the merged source | the clean rebuild |
+
+**Mutation proofs** (each: one line changed, counterparty-service rebuilt, `e2e_india_adapters_2` run on its private stack, the line reverted and rebuilt; `git status` clean after):
+
+| # | Line reverted | Result | Check that failed |
+|---|---|---|---|
+| M1 | `ExternalDataHub.personScreeningFence`: `if (d.personFacts() && !personDoor)` made `if (false && …)` | 213/1 | "the generic fetch of the domain is 409 EXTERNAL_DATA_PERSON_BUREAU_DOOR" — the call fell through to the subject check (409 `EXTERNAL_DATA_SUBJECT_INCOMPLETE`): still nothing sent, but the door guard is what the suite pins |
+| M2 | `ExternalDataHub.storeEvidence`: subject `PERSON_EVIDENCE_SUBJECT` replaced by `"ExternalData"` | 212/2 | "the evidence document's subject is ExternalDataPerson"; "a person without individual-maintain / individual-idv-verify reading it is 403" (got 200) |
+| M3 | `IndividualBureauService.consentOf`: the `GIVEN` status test removed | 212/2 | "a withdrawn consent: 409 INDIVIDUAL_BUREAU_NO_CONSENT" (got 200, a check landed); "every refusal: zero stub hits and no check row" |
+
+Not run (time; each needs a rebuild and a ~3-minute suite run), listed for the integrator: leaving `data` in the withheld record view; dropping the unique `call_uid` index on both lines; stating `bureauScore` past `validForDays`; seeding a provider `approved: true`. Each has a direct assertion in `e2e_india_adapters_2` (§§ withheld view, unique index, staleness, catalogue) that would be expected to fail.
 
 ## 5. Independent review
 
