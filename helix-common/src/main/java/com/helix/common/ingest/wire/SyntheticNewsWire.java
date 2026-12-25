@@ -15,7 +15,7 @@ import java.util.Map;
  * body.sntScale ("-1..1"; required whenever an item states a sentiment — a scale is never assumed or converted)
  * body.it[] {hl (headline), pb (publisher), pd (published, dd-MM-yyyy), u (url, http / https only), snt (sentiment),
  *            cat (category code)}
- * cat: ADV ADVERSE · BUS BUSINESS · REG REGULATORY · GEN GENERAL
+ * cat: ADV ADVERSE · BUS BUSINESS · REG REGULATORY · GEN GENERAL   (required, a closed-table code)
  * </pre>
  * The canonical {@code data} is {@code {items[]}}: the NEWS connector's fields. The connector computes {@code adverse};
  * the mapping never states it. Headlines and publishers are data: landed as text, never interpreted.
@@ -64,7 +64,7 @@ final class SyntheticNewsWire extends SyntheticWire {
             }
             items.add(compact("headline", f.text(n, w, "hl", true), "publisher", f.text(n, w, "pb", false),
                     "publishedOn", f.date(n, w, "pd", DATE, false), "url", url(n, w), "sentiment", snt,
-                    "category", f.code(n, w, "cat", CATEGORY, false)));
+                    "category", f.code(n, w, "cat", CATEGORY, true)));
         }
         return compact("items", items);
     }

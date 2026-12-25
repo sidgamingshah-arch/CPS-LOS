@@ -17,7 +17,7 @@ import java.util.Map;
  * body.scr {nm (screened name), lst[] (list codes, non-empty), sc (score scale, "0-1" — required, never converted)}
  * body.hit[] {l (list code), n (name), s (score, in [0, 1]), r (risk code), f[] (matched-field codes)}
  * list : UN UN · OF OFAC · EU EU · LC LOCAL
- * risk : H HIGH · M MEDIUM · L LOW
+ * risk : H HIGH · M MEDIUM · L LOW   (l and r are required, closed-table codes)
  * field: NM NAME · CT COUNTRY · AL ALIAS
  * </pre>
  * {@code body.hit} must be stated: an EMPTY list in a FOUND answer is the only clean result. {@code res.cd 04} reads as
@@ -66,7 +66,7 @@ abstract class SyntheticScreeningWire extends SyntheticWire {
                 }
             }
             matches.add(compact("list", f.code(h, w, "l", LIST, true), "name", f.text(h, w, "n", true), "score", score,
-                    "risk", f.code(h, w, "r", RISK, false), "fields", fields));
+                    "risk", f.code(h, w, "r", RISK, true), "fields", fields));
         }
         Map<String, Object> out = compact("screenedName", name, "lists", lists);
         out.put("matches", matches);

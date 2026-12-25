@@ -12,7 +12,8 @@ import java.util.Map;
  * <pre>
  * body.cs[] {no (case number), ct (court), fd (filed, dd-MM-yyyy), nh (next hearing, dd-MM-yyyy), ty (case type),
  *            sm (summary), rl (role code), st (status code), amt (amount claimed), ccy}
- * rl: R RESPONDENT · P PETITIONER · O OTHER
+ * rl: R RESPONDENT · P PETITIONER · O OTHER   (required, a closed-table code: an absent role would land a pending suit
+ *                                          as not against the subject)
  * st: PND PENDING · DSP DISPOSED   (required: the connector reads any status but DISPOSED as pending, so a guess
  *                                    would move the pending count)
  * </pre>
@@ -56,7 +57,7 @@ final class SyntheticLitigationWire extends SyntheticWire {
             String ccy = f.currency(c, w, "ccy", false);
             if (amt != null && ccy == null) throw f.bad(w + ".ccy", "is required with an amount");
             cases.add(compact("caseNumber", f.text(c, w, "no", true), "court", f.text(c, w, "ct", true),
-                    "filedOn", f.date(c, w, "fd", DATE, false), "role", f.code(c, w, "rl", ROLE, false),
+                    "filedOn", f.date(c, w, "fd", DATE, false), "role", f.code(c, w, "rl", ROLE, true),
                     "caseType", f.text(c, w, "ty", false), "status", f.code(c, w, "st", STATUS, true),
                     "amountClaimed", amt, "currency", ccy, "nextHearing", f.date(c, w, "nh", DATE, false),
                     "summary", f.text(c, w, "sm", false)));
