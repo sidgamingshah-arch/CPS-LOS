@@ -27,7 +27,8 @@ The rules:
     is drained to at most DRAIN_LIMIT bytes and DRAIN_SECONDS in total, then the connection is closed. A relayed body
     must keep up a minimum rate (--body-min-rate bytes a second after --body-grace seconds): one that falls behind is
     cut, the instance's connection is reset before the body ended (its read fails, it never sees a short body as the
-    whole; never re-sent) and the caller is answered 408. A body is read one receive at a time, each receive's timeout the time its bound leaves.
+    whole; never re-sent) and the caller is answered 408. A caller gone mid-body and a malformed later chunk (400)
+    reset the instance's request the same way. A body is read one receive at a time, each receive's timeout the time its bound leaves.
   * Headers are relayed verbatim (Host, X-Actor, X-CPS-Roles, Authorization included) except the hop-by-hop set; the
     forwarding headers (Forwarded, X-Forwarded-*, X-Real-IP) are stripped and none is added, because a module may
     decide trust by the peer address. Bodies stream both ways; a 3xx is relayed, never followed.
@@ -303,6 +304,17 @@ class Front:
             return b, None
 
 
+def abort_upstream(up):
+    """End the instance's request with a reset, never a FIN: a FIN lets an instance reading Content-Length bytes take
+    the bytes so far as a short body and keep them; a reset (SO_LINGER 0) makes its read fail, so it applies nothing."""
+    if up.sock is not None:
+        try:
+            up.sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+        except OSError:
+            pass
+    up.close()
+
+
 class Handler(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     server_version = "module-front"
@@ -359,8 +371,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     raise ValueError("a chunk size that is not plain hex")
                 return int(raw, 16)
             # The first chunk size is read before anything is sent to the instance, so a malformed first chunk never
-            # opens an upstream request. A later malformed chunk ends the upstream body unterminated (the front
-            # re-chunks, so the instance sees an incomplete body, never a second request).
+            # opens an upstream request. A later malformed chunk resets the upstream request before its body ended
+            # (the front re-chunks, so the instance's read fails; never a second request).
             first = size_of(src.readline(65537))
 
             def chunks():
@@ -508,18 +520,20 @@ class Handler(http.server.BaseHTTPRequestHandler):
                         up.send(b"0\r\n\r\n")
                 self.connection.settimeout(f.a.read_timeout)   # the body is in: back to the client's idle timeout
                 resp = up.getresponse()
+            # The three paths below end the instance's request after its headers were sent and before its body
+            # ended: each resets it (`abort_upstream`), never a FIN.
             except ClientGone:
+                abort_upstream(up)
                 self.close_connection = True
                 return
             except BodyTooSlow:
-                # Reset, never a FIN: a FIN lets the instance read the bytes so far as a short body and keep them; a
-                # reset (SO_LINGER 0) makes its read fail, so it applies nothing. Never re-sent.
-                up.sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
-                up.close()
+                abort_upstream(up)
                 return self.too_slow(f, sent=True)
             except ValueError:
+                abort_upstream(up)
                 return self.refuse(400, "MODULE_FRONT_BAD_REQUEST",
-                                   f"The request to {f.module} has a malformed body framing; it was not forwarded.")
+                                   f"The request to {f.module} has a malformed body framing; the instance received an "
+                                   "incomplete request, which the front reset, and it is not re-sent.")
             except ConnectionError:
                 return self.refuse(502, "MODULE_CONNECTION_LOST",
                                    f"The instance of {f.module} closed the connection before it answered; the request "

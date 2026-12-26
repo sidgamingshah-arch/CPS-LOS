@@ -86,13 +86,15 @@ python module_front.py --listen 0.0.0.0:8093 --module autoscoring \
   | 502 | `MODULE_CONNECTION_LOST` | the instance refused, reset or closed before its answer's headers; never retried |
   | 504 | `MODULE_TIMEOUT` | no answer's headers within `--read-timeout` (300 s, the gateway's module routes) |
   | 501 | `MODULE_FRONT_UPGRADE_NOT_SUPPORTED` | a request asking for a protocol upgrade |
-  | 400 | `MODULE_FRONT_BAD_REQUEST` | an ambiguous framing: two Content-Length headers, one that is not plain digits, a Transfer-Encoding other than exactly `chunked`, a chunk size that is not plain hex, a folded header value |
+  | 400 | `MODULE_FRONT_BAD_REQUEST` | an ambiguous framing: two Content-Length headers, one that is not plain digits, a Transfer-Encoding other than exactly `chunked`, a chunk size that is not plain hex, a folded header value. Before the instance is contacted the request was not forwarded; a malformed LATER chunk comes after its headers and earlier chunks were sent, so the instance received an incomplete request, which the front resets, never re-sent |
   | 408 | `MODULE_FRONT_BODY_TOO_SLOW` | a relayed request body fell below `--body-min-rate` (1024 bytes a second) after `--body-grace` (30 s). When the first chunk size of a chunked body is the slow part, nothing was sent to the instance; otherwise the front resets the instance's connection before the body ended (a reset, not a close: the instance's read fails instead of returning a short body, so it applies nothing), never re-sent |
 
   After the answer's headers were relayed, a broken stream closes the client's connection; the status cannot change.
-  The first chunk size of a chunked request is read before the instance is contacted; a later malformed chunk ends
-  the upstream body unterminated (the front re-chunks, so the instance sees an incomplete body, never a second
-  request). A refused request is answered outside the `--max-connections` count, after its body is drained to at
+  The first chunk size of a chunked request is read before the instance is contacted; a later malformed chunk resets
+  the upstream request (the front re-chunks, so the instance never sees a second request). Every path that ends the
+  instance's request before its body ended (the caller gone mid-body, including a caller the gateway's 300 s module
+  route cut; a body too slow; a malformed later chunk) resets the connection, never closes it: an instance reading
+  Content-Length bytes gets a failed read, never a short body it could keep. A refused request is answered outside the `--max-connections` count, after its body is drained to at
   most 1 MiB and 2 s IN TOTAL from the start of the drain, then the connection closes. A relayed body must keep up
   `--body-min-rate` after `--body-grace`: by any moment, grace + bytes received / rate seconds may have passed, never
   more. The residual: a sender at or just above the minimum rate is never cut, so it holds its slot up to the

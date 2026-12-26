@@ -704,6 +704,39 @@ def section_front():
                   f"{took:.2f} s)", got[:400])
             check(not a.user_requests("/api/chunk-trickle") and not b.user_requests("/api/chunk-trickle"),
                   "the stub recorded nothing for /api/chunk-trickle")
+            # The caller drops mid-body after the front sent the instance its headers (ClientGone): reset, so the
+            # instance keeps nothing of the bytes it had.
+            sk = socket.create_connection(("127.0.0.1", frs.port), timeout=10)
+            sk.sendall(b"POST /api/gone HTTP/1.1\r\nHost: x\r\nContent-Length: 10000\r\n\r\nxxxxx")
+            time.sleep(0.4)
+            sk.close()
+            time.sleep(0.6)
+            gone = a.user_requests("/api/gone") + b.user_requests("/api/gone")
+            check(not gone, f"a caller that closes after 5 of 10000 body bytes leaves the stub no completed request: "
+                  f"the front reset the instance's request ({[r['len'] for r in gone]})")
+            # A malformed LATER chunk size: the headers and the first chunk were sent, so the 400 says the instance
+            # received an incomplete request, reset, never "not forwarded".
+            sk = socket.create_connection(("127.0.0.1", frs.port), timeout=10)
+            sk.sendall(b"POST /api/badchunk HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n"
+                       b"5\r\nxxxxx\r\n")
+            time.sleep(0.4)
+            sk.sendall(b"zz\r\nyy\r\n0\r\n\r\n")
+            got = b""
+            try:
+                while True:
+                    part = sk.recv(65536)
+                    if not part:
+                        break
+                    got += part
+            except OSError:
+                pass
+            sk.close()
+            time.sleep(0.6)
+            bad = a.user_requests("/api/badchunk") + b.user_requests("/api/badchunk")
+            check(got.startswith(b"HTTP/1.1 400 ") and answer_code(got) == "MODULE_FRONT_BAD_REQUEST"
+                  and b"received an incomplete request" in got and b"not forwarded" not in got,
+                  "a malformed second chunk size is 400 with the started-request wording", got[:400])
+            check(not bad, f"the stub recorded no completed request for /api/badchunk ({[r['len'] for r in bad]})")
             s4, _, _, _ = http_call(frs.port, "GET", "/api/after-slow")
             check(s4 == 200, f"the next request is answered 200: the cut body freed its slot ({s4})")
         finally:
