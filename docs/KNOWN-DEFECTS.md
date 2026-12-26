@@ -906,59 +906,45 @@ Built on `9e06acc`. The suites (`e2e_ai_safety_boundary`, `e2e_prompt_injection`
   facts, a policy block) is recorded on the output (`promptSafety`) and its audit event, and `abstainedCalls` counts the
   MODEL's abstentions. A per-kind abstention count across both is C4 work.
 
-## Batch 4: the module HA front, still open (pre-existing, low)
+## U5 lane a round 8: the module HA front and its failover drill, closed (historical)
 
-Both were found in the batch 4 review of U5 lane a's front (at `a64e9488`) and were there before batch 4's
-changes; neither is fixed here. Each concerns a chunked request body only and loses no write: nothing is applied on
-either path.
+Found in the batch 4 review of the front (MH-1, MH-2, at `a64e9488`) and the batch 5 review of the live phase (MH-3,
+MH-4, at `a403edd0`); each was there before its batch. All four were closed in U5 lane a round 8
+(`docs/handoff/u5-lane-a.md` §16); none lost an acknowledged write.
 
-* **MH-1 — pre-existing, low: the module front reads a cut chunk-size line as a size.** `docker/module_front.py`
-  `BodyInput.readline` returns what it holds when the caller's stream ends before a line end, and `size_of` parses it,
-  so a chunk-size line cut by the end of the stream (`5`, no CRLF) is read as a 5-byte chunk instead of the caller
-  being taken as gone. For the FIRST size line, which is read before the connect, the front then opens the instance's
-  request for a caller that has already closed: the instance gets the headers and then a reset (the relay's reset
-  rule, so nothing is applied), and the caller is answered nothing. Fix: `readline` raises `ClientGone` when the stream
-  ends before a line end, with a §1i3 case in `e2e_module_failover` (a chunked POST that sends `5` and closes: its path
-  in no stub's `heads`).
-* **MH-2 — pre-existing, low: after a failed connect, the drain re-reads a chunked body from its start.** On a refused
-  (502 `MODULE_CONNECTION_LOST`) or timed-out (504 `MODULE_TIMEOUT`) connect, `drain()` opens a fresh `body_reader`,
-  but the relay's own reader has already consumed the first chunk-size line, so the drain reads the first chunk's DATA
-  as a size line. Data that is not plain hex ends the drain at once (a caught `ValueError`) and the connection closes
-  with the rest of the body unread, so the caller can see a TCP reset in place of the 502 / 504 the drain exists to
-  deliver; data that happens to read as hex is drained under a wrong framing (still within the drain's 1 MiB and 2 s).
-  A Content-Length body, and every refusal answered before the relay reads the body (501 and the 503s, BUSY included),
-  are unaffected. Fix: drain the body the relay already opened, under the drain's bound, rather than a new reader.
-
-## Batch 5: the module failover drill, still open (pre-existing, low, test only)
-
-Found in the batch 5 review of the live phase (at `a403edd0`); it was there before batch 5, is in the test only, and is
-not fixed here.
-
-* **MH-3 — pre-existing, low, test only: the module takeover drill can stamp copy A's last answer after the kill.** In
-  `scripts/e2e_module_failover.py` each module drill's writer thread stamps an answer with `time.time()` after `write()`
-  returns, and `first_ok` is the first 2xx stamped after `t_kill`. A write copy A answered a moment before the SIGKILL
-  can be stamped after it, so section c takes A's answer as the first acknowledged write and section d then checks B
-  (history epoch 2, B ACTIVE, the first 2xx from B, A gone before B's `acquiredAt`) before B has taken over. Signature:
-  the drill logs 'kill to first acknowledged write 0.0 s' and those section d checks fail together (the batch 5 live
-  phase saw 240 / 4 in the FinExtract drill once; the same run again gave 244 / 0). A healthy failover can read red, and
-  in a mutation run the spurious failures can be mistaken for the mutation being caught. Fix: stamp each request's send
-  time before `write()` and take `first_ok` from answers sent after `t_kill`.
-
-* **MH-4 — pre-existing, low, intermittent: a FinExtract write in flight when the serving copy is killed can go
-  unanswered until the caller's own timeout.** In batch 5's gating full regression (`regression-reports/20261226T131511`)
-  the FinExtract drill of `scripts/e2e_module_failover.py` read 'kill to first acknowledged write 120.2 s' and failed its
-  one check `finextract: bounded at 120 s` (243 / 1). Every other check passed: no acknowledged write lost, extras 1 <=
-  in doubt 1 (the write was applied), one POSIX write lock at every sample, `PRAGMA integrity_check` ok, no traceback on
-  the front's stderr. The write in flight at A's SIGKILL got no answer through the front: the drill's writer, which
-  sends one write at a time, waited out its own 120 s client timeout (`finextract_write`), and B acknowledged the next
-  write at once. The expected path is a prompt 502 `MODULE_CONNECTION_LOST` when the dead copy's connection ends; the
-  front waits in `getresponse()` for up to `--read-timeout` (300 s). Why that connection did not end promptly is not
-  known: the drill deletes its temporary directory (the front's stderr, the copies' logs) when it ends. The same check
-  passed at the same commit in `20261226T100814` (5.1 s), in batch 4, and in the re-run alone (5.1 s, 244 / 0,
-  `20261226T131511-rerun.json`); nothing in batch 5 touches `docker/module_front.py`, `docker/module_single_writer.py`,
-  `modules/finextract` or the drill. A caller sees a slow failure instead of a quick one; the write's outcome reads
-  "may or may not have been applied" either way. Fix: keep the drill's temporary directory when a check fails, find
-  what held the connection open, and state the drill's bound apart from the client timeout it equals today.
+* **MH-1 — closed: the module front read a cut chunk-size line as a size.** `BodyInput.readline` returned what it held
+  when the caller's stream ended before a line end, so a cut first size line (`5`, no CRLF) opened the instance's
+  request for a caller already gone. Now `readline` raises `ClientGone` when the stream ends before a line end; the
+  pre-connect catch then ends the request with nothing relayed. `e2e_module_failover` §1i3 sends a chunked POST of
+  `5` and closes: the path is in no stub's `heads`, nothing is answered, nothing printed. Mutation m41 (the old
+  `return out`) fails that case.
+* **MH-2 — closed: after a failed connect the drain re-read a chunked body from its start.** `drain()` opened a fresh
+  `body_reader` after the relay's own reader had consumed the first chunk-size line. Now a refused (502) or timed-out
+  (504) connect drains the relay's own body iterator, its reader re-bounded to the drain's 1 MiB / 2 s. §1p sends a
+  chunked body (`5`, then the hex-looking `abcde`, then `5 world 0`) at a refused and at a timed-out connect (a
+  listener whose accept queue is full): each is answered 502 / 504 only after the whole body, with no reset.
+  Mutation m42 (both drains back to a fresh reader) fails both (answered 1.4 s / 1.9 s after the last send: the
+  fresh reader read `abcde` as a 0xabcde-byte chunk and waited out the drain's 2 s).
+* **MH-3 — closed (test only): the takeover drill could stamp copy A's last answer after the kill.** Each write now
+  stamps its SEND time before `write()`, and the first acknowledged write is the first 2xx whose request was sent after
+  the kill. Plant p43 (the writer holds one answer A gave before the kill and stamps it after) reads green on the
+  drill as it is; m43 (the plant, with the old rule) reproduces the signature: "kill to first acknowledged write
+  0.0 s" and five section d / e checks red.
+* **MH-4 — closed by a defence, cause not reproduced: a FinExtract write in flight at the kill could go unanswered
+  until the caller's own timeout.** Not reproduced in 45 FinExtract drills at the round's start (30 plain, 15 under
+  CPU hogs and a loopback flood; every one 44 / 0, kill to first acknowledged write 5.2–6.7 s, and each of the 20
+  writes in flight at a kill answered 502 at 0.0 s). Ruled out from the record and the code: the guard execs in place
+  (no helper process can hold the copy's sockets), the copy is a single uvicorn process, and a self-connect to the
+  dead port answers BadStatusLine at once for a 30 KB body. Every prompt end of a dead copy's connection rests on one
+  FIN or one unretransmitted reset; if that packet never arrives the front waits in `getresponse()` until
+  `--read-timeout`. Which packet was lost in the batch 5 run is not known (its temporary directory was deleted, and
+  no softnet drop was seen here). The front now sets TCP keepalive on its connection to the instance
+  (`--upstream-keepalive`, 5 s idle, a probe a second, three): a probe to a host without the connection is reset, so
+  the caller is answered 502 `MODULE_CONNECTION_LOST` within seconds; a live host answers the probes. §1q proves it
+  deterministically (a stub drops its connection in TCP repair mode: no FIN, no reset): 502 at 5.0 s on a front with
+  the default 300 s read timeout; m44 (the keepalive dropped) waits out the caller's 40 s. The drill also states its
+  bound apart from the client timeout (`TAKEOVER_BOUND` 120 s < `WRITE_TIMEOUT` 180 s, so a held write fails the
+  bound before the client gives up) and keeps its temporary directory, printing its path, whenever a check fails.
 
 ## Batch 4: closed (historical)
 
