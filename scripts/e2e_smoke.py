@@ -553,7 +553,8 @@ st, a = call("POST", "/copilot/api/copilot/ask", {"question": "What's the rating
 check("copilot answers in-scope w/ citations", st == 200 and a["grounded"] and len(a["citations"]) >= 1, f"{st}")
 # The deal reference written in the question (no reference field) is resolved, and its random characters
 # never pick the intent: 'Summarise <ref>' is a SUMMARY of this deal for an ANALYST, whatever the reference
-# spells. The crafted references that would spell a keyword are in e2e_copilot_broad section H.
+# spells.
+# This deal's reference is random; the deterministic guard is e2e_copilot_broad section H (crafted references).
 st, a = call("POST", "/copilot/api/copilot/ask", {"question": f"Summarise {ref}"}, actor="analyst.user")
 a = a if isinstance(a, dict) else {}
 check("copilot 'Summarise <ref>' (reference only in the question) is a grounded SUMMARY of that deal",
