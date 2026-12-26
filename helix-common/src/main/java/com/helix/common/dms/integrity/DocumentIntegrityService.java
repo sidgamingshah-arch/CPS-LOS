@@ -43,7 +43,8 @@ import java.util.stream.Collectors;
  *       editor software, capture / modification dates, data after the image end the file does not declare, PNG CRC
  *       and chunk-order anomalies and a declared type that names another format (chosen by the bytes' magic; an
  *       image whose bytes carry the PDF magic in their first 1024 bytes, or that is declared a PDF, is read by
- *       PdfForensics too, and where it finds PDF structure is checked as a PDF as well, {@code IMG_EMBEDDED_PDF}).</li>
+ *       PdfForensics too, and where PDFBox reads the bytes as a PDF or PdfForensics finds PDF structure is checked as
+ *       a PDF as well, {@code IMG_EMBEDDED_PDF}).</li>
  *   <li><b>CA-certificate verification</b> ({@link CertificateCheck}): the UDIN, and the provider's answer — NOT
  *       VERIFIED when there is no provider.</li>
  *   <li><b>Validity / expiry</b> ({@link ValidityCheck}, the governed {@code DOCUMENT_VALIDITY_RULE} master).</li>
@@ -147,17 +148,21 @@ public class DocumentIntegrityService {
             checks.put("validity", "NOT_RUN — the document is quarantined");
         } else {
             try {
+                // read once, before the arms: the image arm asks whether PDFBox read these bytes as a PDF
+                DocumentText.Pages pages = DocumentText.pages(doc.getFilename(), doc.getContentType(), content, TEXT_CAP);
                 // U5 lane f: the bytes' magic decides first — a JPEG / PNG is read as an image whatever it is declared
                 ImageForensics.Format img = ImageForensics.detect(content);
                 if (img != null) {
                     // bytes the platform may read as a PDF (DocumentText.isPdf: %PDF- in the first 1024 bytes, or
                     // declared a PDF — PDFBox loads a declared PDF leniently, header or none) are checked by
-                    // PdfForensics too; its findings count only when it found PDF structure (pdfStructure)
+                    // PdfForensics too; its findings count where PDFBox read the bytes as a PDF (a page of text, or
+                    // a scanned page) or PdfForensics found PDF structure (pdfStructure) — decided before the image
+                    // walk, whose budget measures the pdf key
                     Map<String, Object> extra = new LinkedHashMap<>();
                     PdfForensics.Report p = null;
                     if (DocumentText.isPdf(doc.getFilename(), doc.getContentType(), content)) {
                         PdfForensics.Report probe = PdfForensics.analyse(content);
-                        if (pdfStructure(probe, content)) {
+                        if (pdfboxRead(pages) || pdfStructure(probe, content)) {
                             p = probe;
                             extra.put("pdf", Map.of("coverage", p.coverage()));
                         }
@@ -186,7 +191,6 @@ public class DocumentIntegrityService {
                     checks.put("tamper", "NOT_APPLICABLE — the tamper indicators read PDF, JPEG and PNG structure; this is "
                             + (doc.getContentType() == null ? "not a PDF or a JPEG / PNG image" : doc.getContentType()));
                 }
-                DocumentText.Pages pages = DocumentText.pages(doc.getFilename(), doc.getContentType(), content, TEXT_CAP);
                 textMethod = pages.method();
                 textNote = pages.note();
                 String text = pages.hasText() ? pages.joined() : null;
@@ -683,6 +687,15 @@ public class DocumentIntegrityService {
 
     private static String cut(String s, int n) {
         return s == null ? null : s.length() > n ? s.substring(0, n) : s;
+    }
+
+    /**
+     * U5 lane f: whether PDFBox read the bytes as a PDF with at least one page — text, or a scanned page. A load with
+     * no page, or a parse failure (also method PDFBOX), reads false.
+     */
+    static boolean pdfboxRead(DocumentText.Pages pages) {
+        // both PDF branches of DocumentText.pages say PDFBOX, a parse failure included: a loaded page is the test
+        return "PDFBOX".equals(pages.method()) && (pages.hasText() || pages.scanned());
     }
 
     /**

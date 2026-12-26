@@ -41,7 +41,10 @@ What is asserted:
      is declared a PDF: as statement.pdf the same codes; as photo.png no PDF_ code. A declared PDF is read by
      PdfForensics whatever its header (PDFBox loads one leniently): a PNG chunk with an %FDF- header, and a PDF body
      with no header past byte 1024, read the same codes as statement.pdf, nothing as photo.png; a JPEG named .pdf holds
-     no PDF structure, so no IMG_EMBEDDED_PDF and no tamper.pdf.
+     no PDF structure and PDFBox reads no page of it, so no IMG_EMBEDDED_PDF and no tamper.pdf. Where PDFBox reads the
+     bytes the findings stand though PdfForensics sees no object: a headerless JavaScript-OpenAction PDF with NUL
+     between its object tokens, and one numbered from 10000001, read PDF_ACTIVE_CONTENT WARN + IMG_EMBEDDED_PDF as
+     statement.pdf (textMethod PDFBOX, no note), nothing as photo.png.
   H. Privacy and entities: GPS (its degrees in no decimal or DMS form), artist, body / lens serial, author never leave
      the file (the audit trail read, not assumed); an Author keyword is present even when its zTXt body does not
      inflate (PARTIAL, zTXt not inspected); an XMP DOCTYPE entity is never fetched (the canary's positive control
@@ -63,6 +66,7 @@ What is asserted:
 Run:  python3 scripts/e2e_image_forensics.py            (needs: mvn -DskipTests clean package)
       python3 scripts/e2e_image_forensics.py --selftest (offline: the builders' own invariants)
 """
+import re
 import base64
 import hashlib
 import json
@@ -395,6 +399,29 @@ def whiteout_pdf():
     return pdf(objs, info=6)
 
 
+
+def js_pdf(nums, sep):
+    """Round 5: a headerless white-out PDF with a JavaScript OpenAction, its six objects numbered nums[0..5] and their
+    'N G obj' headers separated by sep (NUL is PDF whitespace; PdfForensics' object pattern wants \\s and 1-7 digits)."""
+    content = (text_op("Debt service coverage ratio: 0.8x", 700)
+               + b"1 1 1 rg 70 695 260 20 re f 0 0 0 rg\n" + text_op("Debt service coverage ratio: 1.8x", 700))
+    ren = lambda b: re.sub(rb"\b([1-5]) 0 R", lambda m: b"%d 0 R" % nums[int(m.group(1)) - 1], b)
+    bodies = [ren(b) for _, b in page_objs(content)]
+    bodies[0] = bodies[0].replace(b" >>", b" /OpenAction << /S /JavaScript /JS (app.alert(1)) >> >>", 1)
+    bodies.append(b"<< /Producer (Microsoft Word) /CreationDate (D:20250401100000Z) /ModDate (D:20250401100000Z) >>")
+    out, offs = bytearray(), []
+    for n, b in zip(nums, bodies):
+        offs.append(len(out))
+        out += b"%d" % n + sep + b"0" + sep + b"obj\n" + b + b"\nendobj\n"
+    xref = len(out)
+    out += b"xref\n0 1\n0000000000 65535 f \n%d 6\n" % nums[0]
+    for o_ in offs:
+        out += b"%010d 00000 n \n" % o_
+    out += b"trailer\n<< /Size %d /Root %d 0 R /Info %d 0 R >>\n" % (nums[5] + 1, nums[0], nums[5])
+    out += b"startxref\n%d\n%%%%EOF\n" % xref
+    return bytes(out)
+
+
 # ---------------------------------------------------------------- fixtures
 
 def fixtures(canary_base="http://127.0.0.1:9"):
@@ -504,6 +531,9 @@ def fixtures(canary_base="http://127.0.0.1:9"):
     w = whiteout_pdf()
     f["fdf_pdf_png"] = png(before=[chunk(b"pdFx", b"%FDF-1.4\n" + w.split(b"\n", 1)[1])])
     f["headless_pdf_png"] = png(before=[text("Comment", "x" * 1100), chunk(b"pdFx", w[w.index(b"1 0 obj"):])])
+    # round 5: objects PdfForensics' pattern does not see (NUL separators; 8-digit numbers) that PDFBox still loads
+    f["nul_js_png"] = png(before=[chunk(b"pdFx", js_pdf([1, 2, 3, 4, 5, 6], b"\x00"))])
+    f["big_js_png"] = png(before=[chunk(b"pdFx", js_pdf(list(range(10000001, 10000007)), b" "))])
     # M. quantisation tables
     f["q75_device_jpeg"] = jpeg([camera_exif()], dqt=dqt_standard(75))
     f["q75_plain_jpeg"] = jpeg([exif_app1(ifd0=[asc(0x0131, "Ver.1.00"), asc(0x0132, "2025:03:01 10:00:00")])],
@@ -972,6 +1002,29 @@ def run(stack, canary):
         rep, _ = up(ctx, key + "_as_png", fx[key], "photo.png", "image/png")
         check(f"{key} as photo.png: not declared a PDF and no %PDF- in the first 1024 bytes — no PDF_ code, no "
               "IMG_EMBEDDED_PDF, no tamper.pdf", not [c for c in codes(rep) if str(c).startswith("PDF_")]
+              and finding(rep, "IMG_EMBEDDED_PDF") is None and "pdf" not in (tamper(rep) or {}), compact(rep)[:400])
+    obj_port = re.compile(rb"(?<![0-9])(\d{1,7})\s+(\d{1,5})\s+obj\b")
+    for key in ("nul_js_png", "big_js_png"):
+        b = fx[key]
+        check(f"{key} holds no %PDF- / %FDF- header, its PDF body sits at byte 41, and PdfForensics' object pattern "
+              "(ported) finds no object in it", b"%PDF-" not in b and b"%FDF-" not in b
+              and b.find(b"obj\n<< /Type /Catalog") - len(b"1\x000\x00" if key == "nul_js_png" else b"10000001 0 ") == 41
+              and not obj_port.findall(b), str((b.find(b"obj\n<< /Type /Catalog"), len(obj_port.findall(b)))))
+        rep, _ = up(ctx, key + "_as_pdf", b, "statement.pdf", "application/pdf")
+        row = UPLOAD_ROWS[-1] if UPLOAD_ROWS else {}
+        fe = finding(rep, "IMG_EMBEDDED_PDF") or {}
+        print(f"   premise {key} as statement.pdf: origination extractionMethod {row.get('extractionMethod')}, "
+              f"text holds the DSCR line: {'Debt service coverage ratio' in str(row.get('extractedText') or '')}; "
+              f"integrity textMethod {rep.get('textMethod')}, textNote {rep.get('textNote')}")
+        check(f"{key} as statement.pdf: PDFBox reads it, so PdfForensics' raw-byte findings stand — PDF_ACTIVE_CONTENT WARN "
+              "and IMG_EMBEDDED_PDF WARN (not blocking), FINDINGS_OPEN, tamper.pdf stated, textMethod PDFBOX with no textNote",
+              (finding(rep, "PDF_ACTIVE_CONTENT") or {}).get("severity") == "WARN" and fe.get("severity") == "WARN"
+              and fe.get("blocking") is False and rep.get("status") == "FINDINGS_OPEN"
+              and isinstance((tamper(rep) or {}).get("pdf"), dict) and rep.get("textMethod") == "PDFBOX"
+              and not rep.get("textNote"), compact(rep)[:500])
+        rep, _ = up(ctx, key + "_as_png", b, "photo.png", "image/png")
+        check(f"{key} as photo.png: no PDF_ code, no IMG_EMBEDDED_PDF, no tamper.pdf",
+              not [c for c in codes(rep) if str(c).startswith("PDF_")]
               and finding(rep, "IMG_EMBEDDED_PDF") is None and "pdf" not in (tamper(rep) or {}), compact(rep)[:400])
     rep, _ = up(ctx, "png_octet", fx["clean_png"], "upload", "application/octet-stream")
     check("a PNG as application/octet-stream with no extension: no mismatch, analysed as a PNG",
