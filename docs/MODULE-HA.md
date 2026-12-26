@@ -98,7 +98,10 @@ python module_front.py --listen 0.0.0.0:8093 --module autoscoring \
   connection is closed with a FIN only after a complete body. An instance reading Content-Length bytes gets a failed
   read, never a short body it could keep. The front protects only relayed requests, so a module reading Content-Length bytes refuses
   a short read itself: Auto-scoring's `raw_body` / `json_body` answer 400 `short_body` and store nothing (the
-  handed-over patch, applied by the integrator in batch 4, with both tests). A refused request is answered outside the `--max-connections` count, after its body is drained to at
+  handed-over patch, applied by the integrator in batch 4, with both tests). Auto-scoring also reads a request body
+  before it takes its one write lock (batch 4), so a caller that stalls or trickles a body, through the front or
+  directly, never holds the module's other writes behind it (`tests/test_intake.py` `OverHttp`, on
+  `POST /api/cases/{id}/documents` and `/financials`). A refused request is answered outside the `--max-connections` count, after its body is drained to at
   most 1 MiB and 2 s IN TOTAL from the start of the drain, then the connection closes. A relayed body must keep up
   `--body-min-rate` after `--body-grace`: by any moment, grace + bytes received / rate seconds may have passed, never
   more. The residual: a sender at or just above the minimum rate is never cut, so it holds its slot up to the
