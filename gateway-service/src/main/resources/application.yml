@@ -132,19 +132,20 @@ spring:
             # workflow at 3 s + 20 s, a receiver that does not answer at all skipped for the rest of the pass, so ten
             # origination rows answering at their bound take about 130 s). The two re-sends ride it as well, each a
             # fixed chain that can pass 120 s: the commodity order's (/api/commodity-murabaha/trades/*/resend: the RM
-            # of record, the envelope, the Sharia verdict's six strict reads, the broker registry and the egress
-            # master, 35 s each, then the broker at 3 s + 10 s: about 400 s before its answer is stored) and the e-sign
-            # request's (/api/esign/requests/*/resend: the policy and the provider at 3 s + 8 s each, the egress master
-            # and the post at 3 s + 10 s, about 70 s; with the S3 store it also reads the signing copy and stores the
-            # answer at 5 s + 60 s each, about 200 s). The other commodity and e-sign doors whose fixed chain can pass
-            # 120 s ride it as well, by their exact paths, each read 35 s unless stated: the Murabaha view (GET
-            # /api/commodity-murabaha/*, the only door that pattern catches: the envelope, then for a deal holding a
-            # Murabaha the Sharia verdict, the RM of record, the broker registry and the egress master per approved
-            # broker, about 455 s with one broker), the purchase (/api/commodity-murabaha/*/facilities/*/purchase: the
-            # RM of record, the envelope, the Sharia verdict, the broker registry, the egress master and the envelope
-            # again under the trade lock, then the broker at 3 s + 10 s: about 500 s before its answer is stored), the
-            # confirmations fetch (/api/commodity-murabaha/trades/*/confirmations/fetch: the RM of record, the
-            # envelope, the registry and the egress master, then the broker at 3 s + 10 s, about 190 s), the sale
+            # of record, the envelope, the Sharia verdict's eight reads (five strict, three fail-soft), the broker
+            # registry and the egress master, 35 s each, then the broker at 3 s + 10 s: about 470 s before its answer
+            # is stored) and the e-sign request's (/api/esign/requests/*/resend: the policy and the provider at
+            # 3 s + 8 s each, the egress master and the post at 3 s + 10 s, about 70 s; with the S3 store it also reads
+            # the signing copy and stores the answer at 5 s + 60 s each, about 200 s). The other commodity and e-sign
+            # doors whose fixed chain can pass 120 s ride it as well, by their exact paths, each read 35 s unless
+            # stated: the Murabaha view (GET /api/commodity-murabaha/*, the only door that pattern catches: the
+            # envelope, then for a deal holding a Murabaha the Sharia verdict, the RM of record, the broker registry
+            # and the egress master per approved broker, about 455 s with one broker), the purchase
+            # (/api/commodity-murabaha/*/facilities/*/purchase: the RM of record, the envelope, the Sharia verdict, the
+            # broker registry, the egress master and the envelope again under the trade lock, then the broker at
+            # 3 s + 10 s: about 500 s before its answer is stored), the confirmations fetch
+            # (/api/commodity-murabaha/trades/*/confirmations/fetch: the RM of record, the envelope, the registry and
+            # the egress master, then the broker at 3 s + 10 s, about 190 s), the sale
             # (/api/commodity-murabaha/trades/*/sale: the RM of record, the Sharia verdict and the price of record,
             # about 385 s), the e-sign first send (/api/esign/requests, whose local list rides with it: the policy and
             # the provider at 3 s + 8 s each, the egress master and the post at 3 s + 10 s, about 70 s; with the S3
