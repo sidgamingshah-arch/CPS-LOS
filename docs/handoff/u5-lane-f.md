@@ -17,7 +17,7 @@ maker-checker.
 |---|---|---|
 | The image analyser | helix-common `dms/integrity/ImageForensics.java` (new) | Chosen by the bytes' magic (JPEG `FFD8FF`, PNG's 8-byte signature), never the declared type. JPEG: a marker walk (at most 4096 segments), EXIF / XMP / Photoshop APP13 / MPF read, SOF dimensions, the DQT tables. PNG: a chunk walk with CRC32 per chunk, tEXt / zTXt / iTXt (inflate capped per chunk and per file, the bytes inflated stated as `inflatedBytes`; a personal keyword is listed even when its body does not inflate), tIME, eXIf. Findings (all `audit.engine`, all `blocking: false`): `IMG_EDITOR_SOFTWARE` INFO (a listed editor named as a whole word in Software / CreatorTool / a history agent, or a Photoshop block), `IMG_MODIFIED_AFTER_CAPTURE` WARN (over 24 h), `IMG_MODIFIED_BEFORE_CAPTURE` WARN (JPEG: over a 60 s allowance; PNG, or a JPEG pair of one zoned and one zone-less date (`dateZones: MIXED`): over the 24 h zone tolerance), `IMG_DATA_AFTER_END` WARN (unless an MPF index, an XMP container, a motion-photo offset, a Samsung SEF trailer — alone, or after the MPF / container items — or ≤ 4096 bytes of padding accounts for it, labelled `trailerDeclaredBy`; the trailing bytes are never quoted), `IMG_CHUNK_CRC_MISMATCH` WARN, `IMG_STRUCTURE_ANOMALY` WARN (IDAT not consecutive, PLTE after IDAT, a duplicate IHDR, an unknown critical chunk), `IMG_TYPE_MISMATCH` INFO, and — Tier 2 — `IMG_QUANT_TABLES_SOFTWARE` INFO (every table equals an IJG-scaled Annex K table AND an EXIF Make / Model names a device) and `IMG_THUMBNAIL_MISMATCH` INFO (the EXIF thumbnail's aspect ratio differs by more than 3 %, Orientation 5–8 allowing the swap). A walk that cannot be followed is ONE INFO `IMG_STRUCTURE_UNREADABLE`, coverage INCOMPLETE, the walk's other findings dropped. The summary is capped to the 1400-character tamper budget (`summaryTruncated`), strings to 160 characters, lists to 12. |
 | The metadata reader | helix-common `dms/integrity/ImageMetadataReader.java` (new) | Bounded TIFF IFD reader (IFD0 / Exif / GPS / IFD1, at most 512 entries per IFD, loops refused); Make / Model / Software / DateTime only from IFD0, DateTimeOriginal never from IFD1; personal tags (Artist, Copyright, owner / body / lens / camera serial numbers, …) reported by NAME only, their values never read; XMP scanned as bounded text with no XML parser (no entity resolution, no fetch); PNG text chunks with a capped inflate. |
-| The branch | helix-common `DocumentIntegrityService.java` `:41-42` (javadoc) and `:146-157` (inside the `try` at `:145`) | `ImageForensics.detect(content)` first; an image whose bytes also carry the PDF magic (`DocumentText.isPdf(null, null, content)`, the magic test alone) is ALSO read by `PdfForensics`, its findings added, one `IMG_EMBEDDED_PDF` WARN (non-blocking) and `checks.tamper.pdf {coverage}` (round 2, u5f-forensics-1); then the PDF path unchanged; otherwise NOT_APPLICABLE naming PDF, JPEG and PNG. |
+| The branch | helix-common `DocumentIntegrityService.java` `:41-42` (javadoc) and `:146-157` (inside the `try` at `:145`) | `ImageForensics.detect(content)` first; an image whose bytes also carry a PDF (`DocumentText.carriesPdf(name, type, content)`, round 3: the PDF magic in the first 1024 bytes, or anywhere when the file is declared a PDF by name or content type) is ALSO read by `PdfForensics`, its findings added, one `IMG_EMBEDDED_PDF` WARN (non-blocking) and `checks.tamper.pdf {coverage}` (round 2, u5f-forensics-1); then the PDF path unchanged; otherwise NOT_APPLICABLE naming PDF, JPEG and PNG. |
 | The PROPENSITY grammar | helix-common `policy/OpportunityScoringPolicy.java` | `PROPENSITY? {weight, lookbackMonths, components {REPEAT_BORROWING? {share, fullAtApplications}, APPROACH_RESPONSE? {share, minApproaches}}}`: closed keys at every level; weight a finite 0..100 that counts in the 100; `lookbackMonths` a whole 1..120; each share finite, in (0, 1], the shares summing to 1; each limit a whole 1..50; at least one component. Each fault is named alone (no "sum to 100" beside it). Absent from `defaults()` and the seed. |
 | The scorer | decision `service/OpportunityPropensity.java` (new); `OpportunityService.java` one statement after `walletShare` and one private method `propensity` | REPEAT_BORROWING: sanctioned applications (APPROVED / CONDITIONALLY_APPROVED / DISBURSED) created in the lookback, `min(1, n / fullAtApplications)`, every other status listed and not counted. APPROACH_RESPONSE: converted ÷ TAKEN actions of the counterparty in the lookback (every actor's rows), NOT_STATED below `minApproaches` (a DISMISSED is listed apart, never an approach). Signal = Σ share × component signal over the STATED components — never renormalised. An origination outage is NOT_STATED with the upstream's reason, never 0. The factor carries `actionable: false` and no suggestion; `TYPES` is unchanged (an action of type PROPENSITY is 400). The extra reads run only while the factor is in force, outside any transaction. |
 | The screen filter | `frontend/src/pages/Opportunities.tsx:41` (+ the comment `:4-6`) | The opportunity-type picker leaves out a factor with `actionable: false`. `doc-integrity.tsx:5` comment names image indicators. |
@@ -161,8 +161,9 @@ Three independent reviewers (backend, frontend, test honesty) and one adversaria
 The brief's D1–D12 stand as written, with D5 sharpened in round 2. Added or sharpened while building:
 
 - **D5, sharpened (round 2, u5f-forensics-1).** The analyser is still chosen by the bytes' magic, but bytes that also
-  carry the PDF magic in their first 1024 bytes are checked as a PDF too, because the rest of the platform (PDFBox in
-  `DocumentText`, origination's extraction) reads them as one. A disagreeing declaration, or a second format in the
+  carry the PDF magic in their first 1024 bytes, or anywhere when the file is declared a PDF (round 3,
+  `DocumentText.carriesPdf`), are checked as a PDF too, because the rest of the platform (PDFBox in `DocumentText`,
+  origination's extraction) reads them as one — and PDFBox finds a declared PDF's header wherever it sits. A disagreeing declaration, or a second format in the
   same bytes, is never a reason to skip a check. On the cut, such bytes went to PdfForensics only; at `fe8d874` to the
   image walk only; now to both.
 
@@ -192,7 +193,8 @@ The brief's D1–D12 stand as written, with D5 sharpened in round 2. Added or sh
   `e2e_policy_library`, `e2e_prompt_injection`, `e2e_dms_crm` and `e2e_cam_guardrails`; none asserts it, all green;
 - an image declared as a PDF is analysed as an image;
 - (round 2) bytes carrying an image magic and the PDF magic get the PDF findings the cut gave them, plus
-  `IMG_EMBEDDED_PDF` WARN and `checks.tamper.pdf {coverage}` beside the image's `{coverage, summary}`;
+  `IMG_EMBEDDED_PDF` WARN and `checks.tamper.pdf {coverage}` beside the image's `{coverage, summary}`; (round 3) the
+  PDF magic counts in the first 1024 bytes, or anywhere when the file is declared a PDF (`DocumentText.carriesPdf`);
 - (round 2) a JPEG ending in a Samsung SEF trailer that tiles exactly no longer reads `IMG_DATA_AFTER_END`
   (`trailerDeclaredBy` `SAMSUNG_SEF`, `MPF+SAMSUNG_SEF` or `XMP_CONTAINER+SAMSUNG_SEF`);
 - (round 2) a JPEG whose dates pair one zoned and one zone-less value compares them with the 24 h tolerance both
@@ -241,13 +243,13 @@ WARN. Added:
 
 - After "a matched signature can only be rejected." in the bullet beginning "**Every stored document is scanned and checked; only a quarantine changes anything**":
 
-  > JPEG / PNG files are read by helix-common `ImageForensics` (chosen by the bytes' magic, never the declared type; bytes that also carry the PDF magic are checked as a PDF too, `IMG_EMBEDDED_PDF` WARN): EXIF / XMP / Photoshop APP13 editor and date indicators (an editor is named only as a whole word, a version may follow; one zoned and one zone-less date compare with the zone tolerance both ways), data after the image end unless the file itself declares it (an MPF index, an XMP container, a motion-photo offset, a Samsung SEF trailer, alone or after MPF / container items) or it is padding, PNG CRC and chunk-order anomalies, a declared-vs-detected type note, and two INFO notes, standard (IJG) quantisation tables on a device-named image and an EXIF thumbnail whose aspect differs from the image's. A structure the walk cannot follow is one INFO `IMG_STRUCTURE_UNREADABLE` (coverage INCOMPLETE), never clean, never a tamper finding, and states no absence. No image finding blocks; GPS / owner / serial / author metadata is reported only as present; XMP is scanned as text, never parsed as XML. `e2e_image_forensics`.
+  > JPEG / PNG files are read by helix-common `ImageForensics` (chosen by the bytes' magic, never the declared type; bytes that also carry `%PDF-` in their first 1024 bytes, or anywhere when the file is declared a PDF, are checked as a PDF too, `IMG_EMBEDDED_PDF` WARN): EXIF / XMP / Photoshop APP13 editor and date indicators (an editor is named only as a whole word, a version may follow; one zoned and one zone-less date compare with the zone tolerance both ways), data after the image end unless the file itself declares it (an MPF index, an XMP container, a motion-photo offset, a Samsung SEF trailer, alone or after MPF / container items) or it is padding, PNG CRC and chunk-order anomalies, a declared-vs-detected type note, and two INFO notes, standard (IJG) quantisation tables on a device-named image and an EXIF thumbnail whose aspect differs from the image's. A structure the walk cannot follow is one INFO `IMG_STRUCTURE_UNREADABLE` (coverage INCOMPLETE), never clean, never a tamper finding, and states no absence. No image finding blocks; GPS / owner / serial / author metadata is reported only as present; XMP is scanned as text, never parsed as XML. `e2e_image_forensics`.
 
 - After "need `value-chain-lead-approve` ≠ the proposer." in the bullet beginning "**RM next-best-action is deterministic, governed, and contacts no one**":
 
   > An optional `PROPENSITY` factor (absent as shipped; closed grammar, finite numbers only; its weight counts in the 100) combines governed shares of repeat borrowing (applications origination holds that were CREATED within `lookbackMonths` and are APPROVED / CONDITIONALLY_APPROVED / DISBURSED, signal min(1, n ÷ `fullAtApplications`)) and approach response (verified conversions ÷ TAKEN actions acted within `lookbackMonths`, whoever acted, `minApproaches`); an unstated component contributes 0 and is never renormalised, an outage is NOT_STATED, and it is never an opportunity type (`actionable: false`). `e2e_rm_opportunities` §6b.
 
-**`run_regression.py:279` (`:278` at the cut), the new `e2e_rm_opportunities` description.** Append to the existing text, before the closing quote:
+**The `e2e_rm_opportunities` entry of `run_regression.py`, its new description.** Append to the existing text, before the closing quote:
 
 > `; §6b PROPENSITY (optional, absent as shipped): grammar 400s (unknown component / key, shares not summing to 1, weight / share NaN or out of range, lookback / fullAtApplications out of range), a rejected draft leaves no pending record; with a probe in force REPEAT_BORROWING = min(1, sanctioned / fullAtApplications) against an origination oracle, APPROACH_RESPONSE = converted ÷ TAKEN over every actor's rows (an RM head's approach counted), the factor signal = Σ share × component, an unstated component NOT_STATED and contributing 0 (never renormalised), the cap at fullAtApplications, an action of type PROPENSITY refused 400; on a private decision-service behind an origination proxy, origination down NOT_STATED, then the lookback window (planted applications 30 months old / undated / zone-less, and a three-year-old converted TAKEN row, outside or counted apart); the shipped policy restored and the book read after the restore byte-equal to the read before the probe (policy version scrubbed)`
 
@@ -314,7 +316,7 @@ a fresh store booted from mutated jars.
 | R4 | u5f-tests-docs-2: `f.creatorTool` not added to `said` | `ImageForensics.java:850` | 205 passed, 2 failed | creator_jpeg: the only editor signal (XMP CreatorTool / an xmpMM:History agent / an APP13 Photoshop 3.0 block / a PNG iTXt XMP CreatorTool) gives IMG_EDITOR_SOFTWARE INFO naming photoshop; itxt_png: the only editor signal (XMP CreatorTool / an xmpMM:History ag |
 | R4b | u5f-tests-docs-2: the XMP history agents not added to `said` | `ImageForensics.java:851` | 206 passed, 1 failed | history_jpeg: the only editor signal (XMP CreatorTool / an xmpMM:History agent / an APP13 Photoshop 3.0 block / a PNG iTXt XMP CreatorTool) gives IMG_EDITOR_SOFTWARE INFO naming gimp |
 | R5 | u5f-tests-docs-2: the Photoshop APP13 fallback dropped | `ImageForensics.java:859` | 206 passed, 1 failed | app13_jpeg: the only editor signal (XMP CreatorTool / an xmpMM:History agent / an APP13 Photoshop 3.0 block / a PNG iTXt XMP CreatorTool) gives IMG_EDITOR_SOFTWARE INFO naming photoshop |
-| R18 | u5f-tests-docs-2: the JPEG XMP date fallback dropped | `ImageForensics.java:297` | 203 passed, 4 failed | no EXIF dates, XMP CreateDate / ModifyDate 3 days apart: IMG_MODIFIED_AFTER_CAPTURE WARN, source XMP; ...2 hours apart: no finding, both XMP dates read; a zone-less XMP CreateDate and a +05:30 ModifyDate 30 s later: no finding (two clocks: the zone tolerance b |
+| R18 | u5f-tests-docs-2: the JPEG XMP date fallback dropped | `ImageForensics.java:298-301` (the XMP fallback; round 3 corrected from `:297`, the EXIF branch) | 203 passed, 4 failed | no EXIF dates, XMP CreateDate / ModifyDate 3 days apart: IMG_MODIFIED_AFTER_CAPTURE WARN, source XMP; ...2 hours apart: no finding, both XMP dates read; a zone-less XMP CreateDate and a +05:30 ModifyDate 30 s later: no finding (two clocks: the zone tolerance b |
 | R6 | u5f-forensics-4: the mixed-zone branch removed (`mixed = false`) | `ImageForensics.java:783` | 206 passed, 1 failed | a zone-less XMP CreateDate and a +05:30 ModifyDate 30 s later: no finding (two clocks: the zone tolerance both ways), dateZones MIXED in the summary |
 | R7 | u5f-forensics-5: the personal-keyword check moved back below the `unreadable` branch | `ImageForensics.java:698` + `ImageForensics.java:704` | 206 passed, 1 failed | a zTXt 'Author' whose body is not zlib: PARTIAL, zTXt not inspected, Author still named as present |
 | R8 | u5f-forensics-6: the per-file inflate budget `Integer.MAX_VALUE` | `ImageForensics.java:682` | 206 passed, 1 failed | six zTXt chunks of 70 000 zeros: PARTIAL, textChunkTruncated, within 10 s, and inflatedBytes exactly the per-file budget 262144 (never 6 x 65536) |
@@ -422,7 +424,10 @@ The frontend was not re-run in round 2: no frontend file changed since round 1 (
 - **u5f-forensics-3** (the container and motion-photo accounting trust one self-declared number): the brief
   prescribes that rule (`u5-brief-f.md:278`); a magic check on the payload would not stop a forger who can write an
   XMP attribute; and the polyglot evasion it names is closed by u5f-forensics-1, which runs PdfForensics whatever the
-  trailer accounting says.
+  trailer accounting says — on the round-3 condition (`DocumentText.carriesPdf`): `%PDF-` in the first 1024 bytes, or
+  anywhere when the file is declared a PDF. A PDF hidden in a declared trailer of a file declared an image is not
+  read as a PDF by PDFBox anywhere in the platform either (origination's `kind()` and `DocumentText` choose PDFBox only
+  by the declaration or the leading magic), so nothing reads it as a statement.
 - **u5f-propensity-2** (every raw TAKEN row is an approach; one application can be linked to many TAKEN rows): the
   brief prescribes this counting rule verbatim (`u5-brief-f.md:461`); one conversion per application would be an F4
   change to `convert`, outside this lane.
@@ -436,5 +441,48 @@ The frontend was not re-run in round 2: no frontend file changed since round 1 (
 ### 10.6 Left for the owner
 
 Nothing in round 2 needed an approval that was not available. The proposed CLAUDE.md sentences, the
-`run_regression.py:279` (`e2e_rm_opportunities`) description and the FEATURE-COVERAGE F4 row sentence are in §9 for
+`e2e_rm_opportunities` entry's description in `run_regression.py` and the FEATURE-COVERAGE F4 row sentence are in §9 for
 the integrator, since this lane may not edit those lines.
+
+## 11. Round 3
+
+The integrator's round-3 review (NOT_READY on NEW-1). Fixes are new commits on the branch; product/base was not
+merged in. Built with `mvn -DskipTests clean package` (`-Dmaven.compiler.release=21` on the command line only); the
+CLAUDE.md javap recipe on `origination-service/target/origination-service.jar` lists
+`public static boolean carriesPdf(java.lang.String, java.lang.String, byte[]);` in the embedded helix-common.
+
+### 11.1 Items
+
+| Item | Change | Commit |
+|---|---|---|
+| **NEW-1** (high) — the PDF check in the image arm ran only on `%PDF-` in the first 1024 bytes | New public `DocumentText.carriesPdf(fileName, contentType, bytes)`: true when the magic is in the first 1024 bytes, or when the file is declared a PDF (name `.pdf` or a content type naming pdf) and `%PDF-` occurs anywhere. `DocumentIntegrityService:156` uses it. G adds `deep_pdf_png` (a 1100-byte text chunk first, `%PDF-` at byte 1161), `deep_pdf_jpeg` (a comment, 1125) and `motion_pdf_jpeg` (a motion-photo trailer holding the PDF, 1646): as `statement.pdf` each reads PDF_TEXT_OVER_WHITEOUT WARN + IMG_EMBEDDED_PDF WARN (non-blocking), FINDINGS_OPEN, `tamper.pdf` stated; `deep_pdf_png` as `photo.png` / `image/png` reads no PDF_ code, no IMG_EMBEDDED_PDF, no `pdf` key. `DocumentText` was on the round-1 do-not-edit list; the round-3 review asks for the method there, so it is the one edit to that file (a new method and a private scan, `isPdf` unchanged). | `dae48e7` |
+| **NEW-2** (low) — `XMP_CONTAINER+SAMSUNG_SEF` had no case | D: `container_jpeg + sef_trailer(SEF_BLOCKS)` no finding, trailerDeclaredBy `XMP_CONTAINER+SAMSUNG_SEF`; the `short=True` version IMG_DATA_AFTER_END WARN, trailerDeclaredBy None. | `89d8921` |
+| **NEW-3** (nit) — `fitBudget` capped the summary before `pdf` was added | `ImageForensics.analyse(bytes, name, type, extra)` (the 3-argument form passes `Map.of()`); `fitBudget` measures the map AS STORED — `{coverage, summary + summaryTruncated, ...extra}` — and the arm passes `{pdf: {coverage}}` as `extra`. The `pdf` key with its comma is **26** characters (`,"pdf":{"coverage":"FULL"}`), not the 24 §10.4 states; §10.4 is left as measured. E adds `budget_pdf_png` (the pdFx chunk first, a 400-character Software, 30 long text keywords, 30 ancillary chunks), tuned so the round-2 rule stores **exactly 1400**; now stored **556** characters, under 1400 with `pdf` a dict and `summaryTruncated` true. | `dae48e7` |
+| **NEW-4** (nit) — §10.2 R18 named `ImageForensics.java:297` | Corrected in place to `:298-301` (the XMP fallback). | this commit |
+| **NEW-5** (nit) — `run_regression.py:279` named in §9 and §10.6 | Both now name the `e2e_rm_opportunities` entry, no line number. | this commit |
+| Docs | §1 branch row, §6 D5 and the D9 bullet, §9's CLAUDE.md sentence (the integrator's wording), §10.5's u5f-forensics-3 refutation restated on the new condition; the suite docstring, its `run_regression.py` description and the FEATURE-COVERAGE E1 row (224 checks). | `25bd615`, this commit |
+
+Q-f2 (with its widened default) and Q-f7 to Q-f11 stay with the owner; no behaviour of theirs changed.
+
+### 11.2 Suites (own private stacks, final jars)
+
+| Suite | Result |
+|---|---|
+| `e2e_image_forensics --selftest` | 52 passed, 0 failed |
+| `e2e_image_forensics` | **224 passed, 0 failed** (207 at round 2; largest measured checks 1052, tamper 616, evidence 1168) |
+| `e2e_document_integrity` | **68 passed, 0 failed** |
+
+No full regression was run in round 3 (not asked); §10.2's round-2 figures stand as measured.
+
+### 11.3 Mutations (same driver as §10.2: build `helix-auth,helix-common,counterparty-service,origination-service` clean, run `e2e_image_forensics`, `git checkout --`)
+
+| Row | Line changed | Result | Failing checks | `git diff --quiet` after revert |
+|---|---|---|---|---|
+| N1 (NEW-1) | `DocumentIntegrityService.java:156` `DocumentText.carriesPdf(doc.getFilename(), doc.getContentType(), content)` → `DocumentText.isPdf(null, null, content)` (the round-2 magic-only condition) | 221 passed, **3 failed** | `deep_pdf_png`, `deep_pdf_jpeg`, `motion_pdf_jpeg` as statement.pdf (each NOTES_ONLY, no PDF code). The byte-41 polyglot cases still pass. | 0 |
+| N2 (NEW-2) | `ImageForensics.java:329` (the `XMP_CONTAINER+SAMSUNG_SEF` else-if) deleted | 223 passed, **1 failed** | `container_sef_jpeg` (IMG_DATA_AFTER_END raised) | 0 |
+| N3 (NEW-3) | `ImageForensics.java:971` the loop measures `oldSize(coverage, summary, truncated)` (round 2's body: `{coverage, summary}` + 25 while not truncated, extra keys ignored) | 222 passed, **2 failed** | `budget_pdf_png` shape (tamper 1400, checks 1812) and "the map AS STORED … is under 1400" (1400) | 0 |
+
+### 11.4 Left for the owner
+
+Nothing in round 3 needed an approval that was not available. The CLAUDE.md sentence in §9 (now with the round-3
+wording) is still for the integrator to place.
