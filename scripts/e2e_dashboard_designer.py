@@ -229,16 +229,44 @@ def evaluate(w, rows):
 MIXED_CCY = "a cell or total holding more than one currency"
 
 
+# PIPELINE's money fields and the field each declares as its currency (ThemeMDatasets.pipelineFields: FieldSpec.money).
+PIPELINE_MONEY = {"requestedAmount": "currency"}
+
+
+def ccy_of(row, field):
+    """ReportEngine.currencyOf: a null, blank or '(unknown)' currency is UNSTATED."""
+    c = row.get(field)
+    s = "" if c is None else str(c).strip()
+    return "UNSTATED" if s in ("", "(unknown)") else s
+
+
 def money_warnings(w, rows):
-    """The engine's own money warning for a PIPELINE widget over THESE rows (ReportEngine step 8): one per summed
-    amount (currency field `currency`) whose kept rows hold more than one currency, as its prefix. Only an aggregate
-    states it (its total over two currencies is Not stated, so it is never on the dataset rows read)."""
+    """The engine's own money warning for a PIPELINE widget over THESE rows (ReportEngine step 8), as its prefix. For a
+    non-COUNT measure over a money field: `seen` is the currency of every kept row; a cell (or the total) is Not stated
+    when the rows stating an amount hold two currencies or an UNSTATED one; the engine warns when a cell is, or when the
+    total is and `seen` holds more than one currency, listing `seen` in order. Only an aggregate states it (never the
+    dataset rows read)."""
     if w["dataset"] != "PIPELINE":
         return []
-    ccys = sorted({str(r.get("currency")) for r in kept(w, rows) if r.get("currency") is not None})
-    if len(ccys) < 2:
-        return []
-    return [f"{m['as']}: {MIXED_CCY} ({', '.join(ccys)})" for m in w["measures"] if m["agg"] != "COUNT"]
+    rows = kept(w, rows)
+    dims = w.get("dimensions") or []
+    out = []
+    for m in w["measures"]:
+        cf = PIPELINE_MONEY.get(m.get("field"))
+        if cf is None or str(m.get("agg") or "COUNT").upper() == "COUNT":
+            continue
+        seen = sorted({ccy_of(r, cf) for r in rows})
+        cells = {}
+        for r in rows:
+            cell = cells.setdefault(tuple(r.get(d) for d in dims), set())
+            if r.get(m["field"]) is not None:
+                cell.add(ccy_of(r, cf))
+        mixed_cell = any(len(c) > 1 or "UNSTATED" in c for c in cells.values())
+        stated = {ccy_of(r, cf) for r in rows if r.get(m["field"]) is not None}
+        total_null = not stated or len(stated) > 1 or "UNSTATED" in stated
+        if mixed_cell or (total_null and len(seen) > 1):
+            out.append(f"{m['as']}: {MIXED_CCY} ({', '.join(seen)})")
+    return out
 
 
 def warnings_match(res, w, rws):
