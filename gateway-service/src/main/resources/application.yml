@@ -110,12 +110,23 @@ spring:
             # decision memory rebuild, company intelligence, the RM book, AI CAM memo runs, cited answers, commentary,
             # CPT, covenant intelligence, document generation, group decisioning, the credit proposal and sanction
             # letter, annexures, ICR commentary, rationale synthesis, CAD document verification, the case view,
-            # telemetry, the automated-decision impact preview). Rule: a route's response timeout is at least the called
-            # service's worst-case chain.
+            # telemetry, the automated-decision impact preview). Rule: a route's response timeout is at least the
+            # called service's worst-case chain. Each scheduled decision sweep's run-now rides it too, by its exact
+            # path, since its answer waits for the whole pass: the e-sign refresh (the policy, then per request the
+            # policy and the provider at 3 s + 8 s each and the status GET at 3 s + 10 s, about 35 s, a completed one
+            # about 59 s), the automated-decision QA (the pinned pack at 3 s + 8 s per decision not yet considered, a
+            # task create at 3 s + 10 s per sample), the MER sweep (a new notice's template and route reads, 35 s each
+            # on a 10 s-TTL miss, and a task create per renewal in its window), the charge filing (the registry at
+            # 3 s + 15 s, then up to 20 posts at 3 s + up to 30 s, then a task create per owed due date) and the drift
+            # alerts (the pack at 3 s + 8 s per pack and scheme line). Each e-sign provider call and filing claim also
+            # reads the egress master (35 s) unless its host is on the boot list. None has a pass budget, and each can
+            # pass even 900 s: the e-sign, QA, MER and drift lists are uncapped, and twenty filings at the ceiling are
+            # at least about 678 s before their egress reads and task creates. A new scheduled decision sweep is listed
+            # here only once its own chain is counted.
             - id: decision-service-long
               uri: ${DECISION_SERVICE_URL:http://localhost:8085}
               predicates:
-                - Path=/decision/api/decision-memory/**,/decision/api/company-intel/**,/decision/api/opportunities/**,/decision/api/aicam/**,/decision/api/policy-library/**,/decision/api/deal-documents/**,/decision/api/commentary/**,/decision/api/cpt/**,/decision/api/case/**,/decision/api/ai/telemetry,/decision/api/ai/telemetry/**,/decision/api/covenants/intel/**,/decision/api/docs/**,/decision/api/decisions/groups/**,/decision/api/decisions/*/credit-proposal/generate,/decision/api/decisions/*/sanction-letter,/decision/api/annexures/**,/decision/api/icr/**,/decision/api/rationale/**,/decision/api/cad/cases/*/items/*/verify-doc,/decision/api/auto-decision/preview
+                - Path=/decision/api/decision-memory/**,/decision/api/company-intel/**,/decision/api/opportunities/**,/decision/api/aicam/**,/decision/api/policy-library/**,/decision/api/deal-documents/**,/decision/api/commentary/**,/decision/api/cpt/**,/decision/api/case/**,/decision/api/ai/telemetry,/decision/api/ai/telemetry/**,/decision/api/covenants/intel/**,/decision/api/docs/**,/decision/api/decisions/groups/**,/decision/api/decisions/*/credit-proposal/generate,/decision/api/decisions/*/sanction-letter,/decision/api/annexures/**,/decision/api/icr/**,/decision/api/rationale/**,/decision/api/cad/cases/*/items/*/verify-doc,/decision/api/auto-decision/preview,/decision/api/sweeps/esign-refresh-sweep/run-now,/decision/api/sweeps/auto-decision-qa/run-now,/decision/api/sweeps/mer-sweep/run-now,/decision/api/sweeps/charge-filing-sweep/run-now,/decision/api/sweeps/auto-decision-drift/run-now
               filters:
                 - StripPrefix=1
               metadata:
