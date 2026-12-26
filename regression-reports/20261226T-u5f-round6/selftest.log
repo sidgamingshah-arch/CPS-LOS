@@ -1,0 +1,56 @@
+start 2026-12-26T02:56:54Z
+PASS the clean PNG's every CRC is valid
+PASS the CRC fixture's IDAT CRC is NOT valid
+PASS clean_jpeg: every segment length fits
+PASS editor_jpeg: every segment length fits
+PASS trailer_jpeg: every segment length fits
+PASS mpf_jpeg: every segment length fits
+PASS private_jpeg: every segment length fits
+PASS container_jpeg: every segment length fits
+PASS the 69-byte literal is 69 bytes
+PASS the MPF second entry points at the second SOI
+PASS the trailer sentence is 2048 bytes
+PASS thumb_crop_jpeg: IFD1's JPEGInterchangeFormat points at the thumbnail's SOI
+PASS thumb_same_jpeg: IFD1's JPEGInterchangeFormat points at the thumbnail's SOI
+PASS thumb_rot_jpeg: IFD1's JPEGInterchangeFormat points at the thumbnail's SOI
+PASS editor_thumb_jpeg: IFD1's JPEGInterchangeFormat points at the thumbnail's SOI
+PASS thumb_bad_jpeg: IFD1 points at its unparsable thumbnail
+PASS firmware and clean differ (distinct bytes)
+PASS IJG q 50 is Annex K itself
+PASS IJG q 100 is all ones
+PASS the zig-zag order is a permutation of 0..63
+PASS q75_device_jpeg: every segment length fits
+PASS q75_plain_jpeg: every segment length fits
+PASS q75_mixed_jpeg: every segment length fits
+PASS thumb_crop_jpeg: every segment length fits
+PASS thumb_same_jpeg: every segment length fits
+PASS thumb_rot_jpeg: every segment length fits
+PASS thumb_bad_jpeg: every segment length fits
+PASS editor_thumb_jpeg: every segment length fits
+PASS canvas_jpeg: every segment length fits
+PASS mpf_extra_jpeg: every segment length fits
+PASS container_short_jpeg: every segment length fits
+PASS sef_jpeg: every segment length fits
+PASS mpf_sef_jpeg: every segment length fits
+PASS sef_short_jpeg: every segment length fits
+PASS motion_jpeg: every segment length fits
+PASS creator_jpeg: every segment length fits
+PASS history_jpeg: every segment length fits
+PASS app13_jpeg: every segment length fits
+PASS xmp3d_jpeg: every segment length fits
+PASS xmp_mixed_jpeg: every segment length fits
+PASS plte_after_png: every chunk's CRC is valid
+PASS dup_ihdr_png: every chunk's CRC is valid
+PASS multi_ztxt_png: every chunk's CRC is valid
+PASS itxt_png: every chunk's CRC is valid
+PASS before3d_png: every chunk's CRC is valid
+PASS author_bad_ztxt_png: every chunk's CRC is valid
+PASS crc13_png: thirteen chunks carry a wrong CRC
+PASS the SEF trailer ends with the directory length and SEFT, the directory starts SEFH
+PASS ...its blocks tile the bytes before the directory exactly
+PASS noeoi_jpeg: the final FF D9 is gone
+PASS Pillow reads the q 75 tables back as table 0 and 1
+PASS ...with the IJG q 75 values in natural order
+NOTE the reference decoder (Pillow) opens the clean fixtures
+exit 0
+end 2026-12-26T02:56:55Z

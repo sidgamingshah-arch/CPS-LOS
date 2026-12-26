@@ -580,7 +580,7 @@ As photo.png neither has a PDF_ code, IMG_EMBEDDED_PDF or a `pdf` key.
 
 | Suite | Result |
 |---|---|
-| `e2e_image_forensics --selftest` | 52 passed, 0 failed |
+| `e2e_image_forensics --selftest` | 52 passed, 0 failed (PASS count not read in round 5; see §14.1; 52 / 0 re-run in round 6) |
 | `e2e_image_forensics` | **245 passed, 0 failed** (235 at round 4) |
 | `e2e_document_integrity` | **68 passed, 0 failed** |
 
@@ -591,7 +591,7 @@ As photo.png neither has a PDF_ code, IMG_EMBEDDED_PDF or a `pdf` key.
 | Q5a | `DocumentIntegrityService.java:165` `pdfboxRead(pages) \|\| pdfStructure(probe, content)` → `pdfStructure(probe, content)` (round 4's gate) | 243 passed, **2 failed** | `nul_js_png` and `big_js_png` as statement.pdf — nothing else | 0 |
 | Q5b | `:165` → `if (true)` (the gate dropped) | 244 passed, **1 failed** | `jpeg_as_pdf` "...and no PDF structure in it: no IMG_EMBEDDED_PDF and no tamper.pdf" | 0 |
 
-The final jars were rebuilt clean after the driver.
+The final jars were rebuilt clean after the driver (round 7: that rebuild and the suites after it are not evidenced by a log — see §14.1 — and are superseded by round 6's logged runs).
 
 ### 13.5 Left for the owner
 
@@ -609,16 +609,16 @@ committed, so the branch could not show them. What the session's scratch files a
 
 | Run (§13) | Ran on | When (UTC) | Closing line as printed then |
 |---|---|---|---|
-| Clean reactor build (`-q`) and javap | the uncommitted tree that became `3ca7955` (no code change between) | build log written 01:57:19 | `build=0`; javap `static boolean pdfboxRead(com.helix.common.dms.DocumentText$Pages);` |
+| Clean reactor build (`-q`) and javap | the uncommitted tree that became `3ca7955` (no code change between) | build started 01:57:19 (the `-q` log's only lines are the JVM's start-up echo, written at start) | `build=0`; javap `static boolean pdfboxRead(com.helix.common.dms.DocumentText$Pages);` |
 | `--selftest`, `e2e_image_forensics`, `e2e_document_integrity` | the same tree | 01:57–01:59 | `0` FAIL lines; `== e2e_image_forensics: 245 passed, 0 failed ==`; `== e2e_document_integrity: 68 passed, 0 failed ==` |
 | Q5a, Q5b (driver) | `3ca7955` | finished 02:00:35 (driver log mtime) | `243 passed, 2 failed` / `244 passed, 1 failed`, `git diff --quiet` 0 each |
-| Final rebuild + suites | `3ca7955` | build log written 02:00:40 | `245 passed, 0 failed` / `68 passed, 0 failed` |
+| Final rebuild + suites | `3ca7955` | build STARTED 02:00:40 (the `-q` log holds only the JVM's start-up echo, so its time is the start, not the end) | `245 passed, 0 failed` / `68 passed, 0 failed` as printed — **not evidenced** (no log of the build's end or of the suites); superseded by round 6 (§14.2) |
 
 The round-5 selftest was counted then only as "0 FAIL lines" (its PASS count, 52, comes from round 4's count on the
 same selftest). No round-5 run is unaccounted for, but because those logs are not on the branch, every one was run
-again for round 6 with full logs committed (§14.2). Nothing is marked NOT RUN.
+again for round 6, with full logs (on the branch since round 7, §15). Nothing is marked NOT RUN.
 
-### 14.2 Round-6 runs, logs committed
+### 14.2 Round-6 runs, logs (committed in round 7, §15)
 
 All on `20a92d5` (the round-6 text commit; `commit.txt` holds the full id), logs in
 `regression-reports/20261226T-u5f-round6/`:
@@ -652,3 +652,26 @@ arm, as §13.1 intends.
 ### 14.4 Left for the owner
 
 Nothing in round 6 needed an approval that was not available. Q-f2 and Q-f7 to Q-f11 are unchanged.
+
+## 15. Round 7
+
+The integrator's round-7 check of `e7a1ba0`. Docs and logs only: no code, no build, no run.
+
+- **The round-6 logs are now on the branch.** `.gitignore:37` (`*.log`) had kept the seven `.log` files of
+  `regression-reports/20261226T-u5f-round6/` out of `e7a1ba0` (only `commit.txt` and `mutations-result.json` went in).
+  They were still in the container, unchanged since round 6, and are added with `git add -f` under their names. Before
+  adding, each closing line §14.2 quotes was found in its file (`Finished at: 2026-12-26T02:56:49Z` and BUILD SUCCESS in
+  `build.log`, BUILD SUCCESS in `build-after-mutations.log`, both javap lines, the selftest's 52 PASS / 0 FAIL /
+  `exit 0`, `245 passed, 0 failed` and both premise prints, `68 passed, 0 failed`, the Q5a / Q5b lines and
+  `git diff --quiet after revert: 0` twice), and none holds a credential or proxy setting (the JVM's proxy echo was
+  removed in round 6, as §14.2 says). §14's heading and §14.1 now say when they were committed.
+- **Stated but not evidenced, left as pushed.** `e7a1ba0`'s commit message and §14 as pushed said "full logs
+  committed"; at that commit they were not. The commit is pushed, so its message stays as it is; this section is the
+  correction.
+- **Round 5's final rebuild (02:00:40).** Both round-5 build logs were written with `mvn -q`, so the only lines in them
+  are the JVM's start-up echo and their times are when each build STARTED: 01:57:19 and 02:00:40. Nothing shows the end
+  of the post-driver rebuild or the suites after it; §14.1's row and §13.4's sentence now say "not evidenced",
+  superseded by round 6's logged runs.
+- **§13.3's selftest row** now notes that round 5 did not read the PASS count (52 / 0 re-run in round 6).
+
+Q-f2 and Q-f7 to Q-f11 are unchanged. Nothing needed an approval that was not available.

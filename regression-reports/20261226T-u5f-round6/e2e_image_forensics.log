@@ -1,0 +1,286 @@
+start 2026-12-26T02:56:55Z
+== e2e_image_forensics: U5 lane f — JPEG / PNG tamper indicators (advisory, deterministic) ==
+
+-- A. clean images --
+  PASS  clean_jpeg: shape — tamper < 1400, the whole checks map < 2000, every evidence < 4000 characters
+  PASS  clean_jpeg: NO_FINDINGS, no IMG_ code
+  PASS  clean_jpeg: checks.tamper is {coverage FULL, summary} with the format and dimensions
+  PASS  clean_jpeg: the scan reads NO_KNOWN_SIGNATURE (never clean)
+  PASS  clean_jpeg: served byte-identical and intact
+  PASS  clean_png: shape — tamper < 1400, the whole checks map < 2000, every evidence < 4000 characters
+  PASS  clean_png: NO_FINDINGS, no IMG_ code
+  PASS  clean_png: checks.tamper is {coverage FULL, summary} with the format and dimensions
+  PASS  clean_png: the scan reads NO_KNOWN_SIGNATURE (never clean)
+  PASS  clean_png: served byte-identical and intact
+
+-- B. editor software --
+  PASS  editor_jpeg: shape — tamper < 1400, the whole checks map < 2000, every evidence < 4000 characters
+  PASS  EXIF Software 'Adobe Photoshop 25.0 (Windows)': IMG_EDITOR_SOFTWARE INFO, NOTED, report NOTES_ONLY
+  PASS  ...the title quotes the list entry 'adobe photoshop', the evidence names the software
+  PASS  ...and the image is served
+  PASS  editor_png: shape — tamper < 1400, the whole checks map < 2000, every evidence < 4000 characters
+  PASS  PNG tEXt Software 'GIMP 2.10': IMG_EDITOR_SOFTWARE INFO quoting 'gimp'
+  PASS  firmware_jpeg: shape — tamper < 1400, the whole checks map < 2000, every evidence < 4000 characters
+  PASS  a camera firmware Software 'Firmware 2.3.1' raises nothing
+  PASS  canvas_jpeg: shape — tamper < 1400, the whole checks map < 2000, every evidence < 4000 characters
+  PASS  Software 'Canvas Camera 2.1' raises nothing: the listed 'canva' inside a longer word is not that tool
+  PASS  editor_thumb_jpeg: shape — tamper < 1400, the whole checks map < 2000, every evidence < 4000 characters
+  PASS  IFD0 Software Photoshop with the thumbnail's IFD1 Software 'Ver.1.00': still IMG_EDITOR_SOFTWARE, the summary names the main image's software
+  PASS  creator_jpeg: shape — tamper < 1400, the whole checks map < 2000, every evidence < 4000 characters
+  PASS  creator_jpeg: the only editor signal (XMP CreatorTool / an xmpMM:History agent / an APP13 Photoshop 3.0 block / a PNG iTXt XMP CreatorTool) gives IMG_EDITOR_SOFTWARE INFO naming photoshop
+  PASS  history_jpeg: shape — tamper < 1400, the whole checks map < 2000, every evidence < 4000 characters
+  PASS  history_jpeg: the only editor signal (XMP CreatorTool / an xmpMM:History agent / an APP13 Photoshop 3.0 block / a PNG iTXt XMP CreatorTool) gives IMG_EDITOR_SOFTWARE INFO naming gimp
+  PASS  app13_jpeg: shape — tamper < 1400, the whole checks map < 2000, every evidence < 4000 characters
+  PASS  app13_jpeg: the only editor signal (XMP CreatorTool / an xmpMM:History agent / an APP13 Photoshop 3.0 block / a PNG iTXt XMP CreatorTool) gives IMG_EDITOR_SOFTWARE INFO naming photoshop
+  PASS  itxt_png: shape — tamper < 1400, the whole checks map < 2000, every evidence < 4000 characters
+  PASS  itxt_png: the only editor signal (XMP CreatorTool / an xmpMM:History agent / an APP13 Photoshop 3.0 block / a PNG iTXt XMP CreatorTool) gives IMG_EDITOR_SOFTWARE INFO naming gimp
+  PASS  creator_none_jpeg: shape — tamper < 1400, the whole checks map < 2000, every evidence < 4000 characters
+  PASS  creator_none_jpeg: the same signal naming no editor (or a 'Photoshop 2.0' block) raises nothing
+  PASS  history_none_jpeg: shape — tamper < 1400, the whole checks map < 2000, every evidence < 4000 characters
+  PASS  history_none_jpeg: the same signal naming no editor (or a 'Photoshop 2.0' block) raises nothing
+  PASS  app13_v2_jpeg: shape — tamper < 1400, the whole checks map < 2000, every evidence < 4000 characters
+  PASS  app13_v2_jpeg: the same signal naming no editor (or a 'Photoshop 2.0' block) raises nothing
+  PASS  itxt_none_png: shape — tamper < 1400, the whole checks map < 2000, every evidence < 4000 characters
+  PASS  itxt_none_png: the same signal naming no editor (or a 'Photoshop 2.0' block) raises nothing
+
+-- C. dates --
+  PASS  after3d_jpeg: shape — tamper < 1400, the whole checks map < 2000, every evidence < 4000 characters
+  PASS  DateTime 3 days after DateTimeOriginal: IMG_MODIFIED_AFTER_CAPTURE WARN, OPEN, report FINDINGS_OPEN
+  PASS  ...evidence differenceHours 72, toleranceHours 24, source EXIF
+  PASS  ...and it is still served (no image finding blocks)
+  PASS  after2h_jpeg: shape — tamper < 1400, the whole checks map < 2000, every evidence < 4000 characters
+  PASS  2 hours after: no finding (within the 24-hour tolerance), both dates read
+  PASS  before2m_jpeg: shape — tamper < 1400, the whole checks map < 2000, every evidence < 4000 characters
+  PASS  DateTime 2 minutes before the original: IMG_MODIFIED_BEFORE_CAPTURE WARN (the 60-second allowance)
+  PASS  before30s_jpeg: shape — tamper < 1400, the whole checks map < 2000, every evidence < 4000 characters
+  PASS  30 seconds before: no finding, both dates read
+  PASS  after3d_png: shape — tamper < 1400, the whole checks map < 2000, every evidence < 4000 characters
+  PASS  PNG tIME 3 days after its eXIf capture: IMG_MODIFIED_AFTER_CAPTURE WARN
+  PASS  before10h_png: shape — tamper < 1400, the whole checks map < 2000, every evidence < 4000 characters
+  PASS  PNG tIME 10 hours BEFORE the capture: no finding (zone tolerance), both dates read
+  PASS  zerodate_jpeg: shape — tamper < 1400, the whole checks map < 2000, every evidence < 4000 characters
+  PASS  a zero date '0000:00:00 00:00:00': no finding, and the date is in the summary as read
+  PASS  xmp3d_jpeg: shape — tamper < 1400, the whole checks map < 2000, every evidence < 4000 characters
+  PASS  no EXIF dates, XMP CreateDate / ModifyDate 3 days apart: IMG_MODIFIED_AFTER_CAPTURE WARN, source XMP
+  PASS  xmp2h_jpeg: shape — tamper < 1400, the whole checks map < 2000, every evidence < 4000 characters
+  PASS  ...2 hours apart: no finding, both XMP dates read
+  PASS  xmp_mixed_jpeg: shape — tamper < 1400, the whole checks map < 2000, every evidence < 4000 characters
+  PASS  a zone-less XMP CreateDate and a +05:30 ModifyDate 30 s later: no finding (two clocks: the zone tolerance both ways), dateZones MIXED in the summary
+  PASS  xmp_zoned_before_jpeg: shape — tamper < 1400, the whole checks map < 2000, every evidence < 4000 characters
+  PASS  both XMP dates at +05:30, the modification 2 minutes before the capture: IMG_MODIFIED_BEFORE_CAPTURE WARN, source XMP, the 60-second allowance, no dateZones
+  PASS  before3d_png: shape — tamper < 1400, the whole checks map < 2000, every evidence < 4000 characters
+  PASS  PNG tIME 3 days BEFORE its eXIf capture: IMG_MODIFIED_BEFORE_CAPTURE WARN, toleranceHours 24
+
+-- D. data after the image end --
+  PASS  trailer_jpeg: shape — tamper < 1400, the whole checks map < 2000, every evidence < 4000 characters
+  PASS  2048 undeclared bytes after EOI: IMG_DATA_AFTER_END WARN, trailingBytes 2048, startsWithHex of 16 hex characters
+  PASS  ...the trailing bytes' text is never quoted (in the evidence or anywhere in the report)
+  PASS  ...non-blocking, the report FINDINGS_OPEN (never QUARANTINED), served and intact
+  PASS  mpf_jpeg: shape — tamper < 1400, the whole checks map < 2000, every evidence < 4000 characters
+  PASS  an MPF index covering a second JPEG: no finding, mpfImages 2, trailerDeclaredBy MPF
+  PASS  container_jpeg: shape — tamper < 1400, the whole checks map < 2000, every evidence < 4000 characters
+  PASS  an XMP Container:Directory whose item length equals the trailer: no finding, trailerDeclaredBy XMP_CONTAINER
+  PASS  padding_jpeg: shape — tamper < 1400, the whole checks map < 2000, every evidence < 4000 characters
+  PASS  512 zero bytes after EOI: no finding (padding)
+  PASS  mpf_extra_jpeg: shape — tamper < 1400, the whole checks map < 2000, every evidence < 4000 characters
+  PASS  an MPF index that does not cover the extra bytes after its second image: IMG_DATA_AFTER_END WARN, nothing declares it
+  PASS  container_short_jpeg: shape — tamper < 1400, the whole checks map < 2000, every evidence < 4000 characters
+  PASS  an XMP Container item length one byte short of the trailer: IMG_DATA_AFTER_END WARN, nothing declares it
+  PASS  overlong_padding_jpeg: shape — tamper < 1400, the whole checks map < 2000, every evidence < 4000 characters
+  PASS  4097 zero bytes (over the 4096-byte padding limit): IMG_DATA_AFTER_END WARN, nothing declares it
+  PASS  mixed_padding_jpeg: shape — tamper < 1400, the whole checks map < 2000, every evidence < 4000 characters
+  PASS  a tail of 256 zero bytes then 256 FF bytes: IMG_DATA_AFTER_END WARN, nothing declares it
+  PASS  ff_padding_jpeg: shape — tamper < 1400, the whole checks map < 2000, every evidence < 4000 characters
+  PASS  512 FF bytes after a JPEG's EOI: padding, no finding
+  PASS  ff_padding_png: shape — tamper < 1400, the whole checks map < 2000, every evidence < 4000 characters
+  PASS  64 FF bytes after a PNG's IEND: IMG_DATA_AFTER_END WARN (FF padding is a JPEG convention only)
+  PASS  trailer_png: shape — tamper < 1400, the whole checks map < 2000, every evidence < 4000 characters
+  PASS  a PNG with bytes after IEND: IMG_DATA_AFTER_END WARN
+  PASS  sef_jpeg: shape — tamper < 1400, the whole checks map < 2000, every evidence < 4000 characters
+  PASS  sef_jpeg: the file's own trailer declaration accounts for the bytes after EOI — no finding, trailerDeclaredBy SAMSUNG_SEF
+  PASS  mpf_sef_jpeg: shape — tamper < 1400, the whole checks map < 2000, every evidence < 4000 characters
+  PASS  mpf_sef_jpeg: the file's own trailer declaration accounts for the bytes after EOI — no finding, trailerDeclaredBy MPF+SAMSUNG_SEF
+  PASS  motion_jpeg: shape — tamper < 1400, the whole checks map < 2000, every evidence < 4000 characters
+  PASS  motion_jpeg: the file's own trailer declaration accounts for the bytes after EOI — no finding, trailerDeclaredBy MOTION_PHOTO
+  PASS  container_sef_jpeg: shape — tamper < 1400, the whole checks map < 2000, every evidence < 4000 characters
+  PASS  container_sef_jpeg: the file's own trailer declaration accounts for the bytes after EOI — no finding, trailerDeclaredBy XMP_CONTAINER+SAMSUNG_SEF
+  PASS  sef_short_jpeg: shape — tamper < 1400, the whole checks map < 2000, every evidence < 4000 characters
+  PASS  a Samsung SEF directory whose first block is one byte short of the trailer: IMG_DATA_AFTER_END WARN, nothing declares it
+  PASS  motion_short_jpeg: shape — tamper < 1400, the whole checks map < 2000, every evidence < 4000 characters
+  PASS  a MicroVideoOffset one byte short of the bytes after EOI: IMG_DATA_AFTER_END WARN, nothing declares it
+  PASS  container_sef_short_jpeg: shape — tamper < 1400, the whole checks map < 2000, every evidence < 4000 characters
+  PASS  an XMP container then a Samsung SEF directory one byte short: IMG_DATA_AFTER_END WARN, nothing declares it
+
+-- E. PNG structure --
+  PASS  crc_png: shape — tamper < 1400, the whole checks map < 2000, every evidence < 4000 characters
+  PASS  one flipped byte inside IDAT: IMG_CHUNK_CRC_MISMATCH WARN, chunk IDAT, stored != computed
+  PASS  idat_split_png: shape — tamper < 1400, the whole checks map < 2000, every evidence < 4000 characters
+  PASS  IDAT, tEXt, IDAT: IMG_STRUCTURE_ANOMALY with IDAT_NOT_CONSECUTIVE
+  PASS  critical_png: shape — tamper < 1400, the whole checks map < 2000, every evidence < 4000 characters
+  PASS  an unknown critical chunk QQQQ: UNKNOWN_CRITICAL_CHUNK:QQQQ
+  PASS  ancillary_png: shape — tamper < 1400, the whole checks map < 2000, every evidence < 4000 characters
+  PASS  an unknown ancillary chunk qqQq: no finding, the chunk walked (format PNG, coverage FULL, qqQq counted)
+  PASS  bomb_png: shape — tamper < 1400, the whole checks map < 2000, every evidence < 4000 characters
+  PASS  a zTXt of 10 MB of zeros: answered within 10 s, coverage PARTIAL, textChunkTruncated true
+  PASS  budget_png: shape — tamper < 1400, the whole checks map < 2000, every evidence < 4000 characters
+  PASS  many long keywords, chunk types and a long Software: summaryTruncated true, tamper still < 1400, the format and the Software kept cut to 160 characters
+  PASS  budget_pdf_png: shape — tamper < 1400, the whole checks map < 2000, every evidence < 4000 characters
+   budget_pdf_png: stored tamper map 556 characters
+  PASS  the same budget with a PDF in the image: the map AS STORED (pdf and summaryTruncated included) is under 1400
+  PASS  plte_after_png: shape — tamper < 1400, the whole checks map < 2000, every evidence < 4000 characters
+  PASS  plte_after_png: IMG_STRUCTURE_ANOMALY with PLTE_AFTER_IDAT
+  PASS  dup_ihdr_png: shape — tamper < 1400, the whole checks map < 2000, every evidence < 4000 characters
+  PASS  dup_ihdr_png: IMG_STRUCTURE_ANOMALY with DUPLICATE_IHDR
+  PASS  crc13_png: shape — tamper < 1400, the whole checks map < 2000, every evidence < 4000 characters
+  PASS  13 chunks with wrong CRCs: mismatches 13, the evidence lists the first 12
+  PASS  multi_ztxt_png: shape — tamper < 1400, the whole checks map < 2000, every evidence < 4000 characters
+  PASS  six zTXt chunks of 70 000 zeros: PARTIAL, textChunkTruncated, within 10 s, and inflatedBytes exactly the per-file budget 262144 (never 6 x 65536)
+
+-- F. malformed is never clean, and never tampered --
+  PASS  malformed_png: shape — tamper < 1400, the whole checks map < 2000, every evidence < 4000 characters
+  PASS  malformed_png: exactly one finding, IMG_STRUCTURE_UNREADABLE INFO NOTED, coverage INCOMPLETE, report NOTES_ONLY
+  PASS  malformed_png: an incomplete walk states no gpsPresent / personalFieldsPresent (no absence it did not read)
+  PASS  malformed_png: served
+  PASS  zero_png: shape — tamper < 1400, the whole checks map < 2000, every evidence < 4000 characters
+  PASS  zero_png: exactly one finding, IMG_STRUCTURE_UNREADABLE INFO NOTED, coverage INCOMPLETE, report NOTES_ONLY
+  PASS  zero_png: an incomplete walk states no gpsPresent / personalFieldsPresent (no absence it did not read)
+  PASS  zero_png: served
+  PASS  cut_jpeg: shape — tamper < 1400, the whole checks map < 2000, every evidence < 4000 characters
+  PASS  cut_jpeg: exactly one finding, IMG_STRUCTURE_UNREADABLE INFO NOTED, coverage INCOMPLETE, report NOTES_ONLY
+  PASS  cut_jpeg: an incomplete walk states no gpsPresent / personalFieldsPresent (no absence it did not read)
+  PASS  cut_jpeg: served
+  PASS  noeoi_jpeg: shape — tamper < 1400, the whole checks map < 2000, every evidence < 4000 characters
+  PASS  noeoi_jpeg: exactly one finding, IMG_STRUCTURE_UNREADABLE INFO NOTED, coverage INCOMPLETE, report NOTES_ONLY
+  PASS  noeoi_jpeg: an incomplete walk states no gpsPresent / personalFieldsPresent (no absence it did not read)
+  PASS  noeoi_jpeg: served
+  PASS  not_png: shape — tamper < 1400, the whole checks map < 2000, every evidence < 4000 characters
+  PASS  '\x89PNG\r\n' + text (not the 8-byte signature): checks.tamper is the NOT_APPLICABLE string, no IMG_ finding
+
+-- G. declared vs detected --
+  PASS  jpeg_as_pdf: shape — tamper < 1400, the whole checks map < 2000, every evidence < 4000 characters
+  PASS  a JPEG uploaded as statement.pdf / application/pdf: analysed as an image (format JPEG), no PDF_ code
+  PASS  ...IMG_TYPE_MISMATCH INFO, detected JPEG, declaredContentType application/pdf
+  PASS  ...and no PDF structure in it: no IMG_EMBEDDED_PDF and no tamper.pdf (PdfForensics found no object, no header)
+  PASS  png_as_jpg: shape — tamper < 1400, the whole checks map < 2000, every evidence < 4000 characters
+  PASS  a PNG as photo.jpg / image/jpeg: IMG_TYPE_MISMATCH INFO
+  PASS  the polyglot fixture carries the PDF magic inside the first 1024 bytes (at byte 41)
+  PASS  polyglot_as_pdf: shape — tamper < 1400, the whole checks map < 2000, every evidence < 4000 characters
+  PASS  polyglot_as_pdf: a PNG carrying a white-out PDF is also checked as a PDF — PDF_TEXT_OVER_WHITEOUT WARN and IMG_EMBEDDED_PDF WARN, report FINDINGS_OPEN, the tamper map states the PDF's coverage, nothing blocking
+  PASS  polyglot_as_png: shape — tamper < 1400, the whole checks map < 2000, every evidence < 4000 characters
+  PASS  polyglot_as_png: a PNG carrying a white-out PDF is also checked as a PDF — PDF_TEXT_OVER_WHITEOUT WARN and IMG_EMBEDDED_PDF WARN, report FINDINGS_OPEN, the tamper map states the PDF's coverage, nothing blocking
+  PASS  deep_pdf_png: the PDF magic sits past the first 1024 bytes (at byte 1161)
+  PASS  deep_pdf_png_as_pdf: shape — tamper < 1400, the whole checks map < 2000, every evidence < 4000 characters
+  PASS  deep_pdf_png as statement.pdf: declared a PDF, the PDF anywhere in it is checked — PDF_TEXT_OVER_WHITEOUT WARN and IMG_EMBEDDED_PDF WARN (not blocking), FINDINGS_OPEN, tamper.pdf stated
+  PASS  deep_pdf_jpeg: the PDF magic sits past the first 1024 bytes (at byte 1125)
+  PASS  deep_pdf_jpeg_as_pdf: shape — tamper < 1400, the whole checks map < 2000, every evidence < 4000 characters
+  PASS  deep_pdf_jpeg as statement.pdf: declared a PDF, the PDF anywhere in it is checked — PDF_TEXT_OVER_WHITEOUT WARN and IMG_EMBEDDED_PDF WARN (not blocking), FINDINGS_OPEN, tamper.pdf stated
+  PASS  motion_pdf_jpeg: the PDF magic sits past the first 1024 bytes (at byte 1646)
+  PASS  motion_pdf_jpeg_as_pdf: shape — tamper < 1400, the whole checks map < 2000, every evidence < 4000 characters
+  PASS  motion_pdf_jpeg as statement.pdf: declared a PDF, the PDF anywhere in it is checked — PDF_TEXT_OVER_WHITEOUT WARN and IMG_EMBEDDED_PDF WARN (not blocking), FINDINGS_OPEN, tamper.pdf stated
+  PASS  deep_pdf_png_as_png: shape — tamper < 1400, the whole checks map < 2000, every evidence < 4000 characters
+  PASS  deep_pdf_png as photo.png: not declared a PDF and no magic in the first 1024 bytes — no PDF_ code, no IMG_EMBEDDED_PDF, no tamper.pdf
+  PASS  fdf_pdf_png holds no %PDF- and its %FDF- header sits at byte 41
+  PASS  headless_pdf_png holds no %PDF- / %FDF- header and its PDF body starts past the first 1024 bytes (at byte 1161)
+  PASS  fdf_pdf_png_as_pdf: shape — tamper < 1400, the whole checks map < 2000, every evidence < 4000 characters
+   premise fdf_pdf_png as statement.pdf: origination extractionMethod PDFBOX, text holds the DSCR line: True; integrity textMethod PDFBOX, textNote None
+  PASS  fdf_pdf_png as statement.pdf: declared a PDF with PDF structure and no %PDF- header — PDF_TEXT_OVER_WHITEOUT WARN and IMG_EMBEDDED_PDF WARN (not blocking), FINDINGS_OPEN, tamper.pdf stated
+  PASS  fdf_pdf_png_as_png: shape — tamper < 1400, the whole checks map < 2000, every evidence < 4000 characters
+  PASS  fdf_pdf_png as photo.png: not declared a PDF and no %PDF- in the first 1024 bytes — no PDF_ code, no IMG_EMBEDDED_PDF, no tamper.pdf
+  PASS  headless_pdf_png_as_pdf: shape — tamper < 1400, the whole checks map < 2000, every evidence < 4000 characters
+   premise headless_pdf_png as statement.pdf: origination extractionMethod PDFBOX, text holds the DSCR line: True; integrity textMethod PDFBOX, textNote None
+  PASS  headless_pdf_png as statement.pdf: declared a PDF with PDF structure and no %PDF- header — PDF_TEXT_OVER_WHITEOUT WARN and IMG_EMBEDDED_PDF WARN (not blocking), FINDINGS_OPEN, tamper.pdf stated
+  PASS  headless_pdf_png_as_png: shape — tamper < 1400, the whole checks map < 2000, every evidence < 4000 characters
+  PASS  headless_pdf_png as photo.png: not declared a PDF and no %PDF- in the first 1024 bytes — no PDF_ code, no IMG_EMBEDDED_PDF, no tamper.pdf
+  PASS  nul_js_png holds no %PDF- / %FDF- header, its PDF body sits at byte 41, and PdfForensics' object pattern (ported) finds no object in it
+  PASS  nul_js_png_as_pdf: shape — tamper < 1400, the whole checks map < 2000, every evidence < 4000 characters
+   premise nul_js_png as statement.pdf: origination extractionMethod PDFBOX, text holds the DSCR line: True; integrity textMethod PDFBOX, textNote None
+  PASS  nul_js_png as statement.pdf: PDFBox reads it, so PdfForensics' raw-byte findings stand — PDF_ACTIVE_CONTENT WARN and IMG_EMBEDDED_PDF WARN (not blocking), FINDINGS_OPEN, tamper.pdf stated, textMethod PDFBOX with no textNote
+  PASS  nul_js_png_as_png: shape — tamper < 1400, the whole checks map < 2000, every evidence < 4000 characters
+  PASS  nul_js_png as photo.png: no PDF_ code, no IMG_EMBEDDED_PDF, no tamper.pdf
+  PASS  big_js_png holds no %PDF- / %FDF- header, its PDF body sits at byte 41, and PdfForensics' object pattern (ported) finds no object in it
+  PASS  big_js_png_as_pdf: shape — tamper < 1400, the whole checks map < 2000, every evidence < 4000 characters
+   premise big_js_png as statement.pdf: origination extractionMethod PDFBOX, text holds the DSCR line: True; integrity textMethod PDFBOX, textNote None
+  PASS  big_js_png as statement.pdf: PDFBox reads it, so PdfForensics' raw-byte findings stand — PDF_ACTIVE_CONTENT WARN and IMG_EMBEDDED_PDF WARN (not blocking), FINDINGS_OPEN, tamper.pdf stated, textMethod PDFBOX with no textNote
+  PASS  big_js_png_as_png: shape — tamper < 1400, the whole checks map < 2000, every evidence < 4000 characters
+  PASS  big_js_png as photo.png: no PDF_ code, no IMG_EMBEDDED_PDF, no tamper.pdf
+  PASS  png_octet: shape — tamper < 1400, the whole checks map < 2000, every evidence < 4000 characters
+  PASS  a PNG as application/octet-stream with no extension: no mismatch, analysed as a PNG
+
+-- H. privacy and entities --
+  PASS  private_jpeg: shape — tamper < 1400, the whole checks map < 2000, every evidence < 4000 characters
+  PASS  private_png: shape — tamper < 1400, the whole checks map < 2000, every evidence < 4000 characters
+  PASS  the audit trail of both documents was read (at least one DOCUMENT_INTEGRITY_CHECKED each)
+  PASS  the canary counts a fetch (positive control)
+  PASS  the XMP DOCTYPE entity was never resolved: nothing fetched from the canary
+  PASS  'Example Person' appears in neither the report nor the audit detail
+  PASS  'SN-PRIVATE-123' appears in neither the report nor the audit detail
+  PASS  'LENS-SN-99' appears in neither the report nor the audit detail
+  PASS  'Example Author Name' appears in neither the report nor the audit detail
+  PASS  'Example Creator' appears in neither the report nor the audit detail
+  PASS  '23456' appears in neither the report nor the audit detail
+  PASS  '37.6898' appears in neither the report nor the audit detail
+  PASS  '23.456' appears in neither the report nor the audit detail
+  PASS  '41'23' appears in neither the report nor the audit detail
+  PASS  summary.gpsPresent true and personalFieldsPresent names the tags, never their values
+  PASS  the PNG names Author as present
+  PASS  author_bad_ztxt_png: shape — tamper < 1400, the whole checks map < 2000, every evidence < 4000 characters
+  PASS  a zTXt 'Author' whose body is not zlib: PARTIAL, zTXt not inspected, Author still named as present
+
+-- I. disposition (E1, unchanged) --
+  PASS  no X-Actor: 400
+  PASS  the uploader: 403 naming the uploader
+  PASS  system.origination: 403
+  PASS  a reason under 5 characters: 400
+  PASS  credit.ops ACCEPT with a reason: finding ACCEPTED, report REVIEWED, served
+  PASS  reject_jpeg: shape — tamper < 1400, the whole checks map < 2000, every evidence < 4000 characters
+  PASS  REJECT_DOCUMENT on a second image: REJECTED
+  PASS  ...the download is refused 409 DOCUMENT_REJECTED, /verify intact
+  PASS  DOCUMENT_INTEGRITY_CHECKED (SYSTEM) lists the IMG_ code
+  PASS  ...the ACCEPT is audited INTEGRITY_FINDING_ACCEPTED, HUMAN, by credit.ops
+  PASS  ...the REJECT_DOCUMENT is audited DOCUMENT_REJECTED_ON_INTEGRITY, HUMAN, by credit.ops
+
+-- J. every service: the analyser runs from helix-common --
+  PASS  counterparty after3d_jpeg: shape — tamper < 1400, the whole checks map < 2000, every evidence < 4000 characters
+  PASS  counterparty-service's own DMS: the same IMG_MODIFIED_AFTER_CAPTURE WARN
+
+-- K. the PDF and text paths are unchanged --
+  PASS  clean_pdf: shape — tamper < 1400, the whole checks map < 2000, every evidence < 4000 characters
+  PASS  a clean PDF: no finding, coverage FULL, a summary with no format key
+  PASS  whiteout_pdf: shape — tamper < 1400, the whole checks map < 2000, every evidence < 4000 characters
+  PASS  a white-out PDF still reads PDF_TEXT_OVER_WHITEOUT WARN
+  PASS  text: shape — tamper < 1400, the whole checks map < 2000, every evidence < 4000 characters
+  PASS  a .txt reads the new NOT_APPLICABLE wording
+
+-- M. quantisation tables --
+  PASS  q75_device_jpeg: shape — tamper < 1400, the whole checks map < 2000, every evidence < 4000 characters
+  PASS  standard q 75 tables with an EXIF Make / Model: IMG_QUANT_TABLES_SOFTWARE INFO, NOTED, NOTES_ONLY
+  PASS  ...the summary states standard true, estimated quality 75
+  PASS  q75_plain_jpeg: shape — tamper < 1400, the whole checks map < 2000, every evidence < 4000 characters
+  PASS  the same tables with EXIF present but no Make / Model (Software and DateTime only): nothing raised, the summary still states them
+  PASS  q75_mixed_jpeg: shape — tamper < 1400, the whole checks map < 2000, every evidence < 4000 characters
+  PASS  a standard table 0 with a camera-like table 1: standard false (every table must match), nothing raised
+  PASS  camera_tables: shape — tamper < 1400, the whole checks map < 2000, every evidence < 4000 characters
+  PASS  camera-like tables: standard false with a sha256-8 per table, nothing raised
+
+-- N. the EXIF thumbnail --
+  PASS  thumb_crop_jpeg: shape — tamper < 1400, the whole checks map < 2000, every evidence < 4000 characters
+  PASS  a 16x8 image with an 8x8 thumbnail: IMG_THUMBNAIL_MISMATCH INFO, NOTED, with both sizes
+  PASS  thumb_same_jpeg: shape — tamper < 1400, the whole checks map < 2000, every evidence < 4000 characters
+  PASS  a 16x8 image with a 16x8 thumbnail: nothing, the thumbnail's size in the summary
+  PASS  thumb_rot_jpeg: shape — tamper < 1400, the whole checks map < 2000, every evidence < 4000 characters
+  PASS  an 8x16 thumbnail under Orientation 6: nothing (the swap is allowed), the thumbnail read, coverage FULL
+  PASS  thumb_bad_jpeg: shape — tamper < 1400, the whole checks map < 2000, every evidence < 4000 characters
+  PASS  an unparsable thumbnail: PARTIAL, notInspected THUMBNAIL, no finding
+
+-- L. nothing of record moved --
+  PASS  the application of record is byte-identical
+  PASS  every stored image is intact (94 documents)
+  PASS  every image not rejected is served byte-identical
+  PASS  no document row's extraction method is QUARANTINED (93 rows checked, at least 4)
+  PASS  no integrity report is QUARANTINED and no image finding is blocking
+
+   largest measured: checks 1052 chars, tamper 616, evidence 1168
+
+== e2e_image_forensics: 245 passed, 0 failed ==
+exit 0
+end 2026-12-26T02:57:22Z
