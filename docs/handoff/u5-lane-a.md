@@ -545,7 +545,7 @@ Each mutated copy is the source with ONE exact substitution (each `old` must occ
 |---|---|---|
 | control | none | none |
 | m38 | `docker/module_front.py` | delete the line `        started = done = False      # set before the try: a failed connect reaches the finally too`; and `            up.sock.settimeout(f.a.read_timeout)` + newline + `            try:` → the same with `            started = done = False` between them |
-| m39 | `scripts/e2e_module_failover.py` | in the `/api/reset` request, `Content-Length: 10000\r\n\r\nxxxxx` → `Content-Length: 10000\r\nContent-Length: 9999\r\n\r\nxxxxx` |
+| m39 | `scripts/e2e_module_failover.py` | `POST /api/reset HTTP/1.1\r\nHost: x\r\nContent-Length: 10000\r\n\r\nxxxxx` → `POST /api/reset HTTP/1.1\r\nHost: x\r\nContent-Length: 10000\r\nContent-Length: 9999\r\n\r\nxxxxx` (the `/api/reset` request, the only line holding it; each `\r` and `\n` is the source's literal two-character escape, a backslash and a letter, not a CR or LF byte) |
 | m40 | `docker/module_front.py` | `    def handle(self):` → `    def handle_unused(self):`; and `        except (ClientGone, OSError):     # before the connect only the caller's socket is read: the caller is gone` → `        except ClientGone:` |
 
 The module-drill rows of m38 (§13: Auto-scoring 46 / 1, FinExtract 43 / 1) ran the same way, with
