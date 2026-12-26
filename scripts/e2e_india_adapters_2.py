@@ -1013,9 +1013,13 @@ def tier2(stack, stub, w, cps, ctx):
                     (f"%{llast.get('callUid')}%",))
     prefixes = [DL["pan"][:k].lower() for k in range(4, len(DL["pan"]) + 1)]
     ltxt = lmsg + " " + (lunav[0][0] if lunav else "")
-    check("down_echo_long: 502 NOT_PERFORMED; the call row and the UNAVAILABLE event hold 'bureau busy' and no 4+ "
-          "character prefix of the PAN (case-insensitive)", s_l == 502 and len(lunav) == 1 and "bureau busy" in lmsg
-          and "bureau busy" in lunav[0][0] and not any(x in ltxt.lower() for x in prefixes), f"{s_l} {ltxt[:300]}")
+    # round 5 (u4e-r4-1): the row read is DL's own call — DL's 502 is NOT_PERFORMED and names that row's call uid, so a
+    # 502 answered before the hub wrote a row (a consent read failing, HUB_FAILED) can never pass on DE's row
+    check("down_echo_long: 502 NOT_PERFORMED naming the call row read; that row and its UNAVAILABLE event hold 'bureau "
+          "busy' and no 4+ character prefix of the PAN (case-insensitive)", s_l == 502
+          and "INDIVIDUAL_BUREAU_NOT_PERFORMED" in msg(b_l) and llast.get("callUid") is not None
+          and str(llast.get("callUid")) in msg(b_l) and len(lunav) == 1 and "bureau busy" in lmsg
+          and "bureau busy" in lunav[0][0] and not any(x in ltxt.lower() for x in prefixes), f"{s_l} {msg(b_l)[:160]} | {ltxt[:300]}")
     check("...R's own response does not carry R's clear PAN (case-insensitive)", R["pan"].lower() not in msg(b_r).lower(),
           msg(b_r)[:200])
     whole = db_rows(stack, "SELECT count(*) FROM audit_events WHERE lower(coalesce(detail,'') || ' ' || coalesce(summary,''))"
