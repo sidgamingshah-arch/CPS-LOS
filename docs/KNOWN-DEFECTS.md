@@ -928,3 +928,11 @@ either path.
   deliver; data that happens to read as hex is drained under a wrong framing (still within the drain's 1 MiB and 2 s).
   A Content-Length body, and every refusal answered before the relay reads the body (501 and the 503s, BUSY included),
   are unaffected. Fix: drain the body the relay already opened, under the drain's bound, rather than a new reader.
+
+## Batch 4: closed (historical)
+
+* **OPPORTUNITY_SCORING took a non-finite number — closed in batch 4.** Before batch 4 a `"NaN"` weight or penalty in
+  an approved `OPPORTUNITY_SCORING` record passed the gate and silently contributed 0 (`Math.round(NaN)` is 0, so
+  every score stayed a plausible number and only that factor's weight, or the EWS deduction, was lost); such a record
+  found by `OpportunityService.policy()` now falls back to `BUILT_IN_DEFAULT` with a warning, and the gate refuses it
+  at submit and at approval.
