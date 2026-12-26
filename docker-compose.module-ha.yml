@@ -19,8 +19,8 @@
 #     health answer passes; it refuses (503) when none or two answer. FinExtract's front runs --fall 5: an upload's
 #     analysis holds FinExtract's event loop, so its health answer can stall for seconds while it serves.
 #   * The front shares the module's default image tag (<project>-<m>: neither carries an image: line), so --build is
-#     required whenever HA is switched on or off. To turn HA off, first `down` this pair of files (or `rm -sf <m>-a
-#     <m>-b`, never -v), then `docker compose up -d --build` (docs/MODULE-HA.md §4).
+#     required whenever HA is switched on or off. HA is off for all three modules or none: first `down` this pair of
+#     files (never -v), then `docker compose up -d --build` (docs/MODULE-HA.md §4).
 #   * Every service stays on its module's own internal network only, publishes no port, and keeps no-new-privileges.
 #     AI CAM's front sits on aicam-net's pinned subnet, so CAM_CPS_TRUSTED_CLIENTS is unchanged and trusts it.
 #

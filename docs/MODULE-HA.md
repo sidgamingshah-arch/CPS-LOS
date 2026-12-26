@@ -95,7 +95,9 @@ python module_front.py --listen 0.0.0.0:8093 --module autoscoring \
   request). A refused request is answered outside the `--max-connections` count, after its body is drained to at
   most 1 MiB and 2 s IN TOTAL from the start of the drain, then the connection closes. A relayed body must keep up
   `--body-min-rate` after `--body-grace`: by any moment, grace + bytes received / rate seconds may have passed, never
-  more. A body is read one receive at a time with each receive's timeout set to what its bound leaves (a timeout set
+  more. The residual: a sender at or just above the minimum rate is never cut, so it holds its slot up to the
+  gateway's 300 s module-route timeout; 64 such senders hold every slot and every other caller gets 503
+  `MODULE_FRONT_BUSY` meanwhile. A body is read one receive at a time with each receive's timeout set to what its bound leaves (a timeout set
   before a buffered `read(n)` or `readline()` would bound one receive, not the call). Once the body is in, the
   client's idle timeout (`--read-timeout`) applies again. Each
   health round has one deadline (`--connect-timeout` + max(`--interval`, 1 s) + 2 s): a probe still running past it
@@ -230,10 +232,11 @@ Check the store with `PRAGMA integrity_check` before starting the second copy ag
 **Which copy is active.** `.helix-single-writer.history` on the store (the last line's `pid` and `host`), the copies'
 state files, or the front's status file (`selected`).
 
-**Turn HA off.** Stop and remove the pair first, then start the base file:
-1. `docker compose -f docker-compose.yml -f docker-compose.module-ha.yml down` (every service), or
-   `docker compose -f docker-compose.yml -f docker-compose.module-ha.yml rm -sf <m>-a <m>-b` (one module). Never `-v`:
-   the stores are the named volumes.
+**Turn HA off.** All three modules or none: with this layout there is no one-module variant (an `up` of the base
+file turns HA off for every module, and any pair left running holds its store's lock). Stop and remove every pair
+first, then start the base file:
+1. `docker compose -f docker-compose.yml -f docker-compose.module-ha.yml down` (every service). Never `-v`: the
+   stores are the named volumes.
 2. `docker compose up -d --build`.
 
 Without step 1, `<m>-a` / `<m>-b` keep running as orphans (Compose only warns), one of them holding the store's lock:
