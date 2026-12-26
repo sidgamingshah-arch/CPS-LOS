@@ -498,6 +498,8 @@ def fixtures(canary_base="http://127.0.0.1:9"):
     f["thumb_same_jpeg"] = jpeg([camera_exif(thumb=jpeg(w=16, h=8))], w=16, h=8)
     f["thumb_rot_jpeg"] = jpeg([camera_exif(thumb=jpeg(w=8, h=16), ifd0_extra=[short(0x0112, 6)])], w=16, h=8)
     f["thumb_bad_jpeg"] = jpeg([camera_exif(thumb=b"\xff\xd8not a jpeg thumbnail")], w=16, h=8)
+    f["container_sef_jpeg"] = f["container_jpeg"] + sef_trailer(SEF_BLOCKS)
+    f["container_sef_short_jpeg"] = f["container_jpeg"] + sef_trailer(SEF_BLOCKS, short=True)
     # the size budget: many long text keywords, many chunk types and a long Software string
     f["budget_png"] = png(before=[text("Software", "S" * 400)]
                           + [text(("K%02d" % i) + "k" * 76, "v") for i in range(30)]
@@ -807,12 +809,14 @@ def run(stack, canary):
     check("a PNG with bytes after IEND: IMG_DATA_AFTER_END WARN", f is not None and f.get("severity") == "WARN"
           and (f.get("evidence") or {}).get("trailingBytes") == 300, compact(rep)[:300])
 
-    for key, want in (("sef_jpeg", "SAMSUNG_SEF"), ("mpf_sef_jpeg", "MPF+SAMSUNG_SEF"), ("motion_jpeg", "MOTION_PHOTO")):
+    for key, want in (("sef_jpeg", "SAMSUNG_SEF"), ("mpf_sef_jpeg", "MPF+SAMSUNG_SEF"), ("motion_jpeg", "MOTION_PHOTO"),
+                      ("container_sef_jpeg", "XMP_CONTAINER+SAMSUNG_SEF")):
         rep, _ = up(ctx, key, fx[key], key + ".jpg", "image/jpeg")
         check(f"{key}: the file's own trailer declaration accounts for the bytes after EOI — no finding, trailerDeclaredBy {want}",
               not img_codes(rep) and summary(rep).get("trailerDeclaredBy") == want, compact(summary(rep))[:300])
     for key, why in (("sef_short_jpeg", "a Samsung SEF directory whose first block is one byte short of the trailer"),
-                     ("motion_short_jpeg", "a MicroVideoOffset one byte short of the bytes after EOI")):
+                     ("motion_short_jpeg", "a MicroVideoOffset one byte short of the bytes after EOI"),
+                     ("container_sef_short_jpeg", "an XMP container then a Samsung SEF directory one byte short")):
         rep, _ = up(ctx, key, fx[key], key + ".jpg", "image/jpeg")
         f = finding(rep, "IMG_DATA_AFTER_END")
         check(f"{why}: IMG_DATA_AFTER_END WARN, nothing declares it", f is not None and f.get("severity") == "WARN"
