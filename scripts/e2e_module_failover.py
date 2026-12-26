@@ -760,6 +760,49 @@ def section_front():
             heard = [p for st in (a, b) for p in st.heads if p.startswith("/api/reset")]
             check(heard and not rst, f"a caller that resets after 5 of 10000 body bytes: the stub had the request's "
                   f"headers ({heard}) and recorded no completed request ({[r['len'] for r in rst]})")
+            # A caller that RESETS before the front connects prints nothing: (a) an idle keep-alive connection
+            # reset after a 200 (the front is reading the next request line), (b) a chunked POST reset while the
+            # front reads its first size line. Each is judged on what the front's stderr gained in that case only.
+            def rst_close(sock):
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+                sock.close()
+            mark = len(frs.stderr())
+            sk = socket.create_connection(("127.0.0.1", frs.port), timeout=10)
+            sk.sendall(b"GET /api/keepalive HTTP/1.1\r\nHost: x\r\n\r\n")
+            got = b""
+            while b"\r\n\r\n" not in got:
+                part = sk.recv(65536)
+                if not part:
+                    break
+                got += part
+            head, _, rest = got.partition(b"\r\n\r\n")
+            m = re.search(rb"(?im)^content-length:\s*(\d+)", head)
+            need = int(m.group(1)) if m else 0
+            while len(rest) < need:
+                part = sk.recv(65536)
+                if not part:
+                    break
+                rest += part
+            ka_ok = head.startswith(b"HTTP/1.1 200 ") and len(rest) == need
+            rst_close(sk)
+            time.sleep(0.5)
+            gained = frs.stderr()[mark:]
+            s5, _, _, _ = http_call(frs.port, "GET", "/api/after-ka-reset")
+            check(ka_ok and no_traceback(gained) and s5 == 200,
+                  f"a keep-alive connection reset after its 200 prints nothing on the front's stderr, and the next "
+                  f"request is 200 ({head[:40]!r}, {s5})", gained[-600:])
+            mark = len(frs.stderr())
+            sk = socket.create_connection(("127.0.0.1", frs.port), timeout=10)
+            sk.sendall(b"POST /api/chunk-reset HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n")
+            time.sleep(0.4)
+            rst_close(sk)
+            time.sleep(0.5)
+            gained = frs.stderr()[mark:]
+            s6, _, _, _ = http_call(frs.port, "GET", "/api/after-chunk-reset")
+            heard = [p for st in (a, b) for p in st.heads if p.startswith("/api/chunk-reset")]
+            check(no_traceback(gained) and not heard and s6 == 200,
+                  f"a chunked POST reset while the front reads its first size line prints nothing, is relayed to "
+                  f"no copy ({heard}), and the next request is 200 ({s6})", gained[-600:])
             s4, _, _, _ = http_call(frs.port, "GET", "/api/after-slow")
             check(s4 == 200, f"the next request is answered 200: the cut body freed its slot ({s4})")
         finally:

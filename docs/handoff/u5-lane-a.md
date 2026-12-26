@@ -3,7 +3,7 @@
 Branch `claude/ubi-u5-a-module-ha`, cut `80885914c1bf5ffd876694b0dc70fb57743a67e4`, with `origin/product/base` merged at
 `d94c71d7` (round 1) and again at `6dd3a81b` (round 2, `2a79fc5`; no conflict, the cut an ancestor). The brief is
 `docs/handoff/u5-brief-a.md` under `docs/handoff/u5-brief-common.md`. Round 2 (the integration review's findings,
-their fixes and proofs, and the final regression) is §10; round 3 (six small follow-ups, no merge) is §11; round 4 is §12; round 5 is §13.
+their fixes and proofs, and the final regression) is §10; round 3 (six small follow-ups, no merge) is §11; round 4 is §12; round 5 is §13; round 6 is §14.
 
 **In one paragraph.** A built-in module (FinExtract, AI CAM, Auto-scoring) can now run as two copies on ONE store
 under ONE lock: the active copy holds the guard's lock and serves, and the standby copy waits on the lock with no
@@ -62,7 +62,9 @@ Section 5 of the drill checks that the images, `deploy/aws` and `deploy/k8s` sta
 | `9cfe9e5` | round 4: the relay's `finally` resets every body not sent to its end (N7) |
 | `76e7ec4` | round 4: handoff §12, §9's reset rule, §11's m33 row, and the Auto-scoring short-body patch for its owner |
 | `fb97981` | round 5: a failed connect reaches the relay's `finally` with its flags set (N9); the reset case is not vacuous; the docstring states the invariant |
-| (this) | round 5: handoff §13 |
+| `37e6037` | round 5: handoff §13 |
+| `e7701db` | round 6: a caller that resets before the connect prints nothing on the front's stderr |
+| (this) | round 6: handoff §14 and the §13 m38-row correction |
 
 ## 3. Migrations
 
@@ -473,7 +475,7 @@ integrator runs it at merge).
 | Mutation | Line changed | Failing checks | Counts |
 |---|---|---|---|
 | control | none | none | front section 95 / 0 |
-| m38 | `started = done = False` moved back after `up.sock.settimeout(...)` | 1k "the front's stderr holds no traceback and no request report"; in the module drills (d) "the front's stderr holds no traceback and no request report" for Auto-scoring and for FinExtract. The (i) handover check did NOT fail under m38: that handover produced no refused connect in these runs, so (d) is the module drills' witness | front 94 / 1; Auto-scoring 46 / 1; FinExtract 43 / 1 |
+| m38 | `started = done = False` moved back after `up.sock.settimeout(...)` | 1k "the front's stderr holds no traceback and no request report"; in the module drills (d) "the front's stderr holds no traceback and no request report" for Auto-scoring and for FinExtract. The (i) handover check cannot fail under m38, by construction: (h) restarts the front as `<name>-bc` with a fresh log, its calls while NONE are 503 before any connect, its other calls go to B once it serves again, and (i) calls the front only once it serves C, so no connect in either can fail; (d) is the module drills' witness (corrected in round 6) | front 94 / 1; Auto-scoring 46 / 1; FinExtract 43 / 1 |
 | m39 | the drill's `/api/reset` request carries a second `Content-Length: 9999` (refused 400 by the front, nothing forwarded) | the reset case: `heads` `[]` and no completed request `[]` (the round-4 check, no completed request, would have passed) | front 94 / 1 |
 
 **Checks** (round 5, on this session's own processes, at `fb97981`): `e2e_module_failover` whole **242 / 0** (236
@@ -481,3 +483,27 @@ integrator runs it at merge).
 ok; `check_client_content.py` exit 0 before every push.
 
 §8 Q1–Q3 stay with the owner; no behaviour they touch was changed. Nothing waits for the owner's approval.
+
+## 14. Round 6
+
+Round 5 was verified READY_WITH_FOLLOWUPS at `37e60375`. No merge of product/base; no full regression (the
+integrator runs it at merge).
+
+| Item | Change | Proof |
+|---|---|---|
+| Low, pre-existing: a caller that RESETS while the front reads its request line or headers (an idle keep-alive connection after a 200, a TCP health check closing with RST) or before a chunked body's first size line made socketserver print the caller's address and a ConnectionResetError traceback | `Handler.handle()` calls `super().handle()` and on `ConnectionError` sets `close_connection`; the pre-connect body read catches `(ClientGone, OSError)` (before the connect only the caller's socket is read). Nothing is answered to a caller that is gone, nothing relayed; upstream errors are still caught in `_relay_counted` and `_send_response`, so no answered path changes | §1i3 on `frs`: (a) a raw keep-alive GET, its 200 read to its Content-Length, then an RST close; (b) a chunked POST's headers only, 0.4 s, then an RST, its path in no stub's `heads`. Each: `no_traceback()` on what `frs.stderr()` gained in that case only, and the next request is 200. m40 |
+| Nit: §13's m38 row said (i) did not fail "in these runs" | (i) cannot fail under m38 by construction ((h) restarts the front with a fresh log; its NONE calls are 503 before any connect; its other calls and (i)'s go to a serving copy), and (d) is the module drills' witness | docs only |
+
+**Mutations** (on a copy; `git diff --quiet -- docker scripts modules` exit 0 after it):
+
+| Mutation | Line changed | Failing checks | Counts |
+|---|---|---|---|
+| control | none | none | front section `RESULT: 97 passed, 0 failed` |
+| m40 | `Handler.handle` renamed away (so the base class's runs) and `except (ClientGone, OSError):` back to `except ClientGone:` | (a) "a keep-alive connection reset after its 200 prints nothing on the front's stderr …"; (b) "a chunked POST reset while the front reads its first size line prints nothing …" | front section `RESULT: 95 passed, 2 failed` |
+
+**Checks** (round 6, on this session's own processes, at `e7701db`): `e2e_module_failover` whole
+`RESULT: 244 passed, 0 failed` (242 + the two new checks); `e2e_module_single_writer` `RESULT: 44 passed, 0 failed`
+(unchanged); `py_compile` of the front and the drill ok; `check_client_content.py` exit 0 before every push.
+
+§8 Q1–Q3 stay with the owner; the Auto-scoring patch is the integrator's; nothing under `modules/` was touched.
+Nothing waits for the owner's approval.
