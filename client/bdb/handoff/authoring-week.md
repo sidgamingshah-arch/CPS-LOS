@@ -116,7 +116,8 @@ Every file written is under `client/bdb/**`. Both guards exit 0 on every commit,
 | `a0bcc5f` | forward merge of `product/base` `18633f70` (`3c0195e4..18633f70`), no conflict |
 | `7e9b4c3` | the row above and the section "Forward merge of product/base `18633f70`" |
 | `2e0fad5` | forward merge of `product/base` `d9b35f06` (`18633f70..d9b35f06`), no conflict |
-| (this one) | the row above and the section "Forward merge of product/base `d9b35f06`" |
+| `c5867fa` | the row above and the section "Forward merge of product/base `d9b35f06`" |
+| (this one) | the full regression of the forward merge at `c5867fa`, recorded in that section, and its report under `handoff/regression/` |
 
 ## Verification
 
@@ -298,4 +299,13 @@ The integrator reviewed `87dbdb89`, with an adversarial verifier per area. There
 - `apply_overlay --validate`: valid (54 steps). `perf_load_suite --selftest --targets client/bdb/perf-targets.json`: PASS.
 - `mvn -q -DskipTests -Dmaven.compiler.release=21 clean package`: exit 0. Frontend `npm ci`, `tsc --noEmit`, `npm run build`: exit 0, and all ten `*:selftest` pass.
 - Generated files: the HTTP client inventory is up to date, and `build_sbom.py --skip-maven` changed only the AI-BOM's wall-clock `generatedAt`, which was not committed.
-- The full regression, `e2e_bdb_overlay` included, follows on this tip.
+- The full regression, `e2e_bdb_overlay` included, ran on the next commit, `c5867fa` (below).
+
+**Full regression on `c5867fa`** (git sha `c5867fa112e026588c51eb2797a6e5a5bf59e325`; a clean build of that tip, a fresh data directory and stack, then `run_regression.py`, started 15:18:09Z, 6,211 s, about 104 min):
+- **Overall PASS: 282 suites, 282 passed, 0 failed; 24,967 assertions passed. Failing: none.**
+- Client overlay suite: passed: e2e_bdb_overlay 129 passed, 0 failed, 87.9 s. It ran second to last, ahead of e2e_lifecycle_rekyc, which still ran last (17/0) as the client hook requires.
+- Base posture, live: passed: e2e_base_posture.py --live ran first on the fresh, untouched stack (15:18:06Z): 35 passed, 0 failed, exit 0. Log: /tmp/claude-0/s/677575430319/scratchpad/bdb-fwd4/fullreg_base_posture_live.log
+- Base suites (all except `e2e_bdb_overlay`): 281 suites, 24,838 passed, 0 failed, the same count as base's own batch-5 regression at `a403edd0` (281 / 281, 24,838 passed).
+- Neighbours: `e2e_overlay_applier` 65 / 0 · `e2e_bahrain_pack` 52 / 0 · `e2e_islamic_finance` 74 / 0 · `e2e_base_posture` 35 / 0 · `e2e_jurisdiction_availability` 22 / 0 · `e2e_channel_intake_safeguards` 83 / 0.
+- Failed in the full run and passed alone: none. No suite failed, so none was re-run alone; `e2e_module_failover`, whose FinExtract drill bound is the intermittent MH-4, passed in the run (244 / 0).
+- The report is committed this time, as the harness wrote it: `client/bdb/handoff/regression/20261226T151809.json` and `20261226T151809.md` (their `git_sha` is the short `c5867fa112e0`). The stack was stopped by pid afterwards, and the working tree was clean after the run.
