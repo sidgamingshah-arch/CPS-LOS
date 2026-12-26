@@ -134,11 +134,17 @@ spring:
             # report run and dataset rows read (the reader's scope, then the dataset's owners: 280 s for an own-unit
             # reader of a four-read org roll-up, 315 s for a saved report, whose definition is read first). One -long
             # route per service is kept, so a personal dashboard's PUT and DELETE, which share its read's path, ride
-            # this route too; that is harmless, as their chain is the role directory and a local write.
+            # this route too; that is harmless, as their chain is the role directory and a local write. Each portfolio
+            # sweep's run-now rides it too, by its exact path, since its answer waits for the whole pass: the
+            # report-schedule sweep reads the schedules, then for each due schedule its saved report's definition and
+            # the dataset's owners (35 s each: about 210 s for one schedule of a four-read roll-up); the CBS delivery
+            # sweep reads its endpoints, then posts each due delivery at its record's timeout (3 s connect + up to
+            # 30 s, at most 20 a pass: three at the ceiling pass 120 s). Neither pass has a budget under 600 s yet. A
+            # new portfolio sweep is listed here only once its own chain is counted.
             - id: portfolio-service-long
               uri: ${PORTFOLIO_SERVICE_URL:http://localhost:8086}
               predicates:
-                - Path=/portfolio/api/portfolio/ews/**,/portfolio/api/portfolio/exposures/*/ews/**,/portfolio/api/dashboards/shared/*/widgets/**,/portfolio/api/dashboards/personal/*/widgets/**,/portfolio/api/dashboards/widgets/preview,/portfolio/api/dashboards,/portfolio/api/dashboards/shared/*,/portfolio/api/dashboards/personal/*,/portfolio/api/reports/run,/portfolio/api/reports/*/run,/portfolio/api/reports/datasets/*/rows
+                - Path=/portfolio/api/portfolio/ews/**,/portfolio/api/portfolio/exposures/*/ews/**,/portfolio/api/dashboards/shared/*/widgets/**,/portfolio/api/dashboards/personal/*/widgets/**,/portfolio/api/dashboards/widgets/preview,/portfolio/api/dashboards,/portfolio/api/dashboards/shared/*,/portfolio/api/dashboards/personal/*,/portfolio/api/reports/run,/portfolio/api/reports/*/run,/portfolio/api/reports/datasets/*/rows,/portfolio/api/sweeps/report-schedule-sweep/run-now,/portfolio/api/sweeps/cbs-delivery-sweep/run-now
               filters:
                 - StripPrefix=1
               metadata:

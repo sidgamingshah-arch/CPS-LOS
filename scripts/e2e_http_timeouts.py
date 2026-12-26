@@ -12,7 +12,10 @@
      the reader's scope (the list, GET shared/{key}, GET personal/{key}), the PUT and DELETE that share the personal
      read's path, and the three report doors that resolve the reader's scope and then read the dataset's owners (the
      report run, the saved report run, the dataset rows read); the personal list, the two lint POSTs, the dataset
-     list and the scheduled-send log stay on the default portfolio route and must 504 at ~2 s.
+     list and the scheduled-send log stay on the default portfolio route and must 504 at ~2 s. Each portfolio
+     sweep's run-now (report-schedule-sweep, cbs-delivery-sweep: the answer waits for the whole pass) rides the long
+     route by its exact path and must 200; the sweep status read and a run-now of a name no portfolio sweep is
+     registered under stay on the default route and must 504 at ~2 s.
 
 Usage: python3 scripts/e2e_http_timeouts.py   (after mvn -DskipTests package). Standard library only.
 """
@@ -202,6 +205,20 @@ def gateway():
                              ("/portfolio/api/reports/schedule-runs", "GET")):
             st, secs = get(path, method)
             check(f"a report door that reads no dataset owner ({method} {path}) stays on the default portfolio route "
+                  f"(504 at ~2 s)", st == 504 and secs < 3.5, f"{st} in {secs:.2f} s")
+        # Batch 5: a sweep's run-now answers only when its pass is done. Each portfolio sweep's pass can outlast 120 s
+        # (the report-schedule sweep reads each due schedule's definition and the dataset's owners, 35 s each; the CBS
+        # delivery sweep posts up to 20 due deliveries at up to 30 s each), so each run-now rides portfolio-service-long
+        # by its exact path. The status read and a name no portfolio sweep is registered under stay on the default route.
+        for path in ("/portfolio/api/sweeps/report-schedule-sweep/run-now",
+                     "/portfolio/api/sweeps/cbs-delivery-sweep/run-now"):
+            st, secs = get(path, "POST")
+            check(f"a portfolio sweep's run-now (POST {path}), which answers when its pass is done, outlasts the "
+                  f"global bound on portfolio-service-long", st == 200 and 3.5 < secs < 10, f"{st} in {secs:.2f} s")
+        for path, method in (("/portfolio/api/sweeps", "GET"),
+                             ("/portfolio/api/sweeps/e2e-unregistered-sweep/run-now", "POST")):
+            st, secs = get(path, method)
+            check(f"a sweep door that runs no portfolio pass ({method} {path}) stays on the default portfolio route "
                   f"(504 at ~2 s)", st == 504 and secs < 3.5, f"{st} in {secs:.2f} s")
     finally:
         proc.terminate()

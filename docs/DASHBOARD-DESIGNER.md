@@ -140,6 +140,24 @@ the report lint door (`POST /api/reports/definitions/validate`) and the schedule
 (`GET /api/reports/schedule-runs`) read no owner (the last two only the role directory) and stay on the default
 route.
 
+The scheduled send's run-now, `POST /api/sweeps/report-schedule-sweep/run-now`, rides the same route by its exact
+path. `ScheduledSweepController` runs the pass through `ScheduledSweepRunner` in the request thread
+(`ClusterLock.runIfFree` runs the task where it is called), so the answer waits for the whole pass. After the role
+directory's principal-kind check the pass reads the `REPORT_SCHEDULE` list, then for each due schedule its saved
+report's definition and the dataset's owners, each strict at 5 s connect + 30 s read, then writes locally (the notice
+is delivered off the request thread). It reads as `system.report-reader`, which is bank-wide, so the scope costs only
+role-directory reads. One due schedule of a four-read org roll-up is about 210 s, and two of a one-read dataset about
+175 s, past 120 s (role-directory reads not counted). Nothing caps the due schedules in one pass, so a fourth
+four-read schedule passes the route's 600 s too, as one `COMPLIANCE_RULE_EVENTS` schedule does alone; a pass budget
+is the same follow-up as that dataset's run budget.
+
+Portfolio's other sweep, the CBS outbox's `POST /api/sweeps/cbs-delivery-sweep/run-now`, rides the route for the same
+reason. After the `CBS_ENDPOINT` read (35 s) it claims each due delivery (the claim's egress allowlist read is cached
+for 10 s) and posts it at its record's `timeoutMs` (3 s connect + up to 30 s), at most 20 posts a pass
+(`helix.portfolio.cbs-delivery.max-per-pass`). Three posts at the ceiling pass 120 s; twenty pass the route's 600 s too
+(about 695 s), the same pass-budget follow-up. The sweep status read (`GET /api/sweeps`) stays on the default route,
+and so does a run-now of any name not listed, so a new portfolio sweep is placed only once its own chain is counted.
+
 Personal dashboards belong to their owner. The owner is compared by `ActorIdentity.same`, so a different letter
 case is the same person. Anyone else reads 404, never 403. Writes are locked under
 `KeyedLock("personal-dashboard", ownerKey)` as the first statement, backed by a unique index. The cap is 20 per
