@@ -3,7 +3,7 @@
 Branch `claude/ubi-u5-a-module-ha`, cut `80885914c1bf5ffd876694b0dc70fb57743a67e4`, with `origin/product/base` merged at
 `d94c71d7` (round 1) and again at `6dd3a81b` (round 2, `2a79fc5`; no conflict, the cut an ancestor). The brief is
 `docs/handoff/u5-brief-a.md` under `docs/handoff/u5-brief-common.md`. Round 2 (the integration review's findings,
-their fixes and proofs, and the final regression) is §10; round 3 (six small follow-ups, no merge) is §11; round 4 is §12; round 5 is §13; round 6 is §14; round 7 (a record fix) is §15.
+their fixes and proofs, and the final regression) is §10; round 3 (six small follow-ups, no merge) is §11; round 4 is §12; round 5 is §13; round 6 is §14; round 7 (a record fix) is §15; round 8 (MH-1..MH-4) is §16.
 
 **In one paragraph.** A built-in module (FinExtract, AI CAM, Auto-scoring) can now run as two copies on ONE store
 under ONE lock: the active copy holds the guard's lock and serves, and the standby copy waits on the lock with no
@@ -560,3 +560,47 @@ m39 94 / 1 are the same runner's front-section counts at `fb97981`; §14's at `e
 0 at `fb97981`, 244 / 0 at `e7701db`) come from `python3 scripts/e2e_module_failover.py` with no argument.
 None of the recorded counts is changed here.
 
+## 16. Round 8
+
+Rounds 1-7 are merged into product/base. `origin/product/base` merged at `d9b35f06` (no conflict). The spec is
+`docs/KNOWN-DEFECTS.md` MH-1..MH-4, now closed there with what fixed each. No full regression: nothing outside the
+module front and its drills changed (the CLAUDE.md front bullet records the new rules).
+
+| Item | Change | Proof |
+|---|---|---|
+| MH-1 (low): a chunk-size line cut by the end of the caller's stream (`5`, no CRLF) was read as a size, so for the first size line the front opened the instance's request for a caller already gone | `BodyInput.readline` raises `ClientGone` when the stream ends before a line end (never a short line). The pre-connect catch is unchanged (`except (ClientGone, OSError)`) and ends the request with nothing relayed | §1i3 on `frs`: a chunked POST of `5`, then `SHUT_WR`: `/api/chunk-cut` in no stub's `heads`, nothing answered, nothing on the front's stderr, the next request 200. m41 |
+| MH-2 (low): after a refused (502) or timed-out (504) connect, `drain()` opened a fresh `body_reader` although the relay's reader had already consumed the first chunk-size line | `body_reader` keeps its `BodyInput` on the handler; `drain(body)` takes the relay's own iterator and re-bounds that reader to `DrainDeadline(DRAIN_SECONDS)`; both failed-connect paths call `self.drain(body)`. The bound (1 MiB, 2 s) is unchanged; every other refusal still drains a fresh reader (it has read nothing) | new §1p (front `drainrelay`, `--fall 1000`, `--connect-timeout 0.5`): `5`, 0.3 s, `abcde` (hex, so a mis-framed drain reads a 0xabcde-byte chunk), 0.3 s, `5 world 0`. Refused (the copy stopped): 502 `MODULE_CONNECTION_LOST`; timed out (the copy's port held by a listener with a full accept queue): 504 `MODULE_TIMEOUT`; each answered < 0.8 s after the last send, no reset; no traceback; nothing at the other copy. m42 |
+| MH-3 (test only): each module drill's writer stamped an answer after `write()` returned, so A's last answer could be taken as the first acknowledged write | each answer carries its SEND time (stamped before `write()`); `first_ok` is the first 2xx whose request was sent after `t_kill`. The writer's tuple gains the send time as its sixth field; the in-doubt / not-sent counts read `*_` | plant `PLANT_HOLD_ANSWER_ACROSS_KILL` (module attribute, False in every drill run): the writer holds one 2xx A gave before the kill and stamps it after. p43 (plant, drill as it is) green; m43 (plant, `first_ok` back on the answer stamp) red with the 0.0 s signature |
+| MH-4 (a): the drill deleted its temporary directory on a failure | `main()` keeps `TMP` when any check failed and prints `KEPT: … <path>` (fronts' stderr, copies' logs and state files, the stores and their history). The helper keeps it only with `--keep` | read |
+| MH-4 (b): what kept the dead copy's connection open | **not reproduced in 45 runs** of the FinExtract drill at this round's start (before the keepalive): 30 plain, 15 under 8 CPU hogs and two loopback UDP floods. Every run 44 / 0; kill to first acknowledged write 5.2–6.7 s; 20 of the 45 had a write in flight at the kill, each answered 502 0.0 s after it. `/proc/net/softnet_stat` showed no drop at any time. Ruled out: the guard execs in place in both modes (no helper process); FinExtract is one uvicorn process (`subprocess.run` closes descriptors); a self-connect to the dead port answers BadStatusLine at once for a 30 KB body (and would not be applied, while the batch 5 record has extras 1 = in doubt 1, i.e. the hung write was applied, which fits the write in flight at the kill). What remains: every prompt end of a dead copy's connection rests on one FIN or one unretransmitted reset (the reset a socket holding unread bytes sends at exit, or the listener's reset of its queued connections); if it never arrives the front waits in `getresponse()` until `--read-timeout`. Which one was lost in batch 5 is not known. **Defence in the front:** TCP keepalive on the connection to the instance (`keepalive()`, `--upstream-keepalive` 5 s idle, a probe a second, three; must be positive, 78 otherwise). A probe to a host without the connection is reset, so the caller is answered 502 `MODULE_CONNECTION_LOST` ("may or may not have been applied") within seconds; a live or SIGSTOPped copy's host answers the probes, so no call is cut | new §1q: a stub path `/vanish` takes the request, then drops its connection in TCP repair mode (no FIN, no reset): on a front at the default 300 s read timeout the caller gets 502 at 5.0 s; the request reached the selected copy once; the next request 200; no traceback. 1a: `--upstream-keepalive 0` exits 78. m44. On a host that refuses `TCP_REPAIR` (no CAP_NET_ADMIN) 1q prints `NOT RUN` and counts nothing |
+| MH-4 (c): the bound equalled the client timeout | `TAKEOVER_BOUND = 120.0` and `WRITE_TIMEOUT = TAKEOVER_BOUND + 60.0` at the drill's top; both module writes use `WRITE_TIMEOUT` (Auto-scoring's was 60 s, below the bound); the bound check names both; `first_ok` waits `WRITE_TIMEOUT + 30`. Each drill prints the write in flight at the kill, its answer and when | read in every run's log |
+| §15's recipe | committed as `scripts/_module_failover_mutrun.py <row> [--section front\|autoscoring\|finextract] [--keep] [--list]` with rows control, m38–m44, p43; each row's substitutions must each occur exactly once (else exit 2 naming it); prints `MUTRESULT <row> <section>: N passed, M failed` (the section's checks only, as §15 states). m38's second substitution now anchors on the `keepalive(...)` line, which sits between `settimeout` and `try:` | the table below |
+
+**Mutations** (`python3 scripts/_module_failover_mutrun.py <row>` at `fdf2d193`, m38 re-run at the tip after its anchor moved; `git diff --quiet -- docker scripts modules` exit 0 after all of them):
+
+| Row | Line changed | Failing checks | Counts |
+|---|---|---|---|
+| control | none | none | front `108 passed, 0 failed` |
+| m38 | `started = done = False` moved back after the connect | 1k stderr; 1p stderr | front 106 / 2 |
+| m39 | `/api/reset` given a second Content-Length | the reset case | front 107 / 1 |
+| m40 | `handle()` renamed away, the pre-connect catch back to `ClientGone` | 1i3 (a), (b) | front 106 / 2 |
+| m41 (MH-1) | `readline` back to `return out` at the end of the stream | the cut-size-line case (`heads` `['/api/chunk-cut']`) | front 107 / 1 |
+| m42 (MH-2) | both failed-connect drains back to `self.drain()` | 1p refused (502 at 1.40 s after the last send) and timed out (504 at 1.90 s) | front 106 / 2 |
+| m44 (MH-4) | the `keepalive(...)` line deleted | 1q (the caller's 40 s timeout, `conn:TimeoutError`) | front 107 / 1 |
+| p43 (MH-3) | the plant on, the drill as it is | none (kill to first acknowledged write 3.1 s) | Auto-scoring 47 / 0 |
+| m43 (MH-3) | the plant on, `first_ok` on the answer stamp | B's state ACTIVE, first 2xx from B, the settle, the ids listed, B's no `--seed` (logged "0.0 s") | Auto-scoring 42 / 5 |
+
+**Checks** (this session's own processes, OS-assigned ports only; JDK 25 fetched into the scratchpad for the private
+config + risk jars): `e2e_module_failover` whole, three runs at `cb0e7c7a` + the CLAUDE.md / KNOWN-DEFECTS commit
+(drill and front as at the tip but for the helper's m38 anchor): `RESULT: 255 passed, 0 failed` ×3 (244 + 11: MH-1
+1, 1p 5, 1q 4, 1a 1; Auto-scoring 3.1 / 3.4 s, FinExtract 5.4 s each); `e2e_module_single_writer`
+`RESULT: 44 passed, 0 failed`; `e2e_gateway_module_trust` 47 / 0; `e2e_airgap_check` 111 / 0;
+`check_client_content.py` exit 0 before every push.
+
+**Left open.** (1) MH-4's cause is not known: the keepalive bounds the symptom (a lost end of connection) to seconds,
+and a failed drill now keeps what is needed to read the next occurrence. (2) 1q needs CAP_NET_ADMIN for TCP repair; a
+host without it prints NOT RUN, so a regression host without it does not prove the keepalive. (3) `docs/MODULE-HA.md`
+(outside this round's files) does not yet name `--upstream-keepalive`; the CLAUDE.md front bullet does. (4) §8 Q1–Q3
+stay with the owner. Nothing under `modules/` was touched.
+
+Tip: see the commit that adds this section (`git log -1 -- docs/handoff/u5-lane-a.md`).

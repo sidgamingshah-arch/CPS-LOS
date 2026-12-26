@@ -30,8 +30,8 @@ ROWS = {
     "control": (None, [], "front", {}),
     "m38": ("front", [
         ("        started = done = False      # set before the try: a failed connect reaches the finally too\n", ""),
-        ("            up.sock.settimeout(f.a.read_timeout)\n            try:\n",
-         "            up.sock.settimeout(f.a.read_timeout)\n            started = done = False\n            try:\n"),
+        ("            keepalive(up.sock, f.a.upstream_keepalive)\n            try:\n",
+         "            keepalive(up.sock, f.a.upstream_keepalive)\n            started = done = False\n            try:\n"),
     ], "front", {}),
     "m39": ("drill", [
         ("POST /api/reset HTTP/1.1\\r\\nHost: x\\r\\nContent-Length: 10000\\r\\n\\r\\nxxxxx",
