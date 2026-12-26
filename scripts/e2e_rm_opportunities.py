@@ -11,7 +11,8 @@ What is asserted:
   1. The governed policy: OPPORTUNITY_SCORING / DEFAULT is read from config-service (MASTER vN, or BUILT_IN_DEFAULT
      labelled); the maker-checker gate refuses weights that do not sum to 100, an unknown factor, and a positive
      factor's weight given as "NaN" or "Infinity" (a numeric string read as a non-finite number), naming that weight
-     and never summing it (400).
+     and never summing it (400), and a "NaN" EWS penalty, minimum headroom, HIGH band or MEDIUM band, each with its
+     own key's message (400).
   2. Who reads whose book: X-Actor required (400); an RM reads their own book and not another RM's (403); an RM head
      reads any RM's; a credit officer holds no opportunity role (403).
   3. The score is deterministic and explained: every factor's weight is the policy's, contribution = weight × signal,
@@ -612,6 +613,28 @@ def run(provider):  # noqa: ARG001 — deterministic: no model is called on this
             rs, rb_ = call("POST", f"/config/api/masters/records/{b['id']}/reject",
                            {"reason": "a non-finite weight must not stand"}, actor="config.checker")
             check(f"...the accepted \"{label}\" draft is rejected (200), so no pending record is left", rs == 200,
+                  f"{rs} {rb_}")
+    # Every other number the policy reads is held to the same rule. For these four keys the range test alone lets a
+    # NaN through (it compares false with every bound), so only Double.isFinite refuses it: one "NaN" each.
+    for path, want in ((("factors", "CONDUCT_EWS", "penalty"), "factors.CONDUCT_EWS.penalty must be a number from 0 to 100"),
+                       (("factors", "UTILISATION_HEADROOM", "minHeadroomPct"),
+                        "factors.UTILISATION_HEADROOM.minHeadroomPct must be a number from 0 to below 100"),
+                       (("bands", "HIGH"), "bands needs HIGH and MEDIUM with 0 <= MEDIUM < HIGH <= 100"),
+                       (("bands", "MEDIUM"), "bands needs HIGH and MEDIUM with 0 <= MEDIUM < HIGH <= 100")):
+        key = ".".join(path)
+        bad = copy.deepcopy(payload)
+        node = bad
+        for part in path[:-1]:
+            node = node[part]
+        node[path[-1]] = "NaN"
+        st, b = submit_policy(bad, approve=False)
+        m = K.msg(b)
+        check(f"{key} \"NaN\" is refused 400 with that key's own message", st == 400 and want in m, f"{st} {m[:300]}")
+        if st == 200 and isinstance(b, dict) and b.get("id"):
+            # accepted as a draft (the defect): reject it, as the weight case does, so no pending record is left
+            rs, rb_ = call("POST", f"/config/api/masters/records/{b['id']}/reject",
+                           {"reason": "a non-finite number must not stand"}, actor="config.checker")
+            check(f"...the accepted {key} \"NaN\" draft is rejected (200), so no pending record is left", rs == 200,
                   f"{rs} {rb_}")
 
     print("\n-- 2. who reads whose book --")
