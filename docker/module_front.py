@@ -328,6 +328,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def log_error(self, *args):
         pass
 
+    def handle(self):
+        # A caller that resets while its request line or headers are read (an idle keep-alive connection included,
+        # or a TCP health check that closes with RST) is gone: nothing to answer, nothing relayed, nothing printed.
+        # Only ConnectionError: an upstream error is caught where it happens, so none is swallowed here.
+        try:
+            super().handle()
+        except ConnectionError:
+            self.close_connection = True
+
     # ------------------------------------------------------------------ helpers
     def refuse(self, status, code, message, extra=None):
         body = json.dumps({"code": code, "message": message}).encode("utf-8")
@@ -474,7 +483,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             conn_tokens.update(t.strip().lower() for t in v.split(",") if t.strip())
         try:
             framing, body = self.body_reader(MinRate(f.a.body_min_rate, f.a.body_grace, f.a.read_timeout))
-        except ClientGone:
+        except (ClientGone, OSError):     # before the connect only the caller's socket is read: the caller is gone
             self.close_connection = True
             return
         except BodyTooSlow:
