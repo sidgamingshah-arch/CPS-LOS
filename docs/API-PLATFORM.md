@@ -87,7 +87,9 @@ as a CORS failure rather than the sentence; no path the UI builds is ever refuse
   `<service>-long#<tier>`) and reads `rate.routes.<service>-long` and `size.routes.<service>-long` where it read
   `<service>`'s entries; with none set it takes the global capacity, refill and `max-bytes` (a configured tier's own
   values still apply), so a deployment that sets a per-route override for `<service>` sets it for `<service>-long` as
-  well.
+  well. The refusal metric's `route` label is the route id too: a 429 or 413 on a moved path is counted under
+  `helix_gateway_refusals_total{route="<service>-long"}`, so an alert or dashboard on `route="<service>"` names the
+  `-long` route as well.
 - **Per instance.** The buckets live in the gateway's memory (no Redis or other shared store). Behind a load balancer of
   N gateways a principal can reach up to N × the configured rate; a restart empties the buckets. A bank that needs one
   limit across instances puts it in front (its API manager / load balancer) or sets each instance to rate / N.
