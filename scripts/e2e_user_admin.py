@@ -38,7 +38,8 @@ Proves:
   N. the role-cache push (private config-service, a private risk-service and origination-service whose role caches
      live 600 s): a removed role is pushed and read at once, each failed push is stated and stamped; a MOVER that only
      narrows the org unit (roles unchanged) is pushed too, and origination's unit-scoped deal list reads the narrowed
-     unit at once (U4 lane d ND3); a display-name-only mover pushes nothing.
+     unit at once (U4 lane d ND3); a display-name-only mover pushes nothing; a mover re-stating the unit a stored
+     payload holds padded (planted) is no move and pushes nothing (both sides read trimmed, blank = none).
 """
 import atexit
 import json
@@ -1214,6 +1215,26 @@ if up:
                 check("N12 a widening move is pushed too, and the deal list reads the zone again at once",
                       stw == 200 and pushw.get("orgUnit") == {"before": NR, "after": NZ} and st == 200
                       and sc.get("unit") == NZ, (stw, msg(bw), pushw, st, b))
+                # Batch 3 (B3-04): the stored unit is read the way a proposed one is (trimmed, blank = none). A
+                # payload holding the zone padded (planted beneath the API on the private store) and a mover
+                # re-stating the same zone: the record is rewritten in normal form, but it is not a move, so nothing
+                # is pushed (before the fix ' Z ' vs 'Z' read as a move and was pushed).
+                with sqlite3.connect(os.path.join(ptmp, "config.db"), timeout=30) as con:
+                    row = con.execute("SELECT id, payload FROM master_records WHERE master_type = 'ACTOR_ROLE' "
+                                      "AND record_key = ? AND status = 'ACTIVE'", (NU,)).fetchone()
+                    planted = 0
+                    if row:
+                        pp = json.loads(row[1])
+                        pp["orgUnit"] = f" {NZ} "
+                        planted = con.execute("UPDATE master_records SET payload = ? WHERE id = ?",
+                                              (json.dumps(pp), row[0])).rowcount
+                st, mvp = mover(NU, base=PB, orgUnit=NZ)
+                stp, bp, _ = approve(mvp["changeRef"], base=PB) if st == 200 else (st, mvp, {})
+                rec = call("GET", f"/api/masters/ACTOR_ROLE/{NU}", actor=ADMIN, base=PB)[1] or {}
+                check("N13 a mover re-stating the zone a stored payload holds padded applies, writes it in normal "
+                      "form, and is no org-unit move: nothing pushed",
+                      planted == 1 and stp == 200 and isinstance(bp, dict) and "rbacCachePush" not in bp
+                      and (rec.get("payload") or {}).get("orgUnit") == NZ, (planted, st, stp, msg(bp)))
         HR = f"{P}.hr"
         apply_joiner(HR, ["RM"], base=PB)
         st, mv3 = mover(HR, base=PB, roles=["ANALYST"])

@@ -633,15 +633,17 @@ public class UserAdminService {
             if (!JOINER.equals(c.getKind()) && end.roles() != null) {
                 for (String r : new TreeSet<>(s.roles())) if (!end.roles().contains(r)) removed.add(r);
             }
-            // ND3: a MOVER whose org unit changed is pushed too, whatever the direction.
+            // ND3: a MOVER whose org unit changed is pushed too, whatever the direction. Both sides are read the way
+            // endState reads a proposed unit (trimmed, blank = no unit), so a stored " R1 " or "" is not a move.
             Map<String, Object> orgUnitMove = null;
             if (MOVER.equals(c.getKind())) {
                 Object prior = s.role() == null || s.role().getPayload() == null ? null : s.role().getPayload().get("orgUnit");
-                String before = prior == null ? null : String.valueOf(prior);
-                if (!Objects.equals(before, end.orgUnit())) {
+                String before = unitOrNull(prior);
+                String after = unitOrNull(end.orgUnit());
+                if (!Objects.equals(before, after)) {
                     orgUnitMove = new LinkedHashMap<>();
                     orgUnitMove.put("before", before);
-                    orgUnitMove.put("after", end.orgUnit());
+                    orgUnitMove.put("after", after);
                 }
             }
             return new Applied(new Approval(out, credential), s.key(), removed, orgUnitMove);
@@ -1525,6 +1527,12 @@ public class UserAdminService {
 
     static String str(Object o) {
         return o == null ? "" : String.valueOf(o).strip();
+    }
+
+    /** An org unit as endState reads a proposed one: trimmed, and a blank value is no unit (null). */
+    static String unitOrNull(Object o) {
+        String u = o == null ? null : str(o);
+        return u == null || u.isEmpty() ? null : u;
     }
 
     static List<String> strings(Object raw) {
