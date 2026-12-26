@@ -136,14 +136,36 @@ spring:
             # master, 35 s each, then the broker at 3 s + 10 s: about 400 s before its answer is stored) and the e-sign
             # request's (/api/esign/requests/*/resend: the policy and the provider at 3 s + 8 s each, the egress master
             # and the post at 3 s + 10 s, about 70 s; with the S3 store it also reads the signing copy and stores the
-            # answer at 5 s + 60 s each, about 200 s). No pass has a budget, and each can outlast even 900 s: the
+            # answer at 5 s + 60 s each, about 200 s). The other commodity and e-sign doors whose fixed chain can pass
+            # 120 s ride it as well, by their exact paths, each read 35 s unless stated: the Murabaha view (GET
+            # /api/commodity-murabaha/*, the only door that pattern catches: the envelope, then for a deal holding a
+            # Murabaha the Sharia verdict, the RM of record, the broker registry and the egress master per approved
+            # broker, about 455 s with one broker), the purchase (/api/commodity-murabaha/*/facilities/*/purchase: the
+            # RM of record, the envelope, the Sharia verdict, the broker registry, the egress master and the envelope
+            # again under the trade lock, then the broker at 3 s + 10 s: about 500 s before its answer is stored), the
+            # confirmations fetch (/api/commodity-murabaha/trades/*/confirmations/fetch: the RM of record, the
+            # envelope, the registry and the egress master, then the broker at 3 s + 10 s, about 190 s), the sale
+            # (/api/commodity-murabaha/trades/*/sale: the RM of record, the Sharia verdict and the price of record,
+            # about 385 s), the e-sign first send (/api/esign/requests, whose local list rides with it: the policy and
+            # the provider at 3 s + 8 s each, the egress master and the post at 3 s + 10 s, about 70 s; with the S3
+            # store the signing copy and the answer are stored at 5 s + 60 s each, about 200 s), refresh
+            # (/api/esign/requests/*/refresh: about 70 s, and a completed ceremony reads the provider and the egress
+            # master again and fetches the artefact at 3 s + 10 s, about 129 s; about 135 s and 259 s with the S3
+            # store) and cancel (/api/esign/requests/*/cancel: about 70 s, about 135 s with the S3 store), and the
+            # e-sign readiness (/api/esign/readiness/*: the policy and the providers at 3 s + 8 s each, then the egress
+            # master per approved provider, past 120 s from three approved providers). An HTTP malware scanner adds
+            # 5 s + 30 s and its own egress read to each answer stored. Counted and left on the default route: the
+            # commodity cancel (/api/commodity-murabaha/trades/*/cancel: the role checks and the RM of record, about
+            # 75 s, then a local write), the trade read and the e-sign request reads (local), and the Sharia verdict
+            # (GET /api/sharia/{reference}, about 280 s) with the board's acts, each of which reads it at least once:
+            # they move once their own chains are counted. No pass has a budget, and each can outlast even 900 s: the
             # e-sign, QA, MER, covenant, outbox and drift lists are uncapped, and twenty filings at the ceiling are at
             # least about 678 s before their egress reads and task creates. A new scheduled decision sweep, or a door
-            # that runs a pass, is listed here only once its own chain is counted.
+            # whose chain can pass 120 s, is listed here only once its own chain is counted.
             - id: decision-service-long
               uri: ${DECISION_SERVICE_URL:http://localhost:8085}
               predicates:
-                - Path=/decision/api/decision-memory/**,/decision/api/company-intel/**,/decision/api/opportunities/**,/decision/api/aicam/**,/decision/api/policy-library/**,/decision/api/deal-documents/**,/decision/api/commentary/**,/decision/api/cpt/**,/decision/api/case/**,/decision/api/ai/telemetry,/decision/api/ai/telemetry/**,/decision/api/covenants/intel/**,/decision/api/docs/**,/decision/api/decisions/groups/**,/decision/api/decisions/*/credit-proposal/generate,/decision/api/decisions/*/sanction-letter,/decision/api/annexures/**,/decision/api/icr/**,/decision/api/rationale/**,/decision/api/cad/cases/*/items/*/verify-doc,/decision/api/auto-decision/preview,/decision/api/sweeps/esign-refresh-sweep/run-now,/decision/api/sweeps/auto-decision-qa/run-now,/decision/api/sweeps/mer-sweep/run-now,/decision/api/sweeps/charge-filing-sweep/run-now,/decision/api/sweeps/auto-decision-drift/run-now,/decision/api/mer/sweep,/decision/api/mer/reminders/send,/decision/api/covenants/tracking/*/run-due,/decision/api/covenants/tracking/alerts/send,/decision/api/decisions/lifecycle/outbox/sweep,/decision/api/commodity-murabaha/trades/*/resend,/decision/api/esign/requests/*/resend
+                - Path=/decision/api/decision-memory/**,/decision/api/company-intel/**,/decision/api/opportunities/**,/decision/api/aicam/**,/decision/api/policy-library/**,/decision/api/deal-documents/**,/decision/api/commentary/**,/decision/api/cpt/**,/decision/api/case/**,/decision/api/ai/telemetry,/decision/api/ai/telemetry/**,/decision/api/covenants/intel/**,/decision/api/docs/**,/decision/api/decisions/groups/**,/decision/api/decisions/*/credit-proposal/generate,/decision/api/decisions/*/sanction-letter,/decision/api/annexures/**,/decision/api/icr/**,/decision/api/rationale/**,/decision/api/cad/cases/*/items/*/verify-doc,/decision/api/auto-decision/preview,/decision/api/sweeps/esign-refresh-sweep/run-now,/decision/api/sweeps/auto-decision-qa/run-now,/decision/api/sweeps/mer-sweep/run-now,/decision/api/sweeps/charge-filing-sweep/run-now,/decision/api/sweeps/auto-decision-drift/run-now,/decision/api/mer/sweep,/decision/api/mer/reminders/send,/decision/api/covenants/tracking/*/run-due,/decision/api/covenants/tracking/alerts/send,/decision/api/decisions/lifecycle/outbox/sweep,/decision/api/commodity-murabaha/trades/*/resend,/decision/api/esign/requests/*/resend,/decision/api/commodity-murabaha/*,/decision/api/commodity-murabaha/*/facilities/*/purchase,/decision/api/commodity-murabaha/trades/*/confirmations/fetch,/decision/api/commodity-murabaha/trades/*/sale,/decision/api/esign/requests,/decision/api/esign/requests/*/refresh,/decision/api/esign/requests/*/cancel,/decision/api/esign/readiness/*
               filters:
                 - StripPrefix=1
               metadata:

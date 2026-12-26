@@ -27,7 +27,10 @@
      ~2 s. The doors a person presses for such a pass (the MER sweep and reminders, the covenant run and alerts, the
      lifecycle outbox sweep) and the two re-sends (a commodity order's, an e-sign request's) ride decision-service-long
      too, each by its exact path, and must 200; the reads beside them and a deeper path no door holds stay on the
-     default route and must 504 at ~2 s.
+     default route and must 504 at ~2 s. The other commodity and e-sign doors whose fixed chain can pass 120 s (the
+     Murabaha view, the purchase, the confirmations fetch, the sale; the e-sign first send with the request list on
+     its path, refresh, cancel and readiness) ride decision-service-long by their exact paths and must 200; the
+     commodity cancel and a deeper path beside each moved pattern stay on the default route and must 504 at ~2 s.
 
 Usage: python3 scripts/e2e_http_timeouts.py   (after mvn -DskipTests package). Standard library only.
 """
@@ -368,6 +371,35 @@ def gateway(sweeps):
             st, secs = get(path)
             check(f"a decision read beside those doors, or a deeper path no door holds (GET {path}), stays on the "
                   f"default decision route (504 at ~2 s)", st == 504 and secs < 3.5, f"{st} in {secs:.2f} s")
+        # Batch 5: the other commodity and e-sign doors whose fixed chain can pass 120 s (each counted in the
+        # decision-service-long comment): the Murabaha view (the Sharia verdict, the RM of record and the broker
+        # registry after the envelope), the purchase, the confirmations fetch and the sale (the RM of record, then the
+        # envelope, the Sharia verdict, the registry or the price of record before the broker), and the e-sign first
+        # send, refresh, cancel and readiness (the policy, the provider and the egress master before the provider; the
+        # document store for each answer). The local request list shares the first send's exact path and rides with it.
+        # Each rides decision-service-long by its exact path and must 200. The commodity cancel (the role checks and
+        # the RM of record, about 75 s, then a local write) and a deeper path beside each moved pattern that no door
+        # holds stay on the default route and must 504.
+        for path, method in (("/decision/api/commodity-murabaha/E2E_REF", "GET"),
+                             ("/decision/api/commodity-murabaha/E2E_REF/facilities/F1/purchase", "POST"),
+                             ("/decision/api/commodity-murabaha/trades/1/confirmations/fetch", "POST"),
+                             ("/decision/api/commodity-murabaha/trades/1/sale", "POST"),
+                             ("/decision/api/esign/requests", "POST"),
+                             ("/decision/api/esign/requests", "GET"),
+                             ("/decision/api/esign/requests/E2E_REF/refresh", "POST"),
+                             ("/decision/api/esign/requests/E2E_REF/cancel", "POST"),
+                             ("/decision/api/esign/readiness/1", "GET")):
+            st, secs = get(path, method)
+            check(f"a commodity or e-sign door whose chain can pass 120 s ({method} {path}) outlasts the global bound "
+                  f"on decision-service-long", st == 200 and 3.5 < secs < 10, f"{st} in {secs:.2f} s")
+        for path, method in (("/decision/api/commodity-murabaha/trades/1/cancel", "POST"),
+                             ("/decision/api/commodity-murabaha/E2E_REF/x", "GET"),
+                             ("/decision/api/commodity-murabaha/E2E_REF/facilities/F1/x", "POST"),
+                             ("/decision/api/commodity-murabaha/trades/1/confirmations/x", "POST"),
+                             ("/decision/api/esign/readiness/1/x", "GET")):
+            st, secs = get(path, method)
+            check(f"the commodity cancel, or a deeper path no door holds beside a moved door ({method} {path}), stays "
+                  f"on the default decision route (504 at ~2 s)", st == 504 and secs < 3.5, f"{st} in {secs:.2f} s")
     finally:
         proc.terminate()
         proc.wait(timeout=30)
