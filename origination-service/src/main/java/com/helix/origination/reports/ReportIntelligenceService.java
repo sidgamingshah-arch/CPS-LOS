@@ -108,8 +108,12 @@ public class ReportIntelligenceService {
     }
 
     public record AnalyseRequest(Long documentId, Long storedDocumentId, String reportKind, Long collateralId,
-                                 Boolean reanalyse) {
+                                 Boolean reanalyse, Long requestId) {   // U4c: requestId, the report request it answers
     }
+
+    /** U4c: the report-request link (Tier 2 item 9); absent requestId and no carried link = byte-identical analyse. */
+    @org.springframework.beans.factory.annotation.Autowired
+    private ReportRequestService requestLinks;
 
     // ============================================================================================ analyse
 
@@ -169,11 +173,25 @@ public class ReportIntelligenceService {
         if (kind != null && !ReportTextParser.KINDS.contains(kind)) {
             throw ApiException.badRequest("reportKind must be one of " + ReportTextParser.KINDS);
         }
+        // U4c: a request named is checked BEFORE any read of the file; its kind is the analysis's when none is stated.
+        ReportRequestService.Link link = req.requestId() == null ? null
+                : requestLinks.precheck(ref, req.requestId(), kind, collateralId, req.reanalyse());
+        if (link != null && kind == null) kind = link.kind();
         List<ThirdPartyReport> earlier = reports.findByStoredDocIdAndStatusNot(storedId, "SUPERSEDED").stream()
                 .filter(r -> r.getApplicationRef().equals(ref)).toList();
         if (!earlier.isEmpty() && !Boolean.TRUE.equals(req.reanalyse())) {
             throw ApiException.conflict("REPORT_ALREADY_ANALYSED: this file is report #" + earlier.get(0).getId()
                     + "; ask with reanalyse to supersede it (confirmed findings are kept)");
+        }
+        // U4c (u4c-backend-4): a re-analysis carries its predecessor's request link, checked like a named one BEFORE
+        // any read of the file; with no kind stated it takes the request's.
+        if (link == null && Boolean.TRUE.equals(req.reanalyse())) {
+            link = requestLinks.carried(earlier.stream().map(ThirdPartyReport::getRequestId).toList(),
+                    earlier.stream().map(ThirdPartyReport::getId).toList());
+            if (link != null) {
+                requestLinks.checkCarried(link, kind, collateralId);
+                if (kind == null) kind = link.kind();
+            }
         }
         // E1: a quarantined or rejected file is never read (retrieveInternal refuses it, 409).
         DocumentStoreService.Download dl = dms.retrieveInternal(storedId);
@@ -225,15 +243,19 @@ public class ReportIntelligenceService {
         final int pageCount = pageTexts.size();
         final boolean fModel = modelDrafted;
         final boolean fHasText = hasText;
-        return tx.execute(s -> persist(app, ref, storedId, fDocId, fCollateral, fileName, dl.document().getSha256(), fKind,
-                fBasis, fHasText, fMethod, pageCount, drafts, signals, safety, fModel, earlier, who));
+        final ReportRequestService.Link fLink = link;
+        return tx.execute(s -> {
+            if (fLink != null) requestLinks.lockAndRecheck(fLink);   // U4c: the request lock, first statement
+            return persist(app, ref, storedId, fDocId, fCollateral, fileName, dl.document().getSha256(), fKind,
+                    fBasis, fHasText, fMethod, pageCount, drafts, signals, safety, fModel, earlier, who, fLink);
+        });
     }
 
     private Map<String, Object> persist(LoanApplication app, String ref, Long storedId, Long documentId, Long collateralId,
                                         String fileName, String sha, String kind, String kindBasis, boolean hasText,
                                         String textMethod, int pageCount, List<ReportTextParser.Draft> drafts,
                                         List<String> signals, Map<String, Object> safety, boolean modelDrafted,
-                                        List<ThirdPartyReport> earlier, String who) {
+                                        List<ThirdPartyReport> earlier, String who, ReportRequestService.Link link) {
         for (ThirdPartyReport old : earlier) {
             old.setStatus("SUPERSEDED");
             reports.save(old);
@@ -264,6 +286,14 @@ public class ReportIntelligenceService {
         r.setIssuer(ReportTextParser.cut(issuerOf(drafts), 200));
         r.setReportDate(reportDateOf(drafts));
         r.setFindingCount(drafts.size());
+        if (link != null) {   // U4c: the request it answers; an issuer other than the assigned agency is a signal
+            r.setRequestId(link.requestId());
+            String agency = norm(link.agencyName());
+            if (r.getIssuer() != null && !agency.isEmpty() && !norm(r.getIssuer()).contains(agency)) {
+                r.getSignals().add(ReportTextParser.cut("issuer differs from the assigned agency " + link.agencyKey()
+                        + " (" + link.agencyName() + ")", 300));
+            }
+        }
         r.setAnalysedBy(who);
         r.setAnalysedAt(Instant.now());
         ThirdPartyReport saved = reports.save(r);
@@ -321,8 +351,10 @@ public class ReportIntelligenceService {
         audit.advisory(modelDrafted, "report-intel", "THIRD_PARTY_REPORT_ANALYSED", "Application", ref,
                 "Analysed %s '%s': %d finding(s), %d observation(s) opened".formatted(kind, fileName, rows.size(), opened),
                 detail);
+        if (link != null) requestLinks.received(link, saved.getId(), who);
         Map<String, Object> out = reportView(saved, rows);
         out.put("observationsOpened", opened);
+        if (link != null) out.put("requestId", link.requestId());
         return out;
     }
 

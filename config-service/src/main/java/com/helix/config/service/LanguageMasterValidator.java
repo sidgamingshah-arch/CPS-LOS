@@ -214,6 +214,19 @@ public class LanguageMasterValidator {
                     + " — change the default through the default-language switch"
                     + " (POST /config/api/languages/default-switch), which moves both records in one approved act");
         }
+        // U3 lane f: a language that an ACTIVE document language opts in keeps a script and direction its bundled
+        // print face can set (re-run at approval under master-records/all, so it serialises with a DOCUMENT_LANGUAGE
+        // activation). This holds for a retiring edit too: the DOCUMENT_LANGUAGE check reads a retired language, so a
+        // retirement that also moved the script or direction would leave the document language impossible to retire.
+        for (MasterRecord r : masters.listActive(DOCUMENT_LANGUAGE)) {
+            if (r.getRecordKey() == null || !r.getRecordKey().equalsIgnoreCase(k) || r.getPayload() == null
+                    || !Boolean.TRUE.equals(r.getPayload().get("active"))) continue;
+            String why = com.helix.common.lang.PrintFaces.refusal(k, String.valueOf(script), String.valueOf(dir));
+            if (why != null) {
+                throw bad(LANGUAGE, key, "DOCUMENT_LANGUAGE/" + k + " is active and " + why
+                        + " — retire DOCUMENT_LANGUAGE/" + k + " first");
+            }
+        }
     }
 
     // ------------------------------------------------------------------ UI_TRANSLATION
@@ -515,10 +528,16 @@ public class LanguageMasterValidator {
         boolean activating = Boolean.TRUE.equals(p.get("active"));
         Map<String, Object> langRec = requireGoverned(t, key, "language", lang, !activating);
         String script = String.valueOf(langRec.get("script"));
-        if (!"rtl".equalsIgnoreCase(String.valueOf(langRec.get("direction")))) {
-            throw bad(t, key, "'" + lang + "' is written left to right: the bilingual layout (English beside a second"
-                    + " column, figures isolated left to right) is built for a right-to-left language only");
-        }
+        // U3 lane f: a second column prints only in a bundled face whose direction is the LANGUAGE record's (helix-common
+        // PrintFaces). Kept ahead of the title / label script checks below, so a faceless language is refused for that.
+        // One exception: RETIRING a record that is ACTIVE now is never refused for its face. A record the cut accepted
+        // (any rtl language, whatever its script) must stay retirable after the upgrade, and a retired record prints
+        // nothing (the renderer reads active records only, and re-checks the face).
+        boolean retiringActive = !activating && masters.listActive(t).stream().anyMatch(r -> r.getRecordKey() != null
+                && r.getRecordKey().strip().equals(lang) && r.getPayload() != null
+                && Boolean.TRUE.equals(r.getPayload().get("active")));
+        String why = com.helix.common.lang.PrintFaces.refusal(lang, script, String.valueOf(langRec.get("direction")));
+        if (why != null && !retiringActive) throw bad(t, key, why);
         if (!(p.get("templates") instanceof Map<?, ?> templates) || templates.isEmpty()) {
             throw bad(t, key, "templates is required: {<TEMPLATE_KEY>: {title}}");
         }

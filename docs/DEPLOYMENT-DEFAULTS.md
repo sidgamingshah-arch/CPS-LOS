@@ -66,8 +66,8 @@ state it. `helix.deployment.capital-due-diligence-jurisdictions` is only the shi
   (`<SERVICE>_SERVICE_HOST`, `<SERVICE>_SERVICE_PORT`, `<SERVICE>_PORT_…`). A Service named `helix-deployment-<x>`
   would put `HELIX_DEPLOYMENT_<X>_SERVICE_HOST` into every pod, and every service would refuse to boot with
   `DEPLOYMENT_DEFAULT_UNKNOWN`. Do not name a Service `helix-deployment-*`, or set `enableServiceLinks: false` on the
-  pods. There is no code exclusion for those shapes, because one would also let a real misspelling with the same
-  suffix boot on the shipped value.
+  pods. The Helm chart under `deploy/k8s/` sets it on every pod (KS9). There is no code exclusion for those shapes,
+  because one would also let a real misspelling with the same suffix boot on the shipped value.
 - **No jurisdiction is checked against config-service's profiles at boot** (a boot makes no network call). An unknown
   jurisdiction behaves as the same explicit request does today.
 

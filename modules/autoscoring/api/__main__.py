@@ -92,6 +92,16 @@ def main():
                          "'deepseek/deepseek-chat-v3-0324:free'. No default: "
                          "the model has to support TOOL CALLING, and many "
                          "free ones do not")
+    ap.add_argument("--openai-compatible", action="store_true",
+                    help="wire an OpenAI-compatible chat endpoint the bank runs "
+                         "(a local model server) for assessment and coherence. "
+                         "Settings from the environment only: "
+                         "AUTOSCORING_LLM_BASE_URL, AUTOSCORING_LLM_MODEL and "
+                         "AUTOSCORING_LLM_MODEL_LABEL (required); "
+                         "AUTOSCORING_LLM_API_KEY, AUTOSCORING_LLM_CA_BUNDLE, "
+                         "AUTOSCORING_LLM_TIMEOUT_SECONDS and "
+                         "AUTOSCORING_LLM_EGRESS_ALLOWED_HOSTS (default "
+                         "loopback) optional. Only a listed host is called")
     ap.add_argument("--fixture-ocr", action="store_true",
                     help="wire the SCRIPTED OCR provider, so the scanned-page "
                          "path can be exercised offline. It reads the fixture "
@@ -145,6 +155,7 @@ def main():
                  "Pick one: the fixtures are offline, SerpApi is live.")
     wired = [name for name, on in (("--anthropic", args.anthropic),
                                    ("--openrouter", args.openrouter),
+                                   ("--openai-compatible", args.openai_compatible),
                                    ("--fixture-llm", args.fixture_llm)) if on]
     if len(wired) > 1:
         ap.error("%s all wire the assessment client. Pick one: the fixtures "
@@ -284,22 +295,55 @@ def main():
         print("  NOTE: one model call per parameter per run. The SME model "
               "has 63 model-scored parameters,")
         print("        so a full case run is 63 calls plus coherence.")
-    elif os.environ.get("OPENROUTER_API_KEY") and not os.environ.get(
-            "ANTHROPIC_API_KEY"):
+    elif (os.environ.get("OPENROUTER_API_KEY") and not os.environ.get(
+            "ANTHROPIC_API_KEY") and not args.openai_compatible
+            and not args.openrouter):
         print("  assessment:      %s. OPENROUTER_API_KEY is set -- pass "
               "--openrouter --openrouter-model MODEL to use it."
               % ("SCRIPTED FIXTURE" if args.fixture_llm else "none"))
-    elif os.environ.get("ANTHROPIC_API_KEY"):
+    elif (os.environ.get("ANTHROPIC_API_KEY") and not args.openai_compatible
+            and not args.openrouter):
         # No longer suppressed under --web-fixtures, which is precisely when
         # it was most needed: the key was set, the fixtures had quietly taken
         # the assessment client, and nothing said so.
         print("  assessment:      %s. ANTHROPIC_API_KEY is set -- pass "
               "--anthropic to use it."
               % ("SCRIPTED FIXTURE" if args.fixture_llm else "none"))
-    elif not args.fixture_llm:
+    elif (not args.fixture_llm and not args.openai_compatible
+            and not args.openrouter):
         print("  assessment:      none. Export ANTHROPIC_API_KEY and pass "
               "--anthropic to score a case;")
         print("                   the assess endpoint returns 501 until then.")
+
+    if args.openai_compatible:
+        from assessment.llm import OpenAICompatibleClient, parse_allowed_hosts
+        env = os.environ
+        try:
+            timeout = int(env.get("AUTOSCORING_LLM_TIMEOUT_SECONDS") or 60)
+            if timeout <= 0:
+                raise ValueError
+        except ValueError:
+            raise SystemExit("--openai-compatible: AUTOSCORING_LLM_TIMEOUT_SECONDS "
+                             "must be a positive whole number of seconds.")
+        try:
+            client = OpenAICompatibleClient(
+                base_url=env.get("AUTOSCORING_LLM_BASE_URL", ""),
+                model=env.get("AUTOSCORING_LLM_MODEL", ""),
+                label=env.get("AUTOSCORING_LLM_MODEL_LABEL", ""),
+                api_key=env.get("AUTOSCORING_LLM_API_KEY") or None,
+                allowed_hosts=parse_allowed_hosts(
+                    env.get("AUTOSCORING_LLM_EGRESS_ALLOWED_HOSTS")),
+                ca_bundle=env.get("AUTOSCORING_LLM_CA_BUNDLE") or None,
+                timeout=timeout)
+        except ValueError as exc:
+            raise SystemExit("--openai-compatible refused: %s" % exc)
+        import urllib.parse
+        host = urllib.parse.urlsplit(client.ENDPOINT).hostname
+        server.set_assessment_client(client)
+        server.set_adjudication_client(client)
+        # The label and the host only: never the model name, never the key.
+        print("  assessment:      OPENAI-COMPATIBLE (%s) at %s" % (client.model_id, host))
+        print("  coherence:       OPENAI-COMPATIBLE (%s) at %s" % (client.model_id, host))
 
     if args.openrouter:
         from assessment.llm import OpenRouterClient

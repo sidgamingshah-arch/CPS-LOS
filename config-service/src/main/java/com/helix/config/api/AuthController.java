@@ -125,6 +125,24 @@ public class AuthController {
                 .body(auth.stepUp(authz.substring("Bearer ".length()).trim(), req.password(), ClientOrigin.of(http)));
     }
 
+    public record PasswordChangeRequest(String currentPassword, String newPassword) {
+    }
+
+    /**
+     * U4 lane d: the signed-in person sets their own password (the initial credential a joiner was given, or any other).
+     * A fresh session token under the normal cap; the presented token and every other registered session are revoked.
+     */
+    @PostMapping("/password")
+    public ResponseEntity<LoginResult> changePassword(@RequestHeader(value = "Authorization", required = false) String authz,
+                                                      @RequestBody(required = false) PasswordChangeRequest req,
+                                                      HttpServletRequest http) {
+        if (authz == null || !authz.startsWith("Bearer ")) throw ApiException.unauthorized("Missing bearer token");
+        if (req == null) throw ApiException.badRequest("currentPassword and newPassword are required");
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+                .body(auth.changePassword(authz.substring("Bearer ".length()).trim(), req.currentPassword(),
+                        req.newPassword(), ClientOrigin.of(http)));
+    }
+
     /** The sign-in policy in force (lockout, session cap, client token life, step-up), its source, and whether the
      *  per-address throttle exempts a loopback source the gateway reports (a boot switch, not part of the policy). */
     @GetMapping("/policy")

@@ -1,0 +1,9 @@
+{
+  "contract": "helix.base-posture/1",
+  "lane": "u4-e",
+  "note": "U4 lane e (India adapters II). The IN_CONSUMER_BUREAU domain and its routing ship in force, ILLUSTRATIVE; the one provider they name (STUB_IN_CONSUMER_BUREAU) and the five REF_*_WIRE reference providers ship unapproved and unconnected, and no individuals policy names the domain (its consumerBureau block ships absent), so nothing is called.",
+  "inForce": [
+    {"kind": "master", "type": "EXTERNAL_DATA_DOMAIN", "key": "IN_CONSUMER_BUREAU", "reason": "the consumer-bureau domain vocabulary (personFacts, asked only through the individuals bureau door); no provider is approved, so nothing is called"},
+    {"kind": "master", "type": "EXTERNAL_DATA_ROUTING", "key": "IN_CONSUMER_BUREAU", "reason": "provider fallback order per domain; inert while no provider is approved"}
+  ]
+}

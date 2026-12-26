@@ -239,8 +239,9 @@ against an UNMAPPED grade).
 ONE hub calls every external data provider a bank licenses: counterparty-service `/api/external-data`. **No real
 provider is reachable or licensed from this repository.** `scripts/external_data_stub.py` is a multi-domain
 **contract stub** (127.0.0.1, an OS-assigned port; a "provider" is a path prefix on it with its own mode) that
-`e2e_connector_hub` and `e2e_report_intelligence` drive. The shipped registry records are placeholders (`STUB_<DOMAIN>`),
-**not approved and not connected**; nothing shipped can be called.
+`e2e_connector_hub` and `e2e_report_intelligence` drive. The shipped registry records are placeholders — one
+`STUB_<DOMAIN>` canonical-contract stub per domain and four `REF_*_WIRE` synthetic wire references (§2d-W) — **not
+approved and not connected**; nothing shipped can be called.
 
 | Domain | Data | Canonical source | Lands in | Any one identifier the request needs |
 |---|---|---|---|---|
@@ -251,7 +252,7 @@ provider is reachable or licensed from this repository.** `scripts/external_data
 | `RATING` | external ratings (agency, instrument, rating, outlook, action) | `RATING_AGENCY` | counterparty | `legalName` |
 | `NEWS` | news / adverse media (headline, publisher, sentiment) | `NEWS_MEDIA` | counterparty | `legalName` |
 | `GSTN` | GST returns per period (GSTR-3B turnover, filed / due dates) | `GST_TAX` | **origination** | `gstin` |
-| `AA` | Account Aggregator bank statement (another bank's account, under consent) | `ACCOUNT_AGGREGATOR` (new) | **origination** | `consentHandle` |
+| `AA` | Account Aggregator bank statement (another bank's account, under consent), only inside a registered live consent | `ACCOUNT_AGGREGATOR` (new) | **origination** | `consentHandle` (from the registered consent) |
 
 **Why GSTN and AA land in origination-service, not portfolio-service.** Both are underwriting inputs read against the
 borrower's financials at appraisal — GST turnover and the other bank's credits against the spread's revenue — and
@@ -260,6 +261,18 @@ the bank's OWN account conduct (core banking, §2b); an AA statement is the borr
 hub still makes the call (registry, approval, quota, egress, metering, evidence) and hands the answer to origination
 (`POST /counterparty/api/external-data/retrieve`, the person's X-Actor passed through), which maps it with the SAME
 shared connector (`helix-common` `FinancialDataConnectors`) and lands it through its own `IngestionGuard`.
+
+**An AA fetch runs only inside a registered, live consent** (week U3 lane d, `docs/AA-CONSENT.md`). The consent is a
+record of counterparty-service (`/counterparty/api/aa-consents`: the AA's consent handle, the customer's AA handle
+encrypted and shown masked, the purpose, FI types, data range, validity and fetch frequency, pinned to an approved
+`CONSENT_RECORD` of the counterparty), registered by a person holding `aa-consent-manage` while the governed
+`AA_CONSENT_POLICY/DEFAULT` is in force (it ships OFF). A fetch names it by `consentRef` (a free-typed `consentHandle`
+that is not registered is 409 `AA_CONSENT_NOT_REGISTERED`, nothing sent); the hub's gate checks the counterparty, the
+policy, the `CONSENT_RECORD` (withdrawn revokes the consent), the status and validity, the provider, the FI types and
+the range, then counts the request against the consent's frequency under the consent's lock together with the
+quota's. The request carries `fiRequest` and a minimised subject; an answer outside the consent (period, handle, FI
+type) is not handed over (`OUTSIDE_CONSENT`, NOT_STATED), and origination re-checks the terms handed with it. A consent
+handle on any other domain's fetch is 400 `AA_CONSENT_HANDLE_NOT_FOR_DOMAIN`.
 
 **Governed configuration (Master Data, maker-checker; `ExternalDataMasterValidator` at submit and at approval):**
 
@@ -288,7 +301,17 @@ provider's own timeout; the sha256 of the exact bytes is on the call log):
 { "contract": "helix.external-data.request/1", "requestId": "<uuid>", "domain": "MCA", "providerCode": "MCA_X",
   "licenceReference": "LIC-…", "requestedAt": "2026-12-04T10:00:00Z",
   "subject": { "cpsReference": "CP-…", "legalName": "…", "registrationNo": "…", "cin": "…", "pan": "…",
-               "gstin": "…", "consentHandle": "…", "country": "IN" } }       // only the identifiers CPS holds
+               "gstin": "…", "country": "IN" } }       // only the identifiers CPS holds
+```
+
+An Account Aggregator request (domain `AA`) carries a minimised subject and the consent's terms, directly after it:
+
+```jsonc
+{ "contract": "helix.external-data.request/1", "requestId": "<uuid>", "domain": "AA", "providerCode": "AA_X",
+  "licenceReference": "LIC-…", "requestedAt": "2026-12-04T10:00:00Z",
+  "subject": { "cpsReference": "CP-…", "consentHandle": "…", "country": "IN" },
+  "fiRequest": { "consentHandle": "…", "fiTypes": ["DEPOSIT"],
+                 "dataRange": { "from": "2025-11-01", "to": "2026-12-04" } } }   // within the registered consent
 ```
 
 **The answer** (200; anything else is not a record):
@@ -325,6 +348,26 @@ usage), `/routing`, `/usage`, `/freshness`, `/calls`, `/records/{id}`, `/counter
 domain STATED / NOT_STATED, both services), `/counterparties/{id}/history`; origination
 `/origination/api/external-data/counterparties/{ref}`, `/freshness`, `/records/{id}`. Screens: **Data connectors**
 (Administration) and the counterparty's **External data** tab.
+
+**Consumers of landed records (U3 lane c).** Three readers quote what the hub landed and never call a provider
+themselves. (1) The EWS scan reads `GET /counterparty/api/external-data/facts?counterpartyRef=&domain=` for every
+ENABLED `EWS_TRIGGER` that names an `externalDomain` (NEWS: adverse items, optionally within `lookbackDays`;
+LITIGATION: pending cases, or pending as respondent) against string bands `amber` / `red` (`>=1`): red raises HIGH,
+amber MEDIUM, source `EXTERNAL_DATA`, the rationale naming the record, provider and freshness and no provider text. A
+domain with nothing landed, a subject that is not the counterparty, a stale record breaching nothing or the hub
+unreachable is NOT_EVALUATED with its reason under `externalDataChecks`, never a pass; NO_RECORD counts 0. A prior
+external signal is carried forward untouched, and named under `externalCarriedForward`, while the hub is unreachable
+(`HUB_UNAVAILABLE`) or refuses the read (a 400 / 404, `HUB_REFUSED`), the EWS_TRIGGER list cannot be read, or the
+trigger is held; only a read the hub answered (a 200) replaces it. The two
+seeded triggers ship `enabled: false`. Once one is enabled, its signal is an open EWS signal like any other, so the
+automated decision lane's `ews.openSignals` fact and `noOpenEws` evidence count it (a REFER, never a decline by
+itself unless the bank's AUTO_DECISION_POLICY says so). (2) GSTN records may carry `counterparties` (trading parties: a check-digited
+GSTIN, legal name, CUSTOMER / SUPPLIER, taxable value, currency, period), validated on landing (one invalid party makes
+the answer unusable). F4 reads them as value-chain lead candidates only when `OPPORTUNITY_SCORING.valueChainLeads.sources`
+lists `GSTN` (the shipped policy states no sources), from a FRESH record whose GSTIN is the counterparty's own, at or
+above `gstnMinSharePct` of the relation's listed value in its currency; no party GSTIN leaves the read. (3) The
+industry view quotes the bank's maker-checker `INDUSTRY_OUTLOOK` notes (none ships) — not a hub record, but listed here
+because it is the third external-intelligence read.
 
 #### 2d-U. Domains as configuration (Theme U)
 
@@ -382,6 +425,7 @@ counterparty the person holds an active role on, as a named person holding `exte
 |---|---|---|---|
 | Online ID&V `POST /counterparty/api/individuals/{ref}/idv/online` | the FACTS domain the individuals policy maps the person's ID type to (`onlineChecks`; CPR → `BH_EKYC` as seeded) | the clear ID as the request's identifier, nothing else of the person | a FACTS record; the check is PENDING_REVIEW for a second person on a match |
 | Per-person screening `POST /counterparty/api/individuals/{ref}/screening` | the SCREENING domain the policy's `screening` block names (`SCREENING_RT_PERSON` seeded, unapproved stub provider) | the name (and nationality); never the date of birth or the ID | hits OPEN on the counterparty's screening list, tagged with the hub record |
+| A person's consumer bureau report `POST /counterparty/api/individuals/{ref}/bureau` (U4 lane e) | the `personFacts` FACTS domain the policy's `consumerBureau` block names for the person's ID type (`IN_CONSUMER_BUREAU` seeded, IN-RBI only, unapproved stub provider) | the clear ID as the request's one identifier; never the name or the date of birth | a FACTS record with `subject_kind INDIVIDUAL`, withheld from every generic hub view; the check row copies its facts (`docs/INDIVIDUALS.md` §15) |
 
 Both are attributed to the call. An answer counts only when the hub landed it for this call or, for a screening,
 repeated the person's own current record or the unpinned record that the same person's latest refused screening on
@@ -394,10 +438,109 @@ on its generic counterparty doors (`…/counterparties/{id}/{domain}/fetch`, `�
 counterparty's panel does not list it. The individuals door refuses an unmarked domain (409
 `INDIVIDUAL_SCREENING_NOT_CONFIGURED`; the policy validator 400).
 
+A person-bureau domain is marked `personFacts: true` (a FACTS domain owned by COUNTERPARTY). The hub refuses it on its
+generic doors whatever the request carries: the fetch and `/facts` with 409 `EXTERNAL_DATA_PERSON_BUREAU_DOOR`
+naming the individuals bureau door, and real-time screening with 400 `EXTERNAL_DATA_NOT_SCREENING`, all before
+anything is sent or logged. Its landed record (`subject_kind INDIVIDUAL`) is withheld from the record view and the
+counterparty's history (`withheld: PERSON_FACTS`), the panel does not list it, its evidence is stored under the DMS
+subject `ExternalDataPerson`, and a `SCORECARD_BUREAU_INPUT` or an `onlineChecks` entry naming it is 400. Only the
+individuals bureau door asks it, through `fetchOfPerson`, with the person's identifier only (`docs/INDIVIDUALS.md` §15).
+
 A request identifier is never served from a stored record. Every hub rule holds unchanged: an approved provider, the
 DATA egress channel, quota, evidence in the DMS before parsing, routing fallback on an outage, and a 4xx stopping the
 chain. A new ID type's online check is four maker-checker records and no code (`docs/INDIVIDUALS.md` §10,
 `e2e_individuals_ekyc_config`).
+
+#### 2d-W. Provider wire mappings (U3 lane e)
+
+**What is code and what is configuration.** A source stays configuration (§2d-U: a domain, a provider and a routing
+record). A provider whose API does not speak the canonical `helix.external-data.request/1` /
+`helix.external-data.response/1` contract needs a **wire mapping**: code in the closed helix-common catalogue
+`com.helix.common.ingest.wire.ExternalDataWires`. A mapping builds the provider's own request from the hub's canonical
+one, and turns the provider's answer back into the canonical response map that the existing domain connector already
+reads. The `EXTERNAL_DATA_PROVIDER` record **selects** a mapping by code (`payload.wireMapping`). With no
+`wireMapping`, the provider speaks the canonical contract, byte for byte as before. A mapping adds no domain, no
+connector, no HTTP client, no egress channel and no lock. Every hub rule holds unchanged.
+`GET /counterparty/api/external-data/wire-mappings` lists the catalogue.
+
+**The four shipped mappings are SYNTHETIC.** Every shape is invented, and no real provider's schema, host or licence is
+in the repository. Each states `synthetic: true`, adapter version 1 and wire version "1".
+
+| Code | Domain | Sends | Needs one of |
+|---|---|---|---|
+| `SYNTH_REGISTRY_WIRE_1` | MCA | `cin`, `registrationNo` | `cin`, `registrationNo` |
+| `SYNTH_COMMERCIAL_BUREAU_WIRE_1` | CIBIL | `pan`, `cin` | `pan`, `cin` |
+| `SYNTH_CRILC_WIRE_1` | CRILC | `pan`, `cin` | `pan`, `cin` |
+| `SYNTH_GST_RETURNS_WIRE_1` | GSTN | `gstin` | `gstin` |
+
+How the synthetic envelope is read:
+
+- **Request.** `{hdr{ver, msgId = the hub's requestId, ts}, qry{…}}`. `qry` holds only the mapping's declared keys
+  that the subject states. The counterparty's other identifiers, its name, its reference, its country and the licence
+  reference are never sent. The call row's `requestSha256` is the hash of those exact bytes.
+- **Answer.** `res.cd` `00` is FOUND and `04` NO_RECORD; any other code is unusable. `res.ref` is required and becomes
+  `providerReference`, so the D3 idempotency key stays `XDATA/<domain>/<provider>/<res.ref>`. `res.asOn` (dd-MM-yyyy)
+  is required and becomes the ISO `asOf`. `hdr.msgId` must be this request's id.
+- **Translation.** Code tables are closed. A closed-table code the shape reads is required: absent or unknown, it is unusable (INVALID_RESPONSE, metered, the next provider tried). An optional amount, whole number or Y/N flag left out is absent from the canonical data, never 0 or false. Dates use a strict pattern. Amounts are
+  JSON numbers, never negative or scaled: a stated `body.unit` other than `1` is unusable (Q4). GSTN periods `MMyyyy`
+  become yyyy-MM. Each mapping emits exactly the field vocabulary its canonical connector reads.
+
+**How a bank adds a real one.** A real provider's adapter is a new entry in the catalogue, written on base. It may be
+written only from a specification the bank is licensed to have published (open question Q1 in
+`docs/handoff/u3-lane-e.md`). It carries `synthetic: false` and its own suite on a stub. The provider record then
+names its code through the ordinary maker-checker path, together with the DATA-channel host approval. There is no
+credential field: authentication is open question Q2.
+
+**Refusals.** A record the validator refuses is never stored, so no provider ever names it. Each read-time refusal
+is recorded as a call-log row and an audit event, and nothing is sent. An unusable 200 was sent and answered: it is
+metered and recorded the same way, and the chain moves on.
+
+| When | Answer |
+|---|---|
+| At submit or approval (`ExternalDataMasterValidator`): an unknown code, another domain's code, a non-text, blank or padded value, an explicit null, any code on an AA provider | 400 naming the codes this release ships for the domain |
+| At read time: a stored record naming a mapping this release does not ship, or one for another domain | 409 `EXTERNAL_DATA_WIRE_MAPPING_UNKNOWN` (outcome NOT_APPROVED, unmetered). The provider stays listed with the blocker "wire mapping … is not one this release ships" |
+| The subject states none of the mapping's `requiresOneOf` (reachable only where a bank has widened the domain's identifiers) | 409 `EXTERNAL_DATA_WIRE_SUBJECT_INCOMPLETE` (SUBJECT_INCOMPLETE, unmetered). The message names the keys, never a value |
+| A 200 the mapping cannot read: a wrong envelope or version, another request's `msgId`, an unknown or absent code, a bad date, no `res.ref`, a scaled unit | INVALID_RESPONSE, metered like every 200. The warning names the mapping and the field path, never a value. Routing falls back to the next provider |
+
+An HTTP 4xx still stops the chain as REJECTED_BY_PROVIDER. Evidence comes first: the WIRE bytes go into the DMS before
+any translation, and a quarantined answer is never translated and lands nothing.
+
+**Provenance.** The call row and the counterparty-side record (`wire_mapping`, counterparty V109.500) state
+`wireMapping` as `<code>@<adapterVersion>`. So do the landing and `EXTERNAL_DATA_FETCHED` audit details and the
+hand-over provenance. Records written before V109.500, and every canonical provider's records, state nothing: the key
+is absent, never a default. GSTN is handed to origination with the canonical payload. Origination is unchanged and
+stores nothing new, so there the mapping is stated on the hub's call row, and `evidenceSha256` is the wire bytes' sha.
+
+**Reference seeds.** `REF_MCA_WIRE`, `REF_BUREAU_WIRE`, `REF_CRILC_WIRE` and `REF_GSTN_WIRE` ship global, unapproved,
+`illustrative: true`, with `baseUrl ""`, `host ""` and no licence. No routing is seeded. `config/overlays/india-wire-reference/`
+(stage `uat`) appends them to the routing orders with `list-add`, keeping whatever order the bank holds.
+`e2e_india_adapters_1`.
+
+**Mappings II (U4 lane e).** Five more SYNTHETIC mappings join the catalogue after the first four:
+`SYNTH_LITIGATION_WIRE_1` (LITIGATION), `SYNTH_NEWS_WIRE_1` (NEWS), `SYNTH_SANCTIONS_WIRE_1` (SCREENING_RT, sends
+`legalName`), `SYNTH_CONSUMER_BUREAU_WIRE_1` (FACTS on `IN_CONSUMER_BUREAU`, sends `panNumber`) and
+`SYNTH_PERSON_SANCTIONS_WIRE_1` (SCREENING_RT_PERSON, sends `personName` + `nationality`, requires `personName`).
+Each states its `connector`: a built-in domain's mapping is its domain's own connector and emits nothing; a configured
+domain's is `SCREENING` or `FACTS`, and a FACTS mapping lists the canonical paths it `emits`. Every closed-table code these
+shapes read is read as REQUIRED, as §2d-W states for U3 lane e's four: litigation `st` and `rl`, news `cat`, the
+screening list code `l` and risk band `r`, and the consumer bureau's file status `fs`. An absent code is
+INVALID_RESPONSE ("`<path>` is required"), metered, and the next provider is tried. It is never a record landed with
+the code missing, which would, for example, read a pending suit with no role as not against the subject.
+
+| Check (`ExternalDataWires.problem(code, domain)`, at submit, at approval and on every read) | Refusal |
+|---|---|
+| Any mapping sending a date-of-birth key (`dob`, or a key containing `birth`) | the mapping is not built: it never ships |
+| The domain's connector is not the mapping's (LITIGATION edited to land through FACTS, with the litigation mapping's provider on it; SCREENING_RT cannot be edited to FACTS — the domain gate refuses it) | 400 at submit; at read time the blocker, not callable |
+| A `requiresOneOf` key is not one of the domain's identifiers | as above |
+| A sent key is neither one of the domain's identifiers nor a declared identifier type (`nationality` is a type, not an identifier) | as above |
+| A FACTS domain's required fact path is not in the mapping's `emits` | as above |
+
+So a domain edited after its provider was approved (its identifiers changed) refuses the mapped call before any byte
+leaves (`EXTERNAL_DATA_WIRE_MAPPING_UNKNOWN`, the mismatch sentence, the providers view's blocker), and a restored
+domain makes it callable again. A sanctions or person-screening answer the mapping cannot read is INVALID_RESPONSE and
+the screening is NOT_PERFORMED (never clear, no hit opened, `SCREENING_REALTIME_NOT_PERFORMED` on the trail); an empty
+hit list is a stated NO_MATCH. A stated sentiment needs its scale (`-1..1`, never converted); a screening score is
+`0-1`. `e2e_india_adapters_2`.
 
 ### 2e. A sales channel's application → origination / counterparty / decision (Theme I + H.7, W3 lane a)
 
@@ -405,7 +548,8 @@ A bank's online journey, a partner or an API consumer delivers a loan applicatio
 The channel never becomes a person: it cannot adopt, approve, route or decide anything, and nothing it sends sets an
 RM of record.
 
-**Channel vocabulary.** `CODE_VALUE/CHANNEL`: `BRANCH` (default — a person's New-deal form), `ONLINE`, `PARTNER`, `API`.
+**Channel vocabulary.** `CODE_VALUE/CHANNEL`: `BRANCH` (default — a person's New-deal form), `ONLINE`, `PARTNER`, `API`,
+`PORTAL` (the bank's own application page, U3a below; never offered on the New-deal form).
 `loan_applications.source_channel` / `source_external_ref` and `counterparties.source_channel` / `source_external_ref`
 carry it (nullable; legacy rows read **Not stated**). The New-deal form may name an ACTIVE channel code (400
 otherwise) and never an external ref — only the intake writes one. `GET /origination/api/applications?sourceChannel=`
@@ -424,6 +568,47 @@ intake may set; absent or empty, an intake naming a scheme is 400 and the bank t
 budget 5000 ms, caps 5 documents × 5 MiB (25 MiB of bytes is ≈ 33.4 MiB of base64, under the gateway's 50 MiB request
 limit). BRANCH has no policy.
 
+**The bank's own page (U3a).** `PORTAL` is the FIRST-PARTY channel: the bank's application page `#/portal/apply`
+(no sign-in), which runs the same intake in-process as `apiclient.portal.first-party` (`ChannelIntakePolicy.FIRST_PARTY_PRINCIPAL`).
+That name has a dot, so no API client id can hold it; the validator pins it to `PORTAL` (any other principal on PORTAL,
+or the first-party principal on any other channel, is 400), and PORTAL may be enabled only naming it. PORTAL takes no
+instant decision and no scheme (the validator refuses either, 400 at submit and approval), and no customer reference:
+the door's closed body has no such key (400 `PORTAL_FIELD_UNKNOWN`), and counterparty-service's resolve refuses a
+PORTAL delivery naming one (400). It ships OFF and illustrative.
+No API client delivers or reads as PORTAL (`POST /origination/api/intake/applications` with vendor `PORTAL` is 403
+`PORTAL_FIRST_PARTY_ONLY`; its receipt read is the unknown-ref 404), and no person labels a deal PORTAL (400
+`PORTAL_CHANNEL_RESERVED`).
+- **The doors**, anonymous, under `/origination/api/portal/applications` — the gateway's only other token-less prefix
+  beside the RFI portal's, normal form only (400 otherwise), a caller's `X-Actor` and `Authorization` stripped:
+  `GET …/form` (jurisdictions, facility types, segments, required documents, caps, whether a check question is
+  needed), `POST …/captcha {token}`, `POST …` (the application, `X-Captcha-Token: <challengeId>:<answer>`) and
+  `POST …/status {token}` and `POST …/more-documents {token, documents}` (`X-Captcha-Token` as the submit). Each body
+  has closed keys (`PORTAL_FIELD_UNKNOWN` names the extra one).
+- **More documents** are taken only while the application is still `INTAKE` and the applicant's view reads
+  `INFORMATION_REQUIRED`, and only of a type still required (400 `PORTAL_DOCUMENT_NOT_REQUIRED`). Otherwise 409
+  `PORTAL_DOCUMENTS_NOT_EXPECTED`; more than the policy's `maxDocuments` held in all is 409 `PORTAL_DOCUMENT_CAP`. Each
+  document is scanned as at submit. An unknown code is the same 404; a closed policy or an intake refusal is the closed
+  sentence (`PORTAL_APPLICATIONS_CLOSED`), never a policy fact.
+- **The tracking code** is 32 random bytes drawn by the browser, base64url (43 characters), sent only in request
+  bodies: the applicant's only credential and the idempotency key. The external ref is
+  `PA-` + the first 32 hex of SHA-256(`helix.portal-application/1|` + code); the code itself is stored nowhere. A
+  replay with the same body is the same application; another body is 409 `INTAKE_PAYLOAD_DIFFERS` ("start a new one").
+  An unknown and a malformed code give the same 404.
+- **A check question is required.** With the CAPTCHA provider `none` (shipped), the page is closed: 409
+  `PORTAL_CAPTCHA_NOT_CONFIGURED`. A closed or absent policy is 409 `PORTAL_APPLICATIONS_CLOSED`, one sentence naming
+  no policy fact.
+- **The applicant sees statuses only**: the application reference, its status, the document types still required,
+  each document's declared type and status, and when it was received.
+- **Identifiers the applicant typed never link.** Every identifier match of a PORTAL delivery is listed
+  `MATCH_NOT_LINKED … SELF_ASSERTED_IDENTIFIER` and a NEW prospect is created (never AMBIGUOUS, never linked); and a
+  portal prospect not yet adopted by a bank person never takes another channel's identifier link
+  (`SELF_ASSERTED_UNADOPTED`), nor a CRM pull's: `pull-borrower` / `pull-batch` set such a match aside, name it in
+  the result message and the `CRM_BORROWER_PULLED` detail as an advisory candidate, and proceed as if it were absent
+  (the bank's own prospect is created). Adoption is the ordinary channel-prospect adoption; no RM of record is set.
+- **The bank's view.** `GET /origination/api/channel-intake/portal-posture` (a person holding `channel-intake-review`;
+  internal-only) states whether the page is OPEN or CLOSED and why, the policy's state, the `CODE_VALUE` entry and the
+  CAPTCHA provider. The Channel Intake screen shows it as a card, and PORTAL rows carry "Self-asserted identity".
+
 **Scopes a channel client may hold** (none is internal-only):
 
 | Scope | What it reaches |
@@ -435,7 +620,8 @@ limit). BRANCH has no policy.
 **Internal-only additions** (`ApiClientScopes.INTERNAL_ONLY`; no API client can hold them): `* /counterparty/api/initiation/intake/**`
 (the SERVICE-only resolution door, writers `helix.counterparty.intake.writers` = `system.origination-service`, and the
 bank's adoption), `GET /origination/api/intake` (the bank's register), `GET /origination/api/applications/*/intake`
-(the documents verdict — deliberately not under the receipt scope), `GET /origination/api/applications/*/channel-duplicates`, `POST /origination/api/applications/*/intake/documents/*/type`,
+(the documents verdict — deliberately not under the receipt scope), `* /origination/api/channel-intake/**` (U3a: the
+bank's view of its application page, `GET …/portal-posture`), `GET /origination/api/applications/*/channel-duplicates`, `POST /origination/api/applications/*/intake/documents/*/type`,
 `GET /decision/api/channel-decisions/*/readiness` and `…/record`. The bank's reads are person-only behind
 `channel-intake-review` (RM, RM_HEAD, CREDIT_OPS, CREDIT_OFFICER, CREDIT_HEAD, COMPLIANCE); the verdict also admits
 `helix.origination.intake.verdict-readers` (shipped `system.decision-service`).
@@ -661,6 +847,88 @@ from, and the next pass posts the same key and bytes again. There is no "close" 
 (`ackOverdue`) until the CBS acknowledges it or a person requeues it. Nothing on this path writes an
 exposure, ECL row, limit, collateral, export batch or status (`e2e_cbs_writeback`).
 
+#### 2f-F. Charge filings → the central registry of security interests and the companies registry (U4 lane a)
+
+**What travels.** One filing of a charge the bank holds over a deal's collateral: `POST` of a `helix.charge-filing/1`
+JSON document to a governed registry endpoint (the registry itself, or the bank's filing relay), one filing per
+(deal, collateral, registry kind, filing kind). Registry kinds: `SECURITY_INTEREST_REGISTRY`, `COMPANIES_REGISTRY`.
+Filing kind: `CREATION` only (modification and satisfaction are not built; a record naming them is 400
+`FILING_KIND_NOT_BUILT`).
+
+**Two keys before any byte leaves**, each maker-checker: an APPROVED, `enabled` `FILING_ENDPOINT/<CODE>` record
+(helix-common `FilingEndpointPolicy`, closed schema at submit, bulk and approval and again on every read: `endpoint`
+https, or http only to loopback; `host` = the endpoint's host; `registryKind`; `jurisdictions` (at least one);
+`filingKinds` ⊆ {CREATION}; `enabled`; `ackMode` SYNC only (`FILING_ACK_MODE_NOT_BUILT`); `timeoutMs` 500–30000,
+`maxAttempts` 1–50, `backoffBaseSeconds` 5–3600 doubling; `filerReference`, `purpose`, `owner`; any other key — a
+credential included — is 400) AND its exact host on the **FILING egress channel** (`HELIX_FILING_EGRESS_ALLOWED_HOSTS`,
+loopback by default, or an ACTIVE `LLM_EGRESS_ALLOWLIST` record naming `FILING`; a DATA or CBS approval never opens it).
+A FILING_ENDPOINT is ONE global record: a jurisdiction on the record (or two ACTIVE lines of one code) reads
+`RECORD_AMBIGUOUS` and holds every filing it might cover. No record ships: delivery is OFF. Helix holds no registry
+credential, certificate or key; the registry or relay authenticates Helix at the network layer.
+
+**Prepare and approve (people).** `POST /decision/api/charge-filings {applicationRef, collateralId, registryKind,
+chargeCreatedOn, securedAmount, currency, instrumentDocumentId}` by a person holding `charge-filing-prepare` (CAD_OPS,
+CREDIT_OPS): the deal's binding approval of record and an open CAD case are required (409
+`CHARGE_FILING_DECISION_NOT_APPROVED` / `CHARGE_FILING_CAD_NOT_OPEN`), a withdrawn application is 409, the instrument
+must be a served document of the deal in decision's DMS, one live filing per charge (409 `CHARGE_FILING_EXISTS`,
+`KeyedLock("charge-filing", …)` + `uq_charge_filing_live`). An e-signed instrument, which the e-sign adapter stores as
+`EsignSigned` under its e-sign request rather than under the deal, counts as the deal's only when that request is
+COMPLETED, recorded this very document as its signed artefact, and its generated document and execution package both
+name the deal (otherwise 409 `CHARGE_FILING_INSTRUMENT_NOT_THE_DEALS`); once the provider has re-delivered a different
+outcome for that request (`redeliveryDiffers`, the status left COMPLETED) its artefact backs no filing, at prepare or at
+approval (409 `CHARGE_FILING_INSTRUMENT_SIGNATURE_DISPUTED`, naming the request). Origination, counterparty-service and the rules are read
+strictly (502, nothing written). The payload is stored in the DMS and pinned by sha256. Approve by a DIFFERENT person
+holding `charge-filing-approve` (CAD_HEAD, CREDIT_ADMIN, LEGAL), which re-reads every quoted fact (409
+`CHARGE_FILING_INPUTS_MOVED`), the instrument (`CHARGE_FILING_INSTRUMENT_NOT_SERVED`) and the payload's bytes → QUEUED.
+Reject (an approver, never the preparer) and withdraw (the preparer) end a PREPARED filing.
+
+**`helix.charge-filing/1`** (fixed key order; a field is ABSENT when its owner does not state it, never invented):
+`contract`, `filingKey` (= the filing's random reference, also the `Idempotency-Key`), `registryKind`, `filingKind`,
+`jurisdiction`, `filerReference` (when an endpoint resolves at prepare), `chargor {counterpartyRef, legalName,
+legalForm, registrationIdentifier}`, `asset {collateralId, collateralType, description, location, registryAssetId,
+chargeRanking}`, `charge {createdOn, securedAmount (a plain decimal string), currency, instrument {documentId,
+sha256}}`, `applicationRef`. Headers: `Idempotency-Key`, `X-Helix-Contract`, `X-Helix-Payload-Sha256`,
+`X-Helix-Endpoint`, `X-Helix-Filing-Reference`. Redirects are never followed.
+
+**`helix.charge-filing.ack/1`** (the synchronous answer): `{contract, filingKey, status: REGISTERED | REJECTED |
+RECEIVED, registryReference, registeredOn, errors[{code}]}`. Every answer is stored in the DMS before it is parsed
+(quarantined = `ANSWER_QUARANTINED`, nothing read).
+
+| Answer | Status | Retried |
+|---|---|---|
+| REGISTERED with a reference (`[A-Za-z0-9._/:-]{1,200}`) and a date on or after the creation date and no later than the day after the server's date (one day of time-zone slack) | REGISTERED (terminal; the work item closed) | — |
+| REJECTED | REJECTED_BY_REGISTRY (terminal; only coded errors `[A-Z0-9_]{1,60}` kept, never message text) | no; a corrected filing is prepared |
+| RECEIVED on a SYNC endpoint, another filing key, no reference, non-JSON, unknown status, oversized | PENDING (`RECEIVED_UNDER_SYNC`, `CHARGE_FILING_ACK_KEY_MISMATCH`, `UNREADABLE_ANSWER`, `ANSWER_TOO_LARGE`) | yes, to `maxAttempts`, then FAILED |
+| 5xx, timeout, connection refused | PENDING | yes, then FAILED |
+| 3xx / 4xx | REFUSED (`FILING_REDIRECT_NOT_FOLLOWED` / `HTTP_4xx`) | only by a person's requeue |
+| an answer the document integrity check quarantines | ANSWER_QUARANTINED (stored as evidence, nothing of it read) | only by a person's requeue (`charge-filing-operate`) |
+| the answer could not be stored as evidence | PENDING (`EVIDENCE_NOT_STORED`, nothing of it read) | yes, to `maxAttempts`, then FAILED |
+| (before a post) the payload document no longer matches its pinned sha256 | PAYLOAD_CHANGED (terminal, the live key released, nothing sent) | no; a corrected filing is a new one |
+
+The `charge-filing-sweep` reads the records strictly (an outage is `CHARGE_FILING_REGISTRY_UNAVAILABLE`, nothing sent),
+re-resolves the endpoint on every claim (`NO_ENDPOINT`, `ENDPOINT_AMBIGUOUS`, `ENDPOINT_DISABLED`, `RECORD_INVALID`,
+`RECORD_AMBIGUOUS`, `FILING_EGRESS_REFUSED` hold it; a filing is pinned to the endpoint of its first post), writes the
+attempt `IN_FLIGHT` with a lease and posts with no transaction open; a post whose answer was never recorded is
+`OUTCOME_UNKNOWN` after the lease and posted again with the same key and bytes; a late answer is kept and surfaced
+(`lateAnswers`, `CHARGE_FILING_LATE_ANSWER`), never applied. `POST …/{ref}/requeue {reason}` by a person holding
+`charge-filing-operate` (CAD_OPS, CAD_HEAD, CREDIT_ADMIN) from REFUSED / FAILED / ANSWER_QUARANTINED.
+
+**The deadline** is governed: `CHARGE_FILING_RULE/<KEY>` (helix-common `ChargeFilingRulePolicy`, maker-checker:
+registry kind, jurisdictions, filing kind, `daysFromCreation` 1–365, chargor legal forms, optional collateral types,
+source, owner). One matching rule gives the due date (`RULE`); none is `DEADLINE_NOT_GOVERNED` (no due date, no work
+item); two are `RULE_AMBIGUOUS` (never the shorter). A record that decides nothing (on a jurisdiction, sharing its key
+with another ACTIVE record, or failing its schema) but says it covers the filing refuses prepare and approve with 409
+`CHARGE_FILING_RULE_NOT_USABLE` naming it: fix or retire the record. No rule ships. A governed due date opens one `CHARGE_FILING_DUE`
+work item in `cad.queue`, closed when the charge is registered or a corrected filing supersedes it. Coverage
+(`GET /decision/api/charge-filings/coverage?applicationRef=`) states ON_TIME / OVERDUE / REGISTERED_ON_TIME /
+REGISTERED_LATE / DEADLINE_NOT_GOVERNED / RULE_AMBIGUOUS / SUPERSEDED (a filing that is not the latest of its charge,
+whose deadline the later filing carries) per filing; OVERDUE is noticed once
+(`CHARGE_FILING_OVERDUE`), each failure state once (`CHARGE_FILING_FAILED`), to CAD_OPS and CREDIT_ADMIN, with no
+applicant leg. `GET …/required/{applicationRef}` lists every collateral a rule covers and the latest filing's state.
+
+Nothing on this path writes a collateral, perfection status, CAD item, decision, limit, exposure or figure of record
+(`e2e_charge_filing`).
+
 ### Wired adapter: Auto-scoring PD calibration → config-service
 
 Auto-scoring (`modules/autoscoring`, :8093) is the bank's own rating-model workbench: it AUTHORS and
@@ -844,6 +1112,85 @@ time was spent") with no call. A bank's own bean is not budgeted by Helix.
 nocontent, unknown, malformed, trailing (an object followed by more text), duplicate (an object naming `status` twice),
 oversize, redirect, slow and slowbody. It is not the ICAI service. Suite: `e2e_udin_verification`.
 
+### 2i. An e-sign / e-stamp provider → document execution (U4 lane b; e-stamp not built)
+
+**Ships OFF.** `ESIGN_POLICY/DEFAULT` is seeded global, illustrative and `enabled: false`, and no `ESIGN_PROVIDER` is
+seeded. Enabling e-sign waits for the bank's legal review of the signing method and the provider's licence. While it
+is off every request is 409 `ESIGN_DISABLED` and the readiness read
+(`GET /decision/api/esign/readiness/{generatedDocumentId}`) says `legalReviewRequired: true`. e-stamp is NOT built in
+this release: the policy refuses `stamp.enabled: true` and any `stampBeforeSign` (400).
+
+**The two keys**, each maker-checker:
+1. **An APPROVED `ESIGN_PROVIDER/<CODE>` record** (helix-common `EsignProviderPolicy`, closed, run in
+   `MasterController.gate()` at submit, bulk and approval and again on every read). It holds `contract`
+   `helix.esign/1`, an https `baseUrl` (plain http only to loopback), `host` (exactly the URL's host), the
+   `licenceReference` and `licenceExpiry` (an expired licence is 409 `ESIGN_PROVIDER_LICENCE_EXPIRED`),
+   `capabilities` (`ESIGN`) and `methods` (`REMOTE_ONE_TIME_CODE`, `CERTIFICATE_TOKEN`). A secret-looking key is refused
+   anywhere: a credential never sits in a master.
+2. **The provider's exact host on the ESIGN egress channel** (`HELIX_ESIGN_EGRESS_ALLOWED_HOSTS` /
+   `helix.llm.egress.esign-allowed-hosts`, loopback by default, or an approved `LLM_EGRESS_ALLOWLIST` record naming
+   `ESIGN`; another channel's approval never opens it). An unlisted host is refused before any byte leaves
+   (409 `ESIGN_PROVIDER_EGRESS_REFUSED`, audited `ESIGN_EGRESS_REFUSED`), and checked again before every exchange.
+
+**Who and what.** A request is a named PERSON holding `esign-request` (CAD_OPS, CAD_HEAD, CREDIT_ADMIN; a SERVICE or AI
+principal is 403), naming an execution document whose generated document is CONFIRMED or ISSUED, of a template the
+policy lists, with 1 to `maxSigners` unsigned signatories each with a side, by a method both the policy and the
+provider allow. One open request per document; a document signed once is not sent again (409 `ESIGN_ALREADY_SIGNED`);
+an open request blocks the document's withdrawal (409 `ESIGN_REQUEST_OPEN`). A signatory name holding a run of 12 or
+more digits is never sent (409).
+
+**The wire** (no transaction is open while it runs; redirects are never followed; connect 3 s, exchange 10 s):
+
+```
+POST <baseUrl>/envelopes                Idempotency-Key: <requestRef>
+{"contract": "helix.esign/1", "requestRef": "17",
+ "document": {"filename", "contentType", "sha256": "<base64 sha256>", "bytesBase64"},
+ "signers": [{"seq": 1, "name", "side": "INTERNAL|CUSTOMER", "method"}], "licenceReference"}
+-> {"contract", "requestRef", "envelopeRef", "status": "ACCEPTED|REJECTED", "reason"?}
+
+GET  <baseUrl>/envelopes/{envelopeRef}
+-> {"contract", "requestRef", "envelopeRef", "status": "PENDING|COMPLETED|DECLINED|EXPIRED",
+    "documentSha256", "artefactSha256"?, "completedAt"?,
+    "signers": [{"seq", "name", "side", "method", "signedAt", "providerSignerRef"}]}
+
+GET  <baseUrl>/envelopes/{envelopeRef}/artefact   -> the signed PDF
+POST <baseUrl>/envelopes/{envelopeRef}/cancel      {"contract", "requestRef", "envelopeRef"}
+-> {"contract", "requestRef", "envelopeRef", "status": "CANCELLED"}   (closed, every key required)
+```
+
+Every digest is the base64 of the 32-byte sha256. The signing copy is the generated document's HTML, stored in the DMS
+(subject `EsignSource`) before it is sent and re-checked against its pin on a re-send.
+
+**Every answer**, in order: over `maxAnswerBytes` is refused; a 3xx is not followed; one holding a run of 12 or more
+digits is refused before a byte is stored (`ESIGN_ANSWER_REFUSED`, its sha and status only); the rest is stored in the
+DMS as evidence (subject `EsignEvidence`), refused for nothing if quarantined, then parsed strictly (a duplicated key
+refused) against the closed key sets. A 4xx to the send is REJECTED (terminal); an unanswered send is SEND_FAILED,
+re-sent by a person under the same Idempotency-Key (a PENDING_SEND older than `helix.esign.send-in-doubt-seconds`,
+120, is re-sendable too), FAILED at `maxAttempts`.
+
+**Landing.** A COMPLETED answer lands only when its `documentSha256` is the signing copy's and its signers are the
+pinned signatories (seq, name folded for case and spacing, side, method; hashed canonically) — otherwise the request
+is FROZEN (`ESIGN_DOCUMENT_HASH_MISMATCH` / `ESIGN_SIGNER_MISMATCH`). The artefact must start `%PDF-` and hash to the
+stated `artefactSha256` (at most `maxArtefactBytes`, ceiling 20 MB); it is stored in the DMS (subject `EsignSigned`)
+and lands once through `IngestionGuard` (source `ESIGN_PROVIDER`); a quarantined artefact holds the request
+ARTEFACT_QUARANTINED. A re-delivery after COMPLETED that differs is flagged `redeliveryDiffers` and audited, never
+applied. A generated document whose state moved under a request (withdrawn, re-generated) ends the request
+SOURCE_WITHDRAWN / FROZEN. Cancel (a reason of at least 10 characters, never a run of 12 or more digits) marks the
+request CANCELLED first, then tells the provider, only while the policy is enabled. The CANCEL step says what the
+provider answered: PROVIDER_TOLD only for a 2xx of the closed cancel shape naming this request and envelope;
+PROVIDER_REFUSED for a 4xx; PROVIDER_NOT_TOLD for a 5xx, an unanswered call, a lane switched off or a provider no
+longer callable; ANSWER_INVALID for another 2xx; the screen's own outcomes otherwise. A CANCELLED request holding an
+envelope the provider was not told of is cancelled again by a person (`ESIGN_CANCEL_RETRIED`; the first cancel's reason,
+person and time kept); once told, another cancel is 409 `ESIGN_NOT_CANCELLABLE`. The `esign-refresh-sweep` refreshes ACCEPTED and ARTEFACT_QUARANTINED requests and does nothing while the
+policy is off.
+
+**What it does not do.** It never edits the generated document, never marks a signatory signed, never moves an
+execution document's status, and never writes a figure, decision or status. Applying a landed signature to the
+execution record is a follow-up (U4 lane b handoff).
+
+**The stub.** `scripts/esign_provider_stub.py` (an OS-assigned port) speaks `helix.esign/1` with a synthetic signed
+PDF and no real certificate. It is no real provider. Suite: `e2e_esign_estamp`.
+
 ### Outbound read: Power BI (and any BI tool) → governed report datasets (`portfolio-service`, Theme M)
 
 A BI tool reads the same governed datasets the Ad-hoc Reports screen runs over, as JSON, through a read-only
@@ -860,9 +1207,10 @@ record.
   field's currency field), whether it is scoped and the owner read(s) it quotes. `GET
   /portfolio/api/reports/datasets/{key}/rows` returns `{dataset, label, scope, sources, fields, rowCount, rows,
   warnings, provenance: DETERMINISTIC}` — one JSON object per row, capped at `helix.reports.max-rows`. A missing
-  X-Actor is 400; a reader holding neither `report-dataset-bankwide` nor `report-dataset-own-book` is 403 (an RM
+  X-Actor is 400; a reader holding none of `report-dataset-bankwide`, `report-dataset-own-unit` or `report-dataset-own-book` is 403 (an RM
   gets only their own book — counterparties whose `rmId` they are, read live — and the response says
-  `scope: OWN_BOOK`). Every read is audited `REPORT_DATASET_READ` with the actor and scope.
+  `scope: OWN_BOOK`). A unit scope (`report-dataset-own-unit`, `docs/UNIT-SCOPED-READS.md`) is a person's read, so
+  `powerbi.reader`, a SERVICE principal, never reads one. Every read is audited `REPORT_DATASET_READ` with the actor and scope.
 - **Datasets (Theme M + H.8).** `PIPELINE`, `TASKS_SLA`, `USERS_SLA`, `COLLATERAL_VALIDITY`, `MER`, `DECISIONS`,
   `COMPLIANCE_RULE_EVENTS`, `AUTO_DECISIONS`, plus the earlier `EXPOSURE_BOOK` and siblings. Each reads its OWNER's
   API (origination, workflow, decision, counterparty, the services' audit trails) — never another service's tables —

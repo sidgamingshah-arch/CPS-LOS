@@ -133,8 +133,12 @@ public class MasterController {
         // Theme Q: SERVICING_POLICY (schedule methods / caps, the servicing amendment switches — only a built type may be
         // enabled — the settlement waivers, never PRINCIPAL, and the quote's day count, fee and window).
         com.helix.common.facility.ServicingPolicy.validate(masterType, recordKey, payload);
+        com.helix.common.facility.GuaranteeSchemePolicy.validate(masterType, recordKey, payload);   // U4c: GUARANTEE_SCHEME
+        com.helix.common.facility.AgencyPanelPolicy.validate(masterType, recordKey, payload);   // U4c: agency empanelment
         // U1 lane c: PROJECTION_VALIDATION_POLICY (closed keys, every line's class has a tolerance, no duplicate line).
         com.helix.common.policy.ProjectionValidationPolicy.validate(masterType, recordKey, payload);
+        com.helix.common.dms.esign.EsignProviderPolicy.validate(masterType, recordKey, payload);   // U4 lane b
+        com.helix.common.dms.esign.EsignPolicy.validate(masterType, recordKey, payload);           // U4 lane b
         // D3 / E2: EXTERNAL_DATA_PROVIDER (domain, licence, coverage, quota, unit cost, refresh policy, approved, the
         // exact host the DATA egress channel must also approve), EXTERNAL_DATA_ROUTING (the governed fallback order of
         // a domain's providers) and REPORT_INTEL_POLICY (third-party report variance thresholds).
@@ -160,6 +164,10 @@ public class MasterController {
         if (individualIdentity != null) individualIdentity.validate(masterType, recordKey, payload);
         // Week U2 (lane f): COMMITTEE_MEETING_POLICY (the agenda cap 1..100 and the advisory narrative switch; closed keys).
         com.helix.common.committee.CommitteeMeetingPolicy.validate(masterType, recordKey, payload);
+        // U4 lane a: FILING_ENDPOINT (a charge registry endpoint: https, its exact host, registry kind, jurisdictions, SYNC).
+        com.helix.common.filing.FilingEndpointPolicy.validate(masterType, recordKey, payload);
+        // U4 lane a: CHARGE_FILING_RULE (a statutory filing window in calendar days per registry kind and jurisdiction).
+        com.helix.common.filing.ChargeFilingRulePolicy.validate(masterType, recordKey, payload);
         // Theme M: REPORT_SCHEDULE (an ACTIVE REPORT_DEFINITION, a DAILY / WEEKLY / MONTHLY cadence, recipient ROLES only).
         if (reportSchedules != null) reportSchedules.validate(masterType, recordKey, payload);
         // U1a: JURISDICTION_AVAILABILITY (a jurisdiction profile's key, exactly {onboarding: boolean}; global, MasterDataService).
@@ -171,6 +179,8 @@ public class MasterController {
         if (security != null) security.validate(masterType, recordKey, payload);
         com.helix.common.ingest.ChannelIntakePolicy.validate(masterType, recordKey, payload);
         com.helix.common.export.CbsEndpointPolicy.validate(masterType, recordKey, payload);
+        // Week U3 (lane d): AA_CONSENT_POLICY (closed keys; purposes, FI types and which are landable, fetch types, caps).
+        com.helix.common.ingest.AaConsentPolicy.validate(masterType, recordKey, payload);
         // Org hierarchy I (U1): ORG_STRUCTURE (ordered levels, BRANCH among them) and ORG_UNIT (one root, an ACTIVE parent
         // exactly one level up, no cycle, no retiring a unit with active children), and ACTOR_ROLE's optional orgUnit.
         com.helix.common.org.OrgStructurePolicy.validate(masterType, recordKey, payload);

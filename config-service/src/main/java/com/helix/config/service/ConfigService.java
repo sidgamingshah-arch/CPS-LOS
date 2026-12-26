@@ -292,6 +292,14 @@ public class ConfigService {
                 throw ApiException.badRequest("CAPITAL_SA draft refused — " + String.join("; ", dd));
             }
         }
+        if ("LGD_MAP".equalsIgnoreCase(type)) {
+            // U4 lane c: the optional `guarantee_cover` block (the covered share's LGD per scheme); absent = nothing checked.
+            List<String> problems = com.helix.common.facility.GuaranteeCoverLgdSchema.problems(payload);
+            if (!problems.isEmpty()) {
+                throw ApiException.badRequest("LGD_MAP draft refused — %d guarantee_cover problem(s): %s".formatted(
+                        problems.size(), String.join("; ", problems)));
+            }
+        }
         return doCreateDraft(jurisdiction, type, code, payload, effectiveFrom, author, rationale, extra, null);
     }
 
@@ -742,6 +750,13 @@ public class ConfigService {
             List<String> dd = com.helix.common.deployment.CapitalDueDiligenceRule.problems(pack.getPayload());
             if (!dd.isEmpty()) {
                 out.add(new Refusal(409, "CAPITAL_SA sign-off refused — " + String.join("; ", dd)));
+            }
+        }
+        if ("LGD_MAP".equalsIgnoreCase(pack.getType())) {
+            List<String> problems = com.helix.common.facility.GuaranteeCoverLgdSchema.problems(pack.getPayload());
+            if (!problems.isEmpty()) {
+                out.add(new Refusal(409, "LGD_MAP sign-off refused — %d guarantee_cover problem(s): %s"
+                        .formatted(problems.size(), String.join("; ", problems))));
             }
         }
         boolean activating = c == Control.POLICY ? pack.getModelRiskSignedOffBy() != null

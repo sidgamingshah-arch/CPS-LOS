@@ -114,6 +114,17 @@ public class IndividualService {
         this.factsCallers = Set.copyOf(c);
     }
 
+    // U4 lane e: the derived bureauScore person fact reads the person's own bureau checks and their pinned consent
+    private IndividualBureauCheckRepository bureauChecks;
+    private com.helix.common.privacy.ConfigMasters consentReader;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setBureauChecks(IndividualBureauCheckRepository bureauChecks,
+                         @Value("${helix.config-service.base-url:}") String configUrl) {
+        this.bureauChecks = bureauChecks;
+        this.consentReader = new com.helix.common.privacy.ConfigMasters(configUrl);
+    }
+
     /** What a person registers or corrects. Every field is optional on a correction (null = unchanged). */
     public record PersonRequest(String fullName, String idType, String issuingCountry, String nationalId,
                                 String nationality, String dateOfBirth, String idExpiry, String reason) {
@@ -777,6 +788,7 @@ public class IndividualService {
         }
         LocalDate asOf = asOfRaw == null || asOfRaw.isBlank() ? LocalDate.now(ZoneOffset.UTC) : date(asOfRaw, "asOf");
         String app = blankToNull(applicationRef);
+        BureauScoreReads bureau = bureauScoreReads(counterpartyId);
         return tx.execute(s -> {
             Counterparty cp = counterparty(counterpartyId);
             Map<String, UboNode> graph = graphOf(counterpartyId);
@@ -795,7 +807,10 @@ public class IndividualService {
                 row.put("role", r.getRole());
                 row.put("designation", r.getDesignation());
                 row.put("applicationRef", r.getApplicationRef());
-                row.put("facts", facts(p, r, graph, state, asOf, tenorMonths));
+                Map<String, Object> personFacts = facts(p, r, graph, state, asOf, tenorMonths);
+                Object score = bureauScore(p, counterpartyId, bureau, asOf);
+                if (score != null) personFacts.put("bureauScore", score);
+                row.put("facts", personFacts);
                 persons.add(row);
             }
             Map<String, Object> out = new LinkedHashMap<>();
@@ -808,6 +823,68 @@ public class IndividualService {
             out.put("basis", "DERIVED");
             return out;
         });
+    }
+
+    /**
+     * U4 lane e: what the derived {@code bureauScore} needs, read BEFORE the transaction and only when some person on the
+     * counterparty has a bureau check: the policy's validity window and the ACTIVE consent records. Any read that fails
+     * leaves the fact absent for everyone (null here), never a 0 and never a decline.
+     */
+    record BureauScoreReads(Integer validForDays, String purpose, List<com.helix.common.privacy.ConfigMasters.Rec> consents) {
+    }
+
+    private BureauScoreReads bureauScoreReads(Long counterpartyId) {
+        if (bureauChecks == null) return null;
+        Boolean any = tx.execute(s -> roles.findByCounterpartyIdOrderByIdAsc(counterpartyId).stream()
+                .filter(IndividualRole::isActive)
+                .anyMatch(r -> !bureauChecks.findByIndividualIdAndCounterpartyIdOrderByIdDesc(r.getIndividualId(),
+                        counterpartyId).isEmpty()));
+        if (!Boolean.TRUE.equals(any)) return null;
+        IndividualIdentityPolicySchema.ConsumerBureau cb;
+        try {
+            cb = policy().consumerBureau();
+        } catch (RuntimeException e) {
+            return null;
+        }
+        if (cb == null) return null;
+        com.helix.common.privacy.ConfigMasters.Read r = consentReader.listActive(com.helix.common.privacy.DataProtection.CONSENT);
+        if (!r.ok()) return null;
+        return new BureauScoreReads(cb.validForDays(), cb.consentPurpose(), r.records());
+    }
+
+    /**
+     * The person's {@code bureauScore} on this counterparty, or null: their LATEST check there is FOUND with a SCORED
+     * file stating a score, taken on the identity as it stands, within the policy's {@code validForDays} at {@code asOf},
+     * and its pinned consent is still the ACTIVE, GIVEN record for the same person, purpose and counterparty.
+     */
+    private Object bureauScore(Individual p, Long counterpartyId, BureauScoreReads reads, LocalDate asOf) {
+        if (reads == null) return null;
+        List<IndividualBureauCheck> mine = bureauChecks.findByIndividualIdAndCounterpartyIdOrderByIdDesc(p.getId(), counterpartyId);
+        if (mine.isEmpty()) return null;
+        IndividualBureauCheck c = mine.get(0);
+        if (!com.helix.common.ingest.ExternalData.FOUND.equals(c.getResultStatus()) || c.getFacts() == null) return null;
+        if (!"SCORED".equals(String.valueOf(c.getFacts().get("fileStatus")))) return null;
+        if (!(c.getFacts().get("score") instanceof Number score)) return null;
+        String fp = currentFingerprint(p);
+        if (fp == null || !fp.equals(c.getIdentityFingerprint())) return null;
+        LocalDate taken = c.getRecordedAt().atZone(ZoneOffset.UTC).toLocalDate();
+        if (asOf.isBefore(taken) || asOf.isAfter(taken.plusDays(reads.validForDays()))) return null;
+        com.helix.common.privacy.ConfigMasters.Rec consent = reads.consents().stream()
+                .filter(x -> c.getConsentKey() != null && c.getConsentKey().equals(x.recordKey())).findFirst().orElse(null);
+        if (consent == null || consent.payload() == null) return null;
+        Map<String, Object> cp = consent.payload();
+        if (!"GIVEN".equals(com.helix.common.privacy.DataProtection.consentStatus(cp))) return null;
+        if (!p.getReference().equals(String.valueOf(cp.get("subjectRef")).strip())) return null;
+        if (!reads.purpose().equals(String.valueOf(cp.get("purpose")).strip())) return null;
+        if (!c.getCounterpartyRef().equals(String.valueOf(cp.get("counterpartyRef")).strip())) return null;
+        // U4 lane e: the LATEST consent record for the person, purpose and counterparty must be GIVEN too (a withdrawal
+        // recorded under another key is not overlooked); the pinned-key test above stays (Decision 22).
+        com.helix.common.privacy.ConfigMasters.Rec latest = IndividualBureauService.latestConsent(reads.consents(),
+                p.getReference(), reads.purpose(), c.getCounterpartyRef(), java.time.Instant.now());
+        if (latest == null || !"GIVEN".equals(com.helix.common.privacy.DataProtection.consentStatus(latest.payload()))) {
+            return null;
+        }
+        return score;
     }
 
     static Map<String, Object> facts(Individual p, IndividualRole r, Map<String, UboNode> graph, Map<String, Object> idv,

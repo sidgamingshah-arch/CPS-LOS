@@ -41,7 +41,7 @@ import java.util.stream.Collectors;
  * fallback apply, and it is per-capability: keys listed in
  * {@code helix.ai-governance.fail-closed-capabilities} resolve to <b>disabled</b>
  * (fail-closed — the extraction/overlay capabilities whose output sits next to
- * authoritative figures), everything else stays enabled (fail-open).</p>
+ * authoritative figures, and retrieval-embedding, which ships off), everything else stays enabled (fail-open).</p>
  *
  * <p>Wire-in: each AI service that needs gating calls {@link #enforce} at the head
  * of the endpoint; a disabled capability raises a {@code 403} via
@@ -64,7 +64,7 @@ public class AiGovernanceClient {
     public AiGovernanceClient(@Value("${helix.config-service.base-url}") String baseUrl,
                               @Value("${helix.ai-governance.cache-ttl-seconds:5}") long ttlSeconds,
                               @Value("${helix.ai-governance.fail-closed-capabilities:"
-                                      + "doc-intel,collateral-intel,rag-overlay,macro-impact}")
+                                      + "doc-intel,collateral-intel,rag-overlay,macro-impact,retrieval-embedding}")
                               String failClosedCsv) {
         this.client = HelixRestClients.build("common.ai-governance-client", baseUrl);
         this.ttlSeconds = ttlSeconds;
@@ -84,7 +84,7 @@ public class AiGovernanceClient {
                     closed ? "fail-closed capability" : "fail-open");
             return !closed;
         }
-        return resolveFrom(recs, cap.key(), jurisdiction);
+        return resolveFrom(recs, cap, jurisdiction);
     }
 
     /**
@@ -162,14 +162,15 @@ public class AiGovernanceClient {
         }
     }
 
-    private boolean resolveFrom(List<Map<String, Object>> recs, String key, String jurisdiction) {
+    private boolean resolveFrom(List<Map<String, Object>> recs, AiCapability cap, String jurisdiction) {
+        String key = cap.key();
         Boolean override = null;
         Boolean def = null;
         for (Map<String, Object> r : recs) {
             if (!key.equals(r.get("recordKey"))) continue;
             Object jur = r.get("jurisdiction");
             String jurStr = jur == null ? null : String.valueOf(jur);
-            Boolean enabled = flag(r);
+            Boolean enabled = flag(r, cap.defaultEnabled());
             if (jurisdiction != null && !jurisdiction.isBlank() && jurisdiction.equals(jurStr)) {
                 override = enabled;
             } else if (jurStr == null || jurStr.isBlank()) {
@@ -178,17 +179,17 @@ public class AiGovernanceClient {
         }
         if (override != null) return override;
         if (def != null) return def;
-        return true;    // not governed by any record — catalogue default is enabled
+        return cap.defaultEnabled();    // not governed by any record — the catalogue default
     }
 
     @SuppressWarnings("unchecked")
-    private static Boolean flag(Map<String, Object> record) {
+    private static Boolean flag(Map<String, Object> record, boolean catalogueDefault) {
         Object payload = record.get("payload");
-        if (!(payload instanceof Map<?, ?> p)) return true;
+        if (!(payload instanceof Map<?, ?> p)) return catalogueDefault;
         Object enabled = ((Map<String, Object>) p).get("enabled");
         if (enabled instanceof Boolean b) return b;
         if (enabled instanceof String s) return Boolean.parseBoolean(s);
-        return true;
+        return catalogueDefault;
     }
 
     private record Snapshot(List<Map<String, Object>> records, Instant until, Instant fetchedAt) { }

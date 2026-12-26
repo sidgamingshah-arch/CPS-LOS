@@ -238,6 +238,12 @@ public enum ProtectedAction {
             Set.of("CREDIT_OPS", "CREDIT_OFFICER", "CREDIT_HEAD", "CAD_OPS", "CAD_HEAD", "CREDIT_ADMIN", "COMPLIANCE",
                    "RISK_OFFICER", "ANALYST")),
     /**
+     * Send a CONFIRMED / ISSUED generated document for e-sign through an approved {@code ESIGN_PROVIDER} (U4 lane b,
+     * decision-service {@code /api/esign}), and re-send, refresh or cancel its request. HARD gate, a HUMAN principal
+     * only. Shipped OFF: {@code ESIGN_POLICY/DEFAULT} is disabled until the bank's legal review.
+     */
+    ESIGN_REQUEST("esign-request", Set.of("CAD_OPS", "CAD_HEAD", "CREDIT_ADMIN")),
+    /**
      * Govern the policy and circular library (F1, decision-service {@code /api/policy-library}): upload a version
      * for approval, publish or reject it (a DIFFERENT person than the uploader), withdraw a published one. HARD
      * gate, a HUMAN principal only: what the bank's policy says is a credit-policy / credit-administration act.
@@ -305,11 +311,32 @@ public enum ProtectedAction {
      */
     EXTERNAL_DATA_QUOTA_OVERRIDE("external-data-quota-override", Set.of("CREDIT_ADMIN", "CREDIT_HEAD", "CRO")),
     /**
+     * Week U3 (lane d): register an Account Aggregator consent for a counterparty (its terms, within the governed
+     * AA_CONSENT_POLICY, resting on an approved CONSENT_RECORD) and pause, resume or revoke it, with a reason. A HARD
+     * gate and person-only; an AA fetch happens only inside a registered live consent.
+     */
+    AA_CONSENT_MANAGE("aa-consent-manage", Set.of("RM", "CREDIT_OPS", "COMPLIANCE")),
+    /**
      * Operate the core-banking write-back outbox (Theme Q, portfolio-service {@code /api/cbs}): read the delivery rows,
      * their attempts and the coverage, and requeue a REFUSED / FAILED / ANSWER_QUARANTINED delivery with a reason
      * (person-only). Nothing it does writes a figure, a batch or a status of record.
      */
     CBS_DELIVERY_OPERATE("cbs-delivery-operate", Set.of("LOAN_OPS", "CREDIT_ADMIN")),
+    /**
+     * Prepare a charge filing with the central registry of security interests or the companies registry (U4 lane a,
+     * decision-service {@code /api/charge-filings}) for one collateral of a decided deal, naming the executed instrument
+     * in the DMS, or withdraw one's own PREPARED filing. HARD gate, person-only; a different person approves.
+     */
+    CHARGE_FILING_PREPARE("charge-filing-prepare", Set.of("CAD_OPS", "CREDIT_OPS")),
+    /**
+     * Approve (queue) or reject a PREPARED charge filing (U4 lane a): never its preparer. HARD gate, person-only.
+     */
+    CHARGE_FILING_APPROVE("charge-filing-approve", Set.of("CAD_HEAD", "CREDIT_ADMIN", "LEGAL")),
+    /**
+     * Operate the charge filing outbox (U4 lane a): read the filings, their attempts and the coverage, and requeue a
+     * REFUSED / FAILED / ANSWER_QUARANTINED filing with a reason (person-only). Nothing it does writes a figure.
+     */
+    CHARGE_FILING_OPERATE("charge-filing-operate", Set.of("CAD_OPS", "CAD_HEAD", "CREDIT_ADMIN")),
     /**
      * Run third-party report intelligence over a stored report (E2, origination-service
      * {@code /api/applications/{ref}/third-party-reports}) and record a response to an observation. A first-line
@@ -331,6 +358,13 @@ public enum ProtectedAction {
      */
     REPORT_OBSERVATION_CLOSE("report-observation-close",
             Set.of("CREDIT_OPS", "CREDIT_OFFICER", "CAD_OPS", "CAD_HEAD", "CREDIT_HEAD", "RISK_OFFICER", "PORTFOLIO")),
+    /**
+     * Assign a third-party report request (valuation, stock audit, inspection) to an agency empanelled on the request
+     * date, and cancel one (U4 lane c, origination {@code /api/applications/{ref}/report-requests}). A HARD gate,
+     * person-only. The RM of the deal is deliberately absent: rotation keeps the valuer's choice away from the deal's
+     * owner. A request moves no collateral, report, finding or application.
+     */
+    REPORT_REQUEST_ASSIGN("report-request-assign", Set.of("CREDIT_OPS", "CAD_OPS")),
     /**
      * Verify (or reject) a machine translation of a deal document (E3, origination {@code /api/doc-intel}): a named
      * person compares it with the original side by side and records the outcome. Never the person who requested the
@@ -436,6 +470,20 @@ public enum ProtectedAction {
      */
     API_CLIENT_REVOKE("api-client-revoke", Set.of("ACCESS_ADMIN", "CRO")),
     /**
+     * Propose a joiner / mover / leaver change to a person's access (U4 lane d, config-service
+     * {@code POST /api/users/changes}): a HUMAN principal holding ACCESS_ADMIN, never the person the change is about,
+     * with a reason. Resolved in-process by config-service against this enum's roles (an ACTION_ROLE override does not
+     * widen it); step-up applies when LOGIN_POLICY lists it.
+     */
+    USER_ADMIN_PROPOSE("user-admin-propose", Set.of("ACCESS_ADMIN")),
+    /**
+     * Approve or reject a proposed user change (U4 lane d, config-service {@code POST /api/users/changes/{ref}/approve
+     * | reject}): a HUMAN principal holding ACCESS_ADMIN, never its proposer and never the person it is about. On
+     * approval every record of the person moves in one transaction. Resolved in-process by config-service against this
+     * enum's roles; step-up applies when LOGIN_POLICY lists it.
+     */
+    USER_ADMIN_APPROVE("user-admin-approve", Set.of("ACCESS_ADMIN")),
+    /**
      * Export a dataset with its declared identifiers TOKENISED (Theme R, counterparty-service
      * {@code /api/privacy/test-data/**}): for analytics and test data. A HUMAN principal.
      */
@@ -471,11 +519,45 @@ public enum ProtectedAction {
      */
     ISLAMIC_TERM_CONFIRM("islamic-term-confirm", Set.of("CREDIT_OFFICER", "CREDIT_HEAD")),
     /**
+     * Propose a governed guarantee scheme's cover on a facility (U4 lane c, {@code GUARANTEE_SCHEME}), from a served
+     * document of the application. A HUMAN principal; the cover counts only once a different person confirms it
+     * ({@link #GUARANTEE_COVER_CONFIRM}), and it moves LGD only on a fresh rating under an LGD_MAP that declares
+     * {@code guarantee_cover}.
+     */
+    GUARANTEE_COVER_PROPOSE("guarantee-cover-propose", Set.of("RM", "CREDIT_OPS")),
+    /**
+     * Confirm a proposed guarantee cover (U4 lane c). A HUMAN principal, never the person who proposed it.
+     */
+    GUARANTEE_COVER_CONFIRM("guarantee-cover-confirm", Set.of("CREDIT_OFFICER", "CREDIT_HEAD")),
+    /**
      * Reassign a deal's branch or a counterparty's home branch to another ACTIVE branch-level org unit, with a reason
      * (org hierarchy I, week U1). A HUMAN principal; the RM of record is unaffected, and nothing reads a branch for
      * routing, pools, lists or scope in U1.
      */
-    ORG_BRANCH_REASSIGN("org-branch-reassign", Set.of("CREDIT_HEAD", "RM_HEAD"));
+    ORG_BRANCH_REASSIGN("org-branch-reassign", Set.of("CREDIT_HEAD", "RM_HEAD")),
+    /**
+     * Week U3, lane b: read a scoped report dataset by the reader's org UNIT (the deals booked in it and below it).
+     * EMPTY as shipped: no role holds it until a bank grants it through ACTION_ROLE (maker-checker); a person only;
+     * read through {@code UnitScope}.
+     */
+    REPORT_DATASET_OWN_UNIT("report-dataset-own-unit", Set.of()),
+    /**
+     * Week U3, lane b: read the decision memory by the reader's org UNIT. EMPTY as shipped: no role holds it until a
+     * bank grants it through ACTION_ROLE (maker-checker); a person only; read through {@code UnitScope}.
+     */
+    DECISION_MEMORY_OWN_UNIT("decision-memory-own-unit", Set.of()),
+    /**
+     * Week U3, lane b: list the applications booked in the reader's org UNIT ({@code GET /api/applications/in-unit}).
+     * EMPTY as shipped: no role holds it until a bank grants it through ACTION_ROLE (maker-checker); a person only;
+     * read through {@code UnitScope}. The full deal list is unchanged.
+     */
+    DEAL_LIST_OWN_UNIT("deal-list-own-unit", Set.of()),
+    /**
+     * Week U3, lane b: read the next-best-action UNIT book ({@code GET /api/opportunities/unit-book}), read-only. EMPTY
+     * as shipped: no role holds it until a bank grants it through ACTION_ROLE (maker-checker); a person only; read
+     * through {@code UnitScope}. TAKEN / DISMISSED stay with the RM of record or an RM head.
+     */
+    OPPORTUNITY_OWN_UNIT("opportunity-own-unit", Set.of());
 
     private final String key;
     private final Set<String> allowedRoles;

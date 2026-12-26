@@ -1,0 +1,25 @@
+{
+  "contract": "helix.base-posture/1",
+  "lane": "u4-c",
+  "note": "Lane c also seeds GUARANTEE_SCHEME/ILLUSTRATIVE_GUARANTEE (config GuaranteeVendorSeeder, global) with payload active:false and illustrative:true. e2e_base_posture classifies it ILLUSTRATIVE (not in force), so it is not declared here. No shipped LGD_MAP declares guarantee_cover and no shipped agency record carries an empanelment block.",
+  "inForce": [
+    {
+      "kind": "master",
+      "type": "ACTION_ROLE",
+      "key": "guarantee-cover-propose",
+      "reason": "Written by MasterSeeder's ProtectedAction loop for GUARANTEE_COVER_PROPOSE; ActorDirectory reads it to gate who may propose a guarantee scheme's cover on a facility (RM, CREDIT_OPS). A person-only gate; a cover moves no rating, price, capital, collateral or status, and reaches LGD only on a fresh rating under an LGD_MAP that declares guarantee_cover (none shipped)."
+    },
+    {
+      "kind": "master",
+      "type": "ACTION_ROLE",
+      "key": "guarantee-cover-confirm",
+      "reason": "Written by MasterSeeder's ProtectedAction loop for GUARANTEE_COVER_CONFIRM; ActorDirectory reads it to gate who may confirm a proposed guarantee cover (CREDIT_OFFICER, CREDIT_HEAD), never the proposer."
+    },
+    {
+      "kind": "master",
+      "type": "ACTION_ROLE",
+      "key": "report-request-assign",
+      "reason": "Written by MasterSeeder's ProtectedAction loop for REPORT_REQUEST_ASSIGN; ActorDirectory reads it to gate who may assign or cancel a third-party report request (CREDIT_OPS, CAD_OPS; the RM is deliberately absent). Nothing is assignable until a bank authors an agency empanelment block; a request moves no collateral, report, finding or application."
+    }
+  ]
+}

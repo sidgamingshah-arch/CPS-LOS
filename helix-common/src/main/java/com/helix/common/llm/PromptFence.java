@@ -20,7 +20,8 @@ import java.util.stream.Collectors;
  *       {@code < /document>}, {@code </docu}U+200B{@code ment>}). Whitespace between the letters makes two
  *       words, so {@code </docu ment>} is no tag. Neutralising turns the {@code <} of such a tag into
  *       {@code &lt;} and changes nothing else; nothing is cut. A tag written with look-alike characters from
- *       another script is not caught (the same stated limit as AI CAM's).</li>
+ *       another script (fullwidth, Cyrillic letters, a decimal character reference) is not neutralised, but
+ *       {@link PromptSafety#scan} reads it in a folded or decoded view and flags it FENCE_BREAKOUT.</li>
  *   <li><b>Two fences.</b> A call site wraps a document's text in {@link #document} — a
  *       {@code <document source="…">} block whose body can close neither its own fence nor the outer one.
  *       {@link GovernedLlmClient} then wraps the WHOLE user prompt in {@code <case_data>} ({@link #govern}),

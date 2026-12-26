@@ -251,4 +251,5 @@ python3 scripts/check_deploy_templates.py --selftest   # one planted failure per
 python3 scripts/e2e_deploy_templates.py                # both, as a regression suite
 ```
 
-CI's `deploy-perf-static` job runs the self-test and the lint on every push.
+CI's `deploy-perf-static` job runs the self-test and the lint on every push. The Kubernetes chart has its own
+criteria page, `docs/DEPLOYMENT-K8S.md`, linted by the same script with `--k8s`.

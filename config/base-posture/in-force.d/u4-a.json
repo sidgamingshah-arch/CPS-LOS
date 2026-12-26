@@ -1,0 +1,13 @@
+{
+  "contract": "helix.base-posture/1",
+  "lane": "u4-a",
+  "inForce": [
+    {"kind": "master", "type": "ACTION_ROLE", "key": "charge-filing-prepare", "reason": "the protected-action to role map every RBAC gate resolves: who may prepare (and withdraw) a charge filing (CAD_OPS, CREDIT_OPS); nothing is filed unless a FILING_ENDPOINT is authored, and none ships"},
+    {"kind": "master", "type": "ACTION_ROLE", "key": "charge-filing-approve", "reason": "the protected-action to role map every RBAC gate resolves: who may approve or reject a charge filing someone else prepared (CAD_HEAD, CREDIT_ADMIN, LEGAL)"},
+    {"kind": "master", "type": "ACTION_ROLE", "key": "charge-filing-operate", "reason": "the protected-action to role map every RBAC gate resolves: who may requeue a refused or failed charge filing (CAD_OPS, CAD_HEAD, CREDIT_ADMIN)"},
+    {"kind": "master", "type": "EMAIL_TEMPLATE", "key": "CHARGE_FILING_FAILED", "reason": "notice wording of the charge filing failure notice, seeded ACTIVE by ChargeFilingSeeder; recorded only once a filing fails, which needs an authored FILING_ENDPOINT"},
+    {"kind": "master", "type": "EMAIL_TEMPLATE", "key": "CHARGE_FILING_OVERDUE", "reason": "notice wording of the charge filing overdue notice, seeded ACTIVE by ChargeFilingSeeder; recorded only for a governed deadline, which needs an authored CHARGE_FILING_RULE"},
+    {"kind": "master", "type": "NOTIFICATION_ROUTE", "key": "CHARGE_FILING_FAILED", "reason": "who the charge filing failure notice goes to (CAD_OPS, CREDIT_ADMIN)"},
+    {"kind": "master", "type": "NOTIFICATION_ROUTE", "key": "CHARGE_FILING_OVERDUE", "reason": "who the charge filing overdue notice goes to (CAD_OPS, CREDIT_ADMIN)"}
+  ]
+}

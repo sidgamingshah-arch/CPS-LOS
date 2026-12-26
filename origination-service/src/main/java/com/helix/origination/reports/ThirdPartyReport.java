@@ -44,6 +44,9 @@ public class ThirdPartyReport {
 
     private Long collateralId;
 
+    /** U4c: the report request this report answers (null when none was named). */
+    private Long requestId;
+
     /** origination's Document row, when the report is a deal document (null for a collateral DMS document). */
     private Long documentId;
 

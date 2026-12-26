@@ -69,6 +69,19 @@ function secondLanguage(doc: GeneratedDocument): string | null {
   return doc.languages && doc.languages.length > 1 ? doc.languages[1] : null;
 }
 
+const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+
+/**
+ * The direction of a bilingual document's second column, as pinned on the document at generation
+ * (variables.documentTexts[lang].direction). Absent or anything but "ltr" reads "rtl" — the server's rule
+ * (DocGenService.documentDirection), so a document generated before U3 keeps its right-to-left column.
+ */
+function secondDirection(doc: GeneratedDocument, lang: string): "ltr" | "rtl" {
+  const all = doc.variables?.documentTexts;
+  const mine = isRecord(all) ? all[lang] : undefined;
+  return isRecord(mine) && mine.direction === "ltr" ? "ltr" : "rtl";
+}
+
 /** The clauses whose second-language text is missing or marked to review — the server's own confirm rule. */
 function incompleteClauses(doc: GeneratedDocument): string[] {
   const lang = secondLanguage(doc);
@@ -211,6 +224,7 @@ function DocumentWorkspace({ doc, reload, onWithdrawn }: { doc: GeneratedDocumen
   const isLocked = doc.status === "CONFIRMED" || doc.status === "ISSUED";
   const [editing, setEditing] = useState<{ ref: string; text: string } | null>(null);
   const second = secondLanguage(doc);
+  const secondDir = second ? secondDirection(doc, second) : "rtl";
   const incomplete = incompleteClauses(doc);
   const [editingSecond, setEditingSecond] = useState<{ ref: string; title: string; text: string } | null>(null);
   useEffect(() => { if (!isDraft) setEditingSecond(null); }, [isDraft]);
@@ -344,7 +358,7 @@ function DocumentWorkspace({ doc, reload, onWithdrawn }: { doc: GeneratedDocumen
                         <div>{cl.title}{cl.editedBy && <span className="small muted"> · edited by {cl.editedBy}</span>}</div>
                         <ClauseSource source={cl.source} addedBy={cl.addedBy} />
                         {second && !isSchedule(cl.source) && (
-                          <div className="mt-4" lang={second} dir="rtl">
+                          <div className="mt-4" lang={second} dir={secondDir}>
                             {cl.texts?.[second]?.title && <div className="small">{cl.texts[second].title}</div>}
                           </div>
                         )}
@@ -383,11 +397,11 @@ function DocumentWorkspace({ doc, reload, onWithdrawn }: { doc: GeneratedDocumen
             {editingSecond && isDraft && second && (
               <Panel title={`Editing the ${languageLabel(second)} text of “${doc.clauses[editingSecond.ref]?.title ?? editingSecond.ref}”`} className="mt-8">
                 <Field label={`${languageLabel(second)} title`} required>
-                  <input type="text" lang={second} dir="rtl" value={editingSecond.title}
+                  <input type="text" lang={second} dir={secondDir} value={editingSecond.title}
                     onChange={(e) => setEditingSecond({ ...editingSecond, title: e.target.value })} />
                 </Field>
                 <Field label={`${languageLabel(second)} text`} required hint="Template text, never a model's. Figures and names stay left to right.">
-                  <textarea lang={second} dir="rtl" rows={6} value={editingSecond.text} aria-label={`${languageLabel(second)} clause text`}
+                  <textarea lang={second} dir={secondDir} rows={6} value={editingSecond.text} aria-label={`${languageLabel(second)} clause text`}
                     onChange={(e) => setEditingSecond({ ...editingSecond, text: e.target.value })} />
                 </Field>
                 <div className="btnrow mt-8">

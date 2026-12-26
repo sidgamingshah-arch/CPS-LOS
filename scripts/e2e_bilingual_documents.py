@@ -14,7 +14,8 @@ timestamp normalised).
 The suite:
   1. English unchanged: every golden document's html / clauses / clauseOrder / title byte-identical, no languages /
      languageNote key; the English print page equal to the cut's, with no font-src and no @font-face.
-  2. Masters: the seeds (32 en:, 11 ar:, DOCUMENT_LANGUAGE/ar inactive); a left-to-right document language refused;
+  2. Masters: the seeds (32 en:, 11 ar:, DOCUMENT_LANGUAGE/ar inactive); a document language whose script has no
+     bundled print face refused;
      every DOC_CLAUSE_TEXT / DOCUMENT_LANGUAGE /
      TNC_MASTER texts refusal is 400 naming the record; a self-approval is 403. Review fixes: a record of either type
      for one jurisdiction is 400 (clause text is global); an Arabic approved_facilities with no labels is 400; a
@@ -419,14 +420,14 @@ def section_masters(ref_probe):
     dlp = dict(dl["payload"]) if dl else {}
     refused("the shipped language", d, "en", dict(dlp, language="en"), "shipped")
     refused("a language that is not ACTIVE", d, "qx", dict(dlp, language="qx"), "not an active")
-    # Review fix (week 4): the bilingual layout is right to left only. A probe ACTIVE left-to-right language is
-    # refused as a document language; the probe is retired in a strict finally.
-    author("LANGUAGE", "zx", {"label": "Probe X", "nativeLabel": "Probe X", "direction": "ltr", "script": "LATIN",
+    # U3 lane f: a second column prints only in a bundled print face (helix-common PrintFaces). A probe ACTIVE language
+    # whose script has no bundled face is refused as a document language; the probe is retired in a strict finally.
+    author("LANGUAGE", "zx", {"label": "Probe X", "nativeLabel": "Probe X", "direction": "ltr", "script": "TAMIL",
                               "default": False, "active": True})
     try:
-        refused("an ACTIVE language written left to right", d, "zx",
+        refused("an ACTIVE language whose script has no bundled print face", d, "zx",
                 dict(dlp, language="zx", labels={k: "Probe" for k in (dlp.get("labels") or {})},
-                     templates={"SANCTION_LETTER": {"title": "Probe letter"}}), "left to right")
+                     templates={"SANCTION_LETTER": {"title": "Probe letter"}}), "no bundled print face")
     finally:
         z = record("LANGUAGE", "zx")
         if z and z["payload"].get("active") is not False:

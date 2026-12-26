@@ -29,6 +29,8 @@ const AUTH_EXEMPT_PATHS = [
   "/config/api/auth/me",
   "/config/api/security/whoami",
   STEP_UP_PATH,
+  // U4 lane d: the first-sign-in password change answers a wrong current password with 401; its dialog shows it.
+  "/config/api/auth/password",
 ];
 const isAuthExempt = (path: string) => AUTH_EXEMPT_PATHS.some((p) => path.startsWith(p));
 
@@ -244,8 +246,39 @@ async function postFormAnon<T>(path: string, form: FormData, extra?: Record<stri
 export type LoginResult = {
   token: string; actor: string; displayName: string;
   expiresInSeconds: number; roles: string[];
+  /** U4 lane d: present (true) only on a first sign-in with an initial credential; a new password is set first. */
+  passwordChangeRequired?: boolean;
 };
 export const auth = {
+  /**
+   * U4 lane d: replace an initial credential. Sent with the INITIAL token it is given as the bearer, through fetch on
+   * the gateway (as session.ts's step-up is), never through call(): before onLogin this tab holds no session. The
+   * token and the passwords live only in the caller's state; nothing here stores or logs them. A refusal is the
+   * server's own sentence.
+   */
+  changePassword: async (initialToken: string, currentPassword: string, newPassword: string): Promise<LoginResult> => {
+    let res: Response;
+    try {
+      res = await fetch(`${GATEWAY}/config/api/auth/password`, {
+        method: "POST", credentials: "omit", cache: "no-store",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${initialToken}` },
+        // ui-contract-allow no-raw-json: the request body, never a read view
+        body: JSON.stringify({ currentPassword, newPassword }),
+      });
+    } catch {
+      throw new Error("The server could not be reached to set your password. Try again.");
+    }
+    let text = "";
+    try { text = await res.text(); } catch { text = ""; }
+    let body: any = null;
+    try { body = text ? JSON.parse(text) : null; } catch { body = null; }
+    if (!res.ok) {
+      const m = typeof body?.message === "string" && body.message.trim() ? body.message.trim()
+        : `The password could not be set (HTTP ${res.status}).`;
+      throw new Error(m);
+    }
+    return body as LoginResult;
+  },
   login: (username: string, password: string) =>
     call<LoginResult>("/config/api/auth/login", "POST", { username, password }),
   me: () => call<{ actor: string; roles: string[]; expiresAtMillis: number }>(
@@ -789,6 +822,8 @@ export const companyIntel = {
 export const opportunities = {
   policy: () => call<any>("/decision/api/opportunities/policy", "GET"),
   book: (rm: string | undefined, actor: string) => call<any>(`/decision/api/opportunities/book${memoryQuery({ rm })}`, "GET", undefined, actor),
+  /** U3b: the read-only unit book (a person holding opportunity-own-unit; shipped with no role). */
+  unitBook: (actor: string) => call<any>("/decision/api/opportunities/unit-book", "GET", undefined, actor),
   act: (body: { counterpartyRef: string; opportunityType: string; action: "TAKEN" | "DISMISSED"; reason: string }, actor: string) =>
     call<any>("/decision/api/opportunities/actions", "POST", body, actor),
   actions: (rm: string | undefined, actor: string) => call<any[]>(`/decision/api/opportunities/actions${memoryQuery({ rm })}`, "GET", undefined, actor),
@@ -809,6 +844,8 @@ export const externalData = {
   providers: () => call<any[]>("/counterparty/api/external-data/providers", "GET"),
   routing: () => call<any[]>("/counterparty/api/external-data/routing", "GET"),
   usage: () => call<any>("/counterparty/api/external-data/usage", "GET"),
+  // U3 lane e: the closed wire-mapping catalogue (read-only; a provider record selects one by code).
+  wireMappings: () => call<any[]>("/counterparty/api/external-data/wire-mappings", "GET"),
   freshness: (asOf?: string) => call<any>(`/counterparty/api/external-data/freshness${asOf ? `?asOf=${asOf}` : ""}`, "GET"),
   calls: (q: { providerCode?: string; counterpartyRef?: string } = {}) => {
     const p = new URLSearchParams();
@@ -829,10 +866,33 @@ export const externalData = {
   fetch: (id: number, domain: string, body: { force?: boolean; providerCode?: string; identifiers?: Record<string, string> },
     actor: string) =>
     call<any>(`/counterparty/api/external-data/counterparties/${id}/${domain}/fetch`, "POST", body, actor),
-  /** GSTN / AA land beside the spread, in origination-service (AA needs the customer's consent handle). */
-  fetchFinancial: (cpRef: string, domain: string, body: { force?: boolean; consentHandle?: string; applicationRef?: string },
+  /** GSTN / AA land beside the spread, in origination-service (AA only inside a registered live consent, named by
+   *  `consentRef`; `fiTypes` / `dataFrom` / `dataTo` may narrow it, never widen it). */
+  fetchFinancial: (cpRef: string, domain: string, body: { force?: boolean; consentHandle?: string; applicationRef?: string;
+    consentRef?: string; fiTypes?: string[]; dataFrom?: string; dataTo?: string },
     actor: string) =>
     call<any>(`/origination/api/external-data/counterparties/${encodeURIComponent(cpRef)}/${domain}/fetch`, "POST", body, actor),
+};
+
+// ---- Week U3 (lane d): Account Aggregator consents (counterparty-service /api/aa-consents) ----
+// A registered consent is the only door to an AA fetch. Registering and moving one is a named person holding
+// aa-consent-manage, with a reason for a move; the customer's AA handle is never returned in clear (masked only).
+export const aaConsents = {
+  list: (counterpartyRef: string, actor: string) =>
+    call<any[]>(`/counterparty/api/aa-consents?counterpartyRef=${encodeURIComponent(counterpartyRef)}`, "GET", undefined, actor),
+  read: (ref: string, actor: string) =>
+    call<any>(`/counterparty/api/aa-consents/${encodeURIComponent(ref)}`, "GET", undefined, actor),
+  register: (body: {
+    counterpartyRef: string; aaProviderCode: string; consentHandle: string; customerHandle: string; purposeCode: string;
+    fiTypes: string[]; dataFrom: string; dataTo: string; consentStart: string; consentExpiry: string; fetchType: string;
+    frequency?: { unit: string; value: number }; consentRecordKey: string;
+  }, actor: string) => call<any>("/counterparty/api/aa-consents", "POST", body, actor),
+  pause: (ref: string, reason: string, actor: string) =>
+    call<any>(`/counterparty/api/aa-consents/${encodeURIComponent(ref)}/pause`, "POST", { reason }, actor),
+  resume: (ref: string, reason: string, actor: string) =>
+    call<any>(`/counterparty/api/aa-consents/${encodeURIComponent(ref)}/resume`, "POST", { reason }, actor),
+  revoke: (ref: string, reason: string, actor: string) =>
+    call<any>(`/counterparty/api/aa-consents/${encodeURIComponent(ref)}/revoke`, "POST", { reason }, actor),
 };
 
 // ---- Theme P: individuals (counterparty-service /api/individuals) ----
@@ -927,6 +987,8 @@ export const sourceIngest = {
 // ---- origination ----
 export const origination = {
   list: () => call<any[]>("/origination/api/applications", "GET"),
+  /** U3b: the deals booked in the reader's org unit (a person holding deal-list-own-unit; shipped with no role). */
+  inUnit: (actor: string) => call<any>("/origination/api/applications/in-unit", "GET", undefined, actor),
   get: (ref: string) => call<any>(`/origination/api/applications/${ref}`, "GET"),
   create: (body: any, actor: string) => call<any>("/origination/api/applications", "POST", body, actor),
   /** H.1 eligibility: append-only assessments under the governed ELIGIBILITY_POLICY (deterministic). */
@@ -2426,6 +2488,33 @@ export const portal = {
       captchaHeader(captchaToken))
       .then((r) => ({ storedDocId: r?.storedDocId, fileName: r?.filename ?? r?.fileName }));
   },
+};
+
+// U3a: the bank's own application page (the first-party channel PORTAL). Anonymous like the RFI portal (callAnon:
+// no Authorization, no X-Actor). The applicant's tracking code travels ONLY in request bodies, never in a URL; the
+// check answer goes in X-Captcha-Token.
+export type PortalApplicationForm = {
+  jurisdictions: string[]; facilityTypes: string[]; facilityTypeEntry: "LIST" | "FREE_TEXT" | "NONE_TAKEN";
+  facilityTypeNote?: string; segments: string[]; requiredDocuments: string[]; maxDocuments: number;
+  maxDocumentBytes: number; captcha: { required: boolean; provider: string };
+};
+export type PortalApplicationView = {
+  applicationRef: string; status: string; documentsRequired: string[];
+  documents: { declaredType: string | null; status: string }[]; receivedAt: string | null;
+};
+export type PortalApplicationDocument = { fileName: string; declaredType: string; contentType: string; contentBase64: string };
+export const portalApplication = {
+  form: () => callAnon<PortalApplicationForm>("/origination/api/portal/applications/form", "GET"),
+  captcha: (token: string) =>
+    callAnon<PortalCaptcha>("/origination/api/portal/applications/captcha", "POST", { token }),
+  submit: (body: Record<string, unknown>, captchaToken?: string) =>
+    callAnon<PortalApplicationView>("/origination/api/portal/applications", "POST", body, captchaHeader(captchaToken)),
+  status: (token: string) =>
+    callAnon<PortalApplicationView>("/origination/api/portal/applications/status", "POST", { token }),
+  /** Tier 2: a document still required, sent later (the code in the body, the check answer in the header). */
+  moreDocuments: (token: string, documents: PortalApplicationDocument[], captchaToken?: string) =>
+    callAnon<PortalApplicationView>("/origination/api/portal/applications/more-documents", "POST", { token, documents },
+      captchaHeader(captchaToken)),
 };
 
 // ---- post-sanction facility amendments (DoA-routed) ----
@@ -4510,6 +4599,8 @@ export const inboundMail = {
 // Every read here is person-only (channel-intake-review); a channel's own API client cannot reach any of them.
 export const channelIntake = {
   register: (actor: string) => call<any[]>("/origination/api/intake", "GET", undefined, actor),
+  /** U3a: the bank's view of its own application page (a person holding channel-intake-review). */
+  portalPosture: (actor: string) => call<any>("/origination/api/channel-intake/portal-posture", "GET", undefined, actor),
   verdict: (ref: string, actor: string) =>
     call<any>(`/origination/api/applications/${encodeURIComponent(ref)}/intake`, "GET", undefined, actor),
   duplicates: (ref: string, actor: string) =>
@@ -4957,4 +5048,24 @@ export const accessSecurity = {
     call<any[]>(`/config/api/auth/login-events?limit=${limit}`, "GET", undefined, actor),
   apiClients: (actor: string) => call<any>("/config/api/api-clients", "GET", undefined, actor),
   policy: () => call<any>("/config/api/auth/policy", "GET"),
+};
+
+// ---- U4 lane d: user administration — joiner / mover / leaver (config-service /api/users) ----
+export const userAdmin = {
+  people: (actor: string) => call<any>("/config/api/users", "GET", undefined, actor),
+  vocabulary: (actor: string) => call<any>("/config/api/users/vocabulary", "GET", undefined, actor),
+  changes: (actor: string, status?: string) =>
+    call<any[]>(`/config/api/users/changes${status ? `?status=${encodeURIComponent(status)}` : ""}`, "GET", undefined, actor),
+  change: (ref: string, actor: string) =>
+    call<any>(`/config/api/users/changes/${encodeURIComponent(ref)}`, "GET", undefined, actor),
+  propose: (body: Record<string, unknown>, actor: string) => call<any>("/config/api/users/changes", "POST", body, actor),
+  /** The answer may carry a joiner's one-time credential: the caller keeps it only in a dialog's state. */
+  approve: (ref: string, comment: string, actor: string) =>
+    call<any>(`/config/api/users/changes/${encodeURIComponent(ref)}/approve`, "POST", comment ? { comment } : {}, actor),
+  reject: (ref: string, comment: string, actor: string) =>
+    call<any>(`/config/api/users/changes/${encodeURIComponent(ref)}/reject`, "POST", { comment }, actor),
+  withdraw: (ref: string, reason: string, actor: string) =>
+    call<any>(`/config/api/users/changes/${encodeURIComponent(ref)}/withdraw`, "POST", { reason }, actor),
+  leaverReadiness: (actorKey: string, actor: string) =>
+    call<any>(`/config/api/users/${encodeURIComponent(actorKey)}/leaver-readiness`, "GET", undefined, actor),
 };

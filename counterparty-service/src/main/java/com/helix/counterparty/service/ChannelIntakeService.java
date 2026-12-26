@@ -5,6 +5,7 @@ import com.helix.common.actor.PrincipalKind;
 import com.helix.common.audit.AuditService;
 import com.helix.common.db.KeyedLock;
 import com.helix.common.ingest.Canonical.ApplicationIntake.Customer;
+import com.helix.common.ingest.ChannelIntakePolicy;
 import com.helix.common.ingest.IngestionGuard;
 import com.helix.common.ingest.IngestionRecord;
 import com.helix.common.ingest.SourceSystem;
@@ -143,6 +144,10 @@ public class ChannelIntakeService {
     public static final String NOT_LINKED_NOT_HELD = "RECORD_NOT_HELD";
     /** Why a matched counterparty is not linked: it is held in a jurisdiction the channel's policy does not admit. */
     public static final String NOT_LINKED_OUT_OF_SCOPE = "MATCH_OUT_OF_SCOPE";
+    /** U3a: why an identifier match is not linked: the applicant typed it on the bank's own (anonymous) page. */
+    public static final String NOT_LINKED_SELF_ASSERTED = "SELF_ASSERTED_IDENTIFIER";
+    /** U3a: why an identifier match is not linked: it is a portal prospect no bank person has adopted yet. */
+    public static final String NOT_LINKED_UNADOPTED = "SELF_ASSERTED_UNADOPTED";
     /** Why a dropped / discarded record named by the customer ref is not reopened: the negative list hits it now. */
     public static final String REFUSED_NEGATIVE_LIST = "NEGATIVE_LIST_HIT";
     /** Why a dropped / discarded record named by the customer ref is not reopened: it is no longer a prospect. */
@@ -193,6 +198,11 @@ public class ChannelIntakeService {
         // nothing is resolved or recorded, so the recorded result is always a check that ran, never an unread list.
         boolean negative = initiation.negativeCheckStrict(c.legalName(), c.country()).hit();
         String customerRef = blank(c.customerExternalRef()) ? null : text(c.customerExternalRef(), "customerExternalRef", 120);
+        // U3a: the bank's own application page is anonymous; it never names a customer reference (origination never
+        // sends one), so nothing it sends can resolve by one.
+        if (customerRef != null && ChannelIntakePolicy.isFirstParty(channel)) {
+            throw ApiException.badRequest("the bank's application page never names a customer reference");
+        }
         String lockKey = channel + "/" + (customerRef != null ? "cust:" + customerRef : "intake:" + intakeRef);
         // The guard is per INTAKE (review fix): a later intake for the same customer resolves afresh (its negative check
         // runs again and its match kind is its own), never replaying the first intake's answer.
@@ -306,6 +316,19 @@ public class ChannelIntakeService {
                     if ("DROPPED".equals(m.lifecycleStatus()) || "DISCARDED".equals(m.lifecycleStatus())) continue;
                     if ("IDENTIFIER".equals(m.matchType()) || "NAME_AND_IDENTIFIER".equals(m.matchType())) {
                         Counterparty idMatch = repository.findById(m.id()).orElseThrow();
+                        // U3a: an identifier the applicant typed on the bank's own page is self-asserted and never
+                        // links (always a new prospect, never AMBIGUOUS); and an UNADOPTED portal prospect never takes
+                        // another channel's link. Both only here, never in notLinkable: a replay of the same intake
+                        // still resolves to its own prospect. Named for bank users only.
+                        if (ChannelIntakePolicy.isFirstParty(channel)) {
+                            notLinked.put(idMatch.getReference(), NOT_LINKED_SELF_ASSERTED);
+                            continue;
+                        }
+                        if (ChannelIntakePolicy.isFirstParty(idMatch.getSourceChannel())
+                                && blank(idMatch.getIntakeAdoptedBy())) {
+                            notLinked.put(idMatch.getReference(), NOT_LINKED_UNADOPTED);
+                            continue;
+                        }
                         (notLinkable(idMatch, scope) == null ? inScope : outOfScope).add(idMatch);
                     } else {
                         possible.add(m.reference());

@@ -92,6 +92,10 @@ public class FinancialDataRecord {
 
     private Integer refreshDays;
 
+    /** Week U3 (lane d): the Account Aggregator consent an AA statement was fetched under (null for every other row). */
+    @Column(name = "aa_consent_ref", length = 40)
+    private String aaConsentRef;
+
     @Convert(converter = JsonAttributeConverters.MapConverter.class)
     @Column(length = 60000)
     private Map<String, Object> data = new LinkedHashMap<>();

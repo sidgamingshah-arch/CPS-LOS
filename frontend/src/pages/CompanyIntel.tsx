@@ -7,7 +7,7 @@
  *    milestones. Every section names the read it was quoted from; a section Helix does not hold is NOT STATED with
  *    the reason — never a 0, never an estimate.
  *  - Industry: the sector's line in the book's concentration view, the early-warning signals on its booked exposures,
- *    the book's peer cohort and the sector guide AI CAM accepted.
+ *    the book's peer cohort, the sector guide AI CAM accepted and the bank's own INDUSTRY_OUTLOOK notes (quoted verbatim).
  *  - Narrative: AI-drafted ONLY from the numbered facts (each cited), advisory; a named person other than the requester
  *    confirms or rejects it. Nothing here moves a figure, a rating or a status.
  */
@@ -240,6 +240,19 @@ function IndustryTab({ sector, jurisdiction, segment }: { sector?: string; juris
             ))}
             <span className="muted small">{d.aiCamGuide?.note}</span>
           </Section>
+          <Section title="Industry outlook notes" sec={d.industryOutlook}>
+            {(d.industryOutlook?.notes ?? []).map((n: any) => (
+              <Panel key={`${n.scope}-${n.noteCode}`} title={n.headline}
+                right={<>{n.reviewOverdue && <StatusChip status="OVERDUE" label="REVIEW OVERDUE" />} <StatusChip status={n.outlook} /></>}>
+                <ProvenanceBadge modelDrafted={n.modelDrafted} engineLabel="AUTHORED NOTE · QUOTED VERBATIM" />
+                <p>{n.text}</p>
+                <KeyValue items={[["Source", n.source], ["Source date", n.sourceDate], ["Scope", n.scope], ["Review by", n.reviewBy ?? "Not stated"]]} />
+              </Panel>
+            ))}
+          </Section>
+          {(d.industryOutlook?.held ?? []).map((h: any) => (
+            <Notice key={`${h.scope}-${h.noteCode}`} kind="warn">Note {h.noteCode} ({h.scope}) is held and not quoted: {(h.problems ?? []).join("; ")}</Notice>
+          ))}
           <Section title="AI CAM peer figures from signed memos" sec={d.aiCamPeers} />
         </>
       )}

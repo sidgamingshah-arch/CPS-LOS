@@ -23,7 +23,7 @@ IN_FORCE and JURISDICTION_SCOPED are both in force, so BOTH must be declared, wi
 config/base-posture/in-force.d/*.json (contract helix.base-posture/1). A declaration that matches no seed is a FAIL too.
 
 Assertions besides the declarations:
-  * LANGUAGE: the active set is {en, ar}, the default is en; DOCUMENT_LANGUAGE/ar is inactive;
+  * LANGUAGE: the active set is {en, ar}, the default is en; DOCUMENT_LANGUAGE/ar and DOCUMENT_LANGUAGE/hi are inactive;
   * no CODE_VALUE/FACILITY_TYPE value classifies as Islamic (MURABAHA / IJARA / MUSHARAKA, directly or by an alias);
   * no seeded ACTOR_ROLE grants SHARIA_BOARD;
   * no COMMODITY_BROKER record, no approved EXTERNAL_DATA_PROVIDER;
@@ -32,7 +32,8 @@ Assertions besides the declarations:
   * the seeded identity policy lists PASSPORT first;
   * every switch CLAUDE.md says ships OFF is off, each read from its own record through the API: CHANNEL_INTAKE_POLICY,
     OPPORTUNITY_SCORING valueChainLeads.enabled, idExpiryReminders, kycSignOffGate (absent), LOGIN_POLICY step-up,
-    no CBS_ENDPOINT, ELIGIBILITY_POLICY inactive. A switch that cannot be read is a FAIL, never a pass;
+    HYBRID_RETRIEVAL/DEFAULT enabled, AI_GOVERNANCE/retrieval-embedding enabled, no CBS_ENDPOINT, ELIGIBILITY_POLICY
+    inactive. A switch that cannot be read is a FAIL, never a pass;
   * no seeded payload matches a deny pattern of scripts/client_content_policy.json.
 
 The seeded records are enumerated from config-service's SQLite store ($HELIX_DATA_DIR/config.db, read-only); a store
@@ -325,6 +326,9 @@ def run(_provider=None):
     check("LANGUAGE: the default is en", defaults == ["en"], defaults)
     dl = (masters.get(("DOCUMENT_LANGUAGE", "ar", None)) or {}).get("payload")
     check("DOCUMENT_LANGUAGE/ar is inactive", isinstance(dl, dict) and dl.get("active") is False, dl)
+    dl_hi = (masters.get(("DOCUMENT_LANGUAGE", "hi", None)) or {}).get("payload")
+    check("DOCUMENT_LANGUAGE/hi is inactive (when seeded)", dl_hi is None or (isinstance(dl_hi, dict)
+          and dl_hi.get("active") is False), dl_hi)
 
     # ---- Islamic finance ships off
     print("\n== Islamic finance ships off ==")
@@ -376,7 +380,7 @@ def run(_provider=None):
             return check(f"{label}: off (no record {type_}/{key} — the switch cannot be read)", False)
         return check(f"{label}: off", off(payload), payload)
 
-    for ch in ("ONLINE", "PARTNER", "API"):
+    for ch in ("ONLINE", "PARTNER", "API", "PORTAL"):
         switch(f"CHANNEL_INTAKE_POLICY/{ch} intake and instant decision", "CHANNEL_INTAKE_POLICY", ch,
                lambda p: p.get("intakeEnabled") is False and p.get("instantDecision") is False
                and not p.get("principals"))
@@ -388,6 +392,10 @@ def run(_provider=None):
            lambda p: "kycSignOffGate" not in p)
     switch("LOGIN_POLICY step-up", "LOGIN_POLICY", "DEFAULT",
            lambda p: isinstance(p.get("stepUp"), dict) and p["stepUp"].get("enabled") is False)
+    # U5 lane d: hybrid retrieval ships OFF on both keys (the policy record and its own AI capability)
+    switch("HYBRID_RETRIEVAL/DEFAULT enabled", "HYBRID_RETRIEVAL", "DEFAULT", lambda p: p.get("enabled") is False)
+    switch("AI_GOVERNANCE/retrieval-embedding enabled", "AI_GOVERNANCE", "retrieval-embedding",
+           lambda p: p.get("enabled") is False)
     st, cbs = call("GET", "/config/api/masters/CBS_ENDPOINT")
     if LIVE:
         check("no CBS_ENDPOINT record (CBS delivery off)", st == 200 and cbs == [], (st, cbs))

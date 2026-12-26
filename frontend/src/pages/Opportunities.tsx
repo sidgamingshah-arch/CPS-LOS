@@ -16,6 +16,7 @@ import {
   Button, Card, DataTable, DeterministicBadge, EmptyState, Field, GateButton, HumanBadge, KeyValue, NavLink, Notice,
   PageHeader, Panel, RefusalNotice, Stat, StatGrid, StatusChip, Tabs, ValueView, useAction, useAsync, type Col,
 } from "../ui";
+import OpportunityUnitBook from "./OpportunityUnitBook";
 
 const label = (s?: string | null) => (s ? String(s).replace(/_/g, " ").toLowerCase() : "—");
 
@@ -155,6 +156,9 @@ function LeadsTab({ rm }: { rm?: string }) {
       {d && (
         <>
           <Notice kind={d.enabled ? "info" : "warn"} title={d.enabled ? "Value-chain leads are on" : "Value-chain leads are off"}>{d.statement}</Notice>
+          {(d.sourcesNotRead ?? []).map((n: any) => (
+            <Notice key={`${n.sourceCounterpartyRef}-${n.source}`} kind="warn" title={`${n.source} ${n.unreadable ? "could not be read" : "gives no lead"} for ${n.sourceCounterpartyRef} · ${label(n.state)}`}>{n.reason}</Notice>
+          ))}
           {d.enabled && (
             <Card title={`Names your book's value chain states (${(d.candidates ?? []).length})`} sub="Not yet Helix counterparties. Proposing one asks an RM head (not you) to approve it.">
               <DataTable id="opp-lead-candidates" minimal rows={d.candidates ?? []} rowKey={(c: any, i?: number) => `${c.sourceCounterpartyRef}-${c.leadName}-${i}`}
@@ -218,11 +222,12 @@ export default function Opportunities() {
           </div>
         </Card>
       )}
-      <Tabs tabs={[{ key: "book", label: "Book" }, { key: "actions", label: "Actions & conversions" }, { key: "leads", label: "Value-chain leads" }]}
+      <Tabs tabs={[{ key: "book", label: "Book" }, { key: "actions", label: "Actions & conversions" }, { key: "leads", label: "Value-chain leads" }, { key: "unit", label: "Unit book" }]}
         active={tab} onChange={setTab} />
       {tab === "book" && <BookTab rm={rm} />}
       {tab === "actions" && <ActionsTab rm={rm} />}
       {tab === "leads" && <LeadsTab rm={rm} />}
+      {tab === "unit" && <OpportunityUnitBook />}
     </div>
   );
 }

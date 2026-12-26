@@ -28,7 +28,18 @@
 #   AUTOSCORING_LLM                fixture (default, offline scripted client: answers 5 corporate
 #                                  parameter codes only) | anthropic (LIVE, needs
 #                                  ANTHROPIC_API_KEY; real calls, real cost) | none (assess -> 501)
+#                                  | openai-compatible (an OpenAI-compatible server the bank runs,
+#                                  on an approved host only; OFF unless chosen)
 #   AUTOSCORING_MODEL              model id for AUTOSCORING_LLM=anthropic
+#   AUTOSCORING_LLM_BASE_URL       openai-compatible: the server's base URL, ending /v1 (required)
+#   AUTOSCORING_LLM_MODEL          openai-compatible: the server's model name, sent in the request
+#                                  body only (required)
+#   AUTOSCORING_LLM_MODEL_LABEL    openai-compatible: the label every record carries (required)
+#   AUTOSCORING_LLM_API_KEY        openai-compatible: optional bearer, never printed
+#   AUTOSCORING_LLM_CA_BUNDLE      openai-compatible: optional CA bundle for https
+#   AUTOSCORING_LLM_TIMEOUT_SECONDS openai-compatible: per call, default 60
+#   AUTOSCORING_LLM_EGRESS_ALLOWED_HOSTS  hosts the openai-compatible client may call (exact
+#                                  match), default localhost,127.0.0.1,::1
 #   AUTOSCORING_SEARCH             none (default; research -> 501) | fixtures (offline scripted)
 #   CPS_AUTOSCORING_ALLOWED_HOSTS  Host names answered, default localhost,127.0.0.1,::1,[::1],autoscoring
 #   CPS_AUTOSCORING_DEFAULT_ROLES  roles for an X-Actor with no X-CPS-Roles, default analyst
@@ -49,6 +60,7 @@ LOG="${AUTOSCORING_LOG:-/tmp/$RUN_NAME.log}"
 PID_FILE="${AUTOSCORING_PID_FILE:-/tmp/$RUN_NAME.pid}"
 LLM="${AUTOSCORING_LLM:-fixture}"
 SEARCH="${AUTOSCORING_SEARCH:-none}"
+export AUTOSCORING_LLM_EGRESS_ALLOWED_HOSTS="${AUTOSCORING_LLM_EGRESS_ALLOWED_HOSTS:-localhost,127.0.0.1,::1}"
 START_TIMEOUT="${AUTOSCORING_START_TIMEOUT:-60}"
 PYTHON="${PYTHON:-python3}"
 
@@ -127,8 +139,11 @@ start() {
       [ -n "${ANTHROPIC_API_KEY:-}" ] || die "AUTOSCORING_LLM=anthropic needs ANTHROPIC_API_KEY"
       args+=(--anthropic)
       if [ -n "${AUTOSCORING_MODEL:-}" ]; then args+=(--model "$AUTOSCORING_MODEL"); fi ;;
+    openai-compatible)
+      [ -n "${AUTOSCORING_LLM_BASE_URL:-}" ] || die "AUTOSCORING_LLM=openai-compatible needs AUTOSCORING_LLM_BASE_URL"
+      args+=(--openai-compatible) ;;
     none) ;;
-    *) die "AUTOSCORING_LLM=$LLM: use fixture, anthropic or none" ;;
+    *) die "AUTOSCORING_LLM=$LLM: use fixture, anthropic, openai-compatible or none" ;;
   esac
   case "$SEARCH" in
     fixtures) args+=(--web-fixtures) ;;

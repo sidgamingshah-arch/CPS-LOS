@@ -64,13 +64,13 @@ public class AiGovernanceController {
             boolean enabled;
             String source;
             if (override != null) {
-                enabled = readEnabled(override, true);
+                enabled = readEnabled(override, cap.defaultEnabled());
                 source = "JURISDICTION_OVERRIDE";
             } else if (def != null) {
-                enabled = readEnabled(def, true);
+                enabled = readEnabled(def, cap.defaultEnabled());
                 source = "DEFAULT";
             } else {
-                enabled = true;
+                enabled = cap.defaultEnabled();
                 source = "FALLBACK";
             }
             Map<String, Object> e = new LinkedHashMap<>();

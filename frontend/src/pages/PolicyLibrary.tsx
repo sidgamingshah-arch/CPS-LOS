@@ -14,6 +14,7 @@
  */
 import { useEffect, useMemo, useState } from "react";
 import { policyLibrary } from "../api";
+import { HybridNote, RetrievalBadge, hybridApplied, withFoundBy } from "./hybrid-retrieval";
 import { useApp } from "../app-context";
 import { sameActor } from "../authz";
 import { CAPABILITY_CONTROLS } from "../screens";
@@ -97,7 +98,7 @@ function AskTab() {
   const modeChip = a && (a.mode === "DRAFTED"
     ? <ProvenanceBadge modelDrafted={a.llmDrafted} aiLabel="AI · DRAFTED FROM CITED PASSAGES" />
     : a.mode === "PASSAGES_ONLY"
-      ? <DeterministicBadge label="RANKED PASSAGES · BM25" />
+      ? <RetrievalBadge hybrid={a.retrieval?.hybrid} fallbackLabel="RANKED PASSAGES · BM25" />
       : <StatusChip status="ABSTAINED" label="NOT ANSWERED" />);
 
   return (
@@ -141,11 +142,12 @@ function AskTab() {
               </div>
             )}
             {viewer.node}
-            <Panel title={`Passages retrieved (${(a.passages || []).length})`} right={<DeterministicBadge label="RETRIEVAL · BM25" />}>
-              <DataTable id="policy-passages" minimal rows={a.passages || []} rowKey={(p: any) => `${p.marker}-${p.passageId}`} columns={passageCols}
+            <Panel title={`Passages retrieved (${(a.passages || []).length})`} right={<RetrievalBadge hybrid={a.retrieval?.hybrid} fallbackLabel="RETRIEVAL · BM25" />}>
+              <DataTable id="policy-passages" minimal rows={a.passages || []} rowKey={(p: any) => `${p.marker}-${p.passageId}`} columns={withFoundBy(passageCols, a.retrieval?.hybrid)}
                 empty={<span className="muted">No published, in-force passage answers this question.</span>} />
-              {a.retrieval && <span className="muted small">{a.retrieval.method}; a passage must hold at least {Math.round(Number(a.retrieval.minCoverage) * 100)}% of the question's terms · {a.retrieval.documentsInForce} document version(s) in force as of {a.asOf}.</span>}
+              {a.retrieval && <span className="muted small">{a.retrieval.method}; a passage must hold at least {Math.round(Number(a.retrieval.minCoverage) * 100)}% of the question's terms{hybridApplied(a.retrieval.hybrid) ? `, or be found by the embedding at similarity ≥ ${a.retrieval.hybrid.dense?.minSimilarity}` : ""} · {a.retrieval.documentsInForce} document version(s) in force as of {a.asOf}.</span>}
             </Panel>
+            <HybridNote hybrid={a.retrieval?.hybrid} />
           </div>
         </Card>
       )}

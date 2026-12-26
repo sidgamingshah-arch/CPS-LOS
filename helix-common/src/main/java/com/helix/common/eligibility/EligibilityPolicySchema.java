@@ -86,6 +86,8 @@ public final class EligibilityPolicySchema {
         f.put("idvVerified", PolicyCondition.Kind.BOOLEAN);
         f.put("sharePct", PolicyCondition.Kind.NUMBER);
         f.put("designation", PolicyCondition.Kind.TEXT);
+        // U4 lane e: the latest consented, unexpired, current-identity consumer-bureau score (absent otherwise, never 0)
+        f.put("bureauScore", PolicyCondition.Kind.NUMBER);
         PERSON_FACTS = Collections.unmodifiableMap(f);
     }
 

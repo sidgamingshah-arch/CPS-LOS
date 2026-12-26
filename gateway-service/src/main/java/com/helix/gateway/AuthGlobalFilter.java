@@ -63,6 +63,11 @@ import java.util.Optional;
  *       can neither assert an internal identity nor carry one; the path token is all that reaches
  *       the service.</li>
  * </ul>
+ * <p><b>The bank's own application page ({@value #PORTAL_APPLICATION_PREFIX}, U3a)</b> is the only other token-less
+ * prefix, handled identically: the exact path or the path followed by '/', the raw path normal or 400, {@code X-Actor}
+ * and {@code Authorization} stripped. Its credential is the applicant's tracking code, sent only in the request BODY;
+ * the path carries none, so the exact prefix itself is normal. {@code /origination/api/portal/applicationsX} is not the
+ * prefix, and the rest of {@code /origination/api/portal/} stays behind the token rule.</p>
  * <p>Every other token-less request is 401 under {@code ENFORCED}. The oidc/ldap
  * resource-server branch is unchanged (the resource server itself permits the portal path).</p>
  */
@@ -72,6 +77,12 @@ public class AuthGlobalFilter implements GlobalFilter, Ordered {
     private static final Logger log = LoggerFactory.getLogger(AuthGlobalFilter.class);
     /** The one token-scoped external surface exempt from the token-less-write rule. */
     static final String PORTAL_PREFIX = "/counterparty/api/portal/";
+    /**
+     * U3a: the bank's own application page (origination's anonymous doors), matched as this EXACT path or this path
+     * followed by '/'. Never widened to {@code /origination/api/portal/}: origination's own RFI paths stay behind the
+     * token rule.
+     */
+    static final String PORTAL_APPLICATION_PREFIX = "/origination/api/portal/applications";
     /** RFC 3986 unreserved characters plus '/': all a URL-safe-base64 portal token and its suffix need. */
     private static final java.util.regex.Pattern PORTAL_RAW_PATH =
             java.util.regex.Pattern.compile("[A-Za-z0-9._~/-]+");
@@ -203,8 +214,10 @@ public class AuthGlobalFilter implements GlobalFilter, Ordered {
         String authz = req.getHeaders().getFirst("Authorization");
 
         String rawPath = req.getURI().getRawPath();
-        if (rawPath != null && rawPath.startsWith(PORTAL_PREFIX)) {
-            if (!isNormalPortalPath(rawPath)) {
+        boolean portalApplication = isPortalApplicationPath(rawPath);
+        if (rawPath != null && (rawPath.startsWith(PORTAL_PREFIX) || portalApplication)) {
+            if (portalApplication ? !isNormalPortalPath(rawPath, PORTAL_APPLICATION_PREFIX, true)
+                    : !isNormalPortalPath(rawPath)) {
                 return respond(exchange, HttpStatus.BAD_REQUEST, "Bad Request",
                         "Malformed portal path: dot-segments, escapes and path parameters are refused");
             }
@@ -400,6 +413,12 @@ public class AuthGlobalFilter implements GlobalFilter, Ordered {
         return false;
     }
 
+    /** U3a: the application page's prefix test: the exact path, or the path followed by '/'. */
+    static boolean isPortalApplicationPath(String rawPath) {
+        return rawPath != null && (rawPath.equals(PORTAL_APPLICATION_PREFIX)
+                || rawPath.startsWith(PORTAL_APPLICATION_PREFIX + "/"));
+    }
+
     /**
      * True when a portal-prefixed RAW path is already in normal form: unreserved characters only (so
      * no {@code %}-escape can smuggle a dot or a slash, no {@code ;} path parameter can make a
@@ -408,8 +427,25 @@ public class AuthGlobalFilter implements GlobalFilter, Ordered {
      * the path forwarded IS the normalised path.
      */
     static boolean isNormalPortalPath(String rawPath) {
-        if (!rawPath.startsWith(PORTAL_PREFIX) || !PORTAL_RAW_PATH.matcher(rawPath).matches()) return false;
-        String rest = rawPath.substring(PORTAL_PREFIX.length());
+        return isNormalPortalPath(rawPath, PORTAL_PREFIX, false);
+    }
+
+    /**
+     * U3a: {@link #isNormalPortalPath(String)} for a given prefix. {@code exactAllowed}: nothing (or only '/') after the
+     * prefix is normal — true for the application page, whose submit is the exact prefix; false for the RFI portal,
+     * whose path always carries a token.
+     */
+    static boolean isNormalPortalPath(String rawPath, String prefix, boolean exactAllowed) {
+        if (rawPath == null || !rawPath.startsWith(prefix) || !PORTAL_RAW_PATH.matcher(rawPath).matches()) return false;
+        String rest = rawPath.substring(prefix.length());
+        if (exactAllowed) {
+            // The exact prefix, or the prefix and one '/', is normal; anything else continues after that '/'.
+            if (rest.isEmpty() || rest.equals("/")) {
+                return java.net.URI.create(rawPath).normalize().getRawPath().equals(rawPath);
+            }
+            if (!rest.startsWith("/")) return false;
+            rest = rest.substring(1);
+        }
         if (rest.endsWith("/")) rest = rest.substring(0, rest.length() - 1);
         if (rest.isEmpty()) return false;
         for (String seg : rest.split("/", -1)) {

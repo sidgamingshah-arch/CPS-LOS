@@ -91,6 +91,7 @@ export const SCREEN_LOADERS: Readonly<Record<string, PageLoader>> = {
   policylibrary: () => import("./pages/PolicyLibrary"),
   dataprotection: () => import("./pages/DataProtection"),
   accessreport: () => import("./pages/AccessReport"),
+  useradmin: () => import("./pages/UserAdmin"),
   decisionmemory: () => import("./pages/DecisionMemory"),
   companyintel: () => import("./pages/CompanyIntel"),
   opportunities: () => import("./pages/Opportunities"),

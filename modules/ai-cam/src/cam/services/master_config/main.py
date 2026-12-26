@@ -8,7 +8,6 @@ from __future__ import annotations
 import os
 from datetime import datetime, timezone
 from typing import Literal, get_args, get_origin
-from urllib.parse import urlsplit
 
 from fastapi import Depends, Query, Response, UploadFile
 from pydantic import BaseModel, Field, StrictBool, ValidationError, field_validator
@@ -17,7 +16,7 @@ from sqlalchemy import select, text
 from sqlalchemy.exc import OperationalError
 
 from cam.baseline.install import install_baseline
-from cam.common import audit, limits
+from cam.common import audit, limits, llm_egress
 from cam.common.app_factory import create_app
 from cam.common.config import get_settings
 from cam.common.db import ensure_columns, iso, make_engine, make_session_factory, utcnow
@@ -542,22 +541,17 @@ class LlmConfigPatch(BaseModel):
 # loopback only when the variable is unset. A host not on it is refused where it is written, beside the scheme
 # checks, and so is an update that would leave the module calling one (a host stored before this rule), so the
 # settings API can never point the module's model calls at a host the operator did not list.
-LLM_EGRESS_HOSTS_ENV = "CAM_LLM_EGRESS_ALLOWED_HOSTS"
-LLM_EGRESS_DEFAULT_HOSTS = "localhost,127.0.0.1,::1"
+LLM_EGRESS_HOSTS_ENV = llm_egress.HOSTS_ENV
+LLM_EGRESS_DEFAULT_HOSTS = llm_egress.DEFAULT_HOSTS
 
 
 def llm_egress_allowed_hosts() -> set[str]:
-    raw = os.environ.get(LLM_EGRESS_HOSTS_ENV)
-    if raw is None:
-        raw = LLM_EGRESS_DEFAULT_HOSTS
-    return {h.strip().strip("[]").lower() for h in raw.split(",") if h.strip()}
+    # One rule with the runtime check where each model / embedding client is built (cam.common.llm_egress, CPS U4f).
+    return llm_egress.allowed_hosts()
 
 
 def _refuse_unlisted_llm_host(field: str, url: str) -> None:
-    try:
-        host = (urlsplit(url.strip()).hostname or "").lower()
-    except ValueError:
-        host = ""
+    host = llm_egress.host_of(url)
     if not host:
         raise ApiError.validation(f"{field} names no host")
     if host not in llm_egress_allowed_hosts():
@@ -569,20 +563,17 @@ def _refuse_unlisted_llm_host(field: str, url: str) -> None:
 # The anthropic provider takes no base URL from these settings: its SDK calls the host in ANTHROPIC_BASE_URL when the
 # deployment sets one, else the vendor's public default. That is the host the provider would call, so it is held to
 # the same list (U1 integration): with nothing listed but loopback, switching to it is refused.
-ANTHROPIC_BASE_URL_ENV = "ANTHROPIC_BASE_URL"
-ANTHROPIC_DEFAULT_BASE_URL = "https://api.anthropic.com"
+ANTHROPIC_BASE_URL_ENV = llm_egress.ANTHROPIC_BASE_URL_ENV
+ANTHROPIC_DEFAULT_BASE_URL = llm_egress.ANTHROPIC_DEFAULT_BASE_URL
 
 
 def anthropic_base_url() -> str:
-    return (os.environ.get(ANTHROPIC_BASE_URL_ENV) or "").strip() or ANTHROPIC_DEFAULT_BASE_URL
+    return llm_egress.anthropic_base_url()
 
 
 def _refuse_unlisted_anthropic_host() -> None:
     named = (os.environ.get(ANTHROPIC_BASE_URL_ENV) or "").strip()
-    try:
-        host = (urlsplit(anthropic_base_url()).hostname or "").lower()
-    except ValueError:
-        host = ""
+    host = llm_egress.host_of(anthropic_base_url())
     if not host:
         raise ApiError.validation(
             f"{ANTHROPIC_BASE_URL_ENV} names no host, so llm_provider 'anthropic' cannot be held to the model "

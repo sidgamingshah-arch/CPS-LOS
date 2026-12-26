@@ -38,6 +38,9 @@ SKIPS the rest with a NOTE (exit 0).
           re-review convenes -> one local round (the BH-CBB workflow and pricing lines restored after)
        two approvals, then an approval and a reject, of ONE amendment queued on its facility's commodity-trade key
           held from psql, one per decision instance -> each waits; released, one decision, the other 409 naming it
+       U4 lane c across TWO origination instances: 10 parallel guarantee-cover proposals on one facility -> one
+          PROPOSED row, nine 409 GUARANTEE_COVER_PENDING; rounds of two parallel report requests of different kinds
+          for one collateral at maxConsecutive - 1 -> one 200 and one 409 AGENCY_ROTATION_REQUIRED each
   6  the database-level backstop: a duplicate PENDING transfer / a duplicate notification key / a duplicate Sharia
      round / a duplicate one-time commodity step inserted straight into PostgreSQL is refused by the unique indexes
   7  the runtime twin rule: a service booted with a planted one-line-only migration REFUSES to start on the postgres
@@ -53,6 +56,7 @@ Run:  python3 scripts/e2e_postgres_profile.py     (needs: mvn -DskipTests clean 
 Env:  HELIX_PG_BIN (the dir holding initdb / pg_ctl; when set the only one consulted — /nonexistent shows the skip),
       HELIX_PG_RUN_AS (when root; default postgres), HELIX_G1_SMOKE=0 (skip section 3). Takes ~20-25 min.
 """
+import base64
 import concurrent.futures as cf
 import json
 import os
@@ -903,6 +907,83 @@ try:
           len(won) == 1 and len(lost) == 1 and f"Amendment is {won[0]}" in lost[0] and decision_events(aid2) == 1
           and row == [[won[0]]] and abs((amount or 0) - (45_000_000 if won[0] == "APPROVED" else 50_000_000)) < 1,
           f"{[(s_, msg(b_)) for s_, b_ in res]}")
+
+    # 5u U4 lane c: the guarantee-cover and report-request locks across TWO origination-service instances
+    section("5u. U4 lane c: guarantee-cover and report-request races across two origination instances")
+    port_ob = H.free_port()
+    spawn(stack, "origination", port_ob, log_name="origination-b.log")
+    up_ob = H.wait_health(port_ob, timeout=240)
+    check("[U4c] a SECOND origination-service instance boots on the same schema (Flyway: nothing to apply)", up_ob)
+    OB = f"http://127.0.0.1:{port_ob}"
+
+    def master(mtype, key, payload):
+        st_, rec_ = call(U("config"), "POST", f"/api/masters/{mtype}", {"recordKey": key, "payload": payload},
+                         actor="config.admin")
+        if st_ != 200:
+            return st_, rec_
+        return call(U("config"), "POST", f"/api/masters/records/{rec_.get('id')}/approve", actor="config.checker")
+
+    st, _sch = master("GUARANTEE_SCHEME", "G1_RACE_SCHEME", {"label": "G1 race scheme", "guarantor": "Agency A",
+                                                            "coverPct": 0.5, "active": True, "illustrative": True})
+    check("[U4c] a global guarantee scheme is in force for the race", st == 200, f"{st} {msg(_sch)}")
+    gcp = H.make_counterparty(stack, f"G1 Cover Race {SUF} Ltd", f"U27100MH2018PLC{SUF}")
+    gref = H.make_deal(stack, gcp["legalName"], "G1 cover race", 10_000_000, cp=gcp, rated=False)
+    _, gfacs = call(U("origination"), "GET", f"/api/applications/{gref}/facilities")
+    gfid = (gfacs or [{}])[0].get("id")
+    _, gdoc = call(U("origination"), "POST", "/api/documents",
+                   {"subjectType": "Application", "subjectRef": gref, "filename": "guarantee_letter.txt",
+                    "contentType": "text/plain",
+                    "contentBase64": base64.b64encode(b"Guarantee issued by Agency A under the scheme, covering "
+                                                      b"the facility as stated.").decode()}, actor="rm.user")
+    cover_rounds, cover_bad = 8, []
+    for k in range(cover_rounds):
+        res = parallel(10, lambda i: call(OB if i % 2 else U("origination"), "POST",
+                                          f"/api/applications/{gref}/facilities/{gfid}/guarantee-covers",
+                                          {"schemeCode": "G1_RACE_SCHEME", "sourceDocumentId": (gdoc or {}).get("id")},
+                                          actor="credit.ops" if i % 2 else "rm.user", timeout=200))
+        open_ids = [r_[0] for r_ in pg.rows(f"select id from origination.facility_guarantee_covers where "
+                                            f"application_reference = '{gref}' and status = 'PROPOSED'")]
+        pend = [1 for s_, b_ in res if s_ == 409 and "GUARANTEE_COVER_PENDING" in (msg(b_) or "")]
+        if not (len(open_ids) == 1 and len([1 for s_, _ in res if s_ == 200]) == 1 and len(pend) == 9
+                and all(s_ < 500 for s_, _ in res)):
+            cover_bad.append((k, len(open_ids), [(s_, (msg(b_) or "")[:80]) for s_, b_ in res if s_ != 409][:4]))
+        for cid in open_ids:   # the next round starts from no open cover
+            call(U("origination"), "POST", f"/api/applications/{gref}/facilities/{gfid}/guarantee-covers/{cid}/withdraw",
+                 {"reason": f"G1 race round {k} closed"}, actor="rm.user")
+    check(f"[U4c] {cover_rounds} rounds of 10 parallel proposals on one facility, split across two instances: each "
+          f"round ONE PROPOSED row, one 200 and nine 409 GUARANTEE_COVER_PENDING, no 5xx", not cover_bad,
+          f"{cover_bad[:3]}")
+    blk = {"from": "2020-01-01", "reportKinds": ["VALUATION", "STOCK_AUDIT", "INSPECTION"],
+           "rotation": {"subject": "COLLATERAL", "maxConsecutive": 2}}
+    st, _ag = master("VALUATION_AGENCY", "G1_ROTATING", {"name": "G1 Rotating Valuers", "empanelled": True,
+                                                         "empanelment": blk})
+    check("[U4c] a global agency rotating per COLLATERAL (maxConsecutive 2) is empanelled for the race", st == 200,
+          f"{st} {msg(_ag)}")
+    rounds, bad_rounds = 30, []
+    for k in range(rounds):
+        st, col = call(U("origination"), "POST", f"/api/applications/{gref}/collaterals",
+                       {"collateralType": "PROPERTY", "description": f"G1 race plot {k}", "marketValue": 500_000,
+                        "haircut": 0.3, "owner": "Borrower", "location": "Pune", "perfectionStatus": "PERFECTED"},
+                       actor="rm.user")
+        cid = (col or {}).get("id")
+        st1, _ = call(U("origination"), "POST", f"/api/applications/{gref}/report-requests",
+                      {"reportKind": "VALUATION", "agencyKey": "G1_ROTATING", "collateralId": cid}, actor="credit.ops")
+        barrier = threading.Barrier(2)
+
+        def req(i, cid=cid, barrier=barrier):
+            barrier.wait()
+            return call(OB if i else U("origination"), "POST", f"/api/applications/{gref}/report-requests",
+                        {"reportKind": ("STOCK_AUDIT", "INSPECTION")[i], "agencyKey": "G1_ROTATING",
+                         "collateralId": cid}, actor=("credit.ops", "cad.maker")[i], timeout=200)
+
+        rr = parallel(2, req)
+        oks_ = [1 for s_, _ in rr if s_ == 200]
+        rot = [1 for s_, b_ in rr if s_ == 409 and "AGENCY_ROTATION_REQUIRED" in (msg(b_) or "")]
+        if not (st == 200 and st1 == 200 and len(oks_) == 1 and len(rot) == 1):
+            bad_rounds.append((k, st, st1, [(s_, (msg(b_) or "")[:80]) for s_, b_ in rr]))
+    check(f"[U4c] {rounds} rounds of two parallel requests of DIFFERENT kinds for one collateral (one earlier request, "
+          "maxConsecutive 2), split across two instances: each round exactly ONE 200 and one 409 "
+          "AGENCY_ROTATION_REQUIRED", not bad_rounds, str(bad_rounds[:3]))
 
     # ================================================================= 6. database backstop
     section("6. the database-level backstop: the G1 unique indexes refuse a duplicate written past the service")

@@ -324,7 +324,10 @@ public class DocGenService {
         List<String> languages = null;
         String languageNote = null;
         List<String> missingClauses = new ArrayList<>();
-        if (docLang != null) {
+        if (docLang != null && docLang.notBilingual() != null) {
+            // U3 lane f: the language's script has no bundled print face of its direction — English only, stated.
+            languageNote = "Not bilingual: " + docLang.notBilingual() + " — the document is in English only";
+        } else if (docLang != null) {
             Map<String, Map<String, Object>> second = new LinkedHashMap<>();
             for (String key : clauseKeys) {
                 String arBody = texts.render(docLang.code(), key, vars, values);
@@ -349,6 +352,12 @@ public class DocGenService {
                 }
                 Map<String, Object> docTexts = new LinkedHashMap<>(docLang.labels());
                 docTexts.put("title", docLang.title());
+                // U3 lane f: the column's direction and script are pinned on the document, stored only off the legacy
+                // (rtl, ARABIC) pair — absent reads rtl / ARABIC — so an Arabic document's JSON is unchanged.
+                if (!(LEGACY_DIRECTION.equals(docLang.direction()) && LEGACY_SCRIPT.equals(docLang.script()))) {
+                    docTexts.put("direction", docLang.direction());
+                    docTexts.put("script", docLang.script());
+                }
                 vars.put(DOCUMENT_TEXTS, new LinkedHashMap<>(Map.of(docLang.code(), docTexts)));
             } else {
                 languageNote = ("Not bilingual: no active %s text for %s — the document is in English only")
@@ -390,6 +399,7 @@ public class DocGenService {
             fb.put("language", docLang.code());
             fb.put("missingClauses", missingClauses);
             fb.put("documentId", saved.getId());
+            if (docLang.notBilingual() != null) fb.put("reason", docLang.notBilingual());
             audit.engine("DOCUMENT_LANGUAGE_FALLBACK", "Application", reference,
                     "%s generated in English only: %s".formatted(d.getTitle(), languageNote), fb);
         }
@@ -817,6 +827,7 @@ public class DocGenService {
             throw ApiException.forbiddenAutonomy("A named actor (X-Actor) is required to withdraw a document");
         }
         keyedLock.lock("generated-document", docId);   // G1: confirm / withdraw of one document never interleave
+        com.helix.decision.esign.EsignWithdrawGuard.refuseIfOpen(docId);   // U4 lane b: an open e-sign request blocks it
         GeneratedDocument d = get(docId);
         if ("WITHDRAWN".equals(d.getStatus())) {
             throw ApiException.conflict("Document " + docId + " is already WITHDRAWN"
@@ -1150,8 +1161,17 @@ public class DocGenService {
     static final String DOCUMENT_LANGUAGE = "DOCUMENT_LANGUAGE";
     private static final String BILINGUAL_GRID = "display:grid;grid-template-columns:1fr 1fr;gap:24px";
 
-    /** A document's second language: its code, the template's title in it and the document labels. */
-    record DocLanguage(String code, String title, Map<String, Object> labels) {
+    /** The direction / script a bilingual document generated before U3 lane f carries: none, read as these. */
+    static final String LEGACY_DIRECTION = "rtl";
+    static final String LEGACY_SCRIPT = "ARABIC";
+
+    /**
+     * A document's second language: its code, the template's title in it, the document labels, the LANGUAGE record's
+     * direction and script, and {@code notBilingual} — null when the language may print, else the one sentence
+     * (helix-common {@code PrintFaces.refusal}) saying why the document is English only.
+     */
+    record DocLanguage(String code, String title, Map<String, Object> labels, String direction, String script,
+                       String notBilingual) {
     }
 
     /**
@@ -1162,7 +1182,10 @@ public class DocGenService {
      *   <li>otherwise the counterparty's {@code APPLICANT_CHANNEL_PREFERENCE.language}; ABSENT, inactive or naming no
      *       language = the governed default language ({@code LANGUAGE.payload.default});</li>
      *   <li>the shipped language, a language not ACTIVE, or one whose record does not list the template = English
-     *       only.</li>
+     *       only;</li>
+     *   <li>U3 lane f: a language whose own record lists the template but whose script has no bundled print face of
+     *       its direction ({@code PrintFaces.refusal}) = English only with that sentence ({@code notBilingual}), noted on
+     *       the document and audited {@code DOCUMENT_LANGUAGE_FALLBACK}.</li>
      * </ol>
      * An unreadable master, or an application whose counterparty cannot be read, is 502
      * {@code DOCUMENT_LANGUAGE_UNREADABLE} and nothing is saved. The masters are read through the strict upstream read
@@ -1206,18 +1229,22 @@ public class DocGenService {
         boolean active = languages.stream().anyMatch(r -> code.equalsIgnoreCase(r.recordKey()) && r.payload() != null
                 && !Boolean.FALSE.equals(r.payload().get("active")));
         if (!active) return null;
-        // The bilingual layout is right to left (its second column, figure isolation and print face): a language the
-        // LANGUAGE master says is written left to right gets the English-only document (the validator refuses to
-        // opt one in; this covers a direction edited afterwards).
-        boolean rtl = languages.stream().anyMatch(r -> code.equalsIgnoreCase(r.recordKey()) && r.payload() != null
-                && "rtl".equalsIgnoreCase(String.valueOf(r.payload().get("direction"))));
-        if (!rtl) return null;
         for (MasterRecordDto r : opted) {
             if (!code.equalsIgnoreCase(r.recordKey())) continue;
             Map<String, Object> entry = templateEntry((Map<String, Object>) r.payload().get("templates"), templateKey);
             Map<String, Object> labels = r.payload().get("labels") instanceof Map<?, ?> m
                     ? new LinkedHashMap<>((Map<String, Object>) m) : new LinkedHashMap<>();
-            return new DocLanguage(code, String.valueOf(entry.get("title")), labels);
+            // U3 lane f: the second column prints only in a bundled face whose direction is the LANGUAGE record's (the
+            // validator refuses to opt one in; this covers a script or direction edited afterwards). Checked only for
+            // the language's OWN opted record: a language with none still falls out below, silent English as before.
+            Map<String, Object> lp = languages.stream()
+                    .filter(l -> code.equalsIgnoreCase(l.recordKey()) && l.payload() != null
+                            && !Boolean.FALSE.equals(l.payload().get("active")))
+                    .map(MasterRecordDto::payload).findFirst().orElse(Map.of());
+            String direction = String.valueOf(lp.get("direction"));
+            String script = String.valueOf(lp.get("script"));
+            return new DocLanguage(code, String.valueOf(entry.get("title")), labels, direction, script,
+                    com.helix.common.lang.PrintFaces.refusal(code, script, direction));
         }
         return null;
     }
@@ -1252,9 +1279,30 @@ public class DocGenService {
         return d.getLanguages() != null && d.getLanguages().size() > 1;
     }
 
-    /** A bilingual document's second language. */
-    private static String secondLanguage(GeneratedDocument d) {
+    /** A bilingual document's second language (package-private: the print page reads it for its face). */
+    static String secondLanguage(GeneratedDocument d) {
         return d.getLanguages().get(1);
+    }
+
+    /** The second column's direction pinned on a bilingual document at generation; absent (legacy) = rtl. */
+    static String documentDirection(GeneratedDocument d) {
+        Object v = pinned(d).get("direction");
+        return v == null ? LEGACY_DIRECTION : String.valueOf(v);
+    }
+
+    /** The second column's script pinned on a bilingual document at generation; absent (legacy) = ARABIC. */
+    static String documentScript(GeneratedDocument d) {
+        Object v = pinned(d).get("script");
+        return v == null ? LEGACY_SCRIPT : String.valueOf(v);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> pinned(GeneratedDocument d) {
+        Object all = d.getVariables() == null ? null : d.getVariables().get(DOCUMENT_TEXTS);
+        if (bilingual(d) && all instanceof Map<?, ?> m && m.get(secondLanguage(d)) instanceof Map<?, ?> t) {
+            return (Map<String, Object>) t;
+        }
+        return Map.of();
     }
 
     /** A clause row's text in {@code lang} ({@code texts.<lang>}), or null when it has none. */
@@ -1293,9 +1341,9 @@ public class DocGenService {
         return Map.of();
     }
 
-    private static String pair(String en, String lang, String other) {
+    private static String pair(String en, String lang, String dir, String other) {
         return "<div class=\"bi\" style=\"" + BILINGUAL_GRID + "\"><div lang=\"en\" dir=\"ltr\">" + en
-                + "</div><div lang=\"" + lang + "\" dir=\"rtl\">" + other + "</div></div>";
+                + "</div><div lang=\"" + lang + "\" dir=\"" + dir + "\">" + other + "</div></div>";
     }
 
     /**
@@ -1308,11 +1356,13 @@ public class DocGenService {
     @SuppressWarnings("unchecked")
     private String renderBilingual(GeneratedDocument d) {
         String lang = secondLanguage(d);
+        // The direction the document was generated under, never the LANGUAGE master's current one (a re-render keeps it).
+        String dir = "ltr".equals(documentDirection(d)) ? "ltr" : "rtl";
         Map<String, Object> dt = documentTexts(d, lang);
         Map<String, Object> v = d.getVariables();
         StringBuilder sb = new StringBuilder("<article class=\"helix-doc\" data-languages=\"")
                 .append(h(String.join(" ", d.getLanguages()))).append("\">");
-        sb.append(pair("<h1>" + escape(d.getTitle()) + "</h1>", lang,
+        sb.append(pair("<h1>" + escape(d.getTitle()) + "</h1>", lang, dir,
                 "<h1>" + h(dt.get("title")) + " — <bdi>" + escape(String.valueOf(v.get("borrower"))) + "</bdi></h1>"));
         String enMeta = "<p class=\"meta\"><b>Borrower:</b> " + escape(String.valueOf(v.get("borrower")))
                 + " &middot; <b>Amount:</b> " + h(v.get("currency")) + " " + fmt(v.get("amount"))
@@ -1322,7 +1372,7 @@ public class DocGenService {
                 + h(v.get("currency")) + "</bdi> <bdi dir=\"ltr\">" + fmt(v.get("amount")) + "</bdi> &middot; <b>"
                 + h(dt.get("tenor")) + ":</b> <bdi dir=\"ltr\">" + h(v.get("tenorMonths")) + "</bdi> "
                 + h(dt.get("months")) + "</p>";
-        sb.append(pair(enMeta, lang, arMeta));
+        sb.append(pair(enMeta, lang, dir, arMeta));
         int i = 1;
         for (String key : d.getClauseOrder()) {
             Map<String, Object> row = (Map<String, Object>) d.getClauses().get(key);
@@ -1350,7 +1400,7 @@ public class DocGenService {
                         + escape(String.valueOf(t.getOrDefault("source", row.getOrDefault("source", "template"))))
                         + "</bdi></small></p></section>";
             }
-            sb.append(pair(en, lang, other));
+            sb.append(pair(en, lang, dir, other));
         }
         String enFoot = "<small>" + (d.isModelAuthored()
                 ? "Contains AI-polished clause text (advisory) — non-binding until human-confirmed."
@@ -1358,7 +1408,7 @@ public class DocGenService {
                 + "</small>";
         String arFoot = "<small>" + h(d.isModelAuthored() ? dt.get("footerModel") : dt.get("footerTemplate"))
                 + "<br/>" + h(dt.get("governingNote")) + "</small>";
-        sb.append("<footer>").append(pair(enFoot, lang, arFoot)).append("</footer>");
+        sb.append("<footer>").append(pair(enFoot, lang, dir, arFoot)).append("</footer>");
         sb.append("</article>");
         return sb.toString();
     }

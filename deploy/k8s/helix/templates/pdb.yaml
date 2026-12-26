@@ -1,0 +1,17 @@
+{{- $cat := .Files.Get "files/services.json" | fromJson }}
+{{- range $name, $svc := $cat.services }}
+{{- if ne $svc.kind "MODULE" }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "helix.labels" (dict "name" $name "kind" $svc.kind) | nindent 4 }}
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      {{- include "helix.selectorLabels" (dict "name" $name) | nindent 6 }}
+{{- end }}
+{{- end }}

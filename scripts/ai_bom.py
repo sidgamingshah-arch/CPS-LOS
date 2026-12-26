@@ -85,6 +85,10 @@ def model_labels():
     m = re.search(r"model-label:\s*\$\{HELIX_LLM_MODEL_LABEL:([^}]*)\}", llm)
     labels.append({"source": "config/llm.yml helix.llm.model-label", "label": (m.group(1).strip() if m else "") or None,
                    "boundBy": "HELIX_LLM_MODEL_LABEL", "note": "the deployment's label for the model it serves; empty = unlabelled"})
+    labels.append({"source": "modules/autoscoring (AUTOSCORING_LLM=openai-compatible)", "label": None,
+                   "boundBy": "AUTOSCORING_LLM_MODEL_LABEL",
+                   "note": "the deployment's label for the internal model the Auto-scoring module's adapter calls; "
+                           "OFF as shipped (fixture), so no label is shipped"})
     return labels
 
 
@@ -111,6 +115,24 @@ def cassettes():
     return out
 
 
+def embedders():
+    """Week U5 (lane d): the LOCAL retrieval embedders, by label, with the bundled resource's sha256 and its pin."""
+    out = []
+    res = "decision-service/src/main/resources/retrieval/concept-lexicon-v1.json"
+    path = os.path.join(ROOT, res)
+    if os.path.isfile(path):
+        try:
+            lex = json.load(open(path, encoding="utf-8"))
+        except ValueError:
+            lex = {}
+        out.append({"provider": "bundled", "algorithm": lex.get("algorithm"), "label": lex.get("label"),
+                    "dimensions": lex.get("dimensions"), "resource": res, "sha256": sha256(path),
+                    "pinnedIn": "ConceptHashEmbedder.LEXICON_SHA256",
+                    "learning": "none: deterministic, no weights trained"})
+    out.append({"provider": "none", "default": True})
+    return out
+
+
 def aicam_templates():
     out = []
     for rel in ("modules/ai-cam/seed", "modules/ai-cam/src/cam/services/genai/prompts"):
@@ -123,6 +145,31 @@ def aicam_templates():
                     p = os.path.join(d, f)
                     out.append({"file": os.path.relpath(p, ROOT), "sha256": sha256(p)})
     return sorted(out, key=lambda x: x["file"])
+
+
+# The Auto-scoring module's prompt files: every prompt its OpenAI-compatible adapter (U5c) is sent, Call B, the page
+# index, the extraction calls and the coherence call, each with the version constant the file declares, if any.
+AUTOSCORING_PROMPT_FILES = (
+    ("modules/autoscoring/assessment/prompts.py", "PROMPT_TEMPLATE_VERSION"),
+    ("modules/autoscoring/assessment/page_index.py", "PROMPT_VERSION"),
+    ("modules/autoscoring/api/extraction_service.py", None),
+    ("modules/autoscoring/adjudication/prompts.py", "PROMPT_TEMPLATE_VERSION"),
+    ("modules/autoscoring/financials/extraction.py", "EXTRACTION_PROMPT_VERSION"),
+)
+
+
+def autoscoring_prompts():
+    out = []
+    for rel, const in AUTOSCORING_PROMPT_FILES:
+        p = os.path.join(ROOT, rel)
+        if not os.path.isfile(p):
+            continue
+        version = None
+        if const:
+            m = re.search(r'^%s\s*=\s*["\']([^"\']+)["\']' % const, read(rel), re.M)
+            version = m.group(1) if m else None
+        out.append({"file": rel, "sha256": sha256(p), "version": version})
+    return out
 
 
 def build():
@@ -149,8 +196,10 @@ def build():
         "prompts": {"normaliserVersion": ver.group(1) if ver else None,
                     "standingRules": "helix-common PromptFence.govern (appended to every system prompt)",
                     "sites": prompt_sites()},
+        "modulePrompts": autoscoring_prompts(),
         "templates": aicam_templates(),
         "cassettes": cassettes(),
+        "embedders": embedders(),
         "learning": "No autonomous learning: no model is trained or fine-tuned by the platform; glossaries, templates "
                     "and thresholds change only through maker-checker masters.",
     }

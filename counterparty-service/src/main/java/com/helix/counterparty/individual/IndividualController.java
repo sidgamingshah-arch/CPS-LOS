@@ -28,11 +28,12 @@ public class IndividualController {
     private final IndividualAbsorptionService absorption;
     private final IndividualScreeningService screening;
     private final IndividualExposureService exposure;
+    private final IndividualBureauService bureau;
     private final org.springframework.beans.factory.ObjectProvider<com.helix.common.fieldpolicy.FieldPolicyService> fieldPolicy;
 
     public IndividualController(IndividualService register, IndividualIdvService idv, IndividualKycGate kycGate,
                                 IndividualAbsorptionService absorption, IndividualScreeningService screening,
-                                IndividualExposureService exposure,
+                                IndividualExposureService exposure, IndividualBureauService bureau,
                                 org.springframework.beans.factory.ObjectProvider<com.helix.common.fieldpolicy.FieldPolicyService> fieldPolicy) {
         this.register = register;
         this.idv = idv;
@@ -40,6 +41,7 @@ public class IndividualController {
         this.absorption = absorption;
         this.screening = screening;
         this.exposure = exposure;
+        this.bureau = bureau;
         this.fieldPolicy = fieldPolicy;
     }
 
@@ -140,6 +142,22 @@ public class IndividualController {
                                            @RequestParam(required = false) Long counterpartyId,
                                            @RequestHeader(value = "X-Actor", required = false) String actor) {
         return screening.read(ref, counterpartyId, actor);
+    }
+
+    // ---- U4 lane e: a person's consumer-bureau report through the policy's governed personFacts domain
+
+    @PostMapping("/api/individuals/{ref}/bureau")
+    public Map<String, Object> askBureau(@PathVariable String ref,
+                                         @RequestBody(required = false) IndividualBureauService.BureauRequest req,
+                                         @RequestHeader(value = "X-Actor", required = false) String actor) {
+        return bureau.ask(ref, req, actor);
+    }
+
+    @GetMapping("/api/individuals/{ref}/bureau")
+    public Map<String, Object> bureauOf(@PathVariable String ref,
+                                        @RequestParam(required = false) Long counterpartyId,
+                                        @RequestHeader(value = "X-Actor", required = false) String actor) {
+        return bureau.read(ref, counterpartyId, actor);
     }
 
     // ---- Theme P week 4 (P2c): what the person is connected to in the book of record (read-only)

@@ -69,7 +69,7 @@ public class FinancialDataService {
     }
 
     public record FetchRequest(String providerCode, Boolean force, String applicationRef, String consentHandle,
-                               String gstin) {
+                               String gstin, String consentRef, List<String> fiTypes, String dataFrom, String dataTo) {
     }
 
     public Map<String, Object> fetch(String counterpartyRef, String domainRaw, FetchRequest req, String actor) {
@@ -81,8 +81,10 @@ public class FinancialDataService {
                     + (domain == null ? "'" + domainRaw + "'" : domain.label())
                     + " use POST /counterparty/api/external-data/counterparties/{id}/{domain}/fetch");
         }
-        FetchRequest r = req == null ? new FetchRequest(null, null, null, null, null) : req;
-        if (!Boolean.TRUE.equals(r.force()) && (r.providerCode() == null || r.providerCode().isBlank())) {
+        FetchRequest r = req == null ? new FetchRequest(null, null, null, null, null, null, null, null, null) : req;
+        // Week U3 (lane d): AA is never served from record — every AA request goes to the hub and its consent gate, so a
+        // FRESH record is never served past a paused, revoked or expired consent. GSTN is unchanged.
+        if (domain != Domain.AA && !Boolean.TRUE.equals(r.force()) && (r.providerCode() == null || r.providerCode().isBlank())) {
             FinancialDataRecord cur = current(counterpartyRef, domain);
             if (cur != null && "FRESH".equals(ExternalData.freshness(cur.getFetchedAt(), cur.getRefreshDays(), null).status())) {
                 Map<String, Object> out = base(counterpartyRef, domain);
@@ -102,6 +104,12 @@ public class FinancialDataService {
         body.put("applicationRef", r.applicationRef());
         body.put("consentHandle", r.consentHandle());
         body.put("gstin", r.gstin());
+        if (domain == Domain.AA) {
+            body.put("consentRef", r.consentRef());
+            body.put("fiTypes", r.fiTypes());
+            body.put("dataFrom", r.dataFrom());
+            body.put("dataTo", r.dataTo());
+        }
         Map<String, Object> answer = hub.retrieve(body, who);
         if (!"RETRIEVED".equals(answer.get("outcome"))) {
             return answer;   // NOT_STATED (source unavailable / rejected / quarantined) — passed on as the hub stated it
@@ -120,6 +128,23 @@ public class FinancialDataService {
         } catch (ExternalData.InvalidResponse e) {
             throw new ApiException(org.springframework.http.HttpStatus.BAD_GATEWAY, "the hub handed over a "
                     + domain.label() + " answer the connector cannot use (" + e.getMessage() + "); nothing landed");
+        }
+        if (domain == Domain.AA) {
+            // Week U3 (lane d): checked twice — the answer must be within the consent the hub admitted it under (an answer
+            // with no aaConsent block did not come through the gate); the hub should already have stopped it
+            Object d = payload.get("data");
+            @SuppressWarnings("unchecked")
+            Map<String, Object> data = d instanceof Map<?, ?> dm ? (Map<String, Object>) dm : null;
+            String outside = com.helix.common.ingest.AaConsentTerms.outside(landing, data,
+                    com.helix.common.ingest.AaConsentTerms.Terms.of(answer.get("aaConsent")));
+            if (outside != null) {
+                String consentRef = answer.get("aaConsent") instanceof Map<?, ?> am && am.get("reference") != null
+                        ? String.valueOf(am.get("reference")) : null;
+                tx.executeWithoutResult(s -> audit.human(who, "AA_ANSWER_OUTSIDE_CONSENT", "Counterparty", counterpartyRef,
+                        "An Account Aggregator answer outside its consent was not landed: " + outside,
+                        ExternalData.Fields.compact("consentRef", consentRef, "reason", outside, "providerCode", providerCode)));
+                throw ApiException.conflict("AA_ANSWER_OUTSIDE_CONSENT: " + outside + "; nothing landed");
+            }
         }
         Integer refresh = answer.get("refreshDays") instanceof Number n ? n.intValue() : null;
         return tx.execute(s -> land(counterpartyRef, r.applicationRef(), domain, answer, prov, providerCode, key, landing,
@@ -169,6 +194,9 @@ public class FinancialDataService {
         rec.setCallUid(str(prov.get("callUid")));
         rec.setIdempotencyKey(key);
         rec.setRefreshDays(refresh);
+        if (answer.get("aaConsent") instanceof Map<?, ?> am && am.get("reference") != null) {
+            rec.setAaConsentRef(String.valueOf(am.get("reference")));
+        }
         rec.setData(new LinkedHashMap<>(landing.data()));
         rec.setSummary(new LinkedHashMap<>(landing.summary()));
         rec.setWarnings(new ArrayList<>(landing.warnings()));
@@ -265,6 +293,7 @@ public class FinancialDataService {
         m.put("evidenceService", r.getEvidenceService());
         m.put("callUid", r.getCallUid());
         m.put("idempotencyKey", r.getIdempotencyKey());
+        if (r.getAaConsentRef() != null) m.put("aaConsentRef", r.getAaConsentRef());
         ExternalData.Freshness f = ExternalData.freshness(r.getFetchedAt(), r.getRefreshDays(), asOf);
         m.put("freshness", ExternalData.Fields.compact("status", f.status(), "refreshDays", f.refreshDays(),
                 "ageDays", f.ageDays(), "dueBy", f.dueBy()));

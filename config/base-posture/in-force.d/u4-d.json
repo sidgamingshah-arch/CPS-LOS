@@ -1,0 +1,9 @@
+{
+  "contract": "helix.base-posture/1",
+  "lane": "u4-d",
+  "inForce": [
+    {"kind": "master", "type": "ACTION_ROLE", "key": "user-admin-propose", "reason": "the protected-action to role map every RBAC gate resolves: who may propose a joiner, mover or leaver change (ACCESS_ADMIN); a proposal writes no access record"},
+    {"kind": "master", "type": "ACTION_ROLE", "key": "user-admin-approve", "reason": "the protected-action to role map every RBAC gate resolves: who may approve or reject a user change (ACCESS_ADMIN, never the proposer or the person the change is about)"},
+    {"kind": "master", "type": "ACTOR_ROLE", "key": "system.user-admin", "reason": "Seeded ACTIVE by UserAdminSeeder: the declared SERVICE principal config-service reads a leaver's open tasks, RM of record and ownership transfers as; it holds only REPORT_READER_SERVICE (read-only report sources) and writes nothing"}
+  ]
+}

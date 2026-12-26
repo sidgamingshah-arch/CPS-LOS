@@ -2945,8 +2945,12 @@ def main(argv=None):
                                              "docs/DEPLOYMENT-AWS.md")
     ap.add_argument("--selftest", action="store_true")
     ap.add_argument("--json", action="store_true")
+    ap.add_argument("--k8s", action="store_true", help="lint deploy/k8s against docs/DEPLOYMENT-K8S.md instead")
     ap.add_argument("--root", default=ROOT, help=argparse.SUPPRESS)
     a = ap.parse_args(argv)
+    if a.k8s:
+        import _deploy_k8s_lint as k8s
+        return k8s.main(a)
     if a.selftest:
         return selftest()
     findings = lint(a.root)

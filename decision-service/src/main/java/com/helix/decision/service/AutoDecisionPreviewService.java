@@ -178,7 +178,7 @@ public class AutoDecisionPreviewService {
             throw ApiException.badRequest("packCode and version are required");
         }
         Run run = new Run(timeBudget);   // the budget covers the whole run, the pack and memory reads included
-        DecisionMemoryScope.Scope scope = scopes.resolve(actor);   // 400 without X-Actor, 403 with no memory role
+        DecisionMemoryScope.Scope scope = scopes.resolveForBankWideRead(actor);   // 400 without X-Actor, 403 with no memory role
         if (!scope.bankWide()) {
             throw ApiException.forbiddenAutonomy("The impact preview runs over the bank-wide decision memory; '" + actor
                     + "' may read only their own book (decision-memory-bankwide is required). Nothing was read");

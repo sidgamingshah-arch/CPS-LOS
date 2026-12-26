@@ -41,7 +41,8 @@ def _questions(config, raw_config) -> List[dict]:
 
 def _provider(client) -> str:
     return {"AnthropicClient": "anthropic",
-            "OpenRouterClient": "openrouter"}.get(
+            "OpenRouterClient": "openrouter",
+            "OpenAICompatibleClient": "openai-compatible"}.get(
         type(client).__name__, type(client).__name__.lower())
 
 

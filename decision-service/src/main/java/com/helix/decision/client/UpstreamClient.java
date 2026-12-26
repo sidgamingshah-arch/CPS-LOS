@@ -501,6 +501,54 @@ public class UpstreamClient {
         }
     }
 
+    /** U4c: one guarantee cover of record (a CONFIRMED cover on a facility still on the deal, amount and currency as is). */
+    @com.fasterxml.jackson.annotation.JsonIgnoreProperties(ignoreUnknown = true)
+    public record GuaranteeCoverDto(Long id, Long facilityId, String facilityRef, String schemeCode, Integer schemeVersion,
+                                    java.math.BigDecimal amount, String currency, String excludedReason) {
+    }
+
+    /** U4c: a confirmed cover origination no longer counts (its facility moved or was removed), with its reason. */
+    @com.fasterxml.jackson.annotation.JsonIgnoreProperties(ignoreUnknown = true)
+    public record ExcludedCoverDto(Long id, Long facilityId, String facilityRef, String schemeCode, Integer schemeVersion,
+                                   String reason, String detail) {
+    }
+
+    @com.fasterxml.jackson.annotation.JsonIgnoreProperties(ignoreUnknown = true)
+    public record GuaranteeCoversDto(String applicationReference, List<GuaranteeCoverDto> coversOfRecord,
+                                     List<ExcludedCoverDto> excluded) {
+    }
+
+    /**
+     * U4c: the deal's guarantee covers of record, read STRICTLY (an outage is 502, never "no cover"), only when a
+     * PERCENT_OF_COVER charge schedule is in force.
+     */
+    public List<GuaranteeCoverDto> guaranteeCovers(String reference) {
+        try {
+            GuaranteeCoversDto out = origination.get().uri("/api/applications/{ref}/guarantee-covers", reference)
+                    .retrieve().body(GuaranteeCoversDto.class);
+            if (out == null) throw new IllegalStateException("an empty answer");
+            // Covers of record first; an excluded cover is returned with no amount and its reason, so a fee schedule
+            // naming its scheme shows a NOT_STATED line rather than silently dropping the fee.
+            List<GuaranteeCoverDto> all = new java.util.ArrayList<>();
+            if (out.coversOfRecord() != null) {
+                for (GuaranteeCoverDto c : out.coversOfRecord()) {
+                    all.add(new GuaranteeCoverDto(c.id(), c.facilityId(), c.facilityRef(), c.schemeCode(),
+                            c.schemeVersion(), c.amount(), c.currency(), null));
+                }
+            }
+            if (out.excluded() != null) {
+                for (ExcludedCoverDto x : out.excluded()) {
+                    all.add(new GuaranteeCoverDto(x.id(), x.facilityId(), x.facilityRef(), x.schemeCode(),
+                            x.schemeVersion(), null, null,
+                            (x.reason() == null ? "EXCLUDED" : x.reason()) + (x.detail() == null ? "" : ": " + x.detail())));
+                }
+            }
+            return all;
+        } catch (Exception e) {
+            throw readFailure("origination-service", "guarantee covers for " + reference, e);
+        }
+    }
+
     public RiskSummaryDto riskSummaryOrNull(String reference) {
         try {
             return risk.get().uri("/api/risk/{ref}", reference).retrieve().body(RiskSummaryDto.class);
