@@ -11,10 +11,10 @@ import java.util.Map;
 /**
  * Theme Q: the CBS delivery sweep. Every {@code helix.portfolio.cbs-delivery.sweep-interval-ms} (60 s) it runs one
  * bounded pass of {@link CbsDeliveryService#runOnce} through {@link ScheduledSweepRunner} (ClusterLock.runIfFree under
- * {@code portfolio.cbs-delivery-sweep}: one instance per tick); {@code POST /api/sweeps/cbs-delivery-sweep/run-now} is a
- * named person's act through the same lock. A tick with nothing to do (no CBS_ENDPOINT record, no open row and no
- * IN_FLIGHT post) is not run at all, so a deployment with delivery OFF (as shipped) writes nothing to its trail every
- * minute.
+ * {@code <spring.application.name>.<sweep>}, here {@code portfolio-service.cbs-delivery-sweep}: one instance per tick);
+ * {@code POST /api/sweeps/cbs-delivery-sweep/run-now} is a named person's act through the same lock. A tick with
+ * nothing to do (no CBS_ENDPOINT record, no open row and no IN_FLIGHT post) is not run at all, so a deployment with
+ * delivery OFF (as shipped) writes nothing to its trail every minute.
  */
 @Component
 public class CbsDeliverySweep implements ScheduledSweep {

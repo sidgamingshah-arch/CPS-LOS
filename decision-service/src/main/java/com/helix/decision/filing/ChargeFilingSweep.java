@@ -10,10 +10,11 @@ import java.util.Map;
 /**
  * U4 lane a: the charge filing sweep. Every {@code helix.decision.charge-filing.sweep-interval-ms} (60 s) it runs one
  * bounded pass of {@link ChargeFilingOutbox#runOnce} through {@link ScheduledSweepRunner} (ClusterLock.runIfFree under
- * {@code decision.charge-filing-sweep}: one instance per tick); {@code POST /api/sweeps/charge-filing-sweep/run-now} is
- * a named person's act through the same lock. A tick with nothing to do (no open filing, no IN_FLIGHT post, no owed
- * work item, no charge past its due date without its notice) is not run at all, so a deployment that files nothing
- * (as shipped) writes nothing to its trail every minute.
+ * {@code <spring.application.name>.<sweep>}, here {@code decision-service.charge-filing-sweep}: one instance per tick);
+ * {@code POST /api/sweeps/charge-filing-sweep/run-now} is a named person's act through the same lock. A tick with
+ * nothing to do (no open filing, no IN_FLIGHT post, no owed work item, no charge past its due date without its
+ * notice) is not run at all, so a deployment that files nothing (as shipped) writes nothing to its trail every
+ * minute.
  */
 @Component
 public class ChargeFilingSweep implements ScheduledSweep {
