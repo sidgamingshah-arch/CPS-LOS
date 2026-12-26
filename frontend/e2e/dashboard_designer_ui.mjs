@@ -14,7 +14,7 @@
  *   B. STACK (only with --stack: Vite at E2E_BASE_URL, default :5173, and the gateway at :8080): as credit.ops, the
  *      browser tab names the screen; build a KPI and a BAR on PIPELINE, preview them, save to my dashboards, reload:
  *      the dashboard is still there; Propose as shared lands a PENDING record; once a different person approves it,
- *      rm.user opens it: the scope reads OWN_BOOK and the other RM's deal is in no widget.
+ *      rm.user opens it: the scope reads "your own book" (OWN_BOOK) and the other RM's deal is in no widget.
  *      Finally the personal dashboard is deleted and the shared record retired (both checked), so a long-lived stack
  *      never fills the owner's cap of 20 or every reader's list.
  *
@@ -56,11 +56,12 @@ const W2 = {
     filters: [{ field: "currency", op: "EQ", value: "INR" }], position: pos(0, 8) },
 };
 const RUNS2 = {
-  cnt: { widgetId: "cnt", kind: "KPI", state: "STATED", readAs: "a.user", scope: "OWN_BOOK",
-    result: result([col("n", "n", "MEASURE")], [[3]], {}) },
-  ccy: { widgetId: "ccy", kind: "TABLE", state: "STATED", readAs: "a.user", scope: "OWN_BOOK",
+  // Batch 3: an OWN_UNIT answer carrying its unit (with a name, and with only a code) reads "your unit (...)".
+  cnt: { widgetId: "cnt", kind: "KPI", state: "STATED", readAs: "a.user", scope: "OWN_UNIT", scopeUnit: "DR1",
+    scopeUnitName: "North region", result: result([col("n", "n", "MEASURE")], [[3]], {}, { scope: "OWN_UNIT" }) },
+  ccy: { widgetId: "ccy", kind: "TABLE", state: "STATED", readAs: "a.user", scope: "OWN_UNIT", scopeUnit: "DR1",
     result: result([col("ccy", "Ccy", "DIMENSION"), col("total", "Total", "MEASURE")],
-      [["AED", 1500000], ["INR", 2500000]], { total: "PER_ROW" }, { datasetKey: "LEDGER" }) },
+      [["AED", 1500000], ["INR", 2500000]], { total: "PER_ROW" }, { datasetKey: "LEDGER", scope: "OWN_UNIT" }) },
   kpinull: { widgetId: "kpinull", kind: "KPI", state: "STATED", readAs: "a.user", scope: "OWN_BOOK",
     result: result([col("amount", "Amount", "MEASURE")], [[null]], { amount: "INR" }) },
 };
@@ -144,8 +145,10 @@ try {
     R.check("one page header", (await page.locator(".page-header").count()) === 1);
     const text = await page.locator("#root").innerText();
     R.check("no raw JSON on screen", !/[{[]\s*"[A-Za-z]+"\s*:/.test(text) && (await page.locator("pre").count()) === 0);
-    R.check("the scope is stated as OWN_BOOK on every widget",
-      (await page.$$eval("[data-read-as]", (els) => els.map((e) => e.textContent))).every((t) => /Read as a\.user · scope OWN_BOOK/.test(t)));
+    R.check("the scope is stated in words (OWN_BOOK as \"your own book\") on every widget",
+      (await page.$$eval("[data-read-as]", (els) => els.map((e) => e.textContent))).every((t) => /Read as a\.user · scope your own book$/.test(t)));
+    const listLine = await page.$eval("[data-list-read-as]", (e) => e.textContent ?? "");
+    R.check("the list's own line states the scope in words too, never the code", listLine === "Read as a.user · scope your own book", listLine);
 
     const bars = await page.$$eval("[data-bar-widget=bar] [data-bar-row]", (els) => els.map((e) => ({
       label: e.getAttribute("data-bar-row"), value: e.querySelector("[data-bar-value]")?.textContent?.trim(),
@@ -199,6 +202,11 @@ try {
     R.check("a PER_ROW table bound to a field named ccy (declared currencyField) states each row in its currency, no bare figure",
       /INR\s+₹\s?25\s+L/.test(ccyText) && /AED/.test(ccyText.split("\n").find((l) => l.startsWith("AED"))?.slice(3) ?? "")
       && !/\b(1,500,000|2,500,000)\b/.test(ccyText), ccyText);
+    const readAs2 = Object.fromEntries(await page.$$eval("[data-widget]", (els) => els.map((e) =>
+      [e.getAttribute("data-widget"), e.querySelector("[data-read-as]")?.textContent ?? ""])));
+    R.check("an OWN_UNIT answer names its unit: the name when it states one, else the code; OWN_BOOK stays your own book",
+      readAs2.cnt === "Read as a.user · scope your unit (North region)" && readAs2.ccy === "Read as a.user · scope your unit (DR1)"
+      && readAs2.kpinull === "Read as a.user · scope your own book", JSON.stringify(readAs2));
     const nullText = await page.locator("[data-widget=kpinull]").innerText();
     R.check("a STATED KPI with a null measure reads Not stated and holds no digit (never ₹0)",
       /Not stated/.test(nullText) && !/\d/.test(nullText.replace(/Read as[^\n]*/, "")), nullText);
@@ -278,7 +286,7 @@ try {
     await build("KPI", "Pipeline INR");
     const kpiPrev = await page.locator("[data-widget]").last().innerText();
     R.check("the KPI preview is read as credit.ops, bank-wide, ₹1.5 Cr (6,000,000 + 9,000,000)",
-      /Read as credit\.ops · scope BANKWIDE/.test(kpiPrev) && /₹\s?1\.5\s+Cr/.test(kpiPrev), kpiPrev);
+      /Read as credit\.ops · scope bank-wide/.test(kpiPrev) && /₹\s?1\.5\s+Cr/.test(kpiPrev), kpiPrev);
     await page.click("button:has-text('Add widget')");
     await page.fill("input[aria-label='Widget id']", "by-status");
     await page.fill("input[aria-label='Grid row']", "0");
@@ -322,8 +330,8 @@ try {
     await rp.waitForSelector("[data-widget] [data-read-as]", { timeout: 20000 });
     await until(rp, () => document.querySelectorAll("[data-widget] [data-read-as]").length === 2, undefined, 20000);
     const rmText = await rp.locator(".content").innerText();
-    R.check("as rm.user the scope reads OWN_BOOK on every widget",
-      (await rp.$$eval("[data-read-as]", (els) => els.map((e) => e.textContent))).every((t) => /scope OWN_BOOK/.test(t)));
+    R.check("as rm.user the scope reads your own book (OWN_BOOK) on every widget",
+      (await rp.$$eval("[data-read-as]", (els) => els.map((e) => e.textContent))).every((t) => /scope your own book$/.test(t)));
     R.check("rm.user's KPI is ₹60 L (their 6,000,000 alone): the other RM's 9,000,000 is in no widget",
       /₹\s?60\s+L/.test(rmText) && !/₹\s?1\.5\s+Cr/.test(rmText) && !/₹\s?90\s+L/.test(rmText), rmText.slice(-600));
     await rmCtx.close();

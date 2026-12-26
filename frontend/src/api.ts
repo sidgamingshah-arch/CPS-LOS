@@ -2793,17 +2793,19 @@ export type DashboardWidget = {
 };
 export type DashboardDefinition = { title: string; description?: string; widgets: DashboardWidget[] };
 export type DashboardListItem = { key: string; title: string; version: number; state: "ACTIVE" | "HELD"; reason?: string; definitionSha256?: string };
-export type DashboardList = {
+/** An OWN_UNIT answer names the unit it was narrowed to: its code, and its name when the unit states one. */
+export type ScopeUnit = { scopeUnit?: string; scopeUnitName?: string };
+export type DashboardList = ScopeUnit & {
   readAs: string; scope: string;
   shared: { state: "READ" | "NOT_STATED"; reason?: string; items: DashboardListItem[] };
   personal: DashboardListItem[];
 };
-export type DashboardView = {
+export type DashboardView = ScopeUnit & {
   key: string; version: number; title: string; description?: string; widgets: DashboardWidget[];
   source: "SHARED" | "PERSONAL"; readAs: string; scope: string | null; scopeReason?: string;
   state?: "ACTIVE" | "HELD"; reason?: string; definitionSha256?: string;
 };
-export type WidgetRun = {
+export type WidgetRun = ScopeUnit & {
   dashboardKey?: string | null; dashboardVersion?: number | null; widgetId: string; kind: string;
   state: "STATED" | "NOT_STATED"; reason?: string; result?: ReportResult; scope: string | null; readAs: string;
 };

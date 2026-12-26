@@ -14,7 +14,7 @@
 import { useMemo, useState } from "react";
 import {
   dashboards, masters, reports, type DashboardDefinition, type DashboardView, type DashboardWidget,
-  type ReportResult, type WidgetRun,
+  type ReportResult, type ScopeUnit, type WidgetRun,
 } from "../api";
 import { useApp } from "../app-context";
 import { ccyAmount } from "./BookShared";
@@ -29,8 +29,14 @@ type DatasetMeta = { key: string; label: string; fields: FieldMeta[]; scoped?: b
 
 const NUM = new Intl.NumberFormat("en-US", { maximumFractionDigits: 4 });
 const NUMERIC = (t: string) => t === "NUMBER" || t === "INT";
-const scopeText = (s: string | null | undefined) =>
-  s === "OWN_BOOK" ? "your own book" : s === "BANKWIDE" ? "bank-wide" : s ? s : "Not stated";
+/** The reader's scope in words; an OWN_UNIT answer that carries its unit names it (the unit's name, else its code). */
+const scopeText = (s: string | null | undefined, unit?: ScopeUnit | null) => {
+  if (s === "OWN_UNIT") {
+    const named = unit?.scopeUnit ? (unit.scopeUnitName || unit.scopeUnit) : null;
+    return named ? `your unit (${named})` : "your unit";
+  }
+  return s === "OWN_BOOK" ? "your own book" : s === "BANKWIDE" ? "bank-wide" : s ? s : "Not stated";
+};
 
 /**
  * A widget's money measures, from the dataset's DECLARED fields (never a key name): each non-COUNT measure column
@@ -159,7 +165,7 @@ function WidgetBody({ w, ds, res, loading, error }: { w: DashboardWidget; ds: Da
       <Card title={w.title} sub={boundCcy ? `${w.dataset} · ${boundCcy}` : w.dataset} right={<DeterministicBadge label="DETERMINISTIC" />}>
         {loading && !res && <span className="muted">Reading…</span>}
         {error && <RefusalNotice message={error} />}
-        {res && <p className="small muted" data-read-as>Read as {res.readAs} · scope {res.scope ?? "Not stated"}</p>}
+        {res && <p className="small muted" data-read-as>Read as {res.readAs} · scope {scopeText(res.scope, res)}</p>}
         {res && res.state === "NOT_STATED" && <Notice kind="warn" title="Not stated">{res.reason}</Notice>}
         {res && res.state === "STATED" && r && (
           w.kind === "KPI" ? <KpiView r={r} title={w.title} money={money} />
@@ -468,7 +474,7 @@ export default function DashboardDesigner() {
     <div className="stack">
       {list.error && <RefusalNotice message={list.error} />}
       {list.data?.shared.state === "NOT_STATED" && <Notice kind="warn" title="Shared dashboards not stated">{list.data.shared.reason}</Notice>}
-      {list.data && <p className="small muted">Read as {list.data.readAs} · scope {list.data.scope}</p>}
+      {list.data && <p className="small muted" data-list-read-as>Read as {list.data.readAs} · scope {scopeText(list.data.scope, list.data)}</p>}
       <EntityPicker label="Dashboard" items={items} value={pick} onChange={setPick}
         placeholder={items.length ? "Choose a dashboard" : "No dashboard yet"} loading={list.loading && !list.data} />
       {view.error && <RefusalNotice message={view.error} />}
