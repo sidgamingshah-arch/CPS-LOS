@@ -132,9 +132,9 @@ spring:
             # of a four-read org roll-up), the dashboard reads that resolve the reader's scope (the list and a
             # dashboard by key: an own-unit reader's scope alone is four such reads, 140 s) and the report run, saved
             # report run and dataset rows read (the reader's scope, then the dataset's owners: 280 s for an own-unit
-            # reader of a four-read org roll-up, 315 s for a saved report, whose definition is read first). A personal
-            # dashboard's PUT and DELETE share its read's path and ride this route too: a Method=GET predicate would
-            # apply to every path here, the EWS and preview POSTs included.
+            # reader of a four-read org roll-up, 315 s for a saved report, whose definition is read first). One -long
+            # route per service is kept, so a personal dashboard's PUT and DELETE, which share its read's path, ride
+            # this route too; that is harmless, as their chain is the role directory and a local write.
             - id: portfolio-service-long
               uri: ${PORTFOLIO_SERVICE_URL:http://localhost:8086}
               predicates:

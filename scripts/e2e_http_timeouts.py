@@ -165,7 +165,8 @@ def gateway():
               st == 200 and 3.5 < secs < 10, f"{st} in {secs:.2f} s")
         # Batch 3: the dashboard widget runs ride portfolio-service-long. Batch 5: so do the three reads that resolve
         # the reader's scope strictly (an own-unit reader's scope alone is four reads at 5 s connect + 30 s read), and
-        # the PUT that shares the personal read's path (a Method predicate would take the route's POSTs off it too).
+        # the PUT and DELETE that share the personal read's path (one -long route per service is kept, so the writes
+        # on its paths ride it too; their chain is the role directory and a local write).
         for path, method in (("/portfolio/api/dashboards/shared/E2E_KEY/widgets/w1?version=1", "GET"),
                              ("/portfolio/api/dashboards/personal/E2E_KEY/widgets/w1?version=1", "GET"),
                              ("/portfolio/api/dashboards/widgets/preview", "POST")):

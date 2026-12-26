@@ -126,10 +126,10 @@ The three reads that resolve the reader's scope ride the same route: the list (t
 four such reads (the org structure, the org units, the counterparties, the applications), 140 s, so the list and
 `GET shared/{key}` can reach 175 s before any role-directory read (2 s connect + 3 s read each), past 120 s. A slow
 owner is then answered by portfolio itself (late, or with the documented 502 / `scope: null` and
-`UNIT_SCOPE_UNAVAILABLE` when a read times out), never by a gateway 504. The personal dashboard's `PUT` and `DELETE`
-share its read's path and ride the route too: a gateway route's predicates all apply to every path it lists, so a
-`Method=GET` predicate would also take the EWS scans and the preview `POST` off it. The personal list and the lint
-door stay on the default route.
+`UNIT_SCOPE_UNAVAILABLE` when a read times out), never by a gateway 504. The gateway keeps one `-long` route per
+service (the convention `docs/HTTP-CLIENT-INVENTORY.md` states), so the personal dashboard's `PUT` and `DELETE`, which
+share its read's path, ride the route too. That is harmless: their chain is the role directory and a local write. The
+personal list and the lint door stay on the default route.
 
 The report doors a widget is compared with ride the same route: `POST /api/reports/run`, `GET /api/reports/{key}/run`
 and `GET /api/reports/datasets/{key}/rows` resolve the reader's scope and then read the dataset's owners, each read

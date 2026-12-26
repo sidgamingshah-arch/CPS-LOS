@@ -240,9 +240,9 @@ D1–D18 as in the brief stand unchanged. In addition:
   stub and checks the three widget doors outlast the global bound while the dashboard's other doors do not.
   *Integrator (batch 5):* the three reads that resolve the reader's scope strictly (the list, GET shared / personal
   `{key}`) joined the route too: an own-unit reader's scope alone is four strict reads (140 s), so the list and GET
-  shared reach 175 s. The PUT / DELETE on the personal path ride it with them (a Method predicate would apply to the
-  route's EWS and preview POSTs as well). The personal list and the lint door stay on the default route, and
-  `e2e_http_timeouts` checks both sides.
+  shared reach 175 s. One `-long` route per service is kept (the inventory's convention), so the PUT / DELETE on the
+  personal path ride it with them, which is harmless: their chain is the role directory and a local write. The
+  personal list and the lint door stay on the default route, and `e2e_http_timeouts` checks both sides.
 
 ## 9. Proposed text for the integrator
 
