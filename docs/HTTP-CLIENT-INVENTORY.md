@@ -290,8 +290,9 @@ filters. It is a route id of its own, so a path moved there leaves the catch-all
 `helix.gateway.limits.rate.routes.<service>` / `size.routes.<service>` overrides and, with no `<service>-long`
 entry, takes the global limits or a configured tier's (docs/API-PLATFORM.md): a deployment that sets a
 per-route override for `<service>` sets it for `<service>-long` as well. Its refusals are counted under that
-id too (`helix_gateway_refusals_total{reason,route}`, `route="<service>-long"`), so an alert on
-`route="<service>"` names the `-long` route as well. Before ENG-03 no proxied call was bounded.
+id too (`helix_gateway_refusals_total{reason,route}`, `route="<service>-long"`), not under `<service>`: an
+alert on `route="<service>"` must name the `-long` route as well (`route=~"<service>(-long)?"`). Before
+ENG-03 no proxied call was bounded.
 
 **Rule: a gateway route's response timeout must be at least the called service's worst-case chain** — the sum
 of the bounded calls (model calls, module calls, service-to-service reads) one request can make in sequence. A

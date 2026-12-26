@@ -19,14 +19,15 @@
      scheduled-send log stay on the default portfolio route and must 504 at ~2 s. Each portfolio sweep's run-now (each
      name section 0 found: the answer waits for the whole pass) rides the long route by its exact path and must 200;
      the sweep status read and a run-now of a name no portfolio sweep is registered under stay on the default route and
-     must 504 at ~2 s. So do the monitoring sweep and its one-exposure form (the EWS scan per exposure, then a
-     collections case on an escalation) and must 200; the monitoring artifacts register and a deeper path no door holds
-     stay on the default route and must 504 at ~2 s. /decision goes to the same stub: each scheduled decision sweep's
-     run-now (each name section 0 found) rides decision-service-long by its exact path and must 200; the decision sweep
-     status read and a run-now of an unregistered name stay on the default route and must 504 at ~2 s. So do the doors
-     a person presses for such a pass (the MER sweep and reminders, the covenant run and alerts, the lifecycle outbox
-     sweep) and the two re-sends (a commodity order's, an e-sign request's), each by its exact path, and must 200; the
-     reads beside them and a deeper path no door holds stay on the default route and must 504.
+     must 504 at ~2 s. The monitoring sweep and its one-exposure form (the EWS scan per exposure, then a collections
+     case on an escalation) ride portfolio-service-long too and must 200; /portfolio/api/monitoring/artifacts and
+     .../sweep/<ref>/x stay on the default route and must 504 at ~2 s. /decision goes to the same stub: each scheduled
+     decision sweep's run-now (each name section 0 found) rides decision-service-long by its exact path and must 200;
+     the decision sweep status read and a run-now of an unregistered name stay on the default route and must 504 at
+     ~2 s. The doors a person presses for such a pass (the MER sweep and reminders, the covenant run and alerts, the
+     lifecycle outbox sweep) and the two re-sends (a commodity order's, an e-sign request's) ride decision-service-long
+     too, each by its exact path, and must 200; the reads beside them and a deeper path no door holds stay on the
+     default route and must 504 at ~2 s.
 
 Usage: python3 scripts/e2e_http_timeouts.py   (after mvn -DskipTests package). Standard library only.
 """
