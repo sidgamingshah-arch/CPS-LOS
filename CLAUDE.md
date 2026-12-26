@@ -771,7 +771,9 @@ aggregations, the CAP workflow, and emits the canonical outbound feeds to ERM / 
   `reason_code_ui`).
 - **RM next-best-action is deterministic, governed, and contacts no one** (F4). Scores come from the `OPPORTUNITY_SCORING`
   master (helix-common `OpportunityScoringPolicy`: one validator in `MasterController.gate()`, the seed, and the
-  decision-service fallback labelled `BUILT_IN_DEFAULT`) — never weights in code. Each factor states weight, signal,
+  decision-service fallback labelled `BUILT_IN_DEFAULT`) — never weights in code. Every number in it must be finite: a
+  numeric string is read as its number, so a `"NaN"` / `"Infinity"` is refused by the check that reads it, never
+  scored. Each factor states weight, signal,
   contribution, facts and the read they came from; a factor with no data is NOT_STATED and contributes 0. Only the RM of
   record or an `RM_HEAD` reads a book or records TAKEN / DISMISSED (reason required, the server's score snapshot kept),
   and a holder of `opportunity-own-unit` reads the read-only unit book (U3 lane b); a conversion is verified in
