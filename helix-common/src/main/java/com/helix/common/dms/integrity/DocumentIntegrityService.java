@@ -42,7 +42,8 @@ import java.util.stream.Collectors;
  *       typed over a white-out, page images behind text layers, metadata mismatches, active content; for an image,
  *       editor software, capture / modification dates, data after the image end the file does not declare, PNG CRC
  *       and chunk-order anomalies and a declared type that names another format (chosen by the bytes' magic; an
- *       image whose bytes also carry the PDF magic is checked as a PDF too, {@code IMG_EMBEDDED_PDF}).</li>
+ *       image whose bytes carry the PDF magic in their first 1024 bytes, or that is declared a PDF, is read by
+ *       PdfForensics too, and where it finds PDF structure is checked as a PDF as well, {@code IMG_EMBEDDED_PDF}).</li>
  *   <li><b>CA-certificate verification</b> ({@link CertificateCheck}): the UDIN, and the provider's answer — NOT
  *       VERIFIED when there is no provider.</li>
  *   <li><b>Validity / expiry</b> ({@link ValidityCheck}, the governed {@code DOCUMENT_VALIDITY_RULE} master).</li>
@@ -149,13 +150,17 @@ public class DocumentIntegrityService {
                 // U5 lane f: the bytes' magic decides first — a JPEG / PNG is read as an image whatever it is declared
                 ImageForensics.Format img = ImageForensics.detect(content);
                 if (img != null) {
-                    // bytes that also carry a PDF the platform reads as one (PDFBox) are checked as one too: the magic
-                    // in the first 1024 bytes, or anywhere when the file is declared a PDF (DocumentText.carriesPdf)
+                    // bytes the platform may read as a PDF (DocumentText.isPdf: %PDF- in the first 1024 bytes, or
+                    // declared a PDF — PDFBox loads a declared PDF leniently, header or none) are checked by
+                    // PdfForensics too; its findings count only when it found PDF structure (pdfStructure)
                     Map<String, Object> extra = new LinkedHashMap<>();
                     PdfForensics.Report p = null;
-                    if (DocumentText.carriesPdf(doc.getFilename(), doc.getContentType(), content)) {
-                        p = PdfForensics.analyse(content);
-                        extra.put("pdf", Map.of("coverage", p.coverage()));
+                    if (DocumentText.isPdf(doc.getFilename(), doc.getContentType(), content)) {
+                        PdfForensics.Report probe = PdfForensics.analyse(content);
+                        if (pdfStructure(probe, content)) {
+                            p = probe;
+                            extra.put("pdf", Map.of("coverage", p.coverage()));
+                        }
                     }
                     ImageForensics.Report f = ImageForensics.analyse(content, doc.getFilename(), doc.getContentType(), extra);
                     drafts.addAll(f.findings());
@@ -678,5 +683,26 @@ public class DocumentIntegrityService {
 
     private static String cut(String s, int n) {
         return s == null ? null : s.length() > n ? s.substring(0, n) : s;
+    }
+
+    /**
+     * U5 lane f: whether PdfForensics found PDF structure in an image's bytes — at least one {@code N G obj} object, or
+     * a {@code %PDF-} / {@code %FDF-} header anywhere. A plain image merely declared a PDF has neither and adds nothing.
+     */
+    static boolean pdfStructure(PdfForensics.Report p, byte[] b) {
+        Object n = p.summary() == null ? null : p.summary().get("objects");
+        if (n instanceof Number num && num.intValue() > 0) return true;
+        return contains(b, "%PDF-") || contains(b, "%FDF-");
+    }
+
+    private static boolean contains(byte[] b, String ascii) {
+        if (b == null) return false;
+        byte[] m = ascii.getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+        outer:
+        for (int i = 0; i + m.length <= b.length; i++) {
+            for (int j = 0; j < m.length; j++) if (b[i + j] != m[j]) continue outer;
+            return true;
+        }
+        return false;
     }
 }

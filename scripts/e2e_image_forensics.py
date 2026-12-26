@@ -38,7 +38,10 @@ What is asserted:
      whose bytes also carry the PDF magic (a chunk holding a PDF) is checked as both, whatever its declared type:
      PDF_TEXT_OVER_WHITEOUT and IMG_EMBEDDED_PDF WARN, non-blocking, FINDINGS_OPEN, tamper.pdf stated. Past the first
      1024 bytes (a PNG text chunk first, a JPEG comment, a motion-photo trailer) the PDF is checked only when the file
-     is declared a PDF (DocumentText.carriesPdf): as statement.pdf the same codes; as photo.png no PDF_ code.
+     is declared a PDF: as statement.pdf the same codes; as photo.png no PDF_ code. A declared PDF is read by
+     PdfForensics whatever its header (PDFBox loads one leniently): a PNG chunk with an %FDF- header, and a PDF body
+     with no header past byte 1024, read the same codes as statement.pdf, nothing as photo.png; a JPEG named .pdf holds
+     no PDF structure, so no IMG_EMBEDDED_PDF and no tamper.pdf.
   H. Privacy and entities: GPS (its degrees in no decimal or DMS form), artist, body / lens serial, author never leave
      the file (the audit trail read, not assumed); an Author keyword is present even when its zTXt body does not
      inflate (PARTIAL, zTXt not inspected); an XMP DOCTYPE entity is never fetched (the canary's positive control
@@ -497,6 +500,10 @@ def fixtures(canary_base="http://127.0.0.1:9"):
     f["deep_pdf_jpeg"] = jpeg([seg(0xFE, b"x" * 1100 + b"\n" + whiteout_pdf())])
     pdf_tail = whiteout_pdf()
     f["motion_pdf_jpeg"] = jpeg([seg(0xFE, b"y" * 1100), xmp_app1(xmp_packet('', motion_ns % len(pdf_tail)))], tail=pdf_tail)
+    # round 4: a declared PDF needs no %PDF- header for PDFBox (it loads leniently) — an %FDF- header, and none
+    w = whiteout_pdf()
+    f["fdf_pdf_png"] = png(before=[chunk(b"pdFx", b"%FDF-1.4\n" + w.split(b"\n", 1)[1])])
+    f["headless_pdf_png"] = png(before=[text("Comment", "x" * 1100), chunk(b"pdFx", w[w.index(b"1 0 obj"):])])
     # M. quantisation tables
     f["q75_device_jpeg"] = jpeg([camera_exif()], dqt=dqt_standard(75))
     f["q75_plain_jpeg"] = jpeg([exif_app1(ifd0=[asc(0x0131, "Ver.1.00"), asc(0x0132, "2025:03:01 10:00:00")])],
@@ -916,6 +923,8 @@ def run(stack, canary):
     check("...IMG_TYPE_MISMATCH INFO, detected JPEG, declaredContentType application/pdf",
           f is not None and f.get("severity") == "INFO" and ev.get("detected") == "JPEG"
           and ev.get("declaredContentType") == "application/pdf", str(f))
+    check("...and no PDF structure in it: no IMG_EMBEDDED_PDF and no tamper.pdf (PdfForensics found no object, no header)",
+          finding(rep, "IMG_EMBEDDED_PDF") is None and "pdf" not in (tamper(rep) or {}), compact(rep)[:400])
     rep, _ = up(ctx, "png_as_jpg", fx["clean_png"], "photo.jpg", "image/jpeg")
     check("a PNG as photo.jpg / image/jpeg: IMG_TYPE_MISMATCH INFO", finding(rep, "IMG_TYPE_MISMATCH") is not None, str(codes(rep)))
     check("the polyglot fixture carries the PDF magic inside the first 1024 bytes (at byte 41)",
@@ -941,6 +950,27 @@ def run(stack, canary):
     for key in ("deep_pdf_png",):
         rep, _ = up(ctx, key + "_as_png", fx[key], "photo.png", "image/png")
         check(f"{key} as photo.png: not declared a PDF and no magic in the first 1024 bytes — no PDF_ code, no "
+              "IMG_EMBEDDED_PDF, no tamper.pdf", not [c for c in codes(rep) if str(c).startswith("PDF_")]
+              and finding(rep, "IMG_EMBEDDED_PDF") is None and "pdf" not in (tamper(rep) or {}), compact(rep)[:400])
+    check("fdf_pdf_png holds no %PDF- and its %FDF- header sits at byte 41",
+          b"%PDF-" not in fx["fdf_pdf_png"] and fx["fdf_pdf_png"].find(b"%FDF-") == 41, str(fx["fdf_pdf_png"].find(b"%FDF-")))
+    at = fx["headless_pdf_png"].find(b"1 0 obj")
+    check(f"headless_pdf_png holds no %PDF- / %FDF- header and its PDF body starts past the first 1024 bytes (at byte {at})",
+          b"%PDF-" not in fx["headless_pdf_png"] and b"%FDF-" not in fx["headless_pdf_png"] and at > 1024, str(at))
+    for key in ("fdf_pdf_png", "headless_pdf_png"):
+        rep, _ = up(ctx, key + "_as_pdf", fx[key], "statement.pdf", "application/pdf")
+        row = UPLOAD_ROWS[-1] if UPLOAD_ROWS else {}
+        fe = finding(rep, "IMG_EMBEDDED_PDF") or {}
+        print(f"   premise {key} as statement.pdf: origination extractionMethod {row.get('extractionMethod')}, "
+              f"text holds the DSCR line: {'Debt service coverage ratio' in str(row.get('extractedText') or '')}; "
+              f"integrity textMethod {rep.get('textMethod')}, textNote {rep.get('textNote')}")
+        check(f"{key} as statement.pdf: declared a PDF with PDF structure and no %PDF- header — PDF_TEXT_OVER_WHITEOUT "
+              "WARN and IMG_EMBEDDED_PDF WARN (not blocking), FINDINGS_OPEN, tamper.pdf stated",
+              (finding(rep, "PDF_TEXT_OVER_WHITEOUT") or {}).get("severity") == "WARN" and fe.get("severity") == "WARN"
+              and fe.get("blocking") is False and rep.get("status") == "FINDINGS_OPEN"
+              and isinstance((tamper(rep) or {}).get("pdf"), dict), compact(rep)[:500])
+        rep, _ = up(ctx, key + "_as_png", fx[key], "photo.png", "image/png")
+        check(f"{key} as photo.png: not declared a PDF and no %PDF- in the first 1024 bytes — no PDF_ code, no "
               "IMG_EMBEDDED_PDF, no tamper.pdf", not [c for c in codes(rep) if str(c).startswith("PDF_")]
               and finding(rep, "IMG_EMBEDDED_PDF") is None and "pdf" not in (tamper(rep) or {}), compact(rep)[:400])
     rep, _ = up(ctx, "png_octet", fx["clean_png"], "upload", "application/octet-stream")
