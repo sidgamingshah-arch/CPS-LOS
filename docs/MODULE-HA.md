@@ -91,10 +91,12 @@ python module_front.py --listen 0.0.0.0:8093 --module autoscoring \
 
   After the answer's headers were relayed, a broken stream closes the client's connection; the status cannot change.
   The first chunk size of a chunked request is read before the instance is contacted; a later malformed chunk resets
-  the upstream request (the front re-chunks, so the instance never sees a second request). Every path that ends the
-  instance's request before its body ended (the caller gone mid-body, including a caller the gateway's 300 s module
-  route cut; a body too slow; a malformed later chunk) resets the connection, never closes it: an instance reading
-  Content-Length bytes gets a failed read, never a short body it could keep. A refused request is answered outside the `--max-connections` count, after its body is drained to at
+  the upstream request (the front re-chunks, so the instance never sees a second request). The invariant:
+  once the instance has the request's headers, a body not sent to its end is RESET when the relay ends, whatever
+  ended it (the caller gone or resetting mid-body, including a caller the gateway's 300 s module route cut; a body
+  too slow; a malformed later chunk; the instance not reading until `--read-timeout`; any other error); the
+  connection is closed with a FIN only after a complete body. An instance reading Content-Length bytes gets a failed
+  read, never a short body it could keep. A refused request is answered outside the `--max-connections` count, after its body is drained to at
   most 1 MiB and 2 s IN TOTAL from the start of the drain, then the connection closes. A relayed body must keep up
   `--body-min-rate` after `--body-grace`: by any moment, grace + bytes received / rate seconds may have passed, never
   more. The residual: a sender at or just above the minimum rate is never cut, so it holds its slot up to the

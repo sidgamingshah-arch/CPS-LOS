@@ -497,6 +497,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                                    f"The instance of {f.module} refused the connection; the request was not sent and "
                                    "is not retried.")
             up.sock.settimeout(f.a.read_timeout)
+            started = done = False
             try:
                 up.putrequest(self.command, self.path, skip_host=True, skip_accept_encoding=True)
                 for k, v in self.headers.items():
@@ -510,6 +511,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if framing == "chunked":
                     up.putheader("Transfer-Encoding", "chunked")
                 up.endheaders()
+                started = True
                 if body is not None:
                     for part in body:
                         if framing == "chunked":
@@ -518,6 +520,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                             up.send(part)
                     if framing == "chunked":
                         up.send(b"0\r\n\r\n")
+                done = True     # the whole body (a request with none is done at once) reached the instance
                 self.connection.settimeout(f.a.read_timeout)   # the body is in: back to the client's idle timeout
                 resp = up.getresponse()
             # The three paths below end the instance's request after its headers were sent and before its body
@@ -548,7 +551,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
                                    "is not retried and may or may not have been applied.")
             self._send_response(resp)
         finally:
-            up.close()
+            # The invariant: once the headers were sent, a body not sent to its end is reset here, whatever ended
+            # it (a caller reset or gone, too slow, a bad later chunk, the instance not reading, any exception); a
+            # FIN only after a complete body. The per-path calls above are kept; this one covers every other path.
+            if started and not done:
+                abort_upstream(up)
+            else:
+                up.close()
 
     def _send_response(self, resp):
         resp_tokens = set()
