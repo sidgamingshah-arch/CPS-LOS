@@ -841,36 +841,78 @@ class OverHttp(unittest.TestCase):
     def test_a_slow_upload_does_not_hold_the_write_lock(self):
         """A body still arriving is read before the module's one writer is taken.
 
-        The first request sends its headers and half of a document's JSON, then
-        stalls. While it stalls, a second, complete document on another
-        connection must be stored within a few seconds: the stalled body is not
-        being read under the write lock. (Read under the lock, the second waits
-        until the first finishes or the server's 30 s socket timeout ends it.)
-        The first is then finished and is stored too.
+        Run for each route that reads its body and then takes the write lock:
+        `POST /api/cases/{id}/documents` and `POST /api/cases/{id}/financials`.
+        The first request sends its headers and half of its JSON body, then
+        stalls. While it stalls, a second, complete request on another
+        connection must be answered within a few seconds: the stalled body is
+        not being read under the write lock. (Read under the lock, the second
+        waits until the first finishes or the server's 30 s socket timeout
+        ends it.) The first is then finished and gets its normal answer.
+
+        The financials body is one the contract refuses (400
+        `contract_violation`, raised inside `submit_financials`, so only once
+        the write lock is held): any answer proves the lock was free, and a
+        refusal stores nothing whichever request reaches the lock first. Its
+        normal answer is taken from the same body sent whole beforehand.
         """
+        client = ApiClient(self.port, "analyst.a")
+
+        def document(filename):
+            return {"doc_type": "annual_report", "filename": filename,
+                    "pages": PAGES, "reporting_date": "2026-03-31",
+                    "consolidation": "standalone"}
+
+        def financials(_name):
+            # Not a submission the contract knows; long enough that half of it
+            # is a real partial body.
+            return {"note": "not a financial submission",
+                    "lines": [{"account": "REVENUE", "value": 100}] * 40}
+
+        for route, body_of in (("documents", document),
+                               ("financials", financials)):
+            with self.subTest(route=route):
+                _, out = self.open_one(client)
+                case_id = out["case"]["id"]
+                path = "/api/cases/%s/%s" % (case_id, route)
+                if route == "financials":
+                    ref_status, ref = client.call("POST", path,
+                                                  body_of("reference"))
+                    self.assertEqual(ref_status, 400, ref)
+                    self.assertEqual(ref["error"]["code"],
+                                     "contract_violation", ref)
+                    expect = (" 400 ", "contract_violation")
+                else:
+                    expect = (" 200 ", None)
+                self._a_slow_body_does_not_hold_the_write_lock(
+                    client, path, body_of, expect)
+                if route == "documents":
+                    _, listed = client.call(
+                        "GET", "/api/cases/%s/documents" % case_id)
+                    self.assertEqual(
+                        sorted(d["filename"] for d in listed["documents"]),
+                        ["fast.pdf", "slow.pdf"])
+
+    def _a_slow_body_does_not_hold_the_write_lock(self, client, path, body_of,
+                                                  expect):
         import socket
         import time
 
         from api import auth
 
-        client = ApiClient(self.port, "analyst.a")
-        _, out = self.open_one(client)
-        case_id = out["case"]["id"]
+        status_text, code = expect
 
-        def request(filename):
-            body = json.dumps(
-                {"doc_type": "annual_report", "filename": filename,
-                 "pages": PAGES, "reporting_date": "2026-03-31",
-                 "consolidation": "standalone"}).encode()
+        def request(name):
+            body = json.dumps(body_of(name)).encode()
             head = (
-                "POST /api/cases/%s/documents HTTP/1.1\r\n"
+                "POST %s HTTP/1.1\r\n"
                 "Host: 127.0.0.1:%d\r\n"
                 "Content-Type: application/json\r\n"
                 "Content-Length: %d\r\n"
                 "Cookie: %s=%s; %s=%s\r\n"
                 "%s: %s\r\n"
                 "Connection: close\r\n\r\n"
-                % (case_id, self.port, len(body),
+                % (path, self.port, len(body),
                    auth.SESSION_COOKIE, client.session,
                    auth.CSRF_COOKIE, client.csrf,
                    auth.CSRF_HEADER, client.csrf)).encode()
@@ -892,6 +934,13 @@ class OverHttp(unittest.TestCase):
             return (received.split(b"\r\n", 1)[0].decode("latin-1")
                     if received else repr(received))
 
+        def check(received, what):
+            self.assertIn(status_text, status_of(received), received[:400])
+            if code is not None:
+                payload = json.loads(received.split(b"\r\n\r\n", 1)[1])
+                self.assertEqual(payload["error"]["code"], code,
+                                 "%s: %r" % (what, payload))
+
         slow_head, slow_body = request("slow.pdf")
         half = len(slow_body) // 2
         slow = socket.create_connection(("127.0.0.1", self.port), timeout=20)
@@ -912,7 +961,7 @@ class OverHttp(unittest.TestCase):
                 got, "the complete write got no answer within 12 s while "
                      "another request's body was stalled: the stalled body is "
                      "read under the write lock")
-            self.assertIn(" 200 ", status_of(got), got[:400])
+            check(got, "the complete write")
             self.assertLess(took, 5.0, "the complete write waited %.1f s "
                                        "behind a stalled body" % took)
 
@@ -921,16 +970,11 @@ class OverHttp(unittest.TestCase):
             got_slow = answer(slow)
             self.assertIsNotNone(got_slow, "the finished slow upload got no "
                                            "answer")
-            self.assertIn(" 200 ", status_of(got_slow), got_slow[:400])
+            check(got_slow, "the finished slow write")
         finally:
             slow.close()
             if fast is not None:
                 fast.close()
-
-        _, listed = client.call("GET", "/api/cases/%s/documents" % case_id)
-        self.assertEqual(sorted(d["filename"] for d in listed["documents"]),
-                         ["fast.pdf", "slow.pdf"])
-
 
 if __name__ == "__main__":
     unittest.main()
