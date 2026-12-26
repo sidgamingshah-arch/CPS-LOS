@@ -56,6 +56,7 @@ import signal
 import socket
 import socketserver
 import sqlite3
+import struct
 import subprocess
 import sys
 import tempfile
@@ -241,6 +242,11 @@ def trickle(port, head, nbytes, every, timeout=30):
     return got.split(b"\r\n", 1)[0], got, took
 
 
+def no_traceback(text):
+    """socketserver's handle_error prints the caller's address and a traceback: the front must never reach it."""
+    return "Traceback" not in text and "Exception occurred during processing" not in text
+
+
 def answer_code(got):
     try:
         return json.loads(got.split(b"\r\n\r\n", 1)[1]).get("code")
@@ -266,6 +272,7 @@ class Stub:
         self.health_ok = False
         self.allowed_hosts = allowed_hosts
         self.requests = []
+        self.heads = []     # each user request's path, recorded once its headers are in (before the body is read)
         self.health_passes = 0
         self.health_hosts = []
         self.health_delay = 0.0     # seconds each health answer is held (a stalled event loop)
@@ -331,6 +338,10 @@ class Stub:
                         return self._answer(200, json.dumps({"status": "ok", "module": stub.name}).encode(),
                                             [("Content-Type", "application/json")])
                     return self._answer(503, b'{"status":"down"}')
+                with stub.lock:
+                    stub.heads.append(self.path)
+                if self.path.startswith("/stall-read"):
+                    time.sleep(2.5)     # stops reading mid-body: past the relay front's --read-timeout 1.5
                 body = self._body()
                 with stub.lock:
                     stub.requests.append({"method": self.command, "path": self.path, "headers": self.headers.items(),
@@ -683,17 +694,151 @@ def section_front():
             line, got, took = trickle(frs.port, b"POST /api/trickle HTTP/1.1\r\nHost: x\r\n"
                                       b"Content-Length: 10000\r\n\r\n", 100, 0.2)
             time.sleep(0.5)
-            rec = a.user_requests("/api/trickle")
+            rec = a.user_requests("/api/trickle") + b.user_requests("/api/trickle")
             check(b" 408 " in line + b" " and answer_code(got) == "MODULE_FRONT_BODY_TOO_SLOW" and took < 4.0,
                   f"a relayed body below --body-min-rate (5 B/s against 100 B/s after a 1 s grace) is cut: 408 "
                   f"MODULE_FRONT_BODY_TOO_SLOW within the bound ({line!r}, {took:.2f} s)", got[:300])
-            check(all(r["len"] < 10000 for r in rec),
-                  f"the instance never received the whole body, its request closed unfinished "
+            check(b"reset its request" in got,
+                  "the 408 says the front reset the instance's request before the body ended", got[:400])
+            check(not rec,
+                  f"the stub recorded no request for /api/trickle: the instance's connection was reset, so its read "
+                  f"of the body failed and it kept none of the bytes it had (a FIN would hand it a short body) "
                   f"({[r['len'] for r in rec]})")
+            # A chunked body whose FIRST size line trickles is read before the front connects: nothing reaches the
+            # instance, and the 408 says so.
+            line, got, took = trickle(frs.port, b"POST /api/chunk-trickle HTTP/1.1\r\nHost: x\r\n"
+                                      b"Transfer-Encoding: chunked\r\n\r\n1;", 100, 0.2)
+            time.sleep(0.5)
+            check(b" 408 " in line + b" " and answer_code(got) == "MODULE_FRONT_BODY_TOO_SLOW"
+                  and b"nothing was sent to the instance" in got and b"reset" not in got,
+                  f"a chunked POST whose first size line trickles is 408 with the not-sent wording ({line!r}, "
+                  f"{took:.2f} s)", got[:400])
+            check(not a.user_requests("/api/chunk-trickle") and not b.user_requests("/api/chunk-trickle"),
+                  "the stub recorded nothing for /api/chunk-trickle")
+            # The caller drops mid-body after the front sent the instance its headers (ClientGone): reset, so the
+            # instance keeps nothing of the bytes it had.
+            sk = socket.create_connection(("127.0.0.1", frs.port), timeout=10)
+            sk.sendall(b"POST /api/gone HTTP/1.1\r\nHost: x\r\nContent-Length: 10000\r\n\r\nxxxxx")
+            time.sleep(0.4)
+            sk.close()
+            time.sleep(0.6)
+            gone = a.user_requests("/api/gone") + b.user_requests("/api/gone")
+            check(not gone, f"a caller that closes after 5 of 10000 body bytes leaves the stub no completed request: "
+                  f"the front reset the instance's request ({[r['len'] for r in gone]})")
+            # A malformed LATER chunk size: the headers and the first chunk were sent, so the 400 says the instance
+            # received an incomplete request, reset, never "not forwarded".
+            sk = socket.create_connection(("127.0.0.1", frs.port), timeout=10)
+            sk.sendall(b"POST /api/badchunk HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n"
+                       b"5\r\nxxxxx\r\n")
+            time.sleep(0.4)
+            sk.sendall(b"zz\r\nyy\r\n0\r\n\r\n")
+            got = b""
+            try:
+                while True:
+                    part = sk.recv(65536)
+                    if not part:
+                        break
+                    got += part
+            except OSError:
+                pass
+            sk.close()
+            time.sleep(0.6)
+            bad = a.user_requests("/api/badchunk") + b.user_requests("/api/badchunk")
+            check(got.startswith(b"HTTP/1.1 400 ") and answer_code(got) == "MODULE_FRONT_BAD_REQUEST"
+                  and b"received an incomplete request" in got and b"not forwarded" not in got,
+                  "a malformed second chunk size is 400 with the started-request wording", got[:400])
+            check(not bad, f"the stub recorded no completed request for /api/badchunk ({[r['len'] for r in bad]})")
+            # The caller RESETS mid-body (SO_LINGER 0 on its close): the front's read fails with a reset, and the
+            # `finally` resets the instance's request too (a body not sent to its end is never ended with a FIN).
+            sk = socket.create_connection(("127.0.0.1", frs.port), timeout=10)
+            sk.sendall(b"POST /api/reset HTTP/1.1\r\nHost: x\r\nContent-Length: 10000\r\n\r\nxxxxx")
+            time.sleep(0.4)
+            sk.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+            sk.close()
+            time.sleep(0.6)
+            rst = a.user_requests("/api/reset") + b.user_requests("/api/reset")
+            heard = [p for st in (a, b) for p in st.heads if p.startswith("/api/reset")]
+            check(heard and not rst, f"a caller that resets after 5 of 10000 body bytes: the stub had the request's "
+                  f"headers ({heard}) and recorded no completed request ({[r['len'] for r in rst]})")
+            # A caller that RESETS before the front connects prints nothing: (a) an idle keep-alive connection
+            # reset after a 200 (the front is reading the next request line), (b) a chunked POST reset while the
+            # front reads its first size line. Each is judged on what the front's stderr gained in that case only.
+            def rst_close(sock):
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+                sock.close()
+            mark = len(frs.stderr())
+            sk = socket.create_connection(("127.0.0.1", frs.port), timeout=10)
+            sk.sendall(b"GET /api/keepalive HTTP/1.1\r\nHost: x\r\n\r\n")
+            got = b""
+            while b"\r\n\r\n" not in got:
+                part = sk.recv(65536)
+                if not part:
+                    break
+                got += part
+            head, _, rest = got.partition(b"\r\n\r\n")
+            m = re.search(rb"(?im)^content-length:\s*(\d+)", head)
+            need = int(m.group(1)) if m else 0
+            while len(rest) < need:
+                part = sk.recv(65536)
+                if not part:
+                    break
+                rest += part
+            ka_ok = head.startswith(b"HTTP/1.1 200 ") and len(rest) == need
+            rst_close(sk)
+            time.sleep(0.5)
+            gained = frs.stderr()[mark:]
+            s5, _, _, _ = http_call(frs.port, "GET", "/api/after-ka-reset")
+            check(ka_ok and no_traceback(gained) and s5 == 200,
+                  f"a keep-alive connection reset after its 200 prints nothing on the front's stderr, and the next "
+                  f"request is 200 ({head[:40]!r}, {s5})", gained[-600:])
+            mark = len(frs.stderr())
+            sk = socket.create_connection(("127.0.0.1", frs.port), timeout=10)
+            sk.sendall(b"POST /api/chunk-reset HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n")
+            time.sleep(0.4)
+            rst_close(sk)
+            time.sleep(0.5)
+            gained = frs.stderr()[mark:]
+            s6, _, _, _ = http_call(frs.port, "GET", "/api/after-chunk-reset")
+            heard = [p for st in (a, b) for p in st.heads if p.startswith("/api/chunk-reset")]
+            check(no_traceback(gained) and not heard and s6 == 200,
+                  f"a chunked POST reset while the front reads its first size line prints nothing, is relayed to "
+                  f"no copy ({heard}), and the next request is 200 ({s6})", gained[-600:])
             s4, _, _, _ = http_call(frs.port, "GET", "/api/after-slow")
             check(s4 == 200, f"the next request is answered 200: the cut body freed its slot ({s4})")
         finally:
             frs.stop()
+
+        # The INSTANCE stops reading mid-body: the front's send times out after --read-timeout (1.5 s on the relay
+        # front), and the `finally` resets the request, so the stub, resuming, reads a reset, never a short body.
+        big = 50 * 1024 * 1024
+        sk = socket.create_connection(("127.0.0.1", fr.port), timeout=20)
+
+        def push():
+            try:
+                sk.sendall(b"POST /stall-read HTTP/1.1\r\nHost: x\r\nContent-Length: %d\r\n\r\n" % big)
+                chunk = b"y" * (1024 * 1024)
+                for _ in range(50):
+                    sk.sendall(chunk)
+            except OSError:
+                pass
+        tp = threading.Thread(target=push, daemon=True)
+        tp.start()
+        got = b""
+        try:
+            while True:
+                part = sk.recv(65536)
+                if not part:
+                    break
+                got += part
+        except OSError:
+            pass
+        sk.close()
+        time.sleep(3.5)
+        stall = a.user_requests("/stall-read") + b.user_requests("/stall-read")
+        check(got.startswith(b"HTTP/1.1 504 ") and answer_code(got) == "MODULE_TIMEOUT",
+              "an instance that stops reading a 50 MB body is answered 504 MODULE_TIMEOUT", got[:300])
+        check(not stall, f"the stub, resuming, recorded no completed request for /stall-read: the front reset it "
+              f"({[r['len'] for r in stall]})")
 
         print("-- 1j. two answering at once: 503 MODULE_TWO_INSTANCES_SERVING, nothing forwarded")
         b.health_ok = True
@@ -870,6 +1015,11 @@ def section_front():
               fr.stderr()[-400:])
         check(all(s == 200 or code in ("MODULE_CONNECTION_LOST", "MODULE_UNAVAILABLE") for s, code in statuses),
               f"every answer in the handover was 200, 502 or 503 MODULE_UNAVAILABLE ({sorted(statuses, key=str)})")
+        check((502, "MODULE_CONNECTION_LOST") in statuses,
+              f"a refused connect happened while the dead copy was still selected: a 502 MODULE_CONNECTION_LOST "
+              f"({sorted(statuses, key=str)})")
+        check(no_traceback(fr.stderr()), "the front's stderr holds no traceback and no request report (a refused "
+              "connect is answered and logs nothing)", fr.stderr()[-600:])
     finally:
         fr.stop()
 
@@ -1367,6 +1517,8 @@ def module_drill(name, dfile, cwd, path_dirs, base_env, per_copy_env, health_pat
     if first_ok and acq:
         check(first_ok >= acq + 2.0 - 0.05, f"{name}: no write was acknowledged before the settle ended")
     check("MODULE_FRONT_TWO_SERVING" not in fr.stderr(), f"{name}: the front never logged MODULE_FRONT_TWO_SERVING")
+    check(no_traceback(fr.stderr()), f"{name}: the front's stderr holds no traceback and no request report",
+          fr.stderr()[-600:])
     if java:
         java("after", fr)
 
@@ -1451,6 +1603,8 @@ def module_drill(name, dfile, cwd, path_dirs, base_env, per_copy_env, health_pat
     ids = list_ids(fr.port)
     check(ids is not None and all(i in ids for i in acked), f"{name}: every acknowledged write is still present")
     check("MODULE_FRONT_TWO_SERVING" not in fr.stderr(), f"{name}: no MODULE_FRONT_TWO_SERVING in the handover")
+    check(no_traceback(fr.stderr()), f"{name}: no traceback and no request report on the front's stderr in the handover",
+          fr.stderr()[-600:])
 
     print(f"-- {name} f. no double writer, and the store is intact")
     fr.stop()

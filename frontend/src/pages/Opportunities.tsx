@@ -3,7 +3,8 @@
  *
  * Every obligor the RM owns as RM of record, scored on the governed OPPORTUNITY_SCORING policy: renewal due,
  * utilisation headroom, cross-sell whitespace and wallet share (from the client planning template), less the penalty
- * for open early-warning signals. Each factor shows its weight, signal, contribution and the facts it was read from.
+ * for open early-warning signals, plus the optional PROPENSITY factor when a bank adds it (never an opportunity type:
+ * it carries actionable false). Each factor shows its weight, signal, contribution and the facts it was read from.
  * DETERMINISTIC and ADVISORY: the platform never contacts anyone. The RM records an opportunity TAKEN or DISMISSED
  * with a reason (the server keeps the score as it stood), links the application it converted into (verified against
  * origination), and — only when the policy allows — proposes supplier / customer leads for an RM head's approval.
@@ -39,7 +40,7 @@ function FactorTable({ factors }: { factors: any[] }) {
 function ObligorPanel({ o, onDone, onClose }: { o: any; onDone: () => void; onClose: () => void }) {
   const { actor } = useApp();
   const { run, busy, refusal } = useAction();
-  const types = (o.factors ?? []).filter((f: any) => !f.penalty).map((f: any) => ({ code: f.factor, label: f.label })).concat([{ code: "GENERAL", label: "General" }]);
+  const types = (o.factors ?? []).filter((f: any) => !f.penalty && f.actionable !== false).map((f: any) => ({ code: f.factor, label: f.label })).concat([{ code: "GENERAL", label: "General" }]);
   const owner = sameActor(actor, o.rmId);
   const reason = `The RM of record (${o.rmId}) or an RM head records what was done with this opportunity`;
   const record = (action: "TAKEN" | "DISMISSED") => run((i) => opportunities.act({

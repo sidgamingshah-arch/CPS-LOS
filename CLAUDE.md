@@ -672,6 +672,16 @@ aggregations, the CAP workflow, and emits the canonical outbound feeds to ERM / 
   reads NOT_CHECKED, never clean. The stored bytes never change: `/watermarked` is a copy carrying the original's sha256.
   Text for any service goes through helix-common `DocumentText` (PDFBox now sits on helix-common; origination's
   `TextExtractionService` delegates its PDF / text branches to it and keeps OCR). `e2e_document_integrity`.
+  - **Images** (U5 lane f). JPEG / PNG files are read by helix-common `ImageForensics`, which is chosen by the bytes' magic and never by the declared type. Bytes that also carry `%PDF-` in their first 1024 bytes, and any image file declared a PDF by name or content type (`DocumentText.isPdf`, the test that sends bytes to PDFBox, which loads a declared PDF with no header), are read by `PdfForensics` too. Its findings, one non-blocking `IMG_EMBEDDED_PDF` WARN and `checks.tamper.pdf {coverage}` are added where PDFBox reads the bytes with at least one page (text, or a scanned page; a parse failure or a load with no page does not count), or where `PdfForensics` finds PDF structure: an object its parser matches, or a `%PDF-` / `%FDF-` header anywhere. Both are decided before the image walk, whose budget counts the `pdf` key. So a plain image named `.pdf` adds nothing, and a PDF body its object pattern cannot match (NUL between the tokens, object numbers over 7 digits) keeps its raw-byte findings wherever PDFBox reads a page of it. The indicators:
+    - editor software from EXIF Software, XMP CreatorTool or history agents, PNG text, or a Photoshop APP13 block: INFO (a listed editor counts only as a whole word, and a version may follow);
+    - modification more than 24 h after capture: WARN;
+    - modification before capture: WARN beyond 60 s for a JPEG; beyond the 24 h zone tolerance for a PNG and for a JPEG pair of one zoned and one zone-less date (`dateZones: MIXED`);
+    - data after the image end: WARN unless the file itself declares it (an MPF index reaching the end of the file, an XMP container whose lengths sum to it, a motion photo's `MicroVideoOffset` equal to it, or a Samsung SEF trailer whose blocks tile it exactly, alone or after the MPF / container items) or it is at most 4096 bytes of padding; the declarer is labelled `trailerDeclaredBy`. An undeclared trailer's `IMG_DATA_AFTER_END` states the trailing bytes' length (`trailingBytes`), whether they start with an SOI marker (`startsWithSoi`) and at most their first 8 bytes as hex (`startsWithHex`); the trailer's text is never quoted;
+    - PNG CRC and chunk-order anomalies: WARN;
+    - a declared-vs-detected type note: INFO;
+    - two INFO notes: standard (IJG) quantisation tables on an image whose EXIF Make / Model names a device, and an EXIF thumbnail whose aspect differs from the image's.
+
+    Compressed PNG text is inflated at most 64 KB per chunk and 262 144 bytes per file (`inflatedBytes`). The tamper map is capped at 1400 characters as stored, `pdf` included: summary keys are dropped and `summaryTruncated` is set. A structure the walk cannot follow is one INFO `IMG_STRUCTURE_UNREADABLE` (coverage INCOMPLETE): never clean, never a tamper finding, and it states no absence. No image finding blocks or quarantines. GPS / owner / serial / author metadata is reported only as present; a personal PNG keyword counts as present even when its compressed body does not inflate. XMP is scanned as text, never parsed as XML. `e2e_image_forensics`.
 - **OCR languages are governed, and a UDIN leaves only to an approved relay** (U2 lane c). Tesseract gets `-l` only
   from an ACTIVE `OCR_LANGUAGES/DEFAULT` (helix-common `OcrLanguages`, a closed code table); the argument is built from
   the table's values, never the payload. The record is global: a jurisdiction is 400 at submit, bulk and approval
@@ -761,13 +771,20 @@ aggregations, the CAP workflow, and emits the canonical outbound feeds to ERM / 
   `reason_code_ui`).
 - **RM next-best-action is deterministic, governed, and contacts no one** (F4). Scores come from the `OPPORTUNITY_SCORING`
   master (helix-common `OpportunityScoringPolicy`: one validator in `MasterController.gate()`, the seed, and the
-  decision-service fallback labelled `BUILT_IN_DEFAULT`) — never weights in code. Each factor states weight, signal,
+  decision-service fallback labelled `BUILT_IN_DEFAULT`) — never weights in code. Every number in it must be finite: a
+  numeric string is read as its number, so a `"NaN"` / `"Infinity"` is refused by the check that reads it, never
+  scored. Each factor states weight, signal,
   contribution, facts and the read they came from; a factor with no data is NOT_STATED and contributes 0. Only the RM of
   record or an `RM_HEAD` reads a book or records TAKEN / DISMISSED (reason required, the server's score snapshot kept),
   and a holder of `opportunity-own-unit` reads the read-only unit book (U3 lane b); a conversion is verified in
   origination (same counterparty, created after the action). Value-chain leads exist only when
   `valueChainLeads.enabled` is true (OFF as shipped) and need `value-chain-lead-approve` ≠ the proposer.
   `e2e_rm_opportunities`.
+  - **PROPENSITY** (U5 lane f). An optional `PROPENSITY` factor is absent as shipped. Its grammar is closed, it takes finite values only (a number, or a numeric string read as its number), and its weight counts in the 100. It combines governed shares of two components:
+    - repeat borrowing: the applications origination holds that were CREATED within `lookbackMonths` and are APPROVED / CONDITIONALLY_APPROVED / DISBURSED; an undated one is counted apart; signal min(1, n ÷ `fullAtApplications`);
+    - approach response: CONVERTED ÷ TAKEN actions acted within `lookbackMonths`, whoever acted (a DISMISSED is never an approach); NOT_STATED below `minApproaches`.
+
+    An unstated component contributes 0 and the rest are never renormalised. The factor is NOT_STATED only when no component is stated, and an origination outage leaves repeat borrowing NOT_STATED with the upstream's reason, never 0. Its extra reads run only while the factor is in force. It is never an opportunity type (`actionable: false`; an action of type PROPENSITY is 400). `e2e_rm_opportunities` §6b.
 - **An external data provider is called only through the hub, only when APPROVED, and only on an approved host** (D3,
   counterparty `extdata/`, docs/INTEGRATIONS.md §2d). Never add a direct provider call elsewhere. Two keys, each
   maker-checker: the `EXTERNAL_DATA_PROVIDER` record (`approved`, licence, coverage, quota, unit cost + currency,
@@ -1484,13 +1501,21 @@ aggregations, the CAP workflow, and emits the canonical outbound feeds to ERM / 
     - It never retries, replays or round-robins.
     - It relays headers verbatim, strips hop-by-hop and forwarding headers, and adds none.
     - It refuses an ambiguous framing with 400.
-    - A relayed body below `--body-min-rate` (1024 B/s after `--body-grace` 30 s) gets 408 `MODULE_FRONT_BODY_TOO_SLOW`. The instance's request is closed unfinished and never re-sent; the instance may already hold part of the body, so the 408 does not say whether anything was applied.
+    - A relayed body below `--body-min-rate` (1024 B/s after `--body-grace` 30 s) gets 408 `MODULE_FRONT_BODY_TOO_SLOW`, never re-sent.
+    - A 408 or 400 says whether anything reached the instance. Before the connect, nothing was sent. Once the instance's headers were sent, the front reset its request.
+    - **Resets.** Once the instance has a request's headers, the relay's `finally` resets (`abort_upstream`, `SO_LINGER` 0) any body not sent to its end, never a FIN.
+      - It does so whatever ended the body: the caller gone or resetting (a caller the gateway's 300 s route cut included), a body too slow, a malformed later chunk, the instance not reading until `--read-timeout`, or any other error.
+      - A FIN only after a complete body, the chunked terminator included. An instance reading Content-Length bytes then gets a failed read, never a short body it keeps.
+      - A NEW early-end path needs no per-path call. `started = done = False` is set before the outer `try`, because a failed connect reaches the `finally` too. Never move where `started` / `done` are set true, or the `finally`'s choice between reset and close.
     - Only relayed requests count against `--max-connections` (64). A refusal drains at most 1 MiB and 2 s in total, uncounted.
-    - Its read timeout is never below the longest caller's: 300 s, the gateway's module routes.
+    - A sender at or just above the minimum rate is never cut. Through the gateway it holds its slot up to the 300 s module-route timeout, so 64 such senders make every other caller 503 `MODULE_FRONT_BUSY`.
+    - Its read timeout (`--read-timeout`, 300 s) is never set below the longest caller's: 300 s, the gateway's module routes.
+    - It logs no request: its stderr is one line per state change. A refused or timed-out connect to the selected copy logs nothing, and nor does a caller that resets before the connect (an idle keep-alive connection, its request line or headers, a chunked body before its first size line): `Handler.handle` catches `ConnectionError` and the pre-connect body read `OSError`, and nothing is answered or relayed. An instance-side error is still answered 502 / 504 where it happens; never widen either catch to swallow one. `e2e_module_failover` 1i3, 1k and each module drill's takeover read the front's stderr for a traceback.
     - FinExtract's front runs `--fall 5`.
   - **A hung active copy** is `restart`ed, named from `/tmp/module-front.status` `selected`. Never `kill` or `stop` it alone: `restart: unless-stopped` does not bring a stopped container back.
-  - **Turning HA off** stops all six copies; the compose layout has no one-module HA-off.
+  - **Turning HA off** is all three modules or none: `down` with both compose files (never `-v`: the stores are the named volumes), then `up -d --build` on the base file. The compose layout has no one-module HA-off.
   - **Scope.** The module images, `deploy/aws` and `deploy/k8s` stay single-copy. Standby exists only in the opt-in `docker-compose.module-ha.yml`. A new module joins with its own front, two copies on its one volume, and a drill section.
+  - **Module side.** A module reading Content-Length bytes must refuse a short read itself, because the front protects only relayed requests. Auto-scoring's `raw_body` / `json_body` answer 400 `short_body` and store nothing.
   - **Proven** on one host, a local file system and process death, for Auto-scoring and FinExtract only (`e2e_module_failover`). Not proven across hosts, for a power loss, for a supervisor-only kill, or for AI CAM.
 - **The load suite gates degradation** (F7). `config/perf/targets.json` `degradation` (peak p95 / max(nominal p95,
   floor) ≤ bound) is configuration. A measured run states its durability settings.

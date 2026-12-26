@@ -86,16 +86,27 @@ python module_front.py --listen 0.0.0.0:8093 --module autoscoring \
   | 502 | `MODULE_CONNECTION_LOST` | the instance refused, reset or closed before its answer's headers; never retried |
   | 504 | `MODULE_TIMEOUT` | no answer's headers within `--read-timeout` (300 s, the gateway's module routes) |
   | 501 | `MODULE_FRONT_UPGRADE_NOT_SUPPORTED` | a request asking for a protocol upgrade |
-  | 400 | `MODULE_FRONT_BAD_REQUEST` | an ambiguous framing: two Content-Length headers, one that is not plain digits, a Transfer-Encoding other than exactly `chunked`, a chunk size that is not plain hex, a folded header value |
-  | 408 | `MODULE_FRONT_BODY_TOO_SLOW` | a relayed request body fell below `--body-min-rate` (1024 bytes a second) after `--body-grace` (30 s); the instance's request is closed unfinished (an incomplete body, which it applies nothing of), never re-sent |
+  | 400 | `MODULE_FRONT_BAD_REQUEST` | an ambiguous framing: two Content-Length headers, one that is not plain digits, a Transfer-Encoding other than exactly `chunked`, a chunk size that is not plain hex, a folded header value. Before the instance is contacted the request was not forwarded; a malformed LATER chunk comes after its headers and earlier chunks were sent, so the instance received an incomplete request, which the front resets, never re-sent |
+  | 408 | `MODULE_FRONT_BODY_TOO_SLOW` | a relayed request body fell below `--body-min-rate` (1024 bytes a second) after `--body-grace` (30 s). When the first chunk size of a chunked body is the slow part, nothing was sent to the instance; otherwise the front resets the instance's connection before the body ended (a reset, not a close: the instance's read fails instead of returning a short body, so it applies nothing), never re-sent |
 
   After the answer's headers were relayed, a broken stream closes the client's connection; the status cannot change.
-  The first chunk size of a chunked request is read before the instance is contacted; a later malformed chunk ends
-  the upstream body unterminated (the front re-chunks, so the instance sees an incomplete body, never a second
-  request). A refused request is answered outside the `--max-connections` count, after its body is drained to at
+  The first chunk size of a chunked request is read before the instance is contacted; a later malformed chunk resets
+  the upstream request (the front re-chunks, so the instance never sees a second request). The invariant:
+  once the instance has the request's headers, a body not sent to its end is RESET when the relay ends, whatever
+  ended it (the caller gone or resetting mid-body, including a caller the gateway's 300 s module route cut; a body
+  too slow; a malformed later chunk; the instance not reading until `--read-timeout`; any other error); the
+  connection is closed with a FIN only after a complete body. An instance reading Content-Length bytes gets a failed
+  read, never a short body it could keep. The front protects only relayed requests, so a module reading Content-Length bytes refuses
+  a short read itself: Auto-scoring's `raw_body` / `json_body` answer 400 `short_body` and store nothing (the
+  handed-over patch, applied by the integrator in batch 4, with both tests). Auto-scoring also reads a request body
+  before it takes its one write lock (batch 4), so a caller that stalls or trickles a body, through the front or
+  directly, never holds the module's other writes behind it (`tests/test_intake.py` `OverHttp`, on
+  `POST /api/cases/{id}/documents` and `/financials`). A refused request is answered outside the `--max-connections` count, after its body is drained to at
   most 1 MiB and 2 s IN TOTAL from the start of the drain, then the connection closes. A relayed body must keep up
   `--body-min-rate` after `--body-grace`: by any moment, grace + bytes received / rate seconds may have passed, never
-  more. A body is read one receive at a time with each receive's timeout set to what its bound leaves (a timeout set
+  more. The residual: a sender at or just above the minimum rate is never cut, so it holds its slot up to the
+  gateway's 300 s module-route timeout; 64 such senders hold every slot and every other caller gets 503
+  `MODULE_FRONT_BUSY` meanwhile. A body is read one receive at a time with each receive's timeout set to what its bound leaves (a timeout set
   before a buffered `read(n)` or `readline()` would bound one receive, not the call). Once the body is in, the
   client's idle timeout (`--read-timeout`) applies again. Each
   health round has one deadline (`--connect-timeout` + max(`--interval`, 1 s) + 2 s): a probe still running past it
@@ -126,7 +137,8 @@ The callers keep their address and change nothing. During the gap between the ac
 answer the front answers 502 or 503 `MODULE_UNAVAILABLE`, which every caller already treats as an absent module. A
 502 is one of two things: a request the dead copy may or may not have applied (it was sent; the message says so), or
 a connection the dead copy refused while it was still selected during `--fall`, which was never sent ("the request
-was not sent").
+was not sent"). A connect to the selected copy that times out in the gap is 504 `MODULE_TIMEOUT` ("nothing was sent
+to it").
 
 When the health answer is slower than `--connect-timeout` for `--fall` probes in a row, the front deselects the only
 copy although it is serving, and callers see 503 `MODULE_UNAVAILABLE` until `--rise` probes pass again. FinExtract's
@@ -229,10 +241,11 @@ Check the store with `PRAGMA integrity_check` before starting the second copy ag
 **Which copy is active.** `.helix-single-writer.history` on the store (the last line's `pid` and `host`), the copies'
 state files, or the front's status file (`selected`).
 
-**Turn HA off.** Stop and remove the pair first, then start the base file:
-1. `docker compose -f docker-compose.yml -f docker-compose.module-ha.yml down` (every service), or
-   `docker compose -f docker-compose.yml -f docker-compose.module-ha.yml rm -sf <m>-a <m>-b` (one module). Never `-v`:
-   the stores are the named volumes.
+**Turn HA off.** All three modules or none: with this layout there is no one-module variant (an `up` of the base
+file turns HA off for every module, and any pair left running holds its store's lock). Stop and remove every pair
+first, then start the base file:
+1. `docker compose -f docker-compose.yml -f docker-compose.module-ha.yml down` (every service). Never `-v`: the
+   stores are the named volumes.
 2. `docker compose up -d --build`.
 
 Without step 1, `<m>-a` / `<m>-b` keep running as orphans (Compose only warns), one of them holding the store's lock:

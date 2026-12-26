@@ -740,6 +740,241 @@ class OverHttp(unittest.TestCase):
                       "applied to this route")
         self.assertIn(str(declared), received.decode("latin-1"))
 
+    def test_a_body_shorter_than_its_length_is_refused_and_nothing_stored(self):
+        """A body that ends before its Content-Length is a 400, never stored.
+
+        Five bytes of a text file the route stores when it is complete
+        (`hello` as `note.txt`), then end of stream: what was read is not the
+        upload, so it must not become a document of the case.
+        """
+        import socket
+
+        from api import auth
+
+        client = ApiClient(self.port, "analyst.a")
+        _, out = self.open_one(client)
+        case_id = out["case"]["id"]
+        _, before = client.call("GET", "/api/cases/%s/documents" % case_id)
+        request = (
+            "POST /api/cases/%s/documents/file?doc_type=annual_report"
+            "&filename=note.txt HTTP/1.1\r\n"
+            "Host: 127.0.0.1:%d\r\n"
+            "Content-Length: 10000\r\n"
+            "Cookie: %s=%s; %s=%s\r\n"
+            "%s: %s\r\n"
+            "Connection: close\r\n\r\nhello"
+            % (case_id, self.port,
+               auth.SESSION_COOKIE, client.session,
+               auth.CSRF_COOKIE, client.csrf,
+               auth.CSRF_HEADER, client.csrf))
+        sock = socket.create_connection(("127.0.0.1", self.port), timeout=20)
+        try:
+            sock.sendall(request.encode())
+            sock.shutdown(socket.SHUT_WR)
+            received = b""
+            while True:
+                chunk = sock.recv(65536)
+                if not chunk:
+                    break
+                received += chunk
+        finally:
+            sock.close()
+
+        head = received.split(b"\r\n\r\n", 1)[0].decode("latin-1")
+        self.assertIn("400", head.splitlines()[0], head)
+        self.assertIn(b"short_body", received)
+        _, after = client.call("GET", "/api/cases/%s/documents" % case_id)
+        self.assertEqual(before, after, "a short body was stored")
+
+    def test_a_json_body_shorter_than_its_length_is_refused_and_nothing_stored(self):
+        """The same rule on json_body: a short JSON body is a 400, never parsed.
+
+        The bytes sent are a whole, valid JSON document that the route stores
+        when it arrives complete (a two-page annual report), but the request
+        declares more bytes than that and then ends. Parsed as it stands it
+        would add the document, so the refusal has to come from the length,
+        not from the JSON failing to parse.
+        """
+        import socket
+
+        from api import auth
+
+        client = ApiClient(self.port, "analyst.a")
+        _, out = self.open_one(client)
+        case_id = out["case"]["id"]
+        _, before = client.call("GET", "/api/cases/%s/documents" % case_id)
+        body = json.dumps(
+            {"doc_type": "annual_report", "filename": "short.pdf",
+             "pages": PAGES, "reporting_date": "2026-03-31",
+             "consolidation": "standalone"}).encode()
+        request = (
+            "POST /api/cases/%s/documents HTTP/1.1\r\n"
+            "Host: 127.0.0.1:%d\r\n"
+            "Content-Type: application/json\r\n"
+            "Content-Length: %d\r\n"
+            "Cookie: %s=%s; %s=%s\r\n"
+            "%s: %s\r\n"
+            "Connection: close\r\n\r\n"
+            % (case_id, self.port, len(body) + 500,
+               auth.SESSION_COOKIE, client.session,
+               auth.CSRF_COOKIE, client.csrf,
+               auth.CSRF_HEADER, client.csrf)).encode() + body
+        sock = socket.create_connection(("127.0.0.1", self.port), timeout=20)
+        try:
+            sock.sendall(request)
+            sock.shutdown(socket.SHUT_WR)
+            received = b""
+            while True:
+                chunk = sock.recv(65536)
+                if not chunk:
+                    break
+                received += chunk
+        finally:
+            sock.close()
+
+        head = received.split(b"\r\n\r\n", 1)[0].decode("latin-1")
+        self.assertIn("400", head.splitlines()[0], head)
+        self.assertIn(b"short_body", received)
+        _, after = client.call("GET", "/api/cases/%s/documents" % case_id)
+        self.assertEqual(before, after, "a short JSON body was stored")
+
+    def test_a_slow_upload_does_not_hold_the_write_lock(self):
+        """A body still arriving is read before the module's one writer is taken.
+
+        Run for each route that reads its body and then takes the write lock:
+        `POST /api/cases/{id}/documents` and `POST /api/cases/{id}/financials`.
+        The first request sends its headers and half of its JSON body, then
+        stalls. While it stalls, a second, complete request on another
+        connection must be answered within a few seconds: the stalled body is
+        not being read under the write lock. (Read under the lock, the second
+        waits until the first finishes or the server's 30 s socket timeout
+        ends it.) The first is then finished and gets its normal answer.
+
+        The financials body is one the contract refuses (400
+        `contract_violation`, raised inside `submit_financials`, so only once
+        the write lock is held): any answer proves the lock was free, and a
+        refusal stores nothing whichever request reaches the lock first. Its
+        normal answer is taken from the same body sent whole beforehand.
+        """
+        client = ApiClient(self.port, "analyst.a")
+
+        def document(filename):
+            return {"doc_type": "annual_report", "filename": filename,
+                    "pages": PAGES, "reporting_date": "2026-03-31",
+                    "consolidation": "standalone"}
+
+        def financials(_name):
+            # Not a submission the contract knows; long enough that half of it
+            # is a real partial body.
+            return {"note": "not a financial submission",
+                    "lines": [{"account": "REVENUE", "value": 100}] * 40}
+
+        for route, body_of in (("documents", document),
+                               ("financials", financials)):
+            with self.subTest(route=route):
+                _, out = self.open_one(client)
+                case_id = out["case"]["id"]
+                path = "/api/cases/%s/%s" % (case_id, route)
+                if route == "financials":
+                    ref_status, ref = client.call("POST", path,
+                                                  body_of("reference"))
+                    self.assertEqual(ref_status, 400, ref)
+                    self.assertEqual(ref["error"]["code"],
+                                     "contract_violation", ref)
+                    expect = (" 400 ", "contract_violation")
+                else:
+                    expect = (" 200 ", None)
+                self._a_slow_body_does_not_hold_the_write_lock(
+                    client, path, body_of, expect)
+                if route == "documents":
+                    _, listed = client.call(
+                        "GET", "/api/cases/%s/documents" % case_id)
+                    self.assertEqual(
+                        sorted(d["filename"] for d in listed["documents"]),
+                        ["fast.pdf", "slow.pdf"])
+
+    def _a_slow_body_does_not_hold_the_write_lock(self, client, path, body_of,
+                                                  expect):
+        import socket
+        import time
+
+        from api import auth
+
+        status_text, code = expect
+
+        def request(name):
+            body = json.dumps(body_of(name)).encode()
+            head = (
+                "POST %s HTTP/1.1\r\n"
+                "Host: 127.0.0.1:%d\r\n"
+                "Content-Type: application/json\r\n"
+                "Content-Length: %d\r\n"
+                "Cookie: %s=%s; %s=%s\r\n"
+                "%s: %s\r\n"
+                "Connection: close\r\n\r\n"
+                % (path, self.port, len(body),
+                   auth.SESSION_COOKIE, client.session,
+                   auth.CSRF_COOKIE, client.csrf,
+                   auth.CSRF_HEADER, client.csrf)).encode()
+            return head, body
+
+        def answer(sock):
+            """The whole answer up to the server's close, or None on timeout."""
+            received = b""
+            try:
+                while True:
+                    chunk = sock.recv(65536)
+                    if not chunk:
+                        return received
+                    received += chunk
+            except socket.timeout:
+                return None
+
+        def status_of(received):
+            return (received.split(b"\r\n", 1)[0].decode("latin-1")
+                    if received else repr(received))
+
+        def check(received, what):
+            self.assertIn(status_text, status_of(received), received[:400])
+            if code is not None:
+                payload = json.loads(received.split(b"\r\n\r\n", 1)[1])
+                self.assertEqual(payload["error"]["code"], code,
+                                 "%s: %r" % (what, payload))
+
+        slow_head, slow_body = request("slow.pdf")
+        half = len(slow_body) // 2
+        slow = socket.create_connection(("127.0.0.1", self.port), timeout=20)
+        fast = None
+        try:
+            slow.sendall(slow_head + slow_body[:half])
+            time.sleep(1.0)          # the server is now inside the first read
+
+            fast_head, fast_body = request("fast.pdf")
+            fast = socket.create_connection(("127.0.0.1", self.port),
+                                            timeout=12)
+            started = time.monotonic()
+            fast.sendall(fast_head + fast_body)
+            fast.shutdown(socket.SHUT_WR)
+            got = answer(fast)
+            took = time.monotonic() - started
+            self.assertIsNotNone(
+                got, "the complete write got no answer within 12 s while "
+                     "another request's body was stalled: the stalled body is "
+                     "read under the write lock")
+            check(got, "the complete write")
+            self.assertLess(took, 5.0, "the complete write waited %.1f s "
+                                       "behind a stalled body" % took)
+
+            slow.sendall(slow_body[half:])
+            slow.shutdown(socket.SHUT_WR)
+            got_slow = answer(slow)
+            self.assertIsNotNone(got_slow, "the finished slow upload got no "
+                                           "answer")
+            check(got_slow, "the finished slow write")
+        finally:
+            slow.close()
+            if fast is not None:
+                fast.close()
 
 if __name__ == "__main__":
     unittest.main()

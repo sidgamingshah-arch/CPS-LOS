@@ -1,0 +1,99 @@
+diff --git a/modules/autoscoring/api/server.py b/modules/autoscoring/api/server.py
+index 081d052..6b14d7a 100644
+--- a/modules/autoscoring/api/server.py
++++ b/modules/autoscoring/api/server.py
+@@ -1462,13 +1462,17 @@ class Ctx:
+             raise ServiceError(400, "empty_body",
+                                "This endpoint expects a file as the request "
+                                "body, and the body is empty.")
+-        return self.handler.rfile.read(length)
++        data = self.handler.rfile.read(length)
++        _require_whole(data, length)
++        return data
+ 
+     def json_body(self, limit: int = MAX_BODY) -> dict:
+         if self._body is not None:
+             return self._body
+         length = self._length(limit)
+         raw = self.handler.rfile.read(length) if length else b"{}"
++        if length:
++            _require_whole(raw, length)
+         try:
+             parsed = json.loads(raw.decode("utf-8") or "{}")
+         except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+@@ -1480,6 +1484,18 @@ class Ctx:
+         return parsed
+ 
+ 
++def _require_whole(data: bytes, length: int) -> None:
++    """A body shorter than its Content-Length is refused before anything is
++    parsed or stored. A complete body always reads whole; only an end of
++    stream (a caller or a relay that closed mid-body) reads short, and a short
++    read kept would store a truncated document as if it were the upload."""
++    if len(data) < length:
++        raise ServiceError(400, "short_body",
++                           "The request body ended after %d of the %d bytes "
++                           "its Content-Length declared; nothing was stored."
++                           % (len(data), length))
++
++
+ class Handler(BaseHTTPRequestHandler):
+     server_version = "CreditWorkbench/1.0"
+     protocol_version = "HTTP/1.1"
+diff --git a/modules/autoscoring/tests/test_intake.py b/modules/autoscoring/tests/test_intake.py
+index 11141fc..b54ed20 100644
+--- a/modules/autoscoring/tests/test_intake.py
++++ b/modules/autoscoring/tests/test_intake.py
+@@ -740,6 +740,52 @@ class OverHttp(unittest.TestCase):
+                       "applied to this route")
+         self.assertIn(str(declared), received.decode("latin-1"))
+ 
++    def test_a_body_shorter_than_its_length_is_refused_and_nothing_stored(self):
++        """A body that ends before its Content-Length is a 400, never stored.
++
++        Five bytes of a text file the route stores when it is complete
++        (`hello` as `note.txt`), then end of stream: what was read is not the
++        upload, so it must not become a document of the case.
++        """
++        import socket
++
++        from api import auth
++
++        client = ApiClient(self.port, "analyst.a")
++        _, out = self.open_one(client)
++        case_id = out["case"]["id"]
++        _, before = client.call("GET", "/api/cases/%s/documents" % case_id)
++        request = (
++            "POST /api/cases/%s/documents/file?doc_type=annual_report"
++            "&filename=note.txt HTTP/1.1\r\n"
++            "Host: 127.0.0.1:%d\r\n"
++            "Content-Length: 10000\r\n"
++            "Cookie: %s=%s; %s=%s\r\n"
++            "%s: %s\r\n"
++            "Connection: close\r\n\r\nhello"
++            % (case_id, self.port,
++               auth.SESSION_COOKIE, client.session,
++               auth.CSRF_COOKIE, client.csrf,
++               auth.CSRF_HEADER, client.csrf))
++        sock = socket.create_connection(("127.0.0.1", self.port), timeout=20)
++        try:
++            sock.sendall(request.encode())
++            sock.shutdown(socket.SHUT_WR)
++            received = b""
++            while True:
++                chunk = sock.recv(65536)
++                if not chunk:
++                    break
++                received += chunk
++        finally:
++            sock.close()
++
++        head = received.split(b"\r\n\r\n", 1)[0].decode("latin-1")
++        self.assertIn("400", head.splitlines()[0], head)
++        self.assertIn(b"short_body", received)
++        _, after = client.call("GET", "/api/cases/%s/documents" % case_id)
++        self.assertEqual(before, after, "a short body was stored")
++
+ 
+ if __name__ == "__main__":
+     unittest.main()
