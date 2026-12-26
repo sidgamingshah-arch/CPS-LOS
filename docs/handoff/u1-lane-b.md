@@ -139,6 +139,8 @@ Nothing in tiers 1–4 was cut. Follow-ups:
 2. Once lane c's route exists, should a 404 that means "no projection validation for this deal" stay "not installed", or should lane c use a different status for it?
 3. Should OVERDUE covenant tests read OPEN (as built) or BREACHED?
 
+**Defaults applied (integrator, 2026-12-26).** No owner decision was recorded on these three, so the built behaviour stands as the default until the owner decides otherwise: (1) the two module rows stay `NOT_IMPORTED` and their content shows once, as the CPS-only sections (`AiCamSectionMap`); (2) a 404 reads "projection validation is not installed" (`RenewalPackReads.NOT_INSTALLED`); (3) an OVERDUE covenant test reads OPEN (`RenewalPackReads`). The two suite gaps in §7 (the non-404 branch; an unreadable application) are added when the file is next touched.
+
 ## 9. Proposed CLAUDE.md text
 
 To follow the bullet "**Facility assessments are deterministic, governed and pinned**":

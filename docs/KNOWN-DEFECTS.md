@@ -999,3 +999,9 @@ waits and local database work are not counted) and recorded in the gateway route
   door or probe matches a `re`-prefixed sibling.
 * **GW-16 — nit: `GET /decision/api/esign/requests`, a local list, rides `decision-service-long`.** It shares the
   first send's exact path; stated and probed (200).
+
+## Batch 5: leaver readiness does not read later lanes' registers, still open (pre-existing, low)
+
+Recorded at the U4 integration review (2026-12-25) and kept until now only in the integrator's notes.
+
+* **UA-1 — pre-existing, low: a leaver's readiness misses work held in four registers.** `UserAdminService` reads open tasks, the RM book, ownership transfers (from workflow and counterparty-service) and supervised reports, pools, API clients and pending approvals (config-local). It does not read a charge filing the person prepared that is not yet approved (decision `filing/`), a guarantee cover they proposed (the guarantee-scheme register), an e-sign request they sent that is still open (decision `esign/`) or a third-party report request they raised (origination `reports/`). A leaver holding one of these is not blocked (`LEAVER_BLOCKED`), and the item is left with a departed person until someone else picks it up; nothing is lost or changed. Fix: each owner exposes a read-only "open items of this person" read on `ApiClientScopes.INTERNAL_ONLY`, and the readiness quotes it as a remote section (NOT_STATED blocks, 502 `LEAVER_READINESS_UNREADABLE`, as for the other remote sections), with a case per register in `e2e_user_admin`.
