@@ -529,7 +529,12 @@ aggregations, the CAP workflow, and emits the canonical outbound feeds to ERM / 
   a route to an upstream that is not one of the nine Java services must be a module route (`PathNormalFormScopeTest`
   fails the CI build otherwise; the local `-DskipTests` build does not run it). The gateway's actuator never publishes the route-admin endpoint
   (`management.endpoint.gateway.access: none`), and an unknown or blank `helix.security.mode` refuses to boot everywhere
-  (`SECURITY_MODE_UNKNOWN`, helix-auth `SecurityModes`; `e2e_gateway_path_normal_form`).
+  (`SECURITY_MODE_UNKNOWN`, helix-auth `SecurityModes`; `e2e_gateway_path_normal_form`). The gateway serves no
+  WebSocket: Spring Cloud Gateway's websocket routing is switched off
+  (`spring.cloud.gateway.server.webflux.global-filter.websocket-routing.enabled: false`, pinned by
+  `NoWebSocketRoutingTest`), so an upgrade request is forwarded as an ordinary request without its `Upgrade` /
+  `Connection` / `Sec-WebSocket-*` headers (`WebSocketHandshakeHeadersFilter`, both ways), never answered 101
+  (`e2e_gateway_no_websocket`).
 - **"Is this a person?" is the principal KIND, not the name** (P0-3c). helix-common
   `ActorDirectory.principalKind` (config-service resolves the same rule in-process): the
   `system` / `engine` name rule, then the ACTOR_ROLE record's declared `payload.principalKind`, then the
