@@ -6,23 +6,31 @@ as its READER.
 Part A drives the shared stack through the gateway (HELIX_GATEWAY, default http://localhost:8080):
   0. identities: an author (PORTFOLIO_OPS: report-define, bank-wide), a checker, a second RM, an analyst (no
      report-run, no scope), a declared SERVICE principal holding RM, a personal-dashboard owner (RM) and a seeded
-     identity whose key differs from the owner's only in letter case;
-  1. fixtures: an INR 40,000,000 deal of rm.user (rated, decided), an INR 25,000,000 deal of the second RM and an AED
-     3,000,000 application on the first counterparty; the figures of record, the exposures list and the ECL histories;
+     identity whose key differs from the owner's only in letter case; a ZONE > REGION > BRANCH tree under the seeded
+     head office, a unit reader (a suite role granted report-run and report-dataset-own-unit through ACTION_ROLE,
+     orgUnit the REGION) and a reader holding own-unit AND own-book with no orgUnit — the shipped ACTION_ROLE payloads
+     are restored in a finally, each a recorded check, the reader's unit cleared and the tree retired;
+  1. fixtures: an INR 40,000,000 deal of rm.user (rated, decided) and an AED 3,000,000 application on the first
+     counterparty, both booked at the BRANCH, an INR 25,000,000 deal of the second RM; the figures of record, the
+     exposures list and the ECL histories;
   2. the gate (DASHBOARD_DEFINITION through config's master gate): every structural rule 400 at submit and in bulk,
      never queued; a jurisdiction 400 at submit and in bulk (one global record), nothing stored; maker = checker 403;
      a different person approves;
   3. the lint door (structure + references): unknown dataset / field, a measure on a dimension-only field, SUM on a
      string, GT on a string, NOT_IN on a number, a sort by a non-column, an unbound money measure, a BAR over the
      currency field, a TABLE over money with no binding — each 400 at lint, preview and personal save, nothing stored;
-  4. read as the reader, over READERS (extend when U3 lane b lands: append its unit reader): each widget's result
-     equals /reports/run by THAT reader with the widget's definition; the KPI is 70,000,000 INR bank-wide (40m of
-     rm.user, 25m of the second RM, 5m of the personal-dashboard owner) and 25,000,000 INR for the second RM;
-     accepted numeric filters (GT, BETWEEN) equal /reports/run per reader; REPORT_EXECUTED names the reader;
-  5. never widens: an unscoped dataset answers only a bank-wide reader (NOT_STATED, nothing run, for an RM); the
-     analyst is 403 on every read; no X-Actor is 400; a declared SERVICE principal is 403 for its kind; the Power BI
-     reader is 403 for its kind on a read and READ_ONLY_PRINCIPAL on every write;
-  6. one currency: the PER_ROW table states INR and AED apart;
+  4. read as the reader, over READERS (bank-wide, own book, own unit): each widget's result equals /reports/run by
+     THAT reader with the widget's definition AND the widget evaluated over that reader's dataset rows, with the
+     rows read's warnings; the unit reader's list, GET shared and widget answers name its unit (scopeUnit,
+     scopeUnitName), no other reader's do; the KPI is 70,000,000 INR bank-wide (40m of rm.user, 25m of the second
+     RM, 5m of the personal-dashboard owner), 25,000,000 INR for the second RM and 40,000,000 INR for the unit
+     reader; accepted numeric filters (GT, BETWEEN) equal /reports/run and the rows per reader; REPORT_EXECUTED
+     names the reader, and the unit for an OWN_UNIT run only; the own-unit + own-book reader with no unit reads
+     OWN_BOOK with the scope note in the widget's warnings, as in /reports/run and the rows;
+  5. never widens: an unscoped dataset answers only a bank-wide reader (NOT_STATED, nothing run, for an RM and for
+     the unit reader); the analyst is 403 on every read; no X-Actor is 400; a declared SERVICE principal is 403 for
+     its kind; the Power BI reader is 403 for its kind on a read and READ_ONLY_PRINCIPAL on every write;
+  6. one currency: the PER_ROW table states INR and AED apart (bank-wide and for the unit reader);
   7. the version pin: an old version is 409 DASHBOARD_DEFINITION_MOVED;
   8. personal dashboards: the owner's alone (404 for anyone else's read, widget run, update or delete), a case variant
      of the owner is the same person, the owner's widget STATED at the owner's own 5,000,000, EXISTS / MOVED / LIMIT,
@@ -38,7 +46,9 @@ none):
      the maker in another letter case (planted), and an unbound money aggregate config admits through the ordinary
      submit and approve, are each 409 with their code and HELD in the list, with nothing run; a pending record broken after submit is refused at approval;
  11. outages: origination down (the bank-wide author's PIPELINE widget NOT_STATED, a TASKS_SLA widget STATED; the RM's
-     every widget NOT_STATED and the list 502), config down (the shared section NOT_STATED, GET 502), and the RBAC
+     every widget NOT_STATED and the list 502; the unit reader's every widget NOT_STATED with UNIT_SCOPE_UNAVAILABLE
+     naming origination-service, never a 5xx, GET shared's scope Not stated with that reason, the list 502, all STATED
+     at its unit again after the restart), config down (the shared section NOT_STATED, GET 502), and the RBAC
      cache dropped with config down (every read refused).
 With HELIX_DASHBOARD_UI=1 the browser suite runs too (stack-free, then --stack against Vite on :5173).
 HELIX_DASHBOARD_SKIP_PRIVATE=1 skips Part B for a quick local loop; the run then FAILS (a recorded check), so a
@@ -65,6 +75,18 @@ OWNER_CASE = f"Dash.Owner.{SUF}"
 BI = "powerbi.reader"
 DT = "DASHBOARD_DEFINITION"
 BASE = "/portfolio/api/dashboards"
+# Batch 3 (B3-02): a unit reader (report-run + report-dataset-own-unit through a suite role, orgUnit a seeded REGION)
+# and a reader holding own-unit AND own-book with no orgUnit (OWN_BOOK with the scope note), the e2e_unit_scoped_reads
+# pattern. Every own-unit action ships with NO role, and e2e_unit_scoped_reads asserts it on the shared stack, so the
+# two ACTION_ROLE grants are restored in a finally (unit_cleanup) before Part B.
+UNIT_READER = f"dash.unit.{SUF}"
+UNIT_FALLBACK = f"dash.unitfb.{SUF}"
+UNIT_ROLE = "E2E_DASH_UNIT_READER"
+UZ, UR, UB = f"DZ{SUF}", f"DR{SUF}", f"DB{SUF}"
+UNIT_TREE = [(UZ, "ZONE", "HO"), (UR, "REGION", UZ), (UB, "BRANCH", UR)]
+UNIT_NAME = f"Dashboard region {SUF}"
+UNIT_GRANTS = ("report-run", "report-dataset-own-unit")
+SHIPPED_ACTION_ROLE = {}
 
 
 def canon(o):
@@ -84,6 +106,131 @@ def seed_identities():
         actor="config.admin"), f"submit ACTOR_ROLE {SVC}")
     must(*call("POST", f"/config/api/masters/records/{rec['id']}/approve", actor="config.checker"), "approve svc")
     H.invalidate_rbac()
+
+
+def put_master(mtype, key, payload):
+    rec = must(*call("POST", f"/config/api/masters/{mtype}", {"recordKey": key, "jurisdiction": None,
+                                                              "payload": payload}, actor="config.admin"),
+               f"submit {mtype}/{key}")
+    return must(*call("POST", f"/config/api/masters/records/{rec['id']}/approve", actor="config.checker"),
+                f"approve {mtype}/{key}")
+
+
+def active_master(mtype, key):
+    st, r = call("GET", f"/config/api/masters/{mtype}/{q(key)}", actor="config.admin")
+    return r if st == 200 and isinstance(r, dict) else None
+
+
+def org_unit(code, level, parent, active=True):
+    return {"code": code, "level": level, "parent": parent,
+            "name": UNIT_NAME if code == UR else f"Dashboard {level.lower()} {SUF}", "active": active}
+
+
+def seed_unit_readers(record_shipped):
+    """The org tree under the seeded head office, the two unit readers and the two ACTION_ROLE grants (the shipped
+    payloads are recorded first when `record_shipped`, so unit_cleanup can put them back)."""
+    for code, level, parent in UNIT_TREE:
+        put_master("ORG_UNIT", code, org_unit(code, level, parent))
+    put_master("ACTOR_ROLE", UNIT_READER, {"displayName": "Unit reader", "roles": [UNIT_ROLE], "orgUnit": UR})
+    put_master("ACTOR_ROLE", UNIT_FALLBACK, {"displayName": "Own-unit and own-book, no unit", "roles": ["RM", UNIT_ROLE]})
+    for key in UNIT_GRANTS:
+        rec = active_master("ACTION_ROLE", key)
+        payload = (rec or {}).get("payload") or {}
+        if record_shipped and rec is not None:
+            SHIPPED_ACTION_ROLE[key] = payload
+        put_master("ACTION_ROLE", key, dict(payload, roles=sorted(set(payload.get("roles") or []) | {UNIT_ROLE})))
+    H.invalidate_rbac()
+
+
+def unit_cleanup():
+    """Puts the shared stack back: the shipped ACTION_ROLE payloads, no orgUnit and no suite role on the two readers,
+    the suite's org units retired. Each restore is a recorded check."""
+    print("== cleanup: the unit readers ==")
+    for key, payload in SHIPPED_ACTION_ROLE.items():
+        rec = active_master("ACTION_ROLE", key)
+        if not (rec and canon(rec.get("payload")) == canon(payload)):
+            st, r = call("POST", "/config/api/masters/ACTION_ROLE", {"recordKey": key, "jurisdiction": None,
+                                                                     "payload": payload}, actor="config.admin")
+            if st == 200:
+                call("POST", f"/config/api/masters/records/{r['id']}/approve", actor="config.checker")
+            rec = active_master("ACTION_ROLE", key)
+        check(f"cleanup: ACTION_ROLE/{key} reads back its shipped payload",
+              rec is not None and canon(rec.get("payload")) == canon(payload), (rec or {}).get("payload"))
+    # The readers keep the suite role, which grants nothing once ACTION_ROLE is back; the unit reader drops its unit.
+    rec = active_master("ACTOR_ROLE", UNIT_READER)
+    p = (rec or {}).get("payload") or {}
+    if rec and p.get("orgUnit"):
+        st, r = call("POST", "/config/api/masters/ACTOR_ROLE", {"recordKey": UNIT_READER, "jurisdiction": None,
+                                                                "payload": {"displayName": p.get("displayName"),
+                                                                            "roles": [UNIT_ROLE]}},
+                     actor="config.admin")
+        if st == 200:
+            call("POST", f"/config/api/masters/records/{r['id']}/approve", actor="config.checker")
+    H.invalidate_rbac()
+    for key in (UNIT_READER, UNIT_FALLBACK):
+        p = (active_master("ACTOR_ROLE", key) or {}).get("payload") or {}
+        check(f"cleanup: {key} names no org unit", not p.get("orgUnit"), p)
+    for code, level, parent in reversed(UNIT_TREE):
+        rec = active_master("ORG_UNIT", code)
+        if rec and (rec.get("payload") or {}).get("active"):
+            st, r = call("POST", "/config/api/masters/ORG_UNIT", {"recordKey": code, "jurisdiction": None,
+                                                                  "payload": org_unit(code, level, parent, False)},
+                         actor="config.admin")
+            if st == 200:
+                call("POST", f"/config/api/masters/records/{r['id']}/approve", actor="config.checker")
+    for code, _, _ in UNIT_TREE:
+        rec = active_master("ORG_UNIT", code)
+        check(f"cleanup: ORG_UNIT/{code} reads inactive", rec is None or not (rec.get("payload") or {}).get("active"),
+              (rec or {}).get("payload"))
+
+
+def place(ref, branch):
+    """The deal's branch of record (origination's branch reassignment, a person holding org-branch-reassign)."""
+    must(*call("POST", f"/origination/api/applications/{q(ref)}/branch",
+               {"branchCode": branch, "reason": f"dashboard suite {SUF}"}, actor="credit.head"), f"place {ref} at {branch}")
+
+
+def dataset_rows(dataset, reader):
+    return call("GET", f"/portfolio/api/reports/datasets/{q(dataset)}/rows", actor=reader)
+
+
+def _num(v):
+    return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else v
+
+
+def evaluate(w, rows):
+    """The widget evaluated independently over the reader's dataset rows (EQ / IN / GT / BETWEEN filters, SUM / COUNT),
+    as a sorted list of canonical rows: what the widget's result must hold for that reader."""
+    def keep(r):
+        for f in w.get("filters") or []:
+            v, op, want = r.get(f["field"]), f["op"], f["value"]
+            if op == "EQ" and (None if v is None else str(v)) != str(want):
+                return False
+            if op == "IN" and (None if v is None else str(v)) not in [str(x) for x in want]:
+                return False
+            if op == "GT" and not (isinstance(v, (int, float)) and v > want):
+                return False
+            if op == "BETWEEN" and not (isinstance(v, (int, float)) and want[0] <= v <= want[1]):
+                return False
+        return True
+    groups = {}
+    for r in rows:
+        if not keep(r):
+            continue
+        acc = groups.setdefault(tuple(r.get(d) for d in w.get("dimensions") or []), [0.0] * len(w["measures"]))
+        for i, m in enumerate(w["measures"]):
+            acc[i] += 1 if m["agg"] == "COUNT" else float(r.get(m["field"]) or 0)
+    return sorted(canon(list(k) + acc) for k, acc in groups.items())
+
+
+def result_rows(res):
+    """A widget's / a report's rows in evaluate()'s form (dimensions verbatim, every measure a float)."""
+    cols = (res or {}).get("columns") or []
+    kinds = [c.get("role") or c.get("kind") for c in cols] if cols and isinstance(cols[0], dict) else []
+    out = []
+    for row in (res or {}).get("rows") or []:
+        out.append(canon([(_num(v) if (i < len(kinds) and kinds[i] == "MEASURE") else v) for i, v in enumerate(row)]))
+    return sorted(out)
 
 
 # ------------------------------------------------------------------ payload builders
@@ -178,7 +325,7 @@ def executed(dataset):
     for e in arr if isinstance(arr, list) else []:
         if e.get("eventType") == "REPORT_EXECUTED":
             d = e.get("detail") or {}
-            out.append((d.get("title"), d.get("actor"), d.get("scope"), e.get("id")))
+            out.append((d.get("title"), d.get("actor"), d.get("scope"), e.get("id"), d.get("scopeUnit")))
     return out
 
 
@@ -189,11 +336,16 @@ def part_a():
     seed_identities()
     st, pk = call("GET", f"/portfolio/api/governance/rbac/principal?actor={q(SVC)}", actor="cro")
     check("the RM-holding service identity is declared SERVICE", st == 200 and "SERVICE" in canon(pk), pk)
+    seed_unit_readers(record_shipped=True)
+    st, b = dataset_rows("PIPELINE", UNIT_READER)
+    check(f"0 the unit reader reads OWN_UNIT at {UR} (the dataset rows read; the grants took)",
+          st == 200 and b.get("scope") == "OWN_UNIT" and b.get("scopeUnit") == UR, f"{st} {str(b)[:300]}")
 
     print("== 1. fixtures ==")
     cp1 = H.make_cp("DashOne", "rm.user")
     cp2 = H.make_cp("DashTwo", RM2)
     ref1 = H.make_deal(cp1, amount=40_000_000, rated=True)
+    place(ref1, UB)   # the unit reader's region holds this branch: ref1 and the AED application are its unit's deals
     ref2 = H.make_deal(cp2, amount=25_000_000, rated=False, rm=RM2)
     # The personal dashboards' owner holds one deal of their own, so §8's owner runs are never two empty books.
     cp_own = H.make_cp("DashOwn", OWNER)
@@ -202,7 +354,8 @@ def part_a():
         "counterpartyId": cp1["id"], "counterpartyRef": cp1["reference"], "counterpartyName": cp1["legalName"],
         "jurisdiction": "IN-RBI", "segment": "MID_CORPORATE", "facilityType": "TERM_LOAN",
         "requestedAmount": 3_000_000, "currency": "AED", "tenorMonths": 36, "purpose": "Capex",
-        "collateralType": "PROPERTY", "collateralValue": 2_000_000, "secured": True}, actor="rm.user"), "AED application")
+        "collateralType": "PROPERTY", "collateralValue": 2_000_000, "secured": True, "branchCode": UB},
+        actor="rm.user"), "AED application")
     ref_aed = app_aed["reference"]
     H.route_and_decide(ref1, "APPROVE", "Dashboard suite approval")
     must(*call("POST", f"/portfolio/api/portfolio/exposures/{q(ref1)}/register", {"daysPastDue": 0},
@@ -348,68 +501,127 @@ def part_a():
     check("3 lint by a declared SERVICE principal is 403 for its kind", st == 403 and "SERVICE" in msg(b),
           f"{st} {msg(b)[:200]}")
 
-    print("== 4. read as the reader (extend when U3 lane b lands: append its unit reader to READERS) ==")
-    READERS = [(AUTHOR, "BANKWIDE"), (RM2, "OWN_BOOK")]
+    print("== 4. read as the reader: bank-wide, own book, own unit ==")
+    READERS = [(AUTHOR, "BANKWIDE"), (RM2, "OWN_BOOK"), (UNIT_READER, "OWN_UNIT")]
+
+    def unit_keys_ok(answer, reader):
+        """The unit reader's answer names its unit (code and name); every other reader's carries neither key."""
+        if reader == UNIT_READER:
+            return answer.get("scopeUnit") == UR and answer.get("scopeUnitName") == UNIT_NAME
+        return "scopeUnit" not in answer and "scopeUnitName" not in answer
+    ds_rows = {}
+    for reader, kind in READERS:
+        for dset in ("PIPELINE", "DECISIONS"):
+            st, b = dataset_rows(dset, reader)
+            ds_rows[(reader, dset)] = b if st == 200 else None
+            check(f"4 {reader}: the {dset} dataset rows are read in scope {kind}"
+                  + (f", scopeUnit {UR}" if reader == UNIT_READER else ", no scopeUnit"),
+                  st == 200 and b.get("scope") == kind and (b.get("scopeUnit") == UR if reader == UNIT_READER
+                                                            else "scopeUnit" not in b), f"{st} {str(b)[:300]}")
     records_before = dash_records()
     pending_before = pending_ids()
     for reader, kind in READERS:
         st, lst = call("GET", BASE, actor=reader)
         items = {i.get("key"): i for i in ((lst or {}).get("shared") or {}).get("items") or []}
-        check(f"4 {reader}: the list states the scope {kind} and the shared dashboard ACTIVE at v{v1}",
-              st == 200 and lst.get("scope") == kind and (items.get(key) or {}).get("state") == "ACTIVE"
-              and (items.get(key) or {}).get("version") == v1, str(lst)[:300])
+        check(f"4 {reader}: the list states the scope {kind} (and the unit only for the unit reader) and the shared "
+              f"dashboard ACTIVE at v{v1}",
+              st == 200 and lst.get("scope") == kind and unit_keys_ok(lst, reader)
+              and (items.get(key) or {}).get("state") == "ACTIVE" and (items.get(key) or {}).get("version") == v1,
+              str(lst)[:300])
         st, g = call("GET", f"{BASE}/shared/{q(key)}", actor=reader)
-        check(f"4 {reader}: GET shared states readAs and scope", st == 200 and g.get("readAs") == reader
-              and g.get("scope") == kind and len(g.get("widgets") or []) == 5, str(g)[:300])
+        check(f"4 {reader}: GET shared states readAs and scope (and the unit only for the unit reader)",
+              st == 200 and g.get("readAs") == reader and g.get("scope") == kind and unit_keys_ok(g, reader)
+              and len(g.get("widgets") or []) == 5, str(g)[:300])
         for w in (w_kpi, w_bar, w_tab, w_dec):
             st, run = widget_run(key, w["id"], reader, v1)
             st2, direct = call("POST", "/portfolio/api/reports/run", report_def(title, w), actor=reader)
             check(f"4 {reader} {w['id']}: the widget equals /reports/run by the same reader (columns, rows, totals, "
                   f"currencies, warnings, scope)",
                   st == 200 and st2 == 200 and run.get("state") == "STATED" and run.get("readAs") == reader
-                  and run.get("scope") == kind and same_result(run.get("result"), direct),
+                  and run.get("scope") == kind and unit_keys_ok(run, reader) and same_result(run.get("result"), direct),
                   f"{st} {st2} {canon(run)[:300]} || {canon(direct)[:300]}")
+            rws = ds_rows.get((reader, w["dataset"])) or {}
+            res = run.get("result") or {}
+            check(f"4 {reader} {w['id']}: the widget's rows are the widget evaluated over THAT reader's {w['dataset']} "
+                  f"dataset rows, and its warnings (where a scope note goes) are the dataset read's",
+                  bool(rws) and result_rows(res) == evaluate(w, rws.get("rows") or [])
+                  and (res.get("warnings") or []) == (rws.get("warnings") or []),
+                  f"{result_rows(res)} || {evaluate(w, rws.get('rows') or [])} || {res.get('warnings')} || "
+                  f"{rws.get('warnings')}")
     rows_of = {}
     for reader, _ in READERS:
         st, run = widget_run(key, "by-currency", reader, v1)
         rows_of[reader] = (run.get("result") or {}).get("rows") if st == 200 else None
     _, kpi_a = widget_run(key, "pipeline-inr", AUTHOR, v1)
     _, kpi_r = widget_run(key, "pipeline-inr", RM2, v1)
+    _, kpi_u = widget_run(key, "pipeline-inr", UNIT_READER, v1)
     va = ((kpi_a.get("result") or {}).get("rows") or [[None]])[0][0]
     vr = ((kpi_r.get("result") or {}).get("rows") or [[None]])[0][0]
+    vu = ((kpi_u.get("result") or {}).get("rows") or [[None]])[0][0]
     check("4 the KPI is 70,000,000 INR bank-wide (40m + 25m + the owner's 5m; the AED application filtered out)",
           va == 70_000_000 and (kpi_a.get("result") or {}).get("currencies", {}).get("amount") == "INR", kpi_a)
     check("4 the KPI is 25,000,000 INR for the second RM (their own book only)",
           vr == 25_000_000 and (kpi_r.get("result") or {}).get("currencies", {}).get("amount") == "INR", kpi_r)
+    check(f"4 the KPI is 40,000,000 INR for the unit reader (the deal booked at {UB}, under {UR}; never the bank's 70m "
+          f"nor the second RM's 25m)",
+          vu == 40_000_000 and (kpi_u.get("result") or {}).get("currencies", {}).get("amount") == "INR"
+          and kpi_u.get("scopeUnit") == UR, kpi_u)
     _, pipe_r = call("POST", "/portfolio/api/reports/run", {"dataset": "PIPELINE", "dimensions": ["applicationReference"],
                                                             "measures": [{"field": "*", "agg": "COUNT", "as": "n"}],
                                                             "filters": [flt]}, actor=RM2)
     seen_r = sorted(r[0] for r in (pipe_r or {}).get("rows") or [])
     check("4 the second RM's rows hold ref2 and neither ref1, the owner's deal nor the AED application",
           seen_r == [ref2], seen_r)
+    seen_u = sorted(r.get("applicationReference") for r in (ds_rows.get((UNIT_READER, "PIPELINE")) or {}).get("rows")
+                    or [] if r.get("applicationReference") in refs)
+    check("4 the unit reader's PIPELINE rows hold ref1 and the AED application (both booked at the unit's branch) and "
+          "neither ref2 nor the owner's deal", seen_u == sorted([ref1, ref_aed]), seen_u)
     # u5e-suites-ui-docs-2: an ACCEPTED numeric comparison, compared with /reports/run by each reader.
     for label, nf, want in [
             ("GT 30,000,000", {"field": "requestedAmount", "op": "GT", "value": 30_000_000},
-             {AUTHOR: [[40_000_000]], RM2: []}),
+             {AUTHOR: [[40_000_000]], RM2: [], UNIT_READER: [[40_000_000]]}),
             ("BETWEEN 20,000,000 and 30,000,000",
              {"field": "requestedAmount", "op": "BETWEEN", "value": [20_000_000, 30_000_000]},
-             {AUTHOR: [[25_000_000]], RM2: [[25_000_000]]})]:
+             {AUTHOR: [[25_000_000]], RM2: [[25_000_000]], UNIT_READER: []})]:
         wn = kpi("num-band", "PIPELINE", "requestedAmount", "SUM", "amount", [inr, flt, nf], pos(2, 0))
         for reader, _ in READERS:
             st, run = call("POST", f"{BASE}/widgets/preview", {"widget": wn}, actor=reader)
             st2, direct = call("POST", "/portfolio/api/reports/run", report_def(title, wn), actor=reader)
             rows = (run.get("result") or {}).get("rows") if isinstance(run, dict) else None
-            check(f"4 {reader}: a KPI filtered {label} is STATED, equal to /reports/run, rows {want[reader]}"
-                  + (" (no row, never a 0)" if not want[reader] else ""),
+            check(f"4 {reader}: a KPI filtered {label} is STATED, equal to /reports/run and to the widget evaluated over "
+                  f"the reader's dataset rows, rows {want[reader]}" + (" (no row, never a 0)" if not want[reader] else ""),
                   st == 200 and st2 == 200 and run.get("state") == "STATED" and same_result(run.get("result"), direct)
+                  and result_rows(run.get("result")) == evaluate(wn, (ds_rows.get((reader, "PIPELINE")) or {})
+                                                                 .get("rows") or [])
                   and rows == want[reader], f"{st} {st2} {canon(run)[:300]} || {canon(direct)[:200]}")
     mine = widget_events("PIPELINE", title)
-    by_scope = {sc: {e[1] for e in mine if e[2] == sc} for sc in ("OWN_BOOK", "BANKWIDE")}
+    by_scope = {sc: {e[1] for e in mine if e[2] == sc} for sc in ("OWN_BOOK", "BANKWIDE", "OWN_UNIT")}
     check("4 REPORT_EXECUTED names the reader for every widget run: OWN_BOOK runs name only the second RM, "
-          "BANKWIDE runs only the author, and each ran at least its four PIPELINE widgets",
-          by_scope["OWN_BOOK"] == {RM2} and by_scope["BANKWIDE"] == {AUTHOR}
-          and sum(1 for e in mine if e[1] == RM2) >= 4 and sum(1 for e in mine if e[1] == AUTHOR) >= 4,
+          "BANKWIDE runs only the author, OWN_UNIT runs only the unit reader, and each ran at least its four PIPELINE "
+          "widgets",
+          by_scope["OWN_BOOK"] == {RM2} and by_scope["BANKWIDE"] == {AUTHOR} and by_scope["OWN_UNIT"] == {UNIT_READER}
+          and all(sum(1 for e in mine if e[1] == who) >= 4 for who in (RM2, AUTHOR, UNIT_READER)),
           (by_scope, len(mine)))
+    check(f"4 ...every OWN_UNIT widget run's REPORT_EXECUTED names the unit ({UR}); no other run carries a scopeUnit",
+          all(e[4] == UR for e in mine if e[2] == "OWN_UNIT") and all(e[4] is None for e in mine if e[2] != "OWN_UNIT"),
+          [(e[1], e[2], e[4]) for e in mine][:12])
+
+    # The scope note: a reader holding own-unit AND own-book whose ACTOR_ROLE names no unit reads OWN_BOOK, and the
+    # note saying so travels in the widget's warnings exactly as in /reports/run and the dataset rows.
+    st, run = widget_run(key, "pipeline-inr", UNIT_FALLBACK, v1)
+    st2, direct = call("POST", "/portfolio/api/reports/run", report_def(title, w_kpi), actor=UNIT_FALLBACK)
+    st3, rws = dataset_rows("PIPELINE", UNIT_FALLBACK)
+    res = (run or {}).get("result") or {}
+    notes = [x for x in res.get("warnings") or [] if "report-dataset-own-unit" in x and "names no org unit" in x]
+    check("4 own-unit + own-book with no org unit: the widget reads OWN_BOOK, no scopeUnit, its warnings carry the "
+          "scope note, equal to /reports/run and to the dataset rows' warnings, and it holds no row (an empty own "
+          "book, never the unit's or the bank's)",
+          st == 200 and st2 == 200 and st3 == 200 and run.get("state") == "STATED" and run.get("scope") == "OWN_BOOK"
+          and "scopeUnit" not in run and len(notes) == 1 and same_result(res, direct)
+          and (res.get("warnings") or []) == (rws.get("warnings") or []) and rws.get("scope") == "OWN_BOOK"
+          and "scopeUnit" not in rws and res.get("rows") == [] and result_rows(res) == evaluate(w_kpi, rws.get("rows")
+                                                                                              or []),
+          f"{st} {st2} {st3} {canon(run)[:400]} || {canon(rws)[:200]}")
 
     print("== 5. never widens ==")
     ev_exp0 = widget_events("EXPOSURE_BOOK", title)
@@ -425,13 +637,17 @@ def part_a():
     check("5 for the second RM it is NOT_STATED naming report-dataset-bankwide, with no result",
           st == 200 and run.get("state") == "NOT_STATED" and "report-dataset-bankwide" in str(run.get("reason"))
           and "result" not in run and run.get("scope") == "OWN_BOOK", run)
+    st, run = widget_run(key, "book-count", UNIT_READER, v1)
+    check("5 for the unit reader it is NOT_STATED naming report-dataset-bankwide, with no result, its unit named",
+          st == 200 and run.get("state") == "NOT_STATED" and "report-dataset-bankwide" in str(run.get("reason"))
+          and "result" not in run and run.get("scope") == "OWN_UNIT" and run.get("scopeUnit") == UR, run)
     ev_exp2 = widget_events("EXPOSURE_BOOK", title)
     check("5 the author's widget run was audited once (as the author), and nothing was run for the second RM over "
           "EXPOSURE_BOOK (no widget REPORT_EXECUTED names them)",
           len(ev_exp1) == len(ev_exp0) + 1 and ev_exp1[-1][1] == AUTHOR if ev_exp1 else False,
           (len(ev_exp0), len(ev_exp1)))
-    check("5 ...and the second RM's refused widget wrote no REPORT_EXECUTED at all",
-          len(ev_exp2) == len(ev_exp1) and not any(e[1] == RM2 for e in executed("EXPOSURE_BOOK")),
+    check("5 ...and the second RM's and the unit reader's refused widgets wrote no REPORT_EXECUTED at all",
+          len(ev_exp2) == len(ev_exp1) and not any(e[1] in (RM2, UNIT_READER) for e in executed("EXPOSURE_BOOK")),
           (len(ev_exp0), len(ev_exp1), len(ev_exp2)))
     reads = [("GET", BASE, None), ("GET", f"{BASE}/shared/{q(key)}", None),
              ("GET", f"{BASE}/shared/{q(key)}/widgets/pipeline-inr", None), ("GET", f"{BASE}/personal", None),
@@ -466,6 +682,8 @@ def part_a():
           sorted(map(tuple, res.get("rows") or [])) == [("AED", 3_000_000), ("INR", 70_000_000)]
           and (res.get("currencies") or {}).get("amount") == "PER_ROW", res)
     check("6 ...and INR 25,000,000 alone for the second RM", rows_of.get(RM2) == [["INR", 25_000_000]], rows_of)
+    check("6 ...and INR 40,000,000 and AED 3,000,000 apart for the unit reader (its unit's two deals)",
+          sorted(map(tuple, rows_of.get(UNIT_READER) or [])) == [("AED", 3_000_000), ("INR", 40_000_000)], rows_of)
     st, b = call("POST", f"{BASE}/widgets/preview", {"widget": dict(w_kpi, id="aed", filters=[
         {"field": "currency", "op": "EQ", "value": "AED"}, flt])}, actor=AUTHOR)
     r6 = (b or {}).get("result") or {}
@@ -650,9 +868,11 @@ def part_b():
         stack.start()
         H.set_gateway(stack.url("gateway"))
         seed_identities()
+        seed_unit_readers(record_shipped=False)   # the private config.db is discarded with the stack
         cp1 = H.make_cp("DashBOne", "rm.user")
         cp2 = H.make_cp("DashBTwo", RM2)
         r1 = H.make_deal(cp1, amount=10_000_000, rated=False)
+        place(r1, UB)
         r2 = H.make_deal(cp2, amount=7_000_000, rated=False, rm=RM2)
         flt = {"field": "applicationReference", "op": "IN", "value": [r1, r2]}
         inr = {"field": "currency", "op": "EQ", "value": "INR"}
@@ -789,6 +1009,12 @@ def part_b():
             stack._spawn(svc)
             return S.wait_health(stack.ports[svc])
 
+        for wid, want in (("pipe", [[10_000_000]]), ("tasks", None)):
+            st, b = widget_run("ok-dash", wid, UNIT_READER)
+            check(f"11 control: the unit reader's {wid} widget is STATED in OWN_UNIT at {UR}"
+                  + (" (r1, booked at the unit's branch: 10,000,000 INR)" if want else ""),
+                  st == 200 and b.get("state") == "STATED" and b.get("scope") == "OWN_UNIT" and b.get("scopeUnit") == UR
+                  and (want is None or (b.get("result") or {}).get("rows") == want), b)
         stop("origination")
         st, b = widget_run("ok-dash", "pipe", AUTHOR)
         check("11 origination down: the bank-wide author's PIPELINE widget is NOT_STATED with the upstream's reason, "
@@ -804,9 +1030,30 @@ def part_b():
                   and "result" not in b, b)
         st, b = call("GET", BASE, actor=RM2)
         check("11 ...and the RM's list is 502 (never served without a scope)", st == 502, f"{st} {msg(b)[:160]}")
+        # A unit-scope outage (the unit scope reads the application list strictly): every widget of the unit reader,
+        # the TASKS_SLA one whose own source is up included, is NOT_STATED with UNIT_SCOPE_UNAVAILABLE naming the
+        # service; never a 5xx, never the unit's rows, a 0 or the reader's own book.
+        for wid in ("pipe", "tasks"):
+            st, b = widget_run("ok-dash", wid, UNIT_READER)
+            check(f"11 ...for the unit reader, the {wid} widget is NOT_STATED (200, not a 5xx) with "
+                  f"UNIT_SCOPE_UNAVAILABLE naming origination-service, nothing read",
+                  st == 200 and b.get("state") == "NOT_STATED" and "UNIT_SCOPE_UNAVAILABLE" in str(b.get("reason"))
+                  and "origination-service" in str(b.get("reason")) and "result" not in b and b.get("scope") is None
+                  and "scopeUnit" not in b, b)
+        st, b = call("GET", f"{BASE}/shared/ok-dash", actor=UNIT_READER)
+        check("11 ...GET shared states the unit reader's scope Not stated with UNIT_SCOPE_UNAVAILABLE as its reason",
+              st == 200 and b.get("scope") is None and "UNIT_SCOPE_UNAVAILABLE" in str(b.get("scopeReason"))
+              and "scopeUnit" not in b, str(b)[:300])
+        st, b = call("GET", BASE, actor=UNIT_READER)
+        check("11 ...and the unit reader's list is 502 UNIT_SCOPE_UNAVAILABLE (never served without a scope)",
+              st == 502 and "UNIT_SCOPE_UNAVAILABLE" in msg(b), f"{st} {msg(b)[:160]}")
         check("11 origination restarts healthy", restart("origination"))
         st, b = widget_run("ok-dash", "pipe", RM2)
         check("11 ...and the RM's widget is STATED again", st == 200 and b.get("state") == "STATED", b)
+        st, b = widget_run("ok-dash", "pipe", UNIT_READER)
+        check("11 ...and the unit reader's widget is STATED again at its unit",
+              st == 200 and b.get("state") == "STATED" and b.get("scopeUnit") == UR
+              and (b.get("result") or {}).get("rows") == [[10_000_000]], b)
 
         stop("config")
         st, b = call("GET", BASE, actor=AUTHOR)
@@ -837,7 +1084,10 @@ def browser_suite():
 
 def run(_provider):
     t0 = time.time()
-    part_a()
+    try:
+        part_a()
+    finally:
+        unit_cleanup()   # on the shared gateway, before Part B moves H.GW to the private stack
     if os.environ.get("HELIX_DASHBOARD_UI") == "1":
         print("== 12. browser suite ==")
         browser_suite()

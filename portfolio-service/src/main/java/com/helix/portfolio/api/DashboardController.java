@@ -78,6 +78,7 @@ public class DashboardController {
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("readAs", reader);
         out.put("scope", scope.kind());
+        DashboardViewer.putScopeUnit(out, scope);
         out.put("shared", shared);
         out.put("personal", personal.list(reader).stream().map(this::personalItem).toList());
         return out;
@@ -257,7 +258,9 @@ public class DashboardController {
     private void putScope(Map<String, Object> out, String reader) {
         out.put("readAs", reader);
         try {
-            out.put("scope", viewer.scopeOf(reader).kind());
+            ReportScope scope = viewer.scopeOf(reader);
+            out.put("scope", scope.kind());
+            DashboardViewer.putScopeUnit(out, scope);
         } catch (ApiException e) {
             if (e.getStatus() != HttpStatus.BAD_GATEWAY) throw e;
             out.put("scope", null);

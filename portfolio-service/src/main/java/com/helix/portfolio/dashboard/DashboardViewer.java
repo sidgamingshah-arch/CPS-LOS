@@ -119,6 +119,7 @@ public class DashboardViewer {
             return notStated(out, null, e.getMessage());
         }
         out.put("scope", scope.kind());
+        putScopeUnit(out, scope);
 
         // 2. An unscoped (legacy) dataset cannot be narrowed: a bank-wide reader only. Nothing is read otherwise.
         DatasetSpec ds = datasets.require(def.dataset());
@@ -140,6 +141,18 @@ public class DashboardViewer {
         out.put("state", "STATED");
         out.put("result", result);
         return out;
+    }
+
+    /**
+     * Batch 3: an OWN_UNIT answer also names the unit it was narrowed to, as the dataset-rows read does
+     * ({@code scopeUnit}, the unit's code, and {@code scopeUnitName} when the unit states a name). Additive: an answer
+     * in any other scope carries neither key, so its shape is unchanged.
+     */
+    public static void putScopeUnit(Map<String, Object> out, ReportScope scope) {
+        if (scope == null || !scope.ownUnit()) return;
+        out.put("scopeUnit", scope.unitCode());
+        Object name = scope.unit() == null ? null : scope.unit().get("unitName");
+        if (name instanceof String n && !n.isBlank()) out.put("scopeUnitName", n);
     }
 
     private static Map<String, Object> notStated(Map<String, Object> out, String scope, String reason) {

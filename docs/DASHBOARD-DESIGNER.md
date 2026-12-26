@@ -81,8 +81,13 @@ For each widget, in this order:
 
 1. The person gate: no X-Actor is 400; no directory is 403; a principal kind other than HUMAN is 403 (a declared
    SERVICE, AI agent or the Power BI reader); without `report-run` is 403. The lint door requires `report-define`.
-2. The reader's scope (`report-dataset-bankwide` or `report-dataset-own-book`). A refusal is 403. An outage (the
-   own-book read) makes the widget `NOT_STATED` with the reason, and the list answers 502.
+2. The reader's scope (`report-dataset-bankwide`, `report-dataset-own-unit` or `report-dataset-own-book`, in that
+   precedence). A refusal is 403. An outage (the own-book read, or any read the own-unit scope needs:
+   `UNIT_SCOPE_UNAVAILABLE`) makes the widget `NOT_STATED` with the reason, and the list answers 502. An `OWN_UNIT`
+   answer (the list, GET shared and every widget run) also carries `scopeUnit` (the unit's code, as the dataset-rows
+   read does) and `scopeUnitName` when the unit states one; no other scope carries either key. A holder of own-unit
+   and own-book whose ACTOR_ROLE names no unit reads `OWN_BOOK`, and the note saying so is in the widget's
+   `result.warnings`.
 3. An unscoped dataset (for example `EXPOSURE_BOOK`) is answered only to a bank-wide reader. For anyone else the
    widget is `NOT_STATED` ("read bank-wide only"), and nothing runs.
 4. `ReportEngine.run(definition, reader, context)`. Its `REPORT_EXECUTED` audit names the reader. An owner outage, or
@@ -94,7 +99,7 @@ Each widget is its own request, so one slow or failed owner affects only its own
 
 | Method · path | Who | Answer |
 |---|---|---|
-| `GET /api/dashboards` | report-run | `readAs`, `scope`, `shared {state READ / NOT_STATED, reason, items}`, `personal` items |
+| `GET /api/dashboards` | report-run | `readAs`, `scope` (+ `scopeUnit`, `scopeUnitName` for OWN_UNIT), `shared {state READ / NOT_STATED, reason, items}`, `personal` items |
 | `GET /api/dashboards/shared/{key}` | report-run | the definition, `source SHARED`, `readAs`, `scope` (null + `scopeReason` on an outage) |
 | `GET /api/dashboards/shared/{key}/widgets/{id}?version=` | report-run | one widget run: `state STATED / NOT_STATED`, `reason`, `result`, `definition` |
 | `POST /api/dashboards/widgets/preview {widget}` | report-run | one widget run, unsaved |
