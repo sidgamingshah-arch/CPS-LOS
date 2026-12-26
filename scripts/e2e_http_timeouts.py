@@ -15,7 +15,9 @@
      list and the scheduled-send log stay on the default portfolio route and must 504 at ~2 s. Each portfolio
      sweep's run-now (report-schedule-sweep, cbs-delivery-sweep: the answer waits for the whole pass) rides the long
      route by its exact path and must 200; the sweep status read and a run-now of a name no portfolio sweep is
-     registered under stay on the default route and must 504 at ~2 s.
+     registered under stay on the default route and must 504 at ~2 s. So do the monitoring sweep and its one-exposure
+     form (the EWS scan per exposure, then a collections case on an escalation) and must 200; the monitoring artifacts
+     register and a deeper path no door holds stay on the default route and must 504 at ~2 s.
 
 Usage: python3 scripts/e2e_http_timeouts.py   (after mvn -DskipTests package). Standard library only.
 """
@@ -220,6 +222,21 @@ def gateway():
                              ("/portfolio/api/sweeps/e2e-unregistered-sweep/run-now", "POST")):
             st, secs = get(path, method)
             check(f"a sweep door that runs no portfolio pass ({method} {path}) stays on the default portfolio route "
+                  f"(504 at ~2 s)", st == 504 and secs < 3.5, f"{st} in {secs:.2f} s")
+        # Batch 5: the monitoring sweep runs the EWS scan per exposure (the credit inputs, the covenants and the
+        # EWS_TRIGGER list two or three times, 35 s each, before any model call or hub read) and opens a collections
+        # case on an escalation; the book's sweep walks every exposure, as scan-all does. Both forms ride
+        # portfolio-service-long by their exact paths; the monitoring artifacts register and a deeper path no door
+        # holds stay on the default route.
+        for path in ("/portfolio/api/portfolio/monitoring/sweep",
+                     "/portfolio/api/portfolio/monitoring/sweep/E2E_REF"):
+            st, secs = get(path, "POST")
+            check(f"a monitoring sweep (POST {path}), which runs the EWS scan per exposure, outlasts the global bound "
+                  f"on portfolio-service-long", st == 200 and 3.5 < secs < 10, f"{st} in {secs:.2f} s")
+        for path, method in (("/portfolio/api/monitoring/artifacts", "GET"),
+                             ("/portfolio/api/portfolio/monitoring/sweep/E2E_REF/x", "POST")):
+            st, secs = get(path, method)
+            check(f"a monitoring door that runs no scan ({method} {path}) stays on the default portfolio route "
                   f"(504 at ~2 s)", st == 504 and secs < 3.5, f"{st} in {secs:.2f} s")
     finally:
         proc.terminate()
