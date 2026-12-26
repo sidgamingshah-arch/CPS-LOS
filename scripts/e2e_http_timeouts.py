@@ -230,9 +230,11 @@ def gateway():
             check(f"a sweep door that runs no portfolio pass ({method} {path}) stays on the default portfolio route "
                   f"(504 at ~2 s)", st == 504 and secs < 3.5, f"{st} in {secs:.2f} s")
         # Batch 5: the monitoring sweep runs the EWS scan per exposure (the credit inputs, the covenants and the
-        # EWS_TRIGGER list two or three times, 35 s each, before any model call or hub read) and opens a collections
-        # case on an escalation; the book's sweep walks every exposure, as scan-all does. Both forms ride
-        # portfolio-service-long by their exact paths; the monitoring artifacts register and a deeper path no door
+        # EWS_TRIGGER list two or three times, 35 s each, before any model call or hub read), which sends an EWS_BREACH
+        # notice per new SEVERE or HIGH signal type (its template, its route's roles and, when the route read failed,
+        # the route's reminder policy, 35 s each on a miss, a failed read not cached), and opens a collections case on
+        # an escalation; the book's sweep walks every exposure, as scan-all does, unbounded in exposures. Both forms
+        # ride portfolio-service-long by their exact paths; the monitoring artifacts register and a deeper path no door
         # holds stay on the default route.
         for path in ("/portfolio/api/portfolio/monitoring/sweep",
                      "/portfolio/api/portfolio/monitoring/sweep/E2E_REF"):
@@ -246,10 +248,11 @@ def gateway():
                   f"(504 at ~2 s)", st == 504 and secs < 3.5, f"{st} in {secs:.2f} s")
         # Batch 5: each scheduled decision sweep's pass can outlast 120 s (the e-sign refresh reads the policy and the
         # provider record per pending request; the automated-decision QA reads the pinned pack per decision not yet
-        # considered and creates a task per sample; the MER sweep reads a new notice's template and route and creates a
-        # task per renewal in its window; the charge filing posts up to 20 filings at up to 30 s; the drift alerts read
-        # each pack and scheme line), so each run-now rides decision-service-long by its exact path. The status read
-        # and a name no decision sweep is registered under stay on the default route.
+        # considered and creates a task per sample; the MER sweep reads each new notice's template, its route's roles
+        # and, when the route read failed, the route's reminder policy, 35 s each on a miss, a failed read not cached,
+        # and creates a task per renewal in its window; the charge filing posts up to 20 filings at up to 30 s; the
+        # drift alerts read each pack and scheme line), so each run-now rides decision-service-long by its exact path.
+        # The status read and a name no decision sweep is registered under stay on the default route.
         for name in ("esign-refresh-sweep", "auto-decision-qa", "mer-sweep", "charge-filing-sweep",
                      "auto-decision-drift"):
             path = f"/decision/api/sweeps/{name}/run-now"
