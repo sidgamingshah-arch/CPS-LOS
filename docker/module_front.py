@@ -26,9 +26,11 @@ The rules:
   * --max-connections counts relayed requests only. A refused request is answered outside that count, after its body
     is drained to at most DRAIN_LIMIT bytes and DRAIN_SECONDS in total, then the connection is closed. A relayed body
     must keep up a minimum rate (--body-min-rate bytes a second after --body-grace seconds): one that falls behind is
-    cut, the instance's connection is reset before the body ended (its read fails, it never sees a short body as the
-    whole; never re-sent) and the caller is answered 408. A caller gone mid-body and a malformed later chunk (400)
-    reset the instance's request the same way. A body is read one receive at a time, each receive's timeout the time its bound leaves.
+    cut and the caller is answered 408 (never re-sent). The invariant, enforced in one place (the relay's `finally`):
+    once the instance has a request's headers, a body not sent to its end is RESET (SO_LINGER 0), whatever ended it,
+    so the instance's read fails and it never keeps a short body; a FIN only after a complete body. A new early-end
+    path needs no abort of its own. A body is read one receive at a time, each receive's timeout the time its bound
+    leaves.
   * Headers are relayed verbatim (Host, X-Actor, X-CPS-Roles, Authorization included) except the hop-by-hop set; the
     forwarding headers (Forwarded, X-Forwarded-*, X-Real-IP) are stripped and none is added, because a module may
     decide trust by the peer address. Bodies stream both ways; a 3xx is relayed, never followed.
@@ -481,6 +483,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.refuse(400, "MODULE_FRONT_BAD_REQUEST",
                                f"The request to {f.module} has a malformed body framing; it was not forwarded.")
         up = http.client.HTTPConnection(b.host, b.port, timeout=f.a.connect_timeout)
+        started = done = False      # set before the try: a failed connect reaches the finally too
         try:
             try:
                 up.connect()
@@ -497,7 +500,6 @@ class Handler(http.server.BaseHTTPRequestHandler):
                                    f"The instance of {f.module} refused the connection; the request was not sent and "
                                    "is not retried.")
             up.sock.settimeout(f.a.read_timeout)
-            started = done = False
             try:
                 up.putrequest(self.command, self.path, skip_host=True, skip_accept_encoding=True)
                 for k, v in self.headers.items():

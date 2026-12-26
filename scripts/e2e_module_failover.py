@@ -242,6 +242,11 @@ def trickle(port, head, nbytes, every, timeout=30):
     return got.split(b"\r\n", 1)[0], got, took
 
 
+def no_traceback(text):
+    """socketserver's handle_error prints the caller's address and a traceback: the front must never reach it."""
+    return "Traceback" not in text and "Exception occurred during processing" not in text
+
+
 def answer_code(got):
     try:
         return json.loads(got.split(b"\r\n\r\n", 1)[1]).get("code")
@@ -267,6 +272,7 @@ class Stub:
         self.health_ok = False
         self.allowed_hosts = allowed_hosts
         self.requests = []
+        self.heads = []     # each user request's path, recorded once its headers are in (before the body is read)
         self.health_passes = 0
         self.health_hosts = []
         self.health_delay = 0.0     # seconds each health answer is held (a stalled event loop)
@@ -332,6 +338,8 @@ class Stub:
                         return self._answer(200, json.dumps({"status": "ok", "module": stub.name}).encode(),
                                             [("Content-Type", "application/json")])
                     return self._answer(503, b'{"status":"down"}')
+                with stub.lock:
+                    stub.heads.append(self.path)
                 if self.path.startswith("/stall-read"):
                     time.sleep(2.5)     # stops reading mid-body: past the relay front's --read-timeout 1.5
                 body = self._body()
@@ -749,8 +757,9 @@ def section_front():
             sk.close()
             time.sleep(0.6)
             rst = a.user_requests("/api/reset") + b.user_requests("/api/reset")
-            check(not rst, f"a caller that resets after 5 of 10000 body bytes leaves the stub no completed request "
-                  f"({[r['len'] for r in rst]})")
+            heard = [p for st in (a, b) for p in st.heads if p.startswith("/api/reset")]
+            check(heard and not rst, f"a caller that resets after 5 of 10000 body bytes: the stub had the request's "
+                  f"headers ({heard}) and recorded no completed request ({[r['len'] for r in rst]})")
             s4, _, _, _ = http_call(frs.port, "GET", "/api/after-slow")
             check(s4 == 200, f"the next request is answered 200: the cut body freed its slot ({s4})")
         finally:
@@ -963,6 +972,11 @@ def section_front():
               fr.stderr()[-400:])
         check(all(s == 200 or code in ("MODULE_CONNECTION_LOST", "MODULE_UNAVAILABLE") for s, code in statuses),
               f"every answer in the handover was 200, 502 or 503 MODULE_UNAVAILABLE ({sorted(statuses, key=str)})")
+        check((502, "MODULE_CONNECTION_LOST") in statuses,
+              f"a refused connect happened while the dead copy was still selected: a 502 MODULE_CONNECTION_LOST "
+              f"({sorted(statuses, key=str)})")
+        check(no_traceback(fr.stderr()), "the front's stderr holds no traceback and no request report (a refused "
+              "connect is answered and logs nothing)", fr.stderr()[-600:])
     finally:
         fr.stop()
 
@@ -1460,6 +1474,8 @@ def module_drill(name, dfile, cwd, path_dirs, base_env, per_copy_env, health_pat
     if first_ok and acq:
         check(first_ok >= acq + 2.0 - 0.05, f"{name}: no write was acknowledged before the settle ended")
     check("MODULE_FRONT_TWO_SERVING" not in fr.stderr(), f"{name}: the front never logged MODULE_FRONT_TWO_SERVING")
+    check(no_traceback(fr.stderr()), f"{name}: the front's stderr holds no traceback and no request report",
+          fr.stderr()[-600:])
     if java:
         java("after", fr)
 
@@ -1544,6 +1560,8 @@ def module_drill(name, dfile, cwd, path_dirs, base_env, per_copy_env, health_pat
     ids = list_ids(fr.port)
     check(ids is not None and all(i in ids for i in acked), f"{name}: every acknowledged write is still present")
     check("MODULE_FRONT_TWO_SERVING" not in fr.stderr(), f"{name}: no MODULE_FRONT_TWO_SERVING in the handover")
+    check(no_traceback(fr.stderr()), f"{name}: no traceback and no request report on the front's stderr in the handover",
+          fr.stderr()[-600:])
 
     print(f"-- {name} f. no double writer, and the store is intact")
     fr.stop()
