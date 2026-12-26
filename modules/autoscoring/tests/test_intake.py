@@ -740,6 +740,104 @@ class OverHttp(unittest.TestCase):
                       "applied to this route")
         self.assertIn(str(declared), received.decode("latin-1"))
 
+    def test_a_body_shorter_than_its_length_is_refused_and_nothing_stored(self):
+        """A body that ends before its Content-Length is a 400, never stored.
+
+        Five bytes of a text file the route stores when it is complete
+        (`hello` as `note.txt`), then end of stream: what was read is not the
+        upload, so it must not become a document of the case.
+        """
+        import socket
+
+        from api import auth
+
+        client = ApiClient(self.port, "analyst.a")
+        _, out = self.open_one(client)
+        case_id = out["case"]["id"]
+        _, before = client.call("GET", "/api/cases/%s/documents" % case_id)
+        request = (
+            "POST /api/cases/%s/documents/file?doc_type=annual_report"
+            "&filename=note.txt HTTP/1.1\r\n"
+            "Host: 127.0.0.1:%d\r\n"
+            "Content-Length: 10000\r\n"
+            "Cookie: %s=%s; %s=%s\r\n"
+            "%s: %s\r\n"
+            "Connection: close\r\n\r\nhello"
+            % (case_id, self.port,
+               auth.SESSION_COOKIE, client.session,
+               auth.CSRF_COOKIE, client.csrf,
+               auth.CSRF_HEADER, client.csrf))
+        sock = socket.create_connection(("127.0.0.1", self.port), timeout=20)
+        try:
+            sock.sendall(request.encode())
+            sock.shutdown(socket.SHUT_WR)
+            received = b""
+            while True:
+                chunk = sock.recv(65536)
+                if not chunk:
+                    break
+                received += chunk
+        finally:
+            sock.close()
+
+        head = received.split(b"\r\n\r\n", 1)[0].decode("latin-1")
+        self.assertIn("400", head.splitlines()[0], head)
+        self.assertIn(b"short_body", received)
+        _, after = client.call("GET", "/api/cases/%s/documents" % case_id)
+        self.assertEqual(before, after, "a short body was stored")
+
+    def test_a_json_body_shorter_than_its_length_is_refused_and_nothing_stored(self):
+        """The same rule on json_body: a short JSON body is a 400, never parsed.
+
+        The bytes sent are a whole, valid JSON document that the route stores
+        when it arrives complete (a two-page annual report), but the request
+        declares more bytes than that and then ends. Parsed as it stands it
+        would add the document, so the refusal has to come from the length,
+        not from the JSON failing to parse.
+        """
+        import socket
+
+        from api import auth
+
+        client = ApiClient(self.port, "analyst.a")
+        _, out = self.open_one(client)
+        case_id = out["case"]["id"]
+        _, before = client.call("GET", "/api/cases/%s/documents" % case_id)
+        body = json.dumps(
+            {"doc_type": "annual_report", "filename": "short.pdf",
+             "pages": PAGES, "reporting_date": "2026-03-31",
+             "consolidation": "standalone"}).encode()
+        request = (
+            "POST /api/cases/%s/documents HTTP/1.1\r\n"
+            "Host: 127.0.0.1:%d\r\n"
+            "Content-Type: application/json\r\n"
+            "Content-Length: %d\r\n"
+            "Cookie: %s=%s; %s=%s\r\n"
+            "%s: %s\r\n"
+            "Connection: close\r\n\r\n"
+            % (case_id, self.port, len(body) + 500,
+               auth.SESSION_COOKIE, client.session,
+               auth.CSRF_COOKIE, client.csrf,
+               auth.CSRF_HEADER, client.csrf)).encode() + body
+        sock = socket.create_connection(("127.0.0.1", self.port), timeout=20)
+        try:
+            sock.sendall(request)
+            sock.shutdown(socket.SHUT_WR)
+            received = b""
+            while True:
+                chunk = sock.recv(65536)
+                if not chunk:
+                    break
+                received += chunk
+        finally:
+            sock.close()
+
+        head = received.split(b"\r\n\r\n", 1)[0].decode("latin-1")
+        self.assertIn("400", head.splitlines()[0], head)
+        self.assertIn(b"short_body", received)
+        _, after = client.call("GET", "/api/cases/%s/documents" % case_id)
+        self.assertEqual(before, after, "a short JSON body was stored")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1462,13 +1462,17 @@ class Ctx:
             raise ServiceError(400, "empty_body",
                                "This endpoint expects a file as the request "
                                "body, and the body is empty.")
-        return self.handler.rfile.read(length)
+        data = self.handler.rfile.read(length)
+        _require_whole(data, length)
+        return data
 
     def json_body(self, limit: int = MAX_BODY) -> dict:
         if self._body is not None:
             return self._body
         length = self._length(limit)
         raw = self.handler.rfile.read(length) if length else b"{}"
+        if length:
+            _require_whole(raw, length)
         try:
             parsed = json.loads(raw.decode("utf-8") or "{}")
         except (UnicodeDecodeError, json.JSONDecodeError) as exc:
@@ -1478,6 +1482,18 @@ class Ctx:
             raise ServiceError(400, "bad_json", "Request body must be a JSON object.")
         self._body = parsed
         return parsed
+
+
+def _require_whole(data: bytes, length: int) -> None:
+    """A body shorter than its Content-Length is refused before anything is
+    parsed or stored. A complete body always reads whole; only an end of
+    stream (a caller or a relay that closed mid-body) reads short, and a short
+    read kept would store a truncated document as if it were the upload."""
+    if len(data) < length:
+        raise ServiceError(400, "short_body",
+                           "The request body ended after %d of the %d bytes "
+                           "its Content-Length declared; nothing was stored."
+                           % (len(data), length))
 
 
 class Handler(BaseHTTPRequestHandler):

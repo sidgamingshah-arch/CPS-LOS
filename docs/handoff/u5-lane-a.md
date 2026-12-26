@@ -451,3 +451,5 @@ all of them):
 push.
 
 §8 Q1–Q3 stay with the owner; no behaviour they touch was changed. Item 2 waits for its owner (above).
+
+**Item 2, applied by the integrator in batch 4, with both tests:** the patch as handed over, plus a second test of the same shape for `json_body` (`test_a_json_body_shorter_than_its_length_is_refused_and_nothing_stored`: a whole, valid two-page annual-report JSON sent to `POST /api/cases/{id}/documents` under a Content-Length 500 bytes larger, then `SHUT_WR`; 400 `short_body`, the case's documents unchanged). `OverHttp` 11 / 0 on an OS-assigned port; m37 (`raw_body`'s `_require_whole` removed) fails the raw test and m37b (`json_body`'s removed) fails the JSON test (`HTTP/1.1 200 OK`, the document stored), each reverted with `git diff --quiet` 0.

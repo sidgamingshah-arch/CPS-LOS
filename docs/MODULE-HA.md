@@ -96,7 +96,9 @@ python module_front.py --listen 0.0.0.0:8093 --module autoscoring \
   ended it (the caller gone or resetting mid-body, including a caller the gateway's 300 s module route cut; a body
   too slow; a malformed later chunk; the instance not reading until `--read-timeout`; any other error); the
   connection is closed with a FIN only after a complete body. An instance reading Content-Length bytes gets a failed
-  read, never a short body it could keep. A refused request is answered outside the `--max-connections` count, after its body is drained to at
+  read, never a short body it could keep. The front protects only relayed requests, so a module reading Content-Length bytes refuses
+  a short read itself: Auto-scoring's `raw_body` / `json_body` answer 400 `short_body` and store nothing (the
+  handed-over patch, applied by the integrator in batch 4, with both tests). A refused request is answered outside the `--max-connections` count, after its body is drained to at
   most 1 MiB and 2 s IN TOTAL from the start of the drain, then the connection closes. A relayed body must keep up
   `--body-min-rate` after `--body-grace`: by any moment, grace + bytes received / rate seconds may have passed, never
   more. The residual: a sender at or just above the minimum rate is never cut, so it holds its slot up to the
