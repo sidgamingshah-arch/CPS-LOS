@@ -26,7 +26,9 @@ Proves:
   0. the shipped application.yml carries the key false and not the deprecated
      spring.cloud.gateway.global-filter.websocket-routing.enabled (the bundled spring-boot-properties-migrator maps that
      onto the key, so it would switch routing back on), and no other gateway resource, compose file, launcher,
-     Dockerfile or Kubernetes / AWS deploy file names either spelling (nothing re-enables it);
+     Dockerfile or Kubernetes / AWS deploy file names either spelling, nor any configuration Spring Boot reads from
+     the working directory run-all.sh starts the gateway in (the repo root's application*.yml / .yaml / .properties,
+     and every file under config/, which covers config/ and config/*/) (nothing re-enables it);
   1. both private gateways start;
   2. POSITIVE CONTROL: the control answers a full client handshake (GET, Upgrade: websocket, Connection: Upgrade,
      Sec-WebSocket-Key / -Version / -Protocol / -Extensions and a canary header) 101 with the RFC 6455
@@ -280,10 +282,16 @@ def yaml_scalars(text, dotted):
 
 def files_naming_the_key():
     """(path, line number, line) of every text line outside the shipped key that names websocket routing, in the
-    gateway's resources, the compose files, the launchers, the Dockerfiles and the Kubernetes / AWS deploy files."""
-    roots = [ROOT / "gateway-service" / "src" / "main" / "resources", ROOT / "docker", ROOT / "deploy"]
+    gateway's resources, the compose files, the launchers, the Dockerfiles, the Kubernetes / AWS deploy files, and the
+    configuration Spring Boot reads from the working directory: run-all.sh starts the gateway with `java -jar` from the
+    caller's directory (the repo root in the documented flow), so ./application*.{yml,yaml,properties}, ./config/ and
+    ./config/*/ at the repo root are read too (every file under ./config/ is scanned, whatever its name)."""
+    roots = [ROOT / "gateway-service" / "src" / "main" / "resources", ROOT / "docker", ROOT / "deploy",
+             ROOT / "config"]
     files = [p for r in roots if r.is_dir() for p in r.rglob("*") if p.is_file()]
     files += sorted(ROOT.glob("docker-compose*.yml")) + [ROOT / "scripts" / "run-all.sh", ROOT / "start-helix.cmd"]
+    files += sorted(p for pat in ("application*.yml", "application*.yaml", "application*.properties")
+                    for p in ROOT.glob(pat) if p.is_file())
     pattern = re.compile(r"websocket[-_.]?routing", re.I)
     hits = []
     for p in files:
@@ -368,7 +376,8 @@ try:
     check(f"...and does not set the deprecated {LEGACY_KEY}, which the bundled properties migrator maps onto it",
           legacy == [], str(legacy))
     hits = files_naming_the_key()
-    check("no other gateway resource, compose file, launcher, Dockerfile or deploy file names websocket routing "
+    check("no other gateway resource, compose file, launcher, Dockerfile, deploy file or working-directory config "
+          "(the repo root's application*.yml / .yaml / .properties, config/**) names websocket routing "
           "(nothing sets it back)", hits == [], str(hits[:5]))
 
     # ============================================================ 1. the shipped gateway and the control
