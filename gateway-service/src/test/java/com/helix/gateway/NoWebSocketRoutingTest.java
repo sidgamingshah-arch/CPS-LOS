@@ -23,6 +23,7 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -35,6 +36,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class NoWebSocketRoutingTest {
 
     static final String KEY = "spring.cloud.gateway.server.webflux.global-filter.websocket-routing.enabled";
+    /** Deprecated since gateway 4.3.0; the bundled spring-boot-properties-migrator maps it onto {@link #KEY}. */
+    static final String LEGACY_KEY = "spring.cloud.gateway.global-filter.websocket-routing.enabled";
 
     private static final List<String> SERVICE_URLS = List.of("CONFIG_SERVICE_URL", "COUNTERPARTY_SERVICE_URL",
             "ORIGINATION_SERVICE_URL", "RISK_SERVICE_URL", "DECISION_SERVICE_URL", "PORTFOLIO_SERVICE_URL",
@@ -46,13 +49,21 @@ class NoWebSocketRoutingTest {
     void theShippedApplicationYmlSwitchesWebsocketRoutingOff() throws Exception {
         try (InputStream in = NoWebSocketRoutingTest.class.getResourceAsStream("/application.yml")) {
             assertNotNull(in, "application.yml on the test classpath");
-            Object node = new Yaml().load(in);
+            Object root = new Yaml().load(in);
+            Object node = root;
             for (String key : KEY.split("\\.")) {
                 assertTrue(node instanceof Map, KEY + ": missing " + key);
                 node = ((Map<String, Object>) node).get(key);
                 assertNotNull(node, KEY + ": missing " + key);
             }
             assertEquals(Boolean.FALSE, node, KEY + " must be false in the shipped application.yml");
+            // The bundled properties migrator maps the legacy spelling onto the key, in a property source placed
+            // ahead of this file's: it must not be here either.
+            Object legacy = root;
+            for (String key : LEGACY_KEY.split("\\.")) {
+                legacy = legacy instanceof Map ? ((Map<String, Object>) legacy).get(key) : null;
+            }
+            assertNull(legacy, LEGACY_KEY + " must not be set in the shipped application.yml");
         }
     }
 

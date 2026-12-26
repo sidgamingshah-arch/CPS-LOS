@@ -19,11 +19,14 @@ built jar on OS-assigned ports: the SHIPPED one, and a CONTROL started with
 upstreams (config, risk, AI CAM) point at a recording STUB on its own free port, which also answers the gateway's
 signed-out sessions read; every other *_SERVICE_URL points at a released free port (dead). The stub never echoes a
 request header into a body. HELIX_GATEWAY_JAR runs it against another build (the gateway jar from before this change
-fails 3, 4, 5 and 6; with the key set true in application.yml, 0, 3, 5 and 6 fail).
+fails 3, 4, 5 and 6; with the key set true in application.yml, 0, 3, 5 and 6 fail, and so do they with the key
+left false and the deprecated spelling set true beside it).
 
 Proves:
-  0. the shipped application.yml carries the key false, and no other gateway resource, compose file, launcher, Dockerfile
-     or Kubernetes / AWS deploy file sets it (nothing re-enables it);
+  0. the shipped application.yml carries the key false and not the deprecated
+     spring.cloud.gateway.global-filter.websocket-routing.enabled (the bundled spring-boot-properties-migrator maps that
+     onto the key, so it would switch routing back on), and no other gateway resource, compose file, launcher,
+     Dockerfile or Kubernetes / AWS deploy file names either spelling (nothing re-enables it);
   1. both private gateways start;
   2. POSITIVE CONTROL: the control answers a full client handshake (GET, Upgrade: websocket, Connection: Upgrade,
      Sec-WebSocket-Key / -Version / -Protocol / -Extensions and a canary header) 101 with the RFC 6455
@@ -64,6 +67,8 @@ ROOT = Path(__file__).resolve().parents[1]
 GW_JAR = Path(os.environ.get("HELIX_GATEWAY_JAR", str(ROOT / "gateway-service" / "target" / "gateway-service.jar")))
 SHIPPED_YML = ROOT / "gateway-service" / "src" / "main" / "resources" / "application.yml"
 KEY = "spring.cloud.gateway.server.webflux.global-filter.websocket-routing.enabled"
+# Deprecated since gateway 4.3.0; the bundled spring-boot-properties-migrator maps it onto KEY, so it re-enables too.
+LEGACY_KEY = "spring.cloud.gateway.global-filter.websocket-routing.enabled"
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 PASS, FAIL = 0, 0
 NONCE = str(int(time.time() * 1000))
@@ -286,9 +291,14 @@ def files_naming_the_key():
             text = p.read_text(encoding="utf-8")
         except (UnicodeDecodeError, OSError):
             continue
+        allowed = 1 if p == SHIPPED_YML else 0      # the shipped key's own `websocket-routing:` line, once
         for i, line in enumerate(text.splitlines(), 1):
-            if pattern.search(line) and not (p == SHIPPED_YML and line.strip() == "websocket-routing:"):
-                hits.append((str(p.relative_to(ROOT)), i, line.strip()))
+            if not pattern.search(line):
+                continue
+            if allowed and line.strip() == "websocket-routing:":
+                allowed -= 1
+                continue
+            hits.append((str(p.relative_to(ROOT)), i, line.strip()))
     return hits
 
 
@@ -354,6 +364,9 @@ try:
         raise SystemExit
     values = yaml_scalars(SHIPPED_YML.read_text(encoding="utf-8"), KEY)
     check(f"gateway-service's application.yml sets {KEY} exactly once, to false", values == ["false"], str(values))
+    legacy = yaml_scalars(SHIPPED_YML.read_text(encoding="utf-8"), LEGACY_KEY)
+    check(f"...and does not set the deprecated {LEGACY_KEY}, which the bundled properties migrator maps onto it",
+          legacy == [], str(legacy))
     hits = files_naming_the_key()
     check("no other gateway resource, compose file, launcher, Dockerfile or deploy file names websocket routing "
           "(nothing sets it back)", hits == [], str(hits[:5]))
