@@ -54,6 +54,11 @@ ROWS = {
         ("                release()\n                self.drain(body)\n                return self.refuse(502,",
          "                release()\n                self.drain()\n                return self.refuse(502,"),
     ], "front", {}),
+    # MH-4: the upstream keepalive dropped, so a copy whose connection ends silently is waited on until the caller
+    # gives up.
+    "m44": ("front", [
+        ("            keepalive(up.sock, f.a.upstream_keepalive)\n", ""),
+    ], "front", {}),
     # MH-3: the plant holds one answer A gave before the kill and stamps it after the kill. p43: the plant on the
     # drill as it is (green). m43: the plant, and first_ok back to the first 2xx STAMPED after the kill (red, the
     # 0.0 s signature).

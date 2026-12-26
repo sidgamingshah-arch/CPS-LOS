@@ -252,6 +252,30 @@ def trickle(port, head, nbytes, every, timeout=30):
     return got.split(b"\r\n", 1)[0], got, took
 
 
+TCP_REPAIR = 19     # linux/tcp.h: a socket closed in repair mode leaves with no FIN and no reset
+
+
+def repair_available():
+    """Whether this host lets the drill close a connection silently (TCP_REPAIR needs CAP_NET_ADMIN)."""
+    l = socket.socket()
+    try:
+        l.bind(("127.0.0.1", 0))
+        l.listen(1)
+        c = socket.create_connection(l.getsockname(), timeout=5)
+        s, _ = l.accept()
+        try:
+            s.setsockopt(socket.IPPROTO_TCP, TCP_REPAIR, 1)
+            s.setsockopt(socket.IPPROTO_TCP, TCP_REPAIR, 0)
+            return True
+        except OSError:
+            return False
+        finally:
+            s.close()
+            c.close()
+    finally:
+        l.close()
+
+
 def no_traceback(text):
     """socketserver's handle_error prints the caller's address and a traceback: the front must never reach it."""
     return "Traceback" not in text and "Exception occurred during processing" not in text
@@ -356,6 +380,18 @@ class Stub:
                 with stub.lock:
                     stub.requests.append({"method": self.command, "path": self.path, "headers": self.headers.items(),
                                           "sha": hashlib.sha256(body).hexdigest(), "len": len(body)})
+                if self.path.startswith("/vanish"):
+                    # The copy is gone and the front never hears it: no FIN, no reset (MH-4's symptom). Only a
+                    # probe the front sends now meets a host that no longer holds the connection.
+                    self.close_connection = True
+                    fd = self.connection.detach()
+                    d = socket.socket(fileno=os.dup(fd))
+                    try:
+                        d.setsockopt(socket.IPPROTO_TCP, TCP_REPAIR, 1)
+                    finally:
+                        d.close()
+                        os.close(fd)
+                    return
                 if self.path.startswith("/close"):
                     self.close_connection = True
                     self.connection.shutdown(socket.SHUT_RDWR)
@@ -468,7 +504,9 @@ def section_front():
             (["--backend", "http://127.0.0.1:1", "--backend", "http://127.0.0.1:2", "--body-min-rate", "0"],
              "a body rate that is not positive"),
             (["--backend", "http://127.0.0.1:1", "--backend", "http://127.0.0.1:2", "--body-grace", "-1"],
-             "a body grace that is not positive")):
+             "a body grace that is not positive"),
+            (["--backend", "http://127.0.0.1:1", "--backend", "http://127.0.0.1:2", "--upstream-keepalive", "0"],
+             "an upstream keepalive that is not positive")):
         p = subprocess.run([sys.executable, FRONT, "--listen", f"127.0.0.1:{free_port()}", "--module", "m",
                             "--health-path", "/health"] + args, capture_output=True, text=True, timeout=20)
         check(p.returncode == 78 and "MODULE_FRONT_CONFIG_INVALID" in p.stderr, f"{why}: exit 78 "
@@ -1170,6 +1208,43 @@ def section_front():
         for x in hold:
             x.close()
         d2.stop()
+
+    print("-- 1q. a copy whose connection ends with no FIN and no reset: the front's keepalive answers 502 in seconds")
+    # MH-4: the write in flight at a SIGKILL was once answered nothing until the caller's own timeout: the end of the
+    # dead copy's connection never reached the front, which waits in getresponse() for up to --read-timeout (300 s,
+    # left at its default here). The stub drops its connection in TCP repair mode, so nothing is sent; the front's
+    # keepalive probe then meets a host without the connection, is reset, and the caller is answered 502.
+    if not repair_available():
+        print("  ..    NOT RUN: this host refuses TCP_REPAIR (CAP_NET_ADMIN), so no connection can be dropped "
+              "silently; 1q counts nothing here")
+    else:
+        v1, v2 = Stub("v1").start(), Stub("v2").start()
+        v1.health_ok = True
+        frq = FrontProc("vanish", [f"http://127.0.0.1:{v1.port}", f"http://127.0.0.1:{v2.port}"],
+                        ["--interval", "0.2", "--rise", "1"])
+        try:
+            check(frq.wait_state("SERVING", 5, f"http://127.0.0.1:{v1.port}"), "the vanish front serves v1")
+            mark = len(frq.stderr())
+            t0 = time.time()
+            try:
+                s, doc, _, _ = http_call(frq.port, "POST", "/vanish", {"x": 1}, timeout=40)
+            except OSError as e:
+                s, doc = f"conn:{type(e).__name__}", None
+            took = time.time() - t0
+            check(s == 502 and (doc or {}).get("code") == "MODULE_CONNECTION_LOST"
+                  and "may or may not have been applied" in (doc or {}).get("message", "") and took < 15.0,
+                  f"a copy that took the request and vanished silently is answered 502 MODULE_CONNECTION_LOST "
+                  f"('may or may not have been applied') within 15 s, not the 300 s read timeout ({s}, {took:.1f} s)",
+                  doc)
+            check(len(v1.user_requests("/vanish")) == 1 and not v2.user_requests("/vanish"),
+                  "the request reached the selected copy once and the other copy not at all")
+            s2, _, _, _ = http_call(frq.port, "GET", "/api/after-vanish")
+            check(s2 == 200 and no_traceback(frq.stderr()[mark:]),
+                  f"the next request is 200 and the front's stderr holds no traceback ({s2})", frq.stderr()[-600:])
+        finally:
+            frq.stop()
+            v1.stop()
+            v2.stop()
 
     print("-- 1n. a stopped front reads unhealthy")
     check(subprocess.run([sys.executable, FRONT, "--probe-status", os.path.join(TMP, "absent.status")],

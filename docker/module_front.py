@@ -40,7 +40,11 @@ The rules:
   * It connects only to its configured backends: an internal relay on the module's own network, not an egress path.
 
 Connect timeout 2 s, read timeout 300 s (the longest caller's: the gateway's module routes), so the front never cuts a
-call its caller still waits for. Standard library only.
+call its caller still waits for. The connection to the instance carries TCP keepalive (--upstream-keepalive seconds
+idle, then a probe a second, three unanswered or one reset ends it): when a copy dies and the one packet that would
+end the connection (an unretransmitted reset, say) never arrives, the next probe meets a host that no longer holds
+the connection and is reset, so the caller is answered 502 MODULE_CONNECTION_LOST within seconds instead of waiting
+out the read timeout. A live instance's host answers the probes, so a long call is never cut. Standard library only.
 """
 import argparse
 import http.client
@@ -308,6 +312,19 @@ class Front:
             return b, None
 
 
+def keepalive(sock, idle):
+    """TCP keepalive on the connection to the instance: `idle` seconds without traffic, then a probe a second, the
+    connection ended after three unanswered (a reset ends it at once). The probes are the hosts' own; the instance's
+    application never sees them."""
+    try:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+        for name, value in (("TCP_KEEPIDLE", max(1, int(round(idle)))), ("TCP_KEEPINTVL", 1), ("TCP_KEEPCNT", 3)):
+            if hasattr(socket, name):
+                sock.setsockopt(socket.IPPROTO_TCP, getattr(socket, name), value)
+    except OSError:
+        pass
+
+
 def abort_upstream(up):
     """End the instance's request with a reset, never a FIN: a FIN lets an instance reading Content-Length bytes take
     the bytes so far as a short body and keep them; a reset (SO_LINGER 0) makes its read fail, so it applies nothing."""
@@ -520,6 +537,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                                    f"The instance of {f.module} refused the connection; the request was not sent and "
                                    "is not retried.")
             up.sock.settimeout(f.a.read_timeout)
+            keepalive(up.sock, f.a.upstream_keepalive)
             try:
                 up.putrequest(self.command, self.path, skip_host=True, skip_accept_encoding=True)
                 for k, v in self.headers.items():
@@ -689,6 +707,8 @@ def main(argv=None):
     ap.add_argument("--fall", type=int, default=2)
     ap.add_argument("--connect-timeout", type=float, default=2.0)
     ap.add_argument("--read-timeout", type=float, default=300.0)
+    ap.add_argument("--upstream-keepalive", type=float, default=5.0,
+                    help="seconds idle on the connection to the instance before a TCP keepalive probe")
     ap.add_argument("--max-connections", type=int, default=64, help="relayed requests at once (refusals not counted)")
     ap.add_argument("--body-min-rate", type=float, default=1024.0,
                     help="bytes a second a relayed request body must keep up after --body-grace (else 408)")
@@ -723,7 +743,7 @@ def main(argv=None):
             return config_invalid(f"--health-json {kv!r} must be key=value")
         pairs.append((k, v))
     a.health_json = pairs
-    for name in ("interval", "connect_timeout", "read_timeout", "body_min_rate", "body_grace"):
+    for name in ("interval", "connect_timeout", "read_timeout", "body_min_rate", "body_grace", "upstream_keepalive"):
         if not getattr(a, name) > 0:
             return config_invalid(f"--{name.replace('_', '-')} must be positive")
     if a.rise < 1 or a.fall < 1 or a.max_connections < 1:
