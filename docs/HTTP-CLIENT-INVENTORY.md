@@ -286,7 +286,11 @@ The gateway does not depend on helix-common. Its proxied routes are bounded by
 connect `HELIX_GATEWAY_CONNECT_TIMEOUT_MS` (default 5000 ms) and response `HELIX_GATEWAY_RESPONSE_TIMEOUT` (default
 120s) for every route; a route known to be long carries `metadata: response-timeout` (ms). A long
 service path gets its own `<service>-long` route ahead of the service's catch-all route, with the same URI and
-filters. Before ENG-03 no proxied call was bounded.
+filters. It is a route id of its own, so a path moved there leaves the catch-all's rate bucket and its
+`helix.gateway.limits.rate.routes.<service>` / `size.routes.<service>` overrides and, with no `<service>-long`
+entry, takes the global limits or a configured tier's (docs/API-PLATFORM.md): a deployment that sets a
+per-route override for `<service>` sets it for `<service>-long` as well. Before ENG-03 no proxied call was
+bounded.
 
 **Rule: a gateway route's response timeout must be at least the called service's worst-case chain** — the sum
 of the bounded calls (model calls, module calls, service-to-service reads) one request can make in sequence. A

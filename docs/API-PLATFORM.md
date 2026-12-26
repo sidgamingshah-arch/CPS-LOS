@@ -82,6 +82,12 @@ as a CORS failure rather than the sentence; no path the UI builds is ever refuse
   `{"code":"PAYLOAD_TOO_LARGE","message":"Request body … is larger than the N-byte limit on route …"}` before it reaches a
   service. For a chunked body the bytes up to the limit have already been streamed to the service when the 413 is
   returned; the service sees an aborted, incomplete request and stores nothing from it.
+- **A `-long` route is a route id of its own.** A path moved to a `<service>-long` route
+  (`docs/HTTP-CLIENT-INVENTORY.md`) leaves `<service>`'s rate bucket (a tier client's bucket is then
+  `<service>-long#<tier>`) and reads `rate.routes.<service>-long` and `size.routes.<service>-long` where it read
+  `<service>`'s entries; with none set it takes the global capacity, refill and `max-bytes` (a configured tier's own
+  values still apply), so a deployment that sets a per-route override for `<service>` sets it for `<service>-long` as
+  well.
 - **Per instance.** The buckets live in the gateway's memory (no Redis or other shared store). Behind a load balancer of
   N gateways a principal can reach up to N × the configured rate; a restart empties the buckets. A bank that needs one
   limit across instances puts it in front (its API manager / load balancer) or sets each instance to rate / N.
