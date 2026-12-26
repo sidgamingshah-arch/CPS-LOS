@@ -1,0 +1,92 @@
+start 2026-12-26T02:57:22Z
+== e2e_document_integrity: E1 — scan, tamper indicators, UDIN, validity gaps, disposition, watermark ==
+
+-- 0. providers in force --
+  PASS  origination: the built-in check is the scanner, labelled not an antivirus engine
+  PASS  origination: the UDIN provider is the contract stub, labelled so
+  PASS  counterparty: the HTTP scanner is configured, fail-closed
+
+-- 1. EICAR is detected on the shared store, quarantined and never served --
+  PASS  origination: the EICAR upload is accepted as a document row (stored for evidence)
+  PASS  origination: INFECTED (EICAR-Test-File), status QUARANTINED, a HIGH blocking finding
+  PASS  ...its text was never read (extraction QUARANTINED, no extracted text)
+  PASS  ...the download is refused 409 DOCUMENT_QUARANTINED
+  PASS  ...doc-intel refuses to extract from it (409)
+  PASS  ...the scan is stamped DOCUMENT_SCANNED by the engine (SYSTEM)
+  PASS  ...a matched malware signature cannot be accepted (409 MALWARE_NOT_ACCEPTABLE)
+  PASS  ...the uploader cannot reject their own upload (403 SoD)
+  PASS  ...a different person rejects it: REJECTED, never served
+  PASS  ...the download stays refused (409 DOCUMENT_REJECTED)
+  PASS  ...and its stored bytes are intact (sha256 unchanged)
+  PASS  counterparty (the same shared store): EICAR is INFECTED before the HTTP scanner is even asked
+
+-- 2. clean uploads: no known signature is not 'clean'; an unscanned file is not 'clean' either --
+  PASS  origination: a clean PDF is NO_KNOWN_SIGNATURE (the built-in check), status NO_FINDINGS, servable
+  PASS  counterparty: the HTTP scanner's host is not on the SCAN allow-list -> NOT_SCANNED, quarantined (fail-closed)
+  PASS  ...and not one byte reached that host
+  PASS  ...SCAN_EGRESS_REFUSED is audited (SYSTEM)
+  PASS  ...a control person accepts the unscanned risk with a reason: released (REVIEWED), now served
+
+-- 3. tamper indicators (findings with evidence, never a block by themselves) --
+  PASS  a PDF with an incremental-update revision: PDF_INCREMENTAL_UPDATE with the revisions and the bytes appended
+  PASS  ...the text the update drew is quoted (INR 920 crore)
+  PASS  ...the producer changed between revisions (Microsoft Word -> iLovePDF)
+  PASS  ...modified months after it was created (PDF_METADATA_DATE_MISMATCH)
+  PASS  ...an editing tool is the last producer (PDF_EDITOR_PRODUCER, informational)
+  PASS  ...the white-out in the update is reported too (PDF_TEXT_OVER_WHITEOUT)
+  PASS  ...and the document is NOT blocked: FINDINGS_OPEN, still served
+  PASS  ...its download is byte-identical to the upload
+  PASS  a metadata mismatch: the modification date precedes the creation date (PDF_MODIFIED_BEFORE_CREATED)
+  PASS  ...and the XMP packet disagrees with the Info dictionary (PDF_XMP_INFO_MISMATCH, producer named)
+  PASS  ...a single-revision file shows no incremental update
+  PASS  text typed over a white-out is reported with the text drawn on top (1.8x)
+  PASS  a page image behind an invisible text layer is reported (PDF_IMAGE_PAGE_BEHIND_TEXT_LAYER, informational)
+  PASS  a non-tampered PDF carries no tamper finding
+
+-- 4. CA certificate: UDIN extraction and verification --
+  PASS  the UDIN is read beside its label and VERIFIED by the contract stub (labelled as the stub)
+  PASS  an unknown UDIN is NOT_FOUND by the stub (a WARN finding to review)
+  PASS  a UDIN whose membership number differs from the certificate's is flagged (UDIN_MEMBERSHIP_MISMATCH)
+  PASS  a CA certificate with no UDIN is a finding (CA_CERTIFICATE_WITHOUT_UDIN)
+  PASS  counterparty (no provider): the same UDIN is NOT VERIFIED, and says no provider is configured
+
+-- 5. the validity / expiry gap report (governed by DOCUMENT_VALIDITY_RULE) --
+  PASS  a valuation report dated 400 days ago is VALUATION_REPORT_STALE (max 365 days, the governed rule)
+  PASS  an insurance policy whose period ended 10 days ago is INSURANCE_EXPIRED (the range's END date)
+  PASS  a sanction letter past its validity is SANCTION_LETTER_LAPSED
+  PASS  a valuation report with no stated date is NOT ASSESSABLE (VALIDITY_DATE_NOT_STATED), never read as valid
+  PASS  the gap report lists each governed document with its gap
+  PASS  ...as of 30 days ago the insurance had not yet expired (the report moves with its as-of date)
+  PASS  a DOCUMENT_VALIDITY_RULE with a non-positive max age is refused 400
+  PASS  the master edit is maker-checker (the maker cannot approve it)
+  PASS  after a second person approves a 500-day maximum, the 400-day-old report is within its validity
+
+-- 6. disposition: a named person who is not the uploader, with a reason --
+  PASS  no X-Actor -> 400
+  PASS  no reason -> 400
+  PASS  a SYSTEM principal -> 403
+  PASS  the uploader -> 403 (disposer ≠ uploader)
+  PASS  a role recognised outside the control set (RM) -> 403
+  PASS  a control person accepts it with a reason: ACCEPTED, named, the rest still open
+  PASS  an accepted finding cannot be accepted twice (409)
+  PASS  ...the acceptance is a HUMAN audit event naming the person
+  PASS  rejecting a document on a tamper finding: REJECTED, all its findings closed, never served again
+  PASS  the list read carries every document's status chip
+
+-- 7. the original never changes; the watermarked copy carries who and when --
+  PASS  the original download is byte-identical to the upload
+  PASS  the watermarked copy is a different file that names the uploader, the reference and its recipient
+  PASS  ...its X-Document-Sha256 is the ORIGINAL's digest; X-Copy-Sha256 is the copy's
+  PASS  ...and it quotes the first characters of the original's sha256
+  PASS  after the copy, the stored original still verifies (intact)
+  PASS  a copy with no X-Actor is refused 400 (it names the person it is issued to)
+  PASS  a non-PDF is refused 409 WATERMARK_NOT_APPLICABLE (never the original in its place)
+  PASS  ...the copy is audited (HUMAN, the recipient, with both digests)
+
+-- 8. advisory: nothing of record moved --
+  PASS  the application of record is byte-identical after every check and disposition
+  PASS  the integrity read of a document the store does not hold is 404
+
+== e2e_document_integrity: 68 passed, 0 failed ==
+exit 0
+end 2026-12-26T02:57:49Z
