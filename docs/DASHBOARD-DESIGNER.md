@@ -133,9 +133,10 @@ personal list and the lint door stay on the default route.
 
 The report doors a widget is compared with ride the same route: `POST /api/reports/run`, `GET /api/reports/{key}/run`
 and `GET /api/reports/datasets/{key}/rows` resolve the reader's scope and then read the dataset's owners, each read
-strict at 5 s connect + 30 s read. An own-unit reader of a four-read org roll-up is eight such reads, 280 s, and a
-saved report reads its definition from config-service first, 315 s, before any role-directory read; a slow owner is
-then answered by portfolio itself, as for a widget. The dataset list (`GET /api/reports/datasets`, no remote read),
+strict at 5 s connect + 30 s read. An own-unit reader of a four-read org roll-up is eight such reads, 280 s. A saved
+report also reads its definition from config-service, after the `REPORT_RUN` role-directory check and before the
+scope: 315 s, not counting the role-directory reads (2 s connect + 3 s read each). A slow owner is then answered by
+portfolio itself, as for a widget. The dataset list (`GET /api/reports/datasets`, no remote read),
 the report lint door (`POST /api/reports/definitions/validate`) and the scheduled-send log
 (`GET /api/reports/schedule-runs`) read no owner (the last two only the role directory) and stay on the default
 route.

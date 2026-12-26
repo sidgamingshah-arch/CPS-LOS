@@ -132,9 +132,10 @@ spring:
             # of a four-read org roll-up), the dashboard reads that resolve the reader's scope (the list and a
             # dashboard by key: an own-unit reader's scope alone is four such reads, 140 s) and the report run, saved
             # report run and dataset rows read (the reader's scope, then the dataset's owners: 280 s for an own-unit
-            # reader of a four-read org roll-up, 315 s for a saved report, whose definition is read first). One -long
-            # route per service is kept, so a personal dashboard's PUT and DELETE, which share its read's path, ride
-            # this route too; that is harmless, as their chain is the role directory and a local write. Each portfolio
+            # reader of a four-read org roll-up, 315 s for a saved report, whose definition is read after the
+            # REPORT_RUN check and before the scope; role-directory reads not counted). One -long route per service
+            # is kept, so a personal dashboard's PUT and DELETE, which share its read's path, ride this route too;
+            # that is harmless, as their chain is the role directory and a local write. Each portfolio
             # sweep's run-now rides it too, by its exact path, since its answer waits for the whole pass: the
             # report-schedule sweep reads the schedules, then for each due schedule its saved report's definition and
             # the dataset's owners (35 s each: about 210 s for one schedule of a four-read roll-up); the CBS delivery

@@ -191,8 +191,9 @@ def gateway():
             check(f"a dashboard door that resolves no scope ({method} {path}) stays on the default portfolio route "
                   f"(504 at ~2 s)", st == 504 and secs < 3.5, f"{st} in {secs:.2f} s")
         # Batch 5: the report doors that resolve the reader's scope and then read the dataset's owners, each read
-        # strict (an own-unit reader of a four-read org roll-up is eight reads, 280 s; a saved report reads its
-        # definition first, 315 s), ride portfolio-service-long; the report doors that read no owner do not.
+        # strict (an own-unit reader of a four-read org roll-up is eight reads, 280 s; a saved report also reads its
+        # definition, after the REPORT_RUN check and before the scope, 315 s), ride portfolio-service-long; the report
+        # doors that read no owner do not.
         for path, method in (("/portfolio/api/reports/run", "POST"),
                              ("/portfolio/api/reports/E2E_KEY/run", "GET"),
                              ("/portfolio/api/reports/datasets/PIPELINE/rows", "GET")):
