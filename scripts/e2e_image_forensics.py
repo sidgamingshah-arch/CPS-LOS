@@ -21,20 +21,24 @@ What is asserted:
      (toleranceHours 24); a zero date is in the summary, no finding.
   D. Data after the image end: 2048 undeclared bytes are WARN, non-blocking, never quarantined, the trailing text
      never quoted, served and intact; an MPF index, an XMP container directory, a motion photo's MicroVideoOffset, a
-     Samsung SEF trailer (alone or after MPF images), 512 zero bytes and (JPEG only) 512 FF bytes account for theirs;
-     an MPF index that leaves extra bytes, a container length one byte short, a SEF directory one byte short, a motion
+     Samsung SEF trailer (alone, after MPF images or after an XMP container's items), 512 zero bytes and (JPEG only) 512 FF bytes account for theirs;
+     an MPF index that leaves extra bytes, a container length one byte short, a SEF directory one byte short (alone or
+     after a container), a motion
      offset one byte short, 4097 zero bytes, a mixed 00 / FF tail, FF bytes after a PNG and a PNG with bytes after IEND
      are WARN.
   E. PNG structure: a CRC mismatch (13 bad chunks: count 13, 12 listed), IDAT not consecutive, PLTE after IDAT, a
      second IHDR, an unknown critical chunk are WARN; an unknown ancillary chunk is nothing (and is walked); a zTXt
      decompression bomb answers quickly, PARTIAL, textChunkTruncated, and six of them stop at the per-file budget
-     (inflatedBytes 262144) within 10 s; an oversized summary is cut to the budget (summaryTruncated).
+     (inflatedBytes 262144) within 10 s; an oversized summary is cut to the budget (summaryTruncated), and with a PDF
+     in the image the map AS STORED (pdf and summaryTruncated included) stays under 1400.
   F. Malformed is never clean and never tampered (a JPEG with no end-of-image marker included): one INFO
      IMG_STRUCTURE_UNREADABLE, coverage INCOMPLETE, NOTES_ONLY, and no gpsPresent / personalFieldsPresent (an
      incomplete walk states no absence). A non-signature (the portal fixture's shape) stays NOT_APPLICABLE.
   G. Declared vs detected: a JPEG named .pdf is analysed as an image (no PDF_ code) with IMG_TYPE_MISMATCH INFO. A PNG
      whose bytes also carry the PDF magic (a chunk holding a PDF) is checked as both, whatever its declared type:
-     PDF_TEXT_OVER_WHITEOUT and IMG_EMBEDDED_PDF WARN, non-blocking, FINDINGS_OPEN, tamper.pdf stated.
+     PDF_TEXT_OVER_WHITEOUT and IMG_EMBEDDED_PDF WARN, non-blocking, FINDINGS_OPEN, tamper.pdf stated. Past the first
+     1024 bytes (a PNG text chunk first, a JPEG comment, a motion-photo trailer) the PDF is checked only when the file
+     is declared a PDF (DocumentText.carriesPdf): as statement.pdf the same codes; as photo.png no PDF_ code.
   H. Privacy and entities: GPS (its degrees in no decimal or DMS form), artist, body / lens serial, author never leave
      the file (the audit trail read, not assumed); an Author keyword is present even when its zTXt body does not
      inflate (PARTIAL, zTXt not inspected); an XMP DOCTYPE entity is never fetched (the canary's positive control
