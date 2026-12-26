@@ -9,7 +9,9 @@ nothing — and a second RM one obligor R.
 
 What is asserted:
   1. The governed policy: OPPORTUNITY_SCORING / DEFAULT is read from config-service (MASTER vN, or BUILT_IN_DEFAULT
-     labelled); the maker-checker gate refuses weights that do not sum to 100 and an unknown factor (400).
+     labelled); the maker-checker gate refuses weights that do not sum to 100, an unknown factor, and a positive
+     factor's weight given as "NaN" or "Infinity" (a numeric string read as a non-finite number), naming that weight
+     and never summing it (400).
   2. Who reads whose book: X-Actor required (400); an RM reads their own book and not another RM's (403); an RM head
      reads any RM's; a credit officer holds no opportunity role (403).
   3. The score is deterministic and explained: every factor's weight is the policy's, contribution = weight × signal,
@@ -593,6 +595,20 @@ def run(provider):  # noqa: ARG001 — deterministic: no model is called on this
     bad["factors"]["SOCIAL_MEDIA_BUZZ"] = {"weight": 0}
     st, b = submit_policy(bad, approve=False)
     check("an unknown factor is refused 400", st == 400 and "not a known factor" in K.msg(b), f"{st} {b}")
+    # A numeric string is read as its number, so "NaN" / "Infinity" reach the weight check as non-finite numbers. A NaN
+    # weight compares false with both bounds and would make the running total NaN, which no "sum to 100" test catches.
+    for label in ("NaN", "Infinity"):
+        bad = copy.deepcopy(payload)
+        bad["factors"]["WALLET_SHARE"]["weight"] = label
+        st, b = submit_policy(bad, approve=False)
+        m = K.msg(b)
+        check(f"a positive factor's weight \"{label}\" is refused 400 naming that weight (never summed)",
+              st == 400 and "factors.WALLET_SHARE.weight must be a number from 0 to 100" in m and "sum to 100" not in m,
+              f"{st} {m[:300]}")
+        if st == 200 and isinstance(b, dict) and b.get("id"):
+            # accepted as a draft (the defect): reject it so no pending record is left for the sections after this
+            call("POST", f"/config/api/masters/records/{b['id']}/reject", {"reason": "a non-finite weight must not stand"},
+                 actor="config.checker")
 
     print("\n-- 2. who reads whose book --")
     st, b = call("GET", f"{OP}/book", actor=None)
