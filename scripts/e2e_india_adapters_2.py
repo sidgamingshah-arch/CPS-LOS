@@ -46,7 +46,7 @@ Tier 3 – 4
      nationality} only, no date of birth; bad_score / absent_code NOT_PERFORMED with no hit.
 Every tier
  21. nothing of record moves.
- 22. the whole-store scan: no probe person's clear PAN in any text column (but the one stated reject_echo call row),
+ 22. the whole-store scan: no probe person's clear PAN in any text column, no exception (a positive control),
      none in the hub views, no score in any audit detail.
 
 Run:  python3 scripts/e2e_india_adapters_2.py        (needs: mvn -DskipTests clean package)
@@ -212,6 +212,12 @@ def restart_config(stack, while_down=None):
 
 
 SEEDERS_DONE = "schema self-check [config-service]"
+
+
+def mask_of(v):
+    """The hub's own mask (ExternalDataHub.mask): all stars below 7 characters, else stars (at most 20) + the last 3."""
+    n = len(v)
+    return "*" * n if n < 7 else "*" * min(n - 3, 20) + v[n - 3:]
 
 
 def config_log(stack):
@@ -486,6 +492,21 @@ def tier1(stack, stub, w, cps):
           list(req.keys()) == ["contract", "requestId", "domain", "providerCode", "licenceReference", "requestedAt", "subject"]
           and list((req.get("subject") or {}).keys()) == ["cpsReference", "legalName", "registrationNo", "cin", "pan",
                                                           "gstin", "country"], str(list(req.keys())))
+    # round 4 (u4e-r3-2a): a canonical provider's 422 echoing the subject's GSTIN (which holds the PAN) and CIN — the hub
+    # masks the longest value first, so no part of either is left in clear around the PAN's mask
+    stub.set(lit[1][1], mode="reject_echo_ids")
+    try:
+        s, b = w.fetch(cpB["id"], "LITIGATION", lit[1][0])
+        row = max(w.calls(lit[1][0]), key=lambda c: c.get("id") or 0, default={})
+    finally:
+        stub.set(lit[1][1], mode="ok")
+    rm = str(row.get("message"))
+    gst, cin = cpB.get("gstin"), cpB.get("cin")
+    check("reject_echo_ids: the REJECTED call row holds the 422, the hub's mask of cpB's GSTIN and of its CIN, and "
+          "neither clear value (case-insensitive)", row.get("outcome") == "REJECTED" and "422" in rm
+          and bool(gst) and bool(cin) and mask_of(gst) in rm and mask_of(cin) in rm
+          and gst.lower() not in rm.lower() and cin.lower() not in rm.lower()
+          and cpB.get("pan", "").lower() not in rm.lower(), rm[:240])
     named = {c for c, p in w.hub.providers().items() if "wireMapping" in p}
     check("no canonical probe view carries a wireMapping key (and every mapped probe's does)",
           not any(c.startswith("WIRE2C_") for c in named) and {lit[0][0], news[0][0], san[0][0]} <= named,
@@ -947,14 +968,60 @@ def tier2(stack, stub, w, cps, ctx):
     P.link(cpA, R)
     P.consent("W2-CONSENT-R", R, cpA)
     stub.set(m[1], mode="reject_echo", reference=f"SYN2-CBR-{uuid.uuid4().hex[:6]}")
-    s, b = P.ask(R, cpA)
+    s_r, b_r = P.ask(R, cpA)        # R's own answer, kept apart: the down_echo block below asks for DE
     last = max(w.calls(m[0]), key=lambda c: c.get("id") or 0, default={})
     ctx["reject_echo_call"] = last.get("callUid")
     check("reject_echo: the provider's 422 is 502 INDIVIDUAL_BUREAU_NOT_PERFORMED naming REJECTED_BY_PROVIDER",
-          s == 502 and "REJECTED_BY_PROVIDER" in msg(b), f"{s} {msg(b)[:240]}")
-    check("...the provider DID echo the PAN (the call log keeps its text: the stated hub follow-up)",
-          R["pan"] in str(last.get("message")), msg(last)[:200])
-    check("...the response does not carry the clear PAN", R["pan"].lower() not in msg(b).lower(), msg(b)[:200])
+          s_r == 502 and "REJECTED_BY_PROVIDER" in msg(b_r), f"{s_r} {msg(b_r)[:240]}")
+    rmsg = str(last.get("message"))
+    check("...the reject_echo call row keeps the provider's diagnosis (the 422 and its 'invalid PAN' text) with the PAN "
+          "masked, never clear (case-insensitive)", "422" in rmsg and "invalid PAN" in rmsg
+          and R["pan"].lower() not in rmsg.lower(), rmsg[:200])
+    ctx["reject_echo_text"] = "invalid PAN"
+    # round 3 (hub provider text): an outage whose text echoes the identifier — masked on the call row and in the hub's
+    # own EXTERNAL_DATA_PROVIDER_UNAVAILABLE event
+    DE = P.register("Wire Two Person Down Echo")
+    P.link(cpA, DE)
+    P.consent("W2-CONSENT-DE", DE, cpA)
+    stub.set(m[1], mode="down_echo", reference=f"SYN2-CBD-{uuid.uuid4().hex[:6]}")
+    r_de = db_rows(stack, "SELECT count(*) FROM individual_bureau_checks")[0][0]
+    s, b = P.ask(DE, cpA)
+    dlast = max(w.calls(m[0]), key=lambda c: c.get("id") or 0, default={})
+    dmsg = str(dlast.get("message"))
+    check("down_echo: the provider's 503 is 502 INDIVIDUAL_BUREAU_NOT_PERFORMED, no row, the PAN not in the answer",
+          s == 502 and "INDIVIDUAL_BUREAU_NOT_PERFORMED" in msg(b) and DE["pan"].lower() not in msg(b).lower()
+          and db_rows(stack, "SELECT count(*) FROM individual_bureau_checks")[0][0] == r_de, f"{s} {msg(b)[:240]}")
+    check("...its call row is UNAVAILABLE and keeps the 503 diagnosis ('bureau busy') with the PAN masked",
+          dlast.get("outcome") == "UNAVAILABLE" and "503" in dmsg and "bureau busy" in dmsg
+          and DE["pan"].lower() not in dmsg.lower(), msg(dlast)[:240])
+    unav = db_rows(stack, "SELECT coalesce(summary,'') || ' ' || coalesce(detail,'') FROM audit_events WHERE "
+                          "event_type = 'EXTERNAL_DATA_PROVIDER_UNAVAILABLE' AND detail LIKE ?",
+                   (f"%{dlast.get('callUid')}%",))
+    check("...the hub's EXTERNAL_DATA_PROVIDER_UNAVAILABLE event for that call names the 503 and holds no PAN",
+          len(unav) == 1 and "503" in unav[0][0] and DE["pan"].lower() not in unav[0][0].lower(), str(unav)[:240])
+    # round 4 (u4e-r3-2b): a plain-text 503 with the PAN across the 240-character cut — masked before the cut, so no
+    # 4+ character prefix of the PAN reaches the call row or the hub's UNAVAILABLE event
+    DL = P.register("Wire Two Person Down Long")
+    P.link(cpA, DL)
+    P.consent("W2-CONSENT-DL", DL, cpA)
+    stub.set(m[1], mode="down_echo_long", reference=f"SYN2-CBL2-{uuid.uuid4().hex[:6]}")
+    s_l, b_l = P.ask(DL, cpA)
+    llast = max(w.calls(m[0]), key=lambda c: c.get("id") or 0, default={})
+    lmsg = str(llast.get("message"))
+    lunav = db_rows(stack, "SELECT coalesce(summary,'') || ' ' || coalesce(detail,'') FROM audit_events WHERE "
+                           "event_type = 'EXTERNAL_DATA_PROVIDER_UNAVAILABLE' AND detail LIKE ?",
+                    (f"%{llast.get('callUid')}%",))
+    prefixes = [DL["pan"][:k].lower() for k in range(4, len(DL["pan"]) + 1)]
+    ltxt = lmsg + " " + (lunav[0][0] if lunav else "")
+    # round 5 (u4e-r4-1): the row read is DL's own call — DL's 502 is NOT_PERFORMED and names that row's call uid, so a
+    # 502 answered before the hub wrote a row (a consent read failing, HUB_FAILED) can never pass on DE's row
+    check("down_echo_long: 502 NOT_PERFORMED naming the call row read; that row and its UNAVAILABLE event hold 'bureau "
+          "busy' and no 4+ character prefix of the PAN (case-insensitive)", s_l == 502
+          and "INDIVIDUAL_BUREAU_NOT_PERFORMED" in msg(b_l) and llast.get("callUid") is not None
+          and str(llast.get("callUid")) in msg(b_l) and len(lunav) == 1 and "bureau busy" in lmsg
+          and "bureau busy" in lunav[0][0] and not any(x in ltxt.lower() for x in prefixes), f"{s_l} {msg(b_l)[:160]} | {ltxt[:300]}")
+    check("...R's own response does not carry R's clear PAN (case-insensitive)", R["pan"].lower() not in msg(b_r).lower(),
+          msg(b_r)[:200])
     whole = db_rows(stack, "SELECT count(*) FROM audit_events WHERE lower(coalesce(detail,'') || ' ' || coalesce(summary,''))"
                            " LIKE ?", (f"%{R['pan'].lower()}%",))
     check("...no audit event anywhere (detail or summary, case-insensitive) holds the clear PAN", whole[0][0] == 0, str(whole))
@@ -1183,6 +1250,18 @@ def tier3(stack, stub, w, cps, ctx):
     check("setup: the canonical twin, asked by providerCode, lands a FOUND NO_HISTORY file stating a score",
           s == 200 and b.get("resultStatus") == "FOUND" and b.get("providerCode") == t[0]
           and floats(b.get("facts")) == floats(W2.EXPECTED_FACTS_NO_HISTORY), f"{s} {msg(b)[:240]}")
+    # u4e-r2-1: the canonical person-bureau request carries the person's identifier alone — nothing else of the subject
+    hit = (stub.hits(t[1]) or [{}])[-1]
+    raw = (hit.get("raw") or "").encode()
+    req = hit.get("body") or {}
+    check("the canonical person-bureau request's subject is exactly {panNumber: NH's PAN}",
+          req.get("subject") == {"panNumber": NH["pan"]}, msg(req.get("subject"))[:200])
+    leaks = [v for v in (NH["name"], NH["dob"], NH["dob"][8:10] + "-" + NH["dob"][5:7] + "-" + NH["dob"][:4],
+                         NH["dob"].replace("-", ""), cpA["legalName"], cpA.get("pan"), cpA.get("cin"),
+                         cpA.get("reference"), cpA.get("registrationNo"))
+             if v and v.encode() in raw]
+    check("...its bytes hold neither NH's name nor date of birth (three forms) nor cpA's name, PAN, CIN, reference or "
+          "registration number", raw and not leaks, f"leaked {leaks}")
     s, f = facts()
     check("a NO_HISTORY file with a score states no bureauScore (only a SCORED file does)",
           s == 200 and NH["ref"] in f and "bureauScore" not in f[NH["ref"]], msg(f.get(NH["ref"]))[:200])
@@ -1305,8 +1384,9 @@ def person_screening(stack, stub, w, cps, ctx):
 
 def pan_scan(stack, w, P, ctx, cps):
     """u4e-suites-docs-11: every probe person's clear PAN, case-insensitively, over EVERY text column of EVERY table of
-    the private counterparty store; the one stated exception is the reject_echo call row's provider text (the hub keeps
-    provider text on its call log: a follow-up). Then the hub views, and no audit detail carries a score."""
+    the private counterparty store, with no exception (the hub masks an echoed identifier in the provider's text, and a
+    positive control proves the scan reads the call row's message). Then the hub views, and no audit detail carries a
+    score."""
     print("\n-- 22. the whole-store scan: no clear PAN, no score in any audit detail --")
     pans = [x["pan"] for x in P.all]
     db = os.path.join(stack.data_dir, "counterparty.db")
@@ -1321,15 +1401,16 @@ def pan_scan(stack, w, P, ctx, cps):
                     q = f'SELECT rowid FROM "{tb}" WHERE lower(CAST("{c}" AS TEXT)) LIKE ?'
                     for (rowid,) in con.execute(q, (f"%{pan.lower()}%",)):
                         hits.append((tb, c, rowid, pan))
-        echo = ctx.get("reject_echo_call")
-        allowed = set()
-        if echo:
-            allowed = {(r[0],) for r in con.execute("SELECT rowid FROM external_data_calls WHERE call_uid = ?", (echo,))}
-        unexplained = [h for h in hits if not (h[0] == "external_data_calls" and h[1] == "message" and (h[2],) in allowed)]
-        check(f"no clear PAN of the {len(pans)} probe persons in any text column of any of the {len(tables)} tables, "
-              "but the reject_echo call row's provider text", unexplained == [], str(unexplained[:6]))
-        check("...and that one stated exception is present (the scan reads the column it claims to)",
-              any(h[0] == "external_data_calls" and h[1] == "message" for h in hits), str(hits[:3]))
+        check(f"no clear PAN of the {len(pans)} probe persons in any text column of any of the {len(tables)} tables",
+              hits == [], str(hits[:6]))
+        # positive control: the scan's own query, run for a text the reject_echo call row's message is known to hold,
+        # finds that row (so the scan reads the column a provider echo would sit in)
+        echo, probe = ctx.get("reject_echo_call"), ctx.get("reject_echo_text")
+        echo_rows = {r[0] for r in con.execute("SELECT rowid FROM external_data_calls WHERE call_uid = ?", (echo,))}
+        found = {r[0] for r in con.execute('SELECT rowid FROM "external_data_calls" WHERE lower(CAST("message" AS TEXT)) '
+                                          'LIKE ?', (f"%{(probe or '').lower()}%",))}
+        check("...positive control: the same query finds the reject_echo call row by its known provider text",
+              bool(echo and probe and echo_rows) and echo_rows <= found, f"{echo_rows} {sorted(found)[:5]}")
         bad = []
         for (detail,) in con.execute("SELECT detail FROM audit_events WHERE detail IS NOT NULL"):
             try:

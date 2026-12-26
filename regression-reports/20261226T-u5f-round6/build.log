@@ -1,0 +1,434 @@
+start 2026-12-26T02:56:16Z
+[INFO] Scanning for projects...
+[INFO] ------------------------------------------------------------------------
+[INFO] Reactor Build Order:
+[INFO] 
+[INFO] Helix Platform                                                     [pom]
+[INFO] helix-auth                                                         [jar]
+[INFO] helix-common                                                       [jar]
+[INFO] config-service                                                     [jar]
+[INFO] counterparty-service                                               [jar]
+[INFO] origination-service                                                [jar]
+[INFO] risk-service                                                       [jar]
+[INFO] decision-service                                                   [jar]
+[INFO] portfolio-service                                                  [jar]
+[INFO] copilot-service                                                    [jar]
+[INFO] limit-service                                                      [jar]
+[INFO] workflow-service                                                   [jar]
+[INFO] gateway-service                                                    [jar]
+[INFO] 
+[INFO] ----------------------< com.helix:helix-platform >----------------------
+[INFO] Building Helix Platform 0.1.0                                     [1/13]
+[INFO]   from pom.xml
+[INFO] --------------------------------[ pom ]---------------------------------
+[INFO] 
+[INFO] --- clean:3.2.0:clean (default-clean) @ helix-platform ---
+[INFO] 
+[INFO] ------------------------< com.helix:helix-auth >------------------------
+[INFO] Building helix-auth 0.1.0                                         [2/13]
+[INFO]   from helix-auth/pom.xml
+[INFO] --------------------------------[ jar ]---------------------------------
+[INFO] 
+[INFO] --- clean:3.2.0:clean (default-clean) @ helix-auth ---
+[INFO] Deleting /home/user/CPS-LOS/helix-auth/target
+[INFO] 
+[INFO] --- resources:3.3.1:resources (default-resources) @ helix-auth ---
+[INFO] skip non existing resourceDirectory /home/user/CPS-LOS/helix-auth/src/main/resources
+[INFO] 
+[INFO] --- compiler:3.13.0:compile (default-compile) @ helix-auth ---
+[INFO] Recompiling the module because of changed source code.
+[INFO] Compiling 3 source files with javac [debug parameters release 21] to target/classes
+[INFO] 
+[INFO] --- resources:3.3.1:testResources (default-testResources) @ helix-auth ---
+[INFO] skip non existing resourceDirectory /home/user/CPS-LOS/helix-auth/src/test/resources
+[INFO] 
+[INFO] --- compiler:3.13.0:testCompile (default-testCompile) @ helix-auth ---
+[INFO] Recompiling the module because of changed dependency.
+[INFO] Compiling 3 source files with javac [debug parameters release 21] to target/test-classes
+[INFO] 
+[INFO] --- surefire:3.2.5:test (default-test) @ helix-auth ---
+[INFO] Tests are skipped.
+[INFO] 
+[INFO] --- jar:3.4.1:jar (default-jar) @ helix-auth ---
+[INFO] Building jar: /home/user/CPS-LOS/helix-auth/target/helix-auth-0.1.0.jar
+[INFO] 
+[INFO] -----------------------< com.helix:helix-common >-----------------------
+[INFO] Building helix-common 0.1.0                                       [3/13]
+[INFO]   from helix-common/pom.xml
+[INFO] --------------------------------[ jar ]---------------------------------
+[INFO] 
+[INFO] --- clean:3.2.0:clean (default-clean) @ helix-common ---
+[INFO] Deleting /home/user/CPS-LOS/helix-common/target
+[INFO] 
+[INFO] --- resources:3.3.1:resources (default-resources) @ helix-common ---
+[INFO] Copying 2 resources from src/main/resources to target/classes
+[INFO] 
+[INFO] --- compiler:3.13.0:compile (default-compile) @ helix-common ---
+[INFO] Recompiling the module because of changed dependency.
+[INFO] Compiling 264 source files with javac [debug parameters release 21] to target/classes
+[INFO] /home/user/CPS-LOS/helix-common/src/main/java/com/helix/common/llm/CassetteStore.java: /home/user/CPS-LOS/helix-common/src/main/java/com/helix/common/llm/CassetteStore.java uses or overrides a deprecated API.
+[INFO] /home/user/CPS-LOS/helix-common/src/main/java/com/helix/common/llm/CassetteStore.java: Recompile with -Xlint:deprecation for details.
+[INFO] /home/user/CPS-LOS/helix-common/src/main/java/com/helix/common/facility/FacilityTypeResolver.java: /home/user/CPS-LOS/helix-common/src/main/java/com/helix/common/facility/FacilityTypeResolver.java uses unchecked or unsafe operations.
+[INFO] /home/user/CPS-LOS/helix-common/src/main/java/com/helix/common/facility/FacilityTypeResolver.java: Recompile with -Xlint:unchecked for details.
+[INFO] 
+[INFO] --- resources:3.3.1:testResources (default-testResources) @ helix-common ---
+[INFO] skip non existing resourceDirectory /home/user/CPS-LOS/helix-common/src/test/resources
+[INFO] 
+[INFO] --- compiler:3.13.0:testCompile (default-testCompile) @ helix-common ---
+[INFO] No sources to compile
+[INFO] 
+[INFO] --- surefire:3.2.5:test (default-test) @ helix-common ---
+[INFO] Tests are skipped.
+[INFO] 
+[INFO] --- jar:3.4.1:jar (default-jar) @ helix-common ---
+[INFO] Building jar: /home/user/CPS-LOS/helix-common/target/helix-common-0.1.0.jar
+[INFO] 
+[INFO] ----------------------< com.helix:config-service >----------------------
+[INFO] Building config-service 0.1.0                                     [4/13]
+[INFO]   from config-service/pom.xml
+[INFO] --------------------------------[ jar ]---------------------------------
+[INFO] 
+[INFO] --- clean:3.2.0:clean (default-clean) @ config-service ---
+[INFO] Deleting /home/user/CPS-LOS/config-service/target
+[INFO] 
+[INFO] --- resources:3.3.1:resources (default-resources) @ config-service ---
+[INFO] Copying 31 resources from src/main/resources to target/classes
+[INFO] 
+[INFO] --- compiler:3.13.0:compile (default-compile) @ config-service ---
+[INFO] Recompiling the module because of changed dependency.
+[INFO] Compiling 125 source files with javac [debug parameters release 21] to target/classes
+[INFO] /home/user/CPS-LOS/config-service/src/main/java/com/helix/config/seed/MasterSeeder.java: /home/user/CPS-LOS/config-service/src/main/java/com/helix/config/seed/MasterSeeder.java uses unchecked or unsafe operations.
+[INFO] /home/user/CPS-LOS/config-service/src/main/java/com/helix/config/seed/MasterSeeder.java: Recompile with -Xlint:unchecked for details.
+[INFO] 
+[INFO] --- resources:3.3.1:testResources (default-testResources) @ config-service ---
+[INFO] skip non existing resourceDirectory /home/user/CPS-LOS/config-service/src/test/resources
+[INFO] 
+[INFO] --- compiler:3.13.0:testCompile (default-testCompile) @ config-service ---
+[INFO] No sources to compile
+[INFO] 
+[INFO] --- surefire:3.2.5:test (default-test) @ config-service ---
+[INFO] Tests are skipped.
+[INFO] 
+[INFO] --- jar:3.4.1:jar (default-jar) @ config-service ---
+[INFO] Building jar: /home/user/CPS-LOS/config-service/target/config-service.jar
+[INFO] 
+[INFO] --- spring-boot:3.5.16:repackage (default) @ config-service ---
+[INFO] Replacing main artifact /home/user/CPS-LOS/config-service/target/config-service.jar with repackaged archive, adding nested dependencies in BOOT-INF/.
+[INFO] The original artifact has been renamed to /home/user/CPS-LOS/config-service/target/config-service.jar.original
+[INFO] 
+[INFO] -------------------< com.helix:counterparty-service >-------------------
+[INFO] Building counterparty-service 0.1.0                               [5/13]
+[INFO]   from counterparty-service/pom.xml
+[INFO] --------------------------------[ jar ]---------------------------------
+[INFO] 
+[INFO] --- clean:3.2.0:clean (default-clean) @ counterparty-service ---
+[INFO] Deleting /home/user/CPS-LOS/counterparty-service/target
+[INFO] 
+[INFO] --- resources:3.3.1:resources (default-resources) @ counterparty-service ---
+[INFO] Copying 37 resources from src/main/resources to target/classes
+[INFO] 
+[INFO] --- compiler:3.13.0:compile (default-compile) @ counterparty-service ---
+[INFO] Recompiling the module because of changed dependency.
+[INFO] Compiling 146 source files with javac [debug parameters release 21] to target/classes
+[INFO] /home/user/CPS-LOS/counterparty-service/src/main/java/com/helix/counterparty/service/DataProtectionHubService.java: /home/user/CPS-LOS/counterparty-service/src/main/java/com/helix/counterparty/service/DataProtectionHubService.java uses unchecked or unsafe operations.
+[INFO] /home/user/CPS-LOS/counterparty-service/src/main/java/com/helix/counterparty/service/DataProtectionHubService.java: Recompile with -Xlint:unchecked for details.
+[INFO] 
+[INFO] --- resources:3.3.1:testResources (default-testResources) @ counterparty-service ---
+[INFO] skip non existing resourceDirectory /home/user/CPS-LOS/counterparty-service/src/test/resources
+[INFO] 
+[INFO] --- compiler:3.13.0:testCompile (default-testCompile) @ counterparty-service ---
+[INFO] No sources to compile
+[INFO] 
+[INFO] --- surefire:3.2.5:test (default-test) @ counterparty-service ---
+[INFO] Tests are skipped.
+[INFO] 
+[INFO] --- jar:3.4.1:jar (default-jar) @ counterparty-service ---
+[INFO] Building jar: /home/user/CPS-LOS/counterparty-service/target/counterparty-service.jar
+[INFO] 
+[INFO] --- spring-boot:3.5.16:repackage (default) @ counterparty-service ---
+[INFO] Replacing main artifact /home/user/CPS-LOS/counterparty-service/target/counterparty-service.jar with repackaged archive, adding nested dependencies in BOOT-INF/.
+[INFO] The original artifact has been renamed to /home/user/CPS-LOS/counterparty-service/target/counterparty-service.jar.original
+[INFO] 
+[INFO] -------------------< com.helix:origination-service >--------------------
+[INFO] Building origination-service 0.1.0                                [6/13]
+[INFO]   from origination-service/pom.xml
+[INFO] --------------------------------[ jar ]---------------------------------
+[INFO] 
+[INFO] --- clean:3.2.0:clean (default-clean) @ origination-service ---
+[INFO] Deleting /home/user/CPS-LOS/origination-service/target
+[INFO] 
+[INFO] --- resources:3.3.1:resources (default-resources) @ origination-service ---
+[INFO] Copying 35 resources from src/main/resources to target/classes
+[INFO] 
+[INFO] --- compiler:3.13.0:compile (default-compile) @ origination-service ---
+[INFO] Recompiling the module because of changed dependency.
+[INFO] Compiling 177 source files with javac [debug parameters release 21] to target/classes
+[INFO] 
+[INFO] --- resources:3.3.1:testResources (default-testResources) @ origination-service ---
+[INFO] skip non existing resourceDirectory /home/user/CPS-LOS/origination-service/src/test/resources
+[INFO] 
+[INFO] --- compiler:3.13.0:testCompile (default-testCompile) @ origination-service ---
+[INFO] No sources to compile
+[INFO] 
+[INFO] --- surefire:3.2.5:test (default-test) @ origination-service ---
+[INFO] Tests are skipped.
+[INFO] 
+[INFO] --- jar:3.4.1:jar (default-jar) @ origination-service ---
+[INFO] Building jar: /home/user/CPS-LOS/origination-service/target/origination-service.jar
+[INFO] 
+[INFO] --- spring-boot:3.5.16:repackage (default) @ origination-service ---
+[INFO] Replacing main artifact /home/user/CPS-LOS/origination-service/target/origination-service.jar with repackaged archive, adding nested dependencies in BOOT-INF/.
+[INFO] The original artifact has been renamed to /home/user/CPS-LOS/origination-service/target/origination-service.jar.original
+[INFO] 
+[INFO] -----------------------< com.helix:risk-service >-----------------------
+[INFO] Building risk-service 0.1.0                                       [7/13]
+[INFO]   from risk-service/pom.xml
+[INFO] --------------------------------[ jar ]---------------------------------
+[INFO] 
+[INFO] --- clean:3.2.0:clean (default-clean) @ risk-service ---
+[INFO] Deleting /home/user/CPS-LOS/risk-service/target
+[INFO] 
+[INFO] --- resources:3.3.1:resources (default-resources) @ risk-service ---
+[INFO] Copying 29 resources from src/main/resources to target/classes
+[INFO] 
+[INFO] --- compiler:3.13.0:compile (default-compile) @ risk-service ---
+[INFO] Recompiling the module because of changed dependency.
+[INFO] Compiling 152 source files with javac [debug parameters release 21] to target/classes
+[INFO] /home/user/CPS-LOS/risk-service/src/main/java/com/helix/risk/service/RiskService.java: Some input files use or override a deprecated API.
+[INFO] /home/user/CPS-LOS/risk-service/src/main/java/com/helix/risk/service/RiskService.java: Recompile with -Xlint:deprecation for details.
+[INFO] 
+[INFO] --- resources:3.3.1:testResources (default-testResources) @ risk-service ---
+[INFO] skip non existing resourceDirectory /home/user/CPS-LOS/risk-service/src/test/resources
+[INFO] 
+[INFO] --- compiler:3.13.0:testCompile (default-testCompile) @ risk-service ---
+[INFO] No sources to compile
+[INFO] 
+[INFO] --- surefire:3.2.5:test (default-test) @ risk-service ---
+[INFO] Tests are skipped.
+[INFO] 
+[INFO] --- jar:3.4.1:jar (default-jar) @ risk-service ---
+[INFO] Building jar: /home/user/CPS-LOS/risk-service/target/risk-service.jar
+[INFO] 
+[INFO] --- spring-boot:3.5.16:repackage (default) @ risk-service ---
+[INFO] Replacing main artifact /home/user/CPS-LOS/risk-service/target/risk-service.jar with repackaged archive, adding nested dependencies in BOOT-INF/.
+[INFO] The original artifact has been renamed to /home/user/CPS-LOS/risk-service/target/risk-service.jar.original
+[INFO] 
+[INFO] ---------------------< com.helix:decision-service >---------------------
+[INFO] Building decision-service 0.1.0                                   [8/13]
+[INFO]   from decision-service/pom.xml
+[INFO] --------------------------------[ jar ]---------------------------------
+[INFO] 
+[INFO] --- clean:3.2.0:clean (default-clean) @ decision-service ---
+[INFO] Deleting /home/user/CPS-LOS/decision-service/target
+[INFO] 
+[INFO] --- resources:3.3.1:resources (default-resources) @ decision-service ---
+[INFO] Copying 76 resources from src/main/resources to target/classes
+[INFO] Copying 4 resources from ../frontend/src/assets/fonts to target/classes/print-fonts
+[INFO] 
+[INFO] --- compiler:3.13.0:compile (default-compile) @ decision-service ---
+[INFO] Recompiling the module because of changed dependency.
+[INFO] Compiling 357 source files with javac [debug parameters release 21] to target/classes
+[INFO] /home/user/CPS-LOS/decision-service/src/main/java/com/helix/decision/service/FiguresPackageService.java: /home/user/CPS-LOS/decision-service/src/main/java/com/helix/decision/service/FiguresPackageService.java uses or overrides a deprecated API.
+[INFO] /home/user/CPS-LOS/decision-service/src/main/java/com/helix/decision/service/FiguresPackageService.java: Recompile with -Xlint:deprecation for details.
+[INFO] /home/user/CPS-LOS/decision-service/src/main/java/com/helix/decision/service/FiguresPackageService.java: Some input files use unchecked or unsafe operations.
+[INFO] /home/user/CPS-LOS/decision-service/src/main/java/com/helix/decision/service/FiguresPackageService.java: Recompile with -Xlint:unchecked for details.
+[INFO] 
+[INFO] --- resources:3.3.1:testResources (default-testResources) @ decision-service ---
+[INFO] skip non existing resourceDirectory /home/user/CPS-LOS/decision-service/src/test/resources
+[INFO] 
+[INFO] --- compiler:3.13.0:testCompile (default-testCompile) @ decision-service ---
+[INFO] No sources to compile
+[INFO] 
+[INFO] --- surefire:3.2.5:test (default-test) @ decision-service ---
+[INFO] Tests are skipped.
+[INFO] 
+[INFO] --- jar:3.4.1:jar (default-jar) @ decision-service ---
+[INFO] Building jar: /home/user/CPS-LOS/decision-service/target/decision-service.jar
+[INFO] 
+[INFO] --- spring-boot:3.5.16:repackage (default) @ decision-service ---
+[INFO] Replacing main artifact /home/user/CPS-LOS/decision-service/target/decision-service.jar with repackaged archive, adding nested dependencies in BOOT-INF/.
+[INFO] The original artifact has been renamed to /home/user/CPS-LOS/decision-service/target/decision-service.jar.original
+[INFO] 
+[INFO] --------------------< com.helix:portfolio-service >---------------------
+[INFO] Building portfolio-service 0.1.0                                  [9/13]
+[INFO]   from portfolio-service/pom.xml
+[INFO] --------------------------------[ jar ]---------------------------------
+[INFO] 
+[INFO] --- clean:3.2.0:clean (default-clean) @ portfolio-service ---
+[INFO] Deleting /home/user/CPS-LOS/portfolio-service/target
+[INFO] 
+[INFO] --- resources:3.3.1:resources (default-resources) @ portfolio-service ---
+[INFO] Copying 21 resources from src/main/resources to target/classes
+[INFO] 
+[INFO] --- compiler:3.13.0:compile (default-compile) @ portfolio-service ---
+[INFO] Recompiling the module because of changed dependency.
+[INFO] Compiling 121 source files with javac [debug parameters release 21] to target/classes
+[INFO] /home/user/CPS-LOS/portfolio-service/src/main/java/com/helix/portfolio/service/CustomerPortfolio360Service.java: Some input files use unchecked or unsafe operations.
+[INFO] /home/user/CPS-LOS/portfolio-service/src/main/java/com/helix/portfolio/service/CustomerPortfolio360Service.java: Recompile with -Xlint:unchecked for details.
+[INFO] 
+[INFO] --- resources:3.3.1:testResources (default-testResources) @ portfolio-service ---
+[INFO] skip non existing resourceDirectory /home/user/CPS-LOS/portfolio-service/src/test/resources
+[INFO] 
+[INFO] --- compiler:3.13.0:testCompile (default-testCompile) @ portfolio-service ---
+[INFO] No sources to compile
+[INFO] 
+[INFO] --- surefire:3.2.5:test (default-test) @ portfolio-service ---
+[INFO] Tests are skipped.
+[INFO] 
+[INFO] --- jar:3.4.1:jar (default-jar) @ portfolio-service ---
+[INFO] Building jar: /home/user/CPS-LOS/portfolio-service/target/portfolio-service.jar
+[INFO] 
+[INFO] --- spring-boot:3.5.16:repackage (default) @ portfolio-service ---
+[INFO] Replacing main artifact /home/user/CPS-LOS/portfolio-service/target/portfolio-service.jar with repackaged archive, adding nested dependencies in BOOT-INF/.
+[INFO] The original artifact has been renamed to /home/user/CPS-LOS/portfolio-service/target/portfolio-service.jar.original
+[INFO] 
+[INFO] ---------------------< com.helix:copilot-service >----------------------
+[INFO] Building copilot-service 0.1.0                                   [10/13]
+[INFO]   from copilot-service/pom.xml
+[INFO] --------------------------------[ jar ]---------------------------------
+[INFO] 
+[INFO] --- clean:3.2.0:clean (default-clean) @ copilot-service ---
+[INFO] Deleting /home/user/CPS-LOS/copilot-service/target
+[INFO] 
+[INFO] --- resources:3.3.1:resources (default-resources) @ copilot-service ---
+[INFO] Copying 14 resources from src/main/resources to target/classes
+[INFO] 
+[INFO] --- compiler:3.13.0:compile (default-compile) @ copilot-service ---
+[INFO] Recompiling the module because of changed dependency.
+[INFO] Compiling 8 source files with javac [debug parameters release 21] to target/classes
+[INFO] 
+[INFO] --- resources:3.3.1:testResources (default-testResources) @ copilot-service ---
+[INFO] skip non existing resourceDirectory /home/user/CPS-LOS/copilot-service/src/test/resources
+[INFO] 
+[INFO] --- compiler:3.13.0:testCompile (default-testCompile) @ copilot-service ---
+[INFO] No sources to compile
+[INFO] 
+[INFO] --- surefire:3.2.5:test (default-test) @ copilot-service ---
+[INFO] Tests are skipped.
+[INFO] 
+[INFO] --- jar:3.4.1:jar (default-jar) @ copilot-service ---
+[INFO] Building jar: /home/user/CPS-LOS/copilot-service/target/copilot-service.jar
+[INFO] 
+[INFO] --- spring-boot:3.5.16:repackage (default) @ copilot-service ---
+[INFO] Replacing main artifact /home/user/CPS-LOS/copilot-service/target/copilot-service.jar with repackaged archive, adding nested dependencies in BOOT-INF/.
+[INFO] The original artifact has been renamed to /home/user/CPS-LOS/copilot-service/target/copilot-service.jar.original
+[INFO] 
+[INFO] ----------------------< com.helix:limit-service >-----------------------
+[INFO] Building limit-service 0.1.0                                     [11/13]
+[INFO]   from limit-service/pom.xml
+[INFO] --------------------------------[ jar ]---------------------------------
+[INFO] 
+[INFO] --- clean:3.2.0:clean (default-clean) @ limit-service ---
+[INFO] Deleting /home/user/CPS-LOS/limit-service/target
+[INFO] 
+[INFO] --- resources:3.3.1:resources (default-resources) @ limit-service ---
+[INFO] Copying 22 resources from src/main/resources to target/classes
+[INFO] 
+[INFO] --- compiler:3.13.0:compile (default-compile) @ limit-service ---
+[INFO] Recompiling the module because of changed dependency.
+[INFO] Compiling 48 source files with javac [debug parameters release 21] to target/classes
+[INFO] 
+[INFO] --- resources:3.3.1:testResources (default-testResources) @ limit-service ---
+[INFO] skip non existing resourceDirectory /home/user/CPS-LOS/limit-service/src/test/resources
+[INFO] 
+[INFO] --- compiler:3.13.0:testCompile (default-testCompile) @ limit-service ---
+[INFO] No sources to compile
+[INFO] 
+[INFO] --- surefire:3.2.5:test (default-test) @ limit-service ---
+[INFO] Tests are skipped.
+[INFO] 
+[INFO] --- jar:3.4.1:jar (default-jar) @ limit-service ---
+[INFO] Building jar: /home/user/CPS-LOS/limit-service/target/limit-service.jar
+[INFO] 
+[INFO] --- spring-boot:3.5.16:repackage (default) @ limit-service ---
+[INFO] Replacing main artifact /home/user/CPS-LOS/limit-service/target/limit-service.jar with repackaged archive, adding nested dependencies in BOOT-INF/.
+[INFO] The original artifact has been renamed to /home/user/CPS-LOS/limit-service/target/limit-service.jar.original
+[INFO] 
+[INFO] ---------------------< com.helix:workflow-service >---------------------
+[INFO] Building workflow-service 0.1.0                                  [12/13]
+[INFO]   from workflow-service/pom.xml
+[INFO] --------------------------------[ jar ]---------------------------------
+[INFO] 
+[INFO] --- clean:3.2.0:clean (default-clean) @ workflow-service ---
+[INFO] Deleting /home/user/CPS-LOS/workflow-service/target
+[INFO] 
+[INFO] --- resources:3.3.1:resources (default-resources) @ workflow-service ---
+[INFO] Copying 20 resources from src/main/resources to target/classes
+[INFO] 
+[INFO] --- compiler:3.13.0:compile (default-compile) @ workflow-service ---
+[INFO] Recompiling the module because of changed dependency.
+[INFO] Compiling 38 source files with javac [debug parameters release 21] to target/classes
+[INFO] /home/user/CPS-LOS/workflow-service/src/main/java/com/helix/workflow/client/DefinitionClient.java: /home/user/CPS-LOS/workflow-service/src/main/java/com/helix/workflow/client/DefinitionClient.java uses unchecked or unsafe operations.
+[INFO] /home/user/CPS-LOS/workflow-service/src/main/java/com/helix/workflow/client/DefinitionClient.java: Recompile with -Xlint:unchecked for details.
+[INFO] 
+[INFO] --- resources:3.3.1:testResources (default-testResources) @ workflow-service ---
+[INFO] skip non existing resourceDirectory /home/user/CPS-LOS/workflow-service/src/test/resources
+[INFO] 
+[INFO] --- compiler:3.13.0:testCompile (default-testCompile) @ workflow-service ---
+[INFO] No sources to compile
+[INFO] 
+[INFO] --- surefire:3.2.5:test (default-test) @ workflow-service ---
+[INFO] Tests are skipped.
+[INFO] 
+[INFO] --- jar:3.4.1:jar (default-jar) @ workflow-service ---
+[INFO] Building jar: /home/user/CPS-LOS/workflow-service/target/workflow-service.jar
+[INFO] 
+[INFO] --- spring-boot:3.5.16:repackage (default) @ workflow-service ---
+[INFO] Replacing main artifact /home/user/CPS-LOS/workflow-service/target/workflow-service.jar with repackaged archive, adding nested dependencies in BOOT-INF/.
+[INFO] The original artifact has been renamed to /home/user/CPS-LOS/workflow-service/target/workflow-service.jar.original
+[INFO] 
+[INFO] ---------------------< com.helix:gateway-service >----------------------
+[INFO] Building gateway-service 0.1.0                                   [13/13]
+[INFO]   from gateway-service/pom.xml
+[INFO] --------------------------------[ jar ]---------------------------------
+[INFO] 
+[INFO] --- clean:3.2.0:clean (default-clean) @ gateway-service ---
+[INFO] Deleting /home/user/CPS-LOS/gateway-service/target
+[INFO] 
+[INFO] --- resources:3.3.1:resources (default-resources) @ gateway-service ---
+[INFO] Copying 2 resources from src/main/resources to target/classes
+[INFO] 
+[INFO] --- compiler:3.13.0:compile (default-compile) @ gateway-service ---
+[INFO] Recompiling the module because of changed dependency.
+[INFO] Compiling 17 source files with javac [debug parameters release 21] to target/classes
+[INFO] /home/user/CPS-LOS/gateway-service/src/main/java/com/helix/gateway/OpenApiIndexGatewayFilterFactory.java: /home/user/CPS-LOS/gateway-service/src/main/java/com/helix/gateway/OpenApiIndexGatewayFilterFactory.java uses or overrides a deprecated API.
+[INFO] /home/user/CPS-LOS/gateway-service/src/main/java/com/helix/gateway/OpenApiIndexGatewayFilterFactory.java: Recompile with -Xlint:deprecation for details.
+[INFO] 
+[INFO] --- resources:3.3.1:testResources (default-testResources) @ gateway-service ---
+[INFO] skip non existing resourceDirectory /home/user/CPS-LOS/gateway-service/src/test/resources
+[INFO] 
+[INFO] --- compiler:3.13.0:testCompile (default-testCompile) @ gateway-service ---
+[INFO] Recompiling the module because of changed dependency.
+[INFO] Compiling 1 source file with javac [debug parameters release 21] to target/test-classes
+[INFO] 
+[INFO] --- surefire:3.2.5:test (default-test) @ gateway-service ---
+[INFO] Tests are skipped.
+[INFO] 
+[INFO] --- jar:3.4.1:jar (default-jar) @ gateway-service ---
+[INFO] Building jar: /home/user/CPS-LOS/gateway-service/target/gateway-service.jar
+[INFO] 
+[INFO] --- spring-boot:3.5.16:repackage (default) @ gateway-service ---
+[INFO] Replacing main artifact /home/user/CPS-LOS/gateway-service/target/gateway-service.jar with repackaged archive, adding nested dependencies in BOOT-INF/.
+[INFO] The original artifact has been renamed to /home/user/CPS-LOS/gateway-service/target/gateway-service.jar.original
+[INFO] ------------------------------------------------------------------------
+[INFO] Reactor Summary for Helix Platform 0.1.0:
+[INFO] 
+[INFO] Helix Platform ..................................... SUCCESS [  0.118 s]
+[INFO] helix-auth ......................................... SUCCESS [  2.305 s]
+[INFO] helix-common ....................................... SUCCESS [  5.911 s]
+[INFO] config-service ..................................... SUCCESS [  3.009 s]
+[INFO] counterparty-service ............................... SUCCESS [  2.903 s]
+[INFO] origination-service ................................ SUCCESS [  3.084 s]
+[INFO] risk-service ....................................... SUCCESS [  2.645 s]
+[INFO] decision-service ................................... SUCCESS [  5.697 s]
+[INFO] portfolio-service .................................. SUCCESS [  1.646 s]
+[INFO] copilot-service .................................... SUCCESS [  0.585 s]
+[INFO] limit-service ...................................... SUCCESS [  0.997 s]
+[INFO] workflow-service ................................... SUCCESS [  0.948 s]
+[INFO] gateway-service .................................... SUCCESS [  1.013 s]
+[INFO] ------------------------------------------------------------------------
+[INFO] BUILD SUCCESS
+[INFO] ------------------------------------------------------------------------
+[INFO] Total time:  31.219 s
+[INFO] Finished at: 2026-12-26T02:56:49Z
+[INFO] ------------------------------------------------------------------------

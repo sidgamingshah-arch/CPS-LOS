@@ -170,6 +170,8 @@ public class MasterController {
         com.helix.common.filing.ChargeFilingRulePolicy.validate(masterType, recordKey, payload);
         // Theme M: REPORT_SCHEDULE (an ACTIVE REPORT_DEFINITION, a DAILY / WEEKLY / MONTHLY cadence, recipient ROLES only).
         if (reportSchedules != null) reportSchedules.validate(masterType, recordKey, payload);
+        // U5 lane e: DASHBOARD_DEFINITION (closed keys, 1-12 KPI / TABLE / BAR widgets, the grid, the engine's vocabulary).
+        com.helix.common.report.DashboardDefinitionPolicy.validate(masterType, recordKey, payload);
         // U1a: JURISDICTION_AVAILABILITY (a jurisdiction profile's key, exactly {onboarding: boolean}; global, MasterDataService).
         if (jurisdictionAvailability != null) jurisdictionAvailability.validate(masterType, recordKey, payload);
         // Theme O: LANGUAGE (one active default, ltr / rtl, a script), UI_TRANSLATION and the <EVENT>_APPLICANT_<LANG> templates.

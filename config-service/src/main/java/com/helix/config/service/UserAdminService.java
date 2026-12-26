@@ -407,31 +407,40 @@ public class UserAdminService {
     public record Approval(Map<String, Object> change, Map<String, Object> credential) {
     }
 
-    /** What the approval's transaction committed, and the roles it removed (they decide the cache push). */
-    private record Applied(Approval approval, String actorKey, List<String> removedRoles) {
+    /**
+     * What the approval's transaction committed, the roles it removed and, for a MOVER whose org unit changed, the unit
+     * before and after (null when it did not change). Together they decide the cache push.
+     */
+    private record Applied(Approval approval, String actorKey, List<String> removedRoles,
+                           Map<String, Object> orgUnitMove) {
     }
 
     /**
      * Approves change {@code ref}: every record of the person moves in one transaction. Once it has committed, a
-     * change that removed a role (every LEAVER; a MOVER whose roles lose one) is pushed to each service's
-     * actor-directory cache (owner Q-c); each service's outcome is stated on the answer as {@code rbacCachePush}.
+     * change that removed a role (every LEAVER; a MOVER whose roles lose one) or moved the org unit (a MOVER whose
+     * orgUnit changed in any way, a narrowing included) is pushed to each service's actor-directory cache (owner Q-c;
+     * U4 lane d ND3: a unit-scoped read takes the reader's unit from that cache). Each service's outcome is stated on
+     * the answer as {@code rbacCachePush}.
      */
     public Approval approve(String ref, String actor, Map<String, Object> body) {
         Applied applied = approveInTransaction(ref, actor, body);
         boolean push = LEAVER.equals(String.valueOf(applied.approval().change().get("kind")))
-                || !applied.removedRoles().isEmpty();
+                || !applied.removedRoles().isEmpty()
+                || applied.orgUnitMove() != null;
         if (!push) return applied.approval();
         Map<String, Object> change = new LinkedHashMap<>(applied.approval().change());
-        change.put("rbacCachePush", pushRbacCaches(applied.approval().change(), applied.actorKey(), applied.removedRoles()));
+        change.put("rbacCachePush", pushRbacCaches(applied.approval().change(), applied.actorKey(), applied.removedRoles(),
+                applied.orgUnitMove()));
         return new Approval(change, applied.approval().credential());
     }
 
     /**
      * After the commit, never inside it: a service that cannot be told is logged and stamped on config's trail with its
      * reason ({@code USER_CHANGE_RBAC_PUSH_FAILED}); it never blocks or rolls back the approval, and that service's
-     * cache keeps the old roles until its own cache life ends.
+     * cache keeps the old roles and org unit until its own cache life ends.
      */
-    private Map<String, Object> pushRbacCaches(Map<String, Object> change, String key, List<String> removedRoles) {
+    private Map<String, Object> pushRbacCaches(Map<String, Object> change, String key, List<String> removedRoles,
+                                               Map<String, Object> orgUnitMove) {
         String ref = String.valueOf(change.get("changeRef"));
         List<Map<String, Object>> services = new ArrayList<>();
         List<String> failed = new ArrayList<>();
@@ -451,11 +460,12 @@ public class UserAdminService {
                 d.put("service", o.service());
                 d.put("reason", o.reason());
                 d.put("removedRoles", removedRoles);
+                if (orgUnitMove != null) d.put("orgUnit", orgUnitMove);
                 try {
                     audit.system(UserAdminReadClient.PRINCIPAL, "USER_CHANGE_RBAC_PUSH_FAILED",
                             "UserChange", ref, "Change " + ref + " for " + key + " applied, but " + o.service()
                                     + " was not told to drop its role cache (" + o.reason() + "); it keeps the old roles "
-                                    + "until its cache life ends", d);
+                                    + "and org unit until its cache life ends", d);
                 } catch (Exception e) {
                     log.error("user administration: could not stamp the failed role-cache push of {} to {}: {}", ref,
                             o.service(), e.toString());
@@ -464,12 +474,13 @@ public class UserAdminService {
         }
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("removedRoles", removedRoles);
+        if (orgUnitMove != null) out.put("orgUnit", orgUnitMove);
         out.put("services", services);
         out.put("failed", failed);
         out.put("note", failed.isEmpty()
-                ? "Every service was told to drop its role cache: the removal is in force at once."
-                : "Not told: " + HumanText.list(failed) + ". Those services keep the old roles until their cache life "
-                        + "ends (helix.rbac.cache-ttl-seconds); the approval stands.");
+                ? "Every service was told to drop its role cache: the change is in force at once."
+                : "Not told: " + HumanText.list(failed) + ". Those services keep the old roles and org unit until their "
+                        + "cache life ends (helix.rbac.cache-ttl-seconds); the approval stands.");
         return out;
     }
 
@@ -622,7 +633,20 @@ public class UserAdminService {
             if (!JOINER.equals(c.getKind()) && end.roles() != null) {
                 for (String r : new TreeSet<>(s.roles())) if (!end.roles().contains(r)) removed.add(r);
             }
-            return new Applied(new Approval(out, credential), s.key(), removed);
+            // ND3: a MOVER whose org unit changed is pushed too, whatever the direction. Both sides are read the way
+            // endState reads a proposed unit (trimmed, blank = no unit), so a stored " R1 " or "" is not a move.
+            Map<String, Object> orgUnitMove = null;
+            if (MOVER.equals(c.getKind())) {
+                Object prior = s.role() == null || s.role().getPayload() == null ? null : s.role().getPayload().get("orgUnit");
+                String before = unitOrNull(prior);
+                String after = unitOrNull(end.orgUnit());
+                if (!Objects.equals(before, after)) {
+                    orgUnitMove = new LinkedHashMap<>();
+                    orgUnitMove.put("before", before);
+                    orgUnitMove.put("after", after);
+                }
+            }
+            return new Applied(new Approval(out, credential), s.key(), removed, orgUnitMove);
         });
     }
 
@@ -1009,26 +1033,35 @@ public class UserAdminService {
     }
 
     /**
-     * Credential custody (round 2): the access administrator who approved a JOINER that was answered an initial
-     * credential held that joiner's password, so the two are one person for this act — neither checks a change the
-     * other proposed, in either direction. The link is permanent: a later password change does not clear it, since the
-     * holder could have made it. Under oidc / ldap no credential is answered, so no link exists.
+     * Credential custody (round 2, widened in round 3): the access administrator who approved a JOINER that was
+     * answered an initial credential held that joiner's password, so the two are one person for this act. Neither
+     * checks a change the other proposed, and neither checks a change ABOUT the other, in either direction. The link is
+     * permanent: a later password change does not clear it, since the holder could have made it. It is not transitive
+     * (a holder of a holder is not linked). Under oidc / ldap no credential is answered, so no link exists.
      */
     private void requireNoCredentialCustody(UserChange c, String checker, String decision) {
         String proposer = c.getProposedBy();
-        if (proposer == null || checker == null) return;
+        String subject = c.getActorKey();
+        if (checker == null) return;
         java.util.Set<String> keys = new java.util.LinkedHashSet<>();
         keys.add(checker.trim().toLowerCase(java.util.Locale.ROOT));
-        keys.add(proposer.trim().toLowerCase(java.util.Locale.ROOT));
+        if (proposer != null) keys.add(proposer.trim().toLowerCase(java.util.Locale.ROOT));
+        if (subject != null) keys.add(subject.trim().toLowerCase(java.util.Locale.ROOT));
         for (UserChange j : changes.findByKindAndStatusAndActorKeyIn(JOINER, APPLIED, keys)) {
-            if (!credentialAnswered(j)) continue;
-            boolean joinerChecksApprover = ActorIdentity.same(j.getDecidedBy(), proposer) && ActorIdentity.same(j.getActorKey(), checker);
-            boolean approverChecksJoiner = ActorIdentity.same(j.getDecidedBy(), checker) && ActorIdentity.same(j.getActorKey(), proposer);
-            if (joinerChecksApprover || approverChecksJoiner) {
-                throw ApiException.forbiddenAutonomy("'" + j.getActorKey() + "' and '" + j.getDecidedBy() + "' are linked by "
-                        + "credential custody: " + j.getDecidedBy() + " approved " + j.getActorKey() + "'s joiner change "
-                        + j.getChangeRef() + " and was answered " + j.getActorKey() + "'s initial credential, so neither may "
-                        + decision + " a change the other proposed (segregation of duties)");
+            if (!credentialAnswered(j) || j.getChangeRef().equals(c.getChangeRef())) continue;
+            String holder = j.getDecidedBy(), joiner = j.getActorKey();
+            String link = "'" + joiner + "' and '" + holder + "' are linked by credential custody: " + holder
+                    + " approved " + joiner + "'s joiner change " + j.getChangeRef() + " and was answered " + joiner
+                    + "'s initial credential, so ";
+            if (proposer != null && ((ActorIdentity.same(holder, proposer) && ActorIdentity.same(joiner, checker))
+                    || (ActorIdentity.same(holder, checker) && ActorIdentity.same(joiner, proposer)))) {
+                throw ApiException.forbiddenAutonomy(link + "neither may " + decision + " a change the other proposed "
+                        + "(segregation of duties)");
+            }
+            if (subject != null && ((ActorIdentity.same(holder, checker) && ActorIdentity.same(joiner, subject))
+                    || (ActorIdentity.same(joiner, checker) && ActorIdentity.same(holder, subject)))) {
+                throw ApiException.forbiddenAutonomy(link + "'" + checker + "' may not " + decision + " change "
+                        + c.getChangeRef() + " about '" + subject + "' (segregation of duties)");
             }
         }
     }
@@ -1390,9 +1423,11 @@ public class UserAdminService {
                 ? "A leaver's registered sessions are ended on approval (the gateway refuses them from its next refresh). "
                         + "Sessions minted before this release are not registered and end at their own expiry, at most the session cap."
                 : "Under " + securityMode + " the identity provider owns sessions: a leaver's identity-provider session "
-                        + "is not ended here (end it at the identity provider). A removed role is pushed to every service's "
-                        + "role cache on approval and is in force at once; a service that could not be told is named on "
-                        + "the approval's answer and keeps the old roles until its cache life ends.");
+                        + "is not ended here (end it at the identity provider). The role-cache push is not delivered under "
+                        + securityMode + " (each service asks a bearer of it, and the push carries none): a removed role "
+                        + "or a moved org unit takes effect at each service's role-cache life (helix.rbac.cache-ttl-seconds, "
+                        + "default 5 s), "
+                        + "and the approval's answer names each service it could not tell.");
         m.put("login", builtInLogins() ? "built-in" : "NOT_APPLICABLE (the identity provider owns credentials)");
         if (JOINER.equals(c.getKind())) {
             m.put("lockout", "A returning person's sign-in lockout, if any, stays until an access administrator unlocks it.");
@@ -1492,6 +1527,12 @@ public class UserAdminService {
 
     static String str(Object o) {
         return o == null ? "" : String.valueOf(o).strip();
+    }
+
+    /** An org unit as endState reads a proposed one: trimmed, and a blank value is no unit (null). */
+    static String unitOrNull(Object o) {
+        String u = o == null ? null : str(o);
+        return u == null || u.isEmpty() ? null : u;
     }
 
     static List<String> strings(Object raw) {

@@ -416,7 +416,7 @@ The merged list holds 265 suites with no duplicate name. This merge commit carri
 | **N6** (product) | `cb3b035` | **The gap.** A hub 400 or 404 was read as NOT_STATED, so a scan deleted an OPEN external signal. The hub answers 400 when its NEWS / LITIGATION `EXTERNAL_DATA_DOMAIN` record is not served (retired, scoped, or skipped on read) and 404 when it does not hold the counterparty. **The fix.** `PortfolioUpstreamClient.externalFacts` now answers either one as `{state: REFUSED, reason}`. `EwsService.evaluate` maps that to NOT_EVALUATED `HUB_REFUSED` for that domain only; unlike an outage, the later triggers are still read. `carriedForward` carries `HUB_REFUSED` beside `HUB_UNAVAILABLE` and `TRIGGER_HELD`. Only a read the hub answered (a 200) replaces a prior row, whether it states a record or "nothing has landed". The hub's own 400 / 404 answers are unchanged, because risk's BUREAU inputs read them too. The invariant is now stated in INTEGRATIONS, in §1 item 3 and in the §9 CLAUDE.md bullet. **A defect found on the way.** The first run threw a 500 from `carriedForward`: `Set.of(...).contains(null)` throws, and an EVALUATED check has no reason code. The guard is in the same commit. **Proof** (`9bda0a7`, private stage G, after the held scan): two `HubProxy` modes, and `Proxy.fault` now receives the full request path. `refused` answers the NEWS facts read 400 in the hub's own message shape. NEWS is then `HUB_REFUSED`, quoting the message. LITIGATION is still EVALUATED, and both facts reads reached the hub. The kept row has the same id, OPEN and HIGH; it is named under `externalCarriedForward` with `HUB_REFUSED`, is not among the run's signals, and is on the trail. `nocp` answers every facts read 404, and both checks are then `HUB_REFUSED` with every carried reason `HUB_REFUSED`. The SUBJECT_NOT_COUNTERPARTY scan that follows still drops the row. |
 | **N4** | `5b45db0` | The under-floor party now sits under a 1e11 INR total: 60,000,000,000.01 / 20,000,000,000.00 / 19,999,999,999.99. The last share is 19.99999999999 %, which a scale-10 division rounds up to 20.0000000000. The existing checks are unchanged: the at-floor party is a candidate, the under-floor one is not. |
 | **N3** | `5b45db0` | cp_u's landed `counterpartyValueBy` has the keys `{CUSTOMER: {INR, USD}, SUPPLIER: {INR}}`, with CUSTOMER.USD 50,000,000 and SUPPLIER.INR 800,000,000. CUSTOMER.INR equals the landed CUSTOMER / INR parties' values added as floats in their listed order, as the connector adds them. |
-| **N1** | `9bda0a7` | `internal_oracle` states (type, severity, source, score, rationale, proposedAction) from the cut's formulas. Scores are rounded as `build()` rounds them. The `%.1f` / `%.2f` text uses the exact binary value, rounded HALF_UP, as Java formats it. `internal_fields()` reads the same six fields from the scan. Every oracle comparison (C, D, and the private healthy, config-down and hub-down runs) uses them. The rationale is compared only on the deterministic lane: the suite reads C's EWS_SCAN `llmDrafted`. The check that DAYS_PAST_DUE HIGH is present is kept. |
+| **N1** | `9bda0a7` | `internal_oracle` states (type, severity, source, score, rationale, proposedAction) from the cut's formulas. Scores are rounded as `build()` rounds them. The `%.1f` / `%.2f` text uses the exact binary value, rounded HALF_UP, as Java formats it. *Corrected in round 4 (r3-nit-3): Java rounds the shortest decimal digits HALF_UP, not the exact binary value; since `58b7430` `_jfmt` rounds `repr(x)`.* `internal_fields()` reads the same six fields from the scan. Every oracle comparison (C, D, and the private healthy, config-down and hub-down runs) uses them. The rationale is compared only on the deterministic lane: the suite reads C's EWS_SCAN `llmDrafted`. *Corrected in round 4 (r3-nit-2): that switch was read from one deal's scan (`ref`) and applied to every comparison. Since `58b7430` each comparison reads the `llmDrafted` of the scan it compares.* The check that DAYS_PAST_DUE HIGH is present is kept. |
 | **N2** | `9bda0a7` | C keeps `ref`'s pre-case ECL row. In H, after the stored-row checks: NEWS is set back to no lookback, `ref` is scanned, and a fixture check requires exactly one OPEN HIGH `EXTERNAL_ADVERSE_NEWS` row. Then `POST /ecl` runs. The new row's stage, pd12m, pdLifetime, lgd, ead, macroOverlay, ecl, iracClass, iracProvision, reportedProvision and stagingBasis equal the pre-case row's; every key must be present. |
 | **N5** | `1035b44` | A generates the proposal with `{"format": "FULL_CAM"}`, keeps every version's version, markdown, html and sections, and requires the markdown to render `## Industry outlook (advisory)` (a fixture check). F compares the same read byte for byte (canon), beside `figures_of_record`. |
 | **c-io-1** | `1035b44` | **Oracle.** A builds an oracle of the cut's `facts()` as (label, source) pairs in its order. It reads the profile, and the industry view with the profile's own sector, jurisdiction and segment, as the narrative does. A asserts that `facts0`'s (marker, label, source) equals `("P<i>", label, source)` over it, with at least three facts. **Re-draft.** After F, every note is switched off; `retire()` is now idempotent, so `main`'s `finally` submits nothing twice. The narrative is then drafted again: its facts equal `facts0` byte for byte, its `factsSha256` equals the first draft's, and under `--private` the recorded user prompt equals the pre-note prompt byte for byte. |
@@ -447,7 +447,7 @@ re-ran N5a alone with the flag moved, and that is the row above.
 
 **R2**, the round-2 mutation that clears the internal signals when an external trigger is read, is still caught by
 the six-field comparison. N1 left the oracle non-empty (DAYS_PAST_DUE HIGH is a fixture check), so clearing the
-internal signals cannot equal it. R2 was not re-run in round 3.
+internal signals cannot equal it. R2 was not re-run in round 3; it was re-run in round 4 (§12.2).
 
 
 ### 11.3 Follow-ups named in the review (not reopened)
@@ -506,3 +506,42 @@ stack was then started fresh in a new data directory. `e2e_base_posture --live`:
 
 **Nothing needs an approval nobody can give.** The branch is pushed and is not merged anywhere; the merge into
 product/base is the integrator's.
+
+
+## 12. Round 4 — round-3 follow-ups
+
+The round-3 review (of `e4e625d`) was READY_WITH_FOLLOWUPS, with four items. Each is a new commit on this branch.
+product/base was not merged in this round.
+
+### 12.1 Changes
+
+| Item | Commit | Change |
+|---|---|---|
+| **r3-nit-2** (rationale switch not lane-aware) | `58b7430` | The `RATIONALE_COMPARED` global is gone. `internal_oracle` and `internal_fields` always carry six fields. Every oracle comparison goes through `same_internal(sigs, want, scan_detail)`, which drops the rationale from both sides only when the compared scan's own EWS_SCAN detail says `llmDrafted`. The detail comes from `latest_scan_event(ref)` for C's deal, `latest_scan_event(ref_d)` for both DPD-45 comparisons, and the private run's `last_event()` for its four comparisons. A new fixture check makes no call: it feeds the helper the DPD-45 oracle as signal dicts. With every rationale reworded, the list must match under `{"llmDrafted": true}` and must not match under `{}`. The unmodified list must match under `{}`. |
+| **r3-nit-3** (`_jfmt` rounding) | `58b7430` | `_jfmt` rounds `Decimal(repr(x))` HALF_UP, the shortest decimal digits, as Java's `%.nf` does. The docstring says so. A new stack-free check asserts `_jfmt(1.005, 2) == "1.01"` and `_jfmt(4.35, 1) == "4.4"`. Both strings were confirmed once against `String.format("%.2f|%.1f", 1.005, 4.35)` on the stack's JDK (OpenJDK 21.0.13.1), which prints `1.01|4.4`; this is recorded in the suite. |
+| **r3-nit-1** (javadoc detached) | `58b7430` | In `EwsService`, `CARRIED_REASONS` and its comment moved above `carriedForward`'s javadoc. The javadoc attaches to the method again. No behaviour changes, so no mutation applies. The proof is the portfolio-service build and the unchanged suite result below. |
+| **R2 re-run** | — | The round-2 mutation was planted again against the six-field comparison (§12.2). |
+
+### 12.2 Mutations (10.4 format)
+
+| Id | Mutation | Suite | Result | First failing check |
+|---|---|---|---|---|
+| r3-nit-2a | `same_internal` ignores the scan detail and always compares the rationale (the old module default) | `e2e_external_ews` | 158 / 1 | fixture (no call): the comparison drops the rationale only on a scan whose detail says llmDrafted |
+| r3-nit-3a | `_jfmt` back to `Decimal(x)` | `e2e_external_ews` | 158 / 1 | fixture (no call): the oracle formats as Java's %.nf does (got `1.00 4.3`) |
+| R2 | rule 6 clears the internal signals when an external trigger is read (`raised.removeIf(...)` after `externalChecks`) | `e2e_external_ews` | 153 / 6 | the DPD-45 deal (enabled, nothing landed): its internal signals are unchanged and equal the oracle (`[]` vs the DAYS_PAST_DUE HIGH six-tuple) |
+
+Each mutant was restored before the next. The R2 runner rebuilt portfolio-service from the restored sources and
+restarted it. The two suite mutants were reverted with `git checkout`. The tree was clean before the final run.
+
+### 12.3 Verification
+
+- `mvn -q -o -DskipTests -Dmaven.compiler.release=21 -pl portfolio-service -am package`: success, before the
+  mutations and again on restore.
+- `python3 -m py_compile scripts/e2e_external_ews.py`: OK.
+- `e2e_external_ews`, live on this lane's stack after the last change, with portfolio-service rebuilt from the
+  restored sources: **159 passed, 0 failed**. That is 157 at round 3 plus the two fixture checks. The result is unchanged by the
+  r3-nit-1 move.
+- The full regression was not re-run, as the review asked; the integrator runs it at merge. No helix-common,
+  migration or frontend file changed.
+- Q-c7 (proposeLead and a GST party already held by GSTIN) is still with the owner. Its behaviour is unchanged.
+

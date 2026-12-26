@@ -2782,6 +2782,58 @@ export const reports = {
     call<ReportResult>(`/portfolio/api/reports/${key}/run`, "GET", undefined, actor),
 };
 
+// ---- U5 lane e: the dashboard designer (every widget run as its reader, one request per widget) ----
+export type DashboardWidget = {
+  id: string; kind: "KPI" | "TABLE" | "BAR"; title: string; dataset: string;
+  dimensions?: string[];
+  measures: { field: string; agg: string; as: string }[];
+  filters?: { field: string; op: string; value: any }[];
+  sort?: { by: string; dir: string }[]; limit?: number;
+  position: { row: number; col: number; width: number; height: number };
+};
+export type DashboardDefinition = { title: string; description?: string; widgets: DashboardWidget[] };
+export type DashboardListItem = { key: string; title: string; version: number; state: "ACTIVE" | "HELD"; reason?: string; definitionSha256?: string };
+/** An OWN_UNIT answer names the unit it was narrowed to: its code, and its name when the unit states one. */
+export type ScopeUnit = { scopeUnit?: string; scopeUnitName?: string };
+export type DashboardList = ScopeUnit & {
+  readAs: string; scope: string;
+  shared: { state: "READ" | "NOT_STATED"; reason?: string; items: DashboardListItem[] };
+  personal: DashboardListItem[];
+};
+export type DashboardView = ScopeUnit & {
+  key: string; version: number; title: string; description?: string; widgets: DashboardWidget[];
+  source: "SHARED" | "PERSONAL"; readAs: string; scope: string | null; scopeReason?: string;
+  state?: "ACTIVE" | "HELD"; reason?: string; definitionSha256?: string;
+};
+export type WidgetRun = ScopeUnit & {
+  dashboardKey?: string | null; dashboardVersion?: number | null; widgetId: string; kind: string;
+  state: "STATED" | "NOT_STATED"; reason?: string; result?: ReportResult; scope: string | null; readAs: string;
+};
+export const dashboards = {
+  list: (actor: string) => call<DashboardList>("/portfolio/api/dashboards", "GET", undefined, actor),
+  shared: (key: string, actor: string) =>
+    call<DashboardView>(`/portfolio/api/dashboards/shared/${encodeURIComponent(key)}`, "GET", undefined, actor),
+  sharedWidget: (key: string, widgetId: string, version: number, actor: string) =>
+    call<WidgetRun>(`/portfolio/api/dashboards/shared/${encodeURIComponent(key)}/widgets/${encodeURIComponent(widgetId)}?version=${version}`, "GET", undefined, actor),
+  personal: (actor: string) => call<DashboardListItem[]>("/portfolio/api/dashboards/personal", "GET", undefined, actor),
+  personalOne: (key: string, actor: string) =>
+    call<DashboardView>(`/portfolio/api/dashboards/personal/${encodeURIComponent(key)}`, "GET", undefined, actor),
+  // A delete and a fresh save restart a personal dashboard at version 1, so the definition's sha256 rides with the
+  // version: a replaced dashboard is refused (DASHBOARD_DEFINITION_MOVED / PERSONAL_DASHBOARD_MOVED), never run.
+  personalWidget: (key: string, widgetId: string, version: number, sha: string | undefined, actor: string) =>
+    call<WidgetRun>(`/portfolio/api/dashboards/personal/${encodeURIComponent(key)}/widgets/${encodeURIComponent(widgetId)}?version=${version}${sha ? `&sha=${encodeURIComponent(sha)}` : ""}`, "GET", undefined, actor),
+  savePersonal: (key: string, definition: DashboardDefinition, base: { version: number; sha?: string } | undefined, actor: string) =>
+    call<DashboardListItem>(`/portfolio/api/dashboards/personal/${encodeURIComponent(key)}`, "PUT",
+      base === undefined ? { definition } : base.sha ? { definition, baseVersion: base.version, baseSha256: base.sha } : { definition, baseVersion: base.version }, actor),
+  deletePersonal: (key: string, version: number, sha: string | undefined, actor: string) =>
+    call<{ key: string; deleted: boolean }>(`/portfolio/api/dashboards/personal/${encodeURIComponent(key)}?version=${version}${sha ? `&sha=${encodeURIComponent(sha)}` : ""}`, "DELETE", undefined, actor),
+  preview: (widget: DashboardWidget, actor: string) =>
+    call<WidgetRun>("/portfolio/api/dashboards/widgets/preview", "POST", { widget }, actor),
+  validate: (recordKey: string | undefined, payload: DashboardDefinition, actor: string) =>
+    call<{ valid: boolean; widgets: number }>("/portfolio/api/dashboards/definitions/validate", "POST",
+      recordKey ? { recordKey, payload } : { payload }, actor),
+};
+
 // ---- [C1b] appended: deterministic rating-transition matrix (bespoke report, not the ad-hoc
 // builder — the generic engine has no pivot, no ladder ordering and no row-normalised measure).
 // Semantics: ORIGINATION -> CURRENT over booked exposures; NOT period-over-period.

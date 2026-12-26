@@ -37,6 +37,9 @@ Every path that could leave the bank, its shipped default, and what an air-gappe
 | Telemetry export | none built in; actuator exposes `health,info` | the same; no `OTEL_*`, Zipkin, Sentry or Langfuse variable | `TELEMETRY_*` |
 | Fonts | every face bundled under `frontend/src/assets/fonts` (DM Sans, Manrope, IBM Plex Sans Arabic for Theme O, IBM Plex Sans Devanagari for U3), each listed in `fonts-manifest.json` with family, weight, subset, licence, source and sha256, and each a CycloneDX `file` component in `sbom/helix-frontend.cdx.json` (week 4); a bilingual document's print page embeds its second language's face as a `data:` URI (CSP `font-src data:` only); no font CDN | the same; a replacement face is added to the manifest with its licence file, then `build_sbom.py --skip-maven` | `FONTS` |
 
+The module HA front (`docker/module_front.py`, `docker-compose.module-ha.yml`, U5 lane a) connects only to its two
+configured copies on the module's own network: an internal relay, not an egress path; nothing to allow-list.
+
 Runtime approvals are governed too: a host can be added to an egress channel only through a maker-checker
 `LLM_EGRESS_ALLOWLIST` record (one exact host, a channel, a purpose). In an air-gapped deployment approve only
 internal hosts; the live self-check (`--stack`) lists every approved host.

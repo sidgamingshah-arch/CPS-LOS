@@ -474,7 +474,7 @@ def _create_case(ctx, params):
             "POST /api/cps/answers." % cps_service.CPS_CASE_PREFIX)
     with _write_lock:
         return intake_service.create_case(
-            ctx.conn, ctx.json_body(), ctx.actor, utcnow())
+            ctx.conn, body, ctx.actor, utcnow())
 
 
 @route("GET", "/api/cases/{case_id}/documents")
@@ -572,11 +572,18 @@ def _add_document(ctx, params):
 
     Not a PDF: see the note at the top of intake_service. The pages land in
     `doc_page` and a citable `source_ref` is minted for each one.
+
+    The body is read BEFORE the write lock is taken: a caller that sends its
+    headers and then trickles or stalls its body would otherwise hold the
+    module's one writer for as long as the socket allows, and every other
+    write would wait behind it. The refusals a caller can be given for the
+    body itself (413, 400 short_body, 400 bad_json) are unchanged, because
+    nothing else in this handler runs before the read.
     """
+    body = ctx.json_body(limit=MAX_DOCUMENT_BODY)
     with _write_lock:
         return intake_service.add_document(
-            ctx.conn, params["case_id"],
-            ctx.json_body(limit=MAX_DOCUMENT_BODY), ctx.actor, utcnow())
+            ctx.conn, params["case_id"], body, ctx.actor, utcnow())
 
 
 @route("GET", "/api/cases/{case_id}")
@@ -679,10 +686,13 @@ def _submit_financials(ctx, params):
 
     Goes through the contract, the twelve ingest gates and confirmation in the
     same order as the seed -- a caller cannot skip a gate by posting here.
+
+    The body is read before the write lock, as in `_add_document`.
     """
+    body = ctx.json_body()
     with _write_lock:
         return intake_service.submit_financials(
-            ctx.conn, params["case_id"], ctx.json_body(), ctx.actor, utcnow())
+            ctx.conn, params["case_id"], body, ctx.actor, utcnow())
 
 
 @route("POST", "/api/cases/{case_id}/financials/extract", roles=(auth.ANALYST,))
@@ -1462,13 +1472,17 @@ class Ctx:
             raise ServiceError(400, "empty_body",
                                "This endpoint expects a file as the request "
                                "body, and the body is empty.")
-        return self.handler.rfile.read(length)
+        data = self.handler.rfile.read(length)
+        _require_whole(data, length)
+        return data
 
     def json_body(self, limit: int = MAX_BODY) -> dict:
         if self._body is not None:
             return self._body
         length = self._length(limit)
         raw = self.handler.rfile.read(length) if length else b"{}"
+        if length:
+            _require_whole(raw, length)
         try:
             parsed = json.loads(raw.decode("utf-8") or "{}")
         except (UnicodeDecodeError, json.JSONDecodeError) as exc:
@@ -1478,6 +1492,18 @@ class Ctx:
             raise ServiceError(400, "bad_json", "Request body must be a JSON object.")
         self._body = parsed
         return parsed
+
+
+def _require_whole(data: bytes, length: int) -> None:
+    """A body shorter than its Content-Length is refused before anything is
+    parsed or stored. A complete body always reads whole; only an end of
+    stream (a caller or a relay that closed mid-body) reads short, and a short
+    read kept would store a truncated document as if it were the upload."""
+    if len(data) < length:
+        raise ServiceError(400, "short_body",
+                           "The request body ended after %d of the %d bytes "
+                           "its Content-Length declared; nothing was stored."
+                           % (len(data), length))
 
 
 class Handler(BaseHTTPRequestHandler):

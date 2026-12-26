@@ -356,6 +356,12 @@ jurisdiction packs.
 **Owner decision (2026-12-10):** automated credit decisions are in scope — made by a deterministic policy that named
 people signed, inside limits they set; AI never decides and no AI output is an input to an automated decision.
 
+## Held — not scheduled: `docs/ROADMAP-HELD.md`
+
+The gaps and partials a requirement-by-requirement RFP alignment found (2026-12-26), kept apart at the owner's request:
+338 items (13 gaps, 325 partials), each sized, with the work shared by several items listed first and the work before
+any demonstration on bank data next. None is in a lane or a batch. An item moves into this roadmap when it is picked up.
+
 ## Suggested sequencing
 
 - **Now:** in-flight items; A1–A4 and A6; B4; C1–C3; E8 (fixes to gates that exist), then E4–E7. The memo experience and provable safety are what users and buyers

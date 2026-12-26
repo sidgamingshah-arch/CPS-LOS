@@ -542,7 +542,7 @@ public class ExternalDataHub {
             }
             Map<String, Object> finished;
             try {
-                finished = callReserved(a, p, cp, domain, code, endpoint, requestId, body, land, n, chain, attempts);
+                finished = callReserved(a, p, cp, domain, code, endpoint, requestId, body, land, n, chain, attempts, subject);
             } catch (RuntimeException | Error e) {
                 releaseIfUnfinished(a);
                 throw e;
@@ -646,7 +646,8 @@ public class ExternalDataHub {
      */
     private Map<String, Object> callReserved(Attempt a, ExternalDataRegistry.Provider p, Counterparty cp, Spec domain,
                                              String code, String endpoint, String requestId, byte[] body, boolean land,
-                                             int n, String chain, List<Map<String, Object>> attempts) {
+                                             int n, String chain, List<Map<String, Object>> attempts,
+                                             Map<String, Object> subject) {
         long t0 = System.nanoTime();
         ExternalDataHttp.Answer ans;
         try {
@@ -663,13 +664,13 @@ public class ExternalDataHub {
         a.row.setResponseBytes(ans.body().length);
         a.row.setResponseSha256(sha256(ans.body()));
         if (ans.status() >= 500) {
-            unavailable(a, "provider " + code + " answered " + ans.status() + reasonOf(ans));
+            unavailable(a, "provider " + code + " answered " + ans.status() + reasonOf(ans, subject));
             attempts.add(a.view());
             return CONTINUE_CHAIN;
         }
         if (ans.status() != 200) {
             a.row.setOutcome("REJECTED");
-            a.row.setMessage(cut("provider " + code + " refused the request: " + ans.status() + reasonOf(ans), 1000));
+            a.row.setMessage(cut("provider " + code + " refused the request: " + ans.status() + reasonOf(ans, subject), 1000));
             save(a);
             attempts.add(a.view());
             return notStated(chain, cp, domain, "REJECTED_BY_PROVIDER", a.row.getMessage(), attempts);
@@ -1484,9 +1485,40 @@ public class ExternalDataHub {
         return code;
     }
 
-    private static String reasonOf(ExternalDataHttp.Answer ans) {
-        String m = UpstreamErrors.messageOf(new String(ans.body(), StandardCharsets.UTF_8));
-        return m == null ? "" : " — " + cut(m, 300);
+    /**
+     * The provider's own diagnosis of a refusal or an outage, kept for the call row, the audit summary and the reason,
+     * with every subject value it echoes (four characters or more, case-insensitively) masked BEFORE any cut — so a
+     * provider that repeats the identifier it was sent never puts its clear value into the store or the trail. A
+     * plain-text body is masked before {@link UpstreamErrors#messageOf} reads it, since that read cuts plain text and a
+     * value straddling its cut would no longer match whole; a JSON / XML body reaches the parser unaltered (a value
+     * echoed as a bare JSON number must not turn it into invalid JSON) and is masked once parsed. Both passes run.
+     */
+    static String reasonOf(ExternalDataHttp.Answer ans, Map<String, Object> subject) {
+        String raw = new String(ans.body(), StandardCharsets.UTF_8);
+        String head = raw.strip();
+        boolean structured = head.startsWith("{") || head.startsWith("[") || head.startsWith("<");
+        String m = UpstreamErrors.messageOf(structured ? raw : maskEchoes(raw, subject));
+        return m == null ? "" : " — " + cut(maskEchoes(m, subject), 300);
+    }
+
+    /**
+     * {@code text} with each subject value of four or more characters replaced, case-insensitively, by its mask — the
+     * longest value first, so a value held inside a longer one (a PAN inside a GSTIN) never leaves the longer one's
+     * remainder in clear.
+     */
+    static String maskEchoes(String text, Map<String, Object> subject) {
+        if (text == null || subject == null) return text;
+        String out = text;
+        List<String> values = new java.util.ArrayList<>();
+        for (Object v : subject.values()) if (v != null) values.add(String.valueOf(v).strip());
+        values.sort(java.util.Comparator.comparingInt(String::length).reversed());
+        for (String s : values) {
+            if (s.length() < 4) continue;
+            out = java.util.regex.Pattern.compile(java.util.regex.Pattern.quote(s),
+                    java.util.regex.Pattern.CASE_INSENSITIVE | java.util.regex.Pattern.UNICODE_CASE)
+                    .matcher(out).replaceAll(java.util.regex.Matcher.quoteReplacement(mask(s)));
+        }
+        return out;
     }
 
     static String hostOf(String url) {

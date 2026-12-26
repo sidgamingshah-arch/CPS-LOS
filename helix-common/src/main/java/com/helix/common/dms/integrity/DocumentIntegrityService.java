@@ -38,8 +38,13 @@ import java.util.stream.Collectors;
  *   <li><b>Malware scan</b> ({@link MalwareScanService}): the built-in signature check always, the configured
  *       scanner after it. INFECTED quarantines the document (never served); NOT_SCANNED is never "clean" and, under
  *       {@code helix.dms.scan.fail-closed} (default), quarantines it too until a person accepts the risk.</li>
- *   <li><b>Tamper indicators</b> ({@link PdfForensics}, PDFs): incremental updates, text added by an update or
- *       typed over a white-out, page images behind text layers, metadata mismatches, active content.</li>
+ *   <li><b>Tamper indicators</b> ({@link PdfForensics}, PDFs; {@link ImageForensics}, JPEG / PNG): incremental updates, text added by an update or
+ *       typed over a white-out, page images behind text layers, metadata mismatches, active content; for an image,
+ *       editor software, capture / modification dates, data after the image end the file does not declare, PNG CRC
+ *       and chunk-order anomalies and a declared type that names another format (chosen by the bytes' magic; an
+ *       image whose bytes carry the PDF magic in their first 1024 bytes, or that is declared a PDF, is read by
+ *       PdfForensics too, and where PDFBox reads at least one page of it or PdfForensics finds PDF structure is
+ *       checked as a PDF as well, {@code IMG_EMBEDDED_PDF}).</li>
  *   <li><b>CA-certificate verification</b> ({@link CertificateCheck}): the UDIN, and the provider's answer — NOT
  *       VERIFIED when there is no provider.</li>
  *   <li><b>Validity / expiry</b> ({@link ValidityCheck}, the governed {@code DOCUMENT_VALIDITY_RULE} master).</li>
@@ -143,8 +148,39 @@ public class DocumentIntegrityService {
             checks.put("validity", "NOT_RUN — the document is quarantined");
         } else {
             try {
-                boolean pdf = DocumentText.isPdf(doc.getFilename(), doc.getContentType(), content);
-                if (pdf) {
+                // read once, before the arms: the image arm asks whether PDFBox read these bytes as a PDF
+                DocumentText.Pages pages = DocumentText.pages(doc.getFilename(), doc.getContentType(), content, TEXT_CAP);
+                // U5 lane f: the bytes' magic decides first — a JPEG / PNG is read as an image whatever it is declared
+                ImageForensics.Format img = ImageForensics.detect(content);
+                if (img != null) {
+                    // bytes the platform may read as a PDF (DocumentText.isPdf: %PDF- in the first 1024 bytes, or
+                    // declared a PDF — PDFBox loads a declared PDF leniently, header or none) are checked by
+                    // PdfForensics too; its findings count where PDFBox read the bytes as a PDF (a page of text, or
+                    // a scanned page) or PdfForensics found PDF structure (pdfStructure) — decided before the image
+                    // walk, whose budget measures the pdf key
+                    Map<String, Object> extra = new LinkedHashMap<>();
+                    PdfForensics.Report p = null;
+                    if (DocumentText.isPdf(doc.getFilename(), doc.getContentType(), content)) {
+                        PdfForensics.Report probe = PdfForensics.analyse(content);
+                        if (pdfboxRead(pages) || pdfStructure(probe, content)) {
+                            p = probe;
+                            extra.put("pdf", Map.of("coverage", p.coverage()));
+                        }
+                    }
+                    ImageForensics.Report f = ImageForensics.analyse(content, doc.getFilename(), doc.getContentType(), extra);
+                    drafts.addAll(f.findings());
+                    if (p != null) {
+                        drafts.addAll(p.findings());
+                        drafts.add(IntegrityFindingDraft.of("TAMPER", "IMG_EMBEDDED_PDF", "WARN",
+                                "The image also carries a PDF the platform reads as one: it was checked as both",
+                                new LinkedHashMap<>(Map.of("imageFormat", img.name(), "pdfCoverage", p.coverage()))));
+                    }
+                    Map<String, Object> t = new LinkedHashMap<>();
+                    t.put("coverage", f.coverage());
+                    t.put("summary", f.summary());
+                    t.putAll(extra);
+                    checks.put("tamper", t);
+                } else if (DocumentText.isPdf(doc.getFilename(), doc.getContentType(), content)) {
                     PdfForensics.Report f = PdfForensics.analyse(content);
                     drafts.addAll(f.findings());
                     Map<String, Object> t = new LinkedHashMap<>();
@@ -152,10 +188,9 @@ public class DocumentIntegrityService {
                     t.put("summary", f.summary());
                     checks.put("tamper", t);
                 } else {
-                    checks.put("tamper", "NOT_APPLICABLE — the tamper indicators read PDF structure; this is "
-                            + (doc.getContentType() == null ? "not a PDF" : doc.getContentType()));
+                    checks.put("tamper", "NOT_APPLICABLE — the tamper indicators read PDF, JPEG and PNG structure; this is "
+                            + (doc.getContentType() == null ? "not a PDF or a JPEG / PNG image" : doc.getContentType()));
                 }
-                DocumentText.Pages pages = DocumentText.pages(doc.getFilename(), doc.getContentType(), content, TEXT_CAP);
                 textMethod = pages.method();
                 textNote = pages.note();
                 String text = pages.hasText() ? pages.joined() : null;
@@ -652,5 +687,35 @@ public class DocumentIntegrityService {
 
     private static String cut(String s, int n) {
         return s == null ? null : s.length() > n ? s.substring(0, n) : s;
+    }
+
+    /**
+     * U5 lane f: whether PDFBox read the bytes as a PDF with at least one page — text, or a scanned page. A load with
+     * no page, or a parse failure (also method PDFBOX), reads false.
+     */
+    static boolean pdfboxRead(DocumentText.Pages pages) {
+        // both PDF branches of DocumentText.pages say PDFBOX, a parse failure included: a loaded page is the test
+        return "PDFBOX".equals(pages.method()) && (pages.hasText() || pages.scanned());
+    }
+
+    /**
+     * U5 lane f: whether PdfForensics found PDF structure in an image's bytes — at least one {@code N G obj} object, or
+     * a {@code %PDF-} / {@code %FDF-} header anywhere. A plain image merely declared a PDF has neither and adds nothing.
+     */
+    static boolean pdfStructure(PdfForensics.Report p, byte[] b) {
+        Object n = p.summary() == null ? null : p.summary().get("objects");
+        if (n instanceof Number num && num.intValue() > 0) return true;
+        return contains(b, "%PDF-") || contains(b, "%FDF-");
+    }
+
+    private static boolean contains(byte[] b, String ascii) {
+        if (b == null) return false;
+        byte[] m = ascii.getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+        outer:
+        for (int i = 0; i + m.length <= b.length; i++) {
+            for (int j = 0; j < m.length; j++) if (b[i + j] != m[j]) continue outer;
+            return true;
+        }
+        return false;
     }
 }

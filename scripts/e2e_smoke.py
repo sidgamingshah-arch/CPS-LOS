@@ -551,6 +551,16 @@ st, a = call("POST", "/copilot/api/copilot/ask", {"question": "What is the inter
 check("copilot enforces persona scope (RM blocked from RATING)", st == 200 and a["refused"], f"{st} {a.get('intent')}")
 st, a = call("POST", "/copilot/api/copilot/ask", {"question": "What's the rating and PD?", "reference": ref}, actor="analyst.user")
 check("copilot answers in-scope w/ citations", st == 200 and a["grounded"] and len(a["citations"]) >= 1, f"{st}")
+# The deal reference written in the question (no reference field) is resolved, and its random characters
+# never pick the intent: 'Summarise <ref>' is a SUMMARY of this deal for an ANALYST, whatever the reference
+# spells.
+# This deal's reference is random; the deterministic guard is e2e_copilot_broad section H (crafted references).
+st, a = call("POST", "/copilot/api/copilot/ask", {"question": f"Summarise {ref}"}, actor="analyst.user")
+a = a if isinstance(a, dict) else {}
+check("copilot 'Summarise <ref>' (reference only in the question) is a grounded SUMMARY of that deal",
+      st == 200 and a.get("intent") == "SUMMARY" and a.get("grounded") is True and a.get("refused") is False
+      and any(ref in (c.get("endpoint") or "") for c in a.get("citations") or []),
+      f"{st} {a.get('intent')} {(a.get('answer') or '')[:120]}")
 
 print("== 15. Connector ingestion (idempotent, provenance, failures surfaced) ==")
 envelope = {"source": "SANCTIONS_SCREENING", "vendor": "WorldCheck", "idempotencyKey": f"WC-{cp_id}-e2e",

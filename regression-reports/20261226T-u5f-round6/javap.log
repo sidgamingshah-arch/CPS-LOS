@@ -1,0 +1,3 @@
+start 2026-12-26T02:56:49Z
+  static boolean pdfboxRead(com.helix.common.dms.DocumentText$Pages);
+  static boolean pdfStructure(com.helix.common.dms.integrity.PdfForensics$Report, byte[]);

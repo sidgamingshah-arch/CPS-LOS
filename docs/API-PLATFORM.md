@@ -82,6 +82,14 @@ as a CORS failure rather than the sentence; no path the UI builds is ever refuse
   `{"code":"PAYLOAD_TOO_LARGE","message":"Request body … is larger than the N-byte limit on route …"}` before it reaches a
   service. For a chunked body the bytes up to the limit have already been streamed to the service when the 413 is
   returned; the service sees an aborted, incomplete request and stores nothing from it.
+- **A `-long` route is a route id of its own.** A path moved to a `<service>-long` route
+  (`docs/HTTP-CLIENT-INVENTORY.md`) leaves `<service>`'s rate bucket (a tier client's bucket is then
+  `<service>-long#<tier>`) and reads `rate.routes.<service>-long` and `size.routes.<service>-long` where it read
+  `<service>`'s entries; with none set it takes the global capacity, refill and `max-bytes` (a configured tier's own
+  values still apply), so a deployment that sets a per-route override for `<service>` sets it for `<service>-long` as
+  well. The refusal metric's `route` label is the route id too: a 429 or 413 on a moved path is counted under
+  `helix_gateway_refusals_total{route="<service>-long"}`, not under `route="<service>"`: an alert or dashboard on
+  `route="<service>"` must name the `-long` route as well (`route=~"<service>(-long)?"`).
 - **Per instance.** The buckets live in the gateway's memory (no Redis or other shared store). Behind a load balancer of
   N gateways a principal can reach up to N × the configured rate; a restart empties the buckets. A bank that needs one
   limit across instances puts it in front (its API manager / load balancer) or sets each instance to rate / N.
@@ -243,8 +251,8 @@ What is refused:
 - **A write:** 403 `SCOPE_REFUSED` at the gateway, because the two scopes are GET only. Had a scope been widened to a
   write, a service with a role directory refuses it 403 `READ_ONLY_PRINCIPAL` through the role. On config-service
   only the `helix.reports.read-only-principals` name list applies. To cover that service too, set it to
-  `powerbi.reader,system.report-reader,apiclient.<id>`: the property replaces the default list, so keep the
-  defaults. On the built-in modules only the GET-only scope applies.
+  `powerbi.reader,system.report-reader,system.user-admin,apiclient.<id>`: the property replaces the default list, so
+  keep the defaults. On the built-in modules only the GET-only scope applies.
 - **Any other path:** 403 `SCOPE_REFUSED`.
 - **The owners' raw source reads:** 403, as internal to the platform.
 - **Without the ACTOR_ROLE record:** the rows read is 403.

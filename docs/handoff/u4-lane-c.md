@@ -80,6 +80,9 @@ Each was applied to the working tree, built, run, reverted, and followed by a cl
 
 **Not run, with the reason:**
 
+> Superseded by §10.3 (round 2): every brief mutation has a row; the locks are raced in e2e_postgres_profile §5u.
+> Round 3 (§11) makes the report-request races deterministic and adds B15 and B19.
+
 - **The `KeyedLock` and the partial unique index.** On the private SQLite stacks (pool 1) `KeyedLock` is a no-op and the
   single writer serialises the two requests anyway. The race checks (guarantee §2, vendor §5 and §9 / §6) therefore
   cannot fail when the lock is removed. `e2e_postgres_profile` ran green in the regression (142 / 0, so both migration lines match), but it
@@ -202,7 +205,7 @@ facility; `LGD_COVER_INVALID` at rate time; `COVER_AMOUNT_NOT_POSITIVE` / `EAD_N
 | Q1 | Should a guarantee cover ever reach capital (credit-risk mitigation substitution) rather than only LGD? | Never |
 | Q2 | Should withdrawing a CONFIRMED cover be maker-checker? | One person with a reason |
 | Q3 | Should a cover stop counting once its scheme is retired or past `effectiveTo`? | It keeps its pinned version |
-| Q4 | Should a cover be allowed in a currency other than the deal's (with governed FX)? | Not counted, `COVER_CURRENCY_DIFFERS` |
+| Q4 | Should a cover be allowed in a currency other than the deal's (with governed FX)? | Not counted (today such a cover can only sit on a non-primary facility: COVER_FACILITY_NOT_IN_EAD; COVER_CURRENCY_DIFFERS is a guard) |
 | Q5 | Should rotation count per report kind rather than across kinds? | Across kinds |
 | Q6 | Should the RM be allowed to request a report? | The RM is deliberately excluded |
 | Q7 | Should the charges read be fail-soft when origination is down and no facility is covered? | Strict 502 |
@@ -354,11 +357,11 @@ rebuild. "Round" says where it ran. The brief's 21 come first, then this round's
 | B12 | Make `to` exclusive | 2 | Caught: vendor §2 "AGENCY_TO_TODAY: the boundary day itself is empanelled (200)" (409 AGENCY_NOT_EMPANELLED) |
 | B13 | Accept a body date | 2 | Caught: vendor §2 "a request with a body date is 400" (200), and the request-row count moved |
 | B14 | Count CANCELLED requests in the run | 2 | Caught: vendor §4 "a CANCELLED request does not count" (409 AGENCY_ROTATION_REQUIRED) |
-| B15 | Lock by application instead of counterparty | — | **Undetectable on SQLite** (pool 1; `rotationBasis` still reads the counterparty's history, so the sequential COUNTERPARTY case passes). The PostgreSQL rotation race uses one application, so it serialises on either key. A cross-application PostgreSQL race is a follow-up (§10.5). |
+| B15 | Lock by application instead of counterparty | 3 | **Undetectable on SQLite** (pool 1). On PostgreSQL, caught by §5u's B15 case (round 3, §11): with `lockKey = "application|" + ref` neither request waits on the held counterparty key, and both are 200 (rotation breached). |
 | B16 | (Tier 2) Apply `PERCENT_OF_COVER` to an uncovered facility | 2 | Caught: §13 "the charges read makes exactly one cover read" (500), the covered line and the note (121 / 4) |
 | B17 | (Tier 2) Keep the `rate` other-basis refusal | 2 | Caught: §13's in-force PERCENT_OF_LIMIT probe is refused 400 "rate belongs to basis PERCENT_OF_COVER" (the suite stops there) |
 | B18 | (Tier 2) Write `request_id DEFAULT 0` | 2 | **Not caught at first:** on a fresh store JPA writes an explicit NULL, and the rows-present harness accepts a declared default as the column's own (it reported "every legacy row carries the declared default 0", 25 / 0). Added vendor §9 "request_id is nullable with NO default" (`480d962`), which now fails (96 / 1). |
-| B19 | (Tier 2) Drop the `report-request` lock from the analyse link | — | **Undetectable on SQLite** (pool 1; `lockAndRecheck` still re-checks the status, so the sequential cases pass). No PostgreSQL race covers analyse; follow-up (§10.5). |
+| B19 | (Tier 2) Drop the `report-request` lock from the analyse link | 3 | **Undetectable on SQLite** (pool 1). On PostgreSQL, caught by §5u's B19 case (round 3, §11): with the lock removed from `lockAndRecheck` the analyse does not wait on the held key. |
 | B20 | (Tier 2) Merge the shared-field refusal into one line | 2 | Caught: `e2e_charges_schedule` §1 "refuses another basis's field present" (only "belongs to basis PERCENT_OF_COVER", no PERCENT_OF_LIMIT line) |
 | B21 | Skip the read-time `AgencyPanelPolicy.problems` | 2 | Caught: vendor §2 "AGENCY_RECORD_INVALID" (409 AGENCY_KIND_NOT_SERVED) and "none of the refusals wrote a request row" (0 → 1) |
 | R1-d | Decision ignores origination's `excluded` covers | 1 | Caught: §13 "the fee line is NOT_STATED" (110 / 1) |
@@ -381,7 +384,7 @@ rebuild. "Round" says where it ran. The brief's 21 come first, then this round's
 | V7 | Move the kind check above the suspension loop | 2 | Caught: AGENCY_SUSP_VAL_ONLY reads KIND_NOT_SERVED |
 | V8 | `last > bestLast` | 2 | Caught: §8 proposes B, then A, then VAL_ONLY |
 | PG1 | Remove the propose lock in `GuaranteeCoverService.propose` and drop `origination.ux_guarantee_cover_open` (psql, on the suite's throwaway cluster) | 2 | Caught by `e2e_postgres_profile` §5u: rounds holding 5, 3 and 5 PROPOSED rows (the first three failing rounds listed). A single round had passed under the same mutation, which is why the race now runs 8 rounds. |
-| PG2 | Remove `keyedLock.lock(LOCK, lockKey)` in `ReportRequestService.request` | 2 | Caught by §5u: two 200s in rounds 6, 13 and 14 of 30 (the first three listed). At 8 rounds it was caught once (rounds 2, 3) and missed once, so the race now runs 30 rounds. |
+| PG2 | Remove `keyedLock.lock(LOCK, lockKey)` in `ReportRequestService.request` | 2, 3 | Round 2: caught by chance (two 200s in rounds 6, 13 and 14 of 30; once missed at 8 rounds). Round 3: caught deterministically, on the first run, by every request wait check in §5u (§11). |
 
 
 ### 10.4 Verification
@@ -404,12 +407,7 @@ rebuild. "Round" says where it ran. The brief's 21 come first, then this round's
 
 ### 10.5 Follow-ups and items for the integrator
 
-- **Two PostgreSQL races not yet built** (both are undetectable on SQLite, B15 and B19):
-  - lock by application vs counterparty: parallel requests on TWO applications of one counterparty, to an agency
-    rotating per COUNTERPARTY at `maxConsecutive − 1`; acceptance: exactly one 200 per round. Command:
-    `HELIX_G1_SMOKE=0 python3 scripts/e2e_postgres_profile.py`, after adding the case to §5u;
-  - the analyse link: a cancel and an analyse naming one REQUESTED request, split across the two instances; acceptance:
-    exactly one succeeds, and the request is CANCELLED with no report linked, or RECEIVED naming the report.
+- **The two PostgreSQL races B15 and B19** are built in round 3 (§11).
 - **Migration order after the U3d merge.** product/base `d94c71d7` brings origination `V106.490`, which sorts BELOW this
   lane's `V106.540`–`542`. A fresh store applies them in order (the regression below), and so does a store at the cut
   (the V106.542 proof above starts at V106.390). A store that has already applied V106.540+ without V106.490 would
@@ -419,3 +417,43 @@ rebuild. "Round" says where it ran. The brief's 21 come first, then this round's
   merged review, which had a verifier per area, covers it.
 - **The aeccac6 commit message** says "3 of 8 cover rounds". The suite listed only the first three failing rounds, so the
   accurate statement is "at least 3", as §10.3 says.
+
+## 11. Round 3
+
+The round-2 verdict at `a0f61013` was READY_WITH_FOLLOWUPS. The round-3 items are on this branch as new commits; product/base
+was NOT merged this round. No item touched helix-common or a migration.
+
+### 11.1 Items
+
+| Item | Change | Proof |
+|---|---|---|
+| **u4c-r2-n1** (low): the rotation race caught a removed lock only by chance | `e2e_postgres_profile` §5u holds `(jhash('report-request'), jhash(<the application's counterpartyRef>))` from psql (the suite's `HeldLock`, as the commodity-trade case does), starts the two requests one per origination instance, checks that neither has returned after 4 s, releases, and requires exactly one 200 and one 409 `AGENCY_ROTATION_REQUIRED`. The 30 rounds became 2 (each deterministic). The module docstring's U4 lane c entry is updated. | Green; under PG2 every wait check fails on the first run (below). |
+| **B15** (follow-up): lock by application | A second application of the same counterparty and a global agency `G1_ROT_CP` rotating per COUNTERPARTY (max 2) with one earlier request. With the counterparty key held, one request per application, one per instance: both wait; released, one 200 and one 409 `AGENCY_ROTATION_REQUIRED`. | Green; under the B15 mutation both return at once and both are 200. |
+| **B19** (follow-up): the analyse link | One REQUESTED request on a fresh collateral. With its key held, a cancel on one instance and an analyse naming the request on the other: both wait; released, exactly one succeeds, and the request ends CANCELLED with no report linked, or RECEIVED naming the report (`origination.third_party_reports.request_id` read directly). | Green; under the B19 mutation the analyse does not wait. |
+| **u4c-r2-n2** (nit) | `run_regression.py`'s `e2e_guarantee_schemes` description: "a cover outside EAD (only the primary counts) / scheme not in the block / above EAD / covered LGD above base", ending "; §14 the base posture clean and removed". Text only. | `py_compile` |
+| **u4c-r2-n3** (nit) | §8 Q4's shipped default: "Not counted (today such a cover can only sit on a non-primary facility: COVER_FACILITY_NOT_IN_EAD; COVER_CURRENCY_DIFFERS is a guard)". | — |
+| **u4c-r2-n4** (nit) | §4's "Not run, with the reason" block opens with the line pointing to §10.3 and to this section. | — |
+
+The owner questions (Q3, Q6, Q10) are unchanged, and so are those behaviours.
+
+### 11.2 Mutations
+
+Each was applied to `ReportRequestService.java`, built with `mvn -pl origination-service -am package`, run with
+`HELIX_G1_SMOKE=0 python3 scripts/e2e_postgres_profile.py` on its own private cluster and stack, and reverted with
+`git checkout --`; origination was rebuilt after the last one (exit 0) and the tree is clean.
+
+| # | Mutation | Result |
+|---|---|---|
+| PG2 | Line 181: `keyedLock.lock(LOCK, lockKey)` removed from `request()` | **Caught on the first run** (150 / 3): the wait checks of COLLATERAL rounds 1 and 2 and of B15 fail (`waited=False`). B19, whose cancel and analyse keep their locks, passes. |
+| B15 | Line 174: `String lockKey = "application\|" + ref;` | **Caught** (149 / 4): the three request wait checks fail, and B15's outcome check fails with both requests 200 (rotation breached). |
+| B19 | Line 350: `keyedLock.lock(LOCK, link.lockKey())` removed from `lockAndRecheck` | **Caught** (152 / 1): B19's wait check fails (the analyse returned 200 at once, the cancel then 409 REPORT_REQUEST_NOT_OPEN). The outcome check alone passes, since one call still wins. That is why the wait check is the case's proof. |
+
+### 11.3 Verification
+
+| Check | Result |
+|---|---|
+| `e2e_postgres_profile` (`HELIX_G1_SMOKE=0`), green, before the mutations, on the same sources | **153 passed, 0 failed**: every §5u check passes, the seven new ones included |
+| `python3 -m py_compile` on `scripts/e2e_postgres_profile.py` and `scripts/run_regression.py` | OK |
+| `check_client_content` | 0 hits, before every push |
+| Full regression | Not re-run, as instructed: the integrator runs it at merge. |
+

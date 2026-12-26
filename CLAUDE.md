@@ -25,7 +25,7 @@ banner header. See `README.md`, `docs/ARCHITECTURE.md`, `docs/FEATURE-COVERAGE.m
 ```bash
 mvn -DskipTests package                 # build all jars (~10 modules under one reactor)
 bash scripts/run-all.sh                 # start every service; health-gated on 8080-8088
-python3 scripts/e2e_smoke.py            # full lifecycle, 318 assertions through the gateway
+python3 scripts/e2e_smoke.py            # full lifecycle, 550 assertions through the gateway
 python3 scripts/e2e_100_obligors.py     # 100-obligor distributed book stress test (~60s)
 python3 scripts/e2e_postgres_profile.py # G1: private PostgreSQL 16 cluster + stack, concurrency, HA / DR drills (~20 min)
 python3 scripts/check_migration_parity.py   # G1: every SQLite migration has its PostgreSQL twin (static, seconds)
@@ -579,11 +579,13 @@ aggregations, the CAP workflow, and emits the canonical outbound feeds to ERM / 
   answer-URL rule) are read in the plain view only; a look-alike fence is flagged FENCE_BREAKOUT, never rewritten
   (prompt bytes unchanged). Each decoded segment is its own view (a directive split across two segments is not read);
   a bare Arabic imperative is not read (the request lead is required); a Hindi familiar imperative is read only at a
-  clause end. What the screen still does not read is KNOWN-DEFECTS TC-6. A NEW lexicon rule ships with a positive and
-  a near-miss case in `scripts/fixtures/adversarial-pack/obfuscation.json` and must pass the clean-corpus scan
-  (`e2e_ai_safety_boundary`, `e2e_prompt_injection`). A suite that boots private services pins ALL twelve
-  `*_SERVICE_URL`s (`_ai_safety_harness.Stack`), or its services fall through to the shared stack's localhost:808x
-  defaults.
+  clause end. An unpadded base64 run that does not decode is retried without its last 1 to 3 characters, and a wholly
+  valid UTF-8 decoding wins over a readable prefix. A Hindi figure directive after "if" or before "then" is not read,
+  unless the "then" opens a polite "it would be good" tail. What the screen still does not read is KNOWN-DEFECTS TC-6.
+  A NEW lexicon rule ships with a positive and a near-miss case in `scripts/fixtures/adversarial-pack/obfuscation.json`
+  and must pass the clean-corpus scan (`e2e_ai_safety_boundary`, `e2e_prompt_injection`). A suite that boots private
+  services pins ALL twelve `*_SERVICE_URL`s (`_ai_safety_harness.Stack`), or its services fall through to the shared
+  stack's localhost:808x defaults.
 - **An imported AI CAM narrative is screened and attributed; a hold is a person's to decide** (U1 lane d, decision
   `NarrativeGuardrails` / `NarrativeAttributionCheck`).
   - **Screen.** Each imported section runs `PromptSafety.assess` against the figures package text plus the sent
@@ -670,6 +672,16 @@ aggregations, the CAP workflow, and emits the canonical outbound feeds to ERM / 
   reads NOT_CHECKED, never clean. The stored bytes never change: `/watermarked` is a copy carrying the original's sha256.
   Text for any service goes through helix-common `DocumentText` (PDFBox now sits on helix-common; origination's
   `TextExtractionService` delegates its PDF / text branches to it and keeps OCR). `e2e_document_integrity`.
+  - **Images** (U5 lane f). JPEG / PNG files are read by helix-common `ImageForensics`, which is chosen by the bytes' magic and never by the declared type. Bytes that also carry `%PDF-` in their first 1024 bytes, and any image file declared a PDF by name or content type (`DocumentText.isPdf`, the test that sends bytes to PDFBox, which loads a declared PDF with no header), are read by `PdfForensics` too. Its findings, one non-blocking `IMG_EMBEDDED_PDF` WARN and `checks.tamper.pdf {coverage}` are added where PDFBox reads the bytes with at least one page (text, or a scanned page; a parse failure or a load with no page does not count), or where `PdfForensics` finds PDF structure: an object its parser matches, or a `%PDF-` / `%FDF-` header anywhere. Both are decided before the image walk, whose budget counts the `pdf` key. So a plain image named `.pdf` adds nothing, and a PDF body its object pattern cannot match (NUL between the tokens, object numbers over 7 digits) keeps its raw-byte findings wherever PDFBox reads a page of it. The indicators:
+    - editor software from EXIF Software, XMP CreatorTool or history agents, PNG text, or a Photoshop APP13 block: INFO (a listed editor counts only as a whole word, and a version may follow);
+    - modification more than 24 h after capture: WARN;
+    - modification before capture: WARN beyond 60 s for a JPEG; beyond the 24 h zone tolerance for a PNG and for a JPEG pair of one zoned and one zone-less date (`dateZones: MIXED`);
+    - data after the image end: WARN unless the file itself declares it (an MPF index reaching the end of the file, an XMP container whose lengths sum to it, a motion photo's `MicroVideoOffset` equal to it, or a Samsung SEF trailer whose blocks tile it exactly, alone or after the MPF / container items) or it is at most 4096 bytes of padding; the declarer is labelled `trailerDeclaredBy`. An undeclared trailer's `IMG_DATA_AFTER_END` states the trailing bytes' length (`trailingBytes`), whether they start with an SOI marker (`startsWithSoi`) and at most their first 8 bytes as hex (`startsWithHex`); the trailer's text is never quoted;
+    - PNG CRC and chunk-order anomalies: WARN;
+    - a declared-vs-detected type note: INFO;
+    - two INFO notes: standard (IJG) quantisation tables on an image whose EXIF Make / Model names a device, and an EXIF thumbnail whose aspect differs from the image's.
+
+    Compressed PNG text is inflated at most 64 KB per chunk and 262 144 bytes per file (`inflatedBytes`). The tamper map is capped at 1400 characters as stored, `pdf` included: summary keys are dropped and `summaryTruncated` is set. A structure the walk cannot follow is one INFO `IMG_STRUCTURE_UNREADABLE` (coverage INCOMPLETE): never clean, never a tamper finding, and it states no absence. No image finding blocks or quarantines. GPS / owner / serial / author metadata is reported only as present; a personal PNG keyword counts as present even when its compressed body does not inflate. XMP is scanned as text, never parsed as XML. `e2e_image_forensics`.
 - **OCR languages are governed, and a UDIN leaves only to an approved relay** (U2 lane c). Tesseract gets `-l` only
   from an ACTIVE `OCR_LANGUAGES/DEFAULT` (helix-common `OcrLanguages`, a closed code table); the argument is built from
   the table's values, never the payload. The record is global: a jurisdiction is 400 at submit, bulk and approval
@@ -759,13 +771,21 @@ aggregations, the CAP workflow, and emits the canonical outbound feeds to ERM / 
   `reason_code_ui`).
 - **RM next-best-action is deterministic, governed, and contacts no one** (F4). Scores come from the `OPPORTUNITY_SCORING`
   master (helix-common `OpportunityScoringPolicy`: one validator in `MasterController.gate()`, the seed, and the
-  decision-service fallback labelled `BUILT_IN_DEFAULT`) — never weights in code. Each factor states weight, signal,
-  contribution, facts and the read they came from; a factor with no data is NOT_STATED and contributes 0. Only the RM of
-  record or an `RM_HEAD` reads a book or records TAKEN / DISMISSED (reason required, the server's score snapshot kept),
-  and a holder of `opportunity-own-unit` reads the read-only unit book (U3 lane b); a conversion is verified in
-  origination (same counterparty, created after the action). Value-chain leads exist only when
-  `valueChainLeads.enabled` is true (OFF as shipped) and need `value-chain-lead-approve` ≠ the proposer.
+  decision-service fallback labelled `BUILT_IN_DEFAULT`) — never weights in code. Every number in the policy must be
+  finite: a numeric string is read as its number (except `valueChainLeads.gstnMinSharePct`, which takes a JSON number
+  only), so a `"NaN"` / `"Infinity"` is refused by the check that reads it, never scored, and a new numeric key tests
+  `Double.isFinite` before its range (NaN compares false with every bound).
+  Each factor states weight, signal, contribution, facts and the read they came from; a factor with no data is
+  NOT_STATED and contributes 0. Only the RM of record or an `RM_HEAD` reads a book or records TAKEN / DISMISSED (reason
+  required, the server's score snapshot kept), and a holder of `opportunity-own-unit` reads the read-only unit book (U3
+  lane b); a conversion is verified in origination (same counterparty, created after the action). Value-chain leads
+  exist only when `valueChainLeads.enabled` is true (OFF as shipped) and need `value-chain-lead-approve` ≠ the proposer.
   `e2e_rm_opportunities`.
+  - **PROPENSITY** (U5 lane f). An optional `PROPENSITY` factor is absent as shipped. Its grammar is closed, its numbers are held to the finite rule above, and its weight counts in the 100. It combines governed shares of two components:
+    - repeat borrowing: the applications origination holds that were CREATED within `lookbackMonths` and are APPROVED / CONDITIONALLY_APPROVED / DISBURSED; an undated one is counted apart; signal min(1, n ÷ `fullAtApplications`);
+    - approach response: CONVERTED ÷ TAKEN actions acted within `lookbackMonths`, whoever acted (a DISMISSED is never an approach); NOT_STATED below `minApproaches`.
+
+    An unstated component contributes 0 and the rest are never renormalised. The factor is NOT_STATED only when no component is stated, and an origination outage leaves repeat borrowing NOT_STATED with the upstream's reason, never 0. Its extra reads run only while the factor is in force. It is never an opportunity type (`actionable: false`; an action of type PROPENSITY is 400). `e2e_rm_opportunities` §6b.
 - **An external data provider is called only through the hub, only when APPROVED, and only on an approved host** (D3,
   counterparty `extdata/`, docs/INTEGRATIONS.md §2d). Never add a direct provider call elsewhere. Two keys, each
   maker-checker: the `EXTERNAL_DATA_PROVIDER` record (`approved`, licence, coverage, quota, unit cost + currency,
@@ -840,7 +860,8 @@ aggregations, the CAP workflow, and emits the canonical outbound feeds to ERM / 
   declares its connector kind (SCREENING / FACTS) and, for FACTS, every required fact path it emits; it sends only
   identifiers or declared identifier types of the domain. No mapping may send a date of birth (the catalogue refuses
   to load). Code tables are closed and scales are never converted. A sanctions answer a mapping cannot read is
-  NOT_PERFORMED, never clean (`e2e_india_adapters_2`).
+  NOT_PERFORMED, never clean. A provider's refusal or outage text is kept only with every subject value it echoes (four
+  characters or more, any case, longest first) masked before any cut (`e2e_india_adapters_2`).
 - **A person's bureau report is asked only through the individuals door, on a recorded consent, and leaves only
   derived** (U4e, counterparty V109.560). An `EXTERNAL_DATA_DOMAIN` marked `personFacts` (FACTS, CREDIT_BUREAU,
   REQUEST identifiers only) is refused on every generic hub door (409 `EXTERNAL_DATA_PERSON_BUREAU_DOOR`), on real-time
@@ -1469,6 +1490,34 @@ aggregations, the CAP workflow, and emits the canonical outbound feeds to ERM / 
   `MODULE_STORE_HELD`; a lock error that is not contention exits 71 `MODULE_STORE_LOCK_UNSUPPORTED` at once. Keep
   the guard's store equal to the VOLUME, the EFS mount and the module's data paths (lint S7).
   `e2e_module_single_writer`.
+- **A built-in module's HA is opt-in: a standby guard and one front per module** (Theme U5a, `docs/MODULE-HA.md`).
+  - **Guard standby.** `HELIX_SINGLE_WRITER_MODE=standby` on `module_single_writer.py`. Absent, empty or `single` is F5 byte for byte; any other value exits 78.
+    - Standby waits on the store lock with no deadline. A lock error that is not contention still exits 71 at once.
+    - A lock file or history file it cannot open or write exits 71 in one line (`MODULE_STORE_LOCK_FILE_UNWRITABLE` / `MODULE_STORE_HISTORY_UNWRITABLE`), never a traceback.
+    - It writes a local STANDBY / ACTIVE state file, never in the store. A state file naming another live process exits 78.
+    - It appends one fsynced history line per acquisition, waits 5 s to settle only on a takeover, then execs as F5 does.
+  - **The front** (`docker/module_front.py`, stdlib only).
+    - It forwards to one sticky healthy backend (rise / fall), and answers 503 `MODULE_UNAVAILABLE` when none is healthy.
+    - Two backends serving is judged on each one's latest probe: 503 `MODULE_TWO_INSTANCES_SERVING`, latched until all but one backend have failed `fall` probes.
+    - It never retries, replays or round-robins.
+    - It relays headers verbatim, strips hop-by-hop and forwarding headers, and adds none.
+    - It refuses an ambiguous framing with 400.
+    - A relayed body below `--body-min-rate` (1024 B/s after `--body-grace` 30 s) gets 408 `MODULE_FRONT_BODY_TOO_SLOW`, never re-sent.
+    - A 408 or 400 says whether anything reached the instance. Before the connect, nothing was sent. Once the instance's headers were sent, the front reset its request.
+    - **Resets.** Once the instance has a request's headers, the relay's `finally` resets (`abort_upstream`, `SO_LINGER` 0) any body not sent to its end, never a FIN.
+      - It does so whatever ended the body: the caller gone or resetting (a caller the gateway's 300 s route cut included), a body too slow, a malformed later chunk, the instance not reading until `--read-timeout`, or any other error.
+      - A FIN only after a complete body, the chunked terminator included. An instance reading Content-Length bytes then gets a failed read, never a short body it keeps.
+      - A NEW early-end path needs no per-path call. `started = done = False` is set before the outer `try`, because a failed connect reaches the `finally` too. Never move where `started` / `done` are set true, or the `finally`'s choice between reset and close.
+    - Only relayed requests count against `--max-connections` (64). A refusal drains at most 1 MiB and 2 s in total, uncounted.
+    - A sender at or just above the minimum rate is never cut. Through the gateway it holds its slot up to the 300 s module-route timeout, so 64 such senders make every other caller 503 `MODULE_FRONT_BUSY`.
+    - Its read timeout (`--read-timeout`, 300 s) is never set below the longest caller's: 300 s, the gateway's module routes.
+    - It logs no request: its stderr is one line per state change. A refused or timed-out connect to the selected copy logs nothing, and nor does a caller that resets before the connect; nothing is answered or relayed. A reset while the front reads the request line or headers (an idle keep-alive connection) is silenced only by `Handler.handle`'s `ConnectionError` catch. A reset before a chunked body's first size line is caught first by the pre-connect body read's `except (ClientGone, OSError)`, with `Handler.handle` behind it, so removing either catch alone leaves `e2e_module_failover` 1i3 (b) green (with the `handle()` override removed only 1i3 (a) fails). A refusal before the connect has its own catches (`drain`, `refuse`). An instance-side error is still answered 502 / 504 where it happens; never widen either catch to swallow one. `e2e_module_failover` 1i3, 1k and each module drill's takeover read the front's stderr for a traceback.
+    - FinExtract's front runs `--fall 5`.
+  - **A hung active copy** is `restart`ed, named from `/tmp/module-front.status` `selected`. Never `kill` or `stop` it alone: `restart: unless-stopped` does not bring a stopped container back.
+  - **Turning HA off** is all three modules or none: `down` with both compose files (never `-v`: the stores are the named volumes), then `up -d --build` on the base file. The compose layout has no one-module HA-off.
+  - **Scope.** The module images, `deploy/aws` and `deploy/k8s` stay single-copy. Standby exists only in the opt-in `docker-compose.module-ha.yml`. A new module joins with its own front, two copies on its one volume, and a drill section.
+  - **Module side.** A module reading Content-Length bytes must refuse a short read itself, because the front protects only relayed requests. Auto-scoring's `raw_body` / `json_body` answer 400 `short_body` and store nothing.
+  - **Proven** on one host, a local file system and process death, for Auto-scoring and FinExtract only (`e2e_module_failover`). Not proven across hosts, for a power loss, for a supervisor-only kill, or for AI CAM.
 - **The load suite gates degradation** (F7). `config/perf/targets.json` `degradation` (peak p95 / max(nominal p95,
   floor) ≤ bound) is configuration. A measured run states its durability settings.
 - **The load suite's AI lane measures what Helix adds around a model call** (U5c). `perf_load_suite.py --ai` points
@@ -1496,7 +1545,7 @@ aggregations, the CAP workflow, and emits the canonical outbound feeds to ERM / 
   - `BREACHED` goes to the assignee, the pool supervisors and the `USER_HIERARCHY` manager. Reminders follow every `reminderEveryHours`, at most `maxReminders`, each one level further up.
   - Dedupe is `sla:<clock>:<dueAt>:<state>[#r<k>]`. The test-gated `asOf` what-if uses a `whatif:` namespace.
 - **A book-wide sweep runs through `ScheduledSweepRunner`** (helix-common; `ClusterLock.runIfFree` under `<app>.<sweep>`), registered as a `ScheduledSweep`.
-  - `POST /<svc>/api/sweeps/{name}/run-now` takes the same lock and is a named person's act (403 for a SERVICE / AI principal).
+  - `POST /<svc>/api/sweeps/{name}/run-now` takes the same lock and is a named person's act (403 for a SERVICE / AI principal). It is synchronous (the pass runs in the request thread), so a sweep whose pass can outlast its gateway route's response timeout lists its EXACT run-now path on its service's `-long` route, with a probe in `e2e_http_timeouts`. For decision- and portfolio-service the suite reads each sweep's name from its class's `static final String NAME` literal (which `name()` returns) and probes every one, so a new or renamed sweep there fails until its path is on `-long` or in the suite's `RUN_NOW_STAYS` with its reason.
   - MER renewal items in their window are ONE `MER_RENEWAL` WorkItem per cycle for their owner, closed on clear / waive.
 - **The API platform is additive and never opens a path** (Theme L, `docs/API-PLATFORM.md`).
   - **OpenAPI:** every service publishes `/v3/api-docs` (springdoc API-docs starter, version pinned in the root pom). The gateway's `GET /v3/api-docs` is an ordinary ROUTE (`openapi-index`) behind every global filter, so ENFORCED needs a bearer.
@@ -1507,14 +1556,16 @@ aggregations, the CAP workflow, and emits the canonical outbound feeds to ERM / 
   - **Adding an outbound metrics path:** add it to `airgap_check.py`.
 - **Report datasets read owners, within the reader's scope, in one currency** (Theme M, portfolio `reports/`).
   - A governed dataset is a `DatasetSpec.scoped(...)` whose reader quotes an owner's API through `ReportSourceClient`
-    (as `system.report-reader`; an outage is 502, never zero rows) — never another service's tables.
+    (as `system.report-reader`; an outage is 502, never zero rows) — never another service's tables. The run, saved
+    run and rows doors ride the gateway's `portfolio-service-long` route (their strict reads reach about 315 s, except
+    `COMPLIANCE_RULE_EVENTS`: 31 audit reads, past that route too, with no run budget yet).
   - `report-dataset-bankwide` reads every row, `report-dataset-own-book` (RM) the counterparties whose `rmId` is the
     reader (read live) and their deals; neither is 403.
   - A money field is `FieldSpec.money(name, currencyField)`: an aggregate over two currencies, an unstated one or no
     stated amount is null with `currencies` MIXED / NOT_STATED and a warning.
-  - `powerbi.reader` / `system.report-reader` (declared SERVICE) are refused every write by helix-common
-    `ReadOnlyPrincipalGuard` (403 `READ_ONLY_PRINCIPAL`); `helix.reports.read-only-principals` REPLACES its default
-    list, so keep `powerbi.reader,system.report-reader` in it.
+  - `powerbi.reader` / `system.report-reader` / `system.user-admin` (declared SERVICE) are refused every write by
+    helix-common `ReadOnlyPrincipalGuard` (403 `READ_ONLY_PRINCIPAL`); `helix.reports.read-only-principals` REPLACES
+    its default list, so keep `powerbi.reader,system.report-reader,system.user-admin` in it.
   - A `REPORT_SCHEDULE` (maker-checker; every recipient role must hold `report-run`, read in-process, 503 fail closed;
     an inactive schedule can always be switched off) is sent once per period by `report-schedule-sweep` as ONE notice
     with no rows or figures. `e2e_reporting_exports`.
@@ -1534,6 +1585,29 @@ aggregations, the CAP workflow, and emits the canonical outbound feeds to ERM / 
   `GET /decision/api/opportunities/unit-book` (read only, capped 409 `UNIT_BOOK_TOO_LARGE`, never truncated) are
   additive; the full list, the deal pages and every act are unchanged. No migration, no figure moves
   (`e2e_unit_scoped_reads`).
+- **A dashboard runs every widget as its reader** (U5e, portfolio `dashboard/`, V1.620, `docs/DASHBOARD-DESIGNER.md`).
+  - **Shared.** A shared dashboard is a maker-checker `DASHBOARD_DEFINITION` record. helix-common
+    `report/DashboardDefinitionPolicy` runs in `gate()`; portfolio's reference check runs at lint, save and every read.
+    A failing record is HELD whole (409 `DASHBOARD_DEFINITION_INVALID`). It is drawn only when a person made it and a
+    different person approved it (else `DASHBOARD_NOT_PERSON_APPROVED`). It is one global record: a jurisdiction is
+    400 at submit, bulk and approval (`DashboardDefinitionPolicy.requireGlobal`); the read-time `DASHBOARD_NOT_GLOBAL`
+    hold stays for a row written beneath the API.
+  - **Personal.** A personal dashboard is its owner's alone (404 to anyone else). Its widget run, save and delete are
+    409 when the version they name, or the definition's sha256 when sent, has moved; the page always sends both. A
+    deleted and re-saved key restarts at v1.
+  - **A widget** is ONE request. The reader's scope is resolved before any read, and the engine runs as the reader. An
+    unscoped dataset answers only a bank-wide reader. An owner outage is that widget's NOT_STATED, never zero rows.
+    Never run a widget as its author. An OWN_UNIT answer names `scopeUnit` (and `scopeUnitName` when stated), as the
+    rows read does. The three widget-run doors and the three reads that resolve the reader's scope (the list, GET
+    shared / personal `{key}`) ride the gateway's `portfolio-service-long` route (600 s); one `-long` route per service
+    is kept, so the PUT / DELETE on that personal path ride it too (harmless: the directory and a local write). The
+    personal list and the lint door stay on the default route.
+  - **Money.** A money measure over a field that declares its `currencyField` is bound to one currency
+    (`DASHBOARD_WIDGET_CURRENCY_UNBOUND`). EXPOSURE_BOOK `ead` / `rwa` / `capitalRequired` and RATING_BOOK `ead`
+    declare none yet, so they are not bound. The screen takes a currency only from that declaration, never from a key
+    name, and a null draws no mark.
+  - **The page** draws no inline style (the `.grid` classes; strict lint). `e2e_dashboard_designer`,
+    `dashboard_designer_ui`.
 - **Every DataTable exports Excel and Print / PDF from the CSV's values** (`frontend/src/table-export.ts`): the visible
   exportable columns, `term()` headers, PII masked as shown, the on-screen sort and filter. The `.xlsx` is a
   hand-written stored ZIP of inline strings (never a formula or macro); the print page escapes every value, its first
@@ -1583,8 +1657,8 @@ aggregations, the CAP workflow, and emits the canonical outbound feeds to ERM / 
   USER_HIERARCHY versions it read (409 `USER_CHANGE_STALE`). A joiner's initial credential is answered ONCE to the
   approver, hashed only, never logged or audited, expires unused (`INITIAL_CREDENTIAL_EXPIRED`), and its first session
   lasts at most 900 s with `passwordChangeRequired` — a screen rule, not a restricted token. The approver answered a
-  joiner's credential and that joiner never decide a change the other proposed (403 `credential custody`, both
-  directions, for good; no other maker-checker reads the link). A MOVER cannot clear a supervisor (`hierarchy: null`
+  joiner's credential and that joiner never decide a change the other proposed nor a change about the other (403
+  `credential custody`, both directions, for good; not transitive; no other maker-checker reads the link). A MOVER cannot clear a supervisor (`hierarchy: null`
   400). Every built-in session is registered by jti (`SessionRegistry`, under `login`, fail closed) before it is
   handed out; a LEAVER approval disables the login and ends every registered session in its own transaction
   (`lockAll` of `master-records`, `user-admin`, `login`, then `auth-revocation`); a session minted before V2.551 ends
@@ -1592,7 +1666,8 @@ aggregations, the CAP workflow, and emits the canonical outbound feeds to ERM / 
   before the lock (NOT_STATED is 502 `LEAVER_READINESS_UNREADABLE`, never clear), reports / pools / API clients /
   pending approvals under it (409 `LEAVER_BLOCKED`); a MOVER that removes RM is refused the same way under its own
   codes (409 `ROLE_STILL_EXERCISED`, 502 `ROLE_STILL_EXERCISED_UNREADABLE`); the act never writes `rmId`. After an
-  approval that removes a role commits, each of the eight services' actor-directory caches is told to drop it
+  approval that removes a role or moves the org unit (stored and proposed units compared trimmed, blank = none)
+  commits, each of the eight services' actor-directory caches is told to drop it
   (`RbacCachePushClient`, `POST /api/governance/rbac/cache/invalidate`, no X-Actor); each outcome is on the answer as
   `rbacCachePush`, a failure logged and stamped `USER_CHANGE_RBAC_PUSH_FAILED`, never blocking or rolling back the
   approval. ACCESS_ADMIN never falls below `helix.user-admin.min-access-admins` (2), counted at approval under
@@ -1607,8 +1682,11 @@ aggregations, the CAP workflow, and emits the canonical outbound feeds to ERM / 
   `helix.http.clients.<name>.*`); a large body goes on the per-read transport (`urlConnection()`). A non-positive
   value falls back with a WARN, never "no timeout". `scripts/check_http_client_timeouts.py` (CI) fails a bare
   construction; regenerate `docs/HTTP-CLIENT-INVENTORY.md` with `scripts/gen_http_client_inventory.py`. A gateway
-  route's response timeout must be at least the called service's worst-case chain — a model-backed path goes on a
-  `-long` route (`e2e_http_timeouts`).
+  route's response timeout must be at least the called service's worst-case chain — a model-backed path, a pass over
+  a list or a chain of strict reads (35 s each at the defaults) that can outlast the route goes on its service's
+  `-long` route by its exact path, probed in `e2e_http_timeouts` (it boots its own gateway and stub and is not in
+  `run_regression.py`, so it is run by hand after a route change); a door counted and left on the default route is
+  named with its chain in the inventory generator's *Counted and left on the default route.* paragraph.
 - **The limit ledger is locked by partition, in one order** (ENG-04). Never `KeyedLock("limit-ledger","all")`: a
   write takes its keys from `LimitLedgerLocks` (limit-tree / limit-obligor / limit-reference / limit-cap) in ONE
   `KeyedLock.lockAll` as the first statement of its transaction, keys derived from scalar projections, entities read
