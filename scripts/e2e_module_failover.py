@@ -56,6 +56,7 @@ import signal
 import socket
 import socketserver
 import sqlite3
+import struct
 import subprocess
 import sys
 import tempfile
@@ -331,6 +332,8 @@ class Stub:
                         return self._answer(200, json.dumps({"status": "ok", "module": stub.name}).encode(),
                                             [("Content-Type", "application/json")])
                     return self._answer(503, b'{"status":"down"}')
+                if self.path.startswith("/stall-read"):
+                    time.sleep(2.5)     # stops reading mid-body: past the relay front's --read-timeout 1.5
                 body = self._body()
                 with stub.lock:
                     stub.requests.append({"method": self.command, "path": self.path, "headers": self.headers.items(),
@@ -683,17 +686,107 @@ def section_front():
             line, got, took = trickle(frs.port, b"POST /api/trickle HTTP/1.1\r\nHost: x\r\n"
                                       b"Content-Length: 10000\r\n\r\n", 100, 0.2)
             time.sleep(0.5)
-            rec = a.user_requests("/api/trickle")
+            rec = a.user_requests("/api/trickle") + b.user_requests("/api/trickle")
             check(b" 408 " in line + b" " and answer_code(got) == "MODULE_FRONT_BODY_TOO_SLOW" and took < 4.0,
                   f"a relayed body below --body-min-rate (5 B/s against 100 B/s after a 1 s grace) is cut: 408 "
                   f"MODULE_FRONT_BODY_TOO_SLOW within the bound ({line!r}, {took:.2f} s)", got[:300])
-            check(all(r["len"] < 10000 for r in rec),
-                  f"the instance never received the whole body, its request closed unfinished "
+            check(b"reset its request" in got,
+                  "the 408 says the front reset the instance's request before the body ended", got[:400])
+            check(not rec,
+                  f"the stub recorded no request for /api/trickle: the instance's connection was reset, so its read "
+                  f"of the body failed and it kept none of the bytes it had (a FIN would hand it a short body) "
                   f"({[r['len'] for r in rec]})")
+            # A chunked body whose FIRST size line trickles is read before the front connects: nothing reaches the
+            # instance, and the 408 says so.
+            line, got, took = trickle(frs.port, b"POST /api/chunk-trickle HTTP/1.1\r\nHost: x\r\n"
+                                      b"Transfer-Encoding: chunked\r\n\r\n1;", 100, 0.2)
+            time.sleep(0.5)
+            check(b" 408 " in line + b" " and answer_code(got) == "MODULE_FRONT_BODY_TOO_SLOW"
+                  and b"nothing was sent to the instance" in got and b"reset" not in got,
+                  f"a chunked POST whose first size line trickles is 408 with the not-sent wording ({line!r}, "
+                  f"{took:.2f} s)", got[:400])
+            check(not a.user_requests("/api/chunk-trickle") and not b.user_requests("/api/chunk-trickle"),
+                  "the stub recorded nothing for /api/chunk-trickle")
+            # The caller drops mid-body after the front sent the instance its headers (ClientGone): reset, so the
+            # instance keeps nothing of the bytes it had.
+            sk = socket.create_connection(("127.0.0.1", frs.port), timeout=10)
+            sk.sendall(b"POST /api/gone HTTP/1.1\r\nHost: x\r\nContent-Length: 10000\r\n\r\nxxxxx")
+            time.sleep(0.4)
+            sk.close()
+            time.sleep(0.6)
+            gone = a.user_requests("/api/gone") + b.user_requests("/api/gone")
+            check(not gone, f"a caller that closes after 5 of 10000 body bytes leaves the stub no completed request: "
+                  f"the front reset the instance's request ({[r['len'] for r in gone]})")
+            # A malformed LATER chunk size: the headers and the first chunk were sent, so the 400 says the instance
+            # received an incomplete request, reset, never "not forwarded".
+            sk = socket.create_connection(("127.0.0.1", frs.port), timeout=10)
+            sk.sendall(b"POST /api/badchunk HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n"
+                       b"5\r\nxxxxx\r\n")
+            time.sleep(0.4)
+            sk.sendall(b"zz\r\nyy\r\n0\r\n\r\n")
+            got = b""
+            try:
+                while True:
+                    part = sk.recv(65536)
+                    if not part:
+                        break
+                    got += part
+            except OSError:
+                pass
+            sk.close()
+            time.sleep(0.6)
+            bad = a.user_requests("/api/badchunk") + b.user_requests("/api/badchunk")
+            check(got.startswith(b"HTTP/1.1 400 ") and answer_code(got) == "MODULE_FRONT_BAD_REQUEST"
+                  and b"received an incomplete request" in got and b"not forwarded" not in got,
+                  "a malformed second chunk size is 400 with the started-request wording", got[:400])
+            check(not bad, f"the stub recorded no completed request for /api/badchunk ({[r['len'] for r in bad]})")
+            # The caller RESETS mid-body (SO_LINGER 0 on its close): the front's read fails with a reset, and the
+            # `finally` resets the instance's request too (a body not sent to its end is never ended with a FIN).
+            sk = socket.create_connection(("127.0.0.1", frs.port), timeout=10)
+            sk.sendall(b"POST /api/reset HTTP/1.1\r\nHost: x\r\nContent-Length: 10000\r\n\r\nxxxxx")
+            time.sleep(0.4)
+            sk.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+            sk.close()
+            time.sleep(0.6)
+            rst = a.user_requests("/api/reset") + b.user_requests("/api/reset")
+            check(not rst, f"a caller that resets after 5 of 10000 body bytes leaves the stub no completed request "
+                  f"({[r['len'] for r in rst]})")
             s4, _, _, _ = http_call(frs.port, "GET", "/api/after-slow")
             check(s4 == 200, f"the next request is answered 200: the cut body freed its slot ({s4})")
         finally:
             frs.stop()
+
+        # The INSTANCE stops reading mid-body: the front's send times out after --read-timeout (1.5 s on the relay
+        # front), and the `finally` resets the request, so the stub, resuming, reads a reset, never a short body.
+        big = 50 * 1024 * 1024
+        sk = socket.create_connection(("127.0.0.1", fr.port), timeout=20)
+
+        def push():
+            try:
+                sk.sendall(b"POST /stall-read HTTP/1.1\r\nHost: x\r\nContent-Length: %d\r\n\r\n" % big)
+                chunk = b"y" * (1024 * 1024)
+                for _ in range(50):
+                    sk.sendall(chunk)
+            except OSError:
+                pass
+        tp = threading.Thread(target=push, daemon=True)
+        tp.start()
+        got = b""
+        try:
+            while True:
+                part = sk.recv(65536)
+                if not part:
+                    break
+                got += part
+        except OSError:
+            pass
+        sk.close()
+        time.sleep(3.5)
+        stall = a.user_requests("/stall-read") + b.user_requests("/stall-read")
+        check(got.startswith(b"HTTP/1.1 504 ") and answer_code(got) == "MODULE_TIMEOUT",
+              "an instance that stops reading a 50 MB body is answered 504 MODULE_TIMEOUT", got[:300])
+        check(not stall, f"the stub, resuming, recorded no completed request for /stall-read: the front reset it "
+              f"({[r['len'] for r in stall]})")
 
         print("-- 1j. two answering at once: 503 MODULE_TWO_INSTANCES_SERVING, nothing forwarded")
         b.health_ok = True
