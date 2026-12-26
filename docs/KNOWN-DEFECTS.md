@@ -929,13 +929,32 @@ either path.
   A Content-Length body, and every refusal answered before the relay reads the body (501 and the 503s, BUSY included),
   are unaffected. Fix: drain the body the relay already opened, under the drain's bound, rather than a new reader.
 
+## Batch 5: the module failover drill, still open (pre-existing, low, test only)
+
+Found in the batch 5 review of the live phase (at `a403edd0`); it was there before batch 5, is in the test only, and is
+not fixed here.
+
+* **MH-3 — pre-existing, low, test only: the module takeover drill can stamp copy A's last answer after the kill.** In
+  `scripts/e2e_module_failover.py` each module drill's writer thread stamps an answer with `time.time()` after `write()`
+  returns, and `first_ok` is the first 2xx stamped after `t_kill`. A write copy A answered a moment before the SIGKILL
+  can be stamped after it, so section c takes A's answer as the first acknowledged write and section d then checks B
+  (history epoch 2, B ACTIVE, the first 2xx from B, A gone before B's `acquiredAt`) before B has taken over. Signature:
+  the drill logs 'kill to first acknowledged write 0.0 s' and those section d checks fail together (the batch 5 live
+  phase saw 240 / 4 in the FinExtract drill once; the same run again gave 244 / 0). A healthy failover can read red, and
+  in a mutation run the spurious failures can be mistaken for the mutation being caught. Fix: stamp each request's send
+  time before `write()` and take `first_ok` from answers sent after `t_kill`.
+
 ## Batch 4: closed (historical)
 
-* **OPPORTUNITY_SCORING took a non-finite number — closed in batch 4.** Before batch 4 a `"NaN"` weight or penalty in
-  an approved `OPPORTUNITY_SCORING` record passed the gate and silently contributed 0 (`Math.round(NaN)` is 0, so
-  every score stayed a plausible number and only that factor's weight, or the EWS deduction, was lost); such a record
-  found by `OpportunityService.policy()` now falls back to `BUILT_IN_DEFAULT` with a warning, and the gate refuses it
-  at submit and at approval.
+* **OPPORTUNITY_SCORING took a non-finite number — closed in batch 4.** Before batch 4 a `"NaN"` weight or penalty in an
+  approved `OPPORTUNITY_SCORING` record passed the gate and silently contributed 0 (`Math.round(NaN)` is 0, so every
+  score stayed a plausible number and only that factor's weight, or the EWS deduction, was lost). Two other keys passed
+  too, with different effects: a `"NaN"` `UTILISATION_HEADROOM.minHeadroomPct` zeroed the headroom signal (the floor
+  test `bestPct >= floor` is false) and its label printed the non-number; a `"NaN"` `bands.HIGH` meant no obligor was
+  ever banded HIGH, and a `"NaN"` `bands.MEDIUM` meant no score below HIGH was ever MEDIUM, so a book read before batch
+  4 under such a record may be mis-banded. Such a record found by `OpportunityService.policy()` now falls back to
+  `BUILT_IN_DEFAULT` with a warning, and the gate refuses it at submit and at approval; `e2e_rm_opportunities` §1 plants
+  a `"NaN"` weight and one in each of `CONDUCT_EWS.penalty`, `minHeadroomPct`, `bands.HIGH` and `bands.MEDIUM`.
 
 ## Batch 5: passes that can outlast their gateway route, still open
 
