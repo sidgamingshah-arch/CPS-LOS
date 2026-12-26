@@ -56,7 +56,9 @@ Section 5 of the drill checks that the images, `deploy/aws` and `deploy/k8s` sta
 | `d06b764` | the round-2 regression report and its counts |
 | `5a556b6` | round 3: reset a slow body's upstream request; the 408 says whether anything was sent (N1, N6) |
 | `9d12a18` | round 3: HA off is all modules or none; the slow-sender slot residual (N2, N3) |
-| (this) | round 3: handoff §11, decision 15, the §2 rows and anchors (N3, N4, N5) |
+| `e7fd34f` | round 3: handoff §11, decision 15, the §2 rows and anchors (N3, N4, N5) |
+| `179181d` | round 3 addendum: every early end of a relayed body resets the instance's request (N1) |
+| (this) | round 3 addendum: handoff §11 |
 
 ## 3. Migrations
 
@@ -380,6 +382,7 @@ was NOT merged into the branch and the full regression was not re-run (the integ
 | Item | Change | Proof |
 |---|---|---|
 | N1 (low): a body cut for falling below `--body-min-rate` closed the instance's connection with a FIN, so an instance reading Content-Length bytes (Auto-scoring's `raw_body`) got a short read and could keep a truncated document; the round-2 case accepted that (`len < 10000`) | before the close the front sets `SO_LINGER` 0 (`struct` imported): the instance's read fails with a reset and it applies nothing. "reset" in the docstring, the comment at the close and the guide's 408 row; decision 15 updated | §1i3: the stub records no request for `/api/trickle` (on either copy), and the 408 says the front reset its request. Mutation m33 (the `SO_LINGER` line dropped): caught, the stub recorded the 5 bytes it got (`[5]`) |
+| N1 addendum (same defect, two more paths): once `endheaders` ran, a caller gone mid-body (ClientGone, also a caller the gateway's 300 s module route cut) and a malformed LATER chunk (ValueError, answered 400 "it was not forwarded", false by then) ended the instance's request with the `finally` FIN | one helper `abort_upstream(up)` (`SO_LINGER` 0 when `up.sock` is set, then close) on all three paths (too slow, gone, later chunk); the `finally` close stays for the paths that completed. The later-chunk 400 says the instance received an incomplete request, which the front reset, and it is not re-sent; before the connect it still says "not forwarded". Docstring, the chunk comment, the guide's 400 row and relay paragraph updated | §1i3, on the slow-body front: a caller that closes after 5 of 10000 Content-Length bytes leaves the stub no completed request; a malformed second chunk size is 400 with the started-request wording (never "not forwarded") and the stub records no completed request. Mutation m35 (the helper's `SO_LINGER` line dropped): caught, exactly those three cases failed (trickle, gone, badchunk: each stub recorded 5 bytes). m33 re-anchored to the helper's call on the too-slow path |
 | N6 (nit): the 408 always said the instance "received an incomplete request", also when the slow part was a chunked body's first size line, read before the front connects | `too_slow(f, sent)`: before the connect "nothing was sent to the instance"; after it "the front reset its request to the instance before the body ended". The guide's caller paragraph adds the 504 `MODULE_TIMEOUT` of a connect to the selected copy that times out in the gap ("nothing was sent to it") | §1i3, on the slow-body front: a chunked POST whose size line trickles is 408 with the not-sent wording and no "reset"; neither stub records `/api/chunk-trickle`. Mutation m34 (`sent=True` before the connect): caught |
 | N2 (low): the one-module `rm -sf <m>-a <m>-b` then `up -d --build` turned HA off for all three modules, leaving the other pairs as orphans holding their locks (their single copies exit 75 after 180 s and stay down) | the one-module variant is dropped from the guide's "Turn HA off" and the override's header: HA off is all modules or none with this layout | docs only |
 | N3 (low): "never cut while a trickle cannot hold the slots" overstated the rate's effect | the guide (relay paragraph) and decision 15 state the residual: a sender at or just above the minimum rate holds a slot up to the gateway's 300 s module-route timeout, so 64 such senders hold every slot and every other caller gets 503 `MODULE_FRONT_BUSY` | docs only |
@@ -393,15 +396,17 @@ of round 2; this section supersedes them.
 
 | Mutation | Change | Result |
 |---|---|---|
-| control | none | front section 87 / 0 |
+| control | none | front section 90 / 0 |
 | m22 | a buffered read under a deadline instead of one receive | caught (4 failed: the 501 drain took 8.0 s) |
 | m23 | a refusal counted against `--max-connections` | caught (the third request was 503) |
-| m24 | the body-rate check removed | caught (5 failed: no 408, cut only at 30 s) |
-| m33 | `SO_LINGER` 0 dropped before the close | caught (the stub recorded a 5-byte body) |
+| m24 | the body-rate check removed | caught (3 failed: no 408, cut only at 30 s) |
+| m33 | the too-slow path closes instead of `abort_upstream` | caught (the stub recorded a 5-byte body) |
 | m34 | `sent=True` before the connect | caught (the 408 said "reset") |
+| m35 | the helper's `SO_LINGER` line dropped | caught (3 failed: trickle, gone and badchunk each recorded 5 bytes) |
 
-**Checks** (round 3, on this session's own processes): `e2e_module_failover` whole **230 / 0** (227 + the three new
-checks; Auto-scoring 0 extras with 0 in doubt, FinExtract 0 extras with 1 in doubt); `e2e_module_single_writer`
+**Checks** (round 3 with its addendum, on this session's own processes, final code `179181d`): `e2e_module_failover`
+whole **233 / 0** (227 + the six new checks; Auto-scoring 0 extras with 0 in doubt, FinExtract 0 extras with 1 in
+doubt); `e2e_module_single_writer`
 **44 / 0** (unchanged); `py_compile` of the front and the drill ok; `check_client_content.py` exit 0 before every
 push.
 
