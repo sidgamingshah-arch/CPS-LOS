@@ -140,11 +140,13 @@ class BodyInput:
         return part
 
     def readline(self, limit):
+        """One line of at most `limit` bytes. A stream that ends before the line does is a caller gone (ClientGone),
+        never a short line: a cut chunk-size line ("5", no line end) is never read as a size."""
         out = b""
         while len(out) < limit:
             data = self._peek()
             if not data:
-                return out
+                raise ClientGone()
             i = data.find(b"\n", 0, limit - len(out))
             take = i + 1 if i >= 0 else min(len(data), limit - len(out))
             out += self.rfile.read(take)
@@ -373,6 +375,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if tes and [t.strip().lower() for t in ",".join(tes).split(",")] != ["chunked"]:
             raise ValueError("a Transfer-Encoding other than chunked")
         src = BodyInput(self.rfile, self.connection, bound)
+        self.body_input = src       # drain() re-bounds this one reader: the relay may already have read from it
         if tes:
             def size_of(line):
                 if not line:
@@ -421,12 +424,20 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return n, fixed()
         return None, None
 
-    def drain(self):
+    def drain(self, body=None):
         """Read a refused request's body so the client sees the answer rather than a reset, but bounded in total
         (DRAIN_LIMIT bytes, DRAIN_SECONDS from the start of the drain): a slow or endless body never holds the
-        thread. The connection is closed after it."""
+        thread. The connection is closed after it.
+
+        `body` is the relay's own body iterator when the relay already opened it (a refused or timed-out connect):
+        it is drained from where the relay left it (a chunked body's first size line is already consumed), with its
+        reader's bound replaced by the drain's; a fresh reader would read the first chunk's data as a size line."""
         try:
-            _, it = self.body_reader(DrainDeadline(DRAIN_SECONDS))
+            if body is None:
+                _, it = self.body_reader(DrainDeadline(DRAIN_SECONDS))
+            else:
+                self.body_input.bound = DrainDeadline(DRAIN_SECONDS)
+                it = body
             if it is not None:
                 got = 0
                 for part in it:
@@ -498,13 +509,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 up.connect()
             except socket.timeout:
                 release()
-                self.drain()
+                self.drain(body)
                 return self.refuse(504, "MODULE_TIMEOUT",
                                    f"The instance of {f.module} did not accept the connection in time; nothing was "
                                    "sent to it.")
             except OSError:
                 release()
-                self.drain()
+                self.drain(body)
                 return self.refuse(502, "MODULE_CONNECTION_LOST",
                                    f"The instance of {f.module} refused the connection; the request was not sent and "
                                    "is not retried.")

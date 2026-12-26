@@ -73,6 +73,16 @@ RESERVED = set(range(8080, 8090)) | {5173} | set(range(8091, 8094)) | set(range(
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
 import check_deploy_templates as L  # noqa: E402
 
+# The module drills' bound on a takeover (kill to the first acknowledged write SENT after the kill), stated apart
+# from the writes' client timeout, which is longer: a write held past the bound must fail the bound before the
+# client gives up on it (MH-4: the two were both 120 s, so a hung write and the bound could only end together).
+TAKEOVER_BOUND = 120.0
+WRITE_TIMEOUT = TAKEOVER_BOUND + 60.0
+# A test plant, off in every run of the drill (scripts/_module_failover_mutrun.py sets it for its m43 / p43 rows):
+# the writer holds one answer that copy A gave before the kill and stamps it only once the kill has happened, which
+# reproduces MH-3's "kill to first acknowledged write 0.0 s" signature on the old first_ok rule.
+PLANT_HOLD_ANSWER_ACROSS_KILL = False
+
 passed = failed = 0
 GROUPS = []        # every process group the drill started, killed in `finally`
 TMP = tempfile.mkdtemp(prefix="helix-module-failover-")
@@ -803,6 +813,31 @@ def section_front():
             check(no_traceback(gained) and not heard and s6 == 200,
                   f"a chunked POST reset while the front reads its first size line prints nothing, is relayed to "
                   f"no copy ({heard}), and the next request is 200 ({s6})", gained[-600:])
+            # MH-1: a chunked POST whose FIRST size line is cut by the end of the stream ("5", no CRLF, then a
+            # plain close) is a caller gone: the front never reads "5" as a size, so it opens no request to a copy.
+            mark = len(frs.stderr())
+            sk = socket.create_connection(("127.0.0.1", frs.port), timeout=10)
+            sk.sendall(b"POST /api/chunk-cut HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n5")
+            time.sleep(0.3)
+            sk.shutdown(socket.SHUT_WR)
+            got = b""
+            try:
+                while True:
+                    part = sk.recv(65536)
+                    if not part:
+                        break
+                    got += part
+            except OSError:
+                pass
+            sk.close()
+            time.sleep(0.5)
+            gained = frs.stderr()[mark:]
+            s7, _, _, _ = http_call(frs.port, "GET", "/api/after-chunk-cut")
+            heard = [p for st in (a, b) for p in st.heads if p.startswith("/api/chunk-cut")]
+            check(not heard and got == b"" and no_traceback(gained) and s7 == 200,
+                  f"a chunked POST whose first size line is cut by the end of the stream ('5', no line end) is a "
+                  f"caller gone: relayed to no copy ({heard}), answered nothing ({got[:60]!r}), nothing printed, and "
+                  f"the next request is 200 ({s7})", gained[-600:])
             s4, _, _, _ = http_call(frs.port, "GET", "/api/after-slow")
             check(s4 == 200, f"the next request is answered 200: the cut body freed its slot ({s4})")
         finally:
@@ -1062,6 +1097,80 @@ def section_front():
         check(not c1.user_requests("/api/second"), "the refused request was not forwarded")
     finally:
         fr.stop()
+    print("-- 1p. a failed connect drains the chunked body the relay already opened (502 refused, 504 timed out)")
+    # MH-2: the relay reads a chunked body's first size line before it connects. On a refused or timed-out connect
+    # the drain must continue THAT reader, not a fresh one (which would read the first chunk's data as a size line).
+    # The body: "5", 0.3 s, "abcde" (hex, so a mis-framed drain reads it as a 0xabcde-byte chunk and waits out its
+    # 2 s), 0.3 s, then "5 world 0". A correct drain reaches the terminator and answers at once after the last send.
+    def chunked_after_failed_connect(port, path):
+        sk = socket.create_connection(("127.0.0.1", port), timeout=10)
+        reset = False
+        try:
+            sk.sendall(b"POST " + path + b" HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n5\r\n")
+            time.sleep(0.3)
+            sk.sendall(b"abcde\r\n")
+            time.sleep(0.3)
+            sk.sendall(b"5\r\nworld\r\n0\r\n\r\n")
+            t_last = time.time()
+            got = b""
+            while True:
+                part = sk.recv(65536)
+                if not part:
+                    break
+                got += part
+        except ConnectionResetError:
+            reset, t_last = True, time.time()
+        except OSError:
+            t_last = time.time()
+        took = time.time() - t_last
+        sk.close()
+        return got, took, reset
+    d1, d2 = Stub("d1").start(), Stub("d2").start()
+    d1.health_ok = True
+    # --fall 1000: the dead copy stays selected, so every request meets the failed connect.
+    frp = FrontProc("drainrelay", [f"http://127.0.0.1:{d1.port}", f"http://127.0.0.1:{d2.port}"],
+                   ["--interval", "0.2", "--rise", "1", "--fall", "1000", "--connect-timeout", "0.5"])
+    hold = []
+    try:
+        check(frp.wait_state("SERVING", 5, f"http://127.0.0.1:{d1.port}"), "the drain-relay front serves d1")
+        d1.stop()       # refused from now on, still selected
+        mark = len(frp.stderr())
+        got, took, reset = chunked_after_failed_connect(frp.port, b"/api/drain-refused")
+        check(got.startswith(b"HTTP/1.1 502 ") and answer_code(got) == "MODULE_CONNECTION_LOST" and not reset
+              and took < 0.8,
+              f"a chunked POST meeting a refused connect is answered 502 MODULE_CONNECTION_LOST only after its whole "
+              f"body was drained, with no reset ({got[:40]!r}, {took:.2f} s after the last send, reset {reset})",
+              got[:300])
+        # Timed out: the selected copy's port now holds a listener whose accept queue is full, so a connect hangs
+        # past --connect-timeout 0.5.
+        lst = socket.socket()
+        lst.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        lst.bind(("127.0.0.1", d1.port))
+        lst.listen(0)
+        hold.append(lst)
+        for _ in range(4):
+            c = socket.socket()
+            c.setblocking(False)
+            try:
+                c.connect(("127.0.0.1", d1.port))
+            except (BlockingIOError, OSError):
+                pass
+            hold.append(c)
+        time.sleep(0.3)
+        got, took, reset = chunked_after_failed_connect(frp.port, b"/api/drain-timeout")
+        check(got.startswith(b"HTTP/1.1 504 ") and answer_code(got) == "MODULE_TIMEOUT" and not reset
+              and took < 0.8,
+              f"a chunked POST meeting a timed-out connect is answered 504 MODULE_TIMEOUT only after its whole body "
+              f"was drained, with no reset ({got[:40]!r}, {took:.2f} s after the last send, reset {reset})",
+              got[:300])
+        check(no_traceback(frp.stderr()[mark:]), "the front's stderr holds no traceback in 1p", frp.stderr()[-600:])
+        check(not d2.user_requests("/api/drain"), "nothing of 1p reached the other copy")
+    finally:
+        frp.stop()
+        for x in hold:
+            x.close()
+        d2.stop()
+
     print("-- 1n. a stopped front reads unhealthy")
     check(subprocess.run([sys.executable, FRONT, "--probe-status", os.path.join(TMP, "absent.status")],
                          capture_output=True).returncode == 1, "--probe-status of a missing file exits 1")
@@ -1467,30 +1576,42 @@ def module_drill(name, dfile, cwd, path_dirs, base_env, per_copy_env, health_pat
     rows_before = count_rows(store)
 
     print(f"-- {name} c. A's whole process group is killed mid-write")
+    # Each answer is (status, id, answered at, message, tag, SENT at). The send time is stamped BEFORE write(): an
+    # answer copy A gave just before the kill can come back (and be stamped) after it, so "after the kill" is
+    # judged on the send time (MH-3).
     answers = []
     stop = threading.Event()
+    held, killed = threading.Event(), threading.Event()
 
     def writer():
         i = 0
         while not stop.is_set():
+            t_sent = time.time()
             try:
                 s, ident, msg = write(fr.port, f"c{i}")
             except OSError as e:
                 s, ident, msg = f"conn:{type(e).__name__}", None, None
-            answers.append((s, ident, time.time(), msg, f"c{i}"))
+            if PLANT_HOLD_ANSWER_ACROSS_KILL and i >= 10 and ok2xx(s) and not held.is_set():
+                held.set()
+                killed.wait(30)
+            answers.append((s, ident, time.time(), msg, f"c{i}", t_sent))
             i += 1
             time.sleep(0.02)
     wt = threading.Thread(target=writer, daemon=True)
     wt.start()
     check(wait_until(lambda: len(answers) >= 10, 30), f"{name}: the writer is running before the kill ({len(answers)})")
+    if PLANT_HOLD_ANSWER_ACROSS_KILL:
+        print(f"  ..    PLANT: an answer of A is held across the kill ({held.wait(30)})")
     t_kill = time.time()
     kill_group(A.p)
+    killed.set()
     A.p.wait(timeout=20)
     gone_at = wait_until(lambda: time.time() if group_gone(A.pid) else None, 10, 0.01)
     check(gone_at is not None, f"{name}: A's process group is empty after the kill")
     if java:
         java("gap", fr)
-    first_ok = wait_until(lambda: next((t for s, _, t, *_ in answers if ok2xx(s) and t > t_kill), None), 180, 0.1)
+    first_ok = wait_until(lambda: next((r[2] for r in answers if r[5] > t_kill and ok2xx(r[0])), None),
+                          WRITE_TIMEOUT + 30, 0.1)
     time.sleep(1.0)
     stop.set()
     wt.join(30)
@@ -1513,7 +1634,12 @@ def module_drill(name, dfile, cwd, path_dirs, base_env, per_copy_env, health_pat
     if first_ok:
         print(f"  ..    observed: kill to first acknowledged write {first_ok - t_kill:.1f} s (an observation, "
               "not a target)")
-        check(first_ok - t_kill < 120, f"{name}: bounded at 120 s")
+        check(first_ok - t_kill < TAKEOVER_BOUND, f"{name}: bounded at {TAKEOVER_BOUND:g} s (the writes' client "
+              f"timeout is {WRITE_TIMEOUT:g} s, so a write held past the bound fails it before the client gives up)")
+    around = [r for r in answers if r[5] <= t_kill < r[2]]
+    for r in around:
+        print(f"  ..    observed: the write in flight at the kill ({r[4]}) was answered {r[0]} "
+              f"{r[2] - t_kill:.1f} s after the kill ({(r[3] or '')[:120]})")
     if first_ok and acq:
         check(first_ok >= acq + 2.0 - 0.05, f"{name}: no write was acknowledged before the settle ended")
     check("MODULE_FRONT_TWO_SERVING" not in fr.stderr(), f"{name}: the front never logged MODULE_FRONT_TWO_SERVING")
@@ -1534,10 +1660,10 @@ def module_drill(name, dfile, cwd, path_dirs, base_env, per_copy_env, health_pat
     # was made. A refused or timed-out connect ("not sent" / "nothing was sent") and every 503 never reached an
     # instance. So the rows added since the count before the kill are at least the acknowledged writes and at most
     # those plus the answers in doubt: a re-seed, a duplicated store or a write applied twice would add more.
-    in_doubt = sum(1 for st, _, _, msg, _ in answers
+    in_doubt = sum(1 for st, _, _, msg, *_ in answers
                    if (st in (502, 504) and "may or may not have been applied" in (msg or ""))
                    or (str(st).startswith("conn:") and st != "conn:ConnectionRefusedError"))
-    not_sent = sum(1 for st, _, _, msg, _ in answers if st in (502, 504) and "may or may not" not in (msg or ""))
+    not_sent = sum(1 for st, _, _, msg, *_ in answers if st in (502, 504) and "may or may not" not in (msg or ""))
     added = count_rows(store) - rows_before
     extras = added - len(acked_c)
     print(f"  ..    observed: {len(acked_c)} acknowledged during the kill, {in_doubt} in doubt, {not_sent} refused "
@@ -1648,7 +1774,7 @@ def autoscoring_drill(java_hook):
     def write(port, tag):
         s, doc, _, _ = http_call(port, "POST", "/api/cases",
                                  {"borrower_name": f"Failover drill borrower {tag}", "model_code": "CORP_V1",
-                                  "assessment_date": "2026-04-30"}, hdrs, timeout=60)
+                                  "assessment_date": "2026-04-30"}, hdrs, timeout=WRITE_TIMEOUT)
         return (s, ((doc or {}).get("case") or {}).get("id") if s == 200 else None,
                 None if ok2xx(s) else (doc or {}).get("message"))
 
@@ -1833,7 +1959,7 @@ def finextract_write(port, tag, hdrs):
             "Content-Type: application/pdf\r\n\r\n").encode() + pdf + f"\r\n--{b}--\r\n".encode()
     h = dict(hdrs)
     h["Content-Type"] = f"multipart/form-data; boundary={b}"
-    s, doc, _, _ = http_call(port, "POST", "/api/v1/documents", body, h, timeout=120)
+    s, doc, _, _ = http_call(port, "POST", "/api/v1/documents", body, h, timeout=WRITE_TIMEOUT)
     ident = (doc or {}).get("id") if ok2xx(s) else None
     if ident and (doc or {}).get("duplicate_of"):
         ident = None          # never count a de-duplicated answer as a new write
@@ -2097,7 +2223,12 @@ def main():
                 pass
         alive = [p.pid for p in GROUPS if not group_gone(p.pid)]
         check(not alive, f"clean-up: every process group the drill started is gone ({len(GROUPS)} started)", alive)
-        shutil.rmtree(TMP, ignore_errors=True)
+        if failed:
+            # Kept for the next reading of a failure (MH-4): the fronts' stderr, the copies' logs and state files,
+            # the stores and their single-writer history.
+            print(f"\nKEPT: a check failed, so the drill's temporary directory is kept: {TMP}")
+        else:
+            shutil.rmtree(TMP, ignore_errors=True)
     print(f"\nRESULT: {passed} passed, {failed} failed")
     return 0 if failed == 0 else 1
 
