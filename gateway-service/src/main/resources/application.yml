@@ -11,6 +11,10 @@ spring:
       # prefix is deprecated). Starter: spring-cloud-starter-gateway-server-webflux.
       server:
         webflux:
+          # Helix serves no WebSocket: a client's upgrade request is forwarded as an ordinary request (e2e_gateway_no_websocket).
+          global-filter:
+            websocket-routing:
+              enabled: false
           # Review ENG-03: every proxied call is bounded. connect-timeout (ms) and response-timeout apply to
           # every route; a route known to be long carries its own `metadata` response-timeout (ms) below, and
           # the inventory (docs/HTTP-CLIENT-INVENTORY.md) states why. Before ENG-03 there was no bound at all.
