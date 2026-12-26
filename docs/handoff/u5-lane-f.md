@@ -196,8 +196,8 @@ The brief's D1–D12 stand as written, with D5 sharpened in round 2. Added or sh
 - an image declared as a PDF is analysed as an image;
 - (round 2) bytes carrying an image magic and the PDF magic get the PDF findings the cut gave them, plus
   `IMG_EMBEDDED_PDF` WARN and `checks.tamper.pdf {coverage}` beside the image's `{coverage, summary}`; (round 4) every
-  image declared a PDF is read by PdfForensics, its findings added where PDFBox reads the bytes or it finds PDF structure (an
-  object, or a `%PDF-` / `%FDF-` header; round 5) — the cut read every declared PDF with PdfForensics; this restores
+  image declared a PDF is read by PdfForensics, its findings added where PDFBox reads at least one page of the bytes or it finds
+  PDF structure (an object, or a `%PDF-` / `%FDF-` header; round 5) — the cut read every declared PDF with PdfForensics; this restores
   that reach wherever the platform reads the bytes as a PDF;
 - (round 2) a JPEG ending in a Samsung SEF trailer that tiles exactly no longer reads `IMG_DATA_AFTER_END`
   (`trailerDeclaredBy` `SAMSUNG_SEF`, `MPF+SAMSUNG_SEF` or `XMP_CONTAINER+SAMSUNG_SEF`);
@@ -428,9 +428,9 @@ The frontend was not re-run in round 2: no frontend file changed since round 1 (
 - **u5f-forensics-3** (the container and motion-photo accounting trust one self-declared number): the brief
   prescribes that rule (`u5-brief-f.md:278`); a magic check on the payload would not stop a forger who can write an
   XMP attribute; and the polyglot evasion it names is closed by u5f-forensics-1, which runs PdfForensics whatever the
-  trailer accounting says — on the round-4 condition (`DocumentText.isPdf`, the test that sends bytes to PDFBox):
-  `%PDF-` in the first 1024 bytes, or any file declared a PDF, header or none, kept where PdfForensics finds PDF
-  structure. A PDF hidden in a declared trailer of a file declared an image is not read as a PDF by PDFBox anywhere in
+  trailer accounting says — on the round-5 condition (`DocumentText.isPdf`, the test that sends bytes to PDFBox):
+  `%PDF-` in the first 1024 bytes, or any file declared a PDF, header or none, kept where PDFBox reads at least one
+  page of it or PdfForensics finds PDF structure. A PDF hidden in a declared trailer of a file declared an image is not read as a PDF by PDFBox anywhere in
   the platform either (origination's `kind()` and `DocumentText` choose PDFBox only by the declaration or the leading
   magic), so nothing reads it as a statement.
 - **u5f-propensity-2** (every raw TAKEN row is an approach; one application can be linked to many TAKEN rows): the
