@@ -214,6 +214,10 @@ D1–D18 as in the brief stand unchanged. In addition:
 - Q1 Should `DASHBOARD_DEFINITION` makers and checkers be limited to `REPORT_DEFINE` holders, and the type made global
   in the engine (`requireGlobal`)? Default: any named maker, a different named checker; global and person-made
   enforced at read (D8, D18). The `requireGlobal` lines are proposed in §9.
+  *Integrator (batch 3):* the `requireGlobal` half is taken, as enforcement timing only — `DashboardDefinitionPolicy.requireGlobal`
+  is called in `MasterDataService.submit` (so in bulk) and `approve`, 400 for a jurisdiction, like every other one-global-record
+  master; the read-time `DASHBOARD_NOT_GLOBAL` hold stays for a row written beneath the API. The default (a dashboard is one
+  global record) is unchanged. The maker / checker restriction half stays with the owner.
 - Q2 May config check references at approval through a new config → portfolio client? Default: no.
 - Q3 Should `/reports/run` itself refuse an unscoped legacy dataset to a reader who is not bank-wide? Default: unchanged.
 - Q4 Should a shared dashboard name an audience? Default: listed to every reader with `REPORT_RUN` and a scope.

@@ -120,6 +120,8 @@ public class MasterDataService {
         com.helix.common.dms.esign.EsignPolicy.requireGlobal(masterType, recordKey, jurisdiction);
         // U5d: HYBRID_RETRIEVAL is one global record (400 for a jurisdiction; the reader would label it NOT_GLOBAL).
         com.helix.common.retrieval.HybridRetrievalPolicy.requireGlobal(masterType, recordKey, jurisdiction);
+        // U5e: a DASHBOARD_DEFINITION is one global record (400 for a jurisdiction; the registry would hold it NOT_GLOBAL).
+        com.helix.common.report.DashboardDefinitionPolicy.requireGlobal(masterType, recordKey, jurisdiction);
         // Normalise blank → null so a record's stored jurisdiction matches the scope it
         // was versioned under (the IsNull helpers treat blank as the default line).
         String jur = normaliseJurisdiction(jurisdiction);
@@ -197,6 +199,7 @@ public class MasterDataService {
         com.helix.common.dms.esign.EsignProviderPolicy.requireGlobal(m.getMasterType(), m.getRecordKey(), m.getJurisdiction());
         com.helix.common.dms.esign.EsignPolicy.requireGlobal(m.getMasterType(), m.getRecordKey(), m.getJurisdiction());
         com.helix.common.retrieval.HybridRetrievalPolicy.requireGlobal(m.getMasterType(), m.getRecordKey(), m.getJurisdiction());
+        com.helix.common.report.DashboardDefinitionPolicy.requireGlobal(m.getMasterType(), m.getRecordKey(), m.getJurisdiction());
         // U1f (G1): the org rules (one ACTIVE root, a parent exactly one level up, no retiring a unit with ACTIVE children
         // or one an ACTIVE ACTOR_ROLE names) are check-then-act across records, like LANGUAGE's above: the controller's gate
         // read them before this lock, so two approvals at once (retire a zone, approve a region under it) could both pass.

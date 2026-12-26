@@ -10,7 +10,8 @@ Part A drives the shared stack through the gateway (HELIX_GATEWAY, default http:
   1. fixtures: an INR 40,000,000 deal of rm.user (rated, decided), an INR 25,000,000 deal of the second RM and an AED
      3,000,000 application on the first counterparty; the figures of record, the exposures list and the ECL histories;
   2. the gate (DASHBOARD_DEFINITION through config's master gate): every structural rule 400 at submit and in bulk,
-     never queued; maker = checker 403; a different person approves;
+     never queued; a jurisdiction 400 at submit and in bulk (one global record), nothing stored; maker = checker 403;
+     a different person approves;
   3. the lint door (structure + references): unknown dataset / field, a measure on a dimension-only field, SUM on a
      string, GT on a string, NOT_IN on a number, a sort by a non-column, an unbound money measure, a BAR over the
      currency field, a TABLE over money with no binding — each 400 at lint, preview and personal save, nothing stored;
@@ -30,8 +31,10 @@ Part A drives the shared stack through the gateway (HELIX_GATEWAY, default http:
   9. nothing of record moves.
 Part B boots a private stack (config, counterparty, origination, decision, workflow, portfolio, gateway; provider
 none):
- 10. held at read: a stored structural fault and a renamed field (planted in the private config.db), a record on a
-     jurisdiction, two ACTIVE lines of one key, a SERVICE-authored and a SERVICE-approved record, a checker that is
+ 10. held at read: a PENDING record given a jurisdiction in the private config.db is 400 at approval and stays
+     PENDING; a stored structural fault and a renamed field (planted in the private config.db), an ACTIVE line moved
+     onto a jurisdiction and a second ACTIVE line of one key on a jurisdiction (both planted: config refuses a
+     jurisdiction at submit and approval), a SERVICE-authored and a SERVICE-approved record, a checker that is
      the maker in another letter case (planted), and an unbound money aggregate config admits through the ordinary
      submit and approve, are each 409 with their code and HELD in the list, with nothing run; a pending record broken after submit is refused at approval;
  11. outages: origination down (the bank-wide author's PIPELINE widget NOT_STATED, a TASKS_SLA widget STATED; the RM's
@@ -275,6 +278,17 @@ def part_a():
         st, b = call("POST", f"/config/api/masters/{DT}/bulk", [{"recordKey": key, "jurisdiction": None,
                                                                  "payload": payload}], actor=AUTHOR)
         check(f"2 bulk refuses {label}: 400", st == 400 and rule in msg(b), f"{st} {msg(b)[:200]}")
+    # A shared dashboard is one global record: a jurisdiction is 400 at submit and in a bulk, before anything is stored
+    # (the approval of a PENDING record given one beneath the API is §10's, on the private store).
+    st, b = submit(key, good, jurisdiction="IN-RBI")
+    check("2 submit with a jurisdiction is 400 naming it (a shared dashboard is one global record)",
+          st == 400 and "IN-RBI" in msg(b) and "one global record" in msg(b), f"{st} {msg(b)[:200]}")
+    st, b = call("POST", f"/config/api/masters/{DT}/bulk", [{"recordKey": key, "jurisdiction": "IN-RBI",
+                                                             "payload": good}], actor=AUTHOR)
+    check("2 bulk with a jurisdiction is 400 naming it", st == 400 and "IN-RBI" in msg(b) and "one global record"
+          in msg(b), f"{st} {msg(b)[:200]}")
+    check("2 ...and nothing was stored for the key (no record of it, scoped or not)",
+          not [r for r in json.loads(dash_records()) if r[0] == key], dash_records())
     st, b = submit("Bad_Key", good)
     check("2 a bad record key is 400", st == 400 and "record key" in msg(b), f"{st} {msg(b)[:200]}")
     check("2 nothing refused reached the maker-checker queue", pending_ids() == q0, (q0, pending_ids()))
@@ -663,6 +677,21 @@ def part_b():
             finally:
                 con.close()
 
+        def set_jurisdiction(rec_id, jur, status, key=None):
+            """Beneath the API: one DASHBOARD_DEFINITION row in `status` (by id, or the key's row) moved onto `jur`."""
+            con = sqlite3.connect(cdb, timeout=30)
+            try:
+                if rec_id is not None:
+                    n = con.execute("update master_records set jurisdiction = ? where id = ? and status = ?",
+                                    (jur, rec_id, status)).rowcount
+                else:
+                    n = con.execute("update master_records set jurisdiction = ? where master_type = ? and "
+                                    "record_key = ? and status = ?", (jur, DT, key, status)).rowcount
+                con.commit()
+                return n
+            finally:
+                con.close()
+
         print("== 10. held at read ==")
         ok = publish("ok-dash", good)
         check("10 a sound record is drawn (control)", widget_run("ok-dash", "pipe", AUTHOR)[1].get("state") == "STATED")
@@ -674,9 +703,33 @@ def part_b():
         bad3 = publish("text-number", good)
         plant(bad3["id"], dash("Private dashboard", [dict(w_p, filters=[inr, flt, {"field": "requestedAmount", "op": "GT",
                                                                                    "value": "abc"}]), w_t]))
-        publish("not-global", good, jurisdiction="IN-RBI")
+        # A shared dashboard is one global record, so config refuses a jurisdiction at submit, in a bulk (§2) and at
+        # approval: a PENDING record given one beneath the API is 400 at approval and stays PENDING_APPROVAL.
+        pend = must(*submit("jur-pending", good), "submit jur-pending")
+        n_pend = set_jurisdiction(pend["id"], "IN-RBI", "PENDING_APPROVAL")
+        st, b = approve(pend["id"])
+        check("10 a PENDING record given a jurisdiction beneath the API is 400 at approval, naming it, and stays "
+              "PENDING_APPROVAL", n_pend == 1 and st == 400 and "IN-RBI" in msg(b) and "one global record" in msg(b)
+              and status_of(pend["id"]) == "PENDING_APPROVAL", f"{n_pend} {st} {msg(b)[:200]} {status_of(pend['id'])}")
+        set_jurisdiction(pend["id"], None, "PENDING_APPROVAL")
+        call("POST", f"/config/api/masters/records/{pend['id']}/reject?comment=e2e%20scoped%20probe", actor=CHECKER)
+        # The registry's own hold of a scoped line stays proven: the lines a deployment could hold from before the
+        # guard are planted beneath the API (an ACTIVE line moved onto a jurisdiction; a superseded line brought back
+        # ACTIVE on one beside the global line).
+        publish("not-global", good)
+        n_ng = set_jurisdiction(None, "IN-RBI", "ACTIVE", key="not-global")
         publish("two-lines", good)
-        publish("two-lines", good, jurisdiction="IN-RBI")
+        publish("two-lines", good)
+        con = sqlite3.connect(cdb, timeout=30)
+        try:
+            n_two = con.execute("update master_records set status = 'ACTIVE', jurisdiction = 'IN-RBI' "
+                                "where master_type = ? and record_key = 'two-lines' and version = 1 "
+                                "and status = 'INACTIVE'", (DT,)).rowcount
+            con.commit()
+        finally:
+            con.close()
+        check("10 planted beneath the API: not-global's one ACTIVE line is on IN-RBI; two-lines holds a global and "
+              "an IN-RBI ACTIVE line", n_ng == 1 and n_two == 1, (n_ng, n_two))
         publish("svc-made", good, maker=SVC)
         publish("svc-checked", good, checker=SVC)
         case_same = publish("case-same", good)

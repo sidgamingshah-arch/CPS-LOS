@@ -82,6 +82,19 @@ public final class DashboardDefinitionPolicy {
                 + HumanText.list(p));
     }
 
+    /**
+     * A shared dashboard is one global record (portfolio-service's registry reads it with no jurisdiction and holds a
+     * scoped ACTIVE line as DASHBOARD_NOT_GLOBAL): a record for a jurisdiction is refused 400. A no-op for every other
+     * type. Called by config-service's MasterDataService at submit (bulk included) and at approval; the registry's
+     * read hold stays for a row written beneath the API.
+     */
+    public static void requireGlobal(String masterType, String recordKey, String jurisdiction) {
+        if (masterType == null || !TYPE.equalsIgnoreCase(masterType)) return;
+        if (jurisdiction == null || jurisdiction.isBlank()) return;
+        throw ApiException.badRequest(TYPE + " '" + recordKey + "': a shared dashboard is one global record, so a "
+                + "record for jurisdiction '" + jurisdiction.strip() + "' is refused; submit it with no jurisdiction.");
+    }
+
     /** True when the record is switched off ({@code active: false}): it is listed nowhere and never runs. */
     public static boolean retired(Map<String, Object> payload) {
         return payload != null && Boolean.FALSE.equals(payload.get("active"));

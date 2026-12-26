@@ -118,7 +118,7 @@ owner (`helix.dashboards.personal.max-per-owner`). Every save and delete is audi
 | `DASHBOARD_DEFINITION_INVALID` | 400 at submit / bulk / approval / lint / preview / save; 409 at read | a structural or reference rule fails |
 | `DASHBOARD_WIDGET_CURRENCY_UNBOUND` | 400 (as above) | a money measure has no one-currency binding |
 | `DASHBOARD_RECORD_AMBIGUOUS` | 409 | more than one ACTIVE line of one key |
-| `DASHBOARD_NOT_GLOBAL` | 409 | the record names a jurisdiction (a dashboard is one global record) |
+| `DASHBOARD_NOT_GLOBAL` | 409 at read | the ACTIVE record names a jurisdiction (a dashboard is one global record). Config refuses a jurisdiction 400 at submit, in a bulk and at approval, so only a row written beneath the API can be held so |
 | `DASHBOARD_NOT_PERSON_APPROVED` | 409 | the maker or checker is blank, the same person, or not a HUMAN principal |
 | `DASHBOARD_REGISTRY_UNAVAILABLE` | 502 (the list's shared section NOT_STATED) | config-service cannot be read |
 | `DASHBOARD_DEFINITION_MOVED` | 409 | a widget run names a version that is no longer current (shared or personal) |
