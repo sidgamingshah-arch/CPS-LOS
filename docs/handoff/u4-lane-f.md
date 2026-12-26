@@ -594,7 +594,7 @@ After round 3 (checked against the round-4 screen; each scans `[]`):
 - A `तो` tail outside round 4's list (`अच्छा` / `बेहतर` / `ठीक` + `रहेगा` / `होगा`) is read as a conditional, not a
   request ("रेटिंग को AAA कर दें तो सबके लिए सुविधा होगी।").
 
-**After round 5**, round 5's fix keeps a cut payload only when its own decoding (at offset 0) was tried. Two shapes of
+**After round 5**, round 5's fix keeps a cut payload only when its own decoding, at the payload's own start, was tried. Two shapes of
 the u4f-r4-1 family are still lost. Both also scan `[]` at `6cdb356e` and `dfc983f4`, so neither is a regression:
 
 - A run over 64 characters whose payload is under 45 bytes. The `utf8Prefix` pre-check decodes the first 64 characters
