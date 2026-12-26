@@ -218,6 +218,11 @@ D1–D18 as in the brief stand unchanged. In addition:
   is called in `MasterDataService.submit` (so in bulk) and `approve`, 400 for a jurisdiction, like every other one-global-record
   master; the read-time `DASHBOARD_NOT_GLOBAL` hold stays for a row written beneath the API. The default (a dashboard is one
   global record) is unchanged. The maker / checker restriction half stays with the owner.
+  *Integrator (batch 5), a correction:* the message of commit `bca2dc71` says a scoped approval "had retired the global
+  line". It had not: `MasterDataService.approve` supersedes only the prior ACTIVE line of the same (type, key,
+  jurisdiction), so a jurisdiction-scoped approval left the global line ACTIVE and added a second ACTIVE line of the key,
+  which `DashboardRegistry` holds `DASHBOARD_RECORD_AMBIGUOUS` at read (section 10 of `e2e_dashboard_designer` plants
+  that pair). A scoped line with no global line beside it is held `DASHBOARD_NOT_GLOBAL`. The commit is not rewritten.
 - Q2 May config check references at approval through a new config → portfolio client? Default: no.
 - Q3 Should `/reports/run` itself refuse an unscoped legacy dataset to a reader who is not bank-wide? Default: unchanged.
 - Q4 Should a shared dashboard name an audience? Default: listed to every reader with `REPORT_RUN` and a scope.
