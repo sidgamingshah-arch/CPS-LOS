@@ -1484,13 +1484,21 @@ aggregations, the CAP workflow, and emits the canonical outbound feeds to ERM / 
     - It never retries, replays or round-robins.
     - It relays headers verbatim, strips hop-by-hop and forwarding headers, and adds none.
     - It refuses an ambiguous framing with 400.
-    - A relayed body below `--body-min-rate` (1024 B/s after `--body-grace` 30 s) gets 408 `MODULE_FRONT_BODY_TOO_SLOW`. The instance's request is closed unfinished and never re-sent; the instance may already hold part of the body, so the 408 does not say whether anything was applied.
+    - A relayed body below `--body-min-rate` (1024 B/s after `--body-grace` 30 s) gets 408 `MODULE_FRONT_BODY_TOO_SLOW`, never re-sent.
+    - A 408 or 400 says whether anything reached the instance. Before the connect, nothing was sent. Once the instance's headers were sent, the front reset its request.
+    - **Resets.** Once the instance has a request's headers, the relay's `finally` resets (`abort_upstream`, `SO_LINGER` 0) any body not sent to its end, never a FIN.
+      - It does so whatever ended the body: the caller gone or resetting (a caller the gateway's 300 s route cut included), a body too slow, a malformed later chunk, the instance not reading until `--read-timeout`, or any other error.
+      - A FIN only after a complete body, the chunked terminator included. An instance reading Content-Length bytes then gets a failed read, never a short body it keeps.
+      - A NEW early-end path needs no per-path call. Never move where `started` / `done` are set true, or the `finally`'s choice between reset and close.
     - Only relayed requests count against `--max-connections` (64). A refusal drains at most 1 MiB and 2 s in total, uncounted.
+    - A sender at or just above the minimum rate is never cut. Through the gateway it holds its slot up to the 300 s module-route timeout, so 64 such senders make every other caller 503 `MODULE_FRONT_BUSY`.
     - Its read timeout is never below the longest caller's: 300 s, the gateway's module routes.
+    - It logs no request: its stderr is one line per state change. Until fixed, a refused or timed-out connect to the selected copy also prints a traceback naming the caller's address, because the `finally` reads `started` before it is first assigned (the fix assigns `started = done = False` before the outer `try`).
     - FinExtract's front runs `--fall 5`.
   - **A hung active copy** is `restart`ed, named from `/tmp/module-front.status` `selected`. Never `kill` or `stop` it alone: `restart: unless-stopped` does not bring a stopped container back.
-  - **Turning HA off** stops all six copies; the compose layout has no one-module HA-off.
+  - **Turning HA off** is all three modules or none: `down` both files (never `-v`), then `up -d --build`. The compose layout has no one-module HA-off.
   - **Scope.** The module images, `deploy/aws` and `deploy/k8s` stay single-copy. Standby exists only in the opt-in `docker-compose.module-ha.yml`. A new module joins with its own front, two copies on its one volume, and a drill section.
+  - **Module side.** A module reading Content-Length bytes must refuse a short read itself, because the front protects only relayed requests. Auto-scoring's `raw_body` / `json_body` answer 400 `short_body` and store nothing.
   - **Proven** on one host, a local file system and process death, for Auto-scoring and FinExtract only (`e2e_module_failover`). Not proven across hosts, for a power loss, for a supervisor-only kill, or for AI CAM.
 - **The load suite gates degradation** (F7). `config/perf/targets.json` `degradation` (peak p95 / max(nominal p95,
   floor) ≤ bound) is configuration. A measured run states its durability settings.
