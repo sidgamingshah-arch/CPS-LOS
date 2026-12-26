@@ -286,6 +286,8 @@ first role-cache push was answered 403 `READ_ONLY_PRINCIPAL` by every service, w
 X-Actor, like every other caller of that endpoint). Listing it by name as well is still worth it: the name list holds
 during a directory outage, when the guard skips the role check. Proposed, not applied (the guard's default is outside
 this lane's files): `powerbi.reader,system.report-reader,system.user-admin`.
+*Integrator (batch 3):* applied as proposed. `system.user-admin` only reads (one GET in `UserAdminReadClient`; the
+role-cache push carries no X-Actor), so the guard's default list now names it; no deployment file sets the property.
 
 **Timeout tuple:** none (`e2e_user_admin` runs in about 45 s, within the default 900 s).
 

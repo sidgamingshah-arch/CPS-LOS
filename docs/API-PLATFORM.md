@@ -243,8 +243,8 @@ What is refused:
 - **A write:** 403 `SCOPE_REFUSED` at the gateway, because the two scopes are GET only. Had a scope been widened to a
   write, a service with a role directory refuses it 403 `READ_ONLY_PRINCIPAL` through the role. On config-service
   only the `helix.reports.read-only-principals` name list applies. To cover that service too, set it to
-  `powerbi.reader,system.report-reader,apiclient.<id>`: the property replaces the default list, so keep the
-  defaults. On the built-in modules only the GET-only scope applies.
+  `powerbi.reader,system.report-reader,system.user-admin,apiclient.<id>`: the property replaces the default list, so
+  keep the defaults. On the built-in modules only the GET-only scope applies.
 - **Any other path:** 403 `SCOPE_REFUSED`.
 - **The owners' raw source reads:** 403, as internal to the platform.
 - **Without the ACTOR_ROLE record:** the rows read is 403.

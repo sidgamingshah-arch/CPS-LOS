@@ -1229,7 +1229,8 @@ record.
   per currency (`PER_ROW`). The BI tool must not add two currencies either.
 - **Read-only guard.** `ReadOnlyPrincipalGuard` (helix-common, every Helix service) refuses any non-GET / HEAD /
   OPTIONS request whose X-Actor is a name on `helix.reports.read-only-principals` (default `powerbi.reader,
-  system.report-reader`) or holds `REPORT_READER_SERVICE`: 403 `READ_ONLY_PRINCIPAL`, before the controller runs.
+  system.report-reader,system.user-admin`) or holds `REPORT_READER_SERVICE`: 403 `READ_ONLY_PRINCIPAL`, before the
+  controller runs.
   The role half needs the service's role directory. config-service has none (it sets no
   `helix.config-service.base-url`), so only the name list applies there. The built-in modules (`/aicam`,
   `/finextract`, `/autoscoring`) do not run the guard at all.
@@ -1268,8 +1269,8 @@ record.
   - **A revoked or expired client, or a token from before a secret rotation:** 401.
 
   For a second line of defence that holds on config-service too, and even while the role directory cannot be read,
-  set `helix.reports.read-only-principals=powerbi.reader,system.report-reader,apiclient.<id>` on every service. The
-  property replaces the default list, so keep the two defaults in it. `e2e_client_credentials` §11 proves
+  set `helix.reports.read-only-principals=powerbi.reader,system.report-reader,system.user-admin,apiclient.<id>` on every
+  service. The property replaces the default list, so keep the three defaults in it. `e2e_client_credentials` §11 proves
   this path. Its widened-scope check runs on portfolio-service, which has a role directory.
 
   **Under `oidc` / `ldap` the API-client steps above do not apply.** `/auth/token` answers 409: the bank's identity

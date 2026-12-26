@@ -1535,9 +1535,9 @@ aggregations, the CAP workflow, and emits the canonical outbound feeds to ERM / 
     reader (read live) and their deals; neither is 403.
   - A money field is `FieldSpec.money(name, currencyField)`: an aggregate over two currencies, an unstated one or no
     stated amount is null with `currencies` MIXED / NOT_STATED and a warning.
-  - `powerbi.reader` / `system.report-reader` (declared SERVICE) are refused every write by helix-common
-    `ReadOnlyPrincipalGuard` (403 `READ_ONLY_PRINCIPAL`); `helix.reports.read-only-principals` REPLACES its default
-    list, so keep `powerbi.reader,system.report-reader` in it.
+  - `powerbi.reader` / `system.report-reader` / `system.user-admin` (declared SERVICE) are refused every write by
+    helix-common `ReadOnlyPrincipalGuard` (403 `READ_ONLY_PRINCIPAL`); `helix.reports.read-only-principals` REPLACES
+    its default list, so keep `powerbi.reader,system.report-reader,system.user-admin` in it.
   - A `REPORT_SCHEDULE` (maker-checker; every recipient role must hold `report-run`, read in-process, 503 fail closed;
     an inactive schedule can always be switched off) is sent once per period by `report-schedule-sweep` as ONE notice
     with no rows or figures. `e2e_reporting_exports`.
