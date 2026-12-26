@@ -3,7 +3,7 @@
 Branch `claude/ubi-u5-a-module-ha`, cut `80885914c1bf5ffd876694b0dc70fb57743a67e4`, with `origin/product/base` merged at
 `d94c71d7` (round 1) and again at `6dd3a81b` (round 2, `2a79fc5`; no conflict, the cut an ancestor). The brief is
 `docs/handoff/u5-brief-a.md` under `docs/handoff/u5-brief-common.md`. Round 2 (the integration review's findings,
-their fixes and proofs, and the final regression) is §10; round 3 (six small follow-ups, no merge) is §11.
+their fixes and proofs, and the final regression) is §10; round 3 (six small follow-ups, no merge) is §11; round 4 is §12.
 
 **In one paragraph.** A built-in module (FinExtract, AI CAM, Auto-scoring) can now run as two copies on ONE store
 under ONE lock: the active copy holds the guard's lock and serves, and the standby copy waits on the lock with no
@@ -58,7 +58,9 @@ Section 5 of the drill checks that the images, `deploy/aws` and `deploy/k8s` sta
 | `9d12a18` | round 3: HA off is all modules or none; the slow-sender slot residual (N2, N3) |
 | `e7fd34f` | round 3: handoff §11, decision 15, the §2 rows and anchors (N3, N4, N5) |
 | `179181d` | round 3 addendum: every early end of a relayed body resets the instance's request (N1) |
-| (this) | round 3 addendum: handoff §11 |
+| `9c64bb6` | round 3 addendum: handoff §11 |
+| `9cfe9e5` | round 4: the relay's `finally` resets every body not sent to its end (N7) |
+| (this) | round 4: handoff §12, §9's reset rule, §11's m33 row, and the Auto-scoring short-body patch for its owner |
 
 ## 3. Migrations
 
@@ -247,7 +249,9 @@ fallback. The owner question is §8 Q2.
   two-serving on each backend's latest probe and refuses it 503 `MODULE_TWO_INSTANCES_SERVING`, latched until all but
   one have failed `fall` probes; never retries or round-robins; relays headers verbatim but strips hop-by-hop and
   forwarding headers and adds none; refuses an ambiguous framing 400 and a relayed body below its minimum rate 408;
-  counts only relayed requests against its cap. Its read timeout is never below the longest caller's (300 s, the
+  counts only relayed requests against its cap. Once the instance has a request's headers, a body not sent to its
+  end is reset (SO_LINGER 0) in the relay's `finally`, never closed with a FIN: a NEW early-end path needs no
+  per-path call. Its read timeout is never below the longest caller's (300 s, the
   gateway's module routes). The images, `deploy/aws` and `deploy/k8s` stay single; standby is switched on only in the
   opt-in `docker-compose.module-ha.yml` (an explicit `-f`, never an auto-loaded override). A NEW module joins it with
   its own front, two copies on its one volume and its health path, and the drill gets a section. Proven on one host,
@@ -382,7 +386,7 @@ was NOT merged into the branch and the full regression was not re-run (the integ
 | Item | Change | Proof |
 |---|---|---|
 | N1 (low): a body cut for falling below `--body-min-rate` closed the instance's connection with a FIN, so an instance reading Content-Length bytes (Auto-scoring's `raw_body`) got a short read and could keep a truncated document; the round-2 case accepted that (`len < 10000`) | before the close the front sets `SO_LINGER` 0 (`struct` imported): the instance's read fails with a reset and it applies nothing. "reset" in the docstring, the comment at the close and the guide's 408 row; decision 15 updated | §1i3: the stub records no request for `/api/trickle` (on either copy), and the 408 says the front reset its request. Mutation m33 (the `SO_LINGER` line dropped): caught, the stub recorded the 5 bytes it got (`[5]`) |
-| N1 addendum (same defect, two more paths): once `endheaders` ran, a caller gone mid-body (ClientGone, also a caller the gateway's 300 s module route cut) and a malformed LATER chunk (ValueError, answered 400 "it was not forwarded", false by then) ended the instance's request with the `finally` FIN | one helper `abort_upstream(up)` (`SO_LINGER` 0 when `up.sock` is set, then close) on all three paths (too slow, gone, later chunk); the `finally` close stays for the paths that completed. The later-chunk 400 says the instance received an incomplete request, which the front reset, and it is not re-sent; before the connect it still says "not forwarded". Docstring, the chunk comment, the guide's 400 row and relay paragraph updated | §1i3, on the slow-body front: a caller that closes after 5 of 10000 Content-Length bytes leaves the stub no completed request; a malformed second chunk size is 400 with the started-request wording (never "not forwarded") and the stub records no completed request. Mutation m35 (the helper's `SO_LINGER` line dropped): caught, exactly those three cases failed (trickle, gone, badchunk: each stub recorded 5 bytes). m33 re-anchored to the helper's call on the too-slow path |
+| N1 addendum (same defect, two more paths): once `endheaders` ran, a caller gone mid-body (ClientGone, also a caller the gateway's 300 s module route cut) and a malformed LATER chunk (ValueError, answered 400 "it was not forwarded", false by then) ended the instance's request with the `finally` FIN | one helper `abort_upstream(up)` (`SO_LINGER` 0 when `up.sock` is set, then close) on all three paths (too slow, gone, later chunk); the `finally` close stays for the paths that completed. The later-chunk 400 says the instance received an incomplete request, which the front reset, and it is not re-sent; before the connect it still says "not forwarded". Docstring, the chunk comment, the guide's 400 row and relay paragraph updated | §1i3, on the slow-body front: a caller that closes after 5 of 10000 Content-Length bytes leaves the stub no completed request; a malformed second chunk size is 400 with the started-request wording (never "not forwarded") and the stub records no completed request. Mutation m35 (the helper's `SO_LINGER` line dropped): caught, exactly those three cases failed (trickle, gone, badchunk: each stub recorded 5 bytes). m33 is now the too-slow path's `abort_upstream(up)` replaced by `up.close()` (no longer "the SO_LINGER line dropped") |
 | N6 (nit): the 408 always said the instance "received an incomplete request", also when the slow part was a chunked body's first size line, read before the front connects | `too_slow(f, sent)`: before the connect "nothing was sent to the instance"; after it "the front reset its request to the instance before the body ended". The guide's caller paragraph adds the 504 `MODULE_TIMEOUT` of a connect to the selected copy that times out in the gap ("nothing was sent to it") | §1i3, on the slow-body front: a chunked POST whose size line trickles is 408 with the not-sent wording and no "reset"; neither stub records `/api/chunk-trickle`. Mutation m34 (`sent=True` before the connect): caught |
 | N2 (low): the one-module `rm -sf <m>-a <m>-b` then `up -d --build` turned HA off for all three modules, leaving the other pairs as orphans holding their locks (their single copies exit 75 after 180 s and stay down) | the one-module variant is dropped from the guide's "Turn HA off" and the override's header: HA off is all modules or none with this layout | docs only |
 | N3 (low): "never cut while a trickle cannot hold the slots" overstated the rate's effect | the guide (relay paragraph) and decision 15 state the residual: a sender at or just above the minimum rate holds a slot up to the gateway's 300 s module-route timeout, so 64 such senders hold every slot and every other caller gets 503 `MODULE_FRONT_BUSY` | docs only |
@@ -412,3 +416,38 @@ push.
 
 §8 Q1–Q3 (cross-host lock, the FinExtractClient hint, non-root images) stay with the owner; no behaviour they touch
 was changed. **Nothing is left for the owner's approval** in round 3.
+
+## 12. Round 4
+
+Round 3 and its addendum were verified READY_WITH_FOLLOWUPS at `9c64bb65`. No merge of product/base; no full
+regression (the integrator runs it at merge).
+
+| Item | Change | Proof |
+|---|---|---|
+| N7 (low): two early ends after `up.endheaders()` still reached the `finally`'s plain close (a FIN): (a) a caller that RESETS mid-body (`rfile.peek`'s ConnectionResetError landed in `except ConnectionError`, 502); (b) an instance that stops reading (the send timed out, 504). Any other caller OSError or unlisted exception did the same | `started = done = False` before the send; `started` after `endheaders()`, `done` after the body block (the chunked terminator included; no body is done at once); the `finally` calls `abort_upstream(up)` when started and not done, else `up.close()`. The per-path calls stay, so m33 stands. The guide's relay paragraph states the invariant (a FIN only after a complete body); §9's CLAUDE.md text adds the reset rule (a NEW early-end path needs no per-path call) | §1i3: a caller closing with SO_LINGER(1,0) after 5 of 10000 Content-Length bytes leaves the stub no completed request. §1 (relay front, `--read-timeout 1.5`): the stub's `/stall-read` sleeps 2.5 s before reading a 50 MB body; the caller gets 504 `MODULE_TIMEOUT` and the stub, resuming, records no completed request. m36 |
+| Item 2, defence in depth in Auto-scoring (`raw_body` / `json_body` keep a read shorter than its Content-Length) | **NOT committed: lane a edits nothing under `modules/`** (common brief, line 243 and finding 12; `modules/autoscoring/**` is U5 lane c's). The fix and its test are handed over as `docs/handoff/u5-lane-a-autoscoring-short-body.patch` (it applies with `git apply --check` at this commit): `_require_whole(data, length)` after each `rfile.read(length)`, 400 `short_body` naming both lengths, before anything is parsed or stored; a test in `tests/test_intake.py` `OverHttp` (raw socket, analyst session, Content-Length 10000, `hello` as `note.txt`, `SHUT_WR`): 400 `short_body`, the case's documents unchanged | proven on a scratch copy of the module: the new test passes; the module's whole suite on the copy is 1,584 tests, 18 failures and 82 errors, exactly the set the UNMODIFIED module gives (1,583 tests, run both on a copy and in place: they need the vendored module's own git history and frontend, absent here). m37 (the `raw_body` check removed, on a copy): the test fails, `HTTP/1.1 200 OK` (the 5 bytes were stored) |
+| Item 3: §11's N1 row named m33 as "the SO_LINGER line dropped" | m33 is the too-slow path's `abort_upstream(up)` replaced by `up.close()` | docs only |
+
+**For the owner (or lane c), the exact command** to take item 2 into the module, on lane c's branch or after it
+merges: `git apply docs/handoff/u5-lane-a-autoscoring-short-body.patch`, then from `modules/autoscoring`
+`python3 -m unittest tests.test_intake.OverHttp.test_a_body_shorter_than_its_length_is_refused_and_nothing_stored`.
+With the front's N7 fix in place, no relayed request reaches the module short; the patch covers a direct caller.
+
+**Mutations** (each on a copy; the source tree untouched: `git diff --quiet -- docker scripts modules` exit 0 after
+all of them):
+
+| Mutation | Line changed | Failing checks | Counts |
+|---|---|---|---|
+| control | none | none | front section 93 / 0 |
+| m33 | too-slow path: `abort_upstream(up)` → `up.close()` | the stub recorded `/api/trickle` (5 bytes) | 92 / 1 |
+| m34 | `too_slow(f, sent=False)` → `sent=True` before the connect | the chunked first-size-line 408 said "reset" | 92 / 1 |
+| m35 | `abort_upstream`'s SO_LINGER line → `pass` | trickle, gone, badchunk, caller reset, stall-read (each stub kept bytes) | 88 / 5 |
+| m36 | the `finally` back to a plain `up.close()` | caller reset (`[5]`), stall-read (`[2883584]`: 2.9 MB of 50 MB) | 91 / 2 |
+| m37 | Auto-scoring `raw_body`: `_require_whole` removed (module copy) | the new short-body test (`200 OK`) | 1 failed of 1 |
+
+**Checks** (round 4, on this session's own processes, at `9cfe9e5`): `e2e_module_failover` whole **236 / 0**
+(233 + the three new checks; Auto-scoring and FinExtract each 0 extras with 0 in doubt); `e2e_module_single_writer`
+**44 / 0** (unchanged); `py_compile` of the front and the drill ok; `check_client_content.py` exit 0 before every
+push.
+
+§8 Q1–Q3 stay with the owner; no behaviour they touch was changed. Item 2 waits for its owner (above).
