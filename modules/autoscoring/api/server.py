@@ -474,7 +474,7 @@ def _create_case(ctx, params):
             "POST /api/cps/answers." % cps_service.CPS_CASE_PREFIX)
     with _write_lock:
         return intake_service.create_case(
-            ctx.conn, ctx.json_body(), ctx.actor, utcnow())
+            ctx.conn, body, ctx.actor, utcnow())
 
 
 @route("GET", "/api/cases/{case_id}/documents")
@@ -572,11 +572,18 @@ def _add_document(ctx, params):
 
     Not a PDF: see the note at the top of intake_service. The pages land in
     `doc_page` and a citable `source_ref` is minted for each one.
+
+    The body is read BEFORE the write lock is taken: a caller that sends its
+    headers and then trickles or stalls its body would otherwise hold the
+    module's one writer for as long as the socket allows, and every other
+    write would wait behind it. The refusals a caller can be given for the
+    body itself (413, 400 short_body, 400 bad_json) are unchanged, because
+    nothing else in this handler runs before the read.
     """
+    body = ctx.json_body(limit=MAX_DOCUMENT_BODY)
     with _write_lock:
         return intake_service.add_document(
-            ctx.conn, params["case_id"],
-            ctx.json_body(limit=MAX_DOCUMENT_BODY), ctx.actor, utcnow())
+            ctx.conn, params["case_id"], body, ctx.actor, utcnow())
 
 
 @route("GET", "/api/cases/{case_id}")
@@ -679,10 +686,13 @@ def _submit_financials(ctx, params):
 
     Goes through the contract, the twelve ingest gates and confirmation in the
     same order as the seed -- a caller cannot skip a gate by posting here.
+
+    The body is read before the write lock, as in `_add_document`.
     """
+    body = ctx.json_body()
     with _write_lock:
         return intake_service.submit_financials(
-            ctx.conn, params["case_id"], ctx.json_body(), ctx.actor, utcnow())
+            ctx.conn, params["case_id"], body, ctx.actor, utcnow())
 
 
 @route("POST", "/api/cases/{case_id}/financials/extract", roles=(auth.ANALYST,))

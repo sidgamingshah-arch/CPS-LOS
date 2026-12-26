@@ -838,6 +838,99 @@ class OverHttp(unittest.TestCase):
         _, after = client.call("GET", "/api/cases/%s/documents" % case_id)
         self.assertEqual(before, after, "a short JSON body was stored")
 
+    def test_a_slow_upload_does_not_hold_the_write_lock(self):
+        """A body still arriving is read before the module's one writer is taken.
+
+        The first request sends its headers and half of a document's JSON, then
+        stalls. While it stalls, a second, complete document on another
+        connection must be stored within a few seconds: the stalled body is not
+        being read under the write lock. (Read under the lock, the second waits
+        until the first finishes or the server's 30 s socket timeout ends it.)
+        The first is then finished and is stored too.
+        """
+        import socket
+        import time
+
+        from api import auth
+
+        client = ApiClient(self.port, "analyst.a")
+        _, out = self.open_one(client)
+        case_id = out["case"]["id"]
+
+        def request(filename):
+            body = json.dumps(
+                {"doc_type": "annual_report", "filename": filename,
+                 "pages": PAGES, "reporting_date": "2026-03-31",
+                 "consolidation": "standalone"}).encode()
+            head = (
+                "POST /api/cases/%s/documents HTTP/1.1\r\n"
+                "Host: 127.0.0.1:%d\r\n"
+                "Content-Type: application/json\r\n"
+                "Content-Length: %d\r\n"
+                "Cookie: %s=%s; %s=%s\r\n"
+                "%s: %s\r\n"
+                "Connection: close\r\n\r\n"
+                % (case_id, self.port, len(body),
+                   auth.SESSION_COOKIE, client.session,
+                   auth.CSRF_COOKIE, client.csrf,
+                   auth.CSRF_HEADER, client.csrf)).encode()
+            return head, body
+
+        def answer(sock):
+            """The whole answer up to the server's close, or None on timeout."""
+            received = b""
+            try:
+                while True:
+                    chunk = sock.recv(65536)
+                    if not chunk:
+                        return received
+                    received += chunk
+            except socket.timeout:
+                return None
+
+        def status_of(received):
+            return (received.split(b"\r\n", 1)[0].decode("latin-1")
+                    if received else repr(received))
+
+        slow_head, slow_body = request("slow.pdf")
+        half = len(slow_body) // 2
+        slow = socket.create_connection(("127.0.0.1", self.port), timeout=20)
+        fast = None
+        try:
+            slow.sendall(slow_head + slow_body[:half])
+            time.sleep(1.0)          # the server is now inside the first read
+
+            fast_head, fast_body = request("fast.pdf")
+            fast = socket.create_connection(("127.0.0.1", self.port),
+                                            timeout=12)
+            started = time.monotonic()
+            fast.sendall(fast_head + fast_body)
+            fast.shutdown(socket.SHUT_WR)
+            got = answer(fast)
+            took = time.monotonic() - started
+            self.assertIsNotNone(
+                got, "the complete write got no answer within 12 s while "
+                     "another request's body was stalled: the stalled body is "
+                     "read under the write lock")
+            self.assertIn(" 200 ", status_of(got), got[:400])
+            self.assertLess(took, 5.0, "the complete write waited %.1f s "
+                                       "behind a stalled body" % took)
+
+            slow.sendall(slow_body[half:])
+            slow.shutdown(socket.SHUT_WR)
+            got_slow = answer(slow)
+            self.assertIsNotNone(got_slow, "the finished slow upload got no "
+                                           "answer")
+            self.assertIn(" 200 ", status_of(got_slow), got_slow[:400])
+        finally:
+            slow.close()
+            if fast is not None:
+                fast.close()
+
+        _, listed = client.call("GET", "/api/cases/%s/documents" % case_id)
+        self.assertEqual(sorted(d["filename"] for d in listed["documents"]),
+                         ["fast.pdf", "slow.pdf"])
+
 
 if __name__ == "__main__":
     unittest.main()
