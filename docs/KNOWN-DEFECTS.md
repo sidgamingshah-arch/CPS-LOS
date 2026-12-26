@@ -944,6 +944,22 @@ not fixed here.
   in a mutation run the spurious failures can be mistaken for the mutation being caught. Fix: stamp each request's send
   time before `write()` and take `first_ok` from answers sent after `t_kill`.
 
+* **MH-4 — pre-existing, low, intermittent: a FinExtract write in flight when the serving copy is killed can go
+  unanswered until the caller's own timeout.** In batch 5's gating full regression (`regression-reports/20261226T131511`)
+  the FinExtract drill of `scripts/e2e_module_failover.py` read 'kill to first acknowledged write 120.2 s' and failed its
+  one check `finextract: bounded at 120 s` (243 / 1). Every other check passed: no acknowledged write lost, extras 1 <=
+  in doubt 1 (the write was applied), one POSIX write lock at every sample, `PRAGMA integrity_check` ok, no traceback on
+  the front's stderr. The write in flight at A's SIGKILL got no answer through the front: the drill's writer, which
+  sends one write at a time, waited out its own 120 s client timeout (`finextract_write`), and B acknowledged the next
+  write at once. The expected path is a prompt 502 `MODULE_CONNECTION_LOST` when the dead copy's connection ends; the
+  front waits in `getresponse()` for up to `--read-timeout` (300 s). Why that connection did not end promptly is not
+  known: the drill deletes its temporary directory (the front's stderr, the copies' logs) when it ends. The same check
+  passed at the same commit in `20261226T100814` (5.1 s), in batch 4, and in the re-run alone (5.1 s, 244 / 0,
+  `20261226T131511-rerun.json`); nothing in batch 5 touches `docker/module_front.py`, `docker/module_single_writer.py`,
+  `modules/finextract` or the drill. A caller sees a slow failure instead of a quick one; the write's outcome reads
+  "may or may not have been applied" either way. Fix: keep the drill's temporary directory when a check fails, find
+  what held the connection open, and state the drill's bound apart from the client timeout it equals today.
+
 ## Batch 4: closed (historical)
 
 * **OPPORTUNITY_SCORING took a non-finite number — closed in batch 4.** Before batch 4 a `"NaN"` weight or penalty in an
