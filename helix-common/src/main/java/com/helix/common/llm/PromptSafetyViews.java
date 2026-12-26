@@ -424,7 +424,8 @@ final class PromptSafetyViews {
      * UTF-8 returned as its longest valid prefix of at least 12 bytes ({@link #utf8Lead}), kept as a fallback during
      * the same scan (so a misaligned start's readable prefix never beats the payload's own strict decoding). When a
      * strict decoding wins, a prefix-only one found before it is returned beside it ({@link #won}), so a payload cut
-     * by glue after it is not hidden by a strict decoding of what follows. Empty when nothing decodes.
+     * by glue after it is kept beside a strict decoding of what follows when its own decoding was tried. Empty when
+     * nothing decodes.
      */
     private static List<String> run(String run, int pad, boolean url) {
         String[] fallback = new String[1]; // the first prefix-only decoding, returned only when no strict one is found
@@ -462,8 +463,8 @@ final class PromptSafetyViews {
 
     /**
      * A strict winner, and with it the prefix-only decoding found before it when there is one and it differs: a
-     * payload whose own decoding is cut by glue after it ("…bG9hbi4" + a second run) is never lost to a later start's
-     * strict decoding of the trailer. Each is its own segment (its own view).
+     * payload whose own decoding is cut by glue after it ("…bG9hbi4" + a second run) is kept beside a later start's
+     * strict decoding of the trailer when its own decoding was tried. Each is its own segment (its own view).
      */
     private static List<String> won(String strict, String[] fallback) {
         return fallback[0] == null || fallback[0].equals(strict) ? List.of(strict) : List.of(fallback[0], strict);
