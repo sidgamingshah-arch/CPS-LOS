@@ -1584,13 +1584,16 @@ aggregations, the CAP workflow, and emits the canonical outbound feeds to ERM / 
   - **Shared.** A shared dashboard is a maker-checker `DASHBOARD_DEFINITION` record. helix-common
     `report/DashboardDefinitionPolicy` runs in `gate()`; portfolio's reference check runs at lint, save and every read.
     A failing record is HELD whole (409 `DASHBOARD_DEFINITION_INVALID`). It is drawn only when a person made it and a
-    different person approved it (else `DASHBOARD_NOT_PERSON_APPROVED`).
+    different person approved it (else `DASHBOARD_NOT_PERSON_APPROVED`). It is one global record: a jurisdiction is
+    400 at submit, bulk and approval (`DashboardDefinitionPolicy.requireGlobal`); the read-time `DASHBOARD_NOT_GLOBAL`
+    hold stays for a row written beneath the API.
   - **Personal.** A personal dashboard is its owner's alone (404 to anyone else). Its widget run, save and delete are
     409 when the version they name, or the definition's sha256 when sent, has moved; the page always sends both. A
     deleted and re-saved key restarts at v1.
   - **A widget** is ONE request. The reader's scope is resolved before any read, and the engine runs as the reader. An
     unscoped dataset answers only a bank-wide reader. An owner outage is that widget's NOT_STATED, never zero rows.
-    Never run a widget as its author.
+    Never run a widget as its author. An OWN_UNIT answer names `scopeUnit` (and `scopeUnitName` when stated), as the
+    rows read does. The three widget-run doors ride the gateway's `portfolio-service-long` route (600 s).
   - **Money.** A money measure over a field that declares its `currencyField` is bound to one currency
     (`DASHBOARD_WIDGET_CURRENCY_UNBOUND`). EXPOSURE_BOOK `ead` / `rwa` / `capitalRequired` and RATING_BOOK `ead`
     declare none yet, so they are not bound. The screen takes a currency only from that declaration, never from a key
@@ -1655,8 +1658,8 @@ aggregations, the CAP workflow, and emits the canonical outbound feeds to ERM / 
   before the lock (NOT_STATED is 502 `LEAVER_READINESS_UNREADABLE`, never clear), reports / pools / API clients /
   pending approvals under it (409 `LEAVER_BLOCKED`); a MOVER that removes RM is refused the same way under its own
   codes (409 `ROLE_STILL_EXERCISED`, 502 `ROLE_STILL_EXERCISED_UNREADABLE`); the act never writes `rmId`. After an
-  approval that removes a role or moves the org unit commits, each of the eight services' actor-directory caches is
-  told to drop it
+  approval that removes a role or moves the org unit (stored and proposed units compared trimmed, blank = none)
+  commits, each of the eight services' actor-directory caches is told to drop it
   (`RbacCachePushClient`, `POST /api/governance/rbac/cache/invalidate`, no X-Actor); each outcome is on the answer as
   `rbacCachePush`, a failure logged and stamped `USER_CHANGE_RBAC_PUSH_FAILED`, never blocking or rolling back the
   approval. ACCESS_ADMIN never falls below `helix.user-admin.min-access-admins` (2), counted at approval under

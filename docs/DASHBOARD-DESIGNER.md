@@ -10,7 +10,9 @@ today, so a dashboard over them is not bound: see "The one-currency binding".)
 Two kinds of dashboard:
 
 - **Shared**: a `DASHBOARD_DEFINITION` master record (config-service, maker-checker on Master Data). None ships; a
-  bank authors every one.
+  bank authors every one. It is one global record: a jurisdiction is refused 400 at submit, in a bulk and at approval
+  (`DashboardDefinitionPolicy.requireGlobal`), and the read-time `DASHBOARD_NOT_GLOBAL` hold stays for a row
+  written beneath the API.
 - **Personal**: the reader's own, stored in portfolio-service (`personal_dashboards`), seen by nobody else.
 
 Screen: **Dashboard Designer** (`dashboarddesigner`, Reports & Operations), for the holders of `report-run`.
