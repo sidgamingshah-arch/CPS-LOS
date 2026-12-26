@@ -166,6 +166,7 @@ answer **409**, never 500 (`GlobalExceptionHandler`, matched on SQLSTATE only, s
 | one bureau check per hub call, recorded only while the person's identity is the one asked on (U4 e) | counterparty `IndividualBureauService.record` | `KeyedLock` `individual-bureau` on the individual's reference (never the ID) first; the fingerprint and the pinned hub record re-read under it; unique `ux_individual_bureau_checks_call (call_uid)` (counterparty V109.560, both lines) | `e2e_india_adapters_2` |
 | a decision-memory entry is upserted by its key | F2 `DecisionMemoryIndexer` | `KeyedLock` per entry key (`idx_dm_entry_key` was unique already: the loser waits instead of a 409) | — |
 | a value-chain lead is proposed once per (source, relation, name) | F4 `OpportunityService` | the duplicate check repeated inside the write transaction under `KeyedLock` `value-chain-lead` on the source counterparty ref (U3 c's GSTN leads take the same key; it ran before the transaction: a race on SQLite too, now closed on both) | — |
+| one personal dashboard per (owner, key); at most `helix.dashboards.personal.max-per-owner` (20) per owner; a save or delete applies only at the version it names (and the definition sha256, when it sends one) (U5 e) | portfolio `PersonalDashboardService.save` / `delete` | `KeyedLock` `personal-dashboard` on the owner key (the canonical owner, lower-cased) as the first statement of the transaction, then the reads; unique `uq_personal_dashboard_owner_key` (owner_key, dashboard_key) (portfolio V1.620, both lines) | `e2e_dashboard_designer` §8, a SQLite smoke check only (two concurrent creates: one 200, one 409, one row; the single writer serialises it, so it cannot fail without the lock); the two-instance PostgreSQL proof is a follow-up |
 | a conditional sign-off / acceptance | `markAccepted`, `markSignedOff` | already atomic (`UPDATE … WHERE … IS NULL`): safe as is | — |
 | the audit append | `AuditService` | insert-only, identity ids, no chain: safe as is | — |
 
@@ -314,6 +315,16 @@ Run the drill quarterly; record the time from crash to the first successful writ
 
 **Replica lag** — `select now() - pg_last_xact_replay_timestamp()` on the standby; alert above 60 s.
 
+**Module failover** (a module copy lost; `docs/MODULE-HA.md` §4) — proved on one host by `e2e_module_failover`: the
+active copy's process group dies; the standby, waiting on the store's lock, acquires it, appends history epoch N+1,
+settles 5 s and starts the module; the front selects it after `rise` passing probes. The callers keep their address and
+see 502 / 503 meanwhile (each owning service's fallback applies). A hung active (its health failing, its lock held) is
+NOT taken over: the front answers 503 until it is replaced. Name the active copy from the front's status file
+(`/tmp/module-front.status`, field `selected`: its host is the copy's service name), then `docker compose -f
+docker-compose.yml -f docker-compose.module-ha.yml restart <active>` (or `kill <active>` then `start <active>`): the
+standby takes over and the restarted copy returns as the new standby. A copy stopped by `docker kill` or `docker stop`
+alone stays stopped (`restart: unless-stopped` restarts only a process that dies inside its container).
+
 ## 7. Scheduled jobs and multiple instances
 
 | Job | Service | Interval | Two instances? |
@@ -383,7 +394,8 @@ Run the drill quarterly; record the time from crash to the first successful writ
   | test-only switches (notice failure arming, Sharia opinion pause, commodity purchase pause, cassette store) | helix-common `LifecycleNoticeService`, decision `ShariaOpinionTestPause`, decision `CommodityPurchaseTestPause`, helix-common `CassetteStore` | none | none | SAFE: off unless a suite's private boot sets them; never set in a deployment (`deploy/aws` lint C8) |
   | a prepared protected-export copy | helix-common `ProtectedExportService` | `helix.dms.protected-export.ttl-seconds` (600 s) | none | KNOWN GAP: the prepared copy is in one JVM, so its GET can land on another instance and 404; the per-person / per-instance caps are per instance. Follow-up: a per-service store (migrations `.320` on both lines) |
   | the built-in CAPTCHA key and spent answers | helix-common `BuiltinCaptchaVerifier` | `helix.portal.captcha.ttl-seconds` (600 s) | none | KNOWN GAP: a per-process key, so a challenge issued by one instance fails on another, and the spent-answer set is per instance. The bank's own application page (U3 a) adds no in-JVM state and reuses it: with more than one origination instance, a challenge must be answered on the instance that issued it (`CAPTCHA_NOT_ISSUED_HERE` otherwise), or the bank plugs in its own `CaptchaVerifier`. Shipped `none`; the same follow-up as above |
-  | the built-in modules' SQLite stores | FinExtract, AI CAM, Auto-scoring | none | none | SINGLE-INSTANCE-GUARDED: one task (`deploy/aws` D5) and `docker/module_single_writer.py` refuses a second writer on the store (exit 75 `MODULE_STORE_HELD`; a lock error that is not contention exits 71 `MODULE_STORE_LOCK_UNSUPPORTED`, F5) |
+  | the built-in modules' SQLite stores | FinExtract, AI CAM, Auto-scoring | none | none | SINGLE-INSTANCE-GUARDED (one writer; a standby copy waits on the lock): one task (`deploy/aws` D5) and `docker/module_single_writer.py` refuses a second writer on the store in the single mode (exit 75 `MODULE_STORE_HELD`; a lock error that is not contention exits 71 `MODULE_STORE_LOCK_UNSUPPORTED`, F5). Hot standby on one host: the guard's standby mode behind `docker/module_front.py` (`docker-compose.module-ha.yml`, `docs/MODULE-HA.md`), still one writer under one lock |
+  | the module HA front's probe results, selected copy, two-serving latch and in-flight count (U5 a) | `docker/module_front.py` (one Python process per module, only with `docker-compose.module-ha.yml`) | a probe every `--interval` (2 s); `--rise` (2) / `--fall` (2), FinExtract's `--fall` 5 | none: rebuilt from the probes when the front restarts; published to `--status-file` | SAFE: one front per module, and the one-writer rule is the guard's store lock, never the front's state. A standby does not listen, so a front can only ever reach the copy that holds the lock; the latch and the `--max-connections` count are per front |
 
 * **Documents on the filesystem store** (`HELIX_DATA_DIR`) are per instance: run more than one instance only with the
   S3 store (`helix.dms.store=s3`) or a shared volume. The recorded-provider cassette directory is test-only.
@@ -391,18 +403,23 @@ Run the drill quarterly; record the time from crash to the first successful writ
 
   | Module | State | Instances | Recovery | While it is down, the owning service… |
   |---|---|---|---|---|
-  | FinExtract (:8091) | its own SQLite store (extractions, statements) on its volume | 1 (single writer) | EFS backup / restore of the volume (AWS); RTO / RPO **Not stated** until measured | origination offers the labelled Doc Intelligence fallback; nothing is adopted from FinExtract and no figure is invented |
-  | AI CAM (:8092) and its ten internal services (8101-8110, inside its container) | its own SQLite stores (memos, narratives, templates) on its volume | 1 container | EFS backup / restore of the volume; RTO / RPO **Not stated** until measured | decision-service answers 502 naming AI CAM; no memo, narrative or export is drafted in its place |
-  | Auto-scoring (:8093) | its own SQLite store (models, revisions) on its volume | 1 (single writer) | EFS backup / restore of the volume; RTO / RPO **Not stated** until measured | risk answers the qualitative questions with the BUILT_IN heuristic, labelled; the PD calibration import is 502 naming the hand-authored RATING_PD_MAP path |
+  | FinExtract (:8091) | its own SQLite store (extractions, statements) on its volume | 1 writer (+1 standby with `docker-compose.module-ha.yml`) | EFS backup / restore of the volume (AWS); RTO / RPO **Not stated** until measured | origination offers the labelled Doc Intelligence fallback; nothing is adopted from FinExtract and no figure is invented |
+  | AI CAM (:8092) and its ten internal services (8101-8110, inside its container) | its own SQLite stores (memos, narratives, templates) on its volume | 1 container (+1 standby container with `docker-compose.module-ha.yml`; its takeover not proven by a drill) | EFS backup / restore of the volume; RTO / RPO **Not stated** until measured | decision-service answers 502 naming AI CAM; no memo, narrative or export is drafted in its place |
+  | Auto-scoring (:8093) | its own SQLite store (models, revisions) on its volume | 1 writer (+1 standby with `docker-compose.module-ha.yml`) | EFS backup / restore of the volume; RTO / RPO **Not stated** until measured | risk answers the qualitative questions with the BUILT_IN heuristic, labelled; the PD calibration import is 502 naming the hand-authored RATING_PD_MAP path |
 
   More than one instance of a module needs its own store moved to a shared database first; that is not built.
   Every module image starts under `docker/module_single_writer.py` (F5): it holds an exclusive lock on the store's
-  `.helix-single-writer.lock` for the life of the module and execs the module as the same process; a second instance
-  on the same store waits 180 s (a crashed task's lock lease), then exits 75 with `MODULE_STORE_HELD` without starting.
+  `.helix-single-writer.lock` for the life of the module and execs the module as the same process; in the single mode,
+  a second instance on the same store waits 180 s (a crashed task's lock lease), then exits 75 with `MODULE_STORE_HELD` without starting.
   Only a held lock (EACCES / EAGAIN) is waited for: any other lock error (ENOLCK: no lock manager; EINVAL / EOPNOTSUPP:
   a file system without POSIX locks; EIO) exits 71 at once with `MODULE_STORE_LOCK_UNSUPPORTED` naming the error, and
   the module does not start either; the store belongs on a file system that serves POSIX locks.
   Whether EFS honours that lock across hosts is not proven here (owner question).
+  A standby copy (`HELIX_SINGLE_WRITER_MODE=standby`) waits on the same lock with no deadline and starts the module
+  only once it holds it; the health-gated front (`docker/module_front.py`) keeps the callers' address and forwards to
+  the one healthy copy, refusing when none or two answer. This is proven for Auto-scoring and FinExtract on one host
+  and a local file system, against process death (`e2e_module_failover`); AI CAM's takeover is not proven (its drill
+  was cut). The images, `deploy/aws` and `deploy/k8s` stay single.
 * **Lock granularity**: the limit ledger is partitioned by tree, obligor, reference and country cap (ENG-04, §4):
   different trees of different obligors run in parallel. What still serialises: every draw on one tree (its root is one
   balance), every draw of one obligor across its trees (the single-name check reads the obligor's root), every draw
