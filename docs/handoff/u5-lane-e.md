@@ -233,6 +233,11 @@ D1–D18 as in the brief stand unchanged. In addition:
   roll-up about 335 s, both past 150 s; 600 s covers every dataset except `COMPLIANCE_RULE_EVENTS` (31 audit reads
   in sequence), whose run budget is a follow-up. `e2e_http_timeouts` section 2 now routes `/portfolio` to its slow
   stub and checks the three widget doors outlast the global bound while the dashboard's other doors do not.
+  *Integrator (batch 5):* the three reads that resolve the reader's scope strictly (the list, GET shared / personal
+  `{key}`) joined the route too: an own-unit reader's scope alone is four strict reads (140 s), so the list and GET
+  shared reach 175 s. The PUT / DELETE on the personal path ride it with them (a Method predicate would apply to the
+  route's EWS and preview POSTs as well). The personal list and the lint door stay on the default route, and
+  `e2e_http_timeouts` checks both sides.
 
 ## 9. Proposed text for the integrator
 

@@ -118,8 +118,17 @@ role directory, the dashboard registry (a shared widget), the reader's scope (fo
 OWN_BOOK) and the dataset's owners (one to four reads; an org roll-up is four), so its chain can reach about 335 s,
 past the default route's 120 s. The answer to a slow owner is then the widget's own NOT_STATED, never a gateway 504.
 `COMPLIANCE_RULE_EVENTS` reads the audit trail once per event type (31 reads) and has no run budget yet, so its
-worst chain is longer than any route; a run budget for that dataset is a follow-up. Every other dashboard door stays
-on the default route.
+worst chain is longer than any route; a run budget for that dataset is a follow-up.
+
+The three reads that resolve the reader's scope ride the same route: the list (the scope, then the registry),
+`GET shared/{key}` (the registry, then the scope) and `GET personal/{key}` (the scope). An OWN_UNIT scope alone is
+four such reads (the org structure, the org units, the counterparties, the applications), 140 s, so the list and
+`GET shared/{key}` can reach 175 s before any role-directory read (2 s connect + 3 s read each), past 120 s. A slow
+owner is then answered by portfolio itself (late, or with the documented 502 / `scope: null` and
+`UNIT_SCOPE_UNAVAILABLE` when a read times out), never by a gateway 504. The personal dashboard's `PUT` and `DELETE`
+share its read's path and ride the route too: a gateway route's predicates all apply to every path it lists, so a
+`Method=GET` predicate would also take the EWS scans and the preview `POST` off it. The personal list and the lint
+door stay on the default route.
 
 Personal dashboards belong to their owner. The owner is compared by `ActorIdentity.same`, so a different letter
 case is the same person. Anyone else reads 404, never 403. Writes are locked under

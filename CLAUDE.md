@@ -1570,7 +1570,9 @@ aggregations, the CAP workflow, and emits the canonical outbound feeds to ERM / 
   - **A widget** is ONE request. The reader's scope is resolved before any read, and the engine runs as the reader. An
     unscoped dataset answers only a bank-wide reader. An owner outage is that widget's NOT_STATED, never zero rows.
     Never run a widget as its author. An OWN_UNIT answer names `scopeUnit` (and `scopeUnitName` when stated), as the
-    rows read does. The three widget-run doors ride the gateway's `portfolio-service-long` route (600 s).
+    rows read does. The three widget-run doors and the three reads that resolve the reader's scope (the list, GET
+    shared / personal `{key}`, with the PUT / DELETE on that personal path) ride the gateway's `portfolio-service-long`
+    route (600 s); the personal list and the lint door stay on the default route.
   - **Money.** A money measure over a field that declares its `currencyField` is bound to one currency
     (`DASHBOARD_WIDGET_CURRENCY_UNBOUND`). EXPOSURE_BOOK `ead` / `rwa` / `capitalRequired` and RATING_BOOK `ead`
     declare none yet, so they are not bound. The screen takes a currency only from that declaration, never from a key

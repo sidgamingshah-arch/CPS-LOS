@@ -8,8 +8,9 @@
   2. GATEWAY. A private gateway (free port) routes /workflow and /copilot to a stub that answers after 4 s, with the
      global response timeout set to 2 s: /workflow must 504 at ~2 s, /copilot (route metadata 300 s) must 200.
      Batch 3: /portfolio goes to the same stub. The three dashboard widget-run paths (a shared widget, a personal
-     widget, the preview POST) ride portfolio-service-long and must 200; the shared dashboard's own read and a
-     personal dashboard's PUT stay on the default portfolio route and must 504 at ~2 s.
+     widget, the preview POST) ride portfolio-service-long and must 200. Batch 5: so do the three reads that resolve
+     the reader's scope (the list, GET shared/{key}, GET personal/{key}) and the PUT that shares the personal read's
+     path; the personal list and the lint POST stay on the default portfolio route and must 504 at ~2 s.
 
 Usage: python3 scripts/e2e_http_timeouts.py   (after mvn -DskipTests package). Standard library only.
 """
@@ -157,18 +158,27 @@ def gateway():
         st, secs = get("/copilot/api/x")
         check("a route with metadata response-timeout outlasts it (200 after the stub's 4 s)",
               st == 200 and 3.5 < secs < 10, f"{st} in {secs:.2f} s")
-        # Batch 3: the dashboard widget runs ride portfolio-service-long; the dashboard's other doors do not.
+        # Batch 3: the dashboard widget runs ride portfolio-service-long. Batch 5: so do the three reads that resolve
+        # the reader's scope strictly (an own-unit reader's scope alone is four reads at 5 s connect + 30 s read), and
+        # the PUT that shares the personal read's path (a Method predicate would take the route's POSTs off it too).
         for path, method in (("/portfolio/api/dashboards/shared/E2E_KEY/widgets/w1?version=1", "GET"),
                              ("/portfolio/api/dashboards/personal/E2E_KEY/widgets/w1?version=1", "GET"),
                              ("/portfolio/api/dashboards/widgets/preview", "POST")):
             st, secs = get(path, method)
             check(f"a dashboard widget run ({method} {path.split('?')[0]}) outlasts the global bound on "
                   f"portfolio-service-long", st == 200 and 3.5 < secs < 10, f"{st} in {secs:.2f} s")
-        for path, method in (("/portfolio/api/dashboards/shared/E2E_KEY", "GET"),
-                             ("/portfolio/api/dashboards/personal/E2E_KEY", "PUT"),
-                             ("/portfolio/api/dashboards", "GET")):
+        for path, method in (("/portfolio/api/dashboards", "GET"),
+                             ("/portfolio/api/dashboards/shared/E2E_KEY", "GET"),
+                             ("/portfolio/api/dashboards/personal/E2E_KEY", "GET"),
+                             ("/portfolio/api/dashboards/personal/E2E_KEY", "PUT")):
             st, secs = get(path, method)
-            check(f"a dashboard door that is not a widget run ({method} {path}) stays on the default portfolio route "
+            check(f"a dashboard read that resolves the reader's scope, or a write on its path ({method} {path}), "
+                  f"outlasts the global bound on portfolio-service-long", st == 200 and 3.5 < secs < 10,
+                  f"{st} in {secs:.2f} s")
+        for path, method in (("/portfolio/api/dashboards/personal", "GET"),
+                             ("/portfolio/api/dashboards/definitions/validate", "POST")):
+            st, secs = get(path, method)
+            check(f"a dashboard door that resolves no scope ({method} {path}) stays on the default portfolio route "
                   f"(504 at ~2 s)", st == 504 and secs < 3.5, f"{st} in {secs:.2f} s")
     finally:
         proc.terminate()

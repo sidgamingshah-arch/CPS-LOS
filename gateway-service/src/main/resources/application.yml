@@ -126,14 +126,17 @@ spring:
                 - Path=/decision/**
               filters:
                 - StripPrefix=1
-            # ENG-03: the EWS agent (a scan drafts a model rationale per signal; scan-all walks the book), and the
+            # ENG-03: the EWS agent (a scan drafts a model rationale per signal; scan-all walks the book), the
             # dashboard widget runs (the role directory, the dashboard registry, the reader's scope and the dataset's
             # owners read in sequence, each strict at 5 s connect + 30 s read: up to about 335 s for an own-unit reader
-            # of a four-read org roll-up).
+            # of a four-read org roll-up) and the dashboard reads that resolve the reader's scope (the list and a
+            # dashboard by key: an own-unit reader's scope alone is four such reads, 140 s). A personal dashboard's PUT
+            # and DELETE share its read's path and ride this route too: a Method=GET predicate would apply to every
+            # path here, the EWS and preview POSTs included.
             - id: portfolio-service-long
               uri: ${PORTFOLIO_SERVICE_URL:http://localhost:8086}
               predicates:
-                - Path=/portfolio/api/portfolio/ews/**,/portfolio/api/portfolio/exposures/*/ews/**,/portfolio/api/dashboards/shared/*/widgets/**,/portfolio/api/dashboards/personal/*/widgets/**,/portfolio/api/dashboards/widgets/preview
+                - Path=/portfolio/api/portfolio/ews/**,/portfolio/api/portfolio/exposures/*/ews/**,/portfolio/api/dashboards/shared/*/widgets/**,/portfolio/api/dashboards/personal/*/widgets/**,/portfolio/api/dashboards/widgets/preview,/portfolio/api/dashboards,/portfolio/api/dashboards/shared/*,/portfolio/api/dashboards/personal/*
               filters:
                 - StripPrefix=1
               metadata:
