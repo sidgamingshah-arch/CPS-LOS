@@ -427,3 +427,23 @@ Everything was committed before mutating.
 **Runs on `32b219f6`**, live on my own stack: `e2e_india_adapters_2` 324/0, and `e2e_connector_hub` 99/0 on a fresh
 `data` under `run-all.sh`. Stack-free: `py_compile` of the suite and shapes_2. `check_client_content` rc 0. No
 migration, frontend file or helix-common changed. The full regression was not re-run, as asked.
+
+## 13. Round 5 — follow-up of the round-4 review
+
+**u4e-r4-1 (suite only), commit `b1fcac88`.** The problem was in the down_echo_long check. It read the latest
+consumer-bureau call row and that row's UNAVAILABLE event, and of DL's own answer it asserted only `s_l == 502`. Suppose
+DL's 502 came before the hub wrote a row, for example from the strict consent read or from HUB_FAILED. The latest row
+was then DE's down_echo row, and DE's row met every other condition. The check now also requires DL's 502 to be
+`INDIVIDUAL_BUREAU_NOT_PERFORMED` and to name the call uid of the row it reads (the uid not null).
+
+**Plants.** Both plants are on the suite only, so there was no rebuild. Each ran on a temporary copy of the file, and the
+committed file was never edited.
+
+| Plant | `478294c2` check | Fixed check (`b1fcac88`) |
+|---|---|---|
+| (i) DL's ask replaced by `s_l, b_l = 502, {"message": "INDIVIDUAL_BUREAU_CONSENT_UNREADABLE: planted"}`, so `llast` is DE's row | 324/0 (blind) | 323/1: down_echo_long fails |
+| (ii) `llast = dlast` after `llast` is read | 324/0 (blind) | 323/1: down_echo_long fails (DL's 502 names its own uid, not DE's) |
+
+**Run on `b1fcac88`**, live on my own stack: `e2e_india_adapters_2` 324/0. Stack-free: `py_compile` of the suite.
+`check_client_content` rc 0. No Java, migration, frontend file or helix-common changed, and the full regression was not
+re-run, as asked.
