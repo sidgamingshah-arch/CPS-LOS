@@ -25,7 +25,7 @@ banner header. See `README.md`, `docs/ARCHITECTURE.md`, `docs/FEATURE-COVERAGE.m
 ```bash
 mvn -DskipTests package                 # build all jars (~10 modules under one reactor)
 bash scripts/run-all.sh                 # start every service; health-gated on 8080-8088
-python3 scripts/e2e_smoke.py            # full lifecycle, 318 assertions through the gateway
+python3 scripts/e2e_smoke.py            # full lifecycle, 550 assertions through the gateway
 python3 scripts/e2e_100_obligors.py     # 100-obligor distributed book stress test (~60s)
 python3 scripts/e2e_postgres_profile.py # G1: private PostgreSQL 16 cluster + stack, concurrency, HA / DR drills (~20 min)
 python3 scripts/check_migration_parity.py   # G1: every SQLite migration has its PostgreSQL twin (static, seconds)
