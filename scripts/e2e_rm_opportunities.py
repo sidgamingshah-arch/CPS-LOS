@@ -596,7 +596,8 @@ def run(provider):  # noqa: ARG001 — deterministic: no model is called on this
     st, b = submit_policy(bad, approve=False)
     check("an unknown factor is refused 400", st == 400 and "not a known factor" in K.msg(b), f"{st} {b}")
     # A numeric string is read as its number, so "NaN" / "Infinity" reach the weight check as non-finite numbers. A NaN
-    # weight compares false with both bounds and would make the running total NaN, which no "sum to 100" test catches.
+    # weight compares false with both bounds and would make the running total NaN, which the "sum to 100" test alone
+    # would not catch: the policy refuses a non-finite weight (Double.isFinite) before anything is summed.
     for label in ("NaN", "Infinity"):
         bad = copy.deepcopy(payload)
         bad["factors"]["WALLET_SHARE"]["weight"] = label
@@ -606,9 +607,12 @@ def run(provider):  # noqa: ARG001 — deterministic: no model is called on this
               st == 400 and "factors.WALLET_SHARE.weight must be a number from 0 to 100" in m and "sum to 100" not in m,
               f"{st} {m[:300]}")
         if st == 200 and isinstance(b, dict) and b.get("id"):
-            # accepted as a draft (the defect): reject it so no pending record is left for the sections after this
-            call("POST", f"/config/api/masters/records/{b['id']}/reject", {"reason": "a non-finite weight must not stand"},
-                 actor="config.checker")
+            # accepted as a draft (the defect): reject it so no pending record is left for the sections after this,
+            # and say so here if the reject fails, rather than in a later section's pending-queue check
+            rs, rb_ = call("POST", f"/config/api/masters/records/{b['id']}/reject",
+                           {"reason": "a non-finite weight must not stand"}, actor="config.checker")
+            check(f"...the accepted \"{label}\" draft is rejected (200), so no pending record is left", rs == 200,
+                  f"{rs} {rb_}")
 
     print("\n-- 2. who reads whose book --")
     st, b = call("GET", f"{OP}/book", actor=None)

@@ -85,7 +85,10 @@ public final class OpportunityScoringPolicy {
         return p;
     }
 
-    /** Every reason the payload cannot be used, in a stable order; empty when it can. */
+    /**
+     * Every reason the payload cannot be used, in a stable order; empty when it can. Every number must be finite: a
+     * numeric string is read as its number, so "NaN" / "Infinity" are refused by the check that reads them.
+     */
     public static List<String> validate(Map<String, Object> payload) {
         List<String> errors = new ArrayList<>();
         Map<String, Object> p = payload == null ? Map.of() : payload;
@@ -106,29 +109,32 @@ public final class OpportunityScoringPolicy {
                 continue;
             }
             Double w = number(one.get("weight"));
-            if (w == null || w < 0 || w > 100) {
+            if (w == null || !Double.isFinite(w) || w < 0 || w > 100) {
                 errors.add("factors." + name + ".weight must be a number from 0 to 100");
             } else {
                 sum += w;
             }
         }
         sum += propensityWeight(f, errors);
-        if (errors.isEmpty() && Math.abs(sum - 100.0) > 0.0001) {
+        // A non-finite total is refused before the 100 test: NaN compares false with any bound, so it would pass it.
+        if (errors.isEmpty() && !Double.isFinite(sum)) {
+            errors.add("the positive factor weights must be finite numbers that sum to 100");
+        } else if (errors.isEmpty() && Math.abs(sum - 100.0) > 0.0001) {
             errors.add("the positive factor weights must sum to 100 (they sum to " + trim(sum) + ")");
         }
         Map<?, ?> renewal = f.get(RENEWAL_DUE) instanceof Map<?, ?> m ? m : Map.of();
         Double window = number(renewal.get("windowDays"));
-        if (window == null || window < 1 || window > 730 || window != Math.floor(window)) {
+        if (window == null || !Double.isFinite(window) || window < 1 || window > 730 || window != Math.floor(window)) {
             errors.add("factors.RENEWAL_DUE.windowDays must be a whole number of days from 1 to 730");
         }
         Map<?, ?> head = f.get(UTILISATION_HEADROOM) instanceof Map<?, ?> m ? m : Map.of();
         Double minHead = number(head.get("minHeadroomPct"));
-        if (minHead == null || minHead < 0 || minHead >= 100) {
+        if (minHead == null || !Double.isFinite(minHead) || minHead < 0 || minHead >= 100) {
             errors.add("factors.UTILISATION_HEADROOM.minHeadroomPct must be a number from 0 to below 100");
         }
         Map<?, ?> cross = f.get(CROSS_SELL_WHITESPACE) instanceof Map<?, ?> m ? m : Map.of();
         Double full = number(cross.get("fullAtProducts"));
-        if (full == null || full < 1 || full > 50 || full != Math.floor(full)) {
+        if (full == null || !Double.isFinite(full) || full < 1 || full > 50 || full != Math.floor(full)) {
             errors.add("factors.CROSS_SELL_WHITESPACE.fullAtProducts must be a whole number from 1 to 50");
         }
         Map<?, ?> ews = f.get(CONDUCT_EWS) instanceof Map<?, ?> m ? m : null;
@@ -136,7 +142,7 @@ public final class OpportunityScoringPolicy {
             errors.add("factors.CONDUCT_EWS is required (an open early-warning signal must weigh against an approach)");
         } else {
             Double pen = number(ews.get("penalty"));
-            if (pen == null || pen < 0 || pen > 100) {
+            if (pen == null || !Double.isFinite(pen) || pen < 0 || pen > 100) {
                 errors.add("factors.CONDUCT_EWS.penalty must be a number from 0 to 100");
             }
             if (!(ews.get("severeSeverities") instanceof List<?> sev) || sev.isEmpty()) {
@@ -147,7 +153,7 @@ public final class OpportunityScoringPolicy {
         Map<?, ?> bands = p.get("bands") instanceof Map<?, ?> m ? m : null;
         Double high = bands == null ? null : number(bands.get("HIGH"));
         Double medium = bands == null ? null : number(bands.get("MEDIUM"));
-        if (high == null || medium == null || medium < 0 || high > 100 || high <= medium) {
+        if (high == null || medium == null || !Double.isFinite(high) || !Double.isFinite(medium) || medium < 0 || high > 100 || high <= medium) {
             errors.add("bands needs HIGH and MEDIUM with 0 <= MEDIUM < HIGH <= 100");
         }
         Map<?, ?> leads = p.get("valueChainLeads") instanceof Map<?, ?> m ? m : null;
@@ -176,7 +182,7 @@ public final class OpportunityScoringPolicy {
         if (leads != null && leads.containsKey("gstnMinSharePct")) {
             Double share = number(leads.get("gstnMinSharePct"));
             boolean gstnListed = leads.get("sources") instanceof List<?> src && src.stream().anyMatch(o -> GSTN.equals(String.valueOf(o)));
-            if (!(leads.get("gstnMinSharePct") instanceof Number) || share == null || share <= 0 || share > 100) {
+            if (!(leads.get("gstnMinSharePct") instanceof Number) || share == null || !Double.isFinite(share) || share <= 0 || share > 100) {
                 errors.add("valueChainLeads.gstnMinSharePct must be a number above 0 and at most 100");
             } else if (!gstnListed) {
                 errors.add("valueChainLeads.gstnMinSharePct applies only when valueChainLeads.sources lists GSTN");
@@ -235,7 +241,7 @@ public final class OpportunityScoringPolicy {
             }
         }
         Double months = number(prop.get("lookbackMonths"));
-        if (months == null || months < 1 || months > 120 || months != Math.floor(months)) {
+        if (months == null || !Double.isFinite(months) || months < 1 || months > 120 || months != Math.floor(months)) {
             errors.add("factors.PROPENSITY.lookbackMonths must be a whole number of months from 1 to 120");
         }
         Map<?, ?> comps = prop.get("components") instanceof Map<?, ?> m ? m : null;
@@ -274,7 +280,7 @@ public final class OpportunityScoringPolicy {
                 shares += share;
             }
             Double lim = number(one.get(limitKey));
-            if (lim == null || lim < 1 || lim > 50 || lim != Math.floor(lim)) {
+            if (lim == null || !Double.isFinite(lim) || lim < 1 || lim > 50 || lim != Math.floor(lim)) {
                 errors.add("factors.PROPENSITY.components." + c + "." + limitKey + " must be a whole number from 1 to 50");
             }
         }
