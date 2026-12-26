@@ -145,8 +145,10 @@ try {
     R.check("one page header", (await page.locator(".page-header").count()) === 1);
     const text = await page.locator("#root").innerText();
     R.check("no raw JSON on screen", !/[{[]\s*"[A-Za-z]+"\s*:/.test(text) && (await page.locator("pre").count()) === 0);
-    R.check("the scope is stated in words (OWN_BOOK as \"your own book\") on every widget",
-      (await page.$$eval("[data-read-as]", (els) => els.map((e) => e.textContent))).every((t) => /Read as a\.user · scope your own book$/.test(t)));
+    // Batch 5: an empty list makes .every() true, so the count is asserted with it (the four widgets of v3).
+    const readAs1 = await page.$$eval("[data-read-as]", (els) => els.map((e) => e.textContent ?? ""));
+    R.check("the scope is stated in words (OWN_BOOK as \"your own book\") on every widget, all four of them",
+      readAs1.length === 4 && readAs1.every((t) => /Read as a\.user · scope your own book$/.test(t)), JSON.stringify(readAs1));
     const listLine = await page.$eval("[data-list-read-as]", (e) => e.textContent ?? "");
     R.check("the list's own line states the scope in words too, never the code", listLine === "Read as a.user · scope your own book", listLine);
 
@@ -330,8 +332,9 @@ try {
     await rp.waitForSelector("[data-widget] [data-read-as]", { timeout: 20000 });
     await until(rp, () => document.querySelectorAll("[data-widget] [data-read-as]").length === 2, undefined, 20000);
     const rmText = await rp.locator(".content").innerText();
-    R.check("as rm.user the scope reads your own book (OWN_BOOK) on every widget",
-      (await rp.$$eval("[data-read-as]", (els) => els.map((e) => e.textContent))).every((t) => /scope your own book$/.test(t)));
+    const rmReadAs = await rp.$$eval("[data-read-as]", (els) => els.map((e) => e.textContent ?? ""));
+    R.check("as rm.user the scope reads your own book (OWN_BOOK) on every widget, both of them",
+      rmReadAs.length === 2 && rmReadAs.every((t) => /scope your own book$/.test(t)), JSON.stringify(rmReadAs));
     R.check("rm.user's KPI is ₹60 L (their 6,000,000 alone): the other RM's 9,000,000 is in no widget",
       /₹\s?60\s+L/.test(rmText) && !/₹\s?1\.5\s+Cr/.test(rmText) && !/₹\s?90\s+L/.test(rmText), rmText.slice(-600));
     await rmCtx.close();
