@@ -3,7 +3,7 @@
 Branch `claude/ubi-u5-a-module-ha`, cut `80885914c1bf5ffd876694b0dc70fb57743a67e4`, with `origin/product/base` merged at
 `d94c71d7` (round 1) and again at `6dd3a81b` (round 2, `2a79fc5`; no conflict, the cut an ancestor). The brief is
 `docs/handoff/u5-brief-a.md` under `docs/handoff/u5-brief-common.md`. Round 2 (the integration review's findings,
-their fixes and proofs, and the final regression) is §10; round 3 (six small follow-ups, no merge) is §11; round 4 is §12.
+their fixes and proofs, and the final regression) is §10; round 3 (six small follow-ups, no merge) is §11; round 4 is §12; round 5 is §13.
 
 **In one paragraph.** A built-in module (FinExtract, AI CAM, Auto-scoring) can now run as two copies on ONE store
 under ONE lock: the active copy holds the guard's lock and serves, and the standby copy waits on the lock with no
@@ -60,7 +60,9 @@ Section 5 of the drill checks that the images, `deploy/aws` and `deploy/k8s` sta
 | `179181d` | round 3 addendum: every early end of a relayed body resets the instance's request (N1) |
 | `9c64bb6` | round 3 addendum: handoff §11 |
 | `9cfe9e5` | round 4: the relay's `finally` resets every body not sent to its end (N7) |
-| (this) | round 4: handoff §12, §9's reset rule, §11's m33 row, and the Auto-scoring short-body patch for its owner |
+| `76e7ec4` | round 4: handoff §12, §9's reset rule, §11's m33 row, and the Auto-scoring short-body patch for its owner |
+| `fb97981` | round 5: a failed connect reaches the relay's `finally` with its flags set (N9); the reset case is not vacuous; the docstring states the invariant |
+| (this) | round 5: handoff §13 |
 
 ## 3. Migrations
 
@@ -453,3 +455,29 @@ push.
 §8 Q1–Q3 stay with the owner; no behaviour they touch was changed. Item 2 waits for its owner (above).
 
 **Item 2, applied by the integrator in batch 4, with both tests:** the patch as handed over, plus a second test of the same shape for `json_body` (`test_a_json_body_shorter_than_its_length_is_refused_and_nothing_stored`: a whole, valid two-page annual-report JSON sent to `POST /api/cases/{id}/documents` under a Content-Length 500 bytes larger, then `SHUT_WR`; 400 `short_body`, the case's documents unchanged). `OverHttp` 11 / 0 on an OS-assigned port; m37 (`raw_body`'s `_require_whole` removed) fails the raw test and m37b (`json_body`'s removed) fails the JSON test (`HTTP/1.1 200 OK`, the document stored), each reverted with `git diff --quiet` 0.
+
+## 13. Round 5
+
+Round 4 was verified READY_WITH_FOLLOWUPS at `76e7ec4e`. No merge of product/base; no full regression (the
+integrator runs it at merge).
+
+| Item | Change | Proof |
+|---|---|---|
+| N9 (low, introduced in round 4): `started = done = False` was first set after the connect, so a refused (502) or timed-out (504) connect reached the `finally`'s test unbound: the caller had its answer, then socketserver's `handle_error` printed the caller's address and a traceback (every request while the dead copy was still selected during `--fall`) | the flags are set right after `http.client.HTTPConnection(...)`, before the outer `try`; the later assignment is dropped. Nothing reads them in between, so every other path is unchanged | 1k: no "Traceback" and no "Exception occurred during processing" in `fr.stderr()`, with a 502 `MODULE_CONNECTION_LOST` in `statuses` as the witness that a refused connect happened; the same stderr check beside each module drill's `MODULE_FRONT_TWO_SERVING` checks (d) and (i), for Auto-scoring and FinExtract. m38 |
+| Nit: §1i3's caller-reset case passed vacuously if `frs` stopped forwarding | the stub records each user request's path once its headers are in, before the body is read (`heads`); the case checks `/api/reset` is in `heads` and in no completed request | m39 |
+| Nit: the front's docstring listed the early-end paths | it states the invariant the `finally` enforces (once the instance has the headers, a body not sent to its end is reset, whatever ended it; a FIN only after a complete body; a new early-end path needs no abort of its own) | docs only |
+| The Auto-scoring short-body patch | no action: the integrator applies `docs/handoff/u5-lane-a-autoscoring-short-body.patch` as its own commit at the next merge, with a `json_body` test of its own; nothing under `modules/` was touched | — |
+
+**Mutations** (each on a copy; `git diff --quiet -- docker scripts modules` exit 0 after all of them):
+
+| Mutation | Line changed | Failing checks | Counts |
+|---|---|---|---|
+| control | none | none | front section 95 / 0 |
+| m38 | `started = done = False` moved back after `up.sock.settimeout(...)` | 1k "the front's stderr holds no traceback and no request report"; in the module drills (d) "the front's stderr holds no traceback and no request report" for Auto-scoring and for FinExtract. The (i) handover check did NOT fail under m38: that handover produced no refused connect in these runs, so (d) is the module drills' witness | front 94 / 1; Auto-scoring 46 / 1; FinExtract 43 / 1 |
+| m39 | the drill's `/api/reset` request carries a second `Content-Length: 9999` (refused 400 by the front, nothing forwarded) | the reset case: `heads` `[]` and no completed request `[]` (the round-4 check, no completed request, would have passed) | front 94 / 1 |
+
+**Checks** (round 5, on this session's own processes, at `fb97981`): `e2e_module_failover` whole **242 / 0** (236
++ the six new checks); `e2e_module_single_writer` **44 / 0** (unchanged); `py_compile` of the front and the drill
+ok; `check_client_content.py` exit 0 before every push.
+
+§8 Q1–Q3 stay with the owner; no behaviour they touch was changed. Nothing waits for the owner's approval.
