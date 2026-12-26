@@ -1681,8 +1681,11 @@ aggregations, the CAP workflow, and emits the canonical outbound feeds to ERM / 
   `helix.http.clients.<name>.*`); a large body goes on the per-read transport (`urlConnection()`). A non-positive
   value falls back with a WARN, never "no timeout". `scripts/check_http_client_timeouts.py` (CI) fails a bare
   construction; regenerate `docs/HTTP-CLIENT-INVENTORY.md` with `scripts/gen_http_client_inventory.py`. A gateway
-  route's response timeout must be at least the called service's worst-case chain — a model-backed path goes on a
-  `-long` route (`e2e_http_timeouts`).
+  route's response timeout must be at least the called service's worst-case chain — a model-backed path, a pass over
+  a list or a chain of strict reads (35 s each at the defaults) that can outlast the route goes on its service's
+  `-long` route by its exact path, probed in `e2e_http_timeouts` (it boots its own gateway and stub and is not in
+  `run_regression.py`, so it is run by hand after a route change); a door counted and left on the default route is
+  named with its chain in the inventory generator's *Counted and left on the default route.* paragraph.
 - **The limit ledger is locked by partition, in one order** (ENG-04). Never `KeyedLock("limit-ledger","all")`: a
   write takes its keys from `LimitLedgerLocks` (limit-tree / limit-obligor / limit-reference / limit-cap) in ONE
   `KeyedLock.lockAll` as the first statement of its transaction, keys derived from scalar projections, entities read
