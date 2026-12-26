@@ -936,3 +936,47 @@ either path.
   every score stayed a plausible number and only that factor's weight, or the EWS deduction, was lost); such a record
   found by `OpportunityService.policy()` now falls back to `BUILT_IN_DEFAULT` with a warning, and the gate refuses it
   at submit and at approval.
+
+## Batch 5: passes that can outlast their gateway route, still open
+
+Counted from the code in the batch 5 prep (a strict read is 35 s at the `HelixRestClients` defaults; database pool
+waits and local database work are not counted) and recorded in the gateway route comments and
+`docs/HTTP-CLIENT-INVENTORY.md`. None is fixed here. A 504 ends the answer, not the pass, so none loses a write.
+
+* **GW-1 — pre-existing, low: no decision-service sweep has a pass budget.** Each run-now and pass door can outlast
+  `decision-service-long`'s 900 s: e-sign refresh at 26 pending requests, QA at 82 decisions, MER at 70 renewals,
+  charge filing at 20 posts with egress reads (about 1378 s), drift at 82 lines.
+* **GW-2 — pre-existing, low: the CBS delivery sweep has no pass budget.** It can outlast `portfolio-service-long`'s
+  600 s (about 695 s for 20 posts, 1395 s with an egress read per claim), and HELD claims are uncapped.
+* **GW-3 — pre-existing, low: the report-schedule sweep has no pass budget.** About 210 s per due four-read
+  schedule, so a fourth one due outlasts `portfolio-service-long`'s 600 s.
+* **GW-4 — pre-existing, low: `COMPLIANCE_RULE_EVENTS` has no run budget.** Its 31 audit reads outlast
+  `portfolio-service-long`'s 600 s on the report doors and in a scheduled send.
+* **GW-5 — pre-existing, low: portfolio's monitoring sweep and `/ews/scan-all` walk the book uncapped.** Four
+  exposures outlast 600 s; each new SEVERE / HIGH signal type adds about 105 s for its notice.
+* **GW-6 — pre-existing, low: `POST /<svc>/api/notifications/lifecycle-notices/sweep` stays on each 120 s
+  catch-all, uncapped.** One notice can pass 120 s (about 182 s on decision-service; an applicant leg adds about
+  119 s).
+* **GW-7 — pre-existing, low: `POST /<svc>/api/notifications/sweep` stays on each 120 s catch-all, uncapped.** Four
+  due reminders pass 120 s while config-service fails.
+* **GW-8 — pre-existing, low: the Sharia board's doors stay on decision-service's 120 s route.** The verdict
+  (`GET /decision/api/sharia/{reference}`, eight reads, about 280 s), convene, opinions, rereview, an amendment's
+  convene and a PROPOSED amendment's read each read it; for the verdict GET the inventory's reason (a partial count)
+  does not hold, since its whole chain is those eight reads.
+* **GW-9 — pre-existing, low: CAD limit release and drawdown release read the Sharia verdict on the 120 s route.**
+  Both go through `ShariaMoneyGate`; their chains were not counted or recorded.
+* **GW-10 — pre-existing, low: the Murabaha view and e-sign readiness grow with an uncapped registry.** About
+  420 s + 35 s per approved broker and 22 s + 35 s per approved provider: past 900 s at 14 brokers / 26 providers.
+* **GW-11 — pre-existing, low: origination's `collateral-monitoring-sweep` run-now stays on the 120 s route.** It
+  holds only while the book's local work stays under about 50 s.
+* **GW-12 — pre-existing, low: three passes make config reads inside their transaction.** The CBS claim's egress
+  check (under its `cbs-delivery` lock), the EWS monitoring sweep and the MER sweep hold the transaction, on SQLite
+  the one pooled connection, across each read (up to 35 s).
+* **GW-13 — low: `e2e_http_timeouts` is not in `run_regression.py`.** A full regression proves no route; it was run
+  by hand at `a403edd0` (83 passed, 0 failed).
+* **GW-14 — low: `e2e_http_timeouts` derives run-now probes for decision and portfolio sweeps only.** A sweep added
+  on another service, or one made through a record, an enum or a sub-interface (none exists today), is not probed.
+* **GW-15 — nit: a re-send literal rewritten to `/decision/api/commodity-murabaha/trades/*/re*` is not caught.** No
+  door or probe matches a `re`-prefixed sibling.
+* **GW-16 — nit: `GET /decision/api/esign/requests`, a local list, rides `decision-service-long`.** It shares the
+  first send's exact path; stated and probed (200).
