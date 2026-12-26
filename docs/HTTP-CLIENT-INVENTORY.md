@@ -324,13 +324,29 @@ service's `-long` route.
 run a whole pass in the request thread with no cap, and stay on each service's catch-all route:
 
 - `POST /<svc>/api/notifications/lifecycle-notices/sweep` (`LifecycleNoticeController`, then
-  `LifecycleNoticeService.sweep()`) delivers every due PENDING lifecycle notice. Per notice, before transport:
-  each enricher's owner read, the route's applicant flag (2 s + 5 s), the route's roles and the internal
-  template (35 s each on a miss) and, when the roles' copy is older than its 10 s or was never kept (a failed
-  read is not cached), the route again for the reminder policy (35 s): up to about 112 s. A notice addressed
-  to the applicant adds the preference read (2 s + 5 s), a language read for a language other than the shipped
-  one (2 s + 5 s each) and, per leg, its template and reminder-policy reads (35 s each on a miss). Two notices
-  pass 120 s.
+  `LifecycleNoticeService.sweep()`) delivers every due PENDING lifecycle notice. A master copy is kept 10 s
+  from when its read finished and a failed read is not cached, so while config-service fails at its bounds
+  (a stale copy served) every use reads again. Per notice, before transport: the service's enrichers (below),
+  each reason code's customer text (`DECLINE_REASON`, 2 s + 5 s a code), the route's applicant flag
+  (2 s + 5 s), the route's roles and the internal template (35 s each), the roles again when the route and the
+  act name none (35 s), and the route again for the reminder policy (35 s): about 112 s with no reason code,
+  about 147 s when no role is named. The enrichers read first, per service:
+  - decision-service (`DecisionNoticeEnricher`, every `Application` notice): the application (35 s, only when
+    the row names no counterparty), then the counterparty for the RM of record (35 s): about 182 s, about
+    189 s with one reason code, about 224 s when no role is named as well;
+  - origination-service (`ChannelNoticeEnricher`, `CHANNEL_DUPLICATE` only): the counterparty (35 s) and, when
+    it has no RM of record, the route for the roles told of an unowned prospect (2 s + 5 s): about 154 s, about
+    189 s when no role is named;
+  - the other seven services hold no enricher: about 112 s, about 147 s when no role is named.
+
+  A notice addressed to the applicant adds: the preference read (2 s + 5 s); on decision-service, for an
+  automated decision's notice, the hold gate's route flag (2 s + 5 s); the default-language read when the
+  preference names no language (2 s + 5 s); for a language other than the shipped one, its `LANGUAGE` read
+  (2 s + 5 s), its template (35 s) and each reason code's text in it (2 s + 5 s), or, when the legs go in the
+  shipped language, the check that its applicant template is held (35 s); and, per leg, its template and
+  reminder-policy reads (35 s each). One shipped-language leg adds about 119 s. A single notice can therefore
+  pass 120 s: a decision-service notice, an origination `CHANNEL_DUPLICATE`, one with no role named, and any
+  notice with an applicant leg.
 - `POST /<svc>/api/notifications/sweep` (`NotificationController`) dispatches every due SCHEDULED notification
   (its transport), creates every due reminder (its template, 35 s on a miss, the route's roles when the parent
   named none, then its transport) and releases every due SCHEDULED query thread (an external one's RFI notice
