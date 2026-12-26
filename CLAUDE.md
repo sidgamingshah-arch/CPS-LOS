@@ -771,16 +771,16 @@ aggregations, the CAP workflow, and emits the canonical outbound feeds to ERM / 
   `reason_code_ui`).
 - **RM next-best-action is deterministic, governed, and contacts no one** (F4). Scores come from the `OPPORTUNITY_SCORING`
   master (helix-common `OpportunityScoringPolicy`: one validator in `MasterController.gate()`, the seed, and the
-  decision-service fallback labelled `BUILT_IN_DEFAULT`) — never weights in code. Every number in it must be finite: a
-  numeric string is read as its number, so a `"NaN"` / `"Infinity"` is refused by the check that reads it, never
-  scored. Each factor states weight, signal,
-  contribution, facts and the read they came from; a factor with no data is NOT_STATED and contributes 0. Only the RM of
-  record or an `RM_HEAD` reads a book or records TAKEN / DISMISSED (reason required, the server's score snapshot kept),
-  and a holder of `opportunity-own-unit` reads the read-only unit book (U3 lane b); a conversion is verified in
-  origination (same counterparty, created after the action). Value-chain leads exist only when
-  `valueChainLeads.enabled` is true (OFF as shipped) and need `value-chain-lead-approve` ≠ the proposer.
+  decision-service fallback labelled `BUILT_IN_DEFAULT`) — never weights in code. Every number in the policy must be
+  finite: a numeric string is read as its number, so a `"NaN"` / `"Infinity"` is refused by the check that reads it,
+  never scored, and a new numeric key tests `Double.isFinite` before its range (NaN compares false with every bound).
+  Each factor states weight, signal, contribution, facts and the read they came from; a factor with no data is
+  NOT_STATED and contributes 0. Only the RM of record or an `RM_HEAD` reads a book or records TAKEN / DISMISSED (reason
+  required, the server's score snapshot kept), and a holder of `opportunity-own-unit` reads the read-only unit book (U3
+  lane b); a conversion is verified in origination (same counterparty, created after the action). Value-chain leads
+  exist only when `valueChainLeads.enabled` is true (OFF as shipped) and need `value-chain-lead-approve` ≠ the proposer.
   `e2e_rm_opportunities`.
-  - **PROPENSITY** (U5 lane f). An optional `PROPENSITY` factor is absent as shipped. Its grammar is closed, it takes finite values only (a number, or a numeric string read as its number), and its weight counts in the 100. It combines governed shares of two components:
+  - **PROPENSITY** (U5 lane f). An optional `PROPENSITY` factor is absent as shipped. Its grammar is closed, its numbers are held to the finite rule above, and its weight counts in the 100. It combines governed shares of two components:
     - repeat borrowing: the applications origination holds that were CREATED within `lookbackMonths` and are APPROVED / CONDITIONALLY_APPROVED / DISBURSED; an undated one is counted apart; signal min(1, n ÷ `fullAtApplications`);
     - approach response: CONVERTED ÷ TAKEN actions acted within `lookbackMonths`, whoever acted (a DISMISSED is never an approach); NOT_STATED below `minApproaches`.
 
