@@ -772,8 +772,9 @@ aggregations, the CAP workflow, and emits the canonical outbound feeds to ERM / 
 - **RM next-best-action is deterministic, governed, and contacts no one** (F4). Scores come from the `OPPORTUNITY_SCORING`
   master (helix-common `OpportunityScoringPolicy`: one validator in `MasterController.gate()`, the seed, and the
   decision-service fallback labelled `BUILT_IN_DEFAULT`) — never weights in code. Every number in the policy must be
-  finite: a numeric string is read as its number, so a `"NaN"` / `"Infinity"` is refused by the check that reads it,
-  never scored, and a new numeric key tests `Double.isFinite` before its range (NaN compares false with every bound).
+  finite: a numeric string is read as its number (except `valueChainLeads.gstnMinSharePct`, which takes a JSON number
+  only), so a `"NaN"` / `"Infinity"` is refused by the check that reads it, never scored, and a new numeric key tests
+  `Double.isFinite` before its range (NaN compares false with every bound).
   Each factor states weight, signal, contribution, facts and the read they came from; a factor with no data is
   NOT_STATED and contributes 0. Only the RM of record or an `RM_HEAD` reads a book or records TAKEN / DISMISSED (reason
   required, the server's score snapshot kept), and a holder of `opportunity-own-unit` reads the read-only unit book (U3
@@ -1510,7 +1511,7 @@ aggregations, the CAP workflow, and emits the canonical outbound feeds to ERM / 
     - Only relayed requests count against `--max-connections` (64). A refusal drains at most 1 MiB and 2 s in total, uncounted.
     - A sender at or just above the minimum rate is never cut. Through the gateway it holds its slot up to the 300 s module-route timeout, so 64 such senders make every other caller 503 `MODULE_FRONT_BUSY`.
     - Its read timeout (`--read-timeout`, 300 s) is never set below the longest caller's: 300 s, the gateway's module routes.
-    - It logs no request: its stderr is one line per state change. A refused or timed-out connect to the selected copy logs nothing, and nor does a caller that resets before the connect (an idle keep-alive connection, its request line or headers, a chunked body before its first size line): `Handler.handle`'s `ConnectionError` catch is what silences a reset at any point before the connect, and nothing is answered or relayed; the pre-connect body read's `except (ClientGone, OSError)` covers the caller socket's other `OSError`s (an unreachable host, say), which no suite plants. An instance-side error is still answered 502 / 504 where it happens; never widen either catch to swallow one. `e2e_module_failover` 1i3, 1k and each module drill's takeover read the front's stderr for a traceback.
+    - It logs no request: its stderr is one line per state change. A refused or timed-out connect to the selected copy logs nothing, and nor does a caller that resets before the connect; nothing is answered or relayed. A reset while the front reads the request line or headers (an idle keep-alive connection) is silenced only by `Handler.handle`'s `ConnectionError` catch. A reset before a chunked body's first size line is caught first by the pre-connect body read's `except (ClientGone, OSError)`, with `Handler.handle` behind it, so removing either catch alone leaves `e2e_module_failover` 1i3 (b) green (with the `handle()` override removed only 1i3 (a) fails). A refusal before the connect has its own catches (`drain`, `refuse`). An instance-side error is still answered 502 / 504 where it happens; never widen either catch to swallow one. `e2e_module_failover` 1i3, 1k and each module drill's takeover read the front's stderr for a traceback.
     - FinExtract's front runs `--fall 5`.
   - **A hung active copy** is `restart`ed, named from `/tmp/module-front.status` `selected`. Never `kill` or `stop` it alone: `restart: unless-stopped` does not bring a stopped container back.
   - **Turning HA off** is all three modules or none: `down` with both compose files (never `-v`: the stores are the named volumes), then `up -d --build` on the base file. The compose layout has no one-module HA-off.
