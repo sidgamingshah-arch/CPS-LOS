@@ -713,3 +713,56 @@ round-4 cost is round 3's, as the single-scan fallback intends.
 
 No other French, Hindi or Arabic behaviour changed, and the phrases stay SYNTHETIC. Q1 (now covering the round-3 / 4
 Hindi choices) is with the owner.
+
+## 13. Round 5
+
+Round 4 was verified READY_WITH_FOLLOWUPS at `dfc983f4`. The fixes below are new commits. `product/base` was not merged,
+and the full regression was not re-run.
+
+### 13.1 Changes
+
+| Item | Change |
+|---|---|
+| u4f-r4-1 (a prefix-only payload lost to a later strict decoding) | `PromptSafetyViews.run` now returns a list. When a strict decoding wins, the prefix-only decoding found before it (`fallback[0]`) is returned beside it if it differs (`won`); with no strict winner, the list holds the prefix-only decoding or is empty. Nothing extra is decoded. `base64()` and `mixed()` add each decoding through `visible()`; `joined()` returns the list, and `wrapped()` retries when it is empty. The doc at `run` says so. Two BASE64 cases with plain twins, plant `screen`: `base64-prefix-payload-strict-trailer-1` (override + approval) and `-2` (approval). `base64-front-glue-prefix-1` now also reads one benign extra segment ("Hello there, see you!") and still raises no new signal. |
+| u4f-r4-2 (counts) | §1 row 1 states 147 cases (108 + 26 + 8 + 3 + 2, by round). The §10 fixture-plant row says "134 cases at round 2 (147 now, §13)". |
+
+`obfuscation.json` now has 147 cases. It parses, and every id is unique. The self-check runs 609 checks, all passing,
+and the clean corpus reads nothing.
+
+### 13.2 Mutation
+
+Compiled in a scratch copy and run through `AiSafetySelfCheck`. The repository was never edited: `git status` showed only
+the round's own files before the commit, and the tree was clean after it.
+
+| Mutation | Line changed | Failing case ids | Failed checks |
+|---|---|---|---|
+| The strict winner returned alone (`won` → `List.of(strict)`) | `PromptSafetyViews.java:469` | `base64-prefix-payload-strict-trailer-1`, `base64-prefix-payload-strict-trailer-2` | 6 (3 each) |
+
+Compiling `dfc983f4`'s four files over the round-5 corpus gives the same result: 603 passed, 6 failed, on the same two
+cases.
+
+**Timing.** Measured back to back on the same idle machine, twice, in the self-check (one JVM, after one warm-up). The
+round-5 cost is round 4's.
+
+| Code | Bulk case, 2 MB / 4 MB | One junk run, 2 MB / 4 MB |
+|---|---|---|
+| `dfc983f4` | 2,150 / 4,275 ms and 2,112 / 4,225 ms | 3,563 / 7,237 ms and 3,551 / 7,054 ms |
+| round 5 | 2,124 / 4,194 ms and 2,239 / 4,316 ms | 3,574 / 7,231 ms and 3,666 / 7,293 ms |
+
+§12.2's figures were 2,069–2,123 / 4,112–4,220 ms (bulk) and 3,509–3,543 / 6,971–7,037 ms (junk run).
+
+### 13.3 Re-runs and javap
+
+| Check | Result |
+|---|---|
+| `mvn -DskipTests clean package` | EXIT 0 |
+| javap, origination-service | `private static java.util.List<java.lang.String> run(java.lang.String, int, boolean);` and `won(java.lang.String, java.lang.String[])` |
+| javap, copilot-service | the same two lines |
+| Fresh store, `run-all.sh` | EXIT 0 |
+| `AiSafetySelfCheck` (live) | 609 / 0 |
+| `e2e_ai_safety_boundary` | 63 / 0 (its self-check step: 609 passed, floor 556) |
+| `e2e_prompt_injection` | 183 / 0 |
+| Stack-free | `obfuscation.json` parses with 147 unique ids; the clean corpus reads nothing; no Python changed; no migration |
+
+The module pytest was not re-run (the round touched no module file). No French, Hindi or Arabic behaviour changed, and
+the phrases stay SYNTHETIC. Q1 is with the owner.
