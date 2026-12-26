@@ -841,8 +841,9 @@ class OverHttp(unittest.TestCase):
     def test_a_slow_upload_does_not_hold_the_write_lock(self):
         """A body still arriving is read before the module's one writer is taken.
 
-        Run for each route that reads its body and then takes the write lock:
-        `POST /api/cases/{id}/documents` and `POST /api/cases/{id}/financials`.
+        Run for the two routes whose body read moved before the write lock in
+        batch 4: `POST /api/cases/{id}/documents` and
+        `POST /api/cases/{id}/financials`.
         The first request sends its headers and half of its JSON body, then
         stalls. While it stalls, a second, complete request on another
         connection must be answered within a few seconds: the stalled body is
@@ -975,6 +976,7 @@ class OverHttp(unittest.TestCase):
             slow.close()
             if fast is not None:
                 fast.close()
+
 
 if __name__ == "__main__":
     unittest.main()
