@@ -455,9 +455,14 @@ check("A7e system.user-admin cannot write: READ_ONLY_PRINCIPAL by name, before t
 st, b = propose(body, actor="system.user-admin", base=os.environ.get("HELIX_CONFIG_URL", "http://localhost:8081"))
 check("A7e' sent to config-service directly, system.user-admin is READ_ONLY_PRINCIPAL too",
       refused(st, b, 403, "READ_ONLY_PRINCIPAL"), (st, msg(b)))
+# Batch 5: "not refused" alone would pass on a 404 or a 500, so the read must answer, with its own record.
 st, b, _ = call("GET", "/config/api/masters/ACTOR_ROLE/system.user-admin", actor="system.user-admin")
-check("A7e'' its reads are not touched by the guard (a GET is never refused READ_ONLY_PRINCIPAL)",
-      not refused(st, b, 403, "READ_ONLY_PRINCIPAL"), (st, msg(b)))
+check("A7e'' its reads are not touched by the guard: the GET answers 200 with its own ACTIVE ACTOR_ROLE record, "
+      "declared SERVICE (never READ_ONLY_PRINCIPAL)",
+      st == 200 and isinstance(b, dict) and b.get("masterType") == "ACTOR_ROLE"
+      and b.get("recordKey") == "system.user-admin" and b.get("status") == "ACTIVE"
+      and (b.get("payload") or {}).get("principalKind") == "SERVICE"
+      and not refused(st, b, 403, "READ_ONLY_PRINCIPAL"), (st, msg(b)))
 st, b, _ = call("GET", U, actor="compliance.officer")
 check("A7c compliance reads the people", st == 200, (st, msg(b)))
 st, b = propose(body, actor="compliance.officer")
