@@ -3,7 +3,7 @@
 Branch `claude/ubi-u5-a-module-ha`, cut `80885914c1bf5ffd876694b0dc70fb57743a67e4`, with `origin/product/base` merged at
 `d94c71d7` (round 1) and again at `6dd3a81b` (round 2, `2a79fc5`; no conflict, the cut an ancestor). The brief is
 `docs/handoff/u5-brief-a.md` under `docs/handoff/u5-brief-common.md`. Round 2 (the integration review's findings,
-their fixes and proofs, and the final regression) is §10; round 3 (six small follow-ups, no merge) is §11; round 4 is §12; round 5 is §13; round 6 is §14.
+their fixes and proofs, and the final regression) is §10; round 3 (six small follow-ups, no merge) is §11; round 4 is §12; round 5 is §13; round 6 is §14; round 7 (a record fix) is §15.
 
 **In one paragraph.** A built-in module (FinExtract, AI CAM, Auto-scoring) can now run as two copies on ONE store
 under ONE lock: the active copy holds the guard's lock and serves, and the standby copy waits on the lock with no
@@ -64,7 +64,8 @@ Section 5 of the drill checks that the images, `deploy/aws` and `deploy/k8s` sta
 | `fb97981` | round 5: a failed connect reaches the relay's `finally` with its flags set (N9); the reset case is not vacuous; the docstring states the invariant |
 | `37e6037` | round 5: handoff §13 |
 | `e7701db` | round 6: a caller that resets before the connect prints nothing on the front's stderr |
-| (this) | round 6: handoff §14 and the §13 m38-row correction |
+| `3840bf3` | round 6: handoff §14 and the §13 m38-row correction |
+| (this) | round 7: handoff §15, the section runner named |
 
 ## 3. Migrations
 
@@ -507,3 +508,55 @@ integrator runs it at merge).
 
 §8 Q1–Q3 stay with the owner; the Auto-scoring patch is the integrator's; nothing under `modules/` was touched.
 Nothing waits for the owner's approval.
+
+## 15. Round 7
+
+Round 6 was verified READY_WITH_FOLLOWUPS at `3840bf35`. A record fix only: no product code, no drill change, no
+run. The drill has no switch that runs one section: `main()` runs every section and prints only the whole drill's
+`RESULT:` line, after its clean-up check. The front-section counts of §4, §10–§14 (the "scratch runner") came from
+this session's scratch helper `run_mut.py`, which is not committed. This section names it exactly, so the rows can be
+re-run. No `--section` option was added to the drill: the drill stays byte for byte as it is.
+
+**What the runner does, for one row** (its `child(name)`), from the repository root:
+
+```python
+import os, sys, types, shutil
+SUITE = "scripts/e2e_module_failover.py"
+mutated_front = None          # control: None; m38 / m40: the path of a mutated copy of docker/module_front.py
+drill_source = SUITE          # control, m38, m40: the drill itself; m39: a mutated copy of the drill
+mod = types.ModuleType("drill"); mod.__file__ = os.path.abspath(SUITE)   # so ROOT resolves to this repository
+exec(compile(open(drill_source).read(), mod.__file__, "exec"), mod.__dict__)   # defines; main() is not called
+if mutated_front:
+    mod.FRONT = mutated_front  # the drill reads its module-level FRONT (line 69) when it starts each front
+try:
+    mod.section_front()
+except Exception as e:
+    mod.check(False, "section raised", repr(e))
+finally:
+    for g in mod.GROUPS:
+        mod.kill_group(g)
+    shutil.rmtree(mod.TMP, ignore_errors=True)
+print(f"MUTRESULT <name>: {mod.passed} passed, {mod.failed} failed")
+```
+
+Each mutated copy is the source with ONE exact substitution (each `old` must occur once), written to a scratch file:
+
+| Row | Copy of | `old` → `new` |
+|---|---|---|
+| control | none | none |
+| m38 | `docker/module_front.py` | delete the line `        started = done = False      # set before the try: a failed connect reaches the finally too`; and `            up.sock.settimeout(f.a.read_timeout)` + newline + `            try:` → the same with `            started = done = False` between them |
+| m39 | `scripts/e2e_module_failover.py` | in the `/api/reset` request, `Content-Length: 10000\r\n\r\nxxxxx` → `Content-Length: 10000\r\nContent-Length: 9999\r\n\r\nxxxxx` |
+| m40 | `docker/module_front.py` | `    def handle(self):` → `    def handle_unused(self):`; and `        except (ClientGone, OSError):     # before the connect only the caller's socket is read: the caller is gone` → `        except ClientGone:` |
+
+The module-drill rows of m38 (§13: Auto-scoring 46 / 1, FinExtract 43 / 1) ran the same way, with
+`mod.autoscoring_drill(lambda ph, fr: None)` or `mod.finextract_drill()` in place of `mod.section_front()`.
+
+**How its counts differ from the drill's own line.** The runner prints `MUTRESULT <name>: N passed, M failed`, never
+`RESULT:`. The `RESULT:` lines §14 quotes for the front section (control `97 passed, 0 failed`, m40
+`95 passed, 2 failed`) are that runner's `MUTRESULT` line with its label rendered as `RESULT:`; the counts are the
+runner's. They count `section_front`'s checks only: no other section, and not the clean-up check that `main()` adds
+before its own `RESULT:` line (the runner kills the groups without checking). §13's control 95 / 0, m38 94 / 1 and
+m39 94 / 1 are the same runner's front-section counts at `fb97981`; §14's at `e7701db`. The whole-drill lines (242 /
+0 at `fb97981`, 244 / 0 at `e7701db`) come from `python3 scripts/e2e_module_failover.py` with no argument.
+None of the recorded counts is changed here.
+
