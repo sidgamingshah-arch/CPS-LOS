@@ -153,11 +153,18 @@ four-read schedule passes the route's 600 s too, as one `COMPLIANCE_RULE_EVENTS`
 is the same follow-up as that dataset's run budget.
 
 Portfolio's other sweep, the CBS outbox's `POST /api/sweeps/cbs-delivery-sweep/run-now`, rides the route for the same
-reason. After the `CBS_ENDPOINT` read (35 s) it claims each due delivery (the claim's egress allowlist read is cached
-for 10 s) and posts it at its record's `timeoutMs` (3 s connect + up to 30 s), at most 20 posts a pass
-(`helix.portfolio.cbs-delivery.max-per-pass`). Three posts at the ceiling pass 120 s; twenty pass the route's 600 s too
-(about 695 s), the same pass-budget follow-up. The sweep status read (`GET /api/sweeps`) stays on the default route,
-and so does a run-now of any name not listed, so a new portfolio sweep is placed only once its own chain is counted.
+reason. After the `CBS_ENDPOINT` read (35 s) it claims each due row, PENDING or HELD. A claim checks the endpoint's host
+on the CBS egress channel: a host on the boot list (`HELIX_CBS_EGRESS_ALLOWED_HOSTS`) passes at once, and any other
+host reads the `LLM_EGRESS_ALLOWLIST` master (35 s). That copy is kept for 10 s from when the read began, and a failed
+read is kept the same way, so with posts slower than 10 s (or a read that slow) the read comes about once a claim. A
+claim that is not held posts at its record's `timeoutMs` (3 s connect + up to 30 s) and stores the answer in the DMS as
+evidence; the store adds a configured scanner (an HTTP scanner at 5 s connect + 30 s, a command at 30 s) or, on the S3
+store, the put (5 s + 60 s). At most 20 posts a pass (`helix.portfolio.cbs-delivery.max-per-pass`), and a HELD claim is
+not counted: a HELD row is due on every pass, and one held because its host is off the channel has paid the master
+read. Three posts at the ceiling pass 120 s; twenty pass the route's 600 s too (at least about 695 s on the boot list,
+about 1395 s with a master read per claim, before any scanner, S3 or HELD time), the same pass-budget follow-up. The
+sweep status read (`GET /api/sweeps`) stays on the default route, and so does a run-now of any name not listed, so a
+new portfolio sweep is placed only once its own chain is counted.
 
 Personal dashboards belong to their owner. The owner is compared by `ActorIdentity.same`, so a different letter
 case is the same person. Anyone else reads 404, never 403. Writes are locked under

@@ -153,9 +153,13 @@ spring:
             # run-now rides it too, by its exact path, since its answer waits for the whole pass: the report-schedule
             # sweep reads the schedules, then for each due schedule its saved report's definition and the dataset's
             # owners (35 s each: about 210 s for one schedule of a four-read roll-up); the CBS delivery sweep reads its
-            # endpoints, then posts each due delivery at its record's timeout (3 s connect + up to 30 s, at most 20 a
-            # pass: three at the ceiling pass 120 s). Neither pass has a budget under 600 s yet. A new scheduled
-            # portfolio sweep is listed here only once its own chain is counted.
+            # endpoints (35 s), then claims each due PENDING or HELD row: a claim reads the egress master (35 s) unless
+            # the host is on the boot list (its copy, a failed read's too, is kept 10 s from when the read began, so
+            # about once a claim when posts are slow), and a posted one posts at its record's timeout (3 s connect + up
+            # to 30 s) and stores the answer, through a configured scanner (an HTTP one 5 s + 30 s) or the S3 store
+            # (5 s + 60 s). At most 20 posts a pass, HELD claims not counted: three at the ceiling pass 120 s, twenty
+            # are at least about 695 s. Neither pass has a budget under 600 s yet. A new scheduled portfolio sweep is
+            # listed here only once its own chain is counted.
             - id: portfolio-service-long
               uri: ${PORTFOLIO_SERVICE_URL:http://localhost:8086}
               predicates:
