@@ -87,7 +87,7 @@ python module_front.py --listen 0.0.0.0:8093 --module autoscoring \
   | 504 | `MODULE_TIMEOUT` | no answer's headers within `--read-timeout` (300 s, the gateway's module routes) |
   | 501 | `MODULE_FRONT_UPGRADE_NOT_SUPPORTED` | a request asking for a protocol upgrade |
   | 400 | `MODULE_FRONT_BAD_REQUEST` | an ambiguous framing: two Content-Length headers, one that is not plain digits, a Transfer-Encoding other than exactly `chunked`, a chunk size that is not plain hex, a folded header value |
-  | 408 | `MODULE_FRONT_BODY_TOO_SLOW` | a relayed request body fell below `--body-min-rate` (1024 bytes a second) after `--body-grace` (30 s); the instance's request is closed unfinished (an incomplete body, which it applies nothing of), never re-sent |
+  | 408 | `MODULE_FRONT_BODY_TOO_SLOW` | a relayed request body fell below `--body-min-rate` (1024 bytes a second) after `--body-grace` (30 s). When the first chunk size of a chunked body is the slow part, nothing was sent to the instance; otherwise the front resets the instance's connection before the body ended (a reset, not a close: the instance's read fails instead of returning a short body, so it applies nothing), never re-sent |
 
   After the answer's headers were relayed, a broken stream closes the client's connection; the status cannot change.
   The first chunk size of a chunked request is read before the instance is contacted; a later malformed chunk ends
@@ -126,7 +126,8 @@ The callers keep their address and change nothing. During the gap between the ac
 answer the front answers 502 or 503 `MODULE_UNAVAILABLE`, which every caller already treats as an absent module. A
 502 is one of two things: a request the dead copy may or may not have applied (it was sent; the message says so), or
 a connection the dead copy refused while it was still selected during `--fall`, which was never sent ("the request
-was not sent").
+was not sent"). A connect to the selected copy that times out in the gap is 504 `MODULE_TIMEOUT` ("nothing was sent
+to it").
 
 When the health answer is slower than `--connect-timeout` for `--fall` probes in a row, the front deselects the only
 copy although it is serving, and callers see 503 `MODULE_UNAVAILABLE` until `--rise` probes pass again. FinExtract's

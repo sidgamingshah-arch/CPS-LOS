@@ -26,8 +26,8 @@ The rules:
   * --max-connections counts relayed requests only. A refused request is answered outside that count, after its body
     is drained to at most DRAIN_LIMIT bytes and DRAIN_SECONDS in total, then the connection is closed. A relayed body
     must keep up a minimum rate (--body-min-rate bytes a second after --body-grace seconds): one that falls behind is
-    cut, the instance's request is closed unfinished (an incomplete body, never re-sent) and the caller is answered
-    408. A body is read one receive at a time, each receive's timeout the time its bound leaves.
+    cut, the instance's connection is reset before the body ended (its read fails, it never sees a short body as the
+    whole; never re-sent) and the caller is answered 408. A body is read one receive at a time, each receive's timeout the time its bound leaves.
   * Headers are relayed verbatim (Host, X-Actor, X-CPS-Roles, Authorization included) except the hop-by-hop set; the
     forwarding headers (Forwarded, X-Forwarded-*, X-Real-IP) are stripped and none is added, because a module may
     decide trust by the peer address. Bodies stream both ways; a 3xx is relayed, never followed.
@@ -48,6 +48,7 @@ import re
 import signal
 import socket
 import socketserver
+import struct
 import sys
 import threading
 import time
@@ -412,11 +413,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
         except (OSError, ValueError, ClientGone, DrainOver):
             pass
 
-    def too_slow(self, f):
+    def too_slow(self, f, sent):
+        what = ("the front reset its request to the instance before the body ended, so the instance applied none of it"
+                if sent else "nothing was sent to the instance")
         return self.refuse(408, "MODULE_FRONT_BODY_TOO_SLOW",
                            f"The request body to {f.module} arrived slower than {f.a.body_min_rate:g} bytes a second; "
-                           "the front did not complete it to the instance, which received an incomplete request, and "
-                           "it is not retried.")
+                           f"{what}, and it is not retried.")
 
     def _relay(self):
         # Only a relayed request counts against --max-connections: every refusal (501, 503, BUSY itself, and the
@@ -462,7 +464,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.close_connection = True
             return
         except BodyTooSlow:
-            return self.too_slow(f)
+            return self.too_slow(f, sent=False)
         except ValueError:
             return self.refuse(400, "MODULE_FRONT_BAD_REQUEST",
                                f"The request to {f.module} has a malformed body framing; it was not forwarded.")
@@ -510,8 +512,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self.close_connection = True
                 return
             except BodyTooSlow:
-                up.close()      # the instance's request ends unfinished: an incomplete body, never re-sent
-                return self.too_slow(f)
+                # Reset, never a FIN: a FIN lets the instance read the bytes so far as a short body and keep them; a
+                # reset (SO_LINGER 0) makes its read fail, so it applies nothing. Never re-sent.
+                up.sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+                up.close()
+                return self.too_slow(f, sent=True)
             except ValueError:
                 return self.refuse(400, "MODULE_FRONT_BAD_REQUEST",
                                    f"The request to {f.module} has a malformed body framing; it was not forwarded.")

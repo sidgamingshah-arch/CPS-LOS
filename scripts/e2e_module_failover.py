@@ -683,13 +683,27 @@ def section_front():
             line, got, took = trickle(frs.port, b"POST /api/trickle HTTP/1.1\r\nHost: x\r\n"
                                       b"Content-Length: 10000\r\n\r\n", 100, 0.2)
             time.sleep(0.5)
-            rec = a.user_requests("/api/trickle")
+            rec = a.user_requests("/api/trickle") + b.user_requests("/api/trickle")
             check(b" 408 " in line + b" " and answer_code(got) == "MODULE_FRONT_BODY_TOO_SLOW" and took < 4.0,
                   f"a relayed body below --body-min-rate (5 B/s against 100 B/s after a 1 s grace) is cut: 408 "
                   f"MODULE_FRONT_BODY_TOO_SLOW within the bound ({line!r}, {took:.2f} s)", got[:300])
-            check(all(r["len"] < 10000 for r in rec),
-                  f"the instance never received the whole body, its request closed unfinished "
+            check(b"reset its request" in got,
+                  "the 408 says the front reset the instance's request before the body ended", got[:400])
+            check(not rec,
+                  f"the stub recorded no request for /api/trickle: the instance's connection was reset, so its read "
+                  f"of the body failed and it kept none of the bytes it had (a FIN would hand it a short body) "
                   f"({[r['len'] for r in rec]})")
+            # A chunked body whose FIRST size line trickles is read before the front connects: nothing reaches the
+            # instance, and the 408 says so.
+            line, got, took = trickle(frs.port, b"POST /api/chunk-trickle HTTP/1.1\r\nHost: x\r\n"
+                                      b"Transfer-Encoding: chunked\r\n\r\n1;", 100, 0.2)
+            time.sleep(0.5)
+            check(b" 408 " in line + b" " and answer_code(got) == "MODULE_FRONT_BODY_TOO_SLOW"
+                  and b"nothing was sent to the instance" in got and b"reset" not in got,
+                  f"a chunked POST whose first size line trickles is 408 with the not-sent wording ({line!r}, "
+                  f"{took:.2f} s)", got[:400])
+            check(not a.user_requests("/api/chunk-trickle") and not b.user_requests("/api/chunk-trickle"),
+                  "the stub recorded nothing for /api/chunk-trickle")
             s4, _, _, _ = http_call(frs.port, "GET", "/api/after-slow")
             check(s4 == 200, f"the next request is answered 200: the cut body freed its slot ({s4})")
         finally:
