@@ -121,11 +121,11 @@ spring:
             # that answers; and a task create per renewal in its window), the charge filing (the registry at
             # 3 s + 15 s, then up to 20 posts at 3 s + up to 30 s, then a task create per owed due date) and the drift
             # alerts (the pack at 3 s + 8 s per pack and scheme line). Each e-sign provider call and filing claim also
-            # reads the egress master (35 s) unless its host is on the boot list. So do the doors a person presses for
-            # such a pass, by their exact paths: the MER sweep and reminders (/api/mer/sweep: a notice per item newly
-            # overdue and per item newly escalated; /api/mer/reminders/send: a notice per active item due in the
-            # window), the covenant run (/api/covenants/tracking/*/run-due: the deal's credit inputs at 35 s, then a
-            # breach notice per covenant tested in breach) and alerts (/api/covenants/tracking/alerts/send: a notice
+            # reads the egress master (35 s) unless its host is on the boot list. The doors a person presses for such a
+            # pass ride this route too, by their exact paths: the MER sweep and reminders (/api/mer/sweep: a notice per
+            # item newly overdue and per item newly escalated; /api/mer/reminders/send: a notice per active item due in
+            # the window), the covenant run (/api/covenants/tracking/*/run-due: the deal's credit inputs at 35 s, then
+            # a breach notice per covenant tested in breach) and alerts (/api/covenants/tracking/alerts/send: a notice
             # per schedule due in the window, book-wide), each new notice read as the MER sweep's are and a repeat
             # answered without a read; and the lifecycle outbox sweep (/api/decisions/lifecycle/outbox/sweep: up to
             # 10 minutes waiting for a running pass, then each due row posted once, to origination at 3 s + 10 s or to
